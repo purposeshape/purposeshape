@@ -137,16 +137,22 @@ fn a_real_per_node_modal_result_is_refused_by_simulate_trajectory_and_the_tots_a
         other => panic!("modes[0].shape must be a List<Vector3>, got {other:?}"),
     }
 
-    // (2) Neither builtin produced its result from the per-node shape.
-    let track = cell(&eval_result.values, "track");
+    // (2) Neither builtin produced its result from the per-node shape. A
+    //     refused compute node leaves its cell without a value, so an absent
+    //     cell counts as refused too.
+    let track = eval_result
+        .values
+        .get(&ValueCellId::new(STRUCTURE, "track"));
     assert_ne!(
-        type_name(track),
+        track.and_then(type_name),
         Some("EndEffectorTrack"),
         "simulate_trajectory must refuse a per-node modal result, got track = {track:?}"
     );
-    let shaped = cell(&eval_result.values, "shaped");
+    let shaped = eval_result
+        .values
+        .get(&ValueCellId::new(STRUCTURE, "shaped"));
     assert_ne!(
-        type_name(shaped),
+        shaped.and_then(type_name),
         Some("PiecewisePolynomialProfile"),
         "the TOTS arm must refuse a per-node modal result, got shaped = {shaped:?}"
     );

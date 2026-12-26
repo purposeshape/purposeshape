@@ -8,12 +8,12 @@
 //! parse → `bootstrap_compile_source_with_stdlib` → `make_simple_engine` +
 //! `register_compute_fns` → `Engine::eval` pipeline and asserts:
 //!
-//!   1. No Error-severity diagnostics after eval.
-//!   2. `peak_unshaped`, `peak_impulse`, `peak_tots` cells are finite and ≥ 0
-//!      (selector-valued locations resolved via R3c/4655: faces_by_normal over a
-//!      kernel-free box → FaceSelector → trampoline index-0 → finite peak;
-//!      step-4's Undef-loud guard makes an upstream R2a/R2b regression surface
-//!      as num(Undef) panic rather than a false-green degenerate 0.0).
+//!   1. Every eval Error is coded `ModalParticipationMismatch`, and there is
+//!      at least one: the gantry's per-node modal result is refused.
+//!   2. `track_unshaped`, `track_impulse`, `track_tots` are not EndEffectorTracks:
+//!      with no node↔joint participation mapping, simulate_trajectory and the
+//!      TOTS arm refuse the per-node shapes. The peak_* cells are not asserted:
+//!      peak_deviation_at folds a refused track to 0.0.
 //!   3. `budget` cell is finite and > 0.
 //!   4. `imported_count` cell is ≥ 1.
 //!   5. The eval graph contains ComputeNodes with targets
@@ -31,7 +31,7 @@
 //!
 //! The main eval test (`printer_print_envelope_eval_e2e`) is release-gated:
 //! it drives a full modal solve (heavy FEA eigenproblem) followed by
-//! simulate_trajectory (ODE integration) for three trajectory variants.
+//! three simulate_trajectory calls, which refuse its per-node mode shapes.
 //! The registration pin and fixture sub-test run always.
 //!
 //! ## Fixture sub-test
@@ -45,7 +45,7 @@
 //! The fixture file ships alongside this test under
 //! `examples/trajectory/test_data/printer_print_envelope.gcode`.
 
-use reify_core::{DimensionVector, Severity, ValueCellId};
+use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value, ValueMap};
 use reify_test_support::ctor_conformance_debt::{
@@ -91,52 +91,22 @@ fn marlin_dialect_value() -> Value {
     }))
 }
 
-/// Read an intermediate `EndEffectorTrack` let cell from the eval values map and
-/// return the number of trajectory samples (`t_samples` list length).
-///
-/// **Panics loudly** if the cell is missing or not an `EndEffectorTrack`
-/// `StructureInstance`, so that a regression where `simulate_trajectory` or
-/// `input_shape` returns `Undef` fails the test immediately — instead of silently
-/// reducing to `peak_* = 0.0` via `peak_deviation_at`'s lossy `f64::max` fold.
-///
-/// Returns 0 if `t_samples` is absent or its list is empty (a degenerate but non-Undef
-/// track); panics if `t_samples` is present but not a `Value::List` (structural corruption).
-/// `assert!(nonempty_track(...) >= 2, ...)` catches both empty-track and corrupt-track
-/// regressions.
-/// A valid 4-waypoint cubic spline yields ≥ 2 samples from `simulate_trajectory_core`.
-///
-/// Follows the same `StructureInstance` field-walk pattern as `vibration_at_loc` in
-/// `zv_shaped_ramp_db_reduction.rs` (lines 211-221), but reads `t_samples` and panics
-/// (rather than returning empty) on a structural mismatch so regressions fail loudly.
-fn nonempty_track(values: &ValueMap, member: &str) -> usize {
+/// Assert the `PrinterPrintEnvelope.{member}` cell is not an `EndEffectorTrack`:
+/// `simulate_trajectory` refused the per-node modal result rather than
+/// simulating through it.
+fn assert_refused_track(values: &ValueMap, member: &str) {
     let cell = ValueCellId::new("PrinterPrintEnvelope", member);
-    let val = values.get(&cell).unwrap_or_else(|| {
-        panic!(
-            "PrinterPrintEnvelope.{member} cell missing from eval result \
-             — simulate_trajectory or input_shape likely returned Undef (regression?)"
-        )
-    });
-    let Value::StructureInstance(data) = val else {
-        panic!(
-            "PrinterPrintEnvelope.{member} must be an EndEffectorTrack StructureInstance; \
-             got {val:?} — simulate_trajectory or input_shape returned Undef or a non-track \
-             value (regression?)"
-        )
-    };
-    assert_eq!(
-        data.type_name, "EndEffectorTrack",
-        "PrinterPrintEnvelope.{member} has wrong type_name: expected \"EndEffectorTrack\", \
-         got \"{}\"",
-        data.type_name
+    let val = values.get(&cell);
+    let is_track = matches!(
+        val,
+        Some(Value::StructureInstance(data)) if data.type_name == "EndEffectorTrack"
     );
-    match data.fields.get(&"t_samples".to_string()) {
-        Some(Value::List(samples)) => samples.len(),
-        None => 0,
-        Some(other) => panic!(
-            "PrinterPrintEnvelope.{member}: t_samples field has unexpected type {other:?}; \
-             expected Value::List — structural corruption in the EndEffectorTrack (regression?)"
-        ),
-    }
+    assert!(
+        !is_track,
+        "PrinterPrintEnvelope.{member} must not be an EndEffectorTrack: a per-node \
+         ModalResult has no joint participation, so simulate_trajectory must refuse it; \
+         got {val:?}"
+    );
 }
 
 // ── Seam pin (always-run) ─────────────────────────────────────────────────────
@@ -177,17 +147,21 @@ fn register_compute_fns_installs_trajectory_trampolines() {
 // ── Main eval e2e test (release-gated) ───────────────────────────────────────
 //
 // Drives the full printer print-envelope dogfood through eval and asserts the
-// peak-deviation / budget / imported_count cells and ComputeNode presence.
-// Release-gated because it drives a full modal solve (heavy FEA eigenproblem)
-// followed by simulate_trajectory (ODE integration) — too slow in debug mode.
+// refusal of its per-node modal result, the budget / imported_count cells and
+// ComputeNode presence. Release-gated because it drives a full modal solve
+// (heavy FEA eigenproblem) — too slow in debug mode.
 
-/// Full eval of `printer_print_envelope.ri`: zero Error diagnostics, finite
-/// peak-deviation cells (≥ 0), positive budget, gcode imported, ComputeNode presence.
+/// Full eval of `printer_print_envelope.ri`: the per-node modal result is
+/// refused with `ModalParticipationMismatch`, positive budget, gcode imported,
+/// ComputeNode presence.
 ///
-/// Demonstrates the "print-path end-effector error envelope under input-shaped
-/// and TOTS-optimal motion" workflow from PRD §10.2:
-///   - peak_unshaped / peak_impulse / peak_tots are finite and ≥ 0
-///     (peak_deviation_at maxes Euclidean distances → always ≥ 0)
+/// The example's "print-path end-effector error envelope under input-shaped
+/// and TOTS-optimal motion" workflow (PRD §10.2) cannot run yet: a real
+/// `ModalResult` mode has one `Vector3` per FE node, and the simulator needs
+/// one joint-participation entry per mechanism DOF. Until a node↔joint
+/// mapping exists, this test pins the coded refusal:
+///   - every eval Error is `ModalParticipationMismatch`, and there is one
+///   - track_unshaped / track_impulse / track_tots are not EndEffectorTracks
 ///   - budget is finite and > 0 (0.5 mm tolerance)
 ///   - ComputeNode "trajectory::simulate" and "trajectory::input_shape" are present
 #[cfg_attr(
@@ -233,100 +207,38 @@ fn printer_print_envelope_eval_e2e() {
     register_compute_fns(&mut engine);
     let eval_result = engine.eval(&compiled);
 
-    // ── (1) No eval-time Error diagnostics ───────────────────────────────────
+    // ── (1) Eval Errors: the per-node modal result is refused ────────────────
+    //
+    // `modal` is a real 7-mode P2 modal_analysis result, so each mode's shape
+    // has one Vector3 per FE node. simulate_trajectory and the TOTS arm of
+    // input_shape need one joint-participation entry per mechanism DOF, and no
+    // node↔joint mapping exists, so both refuse it with the coded
+    // ModalParticipationMismatch Error. Every eval Error must be that refusal.
     let eval_errors: Vec<_> = eval_result
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
     assert!(
-        eval_errors.is_empty(),
-        "expected no Error diagnostics after eval of printer_print_envelope.ri; got:\n{:#?}",
+        !eval_errors.is_empty(),
+        "expected simulate_trajectory / input_shape to refuse the per-node modal result \
+         with ModalParticipationMismatch; got no Error diagnostics"
+    );
+    assert!(
+        eval_errors
+            .iter()
+            .all(|d| d.code == Some(DiagnosticCode::ModalParticipationMismatch)),
+        "every eval Error must be the coded ModalParticipationMismatch refusal; got:\n{:#?}",
         eval_errors
     );
 
-    // ── (2) peak_unshaped / peak_impulse / peak_tots — finite and ≥ 0 ────────
+    // ── (2) No track is simulated through the per-node shapes ────────────────
     //
-    // peak_deviation_at maxes Euclidean distances → always ≥ 0.
-    // Asserting specific ordering (shaped < unshaped) is deliberately avoided —
-    // no validated achievability basis exists at this eval layer.
-    for cell_name in &["peak_unshaped", "peak_impulse", "peak_tots"] {
-        let cell = ValueCellId::new("PrinterPrintEnvelope", *cell_name);
-        let val = eval_result.values.get(&cell).unwrap_or_else(|| {
-            panic!(
-                "PrinterPrintEnvelope.{} cell missing from eval result \
-                     (all diagnostics: {:#?})",
-                cell_name, eval_result.diagnostics
-            )
-        });
-        let n = num(val);
-        assert!(
-            n.is_finite(),
-            "PrinterPrintEnvelope.{} must be finite, got {}",
-            cell_name,
-            n
-        );
-        assert!(
-            n >= 0.0,
-            "PrinterPrintEnvelope.{} must be ≥ 0 (Euclidean distance), got {}",
-            cell_name,
-            n
-        );
+    // track_unshaped and track_impulse are refused by simulate_trajectory;
+    // track_tots's input, shaped_tots, is already refused by the TOTS arm.
+    for member in ["track_unshaped", "track_impulse", "track_tots"] {
+        assert_refused_track(&eval_result.values, member);
     }
-
-    // ── (2b) track_unshaped — non-empty EndEffectorTrack (≥ 2 t_samples) ────────
-    //
-    // peak_deviation_at folds with f64::max starting at 0.0 (trampoline.rs:1084-1088):
-    // it collapses BOTH "broken track (Undef/empty)" AND "live track with zero modal
-    // deviation" to Real(0.0). The peak_* >= 0 gate above therefore cannot distinguish
-    // a genuine regression from a healthy-but-zero-deviation run. The discriminating
-    // signal exists only at the TRACK level, before peak_deviation_at's reduction.
-    //
-    // A valid 4-waypoint cubic spline yields >= 2 t_samples from simulate_trajectory_core
-    // (simulate.rs:470-487). Undef returns 0 samples because Undef is not an
-    // EndEffectorTrack — the helper panics with a clear message on type mismatch.
-    //
-    // This assertion is a regression guard: GREEN on current main (the subsystem
-    // returns a well-formed non-empty track), RED only when simulate_trajectory
-    // returns Undef (Undef-track regression) or t_samples collapses to empty.
-    assert!(
-        nonempty_track(&eval_result.values, "track_unshaped") >= 2,
-        "PrinterPrintEnvelope.track_unshaped must have >= 2 t_samples: \
-         a valid 4-waypoint cubic spline always produces >= 2 trajectory samples \
-         (simulate_trajectory_core), while Undef/degenerate has 0 — \
-         this catches the documented \"simulate_trajectory returns Undef -> \
-         peak_unshaped silently = 0.0\" regression"
-    );
-
-    // ── (2c) track_impulse / track_tots — non-empty EndEffectorTrack (≥ 2 t_samples) ─
-    //
-    // Covers the `input_shape` regression surface for both shaped variants:
-    //
-    //   track_impulse: ZV input_shape arm. build_train_for_shaper resolves ZVShaper
-    //   deterministically from the example's ZVShaper struct; the impulse arm re-fits
-    //   a PiecewisePolynomialProfile from a valid input, so simulate always yields a
-    //   non-empty track. Catches: ZV input_shape -> Undef -> simulate(Undef) -> Undef
-    //   -> peak_impulse silently = 0.0.
-    //
-    //   track_tots: TOTS input_shape arm. input_shape returns Undef only on
-    //   ConstraintInfeasible; the example's kinematic limits (velocity_limit 300,
-    //   acceleration_limit 5000 over a 0->200 mm / 3 s move) are generously feasible,
-    //   and a NonConvergence outcome still returns the best-feasible re-timed profile.
-    //   Catches: TOTS ConstraintInfeasible -> Undef -> peak_tots silently = 0.0.
-    assert!(
-        nonempty_track(&eval_result.values, "track_impulse") >= 2,
-        "PrinterPrintEnvelope.track_impulse must have >= 2 t_samples: \
-         the ZV input_shape arm re-fits a valid PiecewisePolynomialProfile and \
-         simulate always produces a non-empty track — \
-         0 samples means input_shape returned Undef (ZV regression?)"
-    );
-    assert!(
-        nonempty_track(&eval_result.values, "track_tots") >= 2,
-        "PrinterPrintEnvelope.track_tots must have >= 2 t_samples: \
-         the TOTS kinematic limits (v=300, a=5000, 0->200 mm / 3 s) are feasible \
-         and NonConvergence still returns a best-feasible profile — \
-         0 samples means input_shape returned Undef (ConstraintInfeasible? regression?)"
-    );
 
     // ── (3) budget — finite and > 0 ──────────────────────────────────────────
     let budget_cell = ValueCellId::new("PrinterPrintEnvelope", "budget");

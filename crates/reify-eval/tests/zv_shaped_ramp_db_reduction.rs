@@ -29,12 +29,11 @@
 //!   Without registration, both trampolines body-inline to echo/empty-track and
 //!   the dB ratio is meaningless.
 //!
-//! Mode shape: `[1.0, 0.0, 0.0]` (X component = 1) for the prismatic-X
-//! placeholder mechanism — `forces_to_forcing_history` takes the dot product of
-//! tau (1-DOF, X-direction force) with force_projection[:1], so the first
-//! shape component must be 1.0 to get nonzero modal forcing. `[0.0, 0.0, 1.0]`
-//! (Z-only shape) would give zero dot product with the 1-DOF tau and hence zero
-//! vibration — the test would be trivially meaningless.
+//! Mode shape: `[[1.0]]`, a one-entry joint participation. The simulator
+//! requires exactly one participation entry per mechanism DOF and refuses any
+//! other count (`ModalParticipationMismatch`); the `mech : Real` placeholder
+//! is one prismatic-X link, so one DOF and one entry. The entry is 1.0 so the
+//! X-direction joint force drives the mode with unit participation.
 //!
 //! RED until step-30 ensures the full wiring is correct.
 
@@ -154,11 +153,9 @@ fn zv_shaper(freq_hz: f64, zeta: f64) -> Value {
 
 /// A Mode StructureInstance.
 ///
-/// Shape: `[1.0, 0.0, 0.0]` — the X component is 1.0 so the dot product with
-/// the 1-DOF prismatic-X joint tau gives nonzero modal forcing. A Z-only shape
-/// `[0.0, 0.0, 1.0]` would be truncated to the first element (0.0) by
-/// `forces_to_forcing_history` (common_len = min(1, 3) = 1), yielding zero
-/// forcing and a meaningless test.
+/// Shape: `[[1.0]]` — a unit joint participation with one entry for the one
+/// DOF of the prismatic-X placeholder mechanism. The simulator refuses a
+/// participation with any other entry count, such as a per-node `[1, 0, 0]`.
 fn mode_x_shape(freq_hz: f64, zeta: f64) -> Value {
     struct_instance(
         "Mode",
@@ -168,8 +165,8 @@ fn mode_x_shape(freq_hz: f64, zeta: f64) -> Value {
             (
                 "shape".to_string(),
                 Value::List(vec![
-                    // One node with shape vector [1, 0, 0] (X axis).
-                    Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]),
+                    // One joint-participation entry for the one placeholder DOF.
+                    Value::Vector(vec![Value::Real(1.0)]),
                 ]),
             ),
         ],
