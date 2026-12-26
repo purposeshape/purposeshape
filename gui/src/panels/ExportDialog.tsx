@@ -1,4 +1,4 @@
-import { type Component, Show, createSignal, onMount } from 'solid-js';
+import { type Component, Show, createEffect, createSignal, on } from 'solid-js';
 import type { ExportFailure, ExportFormat } from '../types';
 import styles from './ExportDialog.module.css';
 
@@ -17,6 +17,20 @@ const FOCUSABLE_SELECTOR = 'button:not([disabled]), select:not([disabled]), inpu
 
 export const ExportDialog: Component<ExportDialogProps> = (props) => {
   const [format, setFormat] = createSignal<ExportFormat>('step');
+  let exportButton: HTMLButtonElement | undefined;
+
+  // An attempt disables every control, and a browser then drops focus to <body>. When the
+  // attempt ends with the dialog still open (it failed), focus goes back to Export for a retry,
+  // so Escape and the Tab trap work again without a click.
+  createEffect(
+    on(
+      () => props.exporting,
+      (exporting, wasExporting) => {
+        if (wasExporting && !exporting && exportButton?.isConnected) exportButton.focus();
+      },
+      { defer: true },
+    ),
+  );
 
   function setupFocusTrap(dialogEl: HTMLDivElement) {
     // Auto-focus the first focusable element (deferred to ensure DOM is ready)
@@ -141,6 +155,7 @@ export const ExportDialog: Component<ExportDialogProps> = (props) => {
               Cancel
             </button>
             <button
+              ref={exportButton}
               class={`${styles.button} ${styles.primary}`}
               disabled={props.exporting}
               onClick={() => props.onExport(format())}

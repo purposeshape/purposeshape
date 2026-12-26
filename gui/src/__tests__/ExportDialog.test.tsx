@@ -246,6 +246,26 @@ describe('ExportDialog', () => {
     expect(document.activeElement).toBe(exportBtn);
   });
 
+  it('puts focus back on Export when an attempt ends with the dialog still open', () => {
+    const [exporting, setExporting] = createSignal(false);
+    render(() => (
+      <ExportDialog open={true} exporting={exporting()} onExport={vi.fn()} onClose={vi.fn()} />
+    ));
+    const exportBtn = screen.getByRole('button', { name: 'Export' });
+    exportBtn.focus();
+
+    // A browser's focus fixup drops focus from the button to <body> once it is disabled. jsdom
+    // neither does that nor blurs a disabled element, so drop focus first, then disable.
+    exportBtn.blur();
+    setExporting(true);
+    expect(document.activeElement).toBe(document.body);
+
+    setExporting(false);
+
+    expect(document.activeElement).toBe(exportBtn);
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  });
+
   // ── Format persistence across open/close (E-7) ──────────────────
 
   it('format selection persists across close/reopen', () => {
