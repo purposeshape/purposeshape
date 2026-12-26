@@ -795,6 +795,8 @@ pub enum DiagnosticCode {
     ModuleDeclMissing,
     /// Error: a compile needs the environment of a module it does not have.
     ForeignModuleUnavailable,
+    /// Error: two files of one program compile as the same module path.
+    ModulePathClaimedTwice,
     /// Error: a source applies a purpose, which this engine does not check.
     PurposeApplicationNeedsNewEngine,
     /// Error: a forall block over a set is not elaborated by this engine.
@@ -1438,6 +1440,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::ForeignModuleUnavailable,
             "E_FOREIGN_MODULE_UNAVAILABLE",
+        ),
+        (
+            DiagnosticCode::ModulePathClaimedTwice,
+            "E_MODULE_PATH_CLAIMED_TWICE",
         ),
         (DiagnosticCode::MeshBudgetExceeded, "E_MESH_BUDGET_EXCEEDED"),
     ];

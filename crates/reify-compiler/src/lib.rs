@@ -388,7 +388,8 @@ pub fn compile_with_prelude_checked(
     checker: &dyn ConstraintChecker,
 ) -> CompiledModule {
     let refs: Vec<&CompiledModule> = prelude.iter().collect();
-    compile_with_prelude_refs_checked(parsed, &refs, checker, None)
+    let envs = ModuleEnvs::of_slice(&refs, Some(stdlib_loader::load_stdlib));
+    compile_with_prelude_refs_checked(parsed, &refs, checker, None, &envs)
 }
 
 /// Merge is_pub prelude purposes into the user module's compiled_purposes.
@@ -517,7 +518,8 @@ pub fn compile_with_prelude_context_checked_with_config(
     checker: &dyn ConstraintChecker,
     auto_cfg: &reify_config::AutoTypeParamsConfig,
 ) -> CompiledModule {
-    compile_module_body(parsed, ctx, checker, auto_cfg, None)
+    let envs = ModuleEnvs::of_slice(ctx.modules(), Some(stdlib_loader::load_stdlib));
+    compile_module_body(parsed, ctx, checker, auto_cfg, None, &envs)
 }
 
 /// This is the real phase-orchestration body. Every other compiler entry
@@ -526,12 +528,18 @@ pub fn compile_with_prelude_context_checked_with_config(
 /// and nowhere else — all other phases are unaffected. `module_dir` is the
 /// module's file directory when it has one: relative imported-field paths
 /// resolve against it.
+///
+/// `envs` is the module-environment provider of the compile (PRD
+/// cross-module-lexical-scoping C-E4). Every entry hands one in; it must
+/// reach every module of the effective prelude, which is checked here, at the
+/// one place every compile passes through.
 fn compile_module_body(
     parsed: &reify_ast::ParsedModule,
     ctx: &PreludeContext,
     checker: &dyn ConstraintChecker,
     auto_cfg: &reify_config::AutoTypeParamsConfig,
     module_dir: Option<&module_dir::ModuleDir>,
+    envs: &ModuleEnvs<'_>,
 ) -> CompiledModule {
     let mut compile_ctx = compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone());
     compile_ctx.auto_type_params = auto_cfg.clone();
@@ -558,6 +566,18 @@ fn compile_module_body(
         decl_refs,
         prelude_refs,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
+
+    // The provider handed in must reach every module this compile can see
+    // (C-E4). A miss is a programmer error in the entry that built it.
+    for module in prelude_refs {
+        assert!(
+            envs.module(&module.path).is_some(),
+            "ModuleEnvs invariant: the provider handed to the compile of module '{}' must \
+             reach every module of its effective prelude, and '{}' is absent",
+            parsed.path.to_dotted(),
+            module.path.to_dotted(),
+        );
+    }
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
     // `VariantPayload::Named` (task δ #3942). An enum-typed payload field
@@ -831,12 +851,14 @@ pub(crate) fn compile_with_prelude_refs(
     parsed: &reify_ast::ParsedModule,
     prelude: &[&CompiledModule],
     module_dir: Option<&module_dir::ModuleDir>,
+    envs: &ModuleEnvs<'_>,
 ) -> CompiledModule {
     compile_with_prelude_refs_checked(
         parsed,
         prelude,
         &compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
         module_dir,
+        envs,
     )
 }
 
@@ -848,6 +870,7 @@ pub(crate) fn compile_with_prelude_refs_checked(
     prelude: &[&CompiledModule],
     checker: &dyn ConstraintChecker,
     module_dir: Option<&module_dir::ModuleDir>,
+    envs: &ModuleEnvs<'_>,
 ) -> CompiledModule {
     compile_module_body(
         parsed,
@@ -855,5 +878,6 @@ pub(crate) fn compile_with_prelude_refs_checked(
         checker,
         &reify_config::AutoTypeParamsConfig::default(),
         module_dir,
+        envs,
     )
 }

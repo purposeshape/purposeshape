@@ -441,17 +441,24 @@ fn compile_entry(
     let visible = dag.visible_imports(&followed);
     let import_refs: Vec<&CompiledModule> =
         visible.iter().filter_map(|path| dag.module(path)).collect();
+    // The DAG's modules, file-backed and embedded std, back the entry's
+    // module-environment provider (C-E4).
+    let envs = crate::ModuleEnvs::of_graph(dag.held_modules());
     let mut entry = crate::compile_with_prelude_refs_checked(
         parsed,
         &import_refs,
         checker,
         site.module_dir().as_ref(),
+        &envs,
     );
     let fixits = crate::import_headers::std_import_fixits(parsed, &entry, &import_refs, cfg);
     entry.diagnostics.extend(fixits);
 
-    if let EntrySite::File { .. } = site {
+    if let EntrySite::File { path, .. } = site {
         attach_module_path_diag(&mut entry, parsed, ExpectedPathOrigin::FileLocation);
+        entry
+            .diagnostics
+            .extend(path_claimed_twice(parsed, path, &dag));
     }
     entry.diagnostics.extend(import_error_diags);
     let rehomed = rehome_unit_diagnostics(&dag, &mut entry.diagnostics);
@@ -500,6 +507,47 @@ fn compile_entry(
     let duplicate_fields = program.duplicate_field_errors();
     program.entry.diagnostics.extend(duplicate_fields);
     program
+}
+
+/// Q8 (PRD cross-module-lexical-scoping §10): the Error for an entry whose
+/// path the DAG also compiled from another file. The entry is never in the
+/// DAG's in-progress set, so an unsaved buffer `dir/foo.ri` whose import
+/// chain leads back to `foo` has the DAG resolve `foo` to another file
+/// (`dir/foo/mod.ri`), and the program holds two modules `foo`. The
+/// module-environment provider binds the path to the entry, the buffer being
+/// edited ([`crate::ModuleEnvs::of_program`]).
+///
+/// An entry on disk reached back through its own import is the same file,
+/// not this case, and is left as it is.
+fn path_claimed_twice(
+    parsed: &reify_ast::ParsedModule,
+    entry_file: &Path,
+    dag: &ModuleDag,
+) -> Option<Diagnostic> {
+    let other = dag.source(&parsed.path.0.join("."))?;
+    if same_file(&other.path, entry_file) {
+        return None;
+    }
+    Some(
+        Diagnostic::error(format!(
+            "module '{}' is compiled from two files, '{}' and '{}'; one module path names \
+             one file",
+            parsed.path.to_dotted(),
+            entry_file.display(),
+            other.path.display(),
+        ))
+        .with_code(DiagnosticCode::ModulePathClaimedTwice),
+    )
+}
+
+/// Whether `a` and `b` name one file: equal as written, or both on disk and
+/// equal once canonicalised.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// True iff compiling `parsed` as a program entry under `cfg` follows at least
