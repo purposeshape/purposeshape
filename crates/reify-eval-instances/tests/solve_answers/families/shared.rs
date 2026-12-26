@@ -15,9 +15,11 @@
 //!   no bound, or for two such unknowns "not built yet" (readings 25 and
 //!   15): the disagreement of the disputed case "a lone fitting real value
 //!   that is the first listed".
-//! - [`RUNS_AGAIN`]: the answers agree, and asking the owner's summary
-//!   after the decisions runs a cell body no trial ran (duty 3, tried
-//!   whole): `minimize both` with `let both = rail * post`, both decided.
+//! - [`RUNS_AGAIN`]: asking the owner's summary after the decisions runs a
+//!   cell body no trial ran (duty 3, tried whole). In "a term through a
+//!   let" (`minimize both` with `let both = rail * post`) the answers agree
+//!   and both unknowns are decided; "a branch choosing between two
+//!   instances" is on both lists.
 
 #[path = "../../counts_pass/families/argument.rs"]
 mod argument;
@@ -66,7 +68,10 @@ pub const LONE_AT_AN_END: &[&str] = &[
 ];
 
 /// The designs whose final state runs a body no trial ran.
-pub const RUNS_AGAIN: &[&str] = &["a term through a let"];
+pub const RUNS_AGAIN: &[&str] = &[
+    "a term through a let",
+    "a branch choosing between two instances",
+];
 
 /// The designs the gate judges here.
 pub fn cases() -> Vec<Case> {
