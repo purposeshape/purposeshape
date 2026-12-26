@@ -40,6 +40,7 @@ mod forall_values;
 mod formulas;
 mod geometry_member;
 mod given_arguments;
+pub mod group_links;
 mod guards;
 mod handed_arguments;
 mod handed_down;

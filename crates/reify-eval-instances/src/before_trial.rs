@@ -410,24 +410,31 @@ pub async fn link_presence(
 ) -> Result<Vec<(ConstraintName, LinkPresence)>, ReadFailed> {
     let mut read = Vec::new();
     for link in problem.links_read_before_trial(unknowns) {
-        let mut presence = LinkPresence::Present;
-        for guard in &link.guards {
-            match holds(cx, guard).await {
-                Held::Holds => {}
-                Held::DoesNotHold => {
-                    presence = LinkPresence::Absent;
-                    break;
-                }
-                Held::Failed(failed) => return Err(failed),
-                Held::Undetermined { .. } => {
-                    presence = LinkPresence::Undetermined;
-                    break;
-                }
-            }
-        }
+        let presence = guards_presence(cx, &link.guards).await?;
         read.push((link.constraint, presence));
     }
     Ok(read)
+}
+
+/// Whether a link listed under `guards` is there: its guards read
+/// outermost first, one per request, as [`presence`] reads an unknown's,
+/// stopping at the first that does not hold (absent) or is undefined
+/// (undetermined, so it ties). Failed where a guard failed, naming it:
+/// that blocks the solve. The one reading of a link's guards before the
+/// first trial, a constraint's or an objective's.
+pub(crate) async fn guards_presence(
+    cx: &Cx,
+    guards: &[GuardAt],
+) -> Result<LinkPresence, ReadFailed> {
+    for guard in guards {
+        match holds(cx, guard).await {
+            Held::Holds => {}
+            Held::DoesNotHold => return Ok(LinkPresence::Absent),
+            Held::Failed(failed) => return Err(failed),
+            Held::Undetermined { .. } => return Ok(LinkPresence::Undetermined),
+        }
+    }
+    Ok(LinkPresence::Present)
 }
 
 /// Whether `unknown` is the body's own: its guards read outermost first,

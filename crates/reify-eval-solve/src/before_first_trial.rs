@@ -6,15 +6,16 @@
 //! Part 5 point 11: per group); each unknown's presence (a guard that does
 //! not hold leaves it out; an undefined one gives it no decision, with
 //! that reason and where the guard's cause starts, in no part; a failed
-//! one blocks the solve); and the guards of the links no unknown of the
-//! group can affect, an absent link splitting the group into parts. A
-//! failure among these reads blocks the solve, naming what failed.
+//! one blocks the solve); and the group's links, each with its presence,
+//! from the instance crate's `group_links`, which reads the guards of the
+//! links no unknown of the group can affect, an absent link splitting the
+//! group into parts. A failure among these reads blocks the solve, naming
+//! what failed.
 
 use reify_eval_core::Cx;
-use reify_eval_instances::before_trial::{
-    self, LinkPresence, OwnProblem, OwnUnknown, Presence, ReadFailed,
-};
-use reify_eval_instances::{ConstraintName, Reason, UnknownName};
+use reify_eval_instances::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
+use reify_eval_instances::group_links::{self, GroupLink};
+use reify_eval_instances::{Reason, UnknownName};
 
 /// What the reads before the first trial found for a group.
 #[derive(Debug, Clone)]
@@ -24,8 +25,9 @@ pub(crate) struct Before {
     /// Each unknown whose presence is undetermined, with that reason: in no
     /// part, but supposed in each trial as not assigned.
     pub(crate) undetermined: Vec<(UnknownName, Reason)>,
-    /// Each link read absent, which ties nothing.
-    pub(crate) absent_links: Vec<ConstraintName>,
+    /// The group's links, each with the unknowns it ties and whether it
+    /// is there: one read absent ties nothing.
+    pub(crate) links: Vec<GroupLink>,
 }
 
 /// The reads before the first trial of `group`, an ordered list of
@@ -39,7 +41,7 @@ pub(crate) async fn read(
     let mut before = Before {
         own: Vec::new(),
         undetermined: Vec::new(),
-        absent_links: Vec::new(),
+        links: Vec::new(),
     };
     for name in group {
         let unknown = own_unknown(problem, name);
@@ -61,11 +63,7 @@ pub(crate) async fn read(
             Presence::Failed(failed) => return Err(failed),
         }
     }
-    for (link, presence) in before_trial::link_presence(cx, problem, group).await? {
-        if presence == LinkPresence::Absent {
-            before.absent_links.push(link);
-        }
-    }
+    before.links = group_links::read(cx, problem, group).await?;
     Ok(before)
 }
 
