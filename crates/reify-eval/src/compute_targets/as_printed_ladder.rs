@@ -118,7 +118,7 @@ pub fn as_printed_material_dispatch(
 ) -> ComputeOutcome {
     // Both decodes run before the realization lookup, so a fault never
     // depends on whether the body has mesh content yet.
-    let (process, options, warnings) = match decode_inputs(value_inputs) {
+    let (process, options, warnings) = match decode_and_check_inputs(value_inputs) {
         Ok(decoded) => decoded,
         Err(err) => return err.into_failed(AS_PRINTED_MATERIAL),
     };
@@ -290,7 +290,7 @@ fn slice_fresh(
 /// the not-applicable warnings of [`check_as_printed_inputs`]. Both decode
 /// first, so a malformed input reports as malformed, then the check holds
 /// them to the ladder's INV-PD-1 declarations.
-fn decode_inputs(
+fn decode_and_check_inputs(
     value_inputs: &[Value],
 ) -> Result<(FdmProcess, AsPrintedOptions, Vec<Diagnostic>), InputDecodeError> {
     let process_value = positional(value_inputs, 1, "process")?;

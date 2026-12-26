@@ -76,8 +76,8 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 /// (`super::length_mm` / `point3_length_mm` / `velocity_mm_per_min` /
 /// `temperature_deg_c`), so no factor is written at a call site here. The
 /// OUTBOUND direction is separate and deliberately unshared: the PrusaSlicer
-/// boundary scales m→mm by an explicit `* 1000.0` (`read_slice_settings`, and
-/// the STL write reached from `export_body_stl`).
+/// boundary scales m→mm by an explicit `* 1000.0` (`slice_settings`, and the
+/// STL write reached from `export_body_stl`).
 pub fn toolpath_to_value(tp: &Toolpath) -> Value {
     structure(
         "Toolpath",
@@ -320,7 +320,7 @@ pub(crate) fn fdm_slice_dispatch(
 ) -> ComputeOutcome {
     // A faulty FDMProcess or FDMSliceOptions fails the node whether or not a
     // slicer is installed, and an unresolved one fails quietly.
-    let (settings, warnings) = match read_slice_settings(value_inputs) {
+    let (settings, warnings) = match read_and_check_slice_settings(value_inputs) {
         Ok(read) => read,
         Err(err) => return err.into_failed("fdm_slice"),
     };
@@ -462,7 +462,7 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// [`check_fdm_slice_inputs`] holds them to `fdm::slice`'s INV-PD-1
 /// declarations, and its not-applicable warnings come back beside the
 /// settings.
-fn read_slice_settings(
+fn read_and_check_slice_settings(
     value_inputs: &[Value],
 ) -> Result<(SliceSettings, Vec<Diagnostic>), InputDecodeError> {
     let process_value = positional(value_inputs, 1, "process")?;
@@ -508,8 +508,8 @@ fn settings_hash(s: &SliceSettings) -> u64 {
 ///
 /// NOTE: `value_inputs[2]` (`FDMSliceOptions`, currently just `target_fidelity`)
 /// is deliberately EXCLUDED from the key — and is safe to exclude — ONLY because
-/// `target_fidelity` is validated ([`read_slice_settings`]) but never reaches
-/// the slicer: the slice is the same whatever the rung. Any options
+/// `target_fidelity` is validated ([`read_and_check_slice_settings`]) but
+/// never reaches the slicer: the slice is the same whatever the rung. Any options
 /// field that changes slicer output MUST be folded into `settings_hash` (or
 /// otherwise into this key); otherwise a HIT keyed only on `(body, process)`
 /// would silently return a Toolpath sliced with the wrong settings.
@@ -683,8 +683,8 @@ mod tests {
     };
 
     /// The `[body, FDMProcess, FDMSliceOptions]` value inputs: a complete
-    /// FDMProcess and FDMSliceOptions, which `read_slice_settings` decodes;
-    /// the body is not read from `value_inputs`. The process carries the
+    /// FDMProcess and FDMSliceOptions, which `read_and_check_slice_settings`
+    /// decodes; the body is not read from `value_inputs`. The process carries the
     /// declared default material, so the INV-PD-1 check adds no warning and
     /// a test can count the slice's own diagnostics.
     fn slice_inputs() -> [Value; 3] {
@@ -1677,16 +1677,16 @@ mod tests {
         }
     }
 
-    /// REVIEW-FIX (blocking issue 1/2, robustness_unit_mismatch): `read_slice_settings`
-    /// must convert the `Length` field's SI-metre magnitude to millimetres. A real
-    /// `FDMProcess` has `layer_height = 0.2mm` → a `Length` Scalar with `si_value
+    /// REVIEW-FIX (blocking issue 1/2, robustness_unit_mismatch):
+    /// `read_and_check_slice_settings` must convert the `Length` field's
+    /// SI-metre magnitude to millimetres. A real `FDMProcess` has `layer_height = 0.2mm` → a `Length` Scalar with `si_value
     /// 0.0002` (m); PrusaSlicer `--layer-height` (and `SliceSettings`' documented mm
     /// contract) expect mm, so the read must yield 0.2 mm, NOT the raw 0.0002.
     /// Platform-independent — no `#[cfg(unix)]` gate.
     #[test]
     fn read_slice_settings_converts_layer_height_metres_to_mm() {
         let (settings, _) =
-            read_slice_settings(&slice_inputs()).expect("a complete process decodes");
+            read_and_check_slice_settings(&slice_inputs()).expect("a complete process decodes");
         assert_eq!(
             settings.layer_height, 0.2,
             "0.0002 m must convert to 0.2 mm, not stay 0.0002"
@@ -1708,7 +1708,8 @@ mod tests {
     #[test]
     fn read_slice_settings_rejects_a_bare_layer_height() {
         let process = with_field(fdm_process(), "layer_height", Value::Real(0.2));
-        let Err(err) = read_slice_settings(&[Value::Undef, process, fdm_slice_options()]) else {
+        let inputs = [Value::Undef, process, fdm_slice_options()];
+        let Err(err) = read_and_check_slice_settings(&inputs) else {
             unreachable!("a bare layer_height must be rejected");
         };
         assert_one_coded_error(

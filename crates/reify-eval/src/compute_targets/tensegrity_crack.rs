@@ -1,5 +1,11 @@
 //! Shared input-cracking helpers for the Tensegrity-consuming compute
-//! trampolines (`form_find.rs`, `tensegrity_load.rs`, `membrane_load.rs`).
+//! trampolines (`form_find.rs`, `tensegrity_load.rs`, `membrane_load.rs`,
+//! `prestress_stability.rs`).
+//!
+//! It also holds those trampolines' one shared outcome wrapper,
+//! [`tensegrity_trampoline_outcome`]: it checks the `Tensegrity` against the
+//! trampoline's INV-PD-1 declaration before the solve and turns the solve's
+//! result or refusal into the outcome, led by the check's warnings.
 //!
 //! [`crack_tensegrity`] takes a `Tensegrity`'s topology from reify-stdlib's one
 //! decoder (`reify_stdlib::tensegrity_topology`, which the viewport accessors

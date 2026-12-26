@@ -1,6 +1,13 @@
 //! The FDM structure family's decoders: `FDMProcess`, `AsPrintedOptions`,
 //! `FDMSliceOptions` and `FDMCouponOverride`.
 //!
+//! It also holds the two FDM trampolines' INV-PD-1 C1 declarations of what
+//! each does with each param of those structures, and the helpers that check
+//! a call's inputs against them: [`check_fdm_slice_inputs`] for `fdm::slice`
+//! and [`check_as_printed_inputs`] for `fdm::as_printed_material`. They live
+//! here because `tests/infra/test_trampoline_decode_ratchet.py` allows the
+//! param names only inside `stdlib_inputs`.
+//!
 //! Undef policy (ruling R5 B1; PRD `dimension-checked-readers.md` decision 2
 //! / row B6): every position is `Unresolved` on `Undef`, so a trampoline fails
 //! quietly through `into_failed`.
