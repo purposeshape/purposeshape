@@ -1,13 +1,11 @@
 # Result-field vacuity closure: a declared result field is populated, degraded-with-reason, or owned
 
-**Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; #7097 and #7098 own work that outlives it; #7012 ruled the §2.3 family). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
+**Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; #7097 owns work that outlives it; #7098 landed D6's bookmark as PTODO lane δ-C; #7012 ruled the §2.3 family). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
 
-**The body below is the AS-AUTHORED design record, with in-place amendments.** The measured censuses
-of §2 (outside the live parts the map below names), the approach sketch (§3) and §5's
-achievability note, the pre-conditions and cross-PRD table (§8, §9), the decomposition plan's
-observable-signal and prerequisite columns (§10) and §12's open-question text are dated
-2026-08-31 pre-implementation measurements (plus leaf-time amendments), retained as provenance for
-why the decomposition was shaped as it was. Their present-tense gap descriptions
+**The body below is the AS-AUTHORED design record, with in-place amendments.** The parts the map
+below names AS-AUTHORED are the 2026-08-31 design record and its pre-implementation measurements
+(plus leaf-time amendments), retained as provenance for why the decomposition was shaped as it
+was. Their present-tense gap descriptions
 (`placeholder_part()` as the only `.part` producer, "no detector", "no declaration mechanism",
 undeclared files in the ~22-file family) describe the codebase **before this PRD's own leaves
 closed those gaps** — the PRD succeeding is what made them false. They are not current statements
@@ -16,7 +14,8 @@ snapshot.
 
 **Which half of this document is live.**
 
-- **LIVE — maintained, must stay true:** §1 (the guarantee); §4 (the contract C1′–C4′, which
+- **LIVE — maintained, must stay true:** §1's guarantee (its blockquote) and its "After this PRD"
+  bullets; §4 (the contract C1′–C4′, which
   INV-PD-2 in `docs/legibility/design-invariants.md` defers to, and which the module docs of
   `reify_ir::field_disposition`, PVAC, the declaring builders and the test-side checks cite); §6
   (the resolved design decisions D1–D9, cited by PVAC's module doc and by the declarations'
@@ -43,13 +42,15 @@ snapshot.
     `crates/reify-audit/src/pvac.rs` (its module doc's canonical definition),
     `crates/reify-ir/src/field_disposition.rs` and `tests/infra/test_trampoline_decode_ratchet.py`
     (`FIELD_DISPOSITION_DECLARATION`). OQ4(i) pins the `registry_free` idiom as mandatory for result
-    producers, and γ's discovery relies on it.
+    producers; §6 D1's amendment defers to it, and OQ4(i)'s own 2026-12-26 amendment names the
+    ratchet rows that hold it (PVAC does not rely on it).
 
   Inside a LIVE part, a dated count or tally ("Measured 2026-…", "On 2026-12-26 that was …") is
   an as-of measurement, not a maintained count; the amendment markers' dates record when a ruling
   entered and do not freeze it.
 - **AS-AUTHORED RECORD — everything else:** the Code-anchors, Provenance and Normative-substrate
-  paragraphs below this map; the §2.1–§2.4, §2.6 and §2.7 narrative, outside (a); §2.5's first
+  paragraphs below this map; §1's "Today the fake and the orphan are both shipping" paragraph;
+  the §2.1–§2.4, §2.6 and §2.7 narrative, outside (a); §2.5's first
   (2026-08-31) paragraph; §3; §5's G6 note with its #7100 amendment, and its Seam (G1) paragraph;
   §8, §9 and §10; §11; §12's question text, OQ2 and OQ3; and the Gap-fill amendments section.
   §10's leaf rows record *which task owns a leaf*; resolve status from the task record.
@@ -96,6 +97,12 @@ cannot distinguish from real data — while the "will be grown in a later task" 
 declaration cites **#4578**, which is `done`: the growth has no owner. `ModalResult.topology` is
 written by the engine without being declared in the `.ri` at all, and is always `Value::Undef` on
 the dims path.
+
+*(Amendment 2026-12-26, task #7105: this paragraph is as-authored, per the header map. The
+orphan is gone: ε #7103 rewrote the growth promise, so `modal_analysis.ri` cites #4578 only as
+provenance and names #7097 as owner of `.part`'s join-key convergence, and β #7100 registered
+`.topology` as the C1′-2 entry `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`, owned by #7097. The fake
+is owned: `placeholder_part()` stays, tolerated under `.part`'s allowlist entry (§7).)*
 
 After this PRD:
 
@@ -443,6 +450,11 @@ Rust-side result-structure producer enumerable via the `StructureTypeId(u32::MAX
 idiom — ~22 files across `reify-eval` and `reify-stdlib` (§2.5). A modal-only v1 was rejected: it
 leaves the residue invisible until a follow-up lands, the exact decay pattern the umbrella exists
 to prevent. The decomposition still lands one vertical slice first (β, modal) before the sweep (δ).
+*(Amendment 2026-12-26, task #7105: the full-family scope stands; the enumeration idiom does not.
+S15 δ #8686 replaced `StructureTypeId(u32::MAX)` with `StructureInstanceData::registry_free`, which
+§12 OQ4(i) pins as mandatory for result producers; §2.5's δ amendment holds the census. PVAC
+enumerates no producers by construction idiom: it finds each C1′ declaration by its typed
+`const` / `static` header (§12 OQ1 (3)).)*
 
 **D2 — Gate-only v1 plus the value-honesty rule (Leo, 2026-08-31).** No runtime diagnostic ships:
 loudness comes from the gate plus C2′'s honest `Undef` form, which a reader *can* distinguish from
@@ -508,7 +520,7 @@ Every measured finding, with its exit. No finding is unassigned (D4).
 | buckling `pre_stress` / degenerate `damping` `Undef` convention | **degraded** — already honest; declarations land in δ *(Amendment 2026-12-17, task #7101: the pre-stress `ElasticResult`'s five derivative channels, `frame` and `shell_channels` are declared degraded in `SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS` (`compute_targets/elastic_result.rs`), with `iterations` allowlisted to #7884 and `convergence_status` to #8266. The degenerate `damping` builder no longer exists: S15 ζ₀ #9287 deleted it, so error paths return Failed)* | this PRD, leaf δ |
 | `placeholder_part()` plausible-fake form | tolerated under `.part`'s allowlist entry per C1′; the honest-form flip belongs to the owner | `.part`'s owner |
 | stale prose promises (§2.7) | **fix** — rewrite to cite live owners; delete false consumer claims | this PRD, leaf ε |
-| prose-task-promise class (detection) | **bookmark** — PTODO grammar extension | leaf ζ files it |
+| prose-task-promise class (detection) | **bookmark** — PTODO grammar extension | **#7098** *(Amendment 2026-12-26, task #7105: as authored, "leaf ζ files it" — superseded: ζ filed #7098, which landed the extension as PTODO lane δ-C (`reify-audit-ptodo-detector.md` §21); `docs/legibility/design-invariants.md`'s census rows record which prose promises that lane gates)* |
 | remaining ~20 producer files' dispositions | **sweep + declare** *(Amendment 2026-12-17, task #7101: declared by δ, census in §2.5. Allowlist owners: #8266 (`convergence_status`), #7884 (buckling `iterations`), #9283 (`EndEffectorTrack` `mechanism` / `modal_result`), #8881 (`EndEffectorTrack` pose matrices), #12121 (`FlexureCompliance`), #12122 (`fdm::slice` `Toolpath` lists, `Bead.nominal_temp`), #12123 (as-printed `*_provenance`, `MaterialPropertyProvenance`), #7097 (`.part`), and, filed by δ, #12262 (`BucklingResult.base_node_positions`, undeclared write), #12265 (`input_shape` Waypoint `vels` / `accels`), #12266 (`inverse_dynamics_at_snapshot` sprung-flexure `magnitude`), #12269 (`input_shape` body-fallback echo `waypoints`). Degraded-field upgrade owner, filed by δ: #12275 (`solver::elastic_static`'s `ElasticResult.frame`, which the shell solve computes and then drops before the value is built))* | this PRD, leaf δ |
 
 ## 8. Pre-conditions
@@ -658,6 +670,11 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    `StructureInstanceData::registry_free`, directly or through a helper that calls it. This is
    pinned as mandatory for result producers: γ #7102's discovery and the C4 parity tests rely on
    it.
+   *(Amendment 2026-12-26, task #7105: γ as landed does not rely on the idiom. PVAC reads each
+   declaration by its typed `const` / `static` header (OQ1 (3)) and infers no writes from source
+   text. The idiom stays mandatory: `tests/infra/test_trampoline_decode_ratchet.py`'s
+   result-type-literal rows read a `registry_free(` / `mint_instance(` argument as a result-type
+   write, and its `registry-free-literal` row counts the bare literal down.)*
    (ii) The measured constructions outside the idiom, and their status:
    - `modal_ops` `run_transient_response`'s `StructureTypeId(u32::MAX)` literal is the same
      sentinel. #9899 lowers it (trampoline-decode ratchet row `registry-free-literal`).
