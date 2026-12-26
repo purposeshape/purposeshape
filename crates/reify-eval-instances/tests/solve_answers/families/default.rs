@@ -74,7 +74,13 @@ fn one_length(name: &'static str, constraints: &str, values: &[Literal]) -> Case
 }
 
 pub fn cases() -> Vec<Case> {
-    [bounds(), what_ends_a_stretch(), where_it_does_not_choose()].concat()
+    [
+        bounds(),
+        what_ends_a_stretch(),
+        two_widest_stretches(),
+        where_it_does_not_choose(),
+    ]
+    .concat()
 }
 
 /// One stretch, however its bounds are written, one with no bound, and
@@ -123,8 +129,8 @@ pub fn bounds() -> Vec<Case> {
     ]
 }
 
-/// A `!=` that ends a stretch, two stretches of equal width, and a `!=`
-/// that breaks a stretch at its middle.
+/// A `!=` that ends a stretch, and one that breaks a stretch at its
+/// middle.
 pub fn what_ends_a_stretch() -> Vec<Case> {
     vec![
         one_length(
@@ -133,16 +139,20 @@ pub fn what_ends_a_stretch() -> Vec<Case> {
             &[Mm(2.0), Mm(5.0), Mm(7.0), Mm(11.0), Mm(13.0)],
         ),
         one_length(
-            "two widest stretches of equal width",
-            "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
-            &[Mm(2.0), Mm(4.0), Mm(7.5), Mm(11.0), Mm(13.0)],
-        ),
-        one_length(
             "a `!=` at the middle of a stretch no listed value shows",
             "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
             &[Mm(2.0), Mm(4.0), Mm(10.0), Mm(14.0)],
         ),
     ]
+}
+
+/// Two stretches of equal width.
+pub fn two_widest_stretches() -> Vec<Case> {
+    vec![one_length(
+        "two widest stretches of equal width",
+        "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
+        &[Mm(2.0), Mm(4.0), Mm(7.5), Mm(11.0), Mm(13.0)],
+    )]
 }
 
 /// The shapes where the default does not choose, or is not built.

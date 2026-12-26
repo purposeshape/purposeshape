@@ -67,8 +67,14 @@ fn nesting_what_the_inner_solve_answers() {
 
 #[test]
 #[ignore = "the wider walk: the offline deep-test lane runs it"]
-fn nesting_how_deep_and_how_passed() {
-    walked_group("nesting", nesting::how_deep_and_how_passed);
+fn nesting_two_levels() {
+    walked_group("nesting", nesting::two_levels);
+}
+
+#[test]
+#[ignore = "the wider walk: the offline deep-test lane runs it"]
+fn nesting_how_passed() {
+    walked_group("nesting", nesting::how_passed);
 }
 
 #[test]
@@ -99,6 +105,12 @@ fn the_default_bounds() {
 #[ignore = "the wider walk: the offline deep-test lane runs it"]
 fn the_default_what_ends_a_stretch() {
     walked_group("default", default::what_ends_a_stretch);
+}
+
+#[test]
+#[ignore = "the wider walk: the offline deep-test lane runs it"]
+fn the_default_two_widest_stretches() {
+    walked_group("default", default::two_widest_stretches);
 }
 
 #[test]
