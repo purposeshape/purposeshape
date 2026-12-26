@@ -88,7 +88,7 @@ use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_args;
 use crate::type_resolution::{EnumTable, resolve_type_name};
 use crate::type_unification::unify;
-use crate::types::{EntityKind, ValueCellDecl, ValueCellKind, Visibility};
+use crate::types::{ValueCellDecl, ValueCellKind, Visibility};
 use crate::units::{
     UnitResolveError, resolve_unit_expr, unit_resolve_error_to_diagnostic, unit_to_scalar,
 };
@@ -1768,8 +1768,8 @@ fn compile_expr_guarded_with_expected_inner(
         reify_ast::ExprKind::FunctionCall { name, args, arg_names } => {
             // ── task 5494: same-module structure declared BELOW this fn ─────
             //
-            // Checked before ANY `scope.template_registry` read: a structure
-            // declared below is absent from the registry, so a later read would
+            // Checked before ANY constructor-role read: a structure declared
+            // below is absent from the scope's env, so a later read would
             // misclassify the ctor (the `auto`-arg gate below), or fall through
             // to the zero-arg return-type fallback, which merely WARNS and
             // lowers a generic `FunctionCall` returning `Real` instead of `Foo`.
@@ -1801,11 +1801,7 @@ fn compile_expr_guarded_with_expected_inner(
             // in `args` at this arm necessarily came from a named arg.  Scanning raw AST
             // args before any compilation avoids wasted effort on poisoned subtrees.
             // Only the first offending arg is reported (anti-cascade; task-448/1912/1921).
-            let is_structure_ctor = scope
-                .template_registry
-                .and_then(|r| r.get(name.as_str()))
-                .map(|t| t.entity_kind == EntityKind::Structure)
-                .unwrap_or(false);
+            let is_structure_ctor = scope.constructor(name).is_some();
             if !is_structure_ctor
                 && let Some(poison) = reject_auto_in_arg_list(
                     args,
@@ -2308,7 +2304,8 @@ fn compile_expr_guarded_with_expected_inner(
 
             // ── task 3540 (SIR-α): structure-instance ctor lowering ─────────
             // When the callee name resolves to a `structure def`
-            // `TopologyTemplate` in `scope.template_registry`, emit a
+            // `TopologyTemplate` through the scope's constructor role
+            // (`CompilationScope::constructor`), emit a
             // `StructureInstanceCtor` instead of a stdlib `FunctionCall`
             // (precedence over `eval_builtin` — design-decision-2). Identity
             // is `(type_name, version)`; `type_id` is a baked
@@ -2318,10 +2315,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (esc-3540-176 / RULING 3). Positional args bind to the
             // template's `Param` cells in declaration order; uncovered params
             // contribute their `default_expr`.
-            if let Some(registry) = scope.template_registry
-                && let Some(template) = registry.get(name.as_str())
-                && template.entity_kind == EntityKind::Structure
-            {
+            if let Some(template) = scope.constructor(name.as_str()) {
                 // The source-unit mode binds over the declared parameters, view
                 // (b) below, so an argument for an `auto` parameter reaches the
                 // instance request instead of a lenient `__arg{i}` slot.

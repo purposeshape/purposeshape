@@ -870,13 +870,11 @@ pub(crate) fn compile_entity(
     };
 
     let entity_name = structure.name;
-    // task 3540 (SIR-α): the ctor view `Foo()` lowers against
-    // (esc-3540-177 RULING 1), by the rule fn bodies use too:
-    // `ModuleEnv::tier_ctor_view_over`. Declared BEFORE `scope` so it
-    // outlives the scope's borrow (drop order is reverse-declaration).
-    let entity_template_registry: HashMap<String, &TopologyTemplate> =
-        prelude.tier_env.tier_ctor_view_over(compiled_templates);
-    // The entity's env: the templates compiled before it over the tier.
+    // The entity's env: the templates compiled before it over the tier, the
+    // rule fn bodies use too. Its ctor view is what `Foo()` lowers against
+    // (task 3540, esc-3540-177 RULING 1) and the scope's member-walk
+    // registry. Declared BEFORE `scope` so it outlives the scope's borrow
+    // (drop order is reverse-declaration).
     let entity_env = ModuleEnv::of(
         OwnDefinitions::none(module).with_templates(compiled_templates),
         prelude.tier_env.tier(),
@@ -884,7 +882,7 @@ pub(crate) fn compile_entity(
     let mut scope = CompilationScope::new(entity_name, &entity_env, prelude.provider);
     scope.set_unit_registry(unit_registry);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&entity_template_registry);
+    scope.set_template_registry(entity_env.ctor_view());
     scope.mark_pending_stubs(calls);
 
     // The trait contracts of the module's scope: the trait member index for
@@ -1116,7 +1114,7 @@ pub(crate) fn compile_entity(
             rctx: entity_ctx,
             assoc_type_scope: &assoc_type_scope,
             declared_assoc_names: &declared_assoc_names,
-            entity_template_registry: &entity_template_registry,
+            entity_template_registry: entity_env.ctor_view(),
             trait_registry,
         },
         diagnostics,

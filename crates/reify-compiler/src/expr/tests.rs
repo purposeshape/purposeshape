@@ -412,6 +412,21 @@ fn sct_template(
     }
 }
 
+/// A module env whose constructor view is `registry`: what the constructor
+/// role of a hand-built scope reads (#11488).
+struct RegistryEnv<'r>(&'r std::collections::HashMap<String, &'r crate::types::TopologyTemplate>);
+
+impl crate::scope::module_env_view::ModuleEnvView for RegistryEnv<'_> {
+    fn path(&self) -> &reify_core::ModulePath {
+        static PATH: reify_core::ModulePath = reify_core::ModulePath(Vec::new());
+        &PATH
+    }
+
+    fn constructor(&self, name: &str) -> Option<&crate::types::TopologyTemplate> {
+        self.0.get(name).copied()
+    }
+}
+
 fn call_expr(name: &str, args: Vec<reify_ast::Expr>) -> reify_ast::Expr {
     let n = args.len();
     reify_ast::Expr {
@@ -461,7 +476,8 @@ fn structure_def_zero_arg_call_lowers_to_ctor() {
         std::collections::HashMap::new();
     registry.insert("Steel_AISI_1045".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::unbound("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -515,7 +531,8 @@ fn structure_def_positional_args_bind_in_declaration_order() {
         std::collections::HashMap::new();
     registry.insert("PointLoad".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::unbound("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -572,7 +589,8 @@ fn structure_def_ctor_call_carries_source_span() {
         std::collections::HashMap::new();
     registry.insert("FixedSupport".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::unbound("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -1117,7 +1135,8 @@ fn structure_def_with_let_cells_lowering_emits_lets_in_ctor() {
     let mut registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
     registry.insert("DimTol".to_string(), &tmpl);
-    let mut scope = CompilationScope::unbound("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 

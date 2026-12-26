@@ -16,20 +16,48 @@ use std::collections::{BTreeSet, HashMap};
 
 use reify_compiler::{
     CompilationScope, CompiledModule, CompiledSourceUnit, ElementBinder, ElementStanding,
-    EmptyModuleEnv, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, NoModules,
-    ReferenceRead, ReferenceRoot, RequestArgument, ResolvedSub, SourceStep, SourceUnitNames,
-    SourceUnitSpec, StructuralQuery, TopologyTemplate,
+    EmptyModuleEnv, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, ModuleEnvView,
+    NoModules, ReferenceRead, ReferenceRoot, RequestArgument, ResolvedSub, SourceStep,
+    SourceUnitNames, SourceUnitSpec, StructuralQuery, TopologyTemplate,
 };
 use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
+/// The empty module path the scopes built here name.
+static PATH: ModulePath = ModulePath(Vec::new());
+
 /// A scope for `name` over the empty env of the empty module path and a
-/// provider that holds no module: the scopes here resolve their constructors
-/// through the template registry they are handed.
+/// provider that holds no module: it binds no constructor.
 fn bare_scope(name: &str) -> CompilationScope<'static> {
-    static PATH: ModulePath = ModulePath(Vec::new());
     static ENV: EmptyModuleEnv<'static> = EmptyModuleEnv::at(&PATH);
     CompilationScope::new(name, &ENV, &NoModules)
+}
+
+/// A module env whose constructor view is a hand-built registry, as a
+/// definition scope's constructor role reads its module's (#11488).
+struct RegistryEnv<'r>(&'r HashMap<String, &'r TopologyTemplate>);
+
+impl ModuleEnvView for RegistryEnv<'_> {
+    fn path(&self) -> &ModulePath {
+        &PATH
+    }
+
+    fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
+        self.0.get(name).copied()
+    }
+}
+
+/// A scope for `name` whose constructor role and member walk both read
+/// `registry`. The env is leaked so the scope can borrow it for `'a`: one
+/// small allocation per test scope.
+fn registry_scope<'a>(
+    name: &str,
+    registry: &'a HashMap<String, &'a TopologyTemplate>,
+) -> CompilationScope<'a> {
+    let env: &'a RegistryEnv<'a> = Box::leak(Box::new(RegistryEnv(registry)));
+    let mut scope = CompilationScope::new(name, env, &NoModules);
+    scope.set_template_registry(registry);
+    scope
 }
 
 /// Parse `text` as one expression, by wrapping it in a throwaway definition.
@@ -96,9 +124,8 @@ fn definition_scope<'a>(
     name: &str,
 ) -> CompilationScope<'a> {
     let own = template(module, name);
-    let mut scope = bare_scope(name);
+    let mut scope = registry_scope(name, registry);
     scope.is_entity_scope = true;
-    scope.set_template_registry(registry);
     for cell in own
         .value_cells
         .iter()
@@ -1980,8 +2007,7 @@ purpose thin(subject : Structure, limit : Length) {
 /// purpose's value parameter and `let` are its own cells; its subjects are
 /// none, and are named by the mode instead (PRD D10(e), readings B5).
 fn purpose_scope<'a>(registry: &'a HashMap<String, &'a TopologyTemplate>) -> CompilationScope<'a> {
-    let mut scope = bare_scope("thin");
-    scope.set_template_registry(registry);
+    let mut scope = registry_scope("thin", registry);
     let length = Type::length();
     scope.register("limit", length.clone());
     scope.register("margin", length.clone());

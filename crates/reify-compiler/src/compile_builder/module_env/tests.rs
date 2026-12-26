@@ -421,8 +421,13 @@ fn a_tier_env_binds_only_the_tier() {
         Some(&DefRef::new(f.parts.path.clone(), "S"))
     );
 
-    // A growing local slice overlays the tier's ctor view.
-    let over = env.tier_ctor_view_over(&f.main.templates);
+    // An in-progress env, the templates compiled so far over the tier,
+    // overlays them on the tier's ctor view.
+    let in_progress = ModuleEnv::of(
+        OwnDefinitions::none(&f.main.path).with_templates(&f.main.templates),
+        env.tier(),
+    );
+    let over = in_progress.ctor_view();
     assert!(std::ptr::eq(over["L"], &f.main.templates[0]));
     assert_eq!(over["S"].module, f.parts.path);
 }

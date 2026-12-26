@@ -19,7 +19,7 @@ use crate::functions::{check_field_composition_types, collect_composed_field_dep
 use crate::scc;
 use crate::termination::check_recursive_termination;
 use crate::traits::compile_purpose;
-use crate::types::{CompiledFieldSource, CompiledModule, CompiledPurpose, TopologyTemplate};
+use crate::types::{CompiledFieldSource, CompiledModule, CompiledPurpose};
 
 /// The `E_OBJECTIVE_INERT` pass (DIC γ, task #5417). Its own module because it
 /// is one self-contained decision with a large proof obligation list and a unit
@@ -270,13 +270,9 @@ pub(crate) fn phase_purposes(
     parsed: &ParsedModule,
     envs: &ModuleEnvs<'_>,
 ) -> Vec<CompiledPurpose> {
-    let purpose_template_registry: HashMap<String, &TopologyTemplate> = ctx
-        .templates
-        .iter()
-        .map(|t: &TopologyTemplate| (t.name.clone(), t))
-        .collect();
     // Every template of the module and no tier: a purpose sees no prelude
-    // template.
+    // template. Its ctor view is both the purpose scope's constructor role and
+    // its member-walk registry.
     let purpose_env = ModuleEnv::of(
         OwnDefinitions::none(&ctx.module).with_templates(&ctx.templates),
         &[],
@@ -289,7 +285,7 @@ pub(crate) fn phase_purposes(
                 purpose_def,
                 &ctx.resolution_enums,
                 &ctx.resolution_functions,
-                &purpose_template_registry,
+                purpose_env.ctor_view(),
                 &ctx.unit_registry,
                 &purpose_env,
                 envs,

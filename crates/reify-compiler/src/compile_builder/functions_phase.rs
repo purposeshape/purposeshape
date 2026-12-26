@@ -200,8 +200,8 @@ impl<'a> SourceOrderFnEnv<'a> {
     /// `entities_phase::phase_entities`, in source order, so `calls_above` and
     /// `templates_so_far` hold only what is declared ABOVE this fn:
     ///
-    /// * constructors resolve against the prelude ctor view overlaid by
-    ///   `templates_so_far` ([`ModuleEnv::tier_ctor_view_over`]), so a fn
+    /// * constructors resolve against the ctor view of the env over
+    ///   `templates_so_far` and the tier ([`ModuleEnv::ctor_view`]), so a fn
     ///   body may construct a same-module structure declared above it and get
     ///   that structure's authoritative template — the same
     ///   no-forward-reference rule `compile_entity` obeys for entity → entity
@@ -213,7 +213,7 @@ impl<'a> SourceOrderFnEnv<'a> {
     ///   `templates_so_far` — those declared BELOW this fn — draw
     ///   `StructureDeclaredAfterFunction` rather than a silent fallback.
     ///
-    /// The overlay and the declared-below set are per fn because both derive
+    /// The env and the declared-below set are per fn because both derive
     /// from `templates_so_far`, which the caller pushes to between fns.
     ///
     /// Signature-level diagnostics are NOT emitted here — [`phase_fn_signatures`]
@@ -229,9 +229,9 @@ impl<'a> SourceOrderFnEnv<'a> {
         templates_so_far: &[TopologyTemplate],
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<CompiledFunction> {
-        let template_registry = self.tier_env.tier_ctor_view_over(templates_so_far);
         // The fn body's env: the templates compiled before its slot over the
-        // tier.
+        // tier. Its ctor view is both the body's constructor role and its
+        // member-walk registry.
         let fn_env = ModuleEnv::of(
             OwnDefinitions::none(self.module).with_templates(templates_so_far),
             self.tier_env.tier(),
@@ -242,7 +242,7 @@ impl<'a> SourceOrderFnEnv<'a> {
             // Never holds a pending stub: fns above are real, fns below are
             // #5371's forward references.
             calls: CallTable::complete(calls_above.functions()),
-            template_registry: Some(&template_registry),
+            template_registry: Some(fn_env.ctor_view()),
             unavailable_local_template_names: Some(&declared_below),
             declared_callable_names: &self.declared_callable_names,
             unit_registry: self.unit_registry,
@@ -330,7 +330,8 @@ mod early_default_recheck {
             "early-default commit rule violated (PRD stdlib-namespace D-8): the defaults \
              `phase_fn_param_defaults` committed as `Compiled` for fn `{}` differ from the \
              unified recompile at {param}\n  early:   {}\n  unified: {}\n\
-             Look for a `scope.template_registry` read in expr.rs that runs before \
+             Look for a constructor-role or `scope.template_registry` read in expr.rs that \
+             runs before \
              `later_declared_structure_error`.",
             fn_def.name,
             describe_slot(early_fingerprints.get(slot)),
