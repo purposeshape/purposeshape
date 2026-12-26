@@ -49,6 +49,13 @@
 //!   11 mm and `t` is 7 mm; with `==` not judged it ends at 12 mm, and the
 //!   definition answers 7.5 mm (recorded in the plan, 5.7, "Where the finder
 //!   differs from 2.2's stretch", for gate θ₁).
+//! - "an objective under a guard that is always false" (1, "Link": "A link
+//!   that is absent is no link", ruled 2026-12-10): `minimize x * y where
+//!   on` in a sub whose `on` is false, with `x` and `y` fed by `a` and `b`.
+//!   The term is absent under every candidate and no unknown can affect its
+//!   guard. The reference still ties `a` and `b` into one part, so `a`,
+//!   which has no value that fits, takes `b`'s value away; the definition
+//!   answers two parts, `b` decided at 1.
 
 use crate::case::Case;
 use crate::design::Literal::{Int, Mm};

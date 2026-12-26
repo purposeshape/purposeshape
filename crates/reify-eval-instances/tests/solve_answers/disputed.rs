@@ -1,8 +1,10 @@
 //! One ignored test per question on which the reference and the judge
 //! disagree, each walking its case of `families/disputed.rs`, whose head
 //! comment says what disagrees, so that each cites its own owner and is
-//! released alone. Nothing runs them until then: the offline lane's filter
-//! takes only `wider::`.
+//! released alone. Three are faults of the reference, each with its fix
+//! task; four are differences of reading that gate #11844 brings to Leo.
+//! Nothing runs them until then: the offline lane's filter takes only
+//! `wider::`.
 
 use crate::case::Case;
 use crate::families::disputed;
@@ -13,13 +15,13 @@ fn walked(case: Case) {
 }
 
 #[test]
-#[ignore = "blocked on #11844 — the outer answer is what the first trial that showed nothing showed: an inner none found or an inner failure, by the order of candidates (reading 2)"]
+#[ignore = "blocked on #13046 — the outer answer is what the first trial that showed nothing showed: an inner none found or an inner failure, by the order of candidates"]
 fn the_answer_changes_with_which_nothing_is_tried_first() {
     walked(disputed::two_different_nothings());
 }
 
 #[test]
-#[ignore = "blocked on #11844 — the reference tries the default's midpoint for fit only and decides 1 mm, which the `==` comparison puts below the listed 0 and 2 mm (readings 13, 18)"]
+#[ignore = "blocked on #13047 — the reference tries the default's midpoint for fit only and decides 1 mm, which the `==` comparison puts below the listed 0 and 2 mm"]
 fn a_middle_tried_for_fit_alone_loses_to_a_listed_value() {
     walked(disputed::a_middle_that_fits_but_misses_the_equality());
 }
@@ -49,7 +51,7 @@ fn an_equality_ends_a_stretch() {
 }
 
 #[test]
-#[ignore = "blocked on #11844 — an objective term under a guard fixed false is absent, so no link (1, \"Link\", ruled 2026-12-10), yet the reference ties the two unknowns it reads into one part"]
+#[ignore = "blocked on #13048 — an objective term under a guard fixed false is absent, so no link (1, \"Link\", ruled 2026-12-10), yet the reference ties the two unknowns it reads into one part"]
 fn an_absent_objective_still_ties() {
     walked(disputed::an_objective_under_a_guard_that_is_always_false());
 }
