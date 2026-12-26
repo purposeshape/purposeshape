@@ -234,7 +234,7 @@ running `tests/infra/test_verify_throughput.sh` green with the sentinel
 UNBUMPED rather than by asserting it. The narrower new coverage lives where it
 can be counted directly: `(b15)` in
 `tests/infra/test_verify_gui_feature_test_pass.sh` and scenario `GV-7`
-in `tests/infra/test_verify_scope.sh` count the gui-feature pass itself rather
+in `tests/infra/test_verify_scope_gui_vitest.sh` count the gui-feature pass itself rather
 than whole-plan non-comment lines._
 
 _Counts bumped 2026-08-01 (task 5629): added

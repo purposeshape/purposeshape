@@ -539,7 +539,7 @@ assert "ACTIVATION: REIFY_RELEASE_DELTA_SKIP value is exactly \"1\" (genuinely a
 #   plan-build time (verify.sh:1160-1178); its decision is frozen into the
 #   PLAN before any plan line runs. Without containment the ambient knob
 #   leaks into run_all.sh's pool, where members that re-assert
-#   DF_VERIFY_ROLE=merge inline (test_verify_scope.sh MG-B5,
+#   DF_VERIFY_ROLE=merge inline (test_verify_scope_narrowing.sh MG-B5,
 #   test_verify_role_prio.sh C1, the occt/release/semaphore plan-shape
 #   meta-tests) would inherit knob=1 and see the release pass wrongly
 #   suppressed on a delta-clean fixture — merge gate RED on every

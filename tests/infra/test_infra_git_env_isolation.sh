@@ -471,7 +471,7 @@ source "$SCRIPT_DIR/plan_capture_lib.sh"
 # --print-plan inside.
 #
 # `cp -R scripts` rather than the hand-maintained per-lib copy list the older
-# --print-plan sandboxes use (test_verify_scope.sh's make_fixture and siblings):
+# --print-plan sandboxes use (verify_scope_fixture_lib.sh's make_fixture and siblings):
 # copying the WHOLE directory is immune to source-closure drift by construction,
 # so this fixture needs no assert_source_closure_copied preflight and cannot
 # become the copy-list-drift class (tasks 4525/4626/4625) that preflight exists

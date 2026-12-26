@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # run-all-bucket: pool
-# Infrastructure test for task 8476: the source mode of test_verify_scope.sh.
+# Infrastructure test for task 8476: the source contract of
+# verify_scope_fixture_lib.sh, the helper library of the test_verify_scope*.sh
+# members.
 #
 # This wrapper is the member run_all.sh actually discovers (it globs
 # test_*.sh only); the assertions live in the sibling .py. Guards that
-# sourcing test_verify_scope.sh defines every helper and runs no scenario, and
-# that running it directly still reclaims its fixtures on exit.
+# sourcing the lib defines every helper and builds nothing, that each helper
+# refuses a fixture it was not handed by a constructor, and that running the
+# scope suite directly still reclaims its fixtures on exit.
 
 set -euo pipefail
 

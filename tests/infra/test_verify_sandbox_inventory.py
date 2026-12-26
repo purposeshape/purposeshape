@@ -89,6 +89,10 @@ PLAN_ROLE = "merge"
 # copy_verify_sandbox.
 SANDBOX_BUILDER_SUITES = (
     "tests/infra/test_verify_scope.sh",
+    "tests/infra/test_verify_scope_branch.sh",
+    "tests/infra/test_verify_scope_narrowing.sh",
+    "tests/infra/test_verify_scope_infra_map.sh",
+    "tests/infra/test_verify_scope_gui_vitest.sh",
     "tests/infra/test_verify_throughput.sh",
     "tests/infra/test_scope_boundary.sh",
     "tests/infra/test_verify_release_delta_skip.sh",

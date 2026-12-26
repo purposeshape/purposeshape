@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """
-test_verify_scope_source_mode.py — stdlib unittest for the SOURCE MODE of
-tests/infra/test_verify_scope.sh.
+test_verify_scope_source_mode.py — stdlib unittest for the source contract of
+tests/infra/verify_scope_fixture_lib.sh, the helper library of the
+test_verify_scope*.sh members.
 
 Discovered through the thin wrapper tests/infra/test_verify_scope_source_mode.sh
-(run_all.sh globs `test_*.sh` only). Sourcing the suite must define every
-function it declares and return before the first scenario: no banner, no
-fixture, no EXIT trap. Run directly, it must still install the EXIT trap that
-reclaims its fixtures. The suite is driven as a black box through
+(run_all.sh globs `test_*.sh` only). Sourcing the lib must define every function
+it declares, initialise its capture slots (_TMPDIRS, PLAN_OUT,
+PLAN_OUT_NARROW_TC) and export REIFY_RELEASE_DELTA_SKIP=0. It must print
+nothing, build no fixture, install no EXIT trap and leave the caller's shell
+options unchanged. Every fixture consumer takes its fixture
+directory as its first argument and refuses one its constructor did not build in
+this shell. The scenario files (SCENARIO_FILES) declare no function, so the lib
+stays the one home of helpers; run directly, each must still install the EXIT
+trap that reclaims its fixtures. Both are driven as black boxes through
 `bash -c 'source ...'` or `bash <suite>`; every value reaches bash through the
 environment, never by interpolation into the -c text (a sourced file also
 inherits the caller's positionals, so they are no channel either).
@@ -21,7 +27,17 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUITE = REPO_ROOT / "tests" / "infra" / "test_verify_scope.sh"
+LIB = REPO_ROOT / "tests" / "infra" / "verify_scope_fixture_lib.sh"
+SCENARIO_FILES = tuple(
+    REPO_ROOT / "tests" / "infra" / name
+    for name in (
+        "test_verify_scope.sh",
+        "test_verify_scope_branch.sh",
+        "test_verify_scope_narrowing.sh",
+        "test_verify_scope_infra_map.sh",
+        "test_verify_scope_gui_vitest.sh",
+    )
+)
 
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -30,7 +46,10 @@ FUNC_DEF = re.compile(
     re.M,
 )
 
-DOCS_ONLY_CLASSIFICATION = "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"
+HEADER_LABELS = {
+    "plan": "# verify.sh plan — ",
+    "scope": "# scope decision — ",
+}
 
 SOURCE_MODE_RETURN = 'if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi\n'
 
@@ -45,14 +64,25 @@ def declared_functions(path):
 
 
 def refusal_line(helper):
-    """The line _require_fixture prints when `helper` itself refuses its fixture variable."""
+    """The line _require_fixture prints when `helper` itself refuses its fixture value."""
     return re.compile(
-        rf"^{re.escape(helper)}: \${NAME} {re.escape(REFUSAL_PHRASE)} ",
+        rf"^{re.escape(helper)}: '[^'\n]*' {re.escape(REFUSAL_PHRASE)}; build one with ",
         re.M,
     )
 
 
-def child_env(tmpdir, target=SUITE, extra_env=None):
+def header_fields(stdout, kind):
+    """NAME -> value for the first `kind` header line of a --print-plan dump, or None."""
+    label = HEADER_LABELS[kind]
+    for line in stdout.splitlines():
+        if line.startswith(label):
+            return dict(
+                token.split("=", 1) for token in line[len(label):].split() if "=" in token
+            )
+    return None
+
+
+def child_env(tmpdir, target=LIB, extra_env=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["TMPDIR"] = str(tmpdir)
     env["_SM_TARGET"] = str(target)
@@ -88,9 +118,9 @@ class SourcedSuiteTestCase(unittest.TestCase):
         self.tmpdir = self.make_tmpdir()
         self.cwd = self.make_tmpdir()
 
-    def source_suite(self, snippet, *, cwd=None, extra_env=None):
+    def source_lib(self, snippet, *, cwd=None, extra_env=None):
         return run_sourced(
-            SUITE, snippet, cwd=cwd or self.cwd, tmpdir=self.tmpdir, extra_env=extra_env
+            LIB, snippet, cwd=cwd or self.cwd, tmpdir=self.tmpdir, extra_env=extra_env
         )
 
     def describe(self, proc):
@@ -109,9 +139,10 @@ class SourcedSuiteTestCase(unittest.TestCase):
 
 class SourceModeContractTest(SourcedSuiteTestCase):
     def test_sourcing_returns_control_and_runs_no_scenario(self):
-        proc = self.source_suite("printf 'RETURNED\\n'")
+        proc = self.source_lib("printf 'RETURNED\\n'")
         self.assertEqual(proc.returncode, 0, self.describe(proc))
         self.assertEqual(proc.stdout, "RETURNED\n", self.describe(proc))
+        self.assertEqual(proc.stderr, "", self.describe(proc))
         self.assertEqual(
             sorted(p.name for p in self.tmpdir.iterdir()),
             [],
@@ -119,7 +150,7 @@ class SourceModeContractTest(SourcedSuiteTestCase):
         )
 
     def test_sourcing_installs_no_exit_trap(self):
-        proc = self.source_suite("make_fixture FIX; printf 'FIXTURE=%s\\n' \"$FIX\"")
+        proc = self.source_lib("make_fixture FIX; printf 'FIXTURE=%s\\n' \"$FIX\"")
         self.assertEqual(proc.returncode, 0, self.describe(proc))
         fixture = fixture_path(proc.stdout)
         self.assertIsNotNone(fixture, self.describe(proc))
@@ -129,35 +160,74 @@ class SourceModeContractTest(SourcedSuiteTestCase):
             "the fixture was reclaimed when bash exited: sourcing installed an EXIT trap",
         )
 
-        proc = self.source_suite(
+        proc = self.source_lib(
             "make_fixture FIX; cleanup; [ ! -e \"$FIX\" ] && printf 'RECLAIMED\\n'"
         )
         self.assertIn("RECLAIMED", proc.stdout, self.describe(proc))
 
+    def assert_docs_only(self, proc):
+        scope = header_fields(proc.stdout, "scope")
+        self.assertIsNotNone(scope, f"no scope decision line\n{self.describe(proc)}")
+        for name in ("RUN_RUST", "RUN_GUI", "RUN_OCCT_GATE"):
+            self.assertEqual(scope.get(name), "0", f"{name}\n{self.describe(proc)}")
+
     def test_sourced_helpers_capture_plans_from_any_cwd(self):
         with self.subTest(scope="staged"):
-            proc = self.source_suite(
-                "make_fixture FIX; plan_for staged docs/note.md; printf '%s\\n' \"$PLAN_OUT\""
-            )
-            self.assertIn(DOCS_ONLY_CLASSIFICATION, proc.stdout, self.describe(proc))
-        with self.subTest(scope="branch"):
-            proc = self.source_suite(
-                "make_branch_fixture FIX_B; plan_for_branch docs/note.md; "
+            proc = self.source_lib(
+                "make_fixture FIX; plan_for \"$FIX\" staged docs/note.md; "
                 "printf '%s\\n' \"$PLAN_OUT\""
             )
-            self.assertIn("scope=branch", proc.stdout, self.describe(proc))
-            self.assertIn(DOCS_ONLY_CLASSIFICATION, proc.stdout, self.describe(proc))
+            self.assert_docs_only(proc)
+        with self.subTest(scope="branch"):
+            proc = self.source_lib(
+                "make_branch_fixture FIX_B; plan_for_branch \"$FIX_B\" docs/note.md; "
+                "printf '%s\\n' \"$PLAN_OUT\""
+            )
+            plan = header_fields(proc.stdout, "plan")
+            self.assertIsNotNone(plan, f"no plan header line\n{self.describe(proc)}")
+            self.assertEqual(plan.get("scope"), "branch", self.describe(proc))
+            self.assert_docs_only(proc)
+
+    def test_sourcing_leaves_shell_options_unchanged(self):
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                '_sm_before="$(set +o; shopt -p)"\n'
+                'source "$_SM_TARGET"\n'
+                '_sm_after="$(set +o; shopt -p)"\n'
+                '[ "$_sm_before" = "$_sm_after" ] && printf \'UNCHANGED\\n\' && exit 0\n'
+                'diff <(printf \'%s\\n\' "$_sm_before") <(printf \'%s\\n\' "$_sm_after")\n'
+                "exit 1\n",
+            ],
+            cwd=self.cwd,
+            env=child_env(self.tmpdir),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, self.describe(proc))
+        self.assertEqual(proc.stdout, "UNCHANGED\n", self.describe(proc))
+        self.assertEqual(proc.stderr, "", self.describe(proc))
+
+    def test_sourcing_neutralises_the_release_delta_knob(self):
+        proc = self.source_lib(
+            "printf 'KNOB=%s\\n' \"$REIFY_RELEASE_DELTA_SKIP\"",
+            extra_env={"REIFY_RELEASE_DELTA_SKIP": "1"},
+        )
+        self.assertEqual(proc.returncode, 0, self.describe(proc))
+        self.assertEqual(proc.stdout, "KNOB=0\n", self.describe(proc))
 
     def test_every_declared_function_is_defined_after_sourcing(self):
-        declared = declared_functions(SUITE)
+        declared = declared_functions(LIB)
         self.assertIn("make_fixture", declared)
         self.assertIn("plan_for_branch", declared)
-        unreachable = self.unreachable_after_source(SUITE)
+        unreachable = self.unreachable_after_source(LIB)
         self.assertEqual(
             unreachable,
             set(),
-            f"{sorted(unreachable)} are declared in {SUITE.name} but not defined "
-            "after `source`: define them above the source-mode return",
+            f"{sorted(unreachable)} are declared in {LIB.name} but not defined "
+            "after `source`",
         )
 
     def test_declared_functions_reads_every_definition_form(self):
@@ -201,21 +271,28 @@ class SourceModeContractTest(SourcedSuiteTestCase):
 
 
 class ExecutedModeTest(SourcedSuiteTestCase):
-    """Run directly, the suite must still reclaim its fixtures through its EXIT trap."""
+    """Run directly, each scenario file must reclaim its fixtures through its EXIT trap."""
 
     def test_executed_suite_reclaims_its_first_fixture_on_exit(self):
+        for scenario_file in SCENARIO_FILES:
+            with self.subTest(member=scenario_file.name):
+                self.assert_reclaims_first_fixture(scenario_file)
+
+    def assert_reclaims_first_fixture(self, scenario_file):
+        tmpdir = self.make_tmpdir()
         shim_dir = self.make_tmpdir()
         git_log = shim_dir / "git.log"
         failing_git = shim_dir / "git"
         failing_git.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$_SM_GIT_LOG"\nexit 1\n')
         failing_git.chmod(0o755)
         env = child_env(
-            self.tmpdir,
+            tmpdir,
+            scenario_file,
             extra_env={"PATH": f"{shim_dir}:{os.environ['PATH']}", "_SM_GIT_LOG": str(git_log)},
         )
 
         proc = subprocess.run(
-            ["bash", str(SUITE)],
+            ["bash", str(scenario_file)],
             cwd=self.cwd,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -228,18 +305,26 @@ class ExecutedModeTest(SourcedSuiteTestCase):
         git_args = git_log.read_text().splitlines()
         self.assertIn("-C", git_args, self.describe(proc))
         fixture = Path(git_args[git_args.index("-C") + 1])
-        self.assertEqual(fixture.parent, self.tmpdir, self.describe(proc))
+        self.assertEqual(fixture.parent, tmpdir, self.describe(proc))
         self.assertEqual(
-            sorted(p.name for p in self.tmpdir.iterdir()),
+            sorted(p.name for p in tmpdir.iterdir()),
             [],
-            "the executed suite exited without reclaiming its fixture: no EXIT trap ran cleanup",
+            f"{scenario_file.name} exited without reclaiming its fixture: no EXIT trap ran cleanup",
         )
+
+    def test_scenario_files_declare_no_function(self):
+        for scenario_file in SCENARIO_FILES:
+            with self.subTest(member=scenario_file.name):
+                self.assertTrue(scenario_file.is_file(), f"{scenario_file} is missing")
+                self.assertEqual(
+                    declared_functions(scenario_file),
+                    set(),
+                    f"{scenario_file.name} declares functions: helpers belong in {LIB.name}",
+                )
 
 
 class FixtureRefusalTest(SourcedSuiteTestCase):
     """A helper handed a directory no constructor built must refuse and touch nothing."""
-
-    FIXTURE_VARS = "FIX FIX_B FIX_MOD FIX_VS FIX_PGR FIX_GECR _FW_SHIM_DIR"
 
     # Every declared function outside this set is held to the refusal contract.
     FIXTURE_FREE = frozenset(
@@ -253,7 +338,6 @@ class FixtureRefusalTest(SourcedSuiteTestCase):
             "plan_lacks",
             "plan_cmdcount",
             "refute",
-            "_check_scope_header",
             "verify_pipeline_map_globs_resolve",
         }
     )
@@ -293,24 +377,21 @@ class FixtureRefusalTest(SourcedSuiteTestCase):
         )
 
     def test_every_fixture_consumer_refuses_a_directory_no_constructor_built(self):
-        declared = declared_functions(SUITE)
+        declared = declared_functions(LIB)
         self.assertEqual(
             self.FIXTURE_FREE - declared,
             set(),
-            f"FIXTURE_FREE names functions {SUITE.name} no longer declares",
+            f"FIXTURE_FREE names functions {LIB.name} no longer declares",
         )
         helpers = sorted(declared - self.FIXTURE_FREE)
-        for expected in ("plan_for", "plan_for_branch", "_plan_for_staged_shimmed"):
+        for expected in ("plan_for", "plan_for_branch", "fixture_plan", "plan_for_staged_shimmed"):
             self.assertIn(expected, helpers)
-        snippet = (
-            f"for v in {self.FIXTURE_VARS}; do printf -v \"$v\" '%s' \"$PWD\"; done; "
-            '"$_SM_HELPER" seeded.txt moved.txt seeded.txt probe-line'
-        )
+        snippet = '"$_SM_HELPER" "$PWD" seeded.txt moved.txt seeded.txt probe-line'
         for helper in helpers:
             with self.subTest(helper=helper):
                 repo = self.make_scratch_repo()
                 before = self.snapshot(repo)
-                proc = self.source_suite(
+                proc = self.source_lib(
                     snippet, cwd=repo, extra_env={"_SM_HELPER": helper}
                 )
                 failure = (
@@ -321,28 +402,28 @@ class FixtureRefusalTest(SourcedSuiteTestCase):
                 self.assertRegex(proc.stderr, refusal_line(helper), failure)
                 self.assertEqual(self.snapshot(repo), before, failure)
 
-    def test_refusal_names_the_variable_and_its_constructor(self):
+    def test_refusal_names_the_value_and_its_constructor(self):
         cases = {
-            "never-assigned": "plan_for_branch docs/probe.md",
-            "empty": 'FIX_B=""; plan_for_branch docs/probe.md',
+            "empty": 'plan_for_branch "" docs/probe.md',
+            "unbuilt-directory": 'plan_for_branch "$PWD" docs/probe.md',
         }
         for case, snippet in cases.items():
             with self.subTest(case=case):
                 repo = self.make_scratch_repo()
                 before = self.snapshot(repo)
-                proc = self.source_suite(snippet, cwd=repo)
+                proc = self.source_lib(snippet, cwd=repo)
                 self.assertNotEqual(proc.returncode, 0, self.describe(proc))
-                self.assertIn("FIX_B", proc.stderr, self.describe(proc))
-                self.assertIn("make_branch_fixture FIX_B", proc.stderr, self.describe(proc))
+                self.assertRegex(proc.stderr, refusal_line("plan_for_branch"), self.describe(proc))
+                self.assertIn("make_branch_fixture", proc.stderr, self.describe(proc))
                 self.assertEqual(self.snapshot(repo), before, self.describe(proc))
 
     def test_shimmed_helper_requires_its_shim(self):
-        proc = self.source_suite(
+        proc = self.source_lib(
             "make_fixture FIX; printf 'FIXTURE=%s\\n' \"$FIX\"; "
-            "_plan_for_staged_shimmed crates/reify-doc/src/lib.rs"
+            'plan_for_staged_shimmed "$FIX" "$PWD" crates/reify-doc/src/lib.rs'
         )
         self.assertNotEqual(proc.returncode, 0, self.describe(proc))
-        self.assertIn("_FW_SHIM_DIR", proc.stderr, self.describe(proc))
+        self.assertRegex(proc.stderr, refusal_line("plan_for_staged_shimmed"), self.describe(proc))
         self.assertIn("make_rename_diff_fail_shim", proc.stderr, self.describe(proc))
         fixture = fixture_path(proc.stdout)
         self.assertIsNotNone(fixture, self.describe(proc))

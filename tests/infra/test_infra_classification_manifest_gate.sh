@@ -68,11 +68,13 @@ assert "gate exits 0 on the real (drift-free) tree" \
 #
 # The NEGATIVE invariant — docs-only / gui-src-only diffs (RUN_RUST=0) must NOT
 # emit the gate line — is deliberately NOT re-encoded here: it is delegated to
-# and enforced by test_verify_scope.sh's existing `plan_cmdcount -eq 0`
-# assertions (docs-only + branch/docs "zero command leaves"). The RUN_RUST=1
-# gating in verify.sh preserves those: were the gate line to leak into a
-# RUN_RUST=0 plan, those counts would become non-zero and test_verify_scope.sh
-# would go RED.
+# and enforced by test_verify_scope_branch.sh's Scenario B1 `plan_cmdcount -eq 0`
+# assertion (branch/docs "zero command leaves"). The docs-only STAGED plan is
+# no longer zero commands: test_verify_scope.sh's Scenario 1 pins its two
+# cheap leaves (`plan_cmdcount -eq 2`), so a leaked gate line would red that
+# count too. The RUN_RUST=1 gating in verify.sh preserves both: were the gate
+# line to leak into a RUN_RUST=0 plan, those counts would change and the
+# scope members would go RED.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (e) verify.sh emits the gate early, before the expensive poles (plan-shape) ---"
