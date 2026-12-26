@@ -85,6 +85,30 @@ trait Solid {}
 // "watertight" geometry suitable for downstream simulation and manufacturing.
 trait Watertight : Closed + Manifold {}
 
+// ── Datum-bearing feature traits (task #5588) ───────────────────────────────
+//
+// A feature bound by one of these projects a single datum whose source surface
+// carries a radius: `let roll : CylindricalFeature = body`. Conformance is
+// verified on the feature's kernel datum bundle at resolve time, and a
+// non-conforming feature is a coded error. Usage as a `tangent` operand:
+// docs/design/geometric-relations.md §7. The names avoid the `Cylindrical` /
+// `Spherical` joint structures in kinematic.ri, which win name resolution.
+
+// The feature projects one axis.
+trait HasAxis {}
+
+// The feature projects one centre point.
+trait HasCentre {}
+
+// The feature's datum carries a radius.
+trait HasRadius {}
+
+// One cylinder axis and its radius.
+trait CylindricalFeature : HasAxis + HasRadius {}
+
+// One sphere centre and its radius.
+trait SphericalFeature : HasCentre + HasRadius {}
+
 // ── Runtime conformance helpers (tasks 2320 / 4171) ─────────────────────────
 //
 // Six monomorphic stdlib helpers query a body's runtime conformance:

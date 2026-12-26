@@ -230,6 +230,9 @@ fn energy_torque_hint(declared: &Type, found: &Type) -> Option<&'static str> {
 /// - `type_compatible(declared, &rhs.result_type)` returns false, with no literal
 ///   exemption (PRD dimensioned-construction-strictness §0.3)
 ///
+/// A datum-trait declared type (`CylindricalFeature`) instead requires a geometry
+/// feature initializer (`datum_trait_let::check_datum_trait_let`).
+///
 /// Called at the two unchecked structure let sites:
 /// 1. structure-body let (entity.rs ~1916, after `fixup_option_none_for_let`)
 /// 2. port-member let (entity.rs ~2810, after `fixup_option_none_for_let`)
@@ -251,6 +254,7 @@ fn check_let_annotation_type(
     if declared.is_error() {
         return;
     }
+    crate::datum_trait_let::check_datum_trait_let(name, declared, rhs, span, diagnostics);
     // β owns collection-literal-vs-annotation entirely (CollectionLiteralKindMismatch).
     // Skip here to prevent double-firing on e.g. `let a : Length = []`.
     // This also cleanly defers bullet-B (non-empty collection element conformance,
@@ -1931,7 +1935,14 @@ pub(crate) fn compile_entity(
                     );
                 }
 
-                let cell_type = compiled_expr.result_type.clone();
+                // A datum-trait let (task #5588) is typed as its trait, which
+                // classifies it as a relate operand; its value is the feature.
+                let cell_type = match &expected_ty {
+                    Some(declared) if reify_ir::DatumTrait::of_type(declared).is_some() => {
+                        declared.clone()
+                    }
+                    _ => compiled_expr.result_type.clone(),
+                };
                 let id = ValueCellId::new(entity_name, &let_decl.name);
 
                 // Update the scope with the inferred type
