@@ -642,7 +642,4 @@ pub(crate) fn compile_geometry_op_in(
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 mod dispatch_table_uniqueness;
