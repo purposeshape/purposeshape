@@ -108,6 +108,20 @@ fn translation(x: f64, y: f64, z: f64) -> Value {
     }
 }
 
+/// A transform that turns 45° about +z and does not translate.
+fn turn_45_degrees_about_z() -> Value {
+    let half_angle = std::f64::consts::FRAC_PI_8;
+    Value::Transform {
+        rotation: Box::new(Value::Orientation {
+            w: half_angle.cos(),
+            x: 0.0,
+            y: 0.0,
+            z: half_angle.sin(),
+        }),
+        translation: Box::new(vector(0.0, 0.0, 0.0)),
+    }
+}
+
 fn direction_x() -> Value {
     Value::Direction(UnitVec3::from_vector([1.0, 0.0, 0.0]).expect("+x is a direction"))
 }
@@ -176,6 +190,8 @@ fn mul_with_a_non_finite_result_is_undef() {
 /// apart from the arms that recurse through scalar `*` and `+`.
 #[test]
 fn mul_of_a_transform_with_a_non_finite_result_is_undef() {
+    // Turned 45° about z, (MAX, MAX, 0) has a y component of √2 · MAX.
+    assert_undef(BinOp::Mul, turn_45_degrees_about_z(), vector(MAX, MAX, 0.0));
     assert_undef(BinOp::Mul, translation(MAX, 0.0, 0.0), point(MAX, 0.0, 0.0));
     assert_undef(
         BinOp::Mul,
@@ -189,6 +205,29 @@ fn mul_with_a_finite_result_is_unchanged() {
     assert_eq!(
         eval_binop(BinOp::Mul, Value::Real(1e300), Value::Real(10.0)),
         Value::Real(1e301)
+    );
+    // A transform turns a vector and ignores its own translation.
+    assert_eq!(
+        eval_binop(
+            BinOp::Mul,
+            translation(1.0, 2.0, 3.0),
+            vector(4.0, 5.0, 6.0)
+        ),
+        vector(4.0, 5.0, 6.0)
+    );
+    // Turned 45° about z, (MAX/2, MAX/2, 0) has a y component of MAX/√2.
+    let turned = eval_binop(
+        BinOp::Mul,
+        turn_45_degrees_about_z(),
+        vector(MAX / 2.0, MAX / 2.0, 0.0),
+    );
+    let Value::Vector(components) = &turned else {
+        panic!("a finite turned vector stays a Vector, got {turned:?}");
+    };
+    let y = components[1].as_f64().expect("a Real component");
+    assert!(
+        ((y - MAX / std::f64::consts::SQRT_2) / MAX).abs() < 1e-12,
+        "turned y component {y:e}"
     );
     assert_eq!(
         eval_binop(BinOp::Mul, translation(1.0, 2.0, 3.0), point(4.0, 5.0, 6.0)),
