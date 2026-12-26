@@ -654,9 +654,20 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             line,
             unit: unit_key::of(&writer, unit),
         }),
-        Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
-            Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
-        }
+        Some(WrittenArgument::Handed {
+            line,
+            writer,
+            unit,
+            guard: Some(guard),
+        }) => guarded(
+            declared,
+            scope,
+            guard.index,
+            GuardedArgument::Handed {
+                line,
+                unit: unit_key::of(&writer, unit),
+            },
+        ),
         Some(WrittenArgument::Unknown { guard: None }) => {
             Evaluation::Cell(CellSource::WritersUnknown {
                 site: arguments.unknown_site(name),

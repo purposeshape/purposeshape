@@ -69,7 +69,7 @@ use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::port_members;
 use crate::problem::{
-    self, ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild,
+    self, ChildInstances, GuardAt, HandedRead, KeyedChild, OutsideReads, Problem, ProblemChild,
     ProblemConstraint, ProblemObjective, ProblemUnknown, UnknownAt, UnknownSort,
     declared_value_type,
 };
@@ -85,7 +85,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 17;
+    const VERSION: u32 = 18;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -113,6 +113,7 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.places.as_slice())
             + std::mem::size_of_val(out.relation.instances_below.as_slice())
             + std::mem::size_of_val(out.read_at_writer.as_slice())
+            + std::mem::size_of_val(out.read_handed.as_slice())
             + std::mem::size_of_val(out.links.as_slice())
             + std::mem::size_of_val(out.formulas.cells.as_slice())
             + std::mem::size_of_val(out.formulas.constraints.as_slice());
@@ -175,6 +176,7 @@ pub(crate) fn problem_of(
     }
     listing.problem.outside = outside(table, arguments, braces);
     listing.problem.read_at_writer = read_at_writer(arguments);
+    listing.problem.read_handed = read_handed(arguments);
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
     listing.problem.links = problem_relations::links_of(&listing.problem, table, arguments, braces);
@@ -358,7 +360,7 @@ impl Listing<'_> {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
             }
             Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
-                return Err(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments));
+                return Err(InstanceFailure::NotBuilt(Unbuilt::PathArgumentRelation));
             }
             Some(WrittenArgument::NoUnit { guard: Some(_) }) => {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
@@ -456,6 +458,26 @@ fn read_at_writer(arguments: Option<GivenArguments<'_>>) -> Vec<PathName> {
             written
                 .for_parameter(parameter)
                 .is_some_and(|argument| member_evaluation::read_at_writer(&argument))
+        })
+        .collect()
+}
+
+/// Each parameter `arguments` hand an argument down by path, in the order
+/// given, with its line's count of writers up and whether it is guarded.
+fn read_handed(arguments: Option<GivenArguments<'_>>) -> Vec<HandedRead> {
+    let Some(written) = arguments.and_then(GivenArguments::written) else {
+        return Vec::new();
+    };
+    written
+        .parameters()
+        .into_iter()
+        .filter_map(|parameter| match written.for_parameter(&parameter)? {
+            WrittenArgument::Handed { line, guard, .. } => Some(HandedRead {
+                up: written.line_up(line),
+                guarded: guard.is_some(),
+                parameter,
+            }),
+            _ => None,
         })
         .collect()
 }

@@ -156,6 +156,12 @@ impl WrittenArguments {
         }
     }
 
+    /// How many writers above the instance the braces of its handed line
+    /// `line` were written.
+    pub(crate) fn line_up(&self, line: usize) -> u32 {
+        self.handed[line].up()
+    }
+
     /// The lines the sub `sub` of the instance given these arguments
     /// receives, outermost first, each with where its bindings come from
     /// ([`handed_arguments::handed_to`]).

@@ -6,6 +6,7 @@ mod call;
 mod make;
 pub(crate) mod open;
 mod reader;
+pub(crate) mod roots;
 mod rounds;
 mod state_tests;
 #[cfg(test)]

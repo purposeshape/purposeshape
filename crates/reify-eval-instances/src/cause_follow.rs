@@ -64,7 +64,7 @@ use crate::cell_result::CellResult;
 use crate::constraint_name::{Located, PlaceName};
 use crate::core_seam::Read;
 use crate::declarations::{self, CollectionAt, MadeList};
-use crate::problem::{ChildInstances, ConstraintShape, Problem};
+use crate::problem::{ChildInstances, ConstraintShape, HandedRead, Problem};
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
@@ -1023,13 +1023,23 @@ fn needs_problem(at: &[Step], node: Node) -> bool {
 }
 
 /// Where the binding `name` of the node at `at` is, whose instance is
-/// `instance`, with the problem `problem`.
+/// `instance`, with the problem `problem`. A cell handed an argument down
+/// by path reads it at the instance its line's braces are written on, `up`
+/// writers above its instance, and `self` at the one above that: through
+/// its own instance and writer bindings where the argument is unguarded,
+/// through bindings of their own where it is guarded, whose own default
+/// reads its own instance (`problem.read_handed`).
 fn base(at: &[Step], node: Node, instance: &[Step], problem: Option<&Problem>, name: &str) -> Base {
+    let handed = match node {
+        Node::Cell | Node::MadeParameter => problem.and_then(|problem| handed_read(problem, at)),
+        Node::Verdict => None,
+    };
     match name {
-        declarations::INSTANCE => match (node, problem) {
-            (Node::Verdict, _) => Base::Below(instance.to_vec()),
-            (Node::Cell | Node::MadeParameter, None) => Base::Unplaced,
-            (Node::Cell | Node::MadeParameter, Some(problem)) => {
+        declarations::INSTANCE => match (node, problem, handed) {
+            (Node::Verdict, _, _) => Base::Below(instance.to_vec()),
+            (Node::Cell | Node::MadeParameter, None, _) => Base::Unplaced,
+            (_, Some(_), Some(read)) if !read.guarded => writers_up(instance, read.up),
+            (Node::Cell | Node::MadeParameter, Some(problem), _) => {
                 if reads_at_writer(problem, at) {
                     writer(instance)
                 } else {
@@ -1037,11 +1047,42 @@ fn base(at: &[Step], node: Node, instance: &[Step], problem: Option<&Problem>, n
                 }
             }
         },
-        declarations::WRITER => writer(instance),
+        declarations::WRITER => match handed {
+            Some(read) if !read.guarded => writers_up(instance, read.up + 1),
+            _ => writer(instance),
+        },
+        declarations::ARGUMENT_INSTANCE => match handed {
+            Some(read) => writers_up(instance, read.up),
+            None => Base::Unplaced,
+        },
+        declarations::ARGUMENT_WRITER => match handed {
+            Some(read) => writers_up(instance, read.up + 1),
+            None => Base::Unplaced,
+        },
         declarations::ELEMENT => element(at, instance, problem),
         declarations::PLACE => Base::Below(at.to_vec()),
         _ => Base::Unplaced,
     }
+}
+
+/// How the cell at `at` is handed an argument down by path, where
+/// `problem` lists it as one.
+fn handed_read<'p>(problem: &'p Problem, at: &[Step]) -> Option<&'p HandedRead> {
+    let name = at.last().and_then(step_map::member_name)?;
+    problem
+        .read_handed
+        .iter()
+        .find(|read| read.parameter == name)
+}
+
+/// The instance `up` writers above the instance at `instance`, each the
+/// writer of the one below it ([`writer`]).
+fn writers_up(instance: &[Step], up: u32) -> Base {
+    (0..up).try_fold(Base::Below(instance.to_vec()), |at, _| match at {
+        Base::Below(at) => Ok(writer(&at)),
+        Base::Outside | Base::Unplaced => Err(at),
+    })
+    .unwrap_or_else(|stopped| stopped)
 }
 
 /// Whether the cell at `at` is a parameter `problem` lists as given a

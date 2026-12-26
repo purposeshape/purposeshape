@@ -55,6 +55,18 @@ pub(crate) const HANDED_INSTANCE: &str = "handed_instance";
 /// `self` in the line's units names; bound per line beside
 /// [`HANDED_INSTANCE`].
 pub(crate) const HANDED_WRITER: &str = "handed_writer";
+/// The instance a guarded argument handed down by path is read at, its
+/// line's [`HANDED_INSTANCE`] passed on: bound only on a cell given one,
+/// whose own default still reads its own [`INSTANCE`]
+/// ([`crate::adapter::roots::Roots`]).
+pub(crate) const ARGUMENT_INSTANCE: &str = "argument_instance";
+/// The writer a guarded argument handed down by path reads `self` at, its
+/// line's [`HANDED_WRITER`] passed on, beside [`ARGUMENT_INSTANCE`].
+pub(crate) const ARGUMENT_WRITER: &str = "argument_writer";
+/// The line of the guarded argument handed down by path a cell is given, a
+/// constant bound only on such a cell: it reads its argument's guard and
+/// unit through [`ARGUMENT_INSTANCE`] and [`ARGUMENT_WRITER`].
+pub(crate) const ARGUMENT_LINE: &str = "argument_line";
 /// The element a forall block's constraint is about, which its unit's
 /// variable names.
 pub(crate) const ELEMENT: &str = "element";
@@ -348,6 +360,10 @@ pub(crate) enum OwnDefault {
 pub(crate) enum GuardedArgument {
     /// The writer's unit at this key, read as `Braces` reads it.
     Unit(InputKey),
+    /// An argument handed down by path on the instance's line `line`: the
+    /// line's writer's unit at `unit`, read as `Handed` reads it, under a
+    /// guard of the instance the line's braces are written on.
+    Handed { line: usize, unit: InputKey },
     /// The unknown of the writer at this site, as `WritersUnknown` reads it.
     WritersUnknown(AutoSite),
 }
@@ -656,6 +672,20 @@ fn bound_like_a_cell(
                 GuardedArgument::Unit(unit) => {
                     guarded.bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
                 }
+                GuardedArgument::Handed { line, unit } => guarded
+                    .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
+                    .bind(
+                        ARGUMENT_LINE,
+                        Binding::Constant(Input::of(*line as u64, content_of(&(*line as u64)))),
+                    )
+                    .bind(
+                        ARGUMENT_INSTANCE,
+                        Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, *line))),
+                    )
+                    .bind(
+                        ARGUMENT_WRITER,
+                        Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, *line))),
+                    ),
                 GuardedArgument::WritersUnknown(site) => writers_unknown(guarded, site),
             };
             defaults.iter().zip(Position::each(defaults.len())).fold(
