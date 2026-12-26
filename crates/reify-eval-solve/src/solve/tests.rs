@@ -608,7 +608,7 @@ fn a_sub_still_ties_what_its_inner_solve_or_an_instance_below_it_ties() {
     let inner = "structure def Inner { param x : Int   param y : Int   let k : Int = auto   \
          constraint k >= x   constraint k >= y   constraint k <= 2 }\n\
          structure def Asm { let a : Int = auto   let b : Int = auto   \
-         sub i : Inner { x = a   y = b }   constraint a + b >= 4 }\n";
+         sub i : Inner { x = a   y = b } }\n";
     let lists = [
         ("Asm.a", ints(&[1, 2])),
         ("Asm.b", ints(&[1, 2])),
