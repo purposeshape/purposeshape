@@ -155,6 +155,7 @@ test_warm_lane_source_integrity.sh
 # AUDITED-NO-ROW test_reify_audit_pdrop.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdrop.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_plinecite.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_plinecite.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_ptodo.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_ptodo.sh, the REIFY_AUDIT_BIN default)
+# AUDITED-NO-ROW test_reify_audit_pvac.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pvac.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_reinstall.sh E2 the installer branches on and runs the host ionice (scripts/reify-audit-reinstall.sh cargo_in_source)
 # AUDITED-NO-ROW test_run_all.sh E2 runs the real verify.sh --print-plan (test_run_all.sh, "Test 5: verify.sh plan wiring"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_run_all_ambient_isolation.sh E2 runs the real verify.sh --print-plan (test_run_all_ambient_isolation.sh, "Derivation (1/4)"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)

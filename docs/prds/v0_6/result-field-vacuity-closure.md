@@ -557,6 +557,32 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    `transient_response_populated_fields_hold_the_solves_values`, through `reify_test_support::field_honesty`.
    `ForcingTimeHistory` has no Rust producer: the `.ri` ctor builds it from caller input, so it has
    no C1′ declaration.)*
+   *(Amendment 2026-12-26, task #7102: γ shipped as `reify-audit --pattern PVAC`, opt-in, reading
+   task statuses for its owner lane. Its resolutions:
+   (i) Discovery reads every `const`/`static` header typed `FieldDispositionDeclaration` or
+   `UndeclaredWrite`, path-qualified or not, in the declaration scope PDROP reads: tracked
+   `crates/<crate>/src/**/*.rs` outside `crates/reify-audit/`, outside the test paths, and outside
+   `#[cfg(test)]` items. The scope does not follow a parent's `#[cfg(test)] mod x;`. Its one
+   offender, `crates/reify-stdlib/src/disposition_test_support.rs`, whose inner `mod tests` held
+   fixture declarations, now carries `#[cfg(test)]` on that module.
+   (ii) Mode (b′) is read from the C1′-2 registry only. An admitted entry is a Low
+   `undeclared-write` naming `Structure.field` and `#owner`. An entry whose owner is terminal,
+   parked or absent is a High `undeclared-write-unowned`, a kind distinct from (c)'s
+   `owner-terminal` / `owner-parked` / `owner-absent`. An entry whose structure now declares the
+   field is a High `undeclared-write-stale`. PVAC infers no writes from source text (C3′, D3), so a
+   write with no registry entry stays the per-builder `key_set_parity` tests' to catch.
+   (iii) The (e) floor has one home, `PvacStats::is_vacuous` (no readable declaration, or no stdlib
+   structure). `pvac::check` turns it into a High run-level `scan-vacuous`, the exit path. Every run
+   prints a stdout line `reify-audit: PVAC scan: declarations=N producers=N structures=N
+   allowlisted=N undeclared-writes=N stdlib-structures=N` (D9's stats-carrying dispatch). The merge
+   gate `tests/infra/test_reify_audit_pvac.sh` re-asserts that line on the real tree (declarations,
+   producers and stdlib-structures above zero). It also checks one Low line naming `#<owner>` per
+   allowlisted field and registry entry. On 2026-12-26 that was 61 declarations, 28 producers, 37
+   structures, 61 allowlisted fields and 2 registry entries.
+   (iv) D8 is honoured: there is no baseline file, generator or freshness guard. The allowlist is
+   the declarations' own `allowlisted` sets, listed as Low `allowlist-entry` findings whether or not
+   a census is open. A live `upgrade` cite emits nothing. The gate runs with no statuses, so no
+   owner High fires there, and owner liveness is the on-demand `--pattern PVAC` run's.)*
 2. ~~Allowlist-as-baseline~~ — **pinned as D8 at decompose** (the allowlist is the baseline; no
    second ratchet file). Removed from the open set because it determines γ's same-diff
    registration obligations (ADV-γ-9).
