@@ -556,6 +556,21 @@ fn an_objective_term_in_a_sub_whose_guard_is_false_ties_nothing() {
     assert_eq!(parts_of(&solved[0]), member_parts(&[&["a", "b"]]));
 }
 
+/// The same term under a guard the owner writes `false` in `p`'s braces:
+/// what can affect the guard names `p`'s input `on`, which neither `a`
+/// nor `b` moves, so the guard is still read before the first trial, and
+/// the term ties nothing.
+#[test]
+fn an_objective_term_in_a_sub_whose_guard_its_owner_writes_false_ties_nothing() {
+    let model = sub_objective_model("param on : Bool", "on = false", "");
+    let lists = [("Asm.a", ints(&[1, 2, 3])), ("Asm.b", ints(&[1, 2, 3]))];
+    let split = answers(&model, "Asm", &lists, &["Asm/solves.a", "Asm/solves.b"]);
+    assert!(no_value_fits_word(&split[0]), "{:?}", split[0]);
+    assert_eq!(split[1], decided(Value::Int(1)));
+    let solved = solves(&model, "Asm", &lists, &["Asm.a"]);
+    assert_eq!(parts_of(&solved[0]), member_parts(&[&["a"], &["b"]]));
+}
+
 /// Specification 1, "Link" (PROPOSED: a link whose presence an unknown
 /// can affect ties every unknown that can affect it or its guard): `c`
 /// writes the guard of `Pair`'s term, so the term ties all three.
