@@ -17,11 +17,12 @@ build exactly it.
 Every shape the rule cannot reproduce exactly is refused with a ValueError
 naming the target, package or line, never guessed at, because a guess could
 silently drop or add a test: an untested lib or bin (explicit target words
-ignore `test`), a tested example or bench, a `dep/feature` required feature,
-`--features` with `--workspace`, a package that is no workspace member, a
-target word that would also build a same-named target that is no program,
-and a required-features target whose package another member enables
-features on (feature unification the table cannot see).
+ignore `test`), an example, tested or not (a default test build compiles
+every one), a tested bench, a `dep/feature` required feature, `--features`
+with `--workspace`, a package that is no workspace member, a target word
+that would also build a same-named target that is no program, and a
+required-features target whose package another member enables features on
+(feature unification the table cannot see).
 
 It holds frozen records and pure functions over a decoded `cargo metadata`
 dict, and imports nothing from the planner modules: plan.py and the two
@@ -94,7 +95,8 @@ class ProgramKind(enum.Enum):
 
 
 LIB_TARGET_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
-UNTESTABLE_TARGET_KINDS = frozenset({"example", "bench"})
+EXAMPLE_KIND = "example"
+BENCH_KIND = "bench"
 BUILD_SCRIPT_KIND = "custom-build"
 
 
@@ -261,7 +263,7 @@ def pass_programs(metadata: Mapping, selection: Selection) -> tuple[Program, ...
         for target in package["targets"]:
             program = target_program(name, target)
             if program is None:
-                _refuse_tested_untestable(name, target)
+                _refuse_default_built_non_program(name, target)
                 continue
             kind = program.kind
             target_name = target["name"]
@@ -359,17 +361,22 @@ def target_program(package: str, target: Mapping) -> Program | None:
         return Program(package, ProgramKind.BIN, target["name"])
     if "test" in kinds:
         return Program(package, ProgramKind.TEST, target["name"])
-    if kinds & UNTESTABLE_TARGET_KINDS or BUILD_SCRIPT_KIND in kinds:
+    if kinds & {EXAMPLE_KIND, BENCH_KIND, BUILD_SCRIPT_KIND}:
         return None
     raise ValueError(f"target_program: target {target['name']!r} of {package!r} has unknown kind {sorted(kinds)!r}")
 
 
-def _refuse_tested_untestable(package: str, target: Mapping) -> None:
-    """Refuse a tested example or bench: a default test run builds it, and no target word here does."""
+def _refuse_default_built_non_program(package: str, target: Mapping) -> None:
+    """Refuse what a default test build compiles that is no program: every example, and a tested bench."""
     kinds = set(target["kind"])
-    if kinds & UNTESTABLE_TARGET_KINDS and target["test"]:
+    if EXAMPLE_KIND in kinds:
         raise ValueError(
-            f"pass_programs: {'/'.join(sorted(kinds))} target {target['name']!r} of {package!r} has test = true, "
+            f"pass_programs: example target {target['name']!r} of {package!r}: a default test build compiles "
+            "every example, and no target word here does"
+        )
+    if BENCH_KIND in kinds and target["test"]:
+        raise ValueError(
+            f"pass_programs: bench target {target['name']!r} of {package!r} has test = true, "
             "and no target word here builds it"
         )
 
