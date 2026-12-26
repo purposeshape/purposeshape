@@ -7,64 +7,208 @@
 //! caller: it runs the sub-build and this derivation in one call, so no caller
 //! can separate the two or put another build between them.
 //!
+//! It also projects a datum-trait operand (`let roll : CylindricalFeature =
+//! body`, task #5588) to its feature's conforming datum and attributes, or
+//! refuses it with a typed cause.
+//!
 //! This module takes lowered `(structure, member)` datum cells and reads only
 //! the compiled module, the build's value map and the engine's kernel.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use reify_compiler::CompiledModule;
 use reify_core::ValueCellId;
 use reify_ir::datum_projection::FeatureDatumMember;
-use reify_ir::{CompiledExprKind, DatumAttrs, GeometryHandleId, Value, ValueMap};
+use reify_ir::{
+    CompiledExprKind, DatumAttrs, DatumForm, DatumTrait, GeometryHandleId, Value, ValueMap,
+};
 
 use crate::Engine;
 use crate::feature_datum::{FeatureDatumBundle, datum_to_value, feature_datum_bundle};
 
-/// The analytic attributes of each `(structure, member)` datum cell in
-/// `cells`, keyed the same way, re-derived from the realize-only sub-build
-/// that `values` came from. A cell with no attributes has no entry.
+/// What the realization learned about one operand cell.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CellOutcome {
+    /// A feature-datum projection cell's analytic attributes.
+    Attrs(DatumAttrs),
+    /// A datum-trait cell's conforming datum, which replaces the cell's raw
+    /// feature value as the operand, and its attributes.
+    Bound { datum: Value, attrs: DatumAttrs },
+    /// A datum-trait cell whose feature does not conform.
+    Refused(TraitRefusal),
+}
+
+/// Why a datum-trait operand's feature does not conform to its trait.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraitRefusal {
+    pub trait_: DatumTrait,
+    pub cause: TraitRefusalCause,
+}
+
+/// The typed cause of a [`TraitRefusal`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TraitRefusalCause {
+    /// The operand holds no realized geometry handle.
+    NoRealizedFeature,
+    /// The feature does not project exactly one datum of the trait's kind.
+    NoUniqueDatum { candidates: usize },
+    /// The unique datum comes from a form the trait does not accept, or from
+    /// no analytic form at all (`None`).
+    WrongForm(Option<DatumForm>),
+    /// The datum carries no radius.
+    NoRadius,
+}
+
+/// The cause, phrased to follow "its feature …", shared by every renderer.
+impl fmt::Display for TraitRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let datum = self.trait_.projection().as_str();
+        match self.cause {
+            TraitRefusalCause::NoRealizedFeature => f.write_str("is not a realized feature"),
+            TraitRefusalCause::NoUniqueDatum { candidates } => {
+                write!(f, "carries {candidates} {datum} datums, not exactly one")
+            }
+            TraitRefusalCause::WrongForm(Some(form)) => {
+                write!(f, "has its unique {datum} from a {form} surface")
+            }
+            TraitRefusalCause::WrongForm(None) => {
+                write!(f, "has its unique {datum} from no analytic surface")
+            }
+            TraitRefusalCause::NoRadius => write!(f, "has its unique {datum} with no radius"),
+        }
+    }
+}
+
+/// What the realization learned about each `(structure, member)` operand cell
+/// in `cells`, keyed the same way, re-derived from the realize-only sub-build
+/// that `values` came from. A cell it learned nothing about has no entry.
 ///
-/// A cell gets attributes only when its template cell is a feature-datum
-/// projection (`<receiver>.axis` / `.plane` / `.point` / `.dir`) over a
-/// realized geometry handle, and the receiver's re-derived bundle projects
-/// uniquely to the very datum the sub-build wrote. A selector receiver, an
-/// alias or a user-fn result gets none.
+/// A projection cell gets attributes only when its template cell is a
+/// feature-datum projection (`<receiver>.axis` / `.plane` / `.point` / `.dir`)
+/// over a realized geometry handle, and the receiver's re-derived bundle
+/// projects uniquely to the very datum the sub-build wrote. A selector
+/// receiver, an alias or a user-fn result gets none.
 ///
-/// Each cell is derived once, and each receiver's bundle is built once.
+/// A datum-trait cell (typed `CylindricalFeature` / `SphericalFeature`) is
+/// always bound or refused, never left out: its feature must project a unique
+/// datum of the trait's kind, of an accepted form, carrying a radius.
+///
+/// Each cell is derived once, and each feature's bundle is built once.
 pub(super) fn derive<'a>(
     cells: impl IntoIterator<Item = (&'a str, &'a str)>,
     module: &CompiledModule,
     values: &ValueMap,
     engine: &mut Engine,
-) -> HashMap<(String, String), DatumAttrs> {
-    let mut derived: HashMap<(String, String), Option<DatumAttrs>> = HashMap::new();
+) -> HashMap<(String, String), CellOutcome> {
+    let mut derived: HashMap<(String, String), Option<CellOutcome>> = HashMap::new();
     let mut bundles: HashMap<GeometryHandleId, Option<FeatureDatumBundle>> = HashMap::new();
     for (structure, member) in cells {
         let key = (structure.to_string(), member.to_string());
         if derived.contains_key(&key) {
             continue;
         }
-        let attrs = cell_attrs(structure, member, module, values, engine, &mut bundles);
-        derived.insert(key, attrs);
+        let outcome = cell_outcome(structure, member, module, values, engine, &mut bundles);
+        derived.insert(key, outcome);
     }
     derived
         .into_iter()
-        .filter_map(|(key, attrs)| Some((key, attrs?)))
+        .filter_map(|(key, outcome)| Some((key, outcome?)))
         .collect()
 }
 
-/// [`derive`] for one cell; `bundles` caches each receiver's bundle.
-fn cell_attrs(
+/// [`derive`] for one cell; `bundles` caches each feature's bundle.
+fn cell_outcome(
     structure: &str,
     member: &str,
     module: &CompiledModule,
     values: &ValueMap,
     engine: &mut Engine,
     bundles: &mut HashMap<GeometryHandleId, Option<FeatureDatumBundle>>,
-) -> Option<DatumAttrs> {
+) -> Option<CellOutcome> {
     let cell_id = ValueCellId::new(structure, member);
     let template = module.templates.iter().find(|t| t.name == structure)?;
     let cell = template.value_cells.iter().find(|c| c.id == cell_id)?;
+    if let Some(trait_) = DatumTrait::of_type(&cell.cell_type) {
+        let handle = feature_handle(values.get(&cell_id)).or_else(|| {
+            match &cell.default_expr.as_ref()?.kind {
+                CompiledExprKind::ValueRef(feature) => feature_handle(values.get(feature)),
+                _ => None,
+            }
+        });
+        let bundle = handle.and_then(|h| bundle_of(h, engine, bundles));
+        return Some(match bind(trait_, bundle) {
+            Ok((datum, attrs)) => CellOutcome::Bound { datum, attrs },
+            Err(cause) => CellOutcome::Refused(TraitRefusal { trait_, cause }),
+        });
+    }
+    projection_attrs(cell, &cell_id, values, engine, bundles).map(CellOutcome::Attrs)
+}
+
+/// The realized kernel handle a feature value holds.
+fn feature_handle(value: Option<&Value>) -> Option<GeometryHandleId> {
+    match value? {
+        Value::GeometryHandle {
+            kernel_handle: Some(handle),
+            ..
+        } => Some(*handle),
+        _ => None,
+    }
+}
+
+/// `handle`'s feature-datum bundle, built once per handle.
+fn bundle_of<'b>(
+    handle: GeometryHandleId,
+    engine: &mut Engine,
+    bundles: &'b mut HashMap<GeometryHandleId, Option<FeatureDatumBundle>>,
+) -> Option<&'b FeatureDatumBundle> {
+    bundles
+        .entry(handle)
+        .or_insert_with(|| engine.realized_feature_datum_bundle(handle))
+        .as_ref()
+}
+
+/// A datum trait's conforming datum and attributes in `bundle`, or the cause
+/// it does not conform.
+fn bind(
+    trait_: DatumTrait,
+    bundle: Option<&FeatureDatumBundle>,
+) -> Result<(Value, DatumAttrs), TraitRefusalCause> {
+    let bundle = bundle.ok_or(TraitRefusalCause::NoRealizedFeature)?;
+    let projection = trait_.projection();
+    let datum = bundle
+        .unique(projection)
+        .ok_or_else(|| TraitRefusalCause::NoUniqueDatum {
+            candidates: group_len(bundle, projection),
+        })?;
+    let attrs = datum
+        .attrs()
+        .filter(|a| trait_.accepts(a.form))
+        .ok_or(TraitRefusalCause::WrongForm(datum.attrs().map(|a| a.form)))?;
+    if attrs.radius.is_none() {
+        return Err(TraitRefusalCause::NoRadius);
+    }
+    Ok((datum_to_value(datum), attrs))
+}
+
+/// How many datums `bundle` holds for `member`.
+fn group_len(bundle: &FeatureDatumBundle, member: FeatureDatumMember) -> usize {
+    match member {
+        FeatureDatumMember::Axis => bundle.axes.len(),
+        FeatureDatumMember::Plane => bundle.planes.len(),
+        FeatureDatumMember::Point => bundle.points.len(),
+        FeatureDatumMember::Dir => bundle.directions.len(),
+    }
+}
+
+/// A feature-datum projection cell's attributes (see [`derive`]).
+fn projection_attrs(
+    cell: &reify_compiler::ValueCellDecl,
+    cell_id: &ValueCellId,
+    values: &ValueMap,
+    engine: &mut Engine,
+    bundles: &mut HashMap<GeometryHandleId, Option<FeatureDatumBundle>>,
+) -> Option<DatumAttrs> {
     let CompiledExprKind::MethodCall {
         object,
         method,
@@ -80,21 +224,11 @@ fn cell_attrs(
     let CompiledExprKind::ValueRef(receiver) = &object.kind else {
         return None;
     };
-    let Value::GeometryHandle {
-        kernel_handle: Some(handle),
-        ..
-    } = values.get(receiver)?
-    else {
-        return None;
-    };
-    let bundle = bundles
-        .entry(*handle)
-        .or_insert_with(|| engine.realized_feature_datum_bundle(*handle))
-        .as_ref()?;
-    let datum = bundle.unique(projection)?;
+    let handle = feature_handle(values.get(receiver))?;
+    let datum = bundle_of(handle, engine, bundles)?.unique(projection)?;
     // Attributes describe the datum they were derived with: a cell whose value
     // is not that datum gets none.
-    if datum_to_value(datum) != *values.get(&cell_id)? {
+    if datum_to_value(datum) != *values.get(cell_id)? {
         return None;
     }
     datum.attrs()
@@ -129,7 +263,9 @@ mod tests {
     use super::*;
     use crate::feature_datum::Datum;
 
-    const SOURCE: &str = "structure Bolt {
+    const SOURCE: &str = "import std.geometry.traits
+
+structure Bolt {
     let shank = cylinder(3mm, 20mm)
     let shank_axis : Axis = shank.axis
     let alias_axis : Axis = shank_axis

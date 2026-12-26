@@ -43,6 +43,8 @@ use crate::Engine;
 
 mod operand_attrs;
 
+pub use operand_attrs::{TraitRefusal, TraitRefusalCause};
+
 /// One `at auto` Frame unknown in a relate-solve scope.
 ///
 /// Each `at auto` sub contributes a single 6-DOF Frame unknown the relate-solve
@@ -175,11 +177,14 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
 /// its sub's OWN frame (single-shot, pose-independent): the assembly placement is
 /// applied later (step-18, `ApplyTransform`), never baked into these local datums.
 /// Each datum's analytic attributes ride beside it, never in its `Value`
-/// ([`RealizedDatums::attrs`]).
+/// ([`RealizedDatums::attrs`]). A datum-trait operand whose feature does not
+/// conform resolves to `Value::Undef` and carries its refusal
+/// ([`RealizedDatums::refusal`]).
 #[derive(Debug, Clone, Default)]
 pub struct RealizedDatums {
     operands: HashMap<(String, String), Value>,
     attrs: HashMap<(String, String), DatumAttrs>,
+    refusals: HashMap<(String, String), TraitRefusal>,
 }
 
 impl RealizedDatums {
@@ -196,6 +201,12 @@ impl RealizedDatums {
     /// the realization can re-derive.
     pub fn attrs(&self, sub: &str, member: &str) -> Option<&DatumAttrs> {
         self.attrs.get(&(sub.to_string(), member.to_string()))
+    }
+
+    /// Why `sub.member`, a datum-trait operand, does not conform to its trait,
+    /// or `None` when it is no datum-trait operand or it conforms.
+    pub fn refusal(&self, sub: &str, member: &str) -> Option<&TraitRefusal> {
+        self.refusals.get(&(sub.to_string(), member.to_string()))
     }
 
     /// The number of distinct `(sub, member)` operands realized.
@@ -386,11 +397,12 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
 }
 
 /// One realize-only sub-build of the structures a set of operands names
-/// ([`realize_operands`]): its value map, and each operand's analytic attributes
-/// re-derived from that same build, keyed `(structure, member)` like the cells.
+/// ([`realize_operands`]): its value map, and what that same build taught about
+/// each operand cell (its analytic attributes, or a datum-trait operand's bound
+/// datum or refusal), keyed `(structure, member)` like the cells.
 struct RealizedStructures {
     values: ValueMap,
-    attrs: HashMap<(String, String), DatumAttrs>,
+    outcomes: HashMap<(String, String), operand_attrs::CellOutcome>,
 }
 
 /// Realize every structure `refs` names in ONE sub-build ([`realize_structures`])
@@ -407,33 +419,48 @@ fn realize_operands(
     let cells = refs
         .iter()
         .map(|r| (r.structure.as_str(), r.member.as_str()));
-    let attrs = operand_attrs::derive(cells, module, &values, engine);
-    RealizedStructures { values, attrs }
+    let outcomes = operand_attrs::derive(cells, module, &values, engine);
+    RealizedStructures { values, outcomes }
 }
 
 /// Resolve each operand `ref` to its realized LOCAL datum from a built value map.
 /// A structure's local datum cell is keyed `ValueCellId { entity: <Struct>, member:
 /// <datum> }`; the result is re-keyed by `(sub-instance, member)` for the solve. An
-/// operand whose structure datum is absent resolves to `Value::Undef`. The
-/// attributes, keyed `(structure, member)` like the cells, are re-keyed the same way.
+/// operand whose structure datum is absent resolves to `Value::Undef`. A
+/// datum-trait operand resolves to its bound datum instead of its raw feature,
+/// or to `Value::Undef` when refused, never to the raw geometry handle. The
+/// attributes and refusals, keyed `(structure, member)` like the cells, are
+/// re-keyed the same way.
 fn resolve_operands(refs: &[OperandRef], realized: &RealizedStructures) -> RealizedDatums {
-    let mut operands = HashMap::new();
-    let mut operand_attrs = HashMap::new();
+    use operand_attrs::CellOutcome;
+    let mut resolved = RealizedDatums::default();
     for r in refs {
-        let datum = realized
-            .values
-            .get(&ValueCellId::new(&r.structure, &r.member))
-            .cloned()
-            .unwrap_or(Value::Undef);
-        operands.insert((r.sub.clone(), r.member.clone()), datum);
-        if let Some(a) = realized.attrs.get(&(r.structure.clone(), r.member.clone())) {
-            operand_attrs.insert((r.sub.clone(), r.member.clone()), *a);
-        }
+        let key = (r.sub.clone(), r.member.clone());
+        let raw = || {
+            realized
+                .values
+                .get(&ValueCellId::new(&r.structure, &r.member))
+                .cloned()
+                .unwrap_or(Value::Undef)
+        };
+        let datum = match realized.outcomes.get(&(r.structure.clone(), r.member.clone())) {
+            None => raw(),
+            Some(CellOutcome::Attrs(attrs)) => {
+                resolved.attrs.insert(key.clone(), *attrs);
+                raw()
+            }
+            Some(CellOutcome::Bound { datum, attrs }) => {
+                resolved.attrs.insert(key.clone(), *attrs);
+                datum.clone()
+            }
+            Some(CellOutcome::Refused(refusal)) => {
+                resolved.refusals.insert(key.clone(), *refusal);
+                Value::Undef
+            }
+        };
+        resolved.operands.insert(key, datum);
     }
-    RealizedDatums {
-        operands,
-        attrs: operand_attrs,
-    }
+    resolved
 }
 
 // ── Per-scope relate-solve orchestration (ζ steps 14/16/18) ──────────────────
@@ -2294,6 +2321,7 @@ mod test_fixtures {
         RealizedDatums {
             operands,
             attrs: HashMap::new(),
+            refusals: HashMap::new(),
         }
     }
 
