@@ -572,22 +572,6 @@ STUB_TREESITTER
 # tree-sitter freshness guard's ensure/check leaves are clean no-ops under a
 # stubbed cargo and never read or mutate the lane's real ./target (see the
 # rationale at the export below).
-# _path_without_canon_trampolines: $PATH less every directory whose `cargo`
-# carries canon_run.py's TRAMPOLINE_MARKER in its first bytes.
-_path_without_canon_trampolines() {
-    local _kept="" _dir
-    local IFS=:
-    for _dir in $PATH; do
-        # grep -c reads all of head's output, so no SIGPIPE reaches head under pipefail.
-        if [ -f "$_dir/cargo" ] \
-            && head -c 4096 "$_dir/cargo" 2>/dev/null | grep -c -a -F reify-canon-trampoline >/dev/null; then
-            continue
-        fi
-        _kept="${_kept:+$_kept:}$_dir"
-    done
-    printf '%s' "$_kept"
-}
-
 apply_hermetic_env() {
     local stubdir="$1"
     local lock_base="$2"
@@ -649,8 +633,23 @@ apply_hermetic_env() {
     # metadata cannot match.
     export CARGO_TARGET_DIR="$stubdir/cargo-target"
     export REIFY_CANON_HOST_CONFIG="$stubdir.no-canon-host.toml"
-    PATH="$(_path_without_canon_trampolines)"
-    export PATH
+    # PATH less every directory whose `cargo` carries canon_run.py's
+    # TRAMPOLINE_MARKER in its first bytes. Inline, not a sibling function:
+    # this helper must evaluate on its own (test_tree_sitter_freshness.sh's
+    # test_semaphore_e2e_harness_isolates_the_freshness_guard extracts just
+    # this function's body and runs it).
+    local _kept="" _dir _ifs="$IFS"
+    IFS=:
+    for _dir in $PATH; do
+        # grep -c reads all of head's output, so no SIGPIPE reaches head under pipefail.
+        if [ -f "$_dir/cargo" ] \
+            && head -c 4096 "$_dir/cargo" 2>/dev/null | grep -c -a -F reify-canon-trampoline >/dev/null; then
+            continue
+        fi
+        _kept="${_kept:+$_kept:}$_dir"
+    done
+    IFS="$_ifs"
+    export PATH="$_kept"
     export REIFY_TEST_SEMAPHORE_CONCURRENCY=1
     export REIFY_TEST_SEMAPHORE_LOCK="$lock_base"
     export REIFY_TEST_SEMAPHORE_WAIT="$wait"
