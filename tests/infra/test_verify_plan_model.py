@@ -53,6 +53,7 @@ from verify_plan_builders import (  # noqa: E402
     GUI_CRATE,
     lint_inputs,
     nextest_build,
+    region_walls,
     nextest_run,
     recording_runner,
     region_inputs,
@@ -77,6 +78,7 @@ from reify_verify import (  # noqa: E402
 from reify_verify.bashcall import BashCallError, SourcedFile  # noqa: E402
 from reify_verify.invocation import Action, Scope  # noqa: E402
 from reify_verify.nextest import (  # noqa: E402
+    TestRunner,
     ConfigOrigin,
     NextestConfig,
     PassKind,
@@ -803,6 +805,16 @@ class TestQuotedRegionRecords(unittest.TestCase):
                 )
 
 
+def walled_spec(*fields, **overrides) -> PassSpec:
+    """A PassSpec with build and list walls of its own, which every spec carries (task 12926)."""
+    return PassSpec(*fields, **{"build_wall": "45m", "list_wall": "10m", **overrides})
+
+
+def run_step(spec_: PassSpec, runner: TestRunner) -> Step:
+    """The run step of the pass `spec_` describes: the last of nextest.emit_steps."""
+    return nextest.emit_steps(spec_, runner)[-1]
+
+
 class TestPassInvariants(unittest.TestCase):
     """A recording runner runs --no-fail-fast; the gui-feature pass is never filtered nor recorded;
     a recording pass carries no guard."""
@@ -822,33 +834,33 @@ class TestPassInvariants(unittest.TestCase):
         ):
             with self.subTest(label):
                 with self.assertRaises(ValueError) as raised:
-                    PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", **extra)
+                    walled_spec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", **extra)
                 self.assertIn("gui-feature", str(raised.exception))
 
     def test_a_recording_pass_carries_no_guard(self):
         guard = gatepaths.GUI_CRATE_GUARD
         with self.assertRaises(ValueError) as raised:
-            PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", guard=guard)
+            walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", guard=guard)
         message = str(raised.exception)
         for part in ("PassSpec", f"claimed by {CONFIRM_RECORDER}", guard.setup.path):
             self.assertIn(part, message)
-        PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",), guard=guard)
+        walled_spec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",), guard=guard)
 
     def test_emitting_a_guarded_recorded_pass_is_refused_even_past_a_loosened_spec(self):
         guard = gatepaths.GUI_CRATE_GUARD
         with mock.patch.object(PassSpec, "__post_init__", lambda self: None):
-            spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", guard=guard)
+            spec = walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", guard=guard)
         with self.assertRaises(ValueError) as raised:
-            nextest.emit_pass(spec, recording_runner())
+            run_step(spec, recording_runner())
         message = str(raised.exception)
-        for part in ("emit_pass", f"claimed by {CONFIRM_RECORDER}", guard.setup.path):
+        for part in ("emit_steps", f"claimed by {CONFIRM_RECORDER}", guard.setup.path):
             self.assertIn(part, message)
 
     def test_only_a_profile_pass_records(self):
         runner = recording_runner()
-        profile = nextest.emit_pass(PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), runner)
-        gui = nextest.emit_pass(
-            PassSpec(
+        profile = run_step(walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), runner)
+        gui = run_step(
+            walled_spec(
                 PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",),
                 guard=gatepaths.GUI_CRATE_GUARD,
             ),
@@ -861,15 +873,15 @@ class TestPassInvariants(unittest.TestCase):
 
     def test_the_kind_not_the_features_names_the_phase(self):
         runner = recording_runner(confirm=None, no_fail_fast=False)
-        gui = PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m")
+        gui = walled_spec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m")
         cases = (
             (gui, runner, Phase.GUI_FEATURE_NEXTEST),
-            (PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", features=("x",)), runner, Phase.DEBUG_NEXTEST),
-            (PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), runner, Phase.RELEASE_NEXTEST),
+            (walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", features=("x",)), runner, Phase.DEBUG_NEXTEST),
+            (walled_spec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), runner, Phase.RELEASE_NEXTEST),
         )
         for spec, run_as, phase in cases:
             with self.subTest(phase=phase.value):
-                self.assertEqual(nextest.emit_pass(spec, run_as).phase, phase)
+                self.assertEqual(run_step(spec, run_as).phase, phase)
 
     def test_every_roles_region_resolves(self):
         for role in Role:
@@ -941,17 +953,17 @@ class TestDeferredFailure(unittest.TestCase):
                 self.assertIs(start.defers_failure, False)
 
     def test_a_pass_defers_exactly_when_its_runner_runs_no_fail_fast(self):
-        spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m")
-        self.assertTrue(nextest.emit_pass(spec, recording_runner()).defers_failure)
+        spec = walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m")
+        self.assertTrue(run_step(spec, recording_runner()).defers_failure)
         fail_fast = recording_runner(confirm=None, no_fail_fast=False)
-        self.assertFalse(nextest.emit_pass(spec, fail_fast).defers_failure)
+        self.assertFalse(run_step(spec, fail_fast).defers_failure)
 
     def test_the_plan_notes_each_deferring_step(self):
-        deferring = nextest.emit_pass(
-            PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()
+        deferring = run_step(
+            walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()
         )
-        plain = nextest.emit_pass(
-            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
+        plain = run_step(
+            walled_spec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
             recording_runner(confirm=None, no_fail_fast=False),
         )
         plan = self.plan((deferring, plain))
@@ -974,9 +986,9 @@ class TestRunnerArm(unittest.TestCase):
     def test_a_nextest_runner_without_a_config_refuses_to_emit_a_pass(self):
         runner = recording_runner(config=None, confirm=None, no_fail_fast=False)
         with self.assertRaises(ValueError) as raised:
-            nextest.emit_pass(PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), runner)
+            run_step(walled_spec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), runner)
         message = str(raised.exception)
-        self.assertIn("emit_pass", message)
+        self.assertIn("emit_steps", message)
         self.assertIn("config", message)
         self.assertIn("kind=profile", message)
         self.assertIn("profile=release", message)
@@ -1000,9 +1012,9 @@ class TestWallsByProfile(unittest.TestCase):
     """Each profile's test wall is one entry of a record keyed by Profile, never a per-profile field."""
 
     def test_each_profile_pass_takes_its_profiles_wall(self):
-        walls = testregion.PassWalls(
+        walls = region_walls(
             profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}),
-            build=MappingProxyType({Profile.DEBUG: "41m", Profile.RELEASE: None}),
+            build=MappingProxyType({Profile.DEBUG: "41m", Profile.RELEASE: "42m"}),
             gui_feature="31m",
         )
         region = testregion.resolve(region_inputs(Role.MERGE, walls=walls))
@@ -1018,25 +1030,31 @@ class TestWallsByProfile(unittest.TestCase):
         self.assertEqual(region.gui_feature.wall, "31m")
 
     def test_each_profile_pass_takes_its_profiles_build_wall(self):
-        walls = testregion.PassWalls(
+        """Every pass builds under a wall of its own since task 12926: the release pass and the
+        gui-feature pass included, where each formerly had none."""
+        walls = region_walls(
             profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}),
-            build=MappingProxyType({Profile.DEBUG: "41m", Profile.RELEASE: None}),
+            build=MappingProxyType({Profile.DEBUG: "41m", Profile.RELEASE: "42m"}),
             gui_feature="31m",
+            gui_feature_build="43m",
+            list="11m",
         )
         region = testregion.resolve(region_inputs(Role.MERGE, walls=walls))
         self.assertIsInstance(region, testregion.TestRegion)
-        build_walls = {spec.profile: spec.build_wall for spec in region.passes if isinstance(spec, PassSpec)}
-        self.assertEqual(build_walls, {Profile.DEBUG: "41m", Profile.RELEASE: None})
+        specs = [spec for spec in region.passes if isinstance(spec, PassSpec)]
+        self.assertEqual({spec.profile: spec.build_wall for spec in specs}, {Profile.DEBUG: "41m", Profile.RELEASE: "42m"})
+        self.assertEqual({spec.list_wall for spec in specs}, {"11m"})
         self.assertIsNotNone(region.gui_feature, "premise: merge runs the gui-feature pass")
-        self.assertIsNone(region.gui_feature.build_wall)
+        self.assertEqual((region.gui_feature.build_wall, region.gui_feature.list_wall), ("43m", "11m"))
 
     def test_the_planners_build_walls_are_the_policys(self):
         env = base_env(REIFY_VERIFY_TEST_BUILD_TIMEOUT="7m")
         for role in Role:
             role_policy = policy.ROLE_TABLE[role]
             walls, _ = build.Walls.resolve(role_policy, env)
+            release = "13h" if role is Role.OFFLINE else "60m"
             with self.subTest(role=role.value):
-                self.assertEqual(walls.build, {Profile.DEBUG: "7m", Profile.RELEASE: None})
+                self.assertEqual(walls.build, {Profile.DEBUG: "7m", Profile.RELEASE: release})
 
     def test_the_build_walls_key_every_profiles_test_wall(self):
         env = base_env()
@@ -1059,7 +1077,7 @@ class TestWallsByProfile(unittest.TestCase):
 
 class TestRolePolicyInvariants(unittest.TestCase):
     """A recording role runs --no-fail-fast, and may still run the gui-feature pass, which records nothing.
-    A role checks harness dep-info only when its debug pass covers the whole workspace."""
+    A role checks harness dep-info whether or not its debug pass covers the whole workspace."""
 
     RECORDING_ROLE = policy.ROLE_TABLE[Role.OFFLINE]
 
@@ -1072,15 +1090,13 @@ class TestRolePolicyInvariants(unittest.TestCase):
         for part in ("RolePolicy", "--no-fail-fast", "records=True", "fail_fast=True"):
             self.assertIn(part, message)
 
-    def test_the_dep_info_check_needs_a_whole_workspace_debug_pass(self):
-        """Until the check's emitter owns the refusal, a role names no left-out file, so it refuses here."""
+    def test_a_role_narrowing_its_debug_pass_checks_dep_info(self):
+        """Since task 12926 the check names the programs its debug pass left out, so a role whose debug pass
+        need not cover the workspace checks dep-info; the refusal lives where the check is built."""
         task = policy.ROLE_TABLE[Role.TASK]
         self.assertFalse(task.force_scope_all, "premise: task does not force --scope all")
-        with self.assertRaises(ValueError) as raised:
-            dataclasses.replace(task, harness_dep_info_check=True)
-        message = str(raised.exception)
-        for part in ("RolePolicy", "covers_workspace=False", "names_left_out=False"):
-            self.assertIn(part, message)
+        self.assertTrue(task.harness_dep_info_check)
+        self.assertEqual(dataclasses.replace(task, harness_dep_info_check=True), task)
 
     def test_a_partial_dep_info_check_is_refused_only_when_it_names_no_left_out_file(self):
         """Task 12926: a check over a narrower debug pass is sound once it names the programs left out."""
@@ -1439,7 +1455,7 @@ class TestCountedByInvariant(unittest.TestCase):
 class TestCountedSteps(unittest.TestCase):
     """The planner marks exactly the steps that run tests, each with the way its tests are counted.
 
-    Read off the composed plan (build.build_steps, nextest.emit_pass, testregion.steps), by phase and
+    Read off the composed plan (build.build_steps, nextest.emit_steps, testregion.steps), by phase and
     command record, so the tests survive splitting, merging or renaming an emitter.
     """
 
@@ -1465,11 +1481,11 @@ class TestCountedSteps(unittest.TestCase):
     def test_every_nextest_pass_counts_its_junit_report(self):
         fail_fast = recording_runner(confirm=None, no_fail_fast=False)
         passes = (
-            ("profile", PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), fail_fast),
-            ("recorded", PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()),
+            ("profile", walled_spec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), fail_fast),
+            ("recorded", walled_spec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()),
             (
                 "guarded gui-feature",
-                PassSpec(
+                walled_spec(
                     PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",),
                     guard=gatepaths.GUI_CRATE_GUARD,
                 ),
@@ -1478,7 +1494,7 @@ class TestCountedSteps(unittest.TestCase):
         )
         for label, spec, runner in passes:
             with self.subTest(label):
-                self.assertIs(nextest.emit_pass(spec, runner).counted_by, CountedBy.NEXTEST_JUNIT)
+                self.assertIs(run_step(spec, runner).counted_by, CountedBy.NEXTEST_JUNIT)
 
     def test_a_region_counts_its_passes_and_nothing_else(self):
         for role in Role:
@@ -1600,7 +1616,7 @@ class TestMeshWorkerPrebuild(unittest.TestCase):
         first_pass = next(i for i, step in enumerate(steps) if step.phase.nextest)
         self.assertLess(steps.index(prebuild), first_pass)
         # Immediately before the region: its first step follows the prebuild.
-        region_first = testregion.steps(self.region, after_debug_pass=())[0]
+        region_first = testregion.steps(self.region, after_debug_build=())[0]
         self.assertEqual(steps[steps.index(prebuild) + 1], region_first)
 
     def test_a_caller_supplied_mesh_worker_skips_the_prebuild(self):

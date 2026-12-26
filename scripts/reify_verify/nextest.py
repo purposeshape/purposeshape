@@ -1,13 +1,12 @@
 """nextest — the one nextest-pass emitter and the config file every pass names (PRD D1, §12).
 
-emit_pass builds every test pass, the gui-feature pass included: what varies
-per pass is its PassSpec, and what the role sets for all of them is the
-TestRunner. A spec's PassKind says which pass it is: its ledger phase, and
-whether it records failing ids for --confirm-failed. emit_build builds a
-pass's build as a step of its own, under the spec's build_wall and in its
-profile's build phase, for a spec that carries one: a profile pass whose
-profile opts in (policy.ProfilePolicy.build_wall_knob and build_phase, the
-debug profile today).
+emit_steps builds every test pass, the gui-feature pass included, as four
+steps (task 12926): naming its programs, building them, listing their tests
+and running them. What varies per pass is its PassSpec, and what the role sets
+for all of them is the TestRunner. A spec's PassKind and profile say which
+pass it is (PASS_PHASES): its name, which fixes the files its steps share
+(programs.PassFiles), the ledger phases of its build, listing and run, and
+whether it records failing ids for --confirm-failed.
 
 generate_config is the package's only call of gen-nextest-config.sh.
 nextest_config_path calls it in execute mode: the test region asks once per
@@ -20,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify import bashcall, knobs
 from reify_verify.bashcall import ScriptCall
@@ -27,12 +27,18 @@ from reify_verify.diagnostics import ERROR
 from reify_verify.gatepaths import CrateGuard
 from reify_verify.phase import Phase
 from reify_verify.plan import (
+    BUILD_PROGRAMS,
     CONFIRM_RECORDER,
+    NAME_PROGRAMS,
     ConfirmRecorded,
     CountedBy,
+    Guarded,
+    NameTestPrograms,
     NextestBuild,
     NextestFlags,
+    NextestList,
     NextestRun,
+    Packages,
     Refused,
     Selector,
     SlotFdClosed,
@@ -40,6 +46,7 @@ from reify_verify.plan import (
     StepKind,
     unquotable_knob,
 )
+from reify_verify.programs import PassFiles, PassName
 from reify_verify.policy import (
     PROFILE_TABLE,
     HeavyPartition,
@@ -154,42 +161,73 @@ class PassKind(Enum):
 
 
 @dataclass(frozen=True)
+class PassPhases:
+    """A pass's name (which fixes its files) and the ledger phases of its build, listing and run."""
+
+    name: PassName
+    build: Phase
+    list: Phase
+    run: Phase
+
+
+PASS_PHASES: Mapping[tuple[PassKind, Profile], PassPhases] = MappingProxyType(
+    {
+        (PassKind.PROFILE, Profile.DEBUG): PassPhases(
+            PassName.DEBUG, Phase.DEBUG_NEXTEST_BUILD, Phase.DEBUG_NEXTEST_LIST, Phase.DEBUG_NEXTEST
+        ),
+        (PassKind.PROFILE, Profile.RELEASE): PassPhases(
+            PassName.RELEASE, Phase.RELEASE_NEXTEST_BUILD, Phase.RELEASE_NEXTEST_LIST, Phase.RELEASE_NEXTEST
+        ),
+        (PassKind.GUI_FEATURE, Profile.DEBUG): PassPhases(
+            PassName.DEBUG_GUI,
+            Phase.GUI_FEATURE_NEXTEST_BUILD,
+            Phase.GUI_FEATURE_NEXTEST_LIST,
+            Phase.GUI_FEATURE_NEXTEST,
+        ),
+    }
+)
+
+
+@dataclass(frozen=True)
 class PassSpec:
     """What one test pass runs: the facts that vary from pass to pass.
 
-    The gui-feature pass never carries a filter: one would narrow away the
-    gui-gated tests it exists to run, nor a build wall: its one wall covers its
-    build and execution. A pass of a recording kind carries no guard;
-    _refuse_guarded_recording says why. build_wall, when set, is the wall of
-    the pass's build, which then runs as its own step ahead of the pass, so a
-    profile pass carries one only when its profile has a build phase for that
-    step to log under (policy.ProfilePolicy.build_phase).
+    wall is the run's wall, build_wall the build's and list_wall the
+    listing's: every pass builds and lists as steps of their own (task 12926),
+    so every spec carries all three. The gui-feature pass never carries a
+    filter: one would narrow away the gui-gated tests it exists to run. A pass
+    of a recording kind carries no guard; _refuse_guard_on_claimed_gate_path
+    says why.
     """
 
     kind: PassKind
     profile: Profile
     selector: Selector
     wall: str
+    build_wall: str
+    list_wall: str
     features: tuple[str, ...] = ()
     heavy: HeavyPartition = HeavyPartition.INCLUDED
     run_ignored: bool = False
     retry_ids: tuple[str, ...] = ()
     guard: CrateGuard | None = None
-    build_wall: str | None = None
 
     def __post_init__(self):
-        filtered = self.heavy is not HeavyPartition.INCLUDED or self.run_ignored or self.retry_ids
-        if self.kind is PassKind.GUI_FEATURE and (filtered or self.build_wall is not None):
+        for field in ("build_wall", "list_wall"):
+            if not isinstance(getattr(self, field), str):
+                raise ValueError(
+                    f"PassSpec: every pass builds and lists under walls of its own, so {field} is a duration "
+                    f"({field}={getattr(self, field)!r})"
+                )
+        if (self.kind, self.profile) not in PASS_PHASES:
             raise ValueError(
-                f"PassSpec: the gui-feature pass carries no filter and no build wall "
-                f"(heavy={self.heavy.value}, run_ignored={self.run_ignored}, "
-                f"retry_ids={self.retry_ids!r}, build_wall={self.build_wall!r})"
+                f"PassSpec: no {self.kind.value} pass runs the {self.profile.value} profile (PASS_PHASES)"
             )
-        if self.build_wall is not None and PROFILE_TABLE[self.profile].build_phase is None:
+        filtered = self.heavy is not HeavyPartition.INCLUDED or self.run_ignored or self.retry_ids
+        if self.kind is PassKind.GUI_FEATURE and filtered:
             raise ValueError(
-                f"PassSpec: the {self.profile.value} profile has no build phase "
-                "(policy.ProfilePolicy.build_phase), so its pass carries no build wall "
-                f"(build_wall={self.build_wall!r})"
+                f"PassSpec: the gui-feature pass carries no filter "
+                f"(heavy={self.heavy.value}, run_ignored={self.run_ignored}, retry_ids={self.retry_ids!r})"
             )
         if self.kind.records:
             _refuse_guard_on_claimed_gate_path(
@@ -273,18 +311,33 @@ class TestRunner:
         refuse_fail_fast_recording("TestRunner", self.confirm is not None, not self.no_fail_fast)
 
 
-def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
-    """The one test pass `spec` describes, run as `runner` runs every pass.
+def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
+    """The pass `spec` describes, run as `runner` runs every pass: its naming, build, listing and run.
 
-    A pass names the runner's config, so a runner holding none is refused. A
-    recording runner wraps a pass of a recording kind in the confirm recorder.
-    The pass runs without the semaphore slot's descriptor, and a runner that
-    does not fail fast defers its failure, so the steps after it still run.
-    Its tests are counted from its JUnit report.
+    - Naming (TOOL, bookkeeping) writes the pass's programs and the
+      workspace's programs it leaves out; it defers nothing, since every step
+      after it reads what it wrote.
+    - The build (CARGO, the pass's build phase) builds exactly those programs
+      under build_wall and writes the binaries and cargo metadata the listing
+      and run read; no run-only flag reaches it.
+    - The listing (CARGO, the pass's list phase) lists the tests the run's
+      filter selects, under list_wall, into the pass's tests.json.
+    - The run (CARGO, the pass's run phase) runs them under wall, counted
+      from its JUnit report. A recording runner wraps a recording kind's run,
+      and only its run, in the confirm recorder.
+
+    A Packages pass's packages are package() terms of the listing's and run's
+    one filter, since neither names a selector. The build, listing and run
+    run without the semaphore slot's descriptor, and on a runner that does not
+    fail fast each defers its failure. A pass names the runner's config, so a
+    runner holding none is refused. A guarded pass's cargo steps run behind
+    its guard, and its naming behind the guard's manifest alone.
     """
-    _refuse_configless("emit_pass", spec, runner)
+    _refuse_configless("emit_steps", spec, runner)
+    phases = PASS_PHASES[(spec.kind, spec.profile)]
+    files = PassFiles(phases.name)
     release = bool(PROFILE_TABLE[spec.profile].cargo_release_flag)
-    gate_path = None
+    packages = spec.selector.names if isinstance(spec.selector, Packages) else ()
     flags = NextestFlags(
         spec.heavy,
         runner.heavy_filter,
@@ -292,54 +345,47 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
         runner.no_fail_fast,
         runner.test_threads,
         spec.retry_ids,
+        packages,
     )
-    run = NextestRun(
-        spec.selector, release, spec.features, spec.wall, runner.prio, flags, runner.config.path
-    )
+    config = runner.config.path
+    naming = NameTestPrograms(files, spec.selector, release, spec.features)
+    build = NextestBuild(files, spec.selector, release, spec.features, spec.build_wall, runner.prio, config)
+    listing = NextestList(files, flags, spec.list_wall, runner.prio, config)
+    run = NextestRun(files, flags, spec.wall, runner.prio, config)
+    run_gate = None
     if runner.confirm is not None and spec.kind.records:
         paths = runner.confirm.paths(spec.profile)
         run = ConfirmRecorded(run, runner.confirm.junit, paths.manifest, paths.sidecar, spec.profile)
-        gate_path = CONFIRM_RECORDER
-    guard_file = None
-    if spec.guard is not None:
-        owner = f"emit_pass(kind={spec.kind.value}, profile={spec.profile.value})"
-        _refuse_guard_on_claimed_gate_path(owner, gate_path, spec.guard)
-        run = spec.guard.around(run)
-        gate_path, guard_file = spec.guard.setup.path, spec.guard.manifest
-    phase = _phase(spec)
-    return Step(
-        StepKind.CARGO, phase, SlotFdClosed(run), gate_path, guard_file,
-        defers_failure=runner.no_fail_fast, counted_by=CountedBy.NEXTEST_JUNIT,
-    )
+        run_gate = CONFIRM_RECORDER
+    defers = runner.no_fail_fast
+    guard = spec.guard
+    if guard is None:
+        return (
+            Step(StepKind.TOOL, Phase.BOOKKEEPING, naming, NAME_PROGRAMS.path, None),
+            Step(StepKind.CARGO, phases.build, SlotFdClosed(build), BUILD_PROGRAMS.path, None, defers_failure=defers),
+            Step(StepKind.CARGO, phases.list, SlotFdClosed(listing), None, None, defers_failure=defers),
+            Step(
+                StepKind.CARGO, phases.run, SlotFdClosed(run), run_gate, None,
+                defers_failure=defers, counted_by=CountedBy.NEXTEST_JUNIT,
+            ),
+        )
+    owner = f"emit_steps(kind={spec.kind.value}, profile={spec.profile.value})"
+    _refuse_guard_on_claimed_gate_path(owner, run_gate, guard)
 
+    def guarded(phase: Phase, body, counted_by: CountedBy | None = None) -> Step:
+        return Step(
+            StepKind.CARGO, phase, SlotFdClosed(guard.around(body)), guard.setup.path, guard.manifest,
+            defers_failure=defers, counted_by=counted_by,
+        )
 
-def emit_build(spec: PassSpec, runner: TestRunner) -> Step | None:
-    """The build of the pass `spec` describes, as a step of its own under spec.build_wall and in its
-    profile's build phase; None for a spec without one, whose pass builds and runs under its one wall.
-
-    It builds what the pass runs (its selector, profile and features) and
-    names the same config, so the pass's own build is then a freshness check;
-    nextest applies a filter after listing, so no run-only flag (filter,
-    ignored tests, --no-fail-fast, --test-threads, retry ids) reaches it. It
-    runs without the semaphore slot's descriptor, as the pass does, since a
-    daemon a build spawns would otherwise inherit it, and defers its failure
-    as the pass does, though its pass then builds again (plan.DEFERRING_COMMANDS
-    says why it defers). It counts no test.
-    """
-    if spec.build_wall is None:
-        return None
-    _refuse_configless("emit_build", spec, runner)
-    build = NextestBuild(
-        spec.selector,
-        bool(PROFILE_TABLE[spec.profile].cargo_release_flag),
-        spec.features,
-        spec.build_wall,
-        runner.prio,
-        runner.config.path,
-    )
-    return Step(
-        StepKind.CARGO, PROFILE_TABLE[spec.profile].build_phase, SlotFdClosed(build), None, None,
-        defers_failure=runner.no_fail_fast,
+    return (
+        Step(
+            StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-f", guard.manifest, naming), NAME_PROGRAMS.path,
+            guard.manifest,
+        ),
+        guarded(phases.build, build),
+        guarded(phases.list, listing),
+        guarded(phases.run, run, CountedBy.NEXTEST_JUNIT),
     )
 
 
@@ -349,12 +395,3 @@ def _refuse_configless(owner: str, spec: PassSpec, runner: TestRunner) -> None:
             f"{owner}: a nextest runner names its --config-file, and this one holds none "
             f"(spec kind={spec.kind.value}, profile={spec.profile.value})"
         )
-
-
-def _phase(spec: PassSpec) -> Phase:
-    """The ledger phase: the gui-feature pass, else the profile's pass."""
-    if spec.kind is PassKind.GUI_FEATURE:
-        return Phase.GUI_FEATURE_NEXTEST
-    if spec.profile is Profile.RELEASE:
-        return Phase.RELEASE_NEXTEST
-    return Phase.DEBUG_NEXTEST

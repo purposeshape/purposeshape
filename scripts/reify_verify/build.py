@@ -42,6 +42,7 @@ from reify_verify import (
     environment,
     knobs,
     narrowing,
+    policy,
     releasescope,
     retry,
     scope,
@@ -60,7 +61,7 @@ from reify_verify.environment import (
 from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, RUN_ALL
 from reify_verify.invocation import Action, Invocation
 from reify_verify.narrowing import Narrowing
-from reify_verify.nextest import NextestConfig
+from reify_verify.nextest import PASS_PHASES, NextestConfig, PassSpec
 from reify_verify.phase import Phase
 from reify_verify.plan import (
     ArtifactAssertion,
@@ -96,8 +97,10 @@ from reify_verify.policy import (
     resolve_prio,
     resolve_profile,
     test_build_wall,
+    test_list_wall,
     test_wall,
 )
+from reify_verify.programs import PassFiles
 from reify_verify.retry import NO_NEXTEST_SUBSETS
 from reify_verify.scope import ScopeDecision
 from reify_verify.selection import Selection
@@ -461,7 +464,13 @@ def _region_inputs(
         release_declared=decided.release_declared,
         release_delta_skips=decided.release_delta_skips,
         reaches_gui=narrowing.closure_reaches_reify_gui(decided.decision.mode, narrowed.closure),
-        walls=PassWalls(profile=walls.test, build=walls.build, gui_feature=walls.gui_feature_test),
+        walls=PassWalls(
+            profile=walls.test,
+            build=walls.build,
+            gui_feature=walls.gui_feature_test,
+            gui_feature_build=walls.gui_feature_build,
+            list=walls.list,
+        ),
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,
@@ -496,20 +505,23 @@ class Families:
 
 @dataclass(frozen=True)
 class Walls:
-    """The outer `timeout` of each pass: each profile's test wall and build wall keyed by Profile (a
-    None build wall: the profile walls its build and run together), then one per other knob."""
+    """The outer `timeout` of each step: each profile's test wall (its run) and build wall keyed by
+    Profile, then one per other knob: the gui-feature pass's run and build, and every pass's listing."""
 
     test: Mapping[Profile, str]
-    build: Mapping[Profile, str | None]
+    build: Mapping[Profile, str]
     prebuild: str
     clippy: str
     gui_feature_test: str
     check: str
+    gui_feature_build: str
+    list: str
 
     @classmethod
     def resolve(cls, role_policy: RolePolicy, env: Mapping[str, str]) -> tuple["Walls", tuple[str, ...]]:
         """The walls, and one warning per malformed knob: each profile's test wall in Profile order,
-        then each profile's build wall, then prebuild, clippy, gui-feature test and check.
+        then each profile's build wall, then prebuild, clippy, gui-feature test, check, gui-feature
+        build and list.
 
         Each test and build wall falls back to the role's test_wall_default, so
         offline warns once for a malformed release knob (a D8 listed divergence).
@@ -521,15 +533,15 @@ class Walls:
             "clippy": knobs.resolve(knobs.CLIPPY_TIMEOUT, env),
             "gui_feature_test": knobs.resolve(knobs.GUI_FEATURE_TEST_TIMEOUT, env),
             "check": knobs.resolve(knobs.CHECK_TIMEOUT, env),
+            "gui_feature_build": knobs.resolve(knobs.GUI_FEATURE_TEST_BUILD_TIMEOUT, env),
+            "list": test_list_wall(env),
         }
         walls = cls(
             test=MappingProxyType({profile: wall.value for profile, wall in tests.items()}),
-            build=MappingProxyType(
-                {profile: None if wall is None else wall.value for profile, wall in builds.items()}
-            ),
+            build=MappingProxyType({profile: wall.value for profile, wall in builds.items()}),
             **{name: resolution.value for name, resolution in others.items()},
         )
-        resolutions = (*tests.values(), *filter(None, builds.values()), *others.values())
+        resolutions = (*tests.values(), *builds.values(), *others.values())
         return walls, tuple(r.warning for r in resolutions if r.warning)
 
 
@@ -989,11 +1001,22 @@ def _selective_infra(inputs: PlanInputs) -> tuple[Step, ...]:
     )
 
 
-def _dep_info_check(inputs: PlanInputs) -> tuple[Step, ...]:
-    """The harness dep-info check, where the role's debug pass has just built every test target."""
+def _dep_info_check(inputs: PlanInputs, debug_spec: PassSpec) -> tuple[Step, ...]:
+    """The harness dep-info check, right after the role's debug build and before anything lists or runs
+    what it built (task 12926): it skips exactly the programs the debug pass's naming left out.
+
+    policy.refuse_partial_dep_info_check is the rule's one home: a check over
+    a debug pass that does not cover the workspace must name that file, and
+    this one always does.
+    """
     if not inputs.role_policy.harness_dep_info_check:
         return ()
-    return (_tool(Phase.POSTFLIGHT, DEP_INFO_CHECK, DEP_INFO_CHECK.path),)
+    policy.refuse_partial_dep_info_check(
+        "the test region's harness dep-info check", isinstance(debug_spec.selector, Workspace), True
+    )
+    left_out = PassFiles(PASS_PHASES[(debug_spec.kind, debug_spec.profile)].name).left_out
+    check = replace(DEP_INFO_CHECK, args=(*DEP_INFO_CHECK.args, "--left-out", left_out))
+    return (_tool(Phase.POSTFLIGHT, check, check.path),)
 
 
 def _mesh_worker_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -1015,7 +1038,11 @@ def _mesh_worker_prebuild(inputs: PlanInputs) -> tuple[Step, ...]:
 def _test_region(inputs: PlanInputs) -> tuple[Step, ...]:
     """The nextest passes and their semaphore region; PlanInputs holds one exactly when the plan has it."""
     region = inputs.test_region
-    return () if region is None else testregion.steps(region, after_debug_pass=_dep_info_check(inputs))
+    if region is None:
+        return ()
+    debug = [spec for spec in region.passes if isinstance(spec, PassSpec) and spec.profile is Profile.DEBUG]
+    after = () if not debug else _dep_info_check(inputs, debug[0])
+    return testregion.steps(region, after_debug_build=after)
 
 
 def _freshness_check(inputs: PlanInputs) -> tuple[Step, ...]:

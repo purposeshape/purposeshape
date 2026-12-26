@@ -30,6 +30,7 @@ from reify_verify.diagnostics import ERROR
 from reify_verify.invocation import Action, Scope
 from reify_verify.narrowing import Narrowing
 from reify_verify.phase import Phase
+from reify_verify.programs import PassFiles
 from reify_verify.policy import (
     HeavyPartition,
     Profile,
@@ -288,10 +289,13 @@ class InfraLeafLoop:
 class NextestFlags:
     """A nextest pass's flags: its one filter expression, --run-ignored, --no-fail-fast and --test-threads.
 
-    Without retry ids the heavy filter, when the partition applies one, is
-    double-quoted; with them it joins the ids' expression inside
-    RETRY_ID_QUOTE, so it refuses both quotes there. Only a heavy-only pass
-    runs ignored tests.
+    The filter is one expression, since nextest unions several -E: the pass's
+    packages (a Packages pass's package() terms, task 12926), the heavy filter
+    when the partition applies one, and the retry ids, joined by `&`. With
+    neither packages nor retry ids the heavy filter is double-quoted; with
+    either, every term renders inside RETRY_ID_QUOTE, so the heavy filter
+    refuses both quotes there and a package name or retry id refuses that one.
+    Only a heavy-only pass runs ignored tests.
     """
 
     RETRY_ID_QUOTE: ClassVar[str] = SINGLE_QUOTE
@@ -302,39 +306,76 @@ class NextestFlags:
     no_fail_fast: bool
     test_threads: int | None
     retry_ids: tuple[str, ...]
+    packages: tuple[str, ...] = ()
 
     def __post_init__(self):
         refuse_unscoped_run_ignored(
             "NextestFlags", self.heavy is HeavyPartition.ONLY, self.run_ignored
         )
         _refuse_quote("NextestFlags", "heavy_filter", self.heavy_filter, DOUBLE_QUOTE)
-        if self.retry_ids and self.heavy is not HeavyPartition.INCLUDED:
+        if (self.retry_ids or self.packages) and self.heavy is not HeavyPartition.INCLUDED:
             _refuse_quote("NextestFlags", "heavy_filter", self.heavy_filter, self.RETRY_ID_QUOTE)
         for test_id in self.retry_ids:
             _refuse_quote("NextestFlags", "retry_ids", test_id, self.RETRY_ID_QUOTE)
+        for package in self.packages:
+            _refuse_quote("NextestFlags", "packages", package, self.RETRY_ID_QUOTE)
+
+
+NAME_PROGRAMS = Script("scripts/name-test-programs.py", launcher=Launcher.PYTHON)
+BUILD_PROGRAMS = Script("scripts/build-test-programs.py", launcher=Launcher.PYTHON)
 
 
 @dataclass(frozen=True)
-class NextestRun:
-    """`timeout <wall> <prio>cargo nextest run <selector>[ --release][ --features f]<flags> --config-file <path>`."""
+class NameTestPrograms:
+    """`python3 -I -B <script> --programs <files.programs> --left-out <files.left_out> -- <selector>[ --release]
+    [ --features f]`: a test pass's naming, which writes the programs its build builds and the workspace's
+    programs it leaves out (task 12926). script is the repo script it runs, so the JSON plan shows it."""
 
+    files: PassFiles
+    selector: Selector
+    release: bool
+    features: tuple[str, ...]
+    script: Script = NAME_PROGRAMS
+
+
+@dataclass(frozen=True)
+class NextestBuild:
+    """`timeout <wall> <prio>python3 -I -B <script> --programs … --binaries-metadata … --cargo-metadata … --
+    <selector>[ --release][ --features f] --config-file <path>`: a test pass's build of the programs its naming
+    wrote, which writes the binaries metadata and cargo metadata its listing and run read; none of the run's
+    filter flags reach it."""
+
+    files: PassFiles
     selector: Selector
     release: bool
     features: tuple[str, ...]
     wall: str
     prio: str
+    config_file: str
+    script: Script = BUILD_PROGRAMS
+
+
+@dataclass(frozen=True)
+class NextestList:
+    """`timeout <wall> <prio>cargo nextest list --binaries-metadata … --cargo-metadata …<filter>[ --run-ignored all]
+    --message-format json --config-file <path> > <files.tests>`: the tests the run's filter selects among the
+    build's programs. It takes the run's filter and --run-ignored, never --no-fail-fast or --test-threads."""
+
+    files: PassFiles
     flags: NextestFlags
+    wall: str
+    prio: str
     config_file: str
 
 
 @dataclass(frozen=True)
-class NextestBuild:
-    """`timeout <wall> <prio>cargo nextest run --no-run <selector>[ --release][ --features f] --config-file <path>`:
-    a test pass's build, without running it; its run's cargo options and config, and none of its run-only flags."""
+class NextestRun:
+    """`timeout <wall> <prio>cargo nextest run --binaries-metadata … --cargo-metadata …<flags> --config-file <path>`:
+    the run of the programs the pass's build wrote metadata for. It names nothing to build: the build owns the
+    selector, --release and --features, and a Packages pass's packages are package() terms of its filter."""
 
-    selector: Selector
-    release: bool
-    features: tuple[str, ...]
+    files: PassFiles
+    flags: NextestFlags
     wall: str
     prio: str
     config_file: str
@@ -364,34 +405,34 @@ class ConfirmRecorded:
 
 
 TestPass = NextestRun | ConfirmRecorded
+# What a slot-closed CARGO step runs: a test pass, its build or its listing.
+SlotBody = NextestRun | ConfirmRecorded | NextestBuild | NextestList
 
 
-def _is_guarded_test_pass(command) -> bool:
-    """`if test -f <manifest>; then <script> && … && <test pass>; fi`: a test pass behind its crate's guard."""
+def _is_guarded_slot_body(command) -> bool:
+    """`if test -f <manifest>; then <script> && … && <body>; fi`: a pass's build, listing or run behind its
+    crate's guard."""
     match command:
-        case Guarded(body=Chain(parts=(*setup, run))):
-            return isinstance(run, TestPass) and all(isinstance(part, Script) for part in setup)
+        case Guarded(body=Chain(parts=(*setup, body))):
+            return isinstance(body, SlotBody) and all(isinstance(part, Script) for part in setup)
     return False
 
 
 @dataclass(frozen=True)
 class SlotFdClosed:
-    """`<body> 9<&-`: the test pass, or its build, runs without the semaphore slot's descriptor.
+    """`<body> 9<&-`: a test pass, its build or its listing runs without the semaphore slot's descriptor.
 
-    The body is one test pass, bare or behind its crate's guard, or one bare
-    test-pass build: a CARGO step admits this record, so it must not carry any
-    other command past that check.
+    The body is one of them, bare or behind its crate's guard: a CARGO step
+    admits this record, so it must not carry any other command past that check.
     """
 
-    body: "TestPass | NextestBuild | Guarded"
+    body: "SlotBody | Guarded"
 
     def __post_init__(self):
-        if not (
-            isinstance(self.body, TestPass | NextestBuild) or _is_guarded_test_pass(self.body)
-        ):
+        if not (isinstance(self.body, SlotBody) or _is_guarded_slot_body(self.body)):
             raise ValueError(
-                "SlotFdClosed: the body is one test pass, bare or guarded, or one bare "
-                f"test-pass build (NextestBuild), not {self.body!r}"
+                "SlotFdClosed: the body is one test pass, its build (NextestBuild) or its listing "
+                f"(NextestList), bare or guarded, not {self.body!r}"
             )
 
 
@@ -443,8 +484,10 @@ Command = (
     | HeadStamp
     | ArtifactAssertion
     | InfraLeafLoop
+    | NameTestPrograms
     | NextestRun
     | NextestBuild
+    | NextestList
     | ConfirmRecorded
     | SlotFdClosed
     | Marker
@@ -456,7 +499,7 @@ Command = (
 KIND_COMMANDS = MappingProxyType(
     {
         StepKind.CARGO: (Cargo, Guarded, SlotFdClosed),
-        StepKind.TOOL: (Script, Guarded, NodeProject, VitestRecorded, InfraLeafLoop),
+        StepKind.TOOL: (Script, Guarded, NodeProject, VitestRecorded, InfraLeafLoop, NameTestPrograms),
         StepKind.BUILTIN: (ArtifactAssertion, Marker),
         StepKind.MAIN_SHELL: (NodeLaneStart, NodeLaneJoin),
         StepKind.SENTINEL: (SemaphoreAcquire, SemaphoreRelease),
@@ -489,12 +532,13 @@ COUNTED_COMMANDS = MappingProxyType(
     }
 )
 
-# The commands whose step may defer its failure: a test pass or its build, and the node lane's projects and
-# join. No later step depends on a test pass or a node lane step (PRD D10). The pass after a build does: it
-# builds again, so on a role that does not fail fast a failed build is followed by its pass, which fails on
-# the same compile error (a second FAILED line), or after a build killed at its wall builds for up to its own
-# wall more. The build defers all the same (task 12901), so a debug compile error still lets the release pass
-# run, as it did while the debug build ran inside the debug pass; the run exits with the build's status.
+# The commands whose step may defer its failure: a test pass, its build or its listing (each a SlotFdClosed),
+# and the node lane's projects and join. No later step depends on a test pass or a node lane step (PRD D10).
+# The listing and run after a build do: on a role that does not fail fast a failed build is followed by them,
+# and each fails on the build's missing binaries metadata, which build-test-programs.py removes before it
+# builds, so neither can run an older build's programs (task 12926). The build defers all the same (task
+# 12901), so a debug compile error still lets the release pass run, as it did while the debug build ran inside
+# the debug pass.
 DEFERRING_COMMANDS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
 
 
@@ -523,15 +567,15 @@ class Step:
                 COUNTED_COMMANDS[self.counted_by],
                 self.command,
             )
-        if (
-            self.counted_by is CountedBy.NEXTEST_JUNIT
-            and isinstance(self.command, SlotFdClosed)
-            and isinstance(self.command.body, NextestBuild)
-        ):
-            raise ValueError(
-                f"Step: a step counted by its JUnit report ({CountedBy.NEXTEST_JUNIT.value}) runs tests, and a "
-                f"test-pass build runs none (body {self.command.body!r})"
-            )
+        if self.counted_by is CountedBy.NEXTEST_JUNIT and isinstance(self.command, SlotFdClosed):
+            body = self.command.body
+            if isinstance(body, Guarded):
+                body = body.body.parts[-1]
+            if isinstance(body, NextestBuild | NextestList):
+                raise ValueError(
+                    f"Step: a step counted by its JUnit report ({CountedBy.NEXTEST_JUNIT.value}) runs tests, and "
+                    f"a test pass's build or listing runs none (body {self.command.body!r})"
+                )
         if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
             raise ValueError(
                 f"Step: a {StepKind.CARGO.value} step carries a cargo-bearing phase and no other "

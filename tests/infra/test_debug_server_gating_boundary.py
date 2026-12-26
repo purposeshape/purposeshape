@@ -273,14 +273,30 @@ def tree_violations(root: Path) -> tuple[Violation, ...]:
     return (*c1_placement(root), *c2_residue(root), *c3_purity(root))
 
 
-TEST_VERB = r"cargo (test|nextest run)"
+# Since task 12926 a pass's build names what it builds (scripts/build-test-programs.py
+# -- -p reify-gui --features gui), and its listing and run read that build's files under
+# target/reify-verify/debug+gui/, filtering by the pass's own package term alone.
+BUILD_SCRIPT = "scripts/build-test-programs.py"
+GUI_PASS_FILES = "target/reify-verify/debug+gui/"
+TEST_VERB = r"cargo nextest (run|list)"
+OWN_PACKAGE_FILTER = "-E 'package(reify-gui)'"
 FILTER_FLAG = r"(?:^|\s)(?:-E|--filterset|--filter-expr)(?:\s|=|$)"
 
 
-def gui_feature_pass_lines(plan_text: str) -> tuple[tuple[int, str], ...]:
+def _plan_lines(plan_text: str) -> tuple[tuple[int, str], ...]:
     return tuple((number, line) for number, line in enumerate(plan_text.split("\n"), start=1)
-                 if not re.match(r"\s*#", line) and re.search(TEST_VERB, line)
-                 and "-p reify-gui" in line and "--features gui" in line)
+                 if not re.match(r"\s*#", line))
+
+
+def gui_feature_build_lines(plan_text: str) -> tuple[tuple[int, str], ...]:
+    return tuple((number, line) for number, line in _plan_lines(plan_text)
+                 if BUILD_SCRIPT in line and "-p reify-gui" in line and "--features gui" in line)
+
+
+def gui_feature_pass_lines(plan_text: str) -> tuple[tuple[int, str], ...]:
+    """The gui-feature pass's listing and run: the nextest calls reading its build's files."""
+    return tuple((number, line) for number, line in _plan_lines(plan_text)
+                 if re.search(TEST_VERB, line) and GUI_PASS_FILES in line)
 
 
 VERIFY_SH = REPO_ROOT / "scripts" / "verify.sh"
@@ -311,16 +327,19 @@ def emitted_merge_test_plan(root: Path) -> str:
 
 
 def c4_no_filter(plan_text: str, source: str) -> tuple[Violation, ...]:
+    """The gui-feature pass's listing and run filter by nothing but the pass's own package term,
+    which selects every test its build built."""
     passes = gui_feature_pass_lines(plan_text)
-    if not passes:
+    if not passes or not gui_feature_build_lines(plan_text):
         return (Violation(Clause.C4, scr.Site(source, 0),
-                          "no gui-feature test pass (`cargo test`/`cargo nextest run` with "
-                          "-p reify-gui and --features gui) was emitted, so C4 cannot hold; "
-                          "see tests/infra/test_verify_gui_feature_test_pass.sh (b1)"),)
+                          f"no gui-feature test pass (a {BUILD_SCRIPT} build with -p reify-gui and "
+                          f"--features gui, and `cargo nextest run`/`list` over {GUI_PASS_FILES}) was "
+                          "emitted, so C4 cannot hold; see tests/infra/test_verify_gui_feature_test_pass.sh (b1)"),)
     return tuple(Violation(Clause.C4, scr.Site(source, number),
                            f"`{line.strip()}`: drop the filter; the boundary narrows the gated "
                            "set, never the pass")
-                 for number, line in passes if re.search(FILTER_FLAG, line))
+                 for number, line in passes
+                 if re.search(FILTER_FLAG, line.replace(OWN_PACKAGE_FILTER, "", 1)))
 
 
 TOOL_DEFS_FN = """\
@@ -523,9 +542,18 @@ class TreeClauseSensitivity(unittest.TestCase):
         self.assertRegex(printed[0], re.escape(SERVER) + r":[1-9][0-9]*: ")
 
 
+GUI_BUILD_LINE = (
+    "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh"
+    " && timeout --kill-after=60 45m nice -n 5 python3 -I -B scripts/build-test-programs.py"
+    " --programs target/reify-verify/debug+gui/programs.txt"
+    " --binaries-metadata target/reify-verify/debug+gui/binaries.json"
+    " --cargo-metadata target/reify-verify/debug+gui/cargo-metadata.json"
+    " -- -p reify-gui --features gui --config-file /tmp/reify-nextest-occt.<print-plan-placeholder>; fi 9<&-")
 GUI_PASS_LINE = (
     "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh"
-    " && timeout --kill-after=60 45m nice -n 5 cargo nextest run -p reify-gui --features gui"
+    " && timeout --kill-after=60 45m nice -n 5 cargo nextest run"
+    " --binaries-metadata target/reify-verify/debug+gui/binaries.json"
+    " --cargo-metadata target/reify-verify/debug+gui/cargo-metadata.json -E 'package(reify-gui)'"
     " --config-file /tmp/reify-nextest-occt.<print-plan-placeholder>; fi 9<&-")
 OTHER_PLAN_LINES = (
     "# a comment line that names the -E flag is not a pass",
@@ -536,7 +564,8 @@ PLAN_SOURCE = "fixture plan"
 
 
 def plan(*gui_lines: str) -> str:
-    return "\n".join((*OTHER_PLAN_LINES, *gui_lines)) + "\n"
+    build = (GUI_BUILD_LINE,) if gui_lines else ()
+    return "\n".join((*OTHER_PLAN_LINES, *build, *gui_lines)) + "\n"
 
 
 def filtered_gui_line(flag: str) -> str:

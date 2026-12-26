@@ -177,10 +177,11 @@ TEST_PLAN_SEGS="$(plan_strip_comments "$TEST_PLAN_FULL")"
 # All release-sensitive crates (declared set from the shared lib).
 _OCCT_DECLARED_STR="$(occt_declared_set)"
 
-# Extract the nextest release pass (no gated wrapper).
+# Extract the nextest release pass (no gated wrapper): since task 12926 its build
+# line (scripts/build-test-programs.py ... -- <selector>) names what it builds.
 NEXTEST_RELEASE="$(printf '%s\n' "$TEST_PLAN_SEGS" \
     | grep -v 'cargo-test-occt-gated\.sh' \
-    | grep -E 'cargo nextest run' \
+    | grep -E 'build-test-programs\.py .* -- ' \
     | grep -- '--release' || true)"
 export NEXTEST_RELEASE
 
@@ -218,7 +219,7 @@ assert "nextest release does NOT contain --exclude" \
 echo ""
 echo "--- Test 6: debug pass is 'cargo nextest run --workspace' with NO --exclude (OCCT folded in, task 4451) ---"
 NEXTEST_DEBUG="$(printf '%s\n' "$TEST_PLAN_SEGS" \
-    | grep -E 'cargo nextest run --workspace' \
+    | grep -E 'build-test-programs\.py .* -- --workspace' \
     | grep -v -- '--release' || true)"
 export NEXTEST_DEBUG
 
@@ -235,10 +236,10 @@ echo ""
 echo "--- Test 7: debug pass appears before release pass in the plan (task 4451) ---"
 # Ordering: debug nextest pass (--workspace) before release nextest pass (-p ... --release).
 _DEBUG_IDX="$(printf '%s\n' "$TEST_PLAN_SEGS" \
-    | grep -nE 'cargo nextest run --workspace' | grep -v -- '--release' | head -1 | cut -d: -f1 || true)"
+    | grep -nE 'build-test-programs\.py .* -- --workspace' | grep -v -- '--release' | head -1 | cut -d: -f1 || true)"
 _RELEASE_IDX="$(printf '%s\n' "$TEST_PLAN_SEGS" \
     | grep -v 'cargo-test-occt-gated' \
-    | grep -nE 'cargo nextest run' \
+    | grep -nE 'build-test-programs\.py .* -- ' \
     | grep -- '--release' | head -1 | cut -d: -f1 || true)"
 assert "debug nextest pass (segment ${_DEBUG_IDX:-?}) precedes release nextest pass (segment ${_RELEASE_IDX:-?})" \
     bash -c "[ '${_DEBUG_IDX:-0}' -gt 0 ] && [ '${_RELEASE_IDX:-0}' -gt 0 ] && [ '${_DEBUG_IDX:-0}' -lt '${_RELEASE_IDX:-0}' ]"

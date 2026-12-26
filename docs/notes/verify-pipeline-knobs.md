@@ -63,15 +63,15 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | Knob | Parser | Default | Meaning |
 |---|---|---|---|
 | **Timeouts** | | | |
-| `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass's test run, its build excluded; a role's test_wall_default replaces this default |
-| `REIFY_VERIFY_TEST_TIMEOUT_RELEASE` | duration | `90m` | outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default |
-| `REIFY_VERIFY_TEST_BUILD_TIMEOUT` | duration | `60m` | outer wall of the debug nextest pass's build (cargo nextest run --no-run); a role's test_wall_default replaces this default. Why the debug build has its own wall: `docs/notes/debug-nextest-build-budget.md` |
+| `REIFY_VERIFY_TEST_TIMEOUT` | duration | `60m` | outer wall of the debug (--workspace) cargo nextest pass's test run, its build and listing excluded; a role's test_wall_default replaces this default |
+| `REIFY_VERIFY_TEST_TIMEOUT_RELEASE` | duration | `90m` | outer wall of the release cargo nextest pass's test run, its build and listing excluded; a role's test_wall_default replaces this default |
+| `REIFY_VERIFY_TEST_BUILD_TIMEOUT` | duration | `60m` | outer wall of the debug nextest pass's build (scripts/build-test-programs.py); a role's test_wall_default replaces this default. Why the debug build has its own wall: `docs/notes/debug-nextest-build-budget.md` |
 | `REIFY_VERIFY_TEST_BUILD_TIMEOUT_RELEASE` | duration | `60m` | outer wall of the release nextest pass's build (scripts/build-test-programs.py); a role's test_wall_default replaces this default (task 12926) |
 | `REIFY_VERIFY_GUI_FEATURE_TEST_BUILD_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass's build (scripts/build-test-programs.py, -p reify-gui --features gui); no role replaces it (task 12926) |
 | `REIFY_VERIFY_TEST_LIST_TIMEOUT` | duration | `10m` | outer wall of every nextest pass's listing (cargo nextest list --binaries-metadata), sized to the listing, not to a role's run budget; no role replaces it (task 12926) |
 | `REIFY_VERIFY_PREBUILD_TIMEOUT` | duration | `45m` | outer wall of each merge-path release pre-build (cargo build --release -p reify-audit / -p reify-cli) |
 | `REIFY_VERIFY_CLIPPY_TIMEOUT` | duration | `45m` | outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass |
-| `REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass (-p reify-gui --features gui), build plus execution |
+| `REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT` | duration | `45m` | outer wall of the gui-feature test pass's test run (-p reify-gui --features gui), its build and listing excluded |
 | `REIFY_VERIFY_CHECK_TIMEOUT` | duration | `30m` | outer wall of cargo check --workspace --tests |
 | **Heavy filter and release delta** | | | |
 | `REIFY_GATE_EXCLUDE_HEAVY` | flag-one | empty | exactly 1: task and merge nextest passes exclude the heavy filterset |

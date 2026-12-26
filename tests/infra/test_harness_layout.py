@@ -1293,9 +1293,13 @@ PLANNED_ROLES = {"task", "merge", "background", "offline"}
 ENGINE_PATH = "scripts/harness_layout.py"
 LEXER_PATH = "scripts/rust_lexed_source.py"
 REG_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-registration"
-DEP_INFO_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-dep-info"
-# Ground truth, not read from the policy: the roles whose debug pass builds every test target.
-DEP_INFO_ROLES = {"merge", "background"}
+# Since task 12926 the check names the programs its debug pass left out, so it runs for a role whose
+# debug pass is narrowed too.
+DEP_INFO_RENDER_TAIL = (
+    f"python3 -I -B {ENGINE_PATH} check-dep-info --left-out target/reify-verify/debug/left-out.txt"
+)
+# Ground truth, not read from the policy: the roles that check harness dep-info after their debug build.
+DEP_INFO_ROLES = {"merge", "background", "task"}
 DEPS_PREFLIGHT = "scripts/check-manifold-deps.sh"
 PROBE_SOURCE = "crates/reify-eval/src/zz_9403_probe.rs"
 PROBE_DOC = "docs/notes/zz_9403_probe.md"
@@ -1345,13 +1349,13 @@ def scripts_of(command: dict):
                     yield from scripts_of(item)
 
 
-def runs_engine(subcommand: str):
+def runs_engine(subcommand: str, *args: str):
     def predicate(step: dict) -> bool:
         command = step["command"]
         return (
             command.get("type") == "Script"
             and command.get("path") == ENGINE_PATH
-            and command.get("args") == [subcommand]
+            and command.get("args") == [subcommand, *args]
             and command.get("launcher") == "python"
         )
 
@@ -1359,7 +1363,7 @@ def runs_engine(subcommand: str):
 
 
 is_registration = runs_engine("check-registration")
-is_dep_info_check = runs_engine("check-dep-info")
+is_dep_info_check = runs_engine("check-dep-info", "--left-out", "target/reify-verify/debug/left-out.txt")
 
 
 def first_index(steps: list[dict], predicate) -> int | None:
@@ -1408,7 +1412,7 @@ class TestPlannerSeams(unittest.TestCase):
                     if index is not None:
                         self.assertLess(step["index"], index)
 
-    def test_merge_and_background_plan_the_dep_info_check_right_after_the_debug_pass(self):
+    def test_merge_background_and_task_plan_the_dep_info_check_right_after_the_debug_build(self):
         roles = self.roles()
         self.assertTrue(DEP_INFO_ROLES <= roles, roles)
         for role in sorted(roles):
@@ -1423,16 +1427,18 @@ class TestPlannerSeams(unittest.TestCase):
                 self.assertEqual((step["kind"], step["phase"]), ("tool", "postflight"))
                 self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
                 self.assertTrue(step["render"].endswith(DEP_INFO_RENDER_TAIL), step["render"])
-                debug = [later["index"] for later in steps if later["phase"] == "debug_nextest"]
+                debug = [later["index"] for later in steps if later["phase"] == "debug_nextest_build"]
                 self.assertEqual(len(debug), 1, debug)
                 self.assertEqual(step["index"], debug[0] + 1)
+                listing = [later["index"] for later in steps if later["phase"] == "debug_nextest_list"]
+                self.assertEqual(listing, [step["index"] + 1])
 
     def test_a_release_only_merge_request_still_plans_the_dep_info_check(self):
         steps = plan_steps(["all", "--scope", "all", "--profile", "release"], DF_VERIFY_ROLE="merge")
         checks = [step for step in steps if is_dep_info_check(step)]
         self.assertEqual(len(checks), 1, [step["gate_path"] for step in steps])
         (step,) = checks
-        debug = [later["index"] for later in steps if later["phase"] == "debug_nextest"]
+        debug = [later["index"] for later in steps if later["phase"] == "debug_nextest_build"]
         self.assertEqual(len(debug), 1, debug)
         self.assertEqual(step["index"], debug[0] + 1)
 

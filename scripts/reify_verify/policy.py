@@ -13,7 +13,6 @@ from types import MappingProxyType
 
 from reify_verify import knobs
 from reify_verify.diagnostics import WARNING
-from reify_verify.phase import Phase
 
 
 class Role(Enum):
@@ -176,45 +175,23 @@ class RolePolicy:
         refuse_unscoped_run_ignored(
             "RolePolicy", self.heavy is HeavyFilter.ONLY, bool(self.runs_ignored_in)
         )
-        if self.harness_dep_info_check:
-            refuse_partial_dep_info_check("RolePolicy", self.force_scope_all, False)
         refuse_unforced_default_profile("RolePolicy", self.force_profile_both, self.default_profile)
 
 
 @dataclass(frozen=True)
 class ProfilePolicy:
-    """build_wall_knob and build_phase are one opt-in, set together or not at all.
-
-    Set, the knob walls the pass's build as its own step, which the ledger logs
-    under build_phase: a cargo-bearing phase that is no nextest phase, so the
-    build counts no test and takes no JUnit split. Both None keep one wall over
-    the pass's build and run. Only the debug profile opts in today; another
-    profile opts in by setting both cells, its build phase added to phase.py.
-    """
+    """wall_knob walls a profile pass's run, and build_wall_knob its build, which runs as its own step
+    ahead of the listing and run (task 12926); the ledger phases of both are nextest.PASS_PHASES'."""
 
     cargo_release_flag: str
     wall_knob: knobs.Knob
-    build_wall_knob: knobs.Knob | None
-    build_phase: Phase | None
+    build_wall_knob: knobs.Knob
     narrowable: bool
     confirm_manifest: knobs.Knob
     confirm_sidecar: knobs.Knob
     retry_filter_env: knobs.Knob
     confirm_id_suffix: str
 
-    def __post_init__(self):
-        knob = None if self.build_wall_knob is None else self.build_wall_knob.name
-        phase = None if self.build_phase is None else self.build_phase.value
-        if (knob is None) != (phase is None):
-            raise ValueError(
-                "ProfilePolicy: a build wall knob and a build phase are set together or not at all "
-                f"(build_wall_knob={knob}, build_phase={phase})"
-            )
-        if self.build_phase is not None and (not self.build_phase.cargo_bearing or self.build_phase.nextest):
-            raise ValueError(
-                "ProfilePolicy: a build phase bears cargo and is no nextest phase, since a build "
-                f"runs cargo and no test (build_phase={phase})"
-            )
 
 
 ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
@@ -237,7 +214,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             sweep_ledger=False,
             gui_feature_test_pass=True,
             admission_exempt=False,
-            harness_dep_info_check=False,
+            harness_dep_info_check=True,
         ),
         Role.MERGE: RolePolicy(
             default_profile=ProfileSelection.BOTH,
@@ -308,7 +285,6 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
             cargo_release_flag="",
             wall_knob=knobs.TEST_TIMEOUT,
             build_wall_knob=knobs.TEST_BUILD_TIMEOUT,
-            build_phase=Phase.DEBUG_NEXTEST_BUILD,
             narrowable=True,
             confirm_manifest=knobs.CONFIRM_MANIFEST_DEBUG,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_DEBUG,
@@ -318,8 +294,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
         Profile.RELEASE: ProfilePolicy(
             cargo_release_flag="--release",
             wall_knob=knobs.TEST_TIMEOUT_RELEASE,
-            build_wall_knob=None,
-            build_phase=None,
+            build_wall_knob=knobs.TEST_BUILD_TIMEOUT_RELEASE,
             narrowable=False,
             confirm_manifest=knobs.CONFIRM_MANIFEST_RELEASE,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_RELEASE,
@@ -380,13 +355,15 @@ def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str])
     return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, role_policy.test_wall_default)
 
 
-def test_build_wall(
-    role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]
-) -> knobs.Resolution | None:
-    """A test pass's build wall, resolved as test_wall resolves the run's; None for a profile that
-    walls its build and run together."""
-    knob = PROFILE_TABLE[profile].build_wall_knob
-    return None if knob is None else knobs.resolve(knob, env, role_policy.test_wall_default)
+def test_build_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:
+    """A test pass's build wall, resolved as test_wall resolves the run's: the profile's build knob, whose
+    default the role's test_wall_default replaces."""
+    return knobs.resolve(PROFILE_TABLE[profile].build_wall_knob, env, role_policy.test_wall_default)
+
+
+def test_list_wall(env: Mapping[str, str]) -> knobs.Resolution:
+    """The wall of every test pass's listing, the one home of that wall: no role default replaces it."""
+    return knobs.resolve(knobs.TEST_LIST_TIMEOUT, env)
 
 
 @dataclass(frozen=True)
