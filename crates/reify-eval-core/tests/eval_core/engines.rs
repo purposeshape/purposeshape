@@ -10,7 +10,8 @@ use std::any::type_name;
 
 use reify_eval_core::{
     Answer, Builder, Core, Cx, Declaration, Erased, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, OutsideFailure, Path, Produced, Read, Ref, Section, Snapshot, Store, Substitution,
+    Outcome, OutsideEngine, OutsideFailure, Path, Produced, Read, Ref, ResourceDeath, Section,
+    Snapshot, Store, Substitution,
 };
 
 use crate::toy::{self, Cell, Contented, Part, Scope, Solution, Solve, Solved};
@@ -53,12 +54,14 @@ fn at_version(store: Store, version: &str) -> Core {
 /// snapshot.
 fn answer(core: &mut Core, x: i64, at: &str) -> Answer<Erased> {
     let snapshot = core.snapshot(design(x));
-    answer_alone(core, &snapshot, &toy::member(at))
+    answer_alone_at_rest(core, &snapshot, &toy::member(at))
 }
 
 /// The answer at `at` to a fresh request for it alone on `snapshot`, run
-/// until no section is running.
-fn answer_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
+/// until no section is running (`toy::evaluate_to_rest`), the request
+/// left live. Unlike `toy::answer_alone`, which runs to idle and asserts
+/// the core is idle.
+fn answer_alone_at_rest(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
     let (request, events) = toy::evaluate_to_rest(core, snapshot, &[at]);
     toy::the_answer(&events, &request, at)
 }
@@ -174,6 +177,98 @@ fn a_kind_that_ran_a_section_finds_nothing_on_a_core_without_that_resource() {
     assert_eq!(engine_cell_runs(&second), 1);
 }
 
+/// Contract 5.5: a make that panics leaves the resource dead, stating no
+/// engine, so a lookup misses past the section step and the body runs.
+#[test]
+fn a_kind_that_ran_a_section_finds_nothing_on_a_core_whose_resource_make_panicked() {
+    let (first, answered) = first(3, "e");
+    assert_eq!(answered, 3);
+
+    let mut second = builder().on_store(first.into_store()).build();
+    second.add_resource(|| -> (Versioned, OutsideEngine) { panic!("the engine could not load") });
+    let dead = OutsideFailure::ResourceDead {
+        resource: type_name::<Versioned>(),
+        death: ResourceDeath::MakePanicked {
+            message: String::from("the engine could not load"),
+        },
+    };
+    assert_eq!(
+        toy::pending(answer(&mut second, 3, "e")),
+        dead,
+        "the resource states no engine, so the stored result is not found and the body meets the \
+         dead resource"
+    );
+    assert_eq!(engine_cell_runs(&second), 1);
+}
+
+/// Runs a section on `Versioned` that panics, killing it.
+struct KillsVersioned;
+
+impl Kind for KillsVersioned {
+    type Out = i64;
+    const ID: KindId = KindId("engines.kills_versioned");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let made = cx
+            .exclusive(|_: &mut Versioned, _: &Section<Versioned>| -> i64 {
+                panic!("the versioned engine broke")
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(made))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A resource that stated its engine and then died still states it, so
+/// a stored result behind a section on it is found with no body run, as
+/// built: what a section's step holds is the engine the resource stated
+/// when it was added, and a death after that does not change it.
+#[test]
+fn a_kind_that_ran_a_section_is_found_on_a_core_whose_resource_stated_the_same_engine_and_then_died()
+ {
+    let (first, answered) = first(3, "e");
+    assert_eq!(answered, 3);
+
+    let mut second = builder()
+        .kind::<KillsVersioned>()
+        .expect("a kind of the test's own")
+        .on_store(first.into_store())
+        .build();
+    versioned::add_versioned(&mut second, "1");
+    let killer = toy::at("killer");
+    let snapshot = second.snapshot([toy::root("killer", Declaration::new(KillsVersioned::ID))]);
+    match toy::pending(answer_alone_at_rest(&mut second, &snapshot, &killer)) {
+        OutsideFailure::SectionPanicked { resource, .. } => {
+            assert_eq!(resource, type_name::<Versioned>());
+        }
+        other => panic!("expected the killing section to panic, got {other:?}"),
+    }
+
+    let dead = OutsideFailure::ResourceDead {
+        resource: type_name::<Versioned>(),
+        death: ResourceDeath::SectionPanicked {
+            message: String::from("the versioned engine broke"),
+        },
+    };
+    assert_eq!(
+        toy::pending(answer(&mut second, 4, "e")),
+        dead,
+        "the resource is dead before the lookup: a section on it fails"
+    );
+    assert_eq!(engine_cell_runs(&second), 1);
+
+    assert_eq!(value(answer(&mut second, 3, "e")), 3);
+    assert_eq!(
+        engine_cell_runs(&second),
+        1,
+        "the dead resource still states version 1, so the stored result is found"
+    );
+}
+
 /// Ruling 3.4: an answer read the places its body asked for, and a
 /// section step is no place.
 #[test]
@@ -181,7 +276,7 @@ fn core_reads_lists_no_section_step() {
     let snapshot_reads = |core: &mut Core| {
         let snapshot = core.snapshot(design(3));
         let e = toy::member("e");
-        assert_eq!(value(answer_alone(core, &snapshot, &e)), 3);
+        assert_eq!(value(answer_alone_at_rest(core, &snapshot, &e)), 3);
         core.reads(&snapshot, &e)
     };
     let x = [Read::Input(InputKey::named("x"))];
@@ -241,7 +336,7 @@ fn solved(core: &mut Core, through_c: bool) -> Solution {
         ]),
     ));
     let snapshot = core.snapshot(inputs);
-    toy::value_of(answer_alone(core, &snapshot, &toy::member("solve")))
+    toy::value_of(answer_alone_at_rest(core, &snapshot, &toy::member("solve")))
 }
 
 /// The solution of one int, `u`.
@@ -378,7 +473,11 @@ fn opened(core: &mut Core) -> i64 {
         ]),
     ));
     let snapshot = core.snapshot(inputs);
-    value(answer_alone(core, &snapshot, &toy::member("opener")))
+    value(answer_alone_at_rest(
+        core,
+        &snapshot,
+        &toy::member("opener"),
+    ))
 }
 
 fn opener_runs(core: &Core) -> u64 {
