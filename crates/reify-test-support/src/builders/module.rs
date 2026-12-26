@@ -171,6 +171,7 @@ impl CompiledModuleBuilder {
             units: Vec::new(),
             type_aliases: self.type_aliases,
             constraint_defs: Vec::new(),
+            compiled_against: Vec::new(),
             pragmas: Vec::new(),
             default_tolerance: None,
             declared_version: None,

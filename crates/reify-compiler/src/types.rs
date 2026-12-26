@@ -473,6 +473,14 @@ pub struct CompiledModule {
     /// via the prelude mechanism (see `compile_with_prelude_refs`); callers that
     /// want the exported subset must apply the `is_pub` filter themselves.
     pub constraint_defs: Vec<CompiledConstraintDef>,
+    /// The modules this module's compile could see, in precedence order,
+    /// after cfg filtering and the re-export closure (PRD
+    /// cross-module-lexical-scoping C-E3): the effective prelude slice, so
+    /// empty under `#no_prelude` and for [`crate::compile`]. The provider
+    /// builds this module's environment from it (C-E4), so the environment
+    /// cannot disagree with what the module was compiled against. Written once,
+    /// by the compile; not folded into [`Self::content_hash`].
+    pub compiled_against: Vec<reify_core::ModulePath>,
     /// Module-level pragmas declared in this module (e.g., `#no_prelude`, `#precision`).
     /// All pragmas are stored here, including consumed ones like `#no_prelude`.
     pub pragmas: Vec<reify_ast::Pragma>,

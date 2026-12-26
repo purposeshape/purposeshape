@@ -754,7 +754,9 @@ fn compile_module_body(
     let content_hash =
         compile_builder::hash::compute_module_hash(&compile_ctx, parsed, &compiled_purposes);
 
-    let mut module = compile_ctx.into_compiled_module(parsed, compiled_purposes, content_hash);
+    // C-E3: the effective prelude slice is what this compile could see.
+    let mut module =
+        compile_ctx.into_compiled_module(parsed, compiled_purposes, content_hash, prelude_refs);
     module_pragmas::apply_module_pragmas(parsed, &mut module);
     module
 }

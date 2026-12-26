@@ -312,6 +312,7 @@ mod tests {
             units: vec![],
             type_aliases: vec![],
             constraint_defs: cds,
+            compiled_against: vec![],
             pragmas: vec![],
             default_tolerance: None,
             declared_version: None,

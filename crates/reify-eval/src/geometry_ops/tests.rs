@@ -24196,6 +24196,7 @@
             units: vec![],
             type_aliases: vec![],
             constraint_defs: vec![],
+            compiled_against: vec![],
             pragmas: vec![],
             default_tolerance: None,
             declared_version: None,

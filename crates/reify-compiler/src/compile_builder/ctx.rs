@@ -351,11 +351,15 @@ impl CompilationCtx {
     /// `compiled_purposes` (produced by `post_passes::phase_purposes`) and the
     /// `content_hash` (produced by `hash::compute_module_hash`). Calls
     /// `alias_registry.into_compiled(&module)` to finalize type aliases.
+    /// Assemble the compiled module. `compiled_against` is the effective
+    /// prelude slice the compile resolved against (C-E3), already empty under
+    /// `#no_prelude`.
     pub(crate) fn into_compiled_module(
         self,
         parsed: &ParsedModule,
         compiled_purposes: Vec<CompiledPurpose>,
         content_hash: ContentHash,
+        compiled_against: &[&CompiledModule],
     ) -> CompiledModule {
         let type_aliases = self.alias_registry.into_compiled(&self.module);
         CompiledModule {
@@ -370,6 +374,7 @@ impl CompilationCtx {
             units: self.compiled_units,
             type_aliases,
             constraint_defs: self.constraint_defs,
+            compiled_against: compiled_against.iter().map(|m| m.path.clone()).collect(),
             pragmas: parsed.pragmas.clone(),
             // Filled in by `module_pragmas::apply_module_pragmas` after assembly.
             default_tolerance: None,

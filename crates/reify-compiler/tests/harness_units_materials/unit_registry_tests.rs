@@ -2000,6 +2000,7 @@ fn intra_module_duplicate_prelude_units_suppresses_nonsense_collision_warning() 
         ],
         type_aliases: vec![],
         constraint_defs: vec![],
+        compiled_against: vec![],
         pragmas: vec![],
         default_tolerance: None,
         declared_version: None,
