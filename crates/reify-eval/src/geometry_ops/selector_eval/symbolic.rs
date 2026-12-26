@@ -7,7 +7,7 @@ use reify_core::Diagnostic;
 
 use super::helper::TopologySelectorHelper;
 use super::leaf::{
-    build_leaf_selector, resolve_symbolic_selector_target, try_build_kernel_free_leaf_selector
+    build_leaf_selector, resolve_symbolic_selector_target, try_build_kernel_free_leaf_selector,
 };
 use crate::geometry_ops::args::positional::resolve_string_literal_arg;
 use crate::realized_world::first_leaf_target;

@@ -7,19 +7,21 @@ use reify_core::Diagnostic;
 use reify_ir::{KernelHandle, kernel_calls};
 
 use super::helper::TopologySelectorHelper;
-use super::leaf::{build_leaf_selector, resolve_selector_target, try_build_kernel_free_leaf_selector};
+use super::leaf::{
+    build_leaf_selector, resolve_selector_target, try_build_kernel_free_leaf_selector,
+};
 use super::subhandles::{dispatch_filtered_subhandles, dispatch_shared_edges};
 use crate::geometry_ops::args::named::decode_plane;
 use crate::geometry_ops::args::positional::{
     resolve_density_arg, resolve_direction_arg, resolve_geometry_handle_arg,
     resolve_length_scalar_arg, resolve_parent_geometry_handle_arg, resolve_point3_length_arg,
-    resolve_string_literal_arg
+    resolve_string_literal_arg,
 };
 use crate::geometry_ops::kinematic::kernel_distance;
 use crate::geometry_ops::query::{
-    dispatch_curvature, dispatch_edge_length, dispatch_inertia_tensor,
-    dispatch_normal_direction, dispatch_perimeter, dispatch_point3_length_reply,
-    dispatch_point_on_shape, dispatch_surface_angle
+    dispatch_curvature, dispatch_edge_length, dispatch_inertia_tensor, dispatch_normal_direction,
+    dispatch_perimeter, dispatch_point_on_shape, dispatch_point3_length_reply,
+    dispatch_surface_angle,
 };
 use crate::realized_world::first_leaf_target;
 

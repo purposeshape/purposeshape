@@ -7,7 +7,7 @@ use super::helper::TopologySelectorHelper;
 use crate::geometry_ops::args::positional::{
     resolve_angle_scalar_arg, resolve_axis_index_arg, resolve_direction_arg,
     resolve_edge_curve_kind_arg, resolve_extremal_sense_arg, resolve_face_surface_kind_arg,
-    resolve_length_scalar_arg, resolve_range_dim_arg
+    resolve_length_scalar_arg, resolve_range_dim_arg,
 };
 
 /// Resolve a selector constructor's parent-solid argument (`arg[0]`) to a
