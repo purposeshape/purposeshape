@@ -117,13 +117,11 @@ impl GeometryOperand {
 pub(crate) fn classify_geometry_operand(
     arg: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     geometry_lets: &HashMap<&str, &reify_ast::Expr>,
 ) -> GeometryOperand {
     let operand = Classifier {
         scope,
-        enum_defs,
         functions,
         geometry_lets,
     }
@@ -135,7 +133,6 @@ pub(crate) fn classify_geometry_operand(
 
 struct Classifier<'c, 's> {
     scope: &'c CompilationScope<'s>,
-    enum_defs: &'c crate::type_resolution::EnumTable<'c>,
     functions: &'c [CompiledFunction],
     geometry_lets: &'c HashMap<&'c str, &'c reify_ast::Expr>,
 }
@@ -322,14 +319,7 @@ impl Classifier<'_, '_> {
     /// immutable and the diagnostics are discarded, so this is side-effect
     /// free; whoever compiles the operand for real reports them.
     fn static_type(&self, arg: &reify_ast::Expr) -> Type {
-        compile_expr(
-            arg,
-            self.scope,
-            self.enum_defs,
-            self.functions,
-            &mut Vec::new(),
-        )
-        .result_type
+        compile_expr(arg, self.scope, &mut Vec::new()).result_type
     }
 }
 

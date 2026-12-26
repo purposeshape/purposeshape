@@ -539,8 +539,7 @@ pub(super) fn check_phase_pre_register_default_types(
             let origin_env = origin_tables(scope, origin.as_ref(), functions);
             let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
             let scope = origin_scope.as_ref().unwrap_or(scope);
-            let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-            compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
+            compile_inferred_let(&let_decl.value, scope, diagnostics)
         };
         let Some(compiled_expr) = inferred else {
             // Poison the slot with the Type::Error anti-cascade sentinel, so a sibling
@@ -592,12 +591,10 @@ pub(super) fn check_phase_pre_register_default_types(
 fn compile_inferred_let(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledExpr> {
     let diag_before = diagnostics.len();
-    let compiled_expr = compile_expr(expr, scope, enum_defs, functions, diagnostics);
+    let compiled_expr = compile_expr(expr, scope, diagnostics);
     let had_compile_error = diagnostics[diag_before..]
         .iter()
         .any(|d| d.severity == Severity::Error);
@@ -1713,8 +1710,7 @@ pub(super) fn check_phase_inject_defaults(
                     let origin_env = origin_tables(scope, origin.as_ref(), functions);
                     let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
                     let scope = origin_scope.as_ref().unwrap_or(scope);
-                    let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                    let mut compiled = compile_expr(expr, scope, enum_defs, functions, diagnostics);
+                    let mut compiled = compile_expr(expr, scope, diagnostics);
                     retype_none_to_declared_option(&mut compiled, cell_type);
                     compiled
                 });
@@ -1758,9 +1754,7 @@ pub(super) fn check_phase_inject_defaults(
                         let origin_env = origin_tables(scope, origin.as_ref(), functions);
                         let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
                         let scope = origin_scope.as_ref().unwrap_or(scope);
-                        let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                        let mut compiled =
-                            compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics);
+                        let mut compiled = compile_expr(&let_decl.value, scope, diagnostics);
                         // Before the annotation check below: a `none` takes the
                         // annotated Option type, as it does on a structure let.
                         retype_none_to_declared_option(&mut compiled, annotation_ty);
@@ -1836,14 +1830,7 @@ pub(super) fn check_phase_inject_defaults(
                         let origin_env = origin_tables(scope, origin.as_ref(), functions);
                         let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
                         let scope = origin_scope.as_ref().unwrap_or(scope);
-                        let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                        compile_expr(
-                            &constraint_decl.expr,
-                            scope,
-                            enum_defs,
-                            functions,
-                            diagnostics,
-                        )
+                        compile_expr(&constraint_decl.expr, scope, diagnostics)
                     };
 
                     let constraint_id = ConstraintNodeId {

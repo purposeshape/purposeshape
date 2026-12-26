@@ -669,8 +669,6 @@ fn resolve_param_types<'a>(
 fn compile_let_value(
     let_decl: &reify_ast::LetDecl,
     scope: &CompilationScope<'_>,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Option<Type>, CompiledExpr) {
@@ -678,14 +676,8 @@ fn compile_let_value(
         .type_expr
         .as_ref()
         .and_then(|te| resolve_type_expr(te, rctx, &mut Vec::new()));
-    let mut compiled_expr = compile_expr_with_expected(
-        &let_decl.value,
-        scope,
-        enum_defs,
-        functions,
-        diagnostics,
-        expected_ty.as_ref(),
-    );
+    let mut compiled_expr =
+        compile_expr_with_expected(&let_decl.value, scope, diagnostics, expected_ty.as_ref());
     fixup_option_none_for_let(
         &mut compiled_expr,
         let_decl.type_expr.as_ref(),
@@ -1674,14 +1666,7 @@ pub(crate) fn compile_entity(
     let mut rejected_param_defaults = RejectedParamDefaults::default();
     // Typed through the ordinary let path's own `compile_let_value`.
     register_selector_let_types(structure.members, &kinds, &mut scope, |let_decl, scope| {
-        let (_, compiled_expr) = compile_let_value(
-            let_decl,
-            scope,
-            enum_defs,
-            functions,
-            &entity_ctx,
-            &mut Vec::new(),
-        );
+        let (_, compiled_expr) = compile_let_value(let_decl, scope, &entity_ctx, &mut Vec::new());
         compiled_expr.result_type
     });
     for member in structure.members {
@@ -1703,8 +1688,6 @@ pub(crate) fn compile_entity(
                 relations.extend(check_relate_relations(
                     &relate.relations,
                     &scope,
-                    enum_defs,
-                    functions,
                     diagnostics,
                 ));
             }
@@ -1762,8 +1745,6 @@ pub(crate) fn compile_entity(
                             let mut compiled = compile_expr_with_expected(
                                 expr,
                                 &scope,
-                                enum_defs,
-                                functions,
                                 diagnostics,
                                 param.type_expr.is_some().then_some(ct),
                             );
@@ -1796,8 +1777,6 @@ pub(crate) fn compile_entity(
                         wc,
                         decl,
                         &mut scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         &mut guarded_groups,
                         &mut structure_controlling,
@@ -1867,8 +1846,6 @@ pub(crate) fn compile_entity(
                     let compiled_expr = compile_expr_with_expected(
                         &let_decl.value,
                         &scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         Some(&cell_type),
                     );
@@ -1923,8 +1900,6 @@ pub(crate) fn compile_entity(
                             wc,
                             decl,
                             &mut scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             &mut guarded_groups,
                             &mut structure_controlling,
@@ -1939,14 +1914,8 @@ pub(crate) fn compile_entity(
                 // β (task #4702): the annotation's expected type and the
                 // compile live in `compile_let_value`, shared with the
                 // selector pre-typing above.
-                let (expected_ty, compiled_expr) = compile_let_value(
-                    let_decl,
-                    &scope,
-                    enum_defs,
-                    functions,
-                    &entity_ctx,
-                    diagnostics,
-                );
+                let (expected_ty, compiled_expr) =
+                    compile_let_value(let_decl, &scope, &entity_ctx, diagnostics);
 
                 // §11 follow-up #4705: let annotation-vs-initializer type check.
                 // Reuses β's already-resolved `expected_ty` (no duplicate resolution).
@@ -2002,8 +1971,6 @@ pub(crate) fn compile_entity(
                         wc,
                         decl,
                         &mut scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         &mut guarded_groups,
                         &mut structure_controlling,
@@ -2019,8 +1986,7 @@ pub(crate) fn compile_entity(
                 if let Some((coll_name, count_expr)) =
                     extract_count_constraint(&constraint.expr, &scope.collection_sub_names)
                 {
-                    let compiled_rhs =
-                        compile_expr(count_expr, &scope, enum_defs, functions, diagnostics);
+                    let compiled_rhs = compile_expr(count_expr, &scope, diagnostics);
                     let count_member = format!("__count_{}", coll_name);
                     let count_id = ValueCellId::new(entity_name, &count_member);
                     value_cells.push(ValueCellDecl {
@@ -2039,8 +2005,7 @@ pub(crate) fn compile_entity(
                         sub.count_cell = Some(count_id);
                     }
                 } else {
-                    let compiled_expr =
-                        compile_expr(&constraint.expr, &scope, enum_defs, functions, diagnostics);
+                    let compiled_expr = compile_expr(&constraint.expr, &scope, diagnostics);
 
                     // Check that the constraint expression produces Bool. A
                     // `Type::Relation` is a SPECIFIC misuse — it belongs in a
@@ -2093,8 +2058,6 @@ pub(crate) fn compile_entity(
                             wc,
                             cc,
                             &mut scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             &mut guarded_groups,
                             &mut structure_controlling,
@@ -2115,12 +2078,7 @@ pub(crate) fn compile_entity(
                     .args
                     .iter()
                     .filter(|(_, expr)| extract_auto_free(expr).is_none())
-                    .map(|(name, expr)| {
-                        (
-                            name.clone(),
-                            compile_expr(expr, &scope, enum_defs, functions, diagnostics),
-                        )
-                    })
+                    .map(|(name, expr)| (name.clone(), compile_expr(expr, &scope, diagnostics)))
                     .collect();
 
                 // Resolve type arguments to Type values. `auto:` / `auto(free):`
@@ -2194,8 +2152,7 @@ pub(crate) fn compile_entity(
                     None => GuardState::None,
                     Some(wc) => {
                         let diag_count_before = diagnostics.len();
-                        let compiled =
-                            compile_expr(&wc.condition, &scope, enum_defs, functions, diagnostics);
+                        let compiled = compile_expr(&wc.condition, &scope, diagnostics);
                         let had_error = diagnostics[diag_count_before..]
                             .iter()
                             .any(|d| d.severity == Severity::Error);
@@ -2244,16 +2201,7 @@ pub(crate) fn compile_entity(
                             let compiled_params = params
                                 .iter()
                                 .map(|(name, value)| {
-                                    (
-                                        name.clone(),
-                                        compile_expr(
-                                            value,
-                                            &scope,
-                                            enum_defs,
-                                            functions,
-                                            diagnostics,
-                                        ),
-                                    )
+                                    (name.clone(), compile_expr(value, &scope, diagnostics))
                                 })
                                 .collect();
                             (
@@ -2264,10 +2212,7 @@ pub(crate) fn compile_entity(
                                 }),
                             )
                         }
-                        Some((e, _)) => (
-                            Some(compile_expr(e, &scope, enum_defs, functions, diagnostics)),
-                            None,
-                        ),
+                        Some((e, _)) => (Some(compile_expr(e, &scope, diagnostics)), None),
                         None => (None, None),
                     }
                 };
@@ -2281,8 +2226,6 @@ pub(crate) fn compile_entity(
                 relations.extend(check_relate_relations(
                     &sub.relate_relations,
                     &scope,
-                    enum_defs,
-                    functions,
                     diagnostics,
                 ));
 
@@ -2367,13 +2310,7 @@ pub(crate) fn compile_entity(
                             // forward-declared typo gap parallels the auto /
                             // spec_param_overrides post-pass gap.
                             _ => {
-                                let compiled = compile_expr(
-                                    override_expr,
-                                    &scope,
-                                    enum_defs,
-                                    functions,
-                                    diagnostics,
-                                );
+                                let compiled = compile_expr(override_expr, &scope, diagnostics);
                                 compiled_overrides.push((override_name.to_string(), compiled));
                             }
                         }
@@ -2458,13 +2395,8 @@ pub(crate) fn compile_entity(
                     match scope.sub_facts(&sub.name).and_then(SubFacts::member_types) {
                         None => {
                             // Case 1: forward-declared child — inject optimistically.
-                            let compiled_override = compile_expr(
-                                override_expr,
-                                &scope,
-                                enum_defs,
-                                functions,
-                                diagnostics,
-                            );
+                            let compiled_override =
+                                compile_expr(override_expr, &scope, diagnostics);
                             // Conformance check deferred to the post-pass.
                             // O(tree-size) clone — same cost note as constructor args above.
                             pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
@@ -2478,13 +2410,8 @@ pub(crate) fn compile_entity(
                         Some(member_map) => {
                             if member_map.contains_key(override_name) {
                                 // Case 3: child compiled, member found — inject.
-                                let compiled_override = compile_expr(
-                                    override_expr,
-                                    &scope,
-                                    enum_defs,
-                                    functions,
-                                    diagnostics,
-                                );
+                                let compiled_override =
+                                    compile_expr(override_expr, &scope, diagnostics);
                                 // Conformance check deferred to the post-pass.
                                 pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                     target_name: sub.structure_name.clone(),
@@ -2772,8 +2699,7 @@ pub(crate) fn compile_entity(
 
                 match tradeoff_args {
                     Some(args) if args.len() == 2 => {
-                        let cost_expr =
-                            compile_expr(&args[0], &scope, enum_defs, functions, diagnostics);
+                        let cost_expr = compile_expr(&args[0], &scope, diagnostics);
 
                         // Check 1 (independent, co-emittable): arg0 must type as Money.
                         if !matches!(
@@ -2864,8 +2790,7 @@ pub(crate) fn compile_entity(
                                 )),
                             );
                         }
-                        let compiled_expr =
-                            compile_expr(&min_decl.expr, &scope, enum_defs, functions, diagnostics);
+                        let compiled_expr = compile_expr(&min_decl.expr, &scope, diagnostics);
                         objective_spans.push(min_decl.span);
                         objective_terms
                             .push(ObjectiveTerm::new(ObjectiveSense::Minimize, compiled_expr));
@@ -2873,8 +2798,7 @@ pub(crate) fn compile_entity(
                 }
             }
             reify_ast::MemberDecl::Maximize(max_decl) => {
-                let compiled_expr =
-                    compile_expr(&max_decl.expr, &scope, enum_defs, functions, diagnostics);
+                let compiled_expr = compile_expr(&max_decl.expr, &scope, diagnostics);
                 objective_spans.push(max_decl.span);
                 objective_terms.push(ObjectiveTerm::new(ObjectiveSense::Maximize, compiled_expr));
             }
@@ -2989,8 +2913,6 @@ pub(crate) fn compile_entity(
                                         let mut compiled = compile_expr_with_expected(
                                             expr,
                                             &scope,
-                                            enum_defs,
-                                            functions,
                                             diagnostics,
                                             param.type_expr.is_some().then_some(ct),
                                         );
@@ -3038,13 +2960,8 @@ pub(crate) fn compile_entity(
                                 .type_expr
                                 .as_ref()
                                 .and_then(|te| resolve_type_expr(te, &entity_ctx, &mut Vec::new()));
-                            let mut compiled_expr = compile_expr(
-                                &let_decl.value,
-                                &scope,
-                                enum_defs,
-                                functions,
-                                diagnostics,
-                            );
+                            let mut compiled_expr =
+                                compile_expr(&let_decl.value, &scope, diagnostics);
                             fixup_option_none_for_let(
                                 &mut compiled_expr,
                                 let_decl.type_expr.as_ref(),
@@ -3092,13 +3009,7 @@ pub(crate) fn compile_entity(
                             });
                         }
                         reify_ast::MemberDecl::Constraint(constraint) => {
-                            let compiled_expr = compile_expr(
-                                &constraint.expr,
-                                &scope,
-                                enum_defs,
-                                functions,
-                                diagnostics,
-                            );
+                            let compiled_expr = compile_expr(&constraint.expr, &scope, diagnostics);
                             let id = ConstraintNodeId::new(entity_name, constraint_index);
                             port_constraints.push(CompiledConstraint {
                                 id,
@@ -3118,7 +3029,7 @@ pub(crate) fn compile_entity(
                 let frame_expr = port_decl
                     .frame_expr
                     .as_ref()
-                    .map(|expr| compile_expr(expr, &scope, enum_defs, functions, diagnostics));
+                    .map(|expr| compile_expr(expr, &scope, diagnostics));
 
                 ports.push(CompiledPort {
                     name: port_decl.name.clone(),
@@ -3136,8 +3047,6 @@ pub(crate) fn compile_entity(
                     entity_name,
                     ports: &ports,
                     scope: &scope,
-                    enum_defs,
-                    functions,
                     trait_registry,
                 };
                 let mut acc = ConnectAccumulator {
@@ -3177,8 +3086,6 @@ pub(crate) fn compile_entity(
                     entity_name,
                     ports: &ports,
                     scope: &scope,
-                    enum_defs,
-                    functions,
                     trait_registry,
                 };
                 // Desugar chain into pairwise Forward connections.
@@ -3227,8 +3134,6 @@ pub(crate) fn compile_entity(
                     constraint_def_registry,
                     &instantiation_hoists,
                     &mut scope,
-                    enum_defs,
-                    functions,
                     &mut constraints,
                     &mut constraint_index,
                     &mut constraint_inst_counts,
@@ -3261,7 +3166,6 @@ pub(crate) fn compile_entity(
                     m,
                     &mut scope,
                     enum_defs,
-                    functions,
                     diagnostics,
                     &mut guarded_groups,
                     &mut structure_controlling,
@@ -3297,8 +3201,6 @@ pub(crate) fn compile_entity(
             f,
             entity_name,
             &mut scope,
-            enum_defs,
-            functions,
             constraint_def_registry,
             &value_cells,
             &sub_components,
@@ -3318,8 +3220,6 @@ pub(crate) fn compile_entity(
             entity_name,
             &ports,
             &scope,
-            enum_defs,
-            functions,
             trait_registry,
             &mut value_cells,
             &mut *pending_connect_auto_params,
@@ -4066,7 +3966,6 @@ fn compile_match_arm_decl_group(
     m: &reify_ast::MatchArmDeclGroupDecl,
     scope: &mut CompilationScope,
     enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     guarded_groups: &mut Vec<CompiledGuardedGroup>,
     structure_controlling: &mut HashSet<ValueCellId>,
@@ -4280,12 +4179,7 @@ fn compile_match_arm_decl_group(
             let compiled_args: Vec<(String, CompiledExpr)> = sub
                 .args
                 .iter()
-                .map(|(name, expr)| {
-                    (
-                        name.clone(),
-                        compile_expr(expr, scope, enum_defs, functions, diagnostics),
-                    )
-                })
+                .map(|(name, expr)| (name.clone(), compile_expr(expr, scope, diagnostics)))
                 .collect();
 
             // The same lowering as the non-arm Sub path (`lower_sub_type_args`):
@@ -4359,7 +4253,7 @@ fn compile_match_arm_decl_group(
             } else {
                 sub.pose_expr
                     .as_ref()
-                    .map(|e| compile_expr(e, scope, enum_defs, functions, diagnostics))
+                    .map(|e| compile_expr(e, scope, diagnostics))
             };
 
             sub_components.push(SubComponentDecl {
@@ -4544,8 +4438,6 @@ fn resolve_match_arm_discriminant(
 fn check_relate_relations(
     relations: &[reify_ast::Expr],
     scope: &CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<CompiledExpr> {
     let mut compiled_relations = Vec::with_capacity(relations.len());
@@ -4558,7 +4450,7 @@ fn check_relate_relations(
         // relation — so the stored relation is a real `fasten` FunctionCall.
         let desugared = desugar_ground_fix(relation);
         let to_compile = desugared.as_ref().unwrap_or(relation);
-        let compiled = compile_expr(to_compile, scope, enum_defs, functions, diagnostics);
+        let compiled = compile_expr(to_compile, scope, diagnostics);
         if compiled.result_type != Type::Relation && compiled.result_type != Type::Error {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -5053,8 +4945,6 @@ pub(crate) fn expand_constraint_inst(
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     hoists: &InstantiationHoists,
     scope: &mut CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
     constraint_inst_counts: &mut HashMap<String, usize>,
@@ -5162,9 +5052,9 @@ pub(crate) fn expand_constraint_inst(
             .iter()
             .any(|predicate| substitute_expr(predicate, &probe) != *predicate);
         let compiled = if referenced_by_predicate {
-            compile_expr(expr, scope, enum_defs, functions, &mut throwaway_diag_sink)
+            compile_expr(expr, scope, &mut throwaway_diag_sink)
         } else {
-            compile_expr(expr, scope, enum_defs, functions, diagnostics)
+            compile_expr(expr, scope, diagnostics)
         };
         arg_bindings.push((name.clone(), compiled));
     }
@@ -5189,7 +5079,7 @@ pub(crate) fn expand_constraint_inst(
     if emit_constraint_arg_type_mismatches(ci, def, &arg_bindings, diagnostics) {
         diagnostics.append(&mut throwaway_diag_sink);
         if let Some(wc) = &ci.where_clause {
-            compile_expr(&wc.condition, scope, enum_defs, functions, diagnostics);
+            compile_expr(&wc.condition, scope, diagnostics);
         }
         return;
     }
@@ -5219,7 +5109,7 @@ pub(crate) fn expand_constraint_inst(
     let num_predicates = predicates.len();
     for (pred_idx, predicate) in predicates.iter().enumerate() {
         let first_fresh = diagnostics.len();
-        let compiled_expr = compile_expr(predicate, scope, enum_defs, functions, diagnostics);
+        let compiled_expr = compile_expr(predicate, scope, diagnostics);
         label_unhoisted_queries_at_instantiation(&mut diagnostics[first_fresh..], ci.span);
 
         let id = ConstraintNodeId::new(entity_name, *constraint_index);
@@ -5254,8 +5144,6 @@ pub(crate) fn expand_constraint_inst(
                 wc,
                 cc,
                 scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 guarded_groups,
                 structure_controlling,

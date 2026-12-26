@@ -79,7 +79,7 @@ use std::collections::HashMap;
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
 use crate::ast_substitution::substitute_expr;
 use crate::connect::{
@@ -197,8 +197,6 @@ fn resolve_forall_elements(
     sub_components: &[SubComponentDecl],
     value_cells: &[ValueCellDecl],
     scope: &CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolveForallOutcome {
     use reify_ast::{Expr, ExprKind};
@@ -312,9 +310,9 @@ fn resolve_forall_elements(
             // type-check path below so a List<T>-typed param defers silently,
             // a set is reported, and a non-collection ident emits a
             // non-iterable diagnostic.
-            classify_unresolved_collection(collection, scope, enum_defs, functions, diagnostics)
+            classify_unresolved_collection(collection, scope, diagnostics)
         }
-        _ => classify_unresolved_collection(collection, scope, enum_defs, functions, diagnostics),
+        _ => classify_unresolved_collection(collection, scope, diagnostics),
     }
 }
 
@@ -333,11 +331,9 @@ fn resolve_forall_elements(
 fn classify_unresolved_collection(
     collection: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolveForallOutcome {
-    let compiled = compile_expr(collection, scope, enum_defs, functions, diagnostics);
+    let compiled = compile_expr(collection, scope, diagnostics);
     match &compiled.result_type {
         // Upstream error already emitted; do not pile on.
         Type::Error => ResolveForallOutcome::Skip,
@@ -474,8 +470,6 @@ pub(crate) fn elaborate_forall_constraint(
     decl: &reify_ast::ForallConstraintDecl,
     entity_name: &str,
     scope: &mut CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     value_cells: &[ValueCellDecl],
     sub_components: &[SubComponentDecl],
@@ -499,8 +493,6 @@ pub(crate) fn elaborate_forall_constraint(
         sub_components,
         value_cells,
         scope,
-        enum_defs,
-        functions,
         diagnostics,
     );
     let elements = match outcome {
@@ -560,8 +552,7 @@ pub(crate) fn elaborate_forall_constraint(
                     bindings.insert(decl.variable.clone(), placeholder);
 
                     let substituted_body = substitute_expr(&body_constraint.expr, &bindings);
-                    let body_expr =
-                        compile_expr(&substituted_body, scope, enum_defs, functions, diagnostics);
+                    let body_expr = compile_expr(&substituted_body, scope, diagnostics);
                     forall_templates_out.push(CompiledForallTemplate {
                         variable: decl.variable.clone(),
                         parent_entity: entity_name.to_string(),
@@ -618,13 +609,7 @@ pub(crate) fn elaborate_forall_constraint(
             ForallConstraintBody::Constraint(body_constraint) => {
                 let substituted_expr = substitute_expr(&body_constraint.expr, &bindings);
                 let compiled_expr = sink.collecting(|element_diagnostics| {
-                    compile_expr(
-                        &substituted_expr,
-                        scope,
-                        enum_defs,
-                        functions,
-                        element_diagnostics,
-                    )
+                    compile_expr(&substituted_expr, scope, element_diagnostics)
                 });
 
                 let id = ConstraintNodeId::new(entity_name, *constraint_index);
@@ -661,8 +646,6 @@ pub(crate) fn elaborate_forall_constraint(
                             &substituted_wc,
                             cc,
                             scope,
-                            enum_defs,
-                            functions,
                             element_diagnostics,
                             guarded_groups,
                             structure_controlling,
@@ -716,8 +699,6 @@ pub(crate) fn elaborate_forall_constraint(
                         constraint_def_registry,
                         &crate::geometry_query_hoist::InstantiationHoists::default(),
                         scope,
-                        enum_defs,
-                        functions,
                         constraints,
                         constraint_index,
                         constraint_inst_counts,
@@ -758,8 +739,6 @@ pub(crate) fn elaborate_forall_connect(
     entity_name: &str,
     ports: &[CompiledPort],
     scope: &CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     trait_registry: &HashMap<String, &CompiledTrait>,
     value_cells: &mut Vec<ValueCellDecl>,
     pending_connect_auto_params: &mut Vec<PendingConnectAutoParam>,
@@ -783,8 +762,6 @@ pub(crate) fn elaborate_forall_connect(
         entity_name,
         ports,
         scope,
-        enum_defs,
-        functions,
         trait_registry,
     };
 
@@ -797,8 +774,6 @@ pub(crate) fn elaborate_forall_connect(
         sub_components,
         value_cells.as_slice(),
         scope,
-        enum_defs,
-        functions,
         diagnostics,
     );
     let elements = match outcome {
@@ -1106,13 +1081,7 @@ fn capture_deferred_connect(
     let mut params_substituted: Vec<(String, CompiledExpr)> = Vec::new();
     for (n, e) in &cd.params {
         let substituted = substitute_expr(e, &bindings);
-        let compiled = compile_expr(
-            &substituted,
-            ctx.scope,
-            ctx.enum_defs,
-            ctx.functions,
-            diagnostics,
-        );
+        let compiled = compile_expr(&substituted, ctx.scope, diagnostics);
         // An `auto` entry is no ctor argument and is never queued, as in
         // `compile_connection`.
         if let Some(conn_type) = cd.connector_type.as_deref()

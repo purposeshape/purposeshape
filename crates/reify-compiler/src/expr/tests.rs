@@ -24,15 +24,12 @@ fn compile_expr_recursion_cap_fires_past_max_depth() {
         span: reify_core::SourceSpan::new(0, 1),
     };
     let scope = CompilationScope::unbound("test");
-    let enum_defs = crate::type_resolution::EnumTable::default();
-    let functions: Vec<CompiledFunction> = vec![];
 
     // Baseline: with no pre-seeded depth, the trivial expr compiles cleanly
     // (proves the cap only fires past MAX, not on ordinary input).
     {
         let mut diagnostics: Vec<Diagnostic> = vec![];
-        let compiled =
-            compile_expr(&trivial, &scope, &enum_defs, &functions, &mut diagnostics);
+        let compiled = compile_expr(&trivial, &scope, &mut diagnostics);
         assert_ne!(
             compiled.result_type,
             Type::Error,
@@ -52,7 +49,7 @@ fn compile_expr_recursion_cap_fires_past_max_depth() {
         .map(|_| RecursionDepthGuard::enter())
         .collect();
     let mut diagnostics: Vec<Diagnostic> = vec![];
-    let compiled = compile_expr(&trivial, &scope, &enum_defs, &functions, &mut diagnostics);
+    let compiled = compile_expr(&trivial, &scope, &mut diagnostics);
     assert_eq!(
         compiled.result_type,
         Type::Error,
@@ -72,7 +69,7 @@ fn compile_expr_recursion_cap_fires_past_max_depth() {
     // leaked a count (or dropped the guard eagerly) would go unnoticed.
     drop(guards);
     let mut diagnostics: Vec<Diagnostic> = vec![];
-    let compiled = compile_expr(&trivial, &scope, &enum_defs, &functions, &mut diagnostics);
+    let compiled = compile_expr(&trivial, &scope, &mut diagnostics);
     assert_ne!(
         compiled.result_type,
         Type::Error,
@@ -109,8 +106,6 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
         span: reify_core::SourceSpan::new(0, 1),
     };
     let scope = CompilationScope::unbound("test");
-    let enum_defs = crate::type_resolution::EnumTable::default();
-    let functions: Vec<CompiledFunction> = vec![];
 
     // MAX-1 pre-seeded guards: the list literal itself enters at exactly MAX
     // (allowed, so its arm runs and compiles every element), and each child
@@ -119,7 +114,7 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
         .map(|_| RecursionDepthGuard::enter())
         .collect();
     let mut diagnostics: Vec<Diagnostic> = vec![];
-    let _ = compile_expr(&wide, &scope, &enum_defs, &functions, &mut diagnostics);
+    let _ = compile_expr(&wide, &scope, &mut diagnostics);
     let too_deep = diagnostics
         .iter()
         .filter(|d| d.code == Some(reify_core::DiagnosticCode::ExpressionNestingTooDeep))
@@ -288,15 +283,7 @@ fn compile_expr_inner_cluster_missing_per_arm_returns_helper_diagnostic() {
 
     let mut diagnostics: Vec<Diagnostic> = vec![];
     let mut lambda_counter = 0u32;
-    let result = compile_expr_guarded(
-        &expr,
-        &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
-        &mut diagnostics,
-        None,
-        &mut lambda_counter,
-    );
+    let result = compile_expr_guarded(&expr, &scope, &mut diagnostics, None, &mut lambda_counter);
 
     // (a) poison literal returned.
     assert_eq!(
@@ -496,13 +483,7 @@ fn structure_def_zero_arg_call_lowers_to_ctor() {
     scope.is_entity_scope = true;
 
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr(
-        &call_expr("Steel_AISI_1045", vec![]),
-        &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
-        &mut diags,
-    );
+    let result = compile_expr(&call_expr("Steel_AISI_1045", vec![]), &scope, &mut diags);
 
     match &result.kind {
         CompiledExprKind::StructureInstanceCtor {
@@ -553,8 +534,6 @@ fn structure_def_positional_args_bind_in_declaration_order() {
     let result = compile_expr(
         &call_expr("PointLoad", vec![num_expr(5.0)]),
         &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
         &mut diags,
     );
 
@@ -611,8 +590,6 @@ fn structure_def_ctor_call_carries_source_span() {
     let result = compile_expr(
         &call_expr_at("FixedSupport", vec![], call_span),
         &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
         &mut diags,
     );
 
@@ -639,13 +616,7 @@ fn builtin_call_not_perturbed_by_ctor_path() {
     scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr(
-        &call_expr("cos", vec![num_expr(0.0)]),
-        &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
-        &mut diags,
-    );
+    let result = compile_expr(&call_expr("cos", vec![num_expr(0.0)]), &scope, &mut diags);
 
     assert!(
         !matches!(result.kind, CompiledExprKind::StructureInstanceCtor { .. }),
@@ -693,8 +664,6 @@ fn body_mass_props_resolves_to_function_call_returning_mass_properties() {
     let result = compile_expr(
         &call_expr("body_mass_props", vec![num_expr(0.0)]),
         &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
         &mut diags,
     );
 
@@ -756,13 +725,7 @@ fn joint_ctor_calls_resolve_to_function_calls_returning_nominal_struct_types() {
     let check = |name: &str, n_args: usize, expected_type: Type| {
         let args: Vec<reify_ast::Expr> = (0..n_args).map(|_| num_expr(1.0)).collect();
         let mut diags: Vec<Diagnostic> = vec![];
-        let result = compile_expr(
-            &call_expr(name, args),
-            &scope,
-            &crate::type_resolution::EnumTable::default(),
-            &[],
-            &mut diags,
-        );
+        let result = compile_expr(&call_expr(name, args), &scope, &mut diags);
         match &result.kind {
             CompiledExprKind::FunctionCall { function, .. } => {
                 assert_eq!(
@@ -946,7 +909,7 @@ fn gamma_lowering_wildcard_and_variantbind_produce_compiled_patterns() {
 
     let scope = CompilationScope::unbound("S");
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr(&expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
+    let result = compile_expr(&expr, &scope, &mut diags);
 
     let CompiledExprKind::Match { arms: compiled_arms, .. } = &result.kind else {
         panic!("expected CompiledExprKind::Match, got: {:?}", result.kind);
@@ -1023,7 +986,7 @@ fn variantbind_binder_brought_into_arm_scope() {
 
     let scope = CompilationScope::unbound("S");
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr(&expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
+    let result = compile_expr(&expr, &scope, &mut diags);
 
     let CompiledExprKind::Match { arms: compiled_arms, .. } = &result.kind else {
         panic!("expected CompiledExprKind::Match");
@@ -1156,8 +1119,6 @@ fn structure_def_with_let_cells_lowering_emits_lets_in_ctor() {
     let result = compile_expr(
         &call_expr("DimTol", vec![num_expr(5.0), num_expr(0.02)]),
         &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
         &mut diags,
     );
 
@@ -1232,7 +1193,12 @@ fn list_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::List(Box::new(Type::Int)));
     assert!(diags.is_empty(), "engaged empty list must produce no warnings, got: {:?}", diags);
@@ -1243,9 +1209,7 @@ fn list_arm_none_empty_warns_and_defaults_to_real() {
     let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, None,
-    );
+    let result = compile_expr_guarded_with_expected(&expr, &scope, &mut diags, None, &mut 0, None);
     assert_eq!(result.result_type, Type::List(Box::new(Type::dimensionless_scalar())));
     assert_eq!(diags.len(), 1, "expected exactly one warning for unresolved empty list, got: {:?}", diags);
     assert!(
@@ -1268,7 +1232,12 @@ fn list_arm_engaged_nested_empty_resolves_inner_elem_type() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::List(Box::new(Type::Int))));
     let result = compile_expr_guarded_with_expected(
-        &outer, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &outer,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::List(Box::new(Type::List(Box::new(Type::Int)))));
     assert!(diags.is_empty(), "nested empty list must produce no warnings, got: {:?}", diags);
@@ -1282,7 +1251,12 @@ fn list_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int));
     let result = compile_expr_guarded_with_expected(
-        &list_expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &list_expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::List(Box::new(Type::Bool)));
     assert!(diags.is_empty(), "non-empty engaged list must produce no warnings, got: {:?}", diags);
@@ -1299,7 +1273,12 @@ fn set_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::Int));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::Set(Box::new(Type::Int)));
     assert!(diags.is_empty(), "engaged empty set must produce no warnings, got: {:?}", diags);
@@ -1314,7 +1293,12 @@ fn set_arm_engaged_nested_empty_list_elem_resolves() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::List(Box::new(Type::Int))));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::Set(Box::new(Type::List(Box::new(Type::Int)))));
     assert!(diags.is_empty(), "engaged set with nested empty list must produce no warnings, got: {:?}", diags);
@@ -1328,7 +1312,12 @@ fn set_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::Int));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::Set(Box::new(Type::Bool)));
     assert!(diags.is_empty(), "non-empty engaged set must produce no warnings, got: {:?}", diags);
@@ -1339,11 +1328,17 @@ fn set_arm_none_empty_warns_and_defaults_to_real() {
     let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, None,
+    let result = compile_expr_guarded_with_expected(&expr, &scope, &mut diags, None, &mut 0, None);
+    assert_eq!(
+        result.result_type,
+        Type::Set(Box::new(Type::dimensionless_scalar()))
     );
-    assert_eq!(result.result_type, Type::Set(Box::new(Type::dimensionless_scalar())));
-    assert_eq!(diags.len(), 1, "expected exactly one warning for unresolved empty set, got: {:?}", diags);
+    assert_eq!(
+        diags.len(),
+        1,
+        "expected exactly one warning for unresolved empty set, got: {:?}",
+        diags
+    );
     assert!(
         diags[0].message.contains("cannot infer element type of empty set"),
         "warning must mention 'cannot infer element type of empty set', got: {:?}",
@@ -1363,7 +1358,12 @@ fn map_arm_engaged_empty_resolves_to_expected_key_val_no_warning() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Map(Box::new(Type::String), Box::new(Type::Int));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(result.result_type, Type::Map(Box::new(Type::String), Box::new(Type::Int)));
     assert!(diags.is_empty(), "engaged empty map must produce no warnings, got: {:?}", diags);
@@ -1379,7 +1379,12 @@ fn map_arm_engaged_value_nested_empty_list_resolves() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Map(Box::new(Type::String), Box::new(Type::List(Box::new(Type::Int))));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(
         result.result_type,
@@ -1399,7 +1404,12 @@ fn map_arm_engaged_non_empty_uses_actual_child_types_not_expected() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Map(Box::new(Type::String), Box::new(Type::Int));
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(
         result.result_type,
@@ -1414,14 +1424,20 @@ fn map_arm_none_empty_warns_and_defaults_to_string_real() {
     let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
-    let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, None,
-    );
+    let result = compile_expr_guarded_with_expected(&expr, &scope, &mut diags, None, &mut 0, None);
     assert_eq!(
         result.result_type,
-        Type::Map(Box::new(Type::String), Box::new(Type::dimensionless_scalar())),
+        Type::Map(
+            Box::new(Type::String),
+            Box::new(Type::dimensionless_scalar())
+        ),
     );
-    assert_eq!(diags.len(), 1, "expected exactly one warning for unresolved empty map, got: {:?}", diags);
+    assert_eq!(
+        diags.len(),
+        1,
+        "expected exactly one warning for unresolved empty map, got: {:?}",
+        diags
+    );
     assert!(
         diags[0].message.contains("cannot infer key type of empty map"),
         "warning must mention 'cannot infer key type of empty map', got: {:?}",
@@ -1446,7 +1462,12 @@ fn list_arm_kind_mismatch_error_empty() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ List<_>
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(
         result.result_type,
@@ -1487,7 +1508,12 @@ fn list_arm_kind_mismatch_error_nonempty() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ List<_>
     let _ = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(diags.len(), 1, "expected exactly one diagnostic, got: {:?}", diags);
     assert_eq!(
@@ -1518,7 +1544,12 @@ fn set_arm_kind_mismatch_error_empty() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int)); // kind mismatch: List ≠ Set<_>
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(
         result.result_type,
@@ -1554,7 +1585,12 @@ fn set_arm_kind_mismatch_error_nonempty() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int)); // kind mismatch: List ≠ Set<_>
     let _ = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(diags.len(), 1, "expected exactly one diagnostic, got: {:?}", diags);
     assert_eq!(
@@ -1585,7 +1621,12 @@ fn map_arm_kind_mismatch_error_empty() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ Map<_,_>
     let result = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(
         result.result_type,
@@ -1621,7 +1662,12 @@ fn map_arm_kind_mismatch_error_nonempty() {
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ Map<_,_>
     let _ = compile_expr_guarded_with_expected(
-        &expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags, None, &mut 0, Some(&expected),
+        &expr,
+        &scope,
+        &mut diags,
+        None,
+        &mut 0,
+        Some(&expected),
     );
     assert_eq!(diags.len(), 1, "expected exactly one diagnostic, got: {:?}", diags);
     assert_eq!(
@@ -2399,13 +2445,7 @@ fn instance_call_keys_on_the_scope_module_when_the_registry_lacks_the_conformer(
         span: SourceSpan::prelude(),
     };
     let mut diags: Vec<Diagnostic> = vec![];
-    let compiled = compile_expr(
-        &call,
-        &scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
-        &mut diags,
-    );
+    let compiled = compile_expr(&call, &scope, &mut diags);
     assert!(diags.is_empty(), "no diagnostic, got {diags:?}");
     match &compiled.kind {
         CompiledExprKind::UserFunctionCall { callee, args } => {
@@ -2446,13 +2486,7 @@ fn compile_widget_call(
         span: SourceSpan::prelude(),
     };
     let mut diags: Vec<Diagnostic> = vec![];
-    let compiled = compile_expr(
-        &call,
-        scope,
-        &crate::type_resolution::EnumTable::default(),
-        &[],
-        &mut diags,
-    );
+    let compiled = compile_expr(&call, scope, &mut diags);
     (compiled, diags)
 }
 
@@ -2677,8 +2711,7 @@ fn a_hidden_enum_in_the_scopes_env_is_not_nameable_until_revealed() {
     let hidden = EnumTable::new(module.enum_defs.clone(), shade.clone());
     let revealed = hidden.revealing(&shade);
 
-    let (tree, diagnostics) =
-        compile_over("Shade.Dark", &EnvWithTables::over(&bare, &hidden, &[]));
+    let (tree, diagnostics) = compile_over("Shade.Dark", &EnvWithTables::over(&bare, &hidden, &[]));
     assert!(
         has_error(&diagnostics),
         "a hidden enum is not nameable: {tree:?}"

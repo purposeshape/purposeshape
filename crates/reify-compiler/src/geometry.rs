@@ -1656,13 +1656,8 @@ fn compile_geometry_call_inner(
             };
             // `geometry_operand` is the acceptance authority; this loop owns
             // the slot-position lowering policy.
-            let operand = geometry_operand::classify_geometry_operand(
-                arg,
-                scope,
-                enum_defs,
-                functions,
-                geometry_lets,
-            );
+            let operand =
+                geometry_operand::classify_geometry_operand(arg, scope, functions, geometry_lets);
             let no_static_verdict = operand.has_no_static_verdict();
             match operand {
                 // A sub's realized member (task 3441) lowers to a compound-key
@@ -1743,7 +1738,7 @@ fn compile_geometry_call_inner(
 
     let compiled_args: Vec<CompiledExpr> = args
         .iter()
-        .map(|arg| compile_expr(arg, scope, enum_defs, functions, diagnostics))
+        .map(|arg| compile_expr(arg, scope, diagnostics))
         .collect();
 
     // Anti-cascade fallback for an unresolved single-target slot — see the

@@ -237,7 +237,7 @@ pub(crate) fn compile_block_guard(
     rctx: &ResolutionCtx,
     kinds: &MemberKinds<'_>,
 ) {
-    let inner_condition = compile_expr(&g.condition, scope, enum_defs, functions, diagnostics);
+    let inner_condition = compile_expr(&g.condition, scope, diagnostics);
 
     let guard_expr = match enclosing {
         Some(branch) => branch.gate(inner_condition),
@@ -428,8 +428,6 @@ pub(crate) fn compile_guarded_members(
                             let mut compiled = compile_expr_guarded(
                                 expr,
                                 scope,
-                                enum_defs,
-                                functions,
                                 diagnostics,
                                 guard_ctx,
                                 &mut lc,
@@ -482,8 +480,6 @@ pub(crate) fn compile_guarded_members(
                     compile_expr_guarded(
                         &let_decl.value,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         guard_ctx,
                         &mut lc,
@@ -532,8 +528,6 @@ pub(crate) fn compile_guarded_members(
                     compile_expr_guarded(
                         &constraint.expr,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         guard_ctx,
                         &mut lc,
@@ -650,14 +644,12 @@ pub(crate) fn compile_per_decl_guard(
     wc: &reify_ast::WhereClause,
     member_decl: ValueCellDecl,
     scope: &mut CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     guarded_groups: &mut Vec<CompiledGuardedGroup>,
     structure_controlling: &mut HashSet<ValueCellId>,
     guard_index: &mut u32,
 ) {
-    let guard_expr = compile_expr(&wc.condition, scope, enum_defs, functions, diagnostics);
+    let guard_expr = compile_expr(&wc.condition, scope, diagnostics);
     let guard_cell_id = ValueCellId::new(entity_name, format!("__guard_{}", guard_index));
     *guard_index += 1;
 
@@ -687,14 +679,12 @@ pub(crate) fn compile_per_decl_constraint_guard(
     wc: &reify_ast::WhereClause,
     constraint: CompiledConstraint,
     scope: &mut CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     guarded_groups: &mut Vec<CompiledGuardedGroup>,
     structure_controlling: &mut HashSet<ValueCellId>,
     guard_index: &mut u32,
 ) {
-    let guard_expr = compile_expr(&wc.condition, scope, enum_defs, functions, diagnostics);
+    let guard_expr = compile_expr(&wc.condition, scope, diagnostics);
     let guard_cell_id = ValueCellId::new(entity_name, format!("__guard_{}", guard_index));
     *guard_index += 1;
 

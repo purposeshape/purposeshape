@@ -345,15 +345,9 @@ pub(crate) fn compile_fn_param_defaults(
         .params
         .iter()
         .map(|p| {
-            p.default.as_ref().map(|d| {
-                compile_expr(
-                    d,
-                    &neutral_scope,
-                    env.enum_defs,
-                    env.calls.functions,
-                    diagnostics,
-                )
-            })
+            p.default
+                .as_ref()
+                .map(|d| compile_expr(d, &neutral_scope, diagnostics))
         })
         .collect();
 
@@ -423,8 +417,6 @@ pub(crate) fn compile_fn_body(
     env: &FnCompileEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
-    let enum_defs = env.enum_defs;
-    let functions = env.calls.functions;
     let mut scope = env.scope(&fn_def.name);
     for (name, ty) in &sig.params {
         scope.register(name, ty.clone());
@@ -452,8 +444,7 @@ pub(crate) fn compile_fn_body(
     };
     let mut compiled_lets = Vec::new();
     for let_decl in &body.let_bindings {
-        let compiled_expr =
-            compile_expr(&let_decl.value, &scope, enum_defs, functions, diagnostics);
+        let compiled_expr = compile_expr(&let_decl.value, &scope, diagnostics);
         let let_type = compiled_expr.result_type.clone();
         // Register the let binding in scope for subsequent bindings
         scope.register(&let_decl.name, let_type);
@@ -461,7 +452,7 @@ pub(crate) fn compile_fn_body(
     }
 
     // Compile result expression
-    let result_expr = compile_expr(&body.result_expr, &scope, enum_defs, functions, diagnostics);
+    let result_expr = compile_expr(&body.result_expr, &scope, diagnostics);
 
     // Compute content hash — fold in default hashes so fn f(x:Real=1) ≠ fn f(x:Real=2).
     //
@@ -917,7 +908,7 @@ pub(crate) fn compile_assoc_function(
         .map(|p| {
             p.default
                 .as_ref()
-                .map(|d| compile_expr(d, &neutral_scope, enum_defs, functions, diagnostics))
+                .map(|d| compile_expr(d, &neutral_scope, diagnostics))
         })
         .collect();
 
@@ -948,7 +939,7 @@ pub(crate) fn compile_assoc_function(
     for let_decl in &body.let_bindings {
         let mut value = let_decl.value.clone();
         desugar_self_members(&mut value, conformer_members, &mut bound);
-        let compiled_expr = compile_expr(&value, &scope, enum_defs, functions, diagnostics);
+        let compiled_expr = compile_expr(&value, &scope, diagnostics);
         let let_type = compiled_expr.result_type.clone();
         scope.register(&let_decl.name, let_type);
         // The binding name shadows a same-named conformer member for subsequent
@@ -959,7 +950,7 @@ pub(crate) fn compile_assoc_function(
 
     let mut result = body.result_expr.clone();
     desugar_self_members(&mut result, conformer_members, &mut bound);
-    let result_expr = compile_expr(&result, &scope, enum_defs, functions, diagnostics);
+    let result_expr = compile_expr(&result, &scope, diagnostics);
 
     // Content hash — same shape as `compile_function` so that an override body
     // and an injected-default body hash differently when their bodies differ.
@@ -1283,7 +1274,7 @@ pub(crate) fn compile_field(
 
     let source = match &field_def.source {
         reify_ast::FieldSource::Analytical { expr } => {
-            let compiled_expr = compile_expr(expr, &scope, enum_defs, functions, diagnostics);
+            let compiled_expr = compile_expr(expr, &scope, diagnostics);
             // Codomain type-check: the lambda body's inferred type must implicitly
             // convert to the declared codomain. Skip the check when either type is
             // already poisoned (anti-cascade — task-1918).
@@ -1394,7 +1385,7 @@ pub(crate) fn compile_field(
                     // Drop the duplicate; the first-seen entry is kept.
                     continue;
                 }
-                let compiled_expr = compile_expr(expr, &scope, enum_defs, functions, diagnostics);
+                let compiled_expr = compile_expr(expr, &scope, diagnostics);
                 compiled_config.push((key.clone(), compiled_expr));
             }
             // Emit one error per missing required key, in declaration order
@@ -1420,7 +1411,7 @@ pub(crate) fn compile_field(
             }
         }
         reify_ast::FieldSource::Composed { expr } => {
-            let compiled_expr = compile_expr(expr, &scope, enum_defs, functions, diagnostics);
+            let compiled_expr = compile_expr(expr, &scope, diagnostics);
             CompiledFieldSource::Composed {
                 expr: compiled_expr,
             }

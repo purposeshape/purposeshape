@@ -530,7 +530,7 @@ fn collect_ambient_defaults(
             // ── File scope: a top-level `default <TypeName> = <expr>`. ──
             reify_ast::Declaration::Default(decl) => {
                 let Some((type_name, entry)) =
-                    resolve_ambient_default(decl, &scope, enum_defs, functions, rctx, diagnostics)
+                    resolve_ambient_default(decl, &scope, rctx, diagnostics)
                 else {
                     continue;
                 };
@@ -548,7 +548,7 @@ fn collect_ambient_defaults(
                 let mut purpose_first_seen: HashMap<String, SourceSpan> = HashMap::new();
                 for d in &p.defaults {
                     let Some((type_name, entry)) =
-                        resolve_ambient_default(d, &scope, enum_defs, functions, rctx, diagnostics)
+                        resolve_ambient_default(d, &scope, rctx, diagnostics)
                     else {
                         continue;
                     };
@@ -616,8 +616,6 @@ fn admit_ambient_entry(
 fn resolve_ambient_default(
     decl: &reify_ast::DefaultDecl,
     scope: &CompilationScope<'_>,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<(String, ResolvedAmbientDefault)> {
@@ -657,14 +655,7 @@ fn resolve_ambient_default(
     //         forward only its `Severity::Error`s, or each warning would be
     //         reported once here and once per consuming structure.
     let mut value_diagnostics = Vec::new();
-    let value_type = compile_expr(
-        &decl.value,
-        scope,
-        enum_defs,
-        functions,
-        &mut value_diagnostics,
-    )
-    .result_type;
+    let value_type = compile_expr(&decl.value, scope, &mut value_diagnostics).result_type;
     let mismatched =
         value_type != Type::Error && !implicitly_converts_to(&value_type, &declared_type);
     let rejected = value_type == Type::Error || mismatched;
@@ -755,7 +746,7 @@ fn compile_joint_self_check(
     // (2) Compile each body member; enforce Type::Relation (PRD §7.1).
     let mut compiled_body: Vec<CompiledExpr> = Vec::with_capacity(joint.body.len());
     for member in &joint.body {
-        let compiled = compile_expr(member, &scope, enum_defs, functions, diagnostics);
+        let compiled = compile_expr(member, &scope, diagnostics);
         if compiled.result_type != Type::Relation && compiled.result_type != Type::Error {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -798,7 +789,7 @@ fn compile_joint_self_check(
         let Some(range_expr) = &field.range else {
             continue; // no `in <range>` clause to validate
         };
-        let compiled_range = compile_expr(range_expr, &scope, enum_defs, functions, diagnostics);
+        let compiled_range = compile_expr(range_expr, &scope, diagnostics);
         // The range element type is the bound type; require its dimension to
         // match the DOF. A non-`Range<Scalar>` (e.g. Type::Error from an
         // already-diagnosed range) is skipped — anti-cascade.

@@ -123,7 +123,7 @@ pub fn compile_materialization_annotation_args(
             let module_tables = EnvWithTables::over(&module_env, &enum_table, reduced);
             let scope = CompilationScope::new(&template.name, &module_tables, &NoModules);
             let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
-            let compiled = compile_expr(ast_expr, &scope, &enum_table, reduced, &mut throwaway);
+            let compiled = compile_expr(ast_expr, &scope, &mut throwaway);
 
             result.push(MaterializationAnnotationArg {
                 annotation: ann.name.clone(),

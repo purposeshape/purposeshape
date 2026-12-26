@@ -342,23 +342,17 @@ pub(crate) fn compile_trait(
 fn compile_constraint_expr_desugared(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &crate::type_resolution::EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
     let is_purpose_param = |name: &str| scope.purpose_param_root(name).is_some();
     match desugar_determinacy_intrinsic(expr, is_purpose_param, diagnostics) {
-        DeterminacyDesugar::Desugared(ref rewritten) => {
-            compile_expr(rewritten, scope, enum_defs, functions, diagnostics)
-        }
+        DeterminacyDesugar::Desugared(ref rewritten) => compile_expr(rewritten, scope, diagnostics),
         DeterminacyDesugar::ArgumentRefused => {
             // Arg error — diagnostic already pushed; emit poison to keep
             // constraint indices stable and suppress cascading errors.
             CompiledExpr::literal(Value::Undef, Type::Error)
         }
-        DeterminacyDesugar::NotAnIntrinsic => {
-            compile_expr(expr, scope, enum_defs, functions, diagnostics)
-        }
+        DeterminacyDesugar::NotAnIntrinsic => compile_expr(expr, scope, diagnostics),
     }
 }
 
@@ -434,13 +428,8 @@ pub(crate) fn compile_purpose(
                 // with a valid purpose-param arg, rewrite to the reflective forall form.
                 // If the intrinsic is recognised but args are bad, use a poison expr
                 // and skip compile_expr (to avoid cascading into the scope guard).
-                let compiled_expr = compile_constraint_expr_desugared(
-                    &constraint.expr,
-                    &scope,
-                    enum_defs,
-                    functions,
-                    diagnostics,
-                );
+                let compiled_expr =
+                    compile_constraint_expr_desugared(&constraint.expr, &scope, diagnostics);
                 let id = ConstraintNodeId::new(purpose_name, constraint_index);
                 constraints.push(CompiledConstraint {
                     id,
@@ -454,13 +443,11 @@ pub(crate) fn compile_purpose(
                 constraint_index += 1;
             }
             reify_ast::MemberDecl::Minimize(min_decl) => {
-                let compiled_expr =
-                    compile_expr(&min_decl.expr, &scope, enum_defs, functions, diagnostics);
+                let compiled_expr = compile_expr(&min_decl.expr, &scope, diagnostics);
                 objective_terms.push(ObjectiveTerm::new(ObjectiveSense::Minimize, compiled_expr));
             }
             reify_ast::MemberDecl::Maximize(max_decl) => {
-                let compiled_expr =
-                    compile_expr(&max_decl.expr, &scope, enum_defs, functions, diagnostics);
+                let compiled_expr = compile_expr(&max_decl.expr, &scope, diagnostics);
                 objective_terms.push(ObjectiveTerm::new(ObjectiveSense::Maximize, compiled_expr));
             }
             reify_ast::MemberDecl::Let(let_decl) => {
@@ -469,7 +456,7 @@ pub(crate) fn compile_purpose(
                 // yet registered produces an unknown-identifier diagnostic via the
                 // normal scope.resolve path — no special-casing needed.
                 // Mirrors entity-body let semantics (ordered, no forward refs).
-                let expr = compile_expr(&let_decl.value, &scope, enum_defs, functions, diagnostics);
+                let expr = compile_expr(&let_decl.value, &scope, diagnostics);
                 let cell_id = ValueCellId::new(purpose_name.as_str(), let_decl.name.as_str());
                 lets.push(CompiledPurposeLet {
                     name: let_decl.name.clone(),
@@ -495,7 +482,7 @@ pub(crate) fn compile_purpose(
                 // The condition is compiled once; cloned for each where-arm implication
                 // and negated+cloned for each else-arm implication, ensuring per-param β
                 // stamping is applied identically across all arms.
-                let cond = compile_expr(&g.condition, &scope, enum_defs, functions, diagnostics);
+                let cond = compile_expr(&g.condition, &scope, diagnostics);
 
                 // Helper closure: emit an implication constraint from an already-compiled
                 // body expression.
@@ -542,13 +529,8 @@ pub(crate) fn compile_purpose(
                                 };
                                 // Desugar determinacy intrinsics in guarded constraints too
                                 // (task-4197 α): same desugar as the top-level arm.
-                                let body = compile_constraint_expr_desugared(
-                                    &c.expr,
-                                    &scope,
-                                    enum_defs,
-                                    functions,
-                                    diagnostics,
-                                );
+                                let body =
+                                    compile_constraint_expr_desugared(&c.expr, &scope, diagnostics);
                                 emit_implies(
                                     antecedent,
                                     body,
@@ -586,13 +568,7 @@ pub(crate) fn compile_purpose(
                                 // snapshot.values).  This is the accepted v1 behaviour; see
                                 // `guarded_duplicate_let_name_in_arms_produces_two_lets_entries`
                                 // in purpose_compile_tests.rs for the pinning test.
-                                let expr = compile_expr(
-                                    &let_decl.value,
-                                    &scope,
-                                    enum_defs,
-                                    functions,
-                                    diagnostics,
-                                );
+                                let expr = compile_expr(&let_decl.value, &scope, diagnostics);
                                 let cell_id =
                                     ValueCellId::new(purpose_name.as_str(), let_decl.name.as_str());
                                 lets.push(CompiledPurposeLet {

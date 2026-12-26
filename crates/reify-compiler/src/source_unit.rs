@@ -185,8 +185,6 @@ pub fn compile_source_unit(
     let tree = compile_expr_guarded_with_expected(
         expr,
         &unit_scope,
-        enum_defs,
-        functions,
         diagnostics,
         None,
         &mut 0,

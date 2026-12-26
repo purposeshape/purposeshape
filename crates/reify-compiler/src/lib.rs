@@ -134,19 +134,12 @@ pub use compile_builder::units_phase::seed_prelude_units;
 pub use determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intrinsic};
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
-/// [`expr::compile_expr`] over `enum_defs`, every one of them nameable: the entry for
-/// callers outside a module's compile, where no enum is hidden.
+/// The expression compiler's entry for callers outside a module's compile: the
+/// enums and functions an expression resolves against are the ones the scope's
+/// env answers. Such a caller builds that env, an all-nameable table over a
+/// module's enums included (`EnumTable::all_nameable_borrowed`).
 #[doc(hidden)]
-pub fn compile_expr(
-    expr: &reify_ast::Expr,
-    scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
-    functions: &[CompiledFunction],
-    diagnostics: &mut Vec<reify_core::Diagnostic>,
-) -> reify_ir::CompiledExpr {
-    let enum_defs = type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
-    expr::compile_expr(expr, scope, &enum_defs, functions, diagnostics)
-}
+pub use expr::compile_expr;
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;

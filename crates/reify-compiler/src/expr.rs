@@ -491,20 +491,10 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
 pub fn compile_expr(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
     let mut lambda_counter = 0u32;
-    compile_expr_guarded(
-        expr,
-        scope,
-        enum_defs,
-        functions,
-        diagnostics,
-        None,
-        &mut lambda_counter,
-    )
+    compile_expr_guarded(expr, scope, diagnostics, None, &mut lambda_counter)
 }
 
 /// Compile an `Expr` with an optional expected-type hint, no guard.
@@ -517,8 +507,6 @@ pub fn compile_expr(
 pub(crate) fn compile_expr_with_expected(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
@@ -526,8 +514,6 @@ pub(crate) fn compile_expr_with_expected(
     compile_expr_guarded_with_expected(
         expr,
         scope,
-        enum_defs,
-        functions,
         diagnostics,
         None,
         &mut lambda_counter,
@@ -777,8 +763,6 @@ fn instantiate_return_type<'p>(
 pub(crate) fn compile_expr_guarded(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     current_guard: Option<&ValueCellId>,
     lambda_counter: &mut u32,
@@ -786,8 +770,6 @@ pub(crate) fn compile_expr_guarded(
     compile_expr_guarded_with_expected(
         expr,
         scope,
-        enum_defs,
-        functions,
         diagnostics,
         current_guard,
         lambda_counter,
@@ -822,14 +804,11 @@ pub(crate) fn compile_expr_guarded(
 pub(crate) fn compile_expr_guarded_with_expected(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     current_guard: Option<&ValueCellId>,
     lambda_counter: &mut u32,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
-    debug_assert_tables_are_the_scope_envs(scope, enum_defs, functions);
     // Bound compiler expression-recursion depth (task #5337) — depth cap plus
     // on-demand stack growth; rationale and tuning live in
     // `crate::recursion_guard`. Past the cap the expression is poisoned
@@ -845,8 +824,6 @@ pub(crate) fn compile_expr_guarded_with_expected(
             compile_expr_guarded_with_expected_inner(
                 expr,
                 scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -854,53 +831,6 @@ pub(crate) fn compile_expr_guarded_with_expected(
             )
         },
     )
-}
-
-/// TRANSITIONAL (task #11489 step-3, deleted when the compile_expr family
-/// stops taking the tables): the explicit `enum_defs` and `functions` a
-/// compile passes are the tables its scope's env answers, so reading them
-/// from the env changes no behaviour. Tables agree when they are one object,
-/// or hold the same enums slice and name the same nameable enums; function
-/// slices when they are the same slice or both empty.
-#[cfg(debug_assertions)]
-fn debug_assert_tables_are_the_scope_envs(
-    scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
-) {
-    let env_enums = scope.module.enum_table();
-    let env_functions = scope.module.function_table();
-    let same_enums = std::ptr::eq(enum_defs, env_enums) || {
-        let (mine, theirs) = (
-            enum_defs.all_including_hidden(),
-            env_enums.all_including_hidden(),
-        );
-        (std::ptr::eq(mine, theirs) || (mine.is_empty() && theirs.is_empty()))
-            && enum_defs
-                .nameable()
-                .map(|e| e as *const reify_ir::EnumDef)
-                .eq(env_enums.nameable().map(|e| e as *const reify_ir::EnumDef))
-    };
-    let same_functions = std::ptr::eq(functions, env_functions)
-        || (functions.is_empty() && env_functions.is_empty());
-    assert!(
-        same_enums && same_functions,
-        "compile_expr in `{}`: the explicit tables (enums {}, functions {}) are not the scope \
-         env's (enums {}, functions {}); build this scope over an EnvWithTables of them",
-        scope.entity_name,
-        enum_defs.all_including_hidden().len(),
-        functions.len(),
-        env_enums.all_including_hidden().len(),
-        env_functions.len(),
-    );
-}
-
-#[cfg(not(debug_assertions))]
-fn debug_assert_tables_are_the_scope_envs(
-    _scope: &CompilationScope,
-    _enum_defs: &EnumTable,
-    _functions: &[CompiledFunction],
-) {
 }
 
 /// The enum `object` names when `object.member` is an enum access: the
@@ -964,13 +894,15 @@ fn compile_enum_access(
 fn compile_expr_guarded_with_expected_inner(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     current_guard: Option<&ValueCellId>,
     lambda_counter: &mut u32,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
+    // The scope's env answers the enums and functions this expression
+    // resolves against (PRD cross-module-lexical-scoping C-E5).
+    let enum_defs = scope.module.enum_table();
+    let functions = scope.module.function_table();
     match &expr.kind {
         reify_ast::ExprKind::NumberLiteral { value, is_real } => {
             // Int/Real classification (incl. integer-form overflow fallback) is
@@ -1203,15 +1135,7 @@ fn compile_expr_guarded_with_expected_inner(
                 let compiled_operands: Vec<CompiledExpr> = operands
                     .iter()
                     .map(|e| {
-                        compile_expr_guarded(
-                            e,
-                            scope,
-                            enum_defs,
-                            functions,
-                            diagnostics,
-                            current_guard,
-                            lambda_counter,
-                        )
+                        compile_expr_guarded(e, scope, diagnostics, current_guard, lambda_counter)
                     })
                     .collect();
                 // Build pairwise comparison nodes
@@ -1263,24 +1187,10 @@ fn compile_expr_guarded_with_expected_inner(
                 return acc;
             }
 
-            let mut compiled_left = compile_expr_guarded(
-                left,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
-            let mut compiled_right = compile_expr_guarded(
-                right,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
+            let mut compiled_left =
+                compile_expr_guarded(left, scope, diagnostics, current_guard, lambda_counter);
+            let mut compiled_right =
+                compile_expr_guarded(right, scope, diagnostics, current_guard, lambda_counter);
             match resolve_binop(op) {
                 Some(bin_op) => {
                     // §7.2 zero-coercion (rule: `coerce_zero_operand`'s rustdoc).
@@ -1699,15 +1609,8 @@ fn compile_expr_guarded_with_expected_inner(
             }
         }
         reify_ast::ExprKind::UnOp { op, operand } => {
-            let compiled_operand = compile_expr_guarded(
-                operand,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
+            let compiled_operand =
+                compile_expr_guarded(operand, scope, diagnostics, current_guard, lambda_counter);
             match resolve_unop(op) {
                 Some(un_op) => {
                     let result_type = match un_op {
@@ -1733,26 +1636,10 @@ fn compile_expr_guarded_with_expected_inner(
             upper_inclusive,
         } => {
             let compiled_lower = lower.as_ref().map(|e| {
-                compile_expr_guarded(
-                    e,
-                    scope,
-                    enum_defs,
-                    functions,
-                    diagnostics,
-                    current_guard,
-                    lambda_counter,
-                )
+                compile_expr_guarded(e, scope, diagnostics, current_guard, lambda_counter)
             });
             let compiled_upper = upper.as_ref().map(|e| {
-                compile_expr_guarded(
-                    e,
-                    scope,
-                    enum_defs,
-                    functions,
-                    diagnostics,
-                    current_guard,
-                    lambda_counter,
-                )
+                compile_expr_guarded(e, scope, diagnostics, current_guard, lambda_counter)
             });
             // Dimensional checking: both bounds must have the same dimension
             if let (Some(lo), Some(hi)) = (&compiled_lower, &compiled_upper) {
@@ -1896,8 +1783,6 @@ fn compile_expr_guarded_with_expected_inner(
                 let inner = compile_expr_guarded(
                     &args[0],
                     scope,
-                    enum_defs,
-                    functions,
                     diagnostics,
                     current_guard,
                     lambda_counter,
@@ -1932,8 +1817,6 @@ fn compile_expr_guarded_with_expected_inner(
                         let list_expr = compile_expr_guarded(
                             &args[0],
                             scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,
@@ -2046,8 +1929,6 @@ fn compile_expr_guarded_with_expected_inner(
                 let arg0 = compile_expr_guarded(
                     &args[0],
                     scope,
-                    enum_defs,
-                    functions,
                     diagnostics,
                     current_guard,
                     lambda_counter,
@@ -2149,8 +2030,6 @@ fn compile_expr_guarded_with_expected_inner(
                                 compile_expr_guarded(
                                     to_compile,
                                     scope,
-                                    enum_defs,
-                                    functions,
                                     diagnostics,
                                     current_guard,
                                     lambda_counter,
@@ -2192,8 +2071,6 @@ fn compile_expr_guarded_with_expected_inner(
                     compiled[i] = Some(compile_expr_guarded(
                         to_compile,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         current_guard,
                         lambda_counter,
@@ -2246,8 +2123,6 @@ fn compile_expr_guarded_with_expected_inner(
                                 compile_expr_guarded(
                                     arg,
                                     scope,
-                                    enum_defs,
-                                    functions,
                                     diagnostics,
                                     current_guard,
                                     lambda_counter,
@@ -2296,8 +2171,6 @@ fn compile_expr_guarded_with_expected_inner(
                             compiled[i] = Some(compile_expr_guarded_with_expected(
                                 arg,
                                 scope,
-                                enum_defs,
-                                functions,
                                 diagnostics,
                                 current_guard,
                                 lambda_counter,
@@ -2328,8 +2201,6 @@ fn compile_expr_guarded_with_expected_inner(
                             compiled[i] = Some(compile_expr_guarded_with_expected(
                                 arg,
                                 scope,
-                                enum_defs,
-                                functions,
                                 diagnostics,
                                 current_guard,
                                 lambda_counter,
@@ -3822,8 +3693,6 @@ fn compile_expr_guarded_with_expected_inner(
                         let compiled_obj = compile_expr_guarded(
                             object,
                             scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,
@@ -4514,15 +4383,8 @@ fn compile_expr_guarded_with_expected_inner(
                         name, member
                     ))
                 );
-                let compiled_idx = compile_expr_guarded(
-                    index,
-                    scope,
-                    enum_defs,
-                    functions,
-                    diagnostics,
-                    current_guard,
-                    lambda_counter,
-                );
+                let compiled_idx =
+                    compile_expr_guarded(index, scope, diagnostics, current_guard, lambda_counter);
                 return CompiledExpr::index_access(collection_ref, compiled_idx, member_type);
             }
 
@@ -4563,15 +4425,8 @@ fn compile_expr_guarded_with_expected_inner(
             }
 
             // For non-port member access, check if it's a known collection method
-            let compiled_obj = compile_expr_guarded(
-                object,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
+            let compiled_obj =
+                compile_expr_guarded(object, scope, diagnostics, current_guard, lambda_counter);
 
             member_access_by_receiver_type(compiled_obj, member, scope, expr.span, diagnostics)
         }
@@ -4606,8 +4461,6 @@ fn compile_expr_guarded_with_expected_inner(
                     compile_expr_guarded_with_expected(
                         e,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         current_guard,
                         lambda_counter,
@@ -4666,8 +4519,6 @@ fn compile_expr_guarded_with_expected_inner(
                     compile_expr_guarded_with_expected(
                         e,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         current_guard,
                         lambda_counter,
@@ -4731,8 +4582,6 @@ fn compile_expr_guarded_with_expected_inner(
                     let ck = compile_expr_guarded_with_expected(
                         k,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         current_guard,
                         lambda_counter,
@@ -4741,8 +4590,6 @@ fn compile_expr_guarded_with_expected_inner(
                     let cv = compile_expr_guarded_with_expected(
                         v,
                         scope,
-                        enum_defs,
-                        functions,
                         diagnostics,
                         current_guard,
                         lambda_counter,
@@ -4820,24 +4667,10 @@ fn compile_expr_guarded_with_expected_inner(
                 // Non-literal (computed) keyed index: unsupported in v1 (PRD §6).
                 return keyed_computed_index_poison(diagnostics, sub_name, expr.span, structure_ref);
             }
-            let compiled_obj = compile_expr_guarded(
-                object,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
-            let compiled_idx = compile_expr_guarded(
-                index,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
+            let compiled_obj =
+                compile_expr_guarded(object, scope, diagnostics, current_guard, lambda_counter);
+            let compiled_idx =
+                compile_expr_guarded(index, scope, diagnostics, current_guard, lambda_counter);
             // task 4118 γ — IndexAccess-object selector coercion (insertion
             // site #3). After step-4 `faces(b)` / `faces_by_normal(...)` are
             // `Selector(k)`, not `List`. Wrap the object in `ResolveSelector`
@@ -4886,8 +4719,6 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_discriminant = compile_expr_guarded(
                 discriminant,
                 scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -5064,8 +4895,6 @@ fn compile_expr_guarded_with_expected_inner(
                         let body = compile_expr_guarded(
                             &arm.body,
                             &arm_scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,
@@ -5076,8 +4905,6 @@ fn compile_expr_guarded_with_expected_inner(
                         let body = compile_expr_guarded(
                             &arm.body,
                             scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,
@@ -5188,20 +5015,11 @@ fn compile_expr_guarded_with_expected_inner(
             then_branch,
             else_branch,
         } => {
-            let compiled_cond = compile_expr_guarded(
-                condition,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
+            let compiled_cond =
+                compile_expr_guarded(condition, scope, diagnostics, current_guard, lambda_counter);
             let compiled_then = compile_expr_guarded(
                 then_branch,
                 scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -5209,8 +5027,6 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_else = compile_expr_guarded(
                 else_branch,
                 scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -5305,8 +5121,6 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_body = compile_expr_guarded(
                 body,
                 &lambda_scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -5351,8 +5165,6 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_collection = compile_expr_guarded(
                 collection,
                 scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -5394,8 +5206,6 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_predicate = compile_expr_guarded(
                 predicate,
                 &quant_scope,
-                enum_defs,
-                functions,
                 diagnostics,
                 current_guard,
                 lambda_counter,
@@ -5552,8 +5362,6 @@ fn compile_expr_guarded_with_expected_inner(
                         compile_expr_guarded(
                             base,
                             scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,
@@ -5562,30 +5370,14 @@ fn compile_expr_guarded_with_expected_inner(
                 }
                 _ => {
                     // Anything else — compile normally
-                    compile_expr_guarded(
-                        base,
-                        scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        current_guard,
-                        lambda_counter,
-                    )
+                    compile_expr_guarded(base, scope, diagnostics, current_guard, lambda_counter)
                 }
             };
 
             let compiled_args: Vec<CompiledExpr> = args
                 .iter()
                 .map(|arg| {
-                    compile_expr_guarded(
-                        arg,
-                        scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        current_guard,
-                        lambda_counter,
-                    )
+                    compile_expr_guarded(arg, scope, diagnostics, current_guard, lambda_counter)
                 })
                 .collect();
 
@@ -5829,15 +5621,8 @@ fn compile_expr_guarded_with_expected_inner(
             // (2) Compile the receiver object and require a structure/trait-object
             //     type. A bare `sub pin` compiles to a StructureRef-typed ValueRef
             //     whose `__self` cell holds a Value::StructureInstance.
-            let compiled_object = compile_expr_guarded(
-                object,
-                scope,
-                enum_defs,
-                functions,
-                diagnostics,
-                current_guard,
-                lambda_counter,
-            );
+            let compiled_object =
+                compile_expr_guarded(object, scope, diagnostics, current_guard, lambda_counter);
             let conformer = match &compiled_object.result_type {
                 Type::StructureRef(s) => s.clone(),
                 // A trait-object receiver carries the ERASED trait name, not a
@@ -5889,15 +5674,7 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_args: Vec<CompiledExpr> = args
                 .iter()
                 .map(|arg| {
-                    compile_expr_guarded(
-                        arg,
-                        scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        current_guard,
-                        lambda_counter,
-                    )
+                    compile_expr_guarded(arg, scope, diagnostics, current_guard, lambda_counter)
                 })
                 .collect();
 
@@ -6179,15 +5956,7 @@ fn compile_expr_guarded_with_expected_inner(
             let compiled_args: Vec<CompiledExpr> = args
                 .iter()
                 .map(|arg| {
-                    compile_expr_guarded(
-                        arg,
-                        scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        current_guard,
-                        lambda_counter,
-                    )
+                    compile_expr_guarded(arg, scope, diagnostics, current_guard, lambda_counter)
                 })
                 .collect();
 
@@ -6293,8 +6062,6 @@ fn compile_expr_guarded_with_expected_inner(
                         compile_expr_guarded(
                             field_expr,
                             scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,
@@ -6328,8 +6095,6 @@ fn compile_expr_guarded_with_expected_inner(
                         let compiled = compile_expr_guarded(
                             e,
                             scope,
-                            enum_defs,
-                            functions,
                             diagnostics,
                             current_guard,
                             lambda_counter,

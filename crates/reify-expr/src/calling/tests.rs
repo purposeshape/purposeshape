@@ -153,8 +153,7 @@ fn compile(reads: &[(&str, Type)], text: &str) -> CompiledExpr {
         scope.register(member, ty.clone());
     }
     let mut diagnostics = Vec::new();
-    let compiled =
-        reify_compiler::compile_expr(&parse_expr(text), &scope, &[], &[], &mut diagnostics);
+    let compiled = reify_compiler::compile_expr(&parse_expr(text), &scope, &mut diagnostics);
     let errors: Vec<&Diagnostic> = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)

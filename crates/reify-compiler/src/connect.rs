@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type,
     ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
+use reify_ir::{CompiledExpr, StructuralReason, Value};
 
 use crate::expr::{compile_expr, extract_auto_free};
 use crate::pending_bound_check::PendingBoundCheck;
@@ -180,8 +180,6 @@ pub(crate) struct ConnectContext<'a> {
     pub(crate) entity_name: &'a str,
     pub(crate) ports: &'a [CompiledPort],
     pub(crate) scope: &'a CompilationScope<'a>,
-    pub(crate) enum_defs: &'a crate::type_resolution::EnumTable<'a>,
-    pub(crate) functions: &'a [CompiledFunction],
     /// Trait registry for transitive LocatedPort checking.
     pub(crate) trait_registry: &'a HashMap<String, &'a CompiledTrait>,
 }
@@ -833,7 +831,7 @@ pub(crate) fn compile_connection(
             if extract_auto_free(expr).is_some() {
                 continue;
             }
-            let compiled = compile_expr(expr, ctx.scope, ctx.enum_defs, ctx.functions, diagnostics);
+            let compiled = compile_expr(expr, ctx.scope, diagnostics);
             acc.pending_bound_checks
                 .push(PendingBoundCheck::CtorNamedArg {
                     target_name: conn_type.to_string(),
@@ -1020,20 +1018,8 @@ fn compile_frame_alignment(
     diagnostics: &mut Vec<Diagnostic>,
     acc: &mut ConnectAccumulator,
 ) -> Option<ConstraintNodeId> {
-    let left_frame = compile_expr(
-        input.left_expr,
-        ctx.scope,
-        ctx.enum_defs,
-        ctx.functions,
-        diagnostics,
-    );
-    let right_frame = compile_expr(
-        input.right_expr,
-        ctx.scope,
-        ctx.enum_defs,
-        ctx.functions,
-        diagnostics,
-    );
+    let left_frame = compile_expr(input.left_expr, ctx.scope, diagnostics);
+    let right_frame = compile_expr(input.right_expr, ctx.scope, diagnostics);
     let frame_eq = CompiledExpr::binop(reify_ir::BinOp::Eq, left_frame, right_frame, Type::Bool);
     let label = format!("frame_align_{left_port}_{right_port}");
 

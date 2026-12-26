@@ -57,13 +57,7 @@ fn resolve_boolean_arg(
         role: None,
         span: arg.span,
     };
-    let operand = geometry_operand::classify_geometry_operand(
-        arg,
-        scope,
-        enum_defs,
-        functions,
-        geometry_lets,
-    );
+    let operand = geometry_operand::classify_geometry_operand(arg, scope, functions, geometry_lets);
     let no_static_verdict = operand.has_no_static_verdict();
     match operand {
         GeometryOperand::SubMember(sub_ref) => return Some((sub_ref, Vec::new())),
