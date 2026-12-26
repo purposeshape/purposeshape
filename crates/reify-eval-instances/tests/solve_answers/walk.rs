@@ -63,7 +63,7 @@ fn level(
             return None;
         }
     };
-    judged.hosts += 2 * evidence.readings.len() + 1;
+    judged.hosts += evidence.hosts;
     let expected = expected(case, context, &mut evidence, judged)?;
     if !context.held.is_empty() {
         judged.reach.below_top += 1;
@@ -86,7 +86,7 @@ fn level(
     let summary = summary_of(&design.owner_path());
     let requests = orders::requests(&unknowns, &summary, &constraints);
     let orders: Vec<Order> = if case.every_order {
-        orders::every(&design, &requests)
+        orders::every_candidates_summed(&design, &requests)
     } else {
         orders::gate(&design, &requests)
     };

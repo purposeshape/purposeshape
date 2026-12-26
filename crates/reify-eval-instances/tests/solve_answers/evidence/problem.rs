@@ -85,13 +85,14 @@ fn sense_below(relations: &mut Relations, at: &TermAt) -> Result<Sense, Unjudged
 }
 
 /// The contract's `Listed` for one unknown's values: real where every
-/// value is a length, with the largest tolerance the solve states for any
+/// value is a length or a plain real, with the largest tolerance the solve states for any
 /// of them; discrete otherwise.
 pub fn listed(values: &[Literal]) -> Listed {
     let reals: Vec<f64> = values
         .iter()
         .filter_map(|value| match value {
             Literal::Mm(millimetres) => Some(millimetres * 0.001),
+            Literal::Real(real) => Some(*real),
             _ => None,
         })
         .collect();

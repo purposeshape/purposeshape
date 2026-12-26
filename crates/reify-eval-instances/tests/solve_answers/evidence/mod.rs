@@ -13,19 +13,22 @@
 //! - The counting constraints are those any literal-form host finds that
 //!   the relation counts for some present unknown.
 //! - A link is a counting constraint, or a term used for a present
-//!   unknown, with the unknowns it counts or is used for. A link absent at
-//!   every combination is absent before the first trial and is no link:
-//!   this check's simplification of specification 1, "Link".
+//!   unknown, with the unknowns it counts or is used for (specification 1,
+//!   "Link", PROPOSED: "a link whose presence an unknown can affect ties
+//!   every unknown that can affect it or its guard"). One absent at every
+//!   combination is no link only where the case states that its guard is
+//!   fixed before the first trial; the statement is refused where the
+//!   constraint or term is there at any combination.
 //! - A part's candidate holds every other unknown at its first listed
 //!   value. Each holding of the others must show the part's constraints
 //!   alike (specification 1, "Trial", PROPOSED); a difference is the
 //!   finding "a link reaches two parts".
 //! - A term's `read_directly_by` comes from the owner's relation for an
 //!   objective the owner holds, and is empty for one held below. Its writer
-//!   is the instance holding it: a line in a sub's braces, written by the
-//!   sub's declarer, is not told apart.
+//!   is the instance holding it, or the one the case states.
 
 mod combinations;
+mod fixed;
 mod problem;
 mod read;
 mod tries;
@@ -34,15 +37,16 @@ mod verdict;
 use reify_core::InstancePath;
 use reify_eval_instances::UnknownName;
 
+use fixed::Fixed;
 pub use read::Unjudged;
-use read::{Reading, State, TermRead};
+use read::{Reading, TermRead};
 pub use tries::LevelTries;
 
 use crate::case::{Case, Context};
 use crate::definition::{Candidate, PartProblem, Sense, Term, TermShown, Trial, Verdict};
 use crate::design::Design;
 use crate::relation::{Reaches, Relations};
-use crate::trials::{TermAt, worked_out};
+use crate::trials::TermAt;
 
 /// What the engine shows of one level in one context.
 pub struct LevelEvidence {
@@ -62,7 +66,11 @@ pub struct LevelEvidence {
     pub terms: Vec<(TermAt, Vec<usize>)>,
     /// Each combination of the design's unknowns, with what it showed.
     pub readings: Vec<(Vec<usize>, Reading)>,
+    /// The hosts the evidence made.
+    pub hosts: usize,
     equalities: Vec<InstancePath>,
+    fixed: Fixed,
+    writers: Vec<InstancePath>,
     goal_sense: Option<Sense>,
     names: Vec<UnknownName>,
     relations: Relations,
@@ -84,7 +92,8 @@ pub struct PartEvidence {
 impl LevelEvidence {
     pub fn read(case: &Case, context: &Context) -> Result<Self, Unjudged> {
         let design = case.level(context);
-        let trials = worked_out(&design)?;
+        let equalities = case.equality_paths();
+        let shown = combinations::shown(&design, &equalities)?;
         let (host, loaded) = design
             .with_auto()
             .loaded()
@@ -106,7 +115,7 @@ impl LevelEvidence {
             .iter()
             .map(|name| relations.reached(std::slice::from_ref(name)))
             .collect();
-        let counted: Vec<(InstancePath, Vec<usize>)> = trials
+        let counted: Vec<(InstancePath, Vec<usize>)> = shown
             .constraints
             .iter()
             .map(|at| {
@@ -114,7 +123,7 @@ impl LevelEvidence {
                 (at.clone(), by.collect())
             })
             .collect();
-        let used: Vec<(TermAt, Vec<usize>)> = trials
+        let used: Vec<(TermAt, Vec<usize>)> = shown
             .terms
             .iter()
             .map(|term| {
@@ -122,11 +131,7 @@ impl LevelEvidence {
                 (term.clone(), by.collect())
             })
             .collect();
-        let equalities = case.equality_paths();
-        let read_constraints: Vec<InstancePath> =
-            counted.iter().map(|(at, _)| at.clone()).collect();
-        let read_terms: Vec<TermAt> = used.iter().map(|(term, _)| term.clone()).collect();
-        let shown = combinations::shown(&design, &read_constraints, &equalities, &read_terms)?;
+        let fixed = Fixed::stated(case, &design, &shown)?;
         let present = shown.present;
         let keep = |by: &Vec<usize>| -> Vec<usize> {
             present
@@ -143,12 +148,17 @@ impl LevelEvidence {
             .collect();
         let (constraints, kept_constraints) = kept(counted, keep);
         let (terms, kept_terms) = kept(used, keep);
+        let fixed = fixed.kept(&kept_constraints, &kept_terms);
         let readings = shown
             .readings
             .into_iter()
             .map(|(combination, reading)| {
                 (combination, reading.kept(&kept_constraints, &kept_terms))
             })
+            .collect();
+        let writers = terms
+            .iter()
+            .map(|(term, _)| case.writer_of(&term.instance, term.objective))
             .collect();
         Ok(Self {
             design,
@@ -158,32 +168,27 @@ impl LevelEvidence {
             uncounted,
             terms,
             readings,
+            hosts: shown.hosts + 1,
             equalities,
+            fixed,
+            writers,
             goal_sense: case.goal.as_ref().map(|own| own.sense),
             names,
             relations,
         })
     }
 
-    /// Each link with the present unknowns it ties: a counting constraint
-    /// or a used term that is not absent at every combination.
+    /// Each link with the present unknowns it ties: every counting
+    /// constraint and used term, but one absent at every combination whose
+    /// guard the case states is fixed before the first trial.
     pub fn links(&self) -> Vec<Vec<usize>> {
-        let constraints = self.constraints.iter().enumerate().filter(|(k, _)| {
-            !self
-                .readings
-                .iter()
-                .all(|(_, reading)| reading.states[*k] == Ok(State::Absent))
-        });
-        let terms = self.terms.iter().enumerate().filter(|(k, _)| {
-            !self
-                .readings
-                .iter()
-                .all(|(_, reading)| reading.terms[*k] == Ok(TermRead::Absent))
-        });
-        constraints
-            .map(|(_, (_, by))| by.clone())
-            .chain(terms.map(|(_, (_, by))| by.clone()))
-            .collect()
+        let constraints = (0..self.constraints.len())
+            .filter(|&k| !self.fixed.constraints[k])
+            .map(|k| self.constraints[k].1.clone());
+        let terms = (0..self.terms.len())
+            .filter(|&k| !self.fixed.terms[k])
+            .map(|k| self.terms[k].1.clone());
+        constraints.chain(terms).collect()
     }
 
     /// The evidence for the part of the present unknowns at `part`.
@@ -305,18 +310,36 @@ impl LevelEvidence {
     /// The extra trials of the part at `part`, between listed values.
     pub fn tries(&mut self, part: &[usize]) -> LevelTries<'_> {
         let unknowns: Vec<usize> = part.iter().map(|&p| self.present[p]).collect();
-        let constraints = linked_to(&self.constraints, part)
+        let constraints: Vec<InstancePath> = linked_to(&self.constraints, part)
             .into_iter()
             .map(|k| self.constraints[k].0.clone())
             .collect();
-        let names = self.part_names(&unknowns);
-        LevelTries::new(
-            &self.design,
-            unknowns,
+        let equalities = constraints
+            .iter()
+            .filter(|at| self.equalities.contains(at))
+            .cloned()
+            .collect();
+        let combinations: Vec<Vec<usize>> = self
+            .part_candidates(&unknowns)
+            .iter()
+            .map(|candidate| self.holding(&unknowns, candidate))
+            .collect();
+        let terms = linked_to(&self.terms, part)
+            .into_iter()
+            .map(|k| {
+                let has_a_value_somewhere = combinations.iter().any(|combination| {
+                    reading_at(&self.readings, combination).terms[k] != Ok(TermRead::NoValue)
+                });
+                (self.terms[k].0.clone(), has_a_value_somewhere)
+            })
+            .collect();
+        let asked = tries::Asked {
             constraints,
-            names,
-            &mut self.relations,
-        )
+            equalities,
+            terms,
+        };
+        let names = self.part_names(&unknowns);
+        LevelTries::new(&self.design, unknowns, asked, names, &mut self.relations)
     }
 
     fn part_names(&self, unknowns: &[usize]) -> Vec<UnknownName> {
@@ -383,7 +406,7 @@ impl LevelEvidence {
             .unwrap_or_else(|| "no value seen".to_owned());
         let used = problem::UsedTerm {
             at: &self.terms[k].0,
-            writer: &self.terms[k].0.instance,
+            writer: &self.writers[k],
             owner: &self.design.owner_path(),
             goal_sense: self.goal_sense,
             dimension,

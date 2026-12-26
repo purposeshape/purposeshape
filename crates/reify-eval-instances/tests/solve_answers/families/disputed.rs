@@ -16,17 +16,8 @@
 //!   reference leaves the constraint out and answers `u` not unique; the
 //!   definition takes the trial to show nothing and answers "none found"
 //!   (reading 3).
-//! - "a link whose guard an unknown controls still ties" (1, "Link",
-//!   PROPOSED: "a link whose presence an unknown can affect ties every
-//!   unknown that can affect it or its guard"; Part 5, point 2, second
-//!   half): `a + b <= 100 where b > 10` is absent at every listed `b`. The
-//!   reference ties `a` and `b` and answers both "no value fits", as the
-//!   text does; the judge's evidence takes a link absent at every
-//!   combination to be no link (`evidence/mod.rs`, its simplification of
-//!   "Link") and expects two parts, `b` decided 7.
 
 use crate::case::Case;
-use crate::design::Literal::Int;
 use crate::families::shows_nothing::{NONE_FOUND_AT_ONE, ONE_TO_THREE_MM, ZERO_TO_TWO};
 
 pub fn cases() -> Vec<Case> {
@@ -54,15 +45,5 @@ pub fn cases() -> Vec<Case> {
         )
         .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
         .unknown("Asm.a", "k", "Asm.a.k", &ONE_TO_THREE_MM),
-        Case::new(
-            "a link whose guard an unknown controls still ties",
-            "Tie",
-            "structure def Tie { let a : Int = {a}   let b : Int = {b}   \
-             constraint a >= 5   constraint a <= 3   constraint b == 7   \
-             constraint a + b <= 100 where b > 10 }",
-        )
-        .unknown("Tie", "a", "Tie.a", &[Int(2), Int(4), Int(6)])
-        .unknown("Tie", "b", "Tie.b", &[Int(6), Int(7)])
-        .equality("Tie/constraint[2]"),
     ]
 }

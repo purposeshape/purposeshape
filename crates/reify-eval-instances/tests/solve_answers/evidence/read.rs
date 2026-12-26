@@ -223,8 +223,15 @@ fn lists_unknown(
     }
 }
 
+/// A miss under this fraction of its tolerance is recorded as 0. This
+/// mirrors the plan's rounding mechanism (docs/prds/solve-on-the-core.md
+/// 5.7, "Closeness and rounding"): it is not a statement of the
+/// specification, which compares misses as they are.
+const ROUNDING: f64 = 1e-6;
+
 /// How far the satisfied `==` at `constraint` misses: its first
-/// difference over the stated tolerance of a length; an integer's is 0.
+/// difference over the stated tolerance of a length, 0 under [`ROUNDING`];
+/// an integer's is 0.
 fn miss(host: &mut Host, loaded: &Loaded, constraint: &InstancePath) -> Result<f64, Unjudged> {
     let measure = host.measure(loaded, constraint);
     let first = match &measure {
@@ -242,7 +249,8 @@ fn miss(host: &mut Host, loaded: &Loaded, constraint: &InstancePath) -> Result<f
             let tolerance = reify_eval_solve::stated_tolerance(difference).ok_or_else(|| {
                 format!("`{constraint}`'s difference {difference:?} has no tolerance")
             })?;
-            Ok(si_value.abs() / tolerance)
+            let miss = si_value.abs() / tolerance;
+            Ok(if miss < ROUNDING { 0.0 } else { miss })
         }
         _ => Err(format!(
             "the stated `==` `{constraint}` measures {measure:?}: no length or integer difference"
@@ -259,21 +267,24 @@ fn term_read(
     if term.instance == *owner {
         let at = path(&format!("{owner}.{}", term_name(term.term)));
         return match host.answer(loaded, &at) {
-            Ok(HostAnswer::Value(value)) if value.is_undef() => Ok(TermRead::NoValue),
-            Ok(HostAnswer::Value(value)) => number(&value, term),
+            Ok(HostAnswer::Value(value)) => term_value(&value, term),
             Ok(HostAnswer::Absent) => Ok(TermRead::Absent),
             other => Err(term_unjudged(term, &other)),
         };
     }
     match host.term(loaded, &term.instance, term.objective, term.term) {
-        Ok(TermAnswer::Value(value)) => number(&value, term),
+        Ok(TermAnswer::Value(value)) => term_value(&value, term),
         Ok(TermAnswer::Undefined(_) | TermAnswer::PresenceUndetermined(_)) => Ok(TermRead::NoValue),
         Ok(TermAnswer::Absent) => Ok(TermRead::Absent),
         other => Err(term_unjudged(term, &other)),
     }
 }
 
-fn number(value: &Value, term: &TermAt) -> Result<TermRead, Unjudged> {
+/// A term's value as read: no value where it is undefined.
+pub fn term_value(value: &Value, term: &TermAt) -> Result<TermRead, Unjudged> {
+    if value.is_undef() {
+        return Ok(TermRead::NoValue);
+    }
     let (number, dimension) = match value {
         Value::Scalar {
             si_value,

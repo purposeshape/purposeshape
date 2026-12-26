@@ -6,10 +6,15 @@
 //!   decisions were asked. The owner's summary, not the root's: in a
 //!   level's own program a constraint outside the owner is read by no trial
 //!   of the owner's solve, so the root's summary would run its body first.
-//!   For the same reason the owner's constraints that count for no unknown
-//!   are asked before the measure starts. A solve that answers its own
-//!   failure runs no last trial (the plan's 5.5, step 6), so its final
-//!   state has nothing a trial worked out, and the measure is not taken.
+//!   Two narrowings, each for a body no trial runs:
+//!   - the owner's constraints that count for no present unknown are asked
+//!     after the decisions and before the measure starts, outside both
+//!     windows: no trial reads them, so their bodies run first in the final
+//!     state whatever the solve does;
+//!   - where any solve of the run, the owner's or one below it, answers its
+//!     own failure, the measure is not taken: such a solve runs no last
+//!     trial (the plan's 5.5, step 6), so its final state holds nothing a
+//!     trial worked out.
 //! - 4, one decider (catalogue S4): the owner's planning node holds each
 //!   present unknown in exactly one group; its decision node, its entry in
 //!   the solve's answer and its cell agree; an absent unknown's cell is

@@ -1,16 +1,18 @@
 //! The extra trials the default asks for: a literal-form host with a real
 //! number written for one unknown of a part and a listed value for every
-//! other, read as the part's candidates are.
+//! other, read whole as the part's candidates are: verdicts, misses and
+//! terms.
 
 use reify_core::InstancePath;
 use reify_eval_instances::UnknownName;
 
-use crate::definition::{Candidate, Tries, Unknown, Verdict};
+use crate::definition::{Candidate, TermShown, Trial, Tries, Unknown, Verdict};
 use crate::design::{Design, Literal};
-use crate::evidence::read::{self, Unjudged};
+use crate::evidence::read::{self, TermRead, Unjudged};
 use crate::evidence::verdict;
 use crate::program::quiet;
 use crate::relation::Relations;
+use crate::trials::TermAt;
 
 /// The tries of one part of a level.
 pub struct LevelTries<'e> {
@@ -18,26 +20,41 @@ pub struct LevelTries<'e> {
     /// The part's unknowns, by index into the design's list.
     unknowns: Vec<usize>,
     constraints: Vec<InstancePath>,
+    /// The part's constraints stated to be `==` constraints.
+    equalities: Vec<InstancePath>,
+    /// The part's terms, each with whether the part can affect it where it
+    /// has no value: as for its candidates, unless it has a value at none.
+    terms: Vec<(TermAt, bool)>,
     names: Vec<UnknownName>,
     relations: &'e mut Relations,
-    /// Each try that could not be judged; its verdicts were given as none.
+    /// Each try that could not be judged; its trial was given as empty.
     pub unjudged: Vec<Unjudged>,
     /// How many hosts the tries made.
     pub made: usize,
+}
+
+/// What a part's tries read: its constraints, those of them stated to be
+/// `==`, and its terms with whether the part can affect each.
+pub struct Asked {
+    pub constraints: Vec<InstancePath>,
+    pub equalities: Vec<InstancePath>,
+    pub terms: Vec<(TermAt, bool)>,
 }
 
 impl<'e> LevelTries<'e> {
     pub fn new(
         design: &'e Design,
         unknowns: Vec<usize>,
-        constraints: Vec<InstancePath>,
+        asked: Asked,
         names: Vec<UnknownName>,
         relations: &'e mut Relations,
     ) -> Self {
         Self {
             design,
             unknowns,
-            constraints,
+            constraints: asked.constraints,
+            equalities: asked.equalities,
+            terms: asked.terms,
             names,
             relations,
             unjudged: Vec::new(),
@@ -46,16 +63,15 @@ impl<'e> LevelTries<'e> {
     }
 
     /// The design whose only listed value for each unknown of the part is
-    /// `held`'s, `at` metres for `unknown`, and the first listed for each
+    /// `held`'s, `at` in SI units for `unknown`, and the first listed for each
     /// other.
     fn tried(&self, unknown: Unknown, at: f64, held: &Candidate) -> Result<Design, Unjudged> {
         let mut design = self.design.clone();
         for (index, written) in design.unknowns.iter_mut().enumerate() {
             let position = self.unknowns.iter().position(|&u| u == index);
             let value = match position {
-                Some(p) if p == unknown => between(&written.values, at).ok_or_else(|| {
-                    format!("`{}` is no length, so no try at {at} m", written.slot)
-                })?,
+                Some(p) if p == unknown => between(&written.values, at)
+                    .ok_or_else(|| format!("`{}` is not real, so no try at {at}", written.slot))?,
                 Some(p) => written.values[held[p]],
                 None => written.values[0],
             };
@@ -64,12 +80,7 @@ impl<'e> LevelTries<'e> {
         Ok(design)
     }
 
-    fn try_at(
-        &mut self,
-        unknown: Unknown,
-        at: f64,
-        held: &Candidate,
-    ) -> Result<Vec<Verdict>, Unjudged> {
+    fn try_at(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Result<Trial, Unjudged> {
         let design = self.tried(unknown, at, held)?;
         let combination = vec![0; design.unknowns.len()];
         let (mut host, loaded) = design
@@ -78,11 +89,19 @@ impl<'e> LevelTries<'e> {
             .map_err(|why| format!("a try at {}: {why}", design.describe(&combination)))?;
         self.made += 1;
         let owner = design.owner_path();
-        let reading = read::read(&mut host, &loaded, &owner, &self.constraints, &[], &[]);
+        let terms: Vec<TermAt> = self.terms.iter().map(|(term, _)| term.clone()).collect();
+        let reading = read::read(
+            &mut host,
+            &loaded,
+            &owner,
+            &self.constraints,
+            &self.equalities,
+            &terms,
+        );
         quiet(&mut host)?;
         let reached = self.relations.reached(&self.names);
         let relations = &mut *self.relations;
-        reading
+        let verdicts = reading
             .states
             .iter()
             .map(|state| {
@@ -90,23 +109,53 @@ impl<'e> LevelTries<'e> {
                     verdict::verdict(state, &mut |place| relations.affects_place(&reached, place))
                 })
             })
-            .collect()
+            .collect::<Result<Vec<Verdict>, _>>()?;
+        let misses = reading
+            .misses
+            .into_iter()
+            .flatten()
+            .collect::<Result<Vec<f64>, _>>()?;
+        let terms = reading
+            .terms
+            .into_iter()
+            .zip(&self.terms)
+            .map(|(read, (_, part_can_affect))| {
+                read.map(|read| match read {
+                    TermRead::Value { number, .. } => TermShown::Value(number),
+                    TermRead::Absent => TermShown::Absent,
+                    TermRead::NoValue => TermShown::Undetermined {
+                        part_can_affect: *part_can_affect,
+                    },
+                })
+            })
+            .collect::<Result<Vec<TermShown>, _>>()?;
+        Ok(Trial {
+            verdicts,
+            misses,
+            terms,
+        })
     }
 }
 
 impl Tries for LevelTries<'_> {
-    fn verdicts(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Vec<Verdict> {
-        match self.try_at(unknown, at, held) {
-            Ok(verdicts) => verdicts,
-            Err(why) => {
-                self.unjudged.push(why);
-                Vec::new()
+    fn trial(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Trial {
+        self.try_at(unknown, at, held).unwrap_or_else(|why| {
+            self.unjudged.push(why);
+            Trial {
+                verdicts: Vec::new(),
+                misses: Vec::new(),
+                terms: Vec::new(),
             }
-        }
+        })
     }
 }
 
-/// A length of `at` metres, where the unknown's listed values are lengths.
+/// A value of `at` in SI units of the kind the unknown's listed values are:
+/// a length or a plain real.
 fn between(values: &[Literal], at: f64) -> Option<Literal> {
-    matches!(values.first(), Some(Literal::Mm(_))).then(|| Literal::Mm(at * 1000.0))
+    match values.first() {
+        Some(Literal::Mm(_)) => Some(Literal::Mm(at * 1000.0)),
+        Some(Literal::Real(_)) => Some(Literal::Real(at)),
+        _ => None,
+    }
 }

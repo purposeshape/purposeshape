@@ -1,14 +1,20 @@
 //! Duty 2, the harm, directly (C1; catalogue S1): where the solver decided
 //! every unknown of a part, the literal-form host at exactly the decided
 //! values shows the part fits, and in the solver's own final state no
-//! constraint that counts for the part answers violated. It does not use
-//! the part's expected answer.
+//! constraint that counts for the part answers violated. It also refutes
+//! (specification Part 4: "a decided value is refuted by a fitting
+//! candidate, at least as good as the one the solver held, that gives the
+//! unknown another value"): the trial of the decided values must be as
+//! good, by the first two comparisons of 2.2, as the fitting listed
+//! candidates those comparisons leave. It does not use the part's
+//! expected answer.
 
 use reify_eval_instances::{DecisionAnswer, HostAnswer, VerdictAnswer};
 use reify_ir::Value;
 
+use crate::definition::comparisons::{as_good, first_two};
 use crate::definition::fits::shows;
-use crate::definition::{Shows, Tries, Verdict};
+use crate::definition::{Candidate, Shows, Trial, Tries};
 use crate::duties::{ExpectedPart, Scene, is_literal, real};
 use crate::evidence::LevelTries;
 use crate::solver::Said;
@@ -31,17 +37,28 @@ pub fn judged(scene: &Scene, part: &ExpectedPart, said: &Said, tries: &mut Level
         return outcome;
     };
     outcome.judged = true;
-    let Some(verdicts) = verdicts_at(scene, part, &values, tries, &mut outcome) else {
+    let Some(trial) = trial_at(scene, part, &values, tries, &mut outcome) else {
         return outcome;
     };
-    let shown = shows(&verdicts);
+    let shown = shows(&trial.verdicts);
     if shown != Shows::Fits {
         outcome.broken.push(scene.broke(
             DUTY,
             &said.order,
             &decided_words(scene, part, &values),
             &format!("these values, at which the literal-form host shows {shown:?}"),
-            &format!("a fit: {verdicts:?}"),
+            &format!("a fit: {:?}", trial.verdicts),
+        ));
+    } else if let Some(better) = better_listed(part, &trial) {
+        outcome.broken.push(scene.broke(
+            "the harm: a listed candidate that fits is better than the decided one",
+            &said.order,
+            &decided_words(scene, part, &values),
+            &format!("these values, whose trial is {trial:?}"),
+            &format!(
+                "no fitting listed candidate better, but {} is",
+                candidate_words(scene, part, better)
+            ),
         ));
     }
     for at in &part.evidence.constraints {
@@ -77,16 +94,37 @@ fn decided(scene: &Scene, part: &ExpectedPart, said: &Said) -> Option<Vec<Value>
         .collect()
 }
 
-/// The verdicts of the part's constraints at `values`: a candidate's trial
-/// where every value is listed, else a try between listed values for the
-/// one that is not.
-fn verdicts_at(
+/// A best fitting listed candidate, by the first two comparisons of 2.2,
+/// that `decided` is not as good as; none where no listed candidate fits,
+/// or a rank among them cannot compare.
+fn better_listed<'p>(part: &'p ExpectedPart, decided: &Trial) -> Option<&'p Candidate> {
+    let candidates = &part.evidence.candidates;
+    let trials: Vec<&Trial> = candidates.iter().map(|(_, trial)| trial).collect();
+    let fitting: Vec<usize> = (0..trials.len())
+        .filter(|&c| shows(&trials[c].verdicts) == Shows::Fits)
+        .collect();
+    if fitting.is_empty() {
+        return None;
+    }
+    let problem = &part.evidence.problem;
+    let ranked = first_two(problem, &trials, &fitting);
+    if ranked.stopped.is_some() {
+        return None;
+    }
+    let left: Vec<&Trial> = ranked.left.iter().map(|&c| trials[c]).collect();
+    let beaten = !as_good(problem, &left, std::slice::from_ref(decided));
+    beaten.then(|| &candidates[ranked.left[0]].0)
+}
+
+/// The trial of the part at `values`: a candidate's where every value is
+/// listed, else a try between listed values for the one that is not.
+fn trial_at(
     scene: &Scene,
     part: &ExpectedPart,
     values: &[Value],
     tries: &mut LevelTries,
     outcome: &mut Outcome,
-) -> Option<Vec<Verdict>> {
+) -> Option<Trial> {
     let positions: Vec<Option<usize>> = (0..values.len())
         .map(|j| listed_position(scene, part, j, &values[j]))
         .collect();
@@ -102,7 +140,7 @@ fn verdicts_at(
                     .unjudged
                     .push(format!("no candidate of the part holds {held:?}"));
             }
-            trial.map(|(_, trial)| trial.verdicts.clone())
+            trial.map(|(_, trial)| trial.clone())
         }
         [j] => {
             let Some(at) = real(&values[j]) else {
@@ -114,11 +152,11 @@ fn verdicts_at(
                 return None;
             };
             let before = tries.unjudged.len();
-            let verdicts = tries.verdicts(j, at, &held);
+            let trial = tries.trial(j, at, &held);
             outcome
                 .unjudged
                 .extend(tries.unjudged[before..].iter().cloned());
-            (tries.unjudged.len() == before).then_some(verdicts)
+            (tries.unjudged.len() == before).then_some(trial)
         }
         _ => {
             outcome.unjudged.push(format!(
@@ -143,6 +181,22 @@ fn decided_words(scene: &Scene, part: &ExpectedPart, values: &[Value]) -> String
         .iter()
         .zip(values)
         .map(|(&u, value)| format!("{} = {value:?}", scene.slot(u)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn candidate_words(scene: &Scene, part: &ExpectedPart, candidate: &Candidate) -> String {
+    part.evidence
+        .unknowns
+        .iter()
+        .zip(candidate)
+        .map(|(&u, &position)| {
+            format!(
+                "{} = {}",
+                scene.slot(u),
+                scene.literal(u, position).source()
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }

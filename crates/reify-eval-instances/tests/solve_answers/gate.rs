@@ -79,7 +79,7 @@ fn shows_nothing() {
 }
 
 #[test]
-#[ignore = "disputed: two different nothings (the reference's answer changes with the order of candidates); an inner none found the outer unknown cannot affect (reading 3); a link whose guard an unknown controls still ties (the evidence's simplification of Link)"]
+#[ignore = "blocked on #11844 — disputed: two different nothings (the reference's answer changes with the order of candidates); an inner none found the outer unknown cannot affect (reading 3)"]
 fn disputed() {
     walked(&families::DISPUTED);
 }

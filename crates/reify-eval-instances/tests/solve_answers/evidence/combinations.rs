@@ -9,56 +9,96 @@ use reify_core::{AutoAnchor, AutoSiteSegment, InstancePath, PathStep};
 use reify_eval_instances::HostAnswer;
 
 use crate::design::Design;
-use crate::evidence::read::{self, Reading, Unjudged};
+use crate::evidence::read::{self, Reading, TermRead, Unjudged};
 use crate::program::quiet;
-use crate::trials::TermAt;
+use crate::trials::{Held, TermAt, Trial, worked_out_asking};
 
 /// What every combination showed.
 pub struct Shown {
-    /// Each combination of the design's unknowns, with its reading.
+    /// Every constraint inside the owner any combination found.
+    pub constraints: Vec<InstancePath>,
+    /// Every term of an objective inside the owner any combination found.
+    pub terms: Vec<TermAt>,
+    /// Each combination of the design's unknowns, with its reading of
+    /// `constraints` and `terms`.
     pub readings: Vec<(Vec<usize>, Reading)>,
     /// The design's unknowns whose cell is there, by index.
     pub present: Vec<usize>,
     /// Those whose cell is absent at every combination.
     pub absent: Vec<usize>,
+    /// The hosts made: one per combination, and one more for each
+    /// combination at which a term has no value, to read it typed.
+    pub hosts: usize,
 }
 
-/// `constraints` and `terms` read at every combination of `design`, a miss
-/// read for each of `equalities`; could not be judged where a host cannot
-/// be had, its core reports of itself, or an unknown is absent at some
-/// combinations only.
-pub fn shown(
-    design: &Design,
-    constraints: &[InstancePath],
-    equalities: &[InstancePath],
-    terms: &[TermAt],
-) -> Result<Shown, Unjudged> {
+/// Every combination of `design` worked out once, its constraints and
+/// terms read, a miss read for each of `equalities`; could not be judged
+/// where a host cannot be had, its core reports of itself, or an unknown is
+/// absent at some combinations only.
+pub fn shown(design: &Design, equalities: &[InstancePath]) -> Result<Shown, Unjudged> {
     let owner = design.owner_path();
+    let (trials, asked) = worked_out_asking(design, |host, loaded, constraints| {
+        let absent: Vec<bool> = (0..design.unknowns.len())
+            .map(|u| {
+                matches!(
+                    host.answer(loaded, &literal_cell(&design.unknown_path(u))),
+                    Ok(HostAnswer::Absent)
+                )
+            })
+            .collect();
+        (
+            absent,
+            read::read(host, loaded, &owner, constraints, equalities, &[]),
+        )
+    })?;
+    let mut hosts = trials.trials.len();
     let mut readings = Vec::new();
     let mut absent_at = Vec::new();
-    for combination in design.combinations() {
-        let at = |why: String| format!("at {}: {why}", design.describe(&combination));
-        let (mut host, loaded) = design.at(&combination).loaded().map_err(at)?;
-        absent_at.push(
-            (0..design.unknowns.len())
-                .map(|u| {
-                    matches!(
-                        host.answer(&loaded, &literal_cell(&design.unknown_path(u))),
-                        Ok(HostAnswer::Absent)
-                    )
-                })
-                .collect::<Vec<bool>>(),
-        );
-        let reading = read::read(&mut host, &loaded, &owner, constraints, equalities, terms);
-        quiet(&mut host).map_err(at)?;
-        readings.push((combination, reading));
+    for (trial, (absent, reading)) in trials.trials.iter().zip(asked) {
+        let terms = match held_terms(trial, &trials.terms) {
+            Some(terms) => terms,
+            None => {
+                hosts += 1;
+                terms_read_again(design, &trial.combination, &trials.terms)?
+            }
+        };
+        absent_at.push(absent);
+        readings.push((trial.combination.clone(), Reading { terms, ..reading }));
     }
     let (present, absent) = split_by_presence(design, &absent_at)?;
     Ok(Shown {
+        constraints: trials.constraints,
+        terms: trials.terms,
         readings,
         present,
         absent,
+        hosts,
     })
+}
+
+/// Each term's value as the trial holds it; none where a term holds an
+/// answer that is no value, which only a typed read tells apart.
+fn held_terms(trial: &Trial, terms: &[TermAt]) -> Option<Vec<Result<TermRead, Unjudged>>> {
+    terms
+        .iter()
+        .map(|term| match trial.terms.get(term) {
+            Some(Held::Value(value)) => Some(read::term_value(value, term)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `terms` read typed on a fresh host of the combination `combination`.
+fn terms_read_again(
+    design: &Design,
+    combination: &[usize],
+    terms: &[TermAt],
+) -> Result<Vec<Result<TermRead, Unjudged>>, Unjudged> {
+    let at = |why: String| format!("at {}: {why}", design.describe(combination));
+    let (mut host, loaded) = design.at(combination).loaded().map_err(at)?;
+    let reading = read::read(&mut host, &loaded, &design.owner_path(), &[], &[], terms);
+    quiet(&mut host).map_err(at)?;
+    Ok(reading.terms)
 }
 
 /// The design's present and absent unknowns; could not be judged where an

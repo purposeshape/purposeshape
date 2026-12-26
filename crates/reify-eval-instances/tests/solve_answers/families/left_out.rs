@@ -19,9 +19,11 @@
 //!   (Part 5, point 2): a constraint that is left out (2.1) is still a
 //!   link"; `a` has no value that fits, so neither has `b` (entry
 //!   `left-out-constraint-still-ties`, over integers).
-//!
-//! The same point's second half, "a link whose guard an unknown controls
-//! still ties", is in `disputed.rs`.
+//! - "a link whose guard an unknown controls still ties": 1, "Link",
+//!   PROPOSED: "a link whose presence an unknown can affect ties every
+//!   unknown that can affect it or its guard" (Part 5, point 2, second
+//!   half): `a + b <= 100 where b > 10` is absent at every listed `b` and
+//!   still ties `a` and `b`, so neither has a value.
 
 use crate::case::Case;
 use crate::design::Literal::Int;
@@ -61,6 +63,16 @@ pub fn cases() -> Vec<Case> {
             "structure def Tie { param load : Int   let a : Int = {a}   let b : Int = {b}   \
              constraint a >= 5   constraint a <= 3   constraint b == 7   \
              constraint load * a * b <= 200 }",
+        )
+        .unknown("Tie", "a", "Tie.a", &[Int(2), Int(4), Int(6)])
+        .unknown("Tie", "b", "Tie.b", &[Int(6), Int(7)])
+        .equality("Tie/constraint[2]"),
+        Case::new(
+            "a link whose guard an unknown controls still ties",
+            "Tie",
+            "structure def Tie { let a : Int = {a}   let b : Int = {b}   \
+             constraint a >= 5   constraint a <= 3   constraint b == 7   \
+             constraint a + b <= 100 where b > 10 }",
         )
         .unknown("Tie", "a", "Tie.a", &[Int(2), Int(4), Int(6)])
         .unknown("Tie", "b", "Tie.b", &[Int(6), Int(7)])

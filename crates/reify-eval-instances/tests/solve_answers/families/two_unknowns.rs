@@ -19,7 +19,8 @@
 //!   answers each part of its group separately" (ruled 2026-12-10, "one
 //!   failed part does not take the others with it").
 //! - "tied only under a guard that is false": 1, "Link: ... A link that is
-//!   absent is no link", the guard a root parameter (entry
+//!   absent is no link", the guard a root parameter that reads no unknown,
+//!   so fixed before the first trial, as the case states (entry
 //!   `absent-link-splits-unknowns-into-parts`, in integers).
 //! - "a boolean and an integer in one part": 2.3, "Decided." over a part
 //!   whose unknowns are of two types.
@@ -74,7 +75,8 @@ pub fn cases() -> Vec<Case> {
         )
         .unknown("Asm", "a", "Asm.a", &ZERO_TO_TWO)
         .unknown("Asm", "b", "Asm.b", &ZERO_TO_TWO)
-        .equality("Asm/constraint[2]"),
+        .equality("Asm/constraint[2]")
+        .guard_fixed("Asm/constraint[3]"),
         Case::new(
             "a boolean and an integer in one part",
             "Asm",

@@ -17,8 +17,9 @@
 //! - "lists of two, three and four values": 2.3, "Decided." over lists of
 //!   different lengths.
 //! - "a group of three in two parts": 1, "Link: ... A link that is absent
-//!   is no link", so a group of three falls into a part of two and a part
-//!   of one.
+//!   is no link", its guard a root parameter fixed before the first trial,
+//!   as the case states, so a group of three falls into a part of two and
+//!   a part of one.
 
 use crate::case::Case;
 use crate::design::Literal::{self, Int};
@@ -75,6 +76,7 @@ pub fn cases() -> Vec<Case> {
             "structure def Asm { param link : Bool = false   \
              let a : Int = {a}   let b : Int = {b}   let c : Int = {c}   \
              constraint a + b == 2   constraint b + c == 3 where link   constraint c == 1 }",
-        ),
+        )
+        .guard_fixed("Asm/constraint[1]"),
     ]
 }

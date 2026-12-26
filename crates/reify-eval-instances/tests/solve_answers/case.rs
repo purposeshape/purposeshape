@@ -6,7 +6,10 @@
 //! the values listed for it. Levels are the slots' owners, outermost first.
 //! The case also states, from its source, what the walk cannot read from
 //! the engine without reading the solver: which constraints are `==`
-//! constraints, and the owner's own objective with its terms and sense.
+//! constraints; the owner's own objective with its terms and sense; the
+//! writer of an objective that is not the instance holding it; and which
+//! constraints and objectives have a guard fixed before the first trial
+//! (one that reads no unknown), so that, absent, they are no link.
 
 use reify_core::{InstancePath, PathStep};
 
@@ -19,6 +22,15 @@ use crate::program::path;
 pub struct Slot {
     pub owner: &'static str,
     pub unknown: Unknown,
+}
+
+/// An objective whose writer is not the instance holding it: a line in a
+/// sub's braces, held by the sub and written by the sub's declarer.
+#[derive(Debug, Clone)]
+pub struct Written {
+    pub holder: &'static str,
+    pub objective: usize,
+    pub writer: &'static str,
 }
 
 /// The top owner's own objective, written in the slot `{goal}`.
@@ -36,6 +48,13 @@ pub struct Case {
     pub slots: Vec<Slot>,
     pub equalities: Vec<&'static str>,
     pub goal: Option<OwnGoal>,
+    pub written: Vec<Written>,
+    /// Constraints, by typed path, whose guard is fixed before the first
+    /// trial.
+    pub fixed_guards: Vec<&'static str>,
+    /// Objectives, by holder and position, whose guard is fixed before the
+    /// first trial.
+    pub fixed_objective_guards: Vec<(&'static str, usize)>,
     /// Unknowns below written `auto` in the text, with no slot: the
     /// reference is given their lists at every level, and no level judges
     /// them.
@@ -62,6 +81,9 @@ impl Case {
             slots: Vec::new(),
             equalities: Vec::new(),
             goal: None,
+            written: Vec::new(),
+            fixed_guards: Vec::new(),
+            fixed_objective_guards: Vec::new(),
             below: Vec::new(),
             every_order: false,
         }
@@ -97,6 +119,50 @@ impl Case {
         };
         self.goal = Some(OwnGoal { goal, sense });
         self
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the case of a braces objective's writer is the next seat's"
+    )]
+    pub fn written_by(
+        mut self,
+        holder: &'static str,
+        objective: usize,
+        writer: &'static str,
+    ) -> Self {
+        self.written.push(Written {
+            holder,
+            objective,
+            writer,
+        });
+        self
+    }
+
+    /// States that the guard of the constraint at `constraint` reads no
+    /// unknown, so that it is fixed before the first trial.
+    pub fn guard_fixed(mut self, constraint: &'static str) -> Self {
+        self.fixed_guards.push(constraint);
+        self
+    }
+
+    /// States the same of objective `objective` of `holder`.
+    #[expect(
+        dead_code,
+        reason = "no case yet has an objective under a fixed false guard"
+    )]
+    pub fn objective_guard_fixed(mut self, holder: &'static str, objective: usize) -> Self {
+        self.fixed_objective_guards.push((holder, objective));
+        self
+    }
+
+    /// The writer of objective `objective` of `holder`: the instance stated
+    /// for it, else the holder.
+    pub fn writer_of(&self, holder: &InstancePath, objective: usize) -> InstancePath {
+        self.written
+            .iter()
+            .find(|written| path(written.holder) == *holder && written.objective == objective)
+            .map_or_else(|| holder.clone(), |written| path(written.writer))
     }
 
     pub fn below(mut self, at: &'static str, values: &[Literal]) -> Self {

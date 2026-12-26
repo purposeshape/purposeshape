@@ -148,7 +148,12 @@ pub fn requests(
 /// of requests, and each further order of requests with the candidates as
 /// listed.
 pub fn gate(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
-    let candidates = gate_candidates(design);
+    summed(gate_candidates(design), requests)
+}
+
+/// Each of `candidates` with the first of `requests`, then each further
+/// one of `requests` with the first of `candidates`.
+fn summed(candidates: Vec<CandidateOrder>, requests: &[RequestOrder]) -> Vec<Order> {
     let with_first = candidates.iter().map(|candidates| Order {
         candidates: candidates.clone(),
         requests: requests[0].clone(),
@@ -160,7 +165,19 @@ pub fn gate(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
     with_first.chain(as_listed).collect()
 }
 
-/// Every order of candidates with every order of requests.
+/// Every order of candidates with the first order of requests, and every
+/// further order of requests with the candidates as listed: what the gate
+/// runs for a case flagged for every order.
+pub fn every_candidates_summed(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
+    summed(every_candidates(design), requests)
+}
+
+/// Every order of candidates with every order of requests: the wider
+/// walk's.
+#[expect(
+    dead_code,
+    reason = "the wider walk's #[ignore]d tests are a later seat's"
+)]
 pub fn every(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
     every_candidates(design)
         .into_iter()

@@ -79,7 +79,7 @@ pub fn is_literal(value: &Value, literal: Literal, tolerance: f64) -> bool {
     within(value, &literal.value(), tolerance)
 }
 
-/// Whether two values are one: two lengths within `tolerance`, anything
+/// Whether two values are one: two reals within `tolerance`, anything
 /// else equal.
 pub fn within(left: &Value, right: &Value, tolerance: f64) -> bool {
     match (left, right) {
@@ -93,6 +93,7 @@ pub fn within(left: &Value, right: &Value, tolerance: f64) -> bool {
                 dimension: db,
             },
         ) => da == db && (a - b).abs() <= tolerance,
+        (Value::Real(a), Value::Real(b)) => (a - b).abs() <= tolerance,
         _ => left == right,
     }
 }
