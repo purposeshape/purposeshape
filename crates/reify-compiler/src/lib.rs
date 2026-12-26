@@ -86,6 +86,7 @@ mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
 pub mod relation_signatures;
+mod repeated_member_names;
 mod reserved_names;
 mod scc;
 mod scope;
@@ -124,6 +125,7 @@ pub use annotations::materialize::{
 };
 pub use annotations::schema::MaterializationArgType;
 pub use compile_builder::pre_pass::check_module_path_decl;
+pub use diagnostics::one_name_declared_twice_in_one_context;
 pub use module_dag::module_path_for_entry;
 pub use module_pragmas::parse_precision_pragma;
 pub use compile_builder::units_phase::seed_prelude_units;
