@@ -224,21 +224,15 @@ fn errors_of(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
         .collect()
 }
 
-/// Compile `text` with today's `compile_expr` on `scope`.
+/// Compile `text` with today's `compile_expr` on `scope`, whose env answers
+/// the enums and functions its expressions resolve against.
 fn compile_existing(
     text: &str,
     scope: &CompilationScope,
-    module: &CompiledModule,
 ) -> (reify_ir::CompiledExpr, Vec<Diagnostic>) {
     let expr = parse_expr(text);
     let mut diagnostics = Vec::new();
-    let compiled = reify_compiler::compile_expr(
-        &expr,
-        scope,
-        &module.enum_defs,
-        &module.functions,
-        &mut diagnostics,
-    );
+    let compiled = reify_compiler::compile_expr(&expr, scope, &mut diagnostics);
     (compiled, diagnostics)
 }
 
@@ -253,7 +247,7 @@ fn compile_expr_is_callable_from_another_crate() {
     let registry = template_registry(&module);
     let scope = definition_scope(&module, &registry, "Asm");
 
-    let (compiled, diagnostics) = compile_existing("self.p.t + k", &scope, &module);
+    let (compiled, diagnostics) = compile_existing("self.p.t + k", &scope);
 
     assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
     let mut refs = compiled.collect_value_refs();
@@ -467,12 +461,12 @@ fn bare_names_and_self_are_local_references() {
     );
 
     // The existing compile, on the same scope.
-    let (tree, _) = compile_existing("k + k", &scope, &module);
+    let (tree, _) = compile_existing("k + k", &scope);
     assert_eq!(
         tree.collect_value_refs(),
         vec![ValueCellId::new("Asm", "k"); 2]
     );
-    let (tree, _) = compile_existing("bolts", &scope, &module);
+    let (tree, _) = compile_existing("bolts", &scope);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Asm", "__list_bolts__length")),
         "{tree:?}"
@@ -481,9 +475,9 @@ fn bare_names_and_self_are_local_references() {
         tree.result_type,
         Type::List(Box::new(Type::dimensionless_scalar()))
     );
-    let (tree, _) = compile_existing("forall x in [1, 2, 3]: x < k", &scope, &module);
+    let (tree, _) = compile_existing("forall x in [1, 2, 3]: x < k", &scope);
     assert!(quantifier_variable(&tree).entity.contains("Asm"));
-    let (_, diagnostics) = compile_existing("nosuch + 1", &scope, &module);
+    let (_, diagnostics) = compile_existing("nosuch + 1", &scope);
     assert!(
         has_error_code(&diagnostics, DiagnosticCode::UnresolvedName),
         "{diagnostics:?}"
@@ -571,7 +565,7 @@ structure def Asm {
     let mut fresh = bare_scope("Asm");
     fresh.register("k", Type::dimensionless_scalar());
     fresh.is_entity_scope = true;
-    let (tree, _) = compile_existing("k", &fresh, &module);
+    let (tree, _) = compile_existing("k", &fresh);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Asm", "k")),
         "{tree:?}"
@@ -701,24 +695,24 @@ fn member_reads_through_subs_and_cells_are_references() {
     }
 
     // The existing compile, on the same scope.
-    let (tree, _) = compile_existing("self.p.t", &scope, &module);
+    let (tree, _) = compile_existing("self.p.t", &scope);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Asm.p", "t")),
         "{tree:?}"
     );
     for text in ["p.t", "d.w"] {
-        let (tree, _) = compile_existing(text, &scope, &module);
+        let (tree, _) = compile_existing(text, &scope);
         assert!(
             matches!(tree.kind, CompiledExprKind::IndexAccess { .. }),
             "{text}: {tree:?}"
         );
     }
-    let (tree, _) = compile_existing("vents.count", &scope, &module);
+    let (tree, _) = compile_existing("vents.count", &scope);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Asm", "__count_vents")),
         "{tree:?}"
     );
-    let (tree, _) = compile_existing("self.p.q.r", &scope, &module);
+    let (tree, _) = compile_existing("self.p.q.r", &scope);
     assert!(
         every_value_ref(&tree)
             .iter()
@@ -928,7 +922,7 @@ fn a_trait_qualified_read_of_an_own_member_is_a_reference() {
         unit.expr
     );
 
-    let (tree, _) = compile_existing("Rated::rating", &scope, &module);
+    let (tree, _) = compile_existing("Rated::rating", &scope);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Plate", "rating")),
         "{tree:?}"
@@ -957,7 +951,7 @@ fn determinacy_tests_take_a_path_through_a_sub() {
             "{text}"
         );
 
-        let (_, diagnostics) = compile_existing(&text, &scope, &module);
+        let (_, diagnostics) = compile_existing(&text, &scope);
         assert!(
             errors_of(&diagnostics).iter().any(|d| d
                 .message
@@ -1050,7 +1044,7 @@ fn member_reads_that_may_be_absent_are_references() {
     // The existing compile, on the same scope (outcomes measured when this
     // test was written): an error naming the member.
     for (text, member) in [("self.p.extra", "extra"), ("b.head.hex_only", "hex_only")] {
-        let (tree, diagnostics) = compile_existing(text, &scope, &module);
+        let (tree, diagnostics) = compile_existing(text, &scope);
         assert_eq!(tree.result_type, Type::Error, "{text}");
         assert!(
             errors_of(&diagnostics)
@@ -1059,7 +1053,7 @@ fn member_reads_that_may_be_absent_are_references() {
             "{text}: {diagnostics:?}"
         );
     }
-    let (tree, diagnostics) = compile_existing("self.fan.flow", &scope, &module);
+    let (tree, diagnostics) = compile_existing("self.fan.flow", &scope);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Asm.fan", "flow")),
         "{tree:?}"
@@ -1101,7 +1095,7 @@ fn member_reads_that_may_be_absent_are_references() {
         ("self.head.hex_only", "hex_only"),
         ("self.head.size", "size"),
     ] {
-        let (tree, diagnostics) = compile_existing(text, &bolt, &module);
+        let (tree, diagnostics) = compile_existing(text, &bolt);
         assert_eq!(tree.result_type, Type::Error, "Bolt, {text}");
         assert!(
             errors_of(&diagnostics)
@@ -1227,9 +1221,9 @@ fn constructor_call_is_an_instance_request() {
     );
 
     // The existing compile copies the callee's defaults and lets.
-    let (tree, _) = compile_existing("Plate(t: k / 2)", &scope, &module);
+    let (tree, _) = compile_existing("Plate(t: k / 2)", &scope);
     assert_eq!(callee_internals(&tree), (vec!["u"], vec!["w"], 0));
-    let (tree, _) = compile_existing("Plate(1, 2, 5)", &scope, &module);
+    let (tree, _) = compile_existing("Plate(1, 2, 5)", &scope);
     assert_eq!(ctor_of(&tree).1, vec!["t", "u", "__arg2"]);
 }
 
@@ -1328,14 +1322,14 @@ fn auto_constructor_argument_is_an_unknown_reference() {
         has_error_code(&diagnostics, DiagnosticCode::AutoNotAtBindingSite),
         "{diagnostics:?}"
     );
-    let (_, diagnostics) = compile_existing("f(x: auto)", &scope, &module);
+    let (_, diagnostics) = compile_existing("f(x: auto)", &scope);
     assert!(
         has_error_code(&diagnostics, DiagnosticCode::AutoNotAtBindingSite),
         "{diagnostics:?}"
     );
 
     // The existing compile passes an undefined literal.
-    let (tree, _) = compile_existing("Plate(t: auto)", &scope, &module);
+    let (tree, _) = compile_existing("Plate(t: auto)", &scope);
     let argument = argument_of(&tree, "t");
     assert!(
         matches!(
@@ -1411,7 +1405,7 @@ fn present_resolves_to_a_presence_read() {
     // An argument that is not a path keeps the existing handling (measured
     // when this test was written: an unresolved function, in both modes).
     let (unit, new_diagnostics) = compile_unit("present(1 + 2)", &scope, &module);
-    let (tree, old_diagnostics) = compile_existing("present(1 + 2)", &scope, &module);
+    let (tree, old_diagnostics) = compile_existing("present(1 + 2)", &scope);
     assert_eq!(unit.expr.content_hash, tree.content_hash);
     assert!(unit.references.is_empty(), "{:?}", unit.references);
     for diagnostics in [&new_diagnostics, &old_diagnostics] {
@@ -1424,7 +1418,7 @@ fn present_resolves_to_a_presence_read() {
     }
 
     // The existing compile does not know the test.
-    let (_, diagnostics) = compile_existing("present(self.p)", &scope, &module);
+    let (_, diagnostics) = compile_existing("present(self.p)", &scope);
     assert!(
         diagnostics
             .iter()
@@ -1512,7 +1506,7 @@ fn structural_queries_are_typed_as_values() {
     assert_eq!(ty, &Type::dimensionless_scalar());
 
     // The existing compile: a method call on the definition's own reference.
-    let (tree, _) = compile_existing("self.children", &scope, &module);
+    let (tree, _) = compile_existing("self.children", &scope);
     let CompiledExprKind::MethodCall {
         object: receiver,
         method,
@@ -1637,7 +1631,7 @@ fn geometry_member_of_a_value_is_a_reference() {
     // The existing compile, on the same scope (outcomes measured when this
     // test was written): a field projection of the cell, and the sub's
     // member stamped with the definition's name.
-    let (tree, diagnostics) = compile_existing("t.body", &scope, &module);
+    let (tree, diagnostics) = compile_existing("t.body", &scope);
     assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
     let CompiledExprKind::IndexAccess { object, .. } = &tree.kind else {
         panic!("expected a field projection, got {tree:?}");
@@ -1647,13 +1641,13 @@ fn geometry_member_of_a_value_is_a_reference() {
         "{object:?}"
     );
     assert_eq!(tree.result_type, Type::Geometry);
-    let (tree, diagnostics) = compile_existing("self.held.body", &scope, &module);
+    let (tree, diagnostics) = compile_existing("self.held.body", &scope);
     assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Asm.held", "body")),
         "{tree:?}"
     );
-    let (tree, diagnostics) = compile_existing("tools[0].body", &scope, &module);
+    let (tree, diagnostics) = compile_existing("tools[0].body", &scope);
     assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
     let CompiledExprKind::IndexAccess { object, .. } = &tree.kind else {
         panic!("expected a field projection, got {tree:?}");
@@ -1809,7 +1803,7 @@ fn a_priv_member_read_from_outside_is_an_error() {
     assert_eq!(shape(reference), own_value(members(&["secret"])));
 
     // The existing compile, on the same scope.
-    let (tree, diagnostics) = compile_existing("p.secret", &scope, &module);
+    let (tree, diagnostics) = compile_existing("p.secret", &scope);
     assert_eq!(tree.result_type, Type::Error);
     assert!(
         has_error_code(&diagnostics, DiagnosticCode::PrivMemberAccess),
@@ -1979,7 +1973,7 @@ fn braces_names_resolve_against_two_scopes() {
     assert_eq!(shapes, vec![own_value(members(&["t"]))]);
 
     // The existing compile reads the braces' right side on the writer's scope.
-    let (tree, _) = compile_existing("d", &rig, &module);
+    let (tree, _) = compile_existing("d", &rig);
     assert!(
         matches!(&tree.kind, CompiledExprKind::ValueRef(id) if id == &ValueCellId::new("Rig", "d")),
         "{tree:?}"
@@ -1999,13 +1993,13 @@ fn an_inline_geometry_query_is_refused_only_by_the_existing_mode() {
     let scope = definition_scope(&module, &registry, "Holder");
     let refused = DiagnosticCode::InlineGeometryQueryNotHoisted;
 
-    let (_, existing) = compile_existing("volume(box(w, w, w))", &scope, &module);
+    let (_, existing) = compile_existing("volume(box(w, w, w))", &scope);
     assert!(has_error_code(&existing, refused), "{existing:?}");
 
     let (_, unit) = compile_unit("volume(box(w, w, w))", &scope, &module);
     assert!(!has_error_code(&unit, refused), "{unit:?}");
 
-    let (_, named) = compile_existing("volume(b)", &scope, &module);
+    let (_, named) = compile_existing("volume(b)", &scope);
     assert!(!has_error_code(&named, refused), "{named:?}");
 }
 

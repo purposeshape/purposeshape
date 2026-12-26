@@ -2560,3 +2560,132 @@ fn auto_arg_gate_reads_the_module_env() {
         "Widget(w: auto) over the registry alone is a function call; got {diags:?}"
     );
 }
+
+// ── compile_expr reads the scope env's tables (task #11489) ──────────────
+
+/// A module declaring the enum `Shade` and the function `twice`, compiled
+/// with no prelude.
+fn shade_and_twice() -> crate::types::CompiledModule {
+    let parsed = reify_syntax::parse(
+        "enum Shade { Light, Dark }\nfn twice(x: Real) -> Real { x * 2.0 }\n",
+        reify_core::ModulePath::single("shades"),
+    );
+    assert!(parsed.errors.is_empty(), "fixture: {:?}", parsed.errors);
+    let module = crate::compile_with_prelude(&parsed, &[]);
+    assert!(
+        module.enum_defs.iter().any(|e| e.name == "Shade")
+            && module.functions.iter().any(|f| f.name == "twice"),
+        "NON-VACUITY: the fixture declares Shade and twice"
+    );
+    module
+}
+
+/// `text` parsed as one expression: the value of a throwaway let.
+fn probe_expr(text: &str) -> reify_ast::Expr {
+    let source = format!("structure def ProbeHolder {{ let probe = {text} }}");
+    let parsed = reify_syntax::parse(&source, reify_core::ModulePath::single("probe"));
+    assert!(parsed.errors.is_empty(), "probe: {:?}", parsed.errors);
+    parsed
+        .declarations
+        .iter()
+        .find_map(|decl| match decl {
+            reify_ast::Declaration::Structure(def) => def.members.iter().find_map(|m| match m {
+                reify_ast::MemberDecl::Let(l) if l.name == "probe" => Some(l.value.clone()),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no probe let in:\n{source}"))
+}
+
+/// `text` compiled by `compile_expr` on a scope over `env`.
+fn compile_over(
+    text: &str,
+    env: &dyn crate::scope::module_env_view::ModuleEnvView,
+) -> (CompiledExpr, Vec<Diagnostic>) {
+    let scope = CompilationScope::new("Probe", env, &crate::scope::module_env_view::NoModules);
+    let mut diagnostics = Vec::new();
+    let compiled = compile_expr(&probe_expr(text), &scope, &mut diagnostics);
+    (compiled, diagnostics)
+}
+
+fn has_error(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics.iter().any(|d| d.severity == Severity::Error)
+}
+
+/// An enum variant resolves against the enum table of the scope's env, and
+/// against nothing else.
+#[test]
+fn compile_expr_resolves_an_enum_variant_from_the_scopes_env() {
+    use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables};
+    let module = shade_and_twice();
+    let path = reify_core::ModulePath::single("probe");
+    let bare = EmptyModuleEnv::at(&path);
+    let table = EnumTable::all_nameable_borrowed(&module.enum_defs);
+    let with_enums = EnvWithTables::over(&bare, &table, &[]);
+
+    let (tree, diagnostics) = compile_over("Shade.Dark", &with_enums);
+    assert!(!has_error(&diagnostics), "{diagnostics:?}");
+    assert_eq!(tree.result_type, Type::Enum("Shade".to_string()));
+
+    let (tree, diagnostics) = compile_over("Shade.Dark", &bare);
+    assert!(
+        has_error(&diagnostics),
+        "an env with no enum table does not resolve Shade: {tree:?}"
+    );
+    assert_ne!(tree.result_type, Type::Enum("Shade".to_string()));
+}
+
+/// A call resolves against the function table of the scope's env, and against
+/// nothing else.
+#[test]
+fn compile_expr_resolves_a_call_from_the_scopes_env() {
+    use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables};
+    let module = shade_and_twice();
+    let path = reify_core::ModulePath::single("probe");
+    let bare = EmptyModuleEnv::at(&path);
+    let with_functions = EnvWithTables::over(&bare, EnumTable::empty(), &module.functions);
+    let twice = reify_core::DefRef::new(module.path.clone(), "twice");
+
+    let (tree, diagnostics) = compile_over("twice(2.0)", &with_functions);
+    assert!(!has_error(&diagnostics), "{diagnostics:?}");
+    match &tree.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => assert_eq!(callee.def, twice),
+        other => panic!("twice(2.0) lowers to a user function call, got {other:?}"),
+    }
+
+    let (tree, diagnostics) = compile_over("twice(2.0)", &bare);
+    assert!(
+        !matches!(&tree.kind, CompiledExprKind::UserFunctionCall { callee, .. } if callee.def == twice),
+        "an env with no function table does not call twice: {tree:?}"
+    );
+    assert!(
+        diagnostics.iter().any(|d| d.message.contains("twice")),
+        "the unresolved call is reported: {diagnostics:?}"
+    );
+}
+
+/// The hide set travels with the env's enum table: a hidden enum is not
+/// nameable until a revealing copy of the table is the env's.
+#[test]
+fn a_hidden_enum_in_the_scopes_env_is_not_nameable_until_revealed() {
+    use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables};
+    let module = shade_and_twice();
+    let path = reify_core::ModulePath::single("probe");
+    let bare = EmptyModuleEnv::at(&path);
+    let shade = HashSet::from(["Shade".to_string()]);
+    let hidden = EnumTable::new(module.enum_defs.clone(), shade.clone());
+    let revealed = hidden.revealing(&shade);
+
+    let (tree, diagnostics) =
+        compile_over("Shade.Dark", &EnvWithTables::over(&bare, &hidden, &[]));
+    assert!(
+        has_error(&diagnostics),
+        "a hidden enum is not nameable: {tree:?}"
+    );
+
+    let (tree, diagnostics) =
+        compile_over("Shade.Dark", &EnvWithTables::over(&bare, &revealed, &[]));
+    assert!(!has_error(&diagnostics), "{diagnostics:?}");
+    assert_eq!(tree.result_type, Type::Enum("Shade".to_string()));
+}
