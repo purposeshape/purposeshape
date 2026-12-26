@@ -12,6 +12,7 @@
     };
     use reify_ir::GeometryHandleId;
     use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
+    use super::selector_eval::live::try_eval_topology_selector;
     use super::selector_eval::symbolic::{
         mint_symbolic_topology_selectors_into_values, try_eval_symbolic_topology_selector,
     };
@@ -12916,7 +12917,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13052,7 +13053,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13132,7 +13133,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13263,7 +13264,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13317,7 +13318,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13365,7 +13366,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13398,7 +13399,7 @@
         let expr = topology_selector_call_literal_args("closest_point");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13430,7 +13431,7 @@
         let expr = topology_selector_call_literal_args("is_on");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13462,7 +13463,7 @@
         let expr = topology_selector_call_literal_args("angle_between_surfaces");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13511,7 +13512,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13569,7 +13570,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13629,7 +13630,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13708,7 +13709,7 @@
         let (expr, named_steps, values, mut kernel) = wrong_dim_scalar_fixture();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13780,7 +13781,7 @@
         // The debug_assert! in dispatch_surface_angle's Scalar arm must panic
         // with a message containing "expected ANGLE". No assert_eq! after this
         // call — the #[should_panic] attribute drives the assertion.
-        super::try_eval_topology_selector(
+        try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13826,7 +13827,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13904,7 +13905,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -13978,7 +13979,7 @@
             reify_core::Type::angle(),
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14087,7 +14088,7 @@
         let expr = topology_selector_call_literal_args("angle");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14139,7 +14140,7 @@
         };
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14214,7 +14215,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14252,7 +14253,7 @@
         let expr = topology_selector_call_literal_args("contains");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14307,7 +14308,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14379,7 +14380,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14468,7 +14469,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14545,7 +14546,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14598,7 +14599,7 @@
         let expr = topology_selector_call_literal_args("distance");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14674,7 +14675,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14740,7 +14741,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14827,7 +14828,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14888,7 +14889,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14952,7 +14953,7 @@
             reify_core::Type::length(),
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -14997,7 +14998,7 @@
             reify_core::Type::length(),
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15159,7 +15160,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15196,7 +15197,7 @@
         let expr = topology_selector_call_three_literal_args("geo_equiv");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15257,7 +15258,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15335,7 +15336,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15418,7 +15419,7 @@
             reify_core::Type::Direction,
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15476,7 +15477,7 @@
         let expr = topology_selector_call_literal_args("normal");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15552,7 +15553,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15629,7 +15630,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -15703,7 +15704,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -16042,7 +16043,7 @@
         let union_expr = topology_selector_composition_call("union", faces_b, faces_c);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &union_expr,
             &named_steps,
             &values,
@@ -16153,7 +16154,7 @@
         let intersect_expr = topology_selector_composition_call("intersect", faces_b, faces_c);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &intersect_expr,
             &named_steps,
             &values,
@@ -16265,7 +16266,7 @@
         let diff_expr = topology_selector_composition_call("difference", faces_b, faces_c);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &diff_expr,
             &named_steps,
             &values,
@@ -16416,7 +16417,7 @@
         };
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &union3_expr,
             &named_steps,
             &values,
@@ -16531,7 +16532,7 @@
         let union_mixed = topology_selector_composition_call("union", faces_b, edges_c);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &union_mixed,
             &named_steps,
             &values,
@@ -16673,7 +16674,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -16763,7 +16764,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -16848,7 +16849,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -16933,7 +16934,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -17023,7 +17024,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -17136,7 +17137,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -17223,7 +17224,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -17815,7 +17816,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -17883,7 +17884,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -17956,7 +17957,7 @@
         let mut diagnostics = Vec::new();
 
         // Step 1: construction produces Value::Selector with no diagnostics.
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18087,7 +18088,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18178,7 +18179,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18237,7 +18238,7 @@
             Type::Geometry,
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18393,7 +18394,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18509,7 +18510,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18605,7 +18606,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18700,7 +18701,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18817,7 +18818,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18887,7 +18888,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -18972,7 +18973,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19061,7 +19062,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19181,7 +19182,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19660,7 +19661,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19729,7 +19730,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19783,7 +19784,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19832,7 +19833,7 @@
         let expr = topology_selector_call_literal_args("curvature");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19923,7 +19924,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -19958,7 +19959,7 @@
         let expr = topology_selector_call_one_literal_arg("length");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20013,7 +20014,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20100,7 +20101,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20135,7 +20136,7 @@
         let expr = topology_selector_call_one_literal_arg("perimeter");
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20189,7 +20190,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20263,7 +20264,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20832,7 +20833,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20902,7 +20903,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -20960,7 +20961,7 @@
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -21570,7 +21571,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -21679,7 +21680,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -21765,7 +21766,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -21849,7 +21850,7 @@
         );
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -22560,7 +22561,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -22635,7 +22636,7 @@
         );
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -22691,7 +22692,7 @@
             reify_core::Type::Selector(reify_core::ty::SelectorKind::Vertex),
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -22723,7 +22724,7 @@
             reify_core::Type::Selector(reify_core::ty::SelectorKind::Vertex),
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_topology_selector(
+        let result = try_eval_topology_selector(
             &expr,
             &named_steps,
             &values,
@@ -23392,7 +23393,7 @@
             );
             let mut kernel = MockGeometryKernel::new();
             let mut diagnostics = Vec::new();
-            let result = super::try_eval_topology_selector(
+            let result = try_eval_topology_selector(
                 &expr,
                 &named_steps,
                 &values,
