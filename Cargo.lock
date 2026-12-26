@@ -4750,6 +4750,7 @@ dependencies = [
  "reify-core",
  "serde_json",
  "strum 0.26.3",
+ "syn 2.0.117",
  "workspace-feature-union",
  "xxhash-rust",
  "zip",
