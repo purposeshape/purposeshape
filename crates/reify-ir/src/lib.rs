@@ -169,6 +169,7 @@ pub use product_tree::{
     ProductRef, ProductTree, ProductTreeError,
 };
 pub use provenance::{FieldImportProvenance, SnapshotProvenance};
+pub use quantity::{Angle, Length, QuantityAcceptance};
 pub use completeness::{Completeness, PartialReason, SolutionSet};
 pub use ranked::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolveResult};
 pub use reflective_query::ReflectiveQueryKind;

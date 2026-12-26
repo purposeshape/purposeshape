@@ -77,7 +77,10 @@ fn length_undef_is_undefined() {
 fn from_metres_mints_every_finite_magnitude_whatever_its_sign() {
     // Sign and zero are each kernel's per-op rule, not the type's.
     for m in [0.01, 0.0, -0.01] {
-        assert!(Length::from_metres(m).is_some(), "from_metres({m}) must mint");
+        assert!(
+            Length::from_metres(m).is_some(),
+            "from_metres({m}) must mint"
+        );
     }
     assert_eq!(Length::from_metres(0.01).unwrap().metres(), 0.01);
 }
@@ -122,7 +125,11 @@ fn angle_non_finite_scalar_is_non_finite() {
 #[test]
 fn from_radians_refuses_non_finite_input() {
     for r in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(Angle::from_radians(r), None, "from_radians({r}) must refuse");
+        assert_eq!(
+            Angle::from_radians(r),
+            None,
+            "from_radians({r}) must refuse"
+        );
     }
     assert_eq!(Angle::from_radians(FRAC_PI_2).unwrap().radians(), FRAC_PI_2);
 }

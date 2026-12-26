@@ -188,6 +188,14 @@ use reify_ir::PersistentMap;
 // ── persistent (module-path form) ────────────────────────────────────────────
 use reify_ir::persistent::PersistentMap as PersistentMapMod;
 
+// ── quantity (flat form) ─────────────────────────────────────────────────────
+use reify_ir::{Angle, Length, QuantityAcceptance};
+
+// ── quantity (module-path form) ──────────────────────────────────────────────
+use reify_ir::quantity::{
+    Angle as AngleMod, Length as LengthMod, QuantityAcceptance as QuantityAcceptanceMod,
+};
+
 // ── provenance (flat form) ───────────────────────────────────────────────────
 use reify_ir::{FieldImportProvenance, SnapshotProvenance};
 
@@ -677,6 +685,17 @@ fn provenance_types_in_scope() {
     let _: fn() -> Option<SnapshotProvenance> = || None;
     let _: fn() -> Option<FieldImportProvenanceMod> = || None;
     let _: fn() -> Option<SnapshotProvenanceMod> = || None;
+}
+
+#[test]
+fn quantity_types_in_scope() {
+    // Cross-assignment proves each flat name and its module-path name are the
+    // same type.
+    let length: LengthMod = Length::from_metres(1.0).expect("1 m is finite");
+    let angle: AngleMod = Angle::from_radians(1.0).expect("1 rad is finite");
+    let accepted: QuantityAcceptanceMod<Length> = QuantityAcceptance::Accepted(length);
+    assert_eq!(accepted, QuantityAcceptance::Accepted(length));
+    assert_eq!(angle.radians(), 1.0);
 }
 
 #[test]
