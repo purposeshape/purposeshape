@@ -114,7 +114,7 @@ impl RehomedBlock {
     }
 }
 
-impl<'a> crate::ModuleEnvs<'a> {
+impl<'a> crate::compile_builder::module_env::ModuleEnvs<'a> {
     /// A module-environment provider over every module `program` compiled,
     /// its entry included (C-E4). The entry binds its path over any other
     /// module of that path. Declared here, not beside the other
@@ -123,7 +123,7 @@ impl<'a> crate::ModuleEnvs<'a> {
     // G-allow: the consumers are the new core's ModuleContext (#11206) and the GUI recompile path's env cache, if its re-measurement keeps one (#13003)
     pub fn of_program(
         program: &'a CompiledProgram,
-        std_fallback: Option<crate::StdFallback>,
+        std_fallback: Option<crate::compile_builder::module_env::StdFallback>,
     ) -> Self {
         let modules: Vec<&'a CompiledModule> =
             program.modules.values().chain([program.entry()]).collect();
@@ -444,7 +444,7 @@ fn compile_entry(
         visible.iter().filter_map(|path| dag.module(path)).collect();
     // The DAG's modules, file-backed and embedded std, back the entry's
     // module-environment provider (C-E4).
-    let envs = crate::ModuleEnvs::of_graph(dag.held_modules());
+    let envs = crate::compile_builder::module_env::ModuleEnvs::of_graph(dag.held_modules());
     let mut entry = crate::compile_with_prelude_refs_checked(
         parsed,
         &import_refs,
