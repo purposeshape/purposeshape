@@ -28,6 +28,8 @@ use super::{
     lookup_primitive, lookup_profile, lookup_sweep, lookup_transform,
 };
 
+mod primitive;
+
 /// [`compile_geometry_op_in`] over an [`OpEnv`] built from the three
 /// evaluation inputs, for the unit tests and the characterization probe.
 #[cfg(any(test, feature = "test-instrumentation"))]

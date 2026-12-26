@@ -4,9 +4,10 @@
 //! `geometry_modify.rs` runs for `ModifyKind::CASES` in
 //! `single_geom_target_kinds_cases_table_unique_variant_set`.
 
+use super::primitive::PRIMITIVE_COMPILERS;
 use crate::geometry_ops::{
-    CURVE_COMPILERS, MODIFY_COMPILERS, PATTERN_COMPILERS, PRIMITIVE_COMPILERS, PROFILE_COMPILERS,
-    SWEEP_COMPILERS, TRANSFORM_COMPILERS,
+    CURVE_COMPILERS, MODIFY_COMPILERS, PATTERN_COMPILERS, PROFILE_COMPILERS, SWEEP_COMPILERS,
+    TRANSFORM_COMPILERS,
 };
 use std::collections::HashSet;
 
