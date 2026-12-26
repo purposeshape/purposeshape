@@ -56,7 +56,7 @@ impl CandidateOrder {
 
 /// The gate's orders of candidates: as listed, every list reversed, every
 /// list rotated by one.
-pub fn gate_candidates(design: &Design) -> Vec<CandidateOrder> {
+fn gate_candidates(design: &Design) -> Vec<CandidateOrder> {
     let lengths = list_lengths(design);
     let each = |name: &str, of: fn(usize) -> Vec<usize>| CandidateOrder {
         name: name.to_owned(),
@@ -73,7 +73,7 @@ pub fn gate_candidates(design: &Design) -> Vec<CandidateOrder> {
 
 /// Every order of candidates: the product of every permutation of every
 /// list.
-pub fn every_candidates(design: &Design) -> Vec<CandidateOrder> {
+fn every_candidates(design: &Design) -> Vec<CandidateOrder> {
     list_lengths(design)
         .iter()
         .fold(vec![Vec::new()], |partial, &len| {
@@ -144,10 +144,26 @@ pub fn requests(
     requests
 }
 
-/// Every pairing of an order of candidates with an order of requests.
-pub fn paired(candidates: &[CandidateOrder], requests: &[RequestOrder]) -> Vec<Order> {
-    candidates
-        .iter()
+/// The gate's orders: each gate order of candidates with the first order
+/// of requests, and each further order of requests with the candidates as
+/// listed.
+pub fn gate(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
+    let candidates = gate_candidates(design);
+    let with_first = candidates.iter().map(|candidates| Order {
+        candidates: candidates.clone(),
+        requests: requests[0].clone(),
+    });
+    let as_listed = requests[1..].iter().map(|requests| Order {
+        candidates: candidates[0].clone(),
+        requests: requests.clone(),
+    });
+    with_first.chain(as_listed).collect()
+}
+
+/// Every order of candidates with every order of requests.
+pub fn every(design: &Design, requests: &[RequestOrder]) -> Vec<Order> {
+    every_candidates(design)
+        .into_iter()
         .flat_map(|candidates| {
             requests.iter().map(move |requests| Order {
                 candidates: candidates.clone(),

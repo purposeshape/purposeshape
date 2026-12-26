@@ -12,22 +12,25 @@
 //! is the one place that runs the solver under test.
 
 mod case;
-#[allow(dead_code)]
 mod definition;
 #[allow(dead_code)]
 #[path = "../counts_pass/design.rs"]
 mod design;
+mod duties;
 mod evidence;
 mod families;
+mod gate;
 mod orders;
 #[allow(dead_code)]
 #[path = "../counts_pass/program.rs"]
 mod program;
+mod reach;
 #[allow(dead_code)]
 #[path = "../counts_pass/relation.rs"]
 mod relation;
-mod shown;
 mod solver;
 #[allow(dead_code)]
 #[path = "../counts_pass/trials.rs"]
 mod trials;
+mod walk;
+mod words;

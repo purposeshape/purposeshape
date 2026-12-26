@@ -12,7 +12,6 @@ use reify_eval_instances::{
 use crate::case::UnknownAt;
 use crate::design::Design;
 use crate::orders::Order;
-use crate::program::path;
 
 /// A host's answer at a path, or why the path cannot be asked.
 pub type Answered = Result<HostAnswer, DemandError>;
@@ -55,11 +54,13 @@ pub struct Said {
 }
 
 /// Runs `design` written with `auto` under `order`, asking each of
-/// `unknowns` and then each of `constraints`; or why it cannot be loaded.
+/// `unknowns`, then each of `constraints` and the summary at `summary`; or
+/// why it cannot be loaded.
 pub fn run(
     design: &Design,
     unknowns: &[UnknownAt],
     constraints: &[InstancePath],
+    summary: &InstancePath,
     order: &Order,
 ) -> Result<Said, String> {
     let (mut host, loaded) = order.candidates.applied(design).with_auto().loaded()?;
@@ -88,7 +89,7 @@ pub fn run(
         .iter()
         .map(|at| (at.clone(), host.answer(&loaded, at)))
         .collect();
-    let summary = host.answer(&loaded, &summary_of(design.root));
+    let summary = host.answer(&loaded, summary);
     let final_state = host.body_runs().since(&counted);
     Ok(Said {
         order: order.name(),
@@ -131,9 +132,9 @@ pub fn solves_of(owner: &InstancePath) -> InstancePath {
         .unwrap_or_else(|error| panic!("`{owner}` has a planning node: {error}"))
 }
 
-/// The summary of the root `root`.
-pub fn summary_of(root: &str) -> InstancePath {
-    path(root)
+/// The summary of the instance at `instance`.
+pub fn summary_of(instance: &InstancePath) -> InstancePath {
+    instance
         .then(PathStep::Summary)
-        .unwrap_or_else(|error| panic!("`{root}` has a summary: {error}"))
+        .unwrap_or_else(|error| panic!("`{instance}` has a summary: {error}"))
 }

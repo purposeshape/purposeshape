@@ -42,7 +42,8 @@ pub enum State {
 /// A term's value in one trial.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TermRead {
-    /// A number in SI units, with its dimension as an opaque key.
+    /// A number in SI units, with its dimension as an opaque key: a plain
+    /// real and an integer take the key of a dimensionless scalar.
     Value {
         number: f64,
         dimension: String,
@@ -273,25 +274,20 @@ fn term_read(
 }
 
 fn number(value: &Value, term: &TermAt) -> Result<TermRead, Unjudged> {
-    match value {
+    let (number, dimension) = match value {
         Value::Scalar {
             si_value,
             dimension,
-        } => Ok(TermRead::Value {
-            number: *si_value,
-            dimension: format!("{dimension:?}"),
-        }),
+        } => (*si_value, *dimension),
         #[allow(clippy::cast_precision_loss)]
-        Value::Int(integer) => Ok(TermRead::Value {
-            number: *integer as f64,
-            dimension: "integer".to_owned(),
-        }),
-        Value::Real(real) => Ok(TermRead::Value {
-            number: *real,
-            dimension: "dimensionless".to_owned(),
-        }),
-        other => Err(term_unjudged(term, &Ok::<_, DemandError>(other))),
-    }
+        Value::Int(integer) => (*integer as f64, DimensionVector::DIMENSIONLESS),
+        Value::Real(real) => (*real, DimensionVector::DIMENSIONLESS),
+        other => return Err(term_unjudged(term, &Ok::<_, DemandError>(other))),
+    };
+    Ok(TermRead::Value {
+        number,
+        dimension: format!("{dimension:?}"),
+    })
 }
 
 fn term_unjudged(term: &TermAt, answer: &dyn std::fmt::Debug) -> Unjudged {

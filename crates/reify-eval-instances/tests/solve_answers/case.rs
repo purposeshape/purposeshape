@@ -6,8 +6,7 @@
 //! the values listed for it. Levels are the slots' owners, outermost first.
 //! The case also states, from its source, what the walk cannot read from
 //! the engine without reading the solver: which constraints are `==`
-//! constraints, the writer of an objective written in a sub's braces, and
-//! the owner's own objective with its terms and sense.
+//! constraints, and the owner's own objective with its terms and sense.
 
 use reify_core::{InstancePath, PathStep};
 
@@ -20,15 +19,6 @@ use crate::program::path;
 pub struct Slot {
     pub owner: &'static str,
     pub unknown: Unknown,
-}
-
-/// An objective whose writer is not the instance holding it: a line in a
-/// sub's braces, held by the sub and written by the sub's declarer.
-#[derive(Debug, Clone)]
-pub struct Written {
-    pub holder: &'static str,
-    pub objective: usize,
-    pub writer: &'static str,
 }
 
 /// The top owner's own objective, written in the slot `{goal}`.
@@ -45,8 +35,10 @@ pub struct Case {
     pub text: String,
     pub slots: Vec<Slot>,
     pub equalities: Vec<&'static str>,
-    pub written: Vec<Written>,
     pub goal: Option<OwnGoal>,
+    /// Whether the walk runs every order of candidates and requests, not
+    /// only the gate's.
+    pub every_order: bool,
 }
 
 /// One level in one context: its owner, and a literal for every slot of
@@ -65,8 +57,8 @@ impl Case {
             text: text.into(),
             slots: Vec::new(),
             equalities: Vec::new(),
-            written: Vec::new(),
             goal: None,
+            every_order: false,
         }
     }
 
@@ -93,26 +85,17 @@ impl Case {
         self
     }
 
-    pub fn written_by(
-        mut self,
-        holder: &'static str,
-        objective: usize,
-        writer: &'static str,
-    ) -> Self {
-        self.written.push(Written {
-            holder,
-            objective,
-            writer,
-        });
-        self
-    }
-
     pub fn goal(mut self, line: &'static str, terms: &[&'static str], sense: Sense) -> Self {
         let goal = Goal {
             line,
             terms: terms.to_vec(),
         };
         self.goal = Some(OwnGoal { goal, sense });
+        self
+    }
+
+    pub fn every_order(mut self) -> Self {
+        self.every_order = true;
         self
     }
 
@@ -159,16 +142,6 @@ impl Case {
             .collect()
     }
 
-    /// The all-`auto` program: the top level's slots as the owner's
-    /// unknowns, every other slot `auto` with its list, the goal written.
-    pub fn all_auto(&self) -> Design {
-        let top = self.levels().first().copied().unwrap_or(self.root);
-        self.level(&Context {
-            owner: top,
-            held: Vec::new(),
-        })
-    }
-
     /// The level of `context.owner` in that context: the slots above it
     /// written as the context's literals, its own slots as the owner's
     /// unknowns, every other slot `auto` with its list for the reference.
@@ -213,13 +186,25 @@ impl Case {
         self.equalities.iter().map(|at| path(at)).collect()
     }
 
-    /// The writer of objective `objective` of `holder`: the instance stated
-    /// for it, else the holder itself.
-    pub fn writer_of(&self, holder: &InstancePath, objective: usize) -> InstancePath {
-        self.written
+    /// The program of `context`'s level written with `auto`, with every
+    /// list the reference is given: what a reader replays by hand.
+    pub fn replay(&self, context: &Context) -> String {
+        let design = self.level(context);
+        let lists: Vec<String> = design
+            .unknowns
             .iter()
-            .find(|written| path(written.holder) == *holder && written.objective == objective)
-            .map_or_else(|| holder.clone(), |written| path(written.writer))
+            .map(|unknown| (unknown.at, &unknown.values))
+            .chain(design.inner.iter().map(|(at, values)| (*at, values)))
+            .map(|(at, values)| {
+                let values: Vec<String> = values.iter().map(|value| value.source()).collect();
+                format!("    {at}: [{}]", values.join(", "))
+            })
+            .collect();
+        format!(
+            "  source:\n{}\n  lists:\n{}",
+            design.with_auto().text,
+            lists.join("\n")
+        )
     }
 
     pub fn describe(&self, context: &Context) -> String {

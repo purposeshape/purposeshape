@@ -21,7 +21,9 @@
 //!   alike (specification 1, "Trial", PROPOSED); a difference is the
 //!   finding "a link reaches two parts".
 //! - A term's `read_directly_by` comes from the owner's relation for an
-//!   objective the owner holds, and is empty for one held below.
+//!   objective the owner holds, and is empty for one held below. Its writer
+//!   is the instance holding it: a line in a sub's braces, written by the
+//!   sub's declarer, is not told apart.
 
 mod combinations;
 mod problem;
@@ -57,7 +59,6 @@ pub struct LevelEvidence {
     /// Each combination of the design's unknowns, with what it showed.
     pub readings: Vec<(Vec<usize>, Reading)>,
     equalities: Vec<InstancePath>,
-    writers: Vec<InstancePath>,
     goal_sense: Option<Sense>,
     names: Vec<UnknownName>,
     relations: Relations,
@@ -70,7 +71,6 @@ pub struct PartEvidence {
     /// The part's unknowns, by index into the design's list.
     pub unknowns: Vec<usize>,
     pub constraints: Vec<InstancePath>,
-    pub terms: Vec<TermAt>,
     pub problem: PartProblem,
     pub candidates: Vec<(Candidate, Trial)>,
     pub unjudged: Vec<Unjudged>,
@@ -141,10 +141,6 @@ impl LevelEvidence {
                 (combination, reading.kept(&kept_constraints, &kept_terms))
             })
             .collect();
-        let writers = terms
-            .iter()
-            .map(|(term, _)| case.writer_of(&term.instance, term.objective))
-            .collect();
         Ok(Self {
             design,
             present,
@@ -153,7 +149,6 @@ impl LevelEvidence {
             terms,
             readings,
             equalities,
-            writers,
             goal_sense: case.goal.as_ref().map(|own| own.sense),
             names,
             relations,
@@ -273,12 +268,28 @@ impl LevelEvidence {
                 .iter()
                 .map(|&k| self.constraints[k].0.clone())
                 .collect(),
-            terms: terms.iter().map(|&k| self.terms[k].0.clone()).collect(),
             problem,
             candidates,
             unjudged,
             reaches_two_parts,
         }
+    }
+
+    /// The owner's groups, each as the design's unknowns it holds, by
+    /// index; none where the owner's problem cannot be read.
+    pub fn groups(&mut self) -> Vec<Vec<usize>> {
+        let Some(relation) = self.relations.owner_relation() else {
+            return Vec::new();
+        };
+        relation
+            .groups
+            .iter()
+            .map(|group| {
+                (0..self.names.len())
+                    .filter(|&u| group.unknowns.contains(&self.names[u]))
+                    .collect()
+            })
+            .collect()
     }
 
     /// The extra trials of the part at `part`, between listed values.
@@ -362,7 +373,7 @@ impl LevelEvidence {
             .unwrap_or_else(|| "no value seen".to_owned());
         let used = problem::UsedTerm {
             at: &self.terms[k].0,
-            writer: &self.writers[k],
+            writer: &self.terms[k].0.instance,
             owner: &self.design.owner_path(),
             goal_sense: self.goal_sense,
             dimension,

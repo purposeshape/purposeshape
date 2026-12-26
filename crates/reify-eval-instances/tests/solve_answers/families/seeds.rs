@@ -1,9 +1,12 @@
-//! Three seeds that prove the plumbing: one integer unknown of which one
-//! value fits; two integer unknowns whose two fitting pairs leave each not
-//! unique; and one level of nesting, an inner unknown decided from what the
-//! outer one gives it, under an outer `==` exactly one outer value meets.
+//! Seeds that prove the plumbing: one integer unknown of which one value
+//! fits, under every order; two integer unknowns whose two fitting pairs
+//! leave each not unique; one level of nesting, an inner unknown decided
+//! from what the outer one gives it, under an outer `==` exactly one outer
+//! value meets; and an integer the owner's objective chooses among those
+//! that fit.
 
 use crate::case::Case;
+use crate::definition::Sense::Minimize;
 use crate::design::Literal::Int;
 
 pub fn cases() -> Vec<Case> {
@@ -13,7 +16,8 @@ pub fn cases() -> Vec<Case> {
             "Asm",
             "structure def Asm { let n : Int = {n}   constraint n > 1   constraint n < 3 }",
         )
-        .unknown("Asm", "n", "Asm.n", &[Int(1), Int(2), Int(3)]),
+        .unknown("Asm", "n", "Asm.n", &[Int(1), Int(2), Int(3)])
+        .every_order(),
         Case::new(
             "two integers, two fitting pairs",
             "Asm",
@@ -32,5 +36,12 @@ pub fn cases() -> Vec<Case> {
         .unknown("Asm.a", "k", "Asm.a.k", &[Int(1), Int(2), Int(3)])
         .equality("Asm/constraint[0]")
         .equality("Asm.a/constraint[0]"),
+        Case::new(
+            "one integer, the owner's objective chooses",
+            "Asm",
+            "structure def Asm { let n : Int = {n}   constraint n >= 1   {goal} }",
+        )
+        .unknown("Asm", "n", "Asm.n", &[Int(0), Int(1), Int(2), Int(3)])
+        .goal("minimize n", &["n"], Minimize),
     ]
 }
