@@ -1,4 +1,5 @@
     use super::*;
+    use reify_test_support::quantities::metres;
 
     /// step-05 (RED): `resolve_artifact_path` resolves an `Output` occurrence's
     /// raw `path` field against the design-file directory, an optional
@@ -6727,17 +6728,17 @@ structure Assembly {
             // ── Primitives ────────────────────────────────────────────────────
             Case {
                 op: GeometryOp::Box {
-                    size_x: Value::Real(0.01),
-                    size_y: Value::Real(0.02),
-                    size_z: Value::Real(0.005),
+                    size_x: metres(0.01),
+                    size_y: metres(0.02),
+                    size_z: metres(0.005),
                 },
                 expected: vec![],
                 label: "Box → empty (primitive, no parents)",
             },
             Case {
                 op: GeometryOp::Cylinder {
-                    radius: Value::Real(0.005),
-                    height: Value::Real(0.02),
+                    radius: metres(0.005),
+                    height: metres(0.02),
                 },
                 expected: vec![],
                 label: "Cylinder → empty (primitive, no parents)",
@@ -6984,51 +6985,51 @@ structure Assembly {
             },
             // ── Remaining primitives (task 4671 step-3: full 48-variant coverage) ─
             Case {
-                op: GeometryOp::Sphere { radius: Value::Real(0.005) },
+                op: GeometryOp::Sphere { radius: metres(0.005) },
                 expected: vec![],
                 label: "Sphere → empty (primitive, no parents)",
             },
             Case {
                 op: GeometryOp::Tube {
-                    outer_r: Value::Real(0.01),
-                    inner_r: Value::Real(0.005),
-                    height: Value::Real(0.02),
+                    outer_r: metres(0.01),
+                    inner_r: metres(0.005),
+                    height: metres(0.02),
                 },
                 expected: vec![],
                 label: "Tube → empty (primitive, no parents)",
             },
             Case {
                 op: GeometryOp::Cone {
-                    bottom_radius: Value::Real(0.01),
-                    top_radius: Value::Real(0.005),
-                    height: Value::Real(0.02),
+                    bottom_radius: metres(0.01),
+                    top_radius: metres(0.005),
+                    height: metres(0.02),
                 },
                 expected: vec![],
                 label: "Cone → empty (primitive, no parents)",
             },
             Case {
                 op: GeometryOp::Wedge {
-                    width: Value::Real(0.020),
-                    depth: Value::Real(0.010),
-                    height: Value::Real(0.015),
-                    top_width: Value::Real(0.005),
+                    width: metres(0.020),
+                    depth: metres(0.010),
+                    height: metres(0.015),
+                    top_width: metres(0.005),
                 },
                 expected: vec![],
                 label: "Wedge → empty (primitive, no parents)",
             },
             Case {
                 op: GeometryOp::Torus {
-                    major_radius: Value::Real(0.02),
-                    minor_radius: Value::Real(0.005),
+                    major_radius: metres(0.02),
+                    minor_radius: metres(0.005),
                 },
                 expected: vec![],
                 label: "Torus → empty (primitive, no parents)",
             },
             Case {
                 op: GeometryOp::HalfSpace {
-                    px: Value::Real(0.0),
-                    py: Value::Real(0.0),
-                    pz: Value::Real(0.0),
+                    px: metres(0.0),
+                    py: metres(0.0),
+                    pz: metres(0.0),
                     nx: Value::Real(0.0),
                     ny: Value::Real(0.0),
                     nz: Value::Real(1.0),
@@ -7334,35 +7335,35 @@ structure Assembly {
         // ── None-role: primitives — scalar fields only, nothing to substitute ─
         let no_handles = make_map(&[(999, 9999)]); // map with irrelevant entries
 
-        let mut op = GeometryOp::Box { size_x: Value::Real(1.0), size_y: Value::Real(1.0), size_z: Value::Real(1.0) };
+        let mut op = GeometryOp::Box { size_x: metres(1.0), size_y: metres(1.0), size_z: metres(1.0) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles); // must not panic
 
-        let mut op = GeometryOp::Cylinder { radius: Value::Real(0.005), height: Value::Real(0.02) };
+        let mut op = GeometryOp::Cylinder { radius: metres(0.005), height: metres(0.02) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::Sphere { radius: Value::Real(0.005) };
+        let mut op = GeometryOp::Sphere { radius: metres(0.005) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::Tube { outer_r: Value::Real(0.01), inner_r: Value::Real(0.005), height: Value::Real(0.02) };
+        let mut op = GeometryOp::Tube { outer_r: metres(0.01), inner_r: metres(0.005), height: metres(0.02) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::Cone { bottom_radius: Value::Real(0.01), top_radius: Value::Real(0.0), height: Value::Real(0.02) };
+        let mut op = GeometryOp::Cone { bottom_radius: metres(0.01), top_radius: metres(0.0), height: metres(0.02) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::Wedge { width: Value::Real(0.02), depth: Value::Real(0.01), height: Value::Real(0.015), top_width: Value::Real(0.005) };
+        let mut op = GeometryOp::Wedge { width: metres(0.02), depth: metres(0.01), height: metres(0.015), top_width: metres(0.005) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::Torus { major_radius: Value::Real(0.02), minor_radius: Value::Real(0.005) };
+        let mut op = GeometryOp::Torus { major_radius: metres(0.02), minor_radius: metres(0.005) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::HalfSpace { px: Value::Real(0.0), py: Value::Real(0.0), pz: Value::Real(0.0), nx: Value::Real(0.0), ny: Value::Real(0.0), nz: Value::Real(1.0) };
+        let mut op = GeometryOp::HalfSpace { px: metres(0.0), py: metres(0.0), pz: metres(0.0), nx: Value::Real(0.0), ny: Value::Real(0.0), nz: Value::Real(1.0) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles); // HalfSpace has no parent handles (primitive)
 
@@ -7906,67 +7907,67 @@ structure Assembly {
             // Primitives
             Case {
                 op: GeometryOp::Box {
-                    size_x: r(0.01),
-                    size_y: r(0.01),
-                    size_z: r(0.01),
+                    size_x: metres(0.01),
+                    size_y: metres(0.01),
+                    size_z: metres(0.01),
                 },
                 expected: Operation::PrimitiveBox,
                 label: "Box → PrimitiveBox",
             },
             Case {
                 op: GeometryOp::Cylinder {
-                    radius: r(0.005),
-                    height: r(0.02),
+                    radius: metres(0.005),
+                    height: metres(0.02),
                 },
                 expected: Operation::PrimitiveCylinder,
                 label: "Cylinder → PrimitiveCylinder",
             },
             Case {
-                op: GeometryOp::Sphere { radius: r(0.005) },
+                op: GeometryOp::Sphere { radius: metres(0.005) },
                 expected: Operation::PrimitiveSphere,
                 label: "Sphere → PrimitiveSphere",
             },
             Case {
                 op: GeometryOp::Tube {
-                    outer_r: r(0.01),
-                    inner_r: r(0.005),
-                    height: r(0.02),
+                    outer_r: metres(0.01),
+                    inner_r: metres(0.005),
+                    height: metres(0.02),
                 },
                 expected: Operation::PrimitiveTube,
                 label: "Tube → PrimitiveTube",
             },
             Case {
                 op: GeometryOp::Cone {
-                    bottom_radius: r(0.01),
-                    top_radius: r(0.005),
-                    height: r(0.02),
+                    bottom_radius: metres(0.01),
+                    top_radius: metres(0.005),
+                    height: metres(0.02),
                 },
                 expected: Operation::PrimitiveCone,
                 label: "Cone → PrimitiveCone",
             },
             Case {
                 op: GeometryOp::Wedge {
-                    width: r(0.020),
-                    depth: r(0.010),
-                    height: r(0.015),
-                    top_width: r(0.005),
+                    width: metres(0.020),
+                    depth: metres(0.010),
+                    height: metres(0.015),
+                    top_width: metres(0.005),
                 },
                 expected: Operation::PrimitiveWedge,
                 label: "Wedge → PrimitiveWedge",
             },
             Case {
                 op: GeometryOp::Torus {
-                    major_radius: r(0.02),
-                    minor_radius: r(0.005),
+                    major_radius: metres(0.02),
+                    minor_radius: metres(0.005),
                 },
                 expected: Operation::PrimitiveTorus,
                 label: "Torus → PrimitiveTorus",
             },
             Case {
                 op: GeometryOp::HalfSpace {
-                    px: r(0.0),
-                    py: r(0.0),
-                    pz: r(0.0),
+                    px: metres(0.0),
+                    py: metres(0.0),
+                    pz: metres(0.0),
                     nx: r(0.0),
                     ny: r(0.0),
                     nz: r(1.0),

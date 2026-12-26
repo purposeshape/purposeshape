@@ -48,6 +48,7 @@ use reify_core::Type;
 use reify_ir::{GeometryOp, GeometryQuery, Value};
 
 use super::fixture_scaffolding::read_and_compile_fixture;
+use reify_test_support::quantities::metres;
 
 fn normal_smoke_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/normal_smoke.ri")
@@ -108,9 +109,9 @@ fn normal_smoke_compiles_as_direction_and_face_normal_at_ffis() {
     // Build box(10mm × 10mm × 10mm) centred at origin.
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("box(10mm, 10mm, 10mm) should build successfully");
 

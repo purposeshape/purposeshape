@@ -23,8 +23,9 @@ use std::collections::{HashMap, HashSet};
 
 use reify_compiler::compile_with_stdlib;
 use reify_core::{ModulePath, RealizationNodeId, Severity};
-use reify_ir::{AxisSign, ExportFormat, FeatureId, GeometryOp, Role, Value};
+use reify_ir::{AxisSign, ExportFormat, FeatureId, GeometryOp, Role};
 use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 // ─── helpers (copied from topology_attribute_primitives_e2e.rs convention) ──
 
@@ -92,9 +93,9 @@ fn extract_vertices_and_attribute_seeding_box() {
     let kernel = OcctKernelHandle::spawn();
     let box_id = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(10.0e-3),
-            size_z: Value::Real(10.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(10.0e-3),
+            size_z: metres(10.0e-3),
         })
         .expect("box should build")
         .id;

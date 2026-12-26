@@ -5,6 +5,7 @@
 
 use reify_geometry::SingleKernelHolder;
 use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_test_support::quantities::metres;
 
 const BOX_SIZE_M: [f64; 3] = [0.01, 0.02, 0.03];
 const COORD_TOLERANCE_M: f64 = 1e-9;
@@ -32,9 +33,9 @@ fn execute_box(holder: &mut SingleKernelHolder) -> GeometryHandleId {
     let [x, y, z] = BOX_SIZE_M;
     forwarded(
         holder.execute(&GeometryOp::Box {
-            size_x: Value::length(x),
-            size_y: Value::length(y),
-            size_z: Value::length(z),
+            size_x: metres(x),
+            size_y: metres(y),
+            size_z: metres(z),
         }),
         "execute(Box)",
     )

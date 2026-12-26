@@ -16,6 +16,7 @@ use reify_ir::{ExportFormat, GeometryOp, Value};
 use reify_test_support::{
     MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib, mesh_aabb,
 };
+use reify_test_support::quantities::metres;
 
 /// `affine_apply(box(10mm,10mm,10mm), affine_scale(1.0, 1.0, 2.0))`: the
 /// resulting solid's tessellated AABB must have Z-extent ≈ 20mm and
@@ -73,9 +74,9 @@ fn affine_apply_non_uniform_scale_occt_acceptance() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box execute must succeed");
     let transformed = kernel
@@ -267,9 +268,9 @@ fn affine_apply_rigid_parity_with_apply_transform() {
 
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box execute must succeed");
     let rigid = kernel
@@ -286,9 +287,9 @@ fn affine_apply_rigid_parity_with_apply_transform() {
 
     let box_b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box execute must succeed");
     let affine = kernel

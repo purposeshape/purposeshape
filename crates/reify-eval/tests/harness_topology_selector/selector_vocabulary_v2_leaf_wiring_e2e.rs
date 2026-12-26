@@ -30,8 +30,9 @@ use reify_core::identity::{RealizationNodeId, ValueCellId};
 use reify_core::ty::SelectorKind;
 use reify_eval::{Engine, selector_resolve};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
-use reify_ir::{EdgeCurveKind, ExportFormat, FaceSurfaceKind, GeometryOp, Value};
+use reify_ir::{EdgeCurveKind, ExportFormat, FaceSurfaceKind, GeometryOp};
 use reify_test_support::{assert_selector_leaf, errors_only, bootstrap_parse_and_compile_with_stdlib};
+use reify_test_support::quantities::metres;
 
 fn fixture_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("selectors/selector_vocabulary_v2_leaves.ri")
@@ -43,9 +44,9 @@ const BOX_SIDE_M: f64 = 10.0e-3;
 
 fn ten_mm_box_op() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(BOX_SIDE_M),
-        size_y: Value::Real(BOX_SIDE_M),
-        size_z: Value::Real(BOX_SIDE_M),
+        size_x: metres(BOX_SIDE_M),
+        size_y: metres(BOX_SIDE_M),
+        size_z: metres(BOX_SIDE_M),
     }
 }
 

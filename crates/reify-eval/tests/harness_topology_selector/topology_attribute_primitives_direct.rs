@@ -22,9 +22,10 @@ use reify_eval::primitive_attribute_seed::parse_bbox_radial_extent;
 use reify_eval::{seed_primitive_attributes, seed_primitive_attributes_for_handle};
 use reify_ir::{
     AxisSign, CapKind, FeatureId, GeometryOp, GeometryQuery, KernelHandle, KernelId, Role,
-    TopologyAttributeTable, Value,
+    TopologyAttributeTable, 
 };
 use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 /// 10×10×10 mm box, expressed in SI metres at the kernel boundary.
 const BOX_SIDE_M: f64 = 10.0e-3;
@@ -47,45 +48,45 @@ const TORUS_MINOR_R_M: f64 = 5.0e-3;
 
 fn box_op() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(BOX_SIDE_M),
-        size_y: Value::Real(BOX_SIDE_M),
-        size_z: Value::Real(BOX_SIDE_M),
+        size_x: metres(BOX_SIDE_M),
+        size_y: metres(BOX_SIDE_M),
+        size_z: metres(BOX_SIDE_M),
     }
 }
 
 fn cylinder_op() -> GeometryOp {
     GeometryOp::Cylinder {
-        radius: Value::Real(CYL_RADIUS_M),
-        height: Value::Real(CYL_HEIGHT_M),
+        radius: metres(CYL_RADIUS_M),
+        height: metres(CYL_HEIGHT_M),
     }
 }
 
 fn sphere_op() -> GeometryOp {
     GeometryOp::Sphere {
-        radius: Value::Real(SPHERE_RADIUS_M),
+        radius: metres(SPHERE_RADIUS_M),
     }
 }
 
 fn cone_frustum_op() -> GeometryOp {
     GeometryOp::Cone {
-        bottom_radius: Value::Real(CONE_BOTTOM_R_M),
-        top_radius: Value::Real(CONE_TOP_R_M),
-        height: Value::Real(CONE_HEIGHT_M),
+        bottom_radius: metres(CONE_BOTTOM_R_M),
+        top_radius: metres(CONE_TOP_R_M),
+        height: metres(CONE_HEIGHT_M),
     }
 }
 
 fn cone_pointed_op() -> GeometryOp {
     GeometryOp::Cone {
-        bottom_radius: Value::Real(CONE_BOTTOM_R_M),
-        top_radius: Value::Real(0.0),
-        height: Value::Real(CONE_HEIGHT_M),
+        bottom_radius: metres(CONE_BOTTOM_R_M),
+        top_radius: metres(0.0),
+        height: metres(CONE_HEIGHT_M),
     }
 }
 
 fn torus_op() -> GeometryOp {
     GeometryOp::Torus {
-        major_radius: Value::Real(TORUS_MAJOR_R_M),
-        minor_radius: Value::Real(TORUS_MINOR_R_M),
+        major_radius: metres(TORUS_MAJOR_R_M),
+        minor_radius: metres(TORUS_MINOR_R_M),
     }
 }
 
@@ -96,9 +97,9 @@ const TUBE_HEIGHT_M: f64 = 20.0e-3;
 
 fn tube_op() -> GeometryOp {
     GeometryOp::Tube {
-        outer_r: Value::Real(TUBE_OUTER_R_M),
-        inner_r: Value::Real(TUBE_INNER_R_M),
-        height: Value::Real(TUBE_HEIGHT_M),
+        outer_r: metres(TUBE_OUTER_R_M),
+        inner_r: metres(TUBE_INNER_R_M),
+        height: metres(TUBE_HEIGHT_M),
     }
 }
 

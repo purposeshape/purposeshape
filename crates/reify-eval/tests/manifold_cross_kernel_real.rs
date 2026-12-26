@@ -41,6 +41,7 @@ use reify_ir::{
 };
 use reify_kernel_manifold::ManifoldKernel;
 use reify_test_support::{errors_only, manufacturing_purpose, bootstrap_parse_and_compile_with_stdlib};
+use reify_test_support::quantities::metres;
 
 // ── Item 2: engine routing ──────────────────────────────────────────────────
 
@@ -229,17 +230,17 @@ fn real_occt_tessellated_union_ingests_and_unions_through_manifold() {
 
     let box_a = occt
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box_a creation must succeed");
 
     let box_b_raw = occt
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box_b_raw creation must succeed");
 

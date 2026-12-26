@@ -12,6 +12,7 @@ use reify_eval::selector_resolve;
 use reify_ir::value::{EdgeConvexity, GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 const ONE_DEG: f64 = std::f64::consts::PI / 180.0;
 const MM: f64 = 1e-3;
@@ -32,9 +33,9 @@ fn make(kernel: &OcctKernelHandle, op: GeometryOp) -> GeometryHandleId {
 
 fn box_op(x_mm: f64, y_mm: f64, z_mm: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(x_mm * MM),
-        size_y: Value::Real(y_mm * MM),
-        size_z: Value::Real(z_mm * MM),
+        size_x: metres(x_mm * MM),
+        size_y: metres(y_mm * MM),
+        size_z: metres(z_mm * MM),
     }
 }
 
@@ -242,7 +243,7 @@ fn cylinder_rims_are_convex_and_its_seam_is_neither() {
     let mut kernel = OcctKernelHandle::spawn();
     let c = make(
         &kernel,
-        GeometryOp::Cylinder { radius: Value::Real(5.0 * MM), height: Value::Real(10.0 * MM) },
+        GeometryOp::Cylinder { radius: metres(5.0 * MM), height: metres(10.0 * MM) },
     );
     assert_eq!(resolve_edges(&mut kernel, c, by_convexity(EdgeConvexity::Convex)).len(), 2);
     assert!(resolve_edges(&mut kernel, c, by_convexity(EdgeConvexity::Concave)).is_empty());

@@ -68,6 +68,7 @@ use reify_eval::Engine;
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 
 use super::fixture_scaffolding::read_and_compile_fixture;
+use reify_test_support::quantities::metres;
 
 fn all_queries_walk_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/all_queries_walk.ri")
@@ -314,15 +315,15 @@ fn multi_feature_part_sub_handle_queries_return_non_undef() {
 
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(20.0e-3),
-            size_z: Value::Real(30.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(20.0e-3),
+            size_z: metres(30.0e-3),
         })
         .expect("box(10mm, 20mm, 30mm) should build via OCCT");
 
     let sphere_handle = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(5.0e-3),
+            radius: metres(5.0e-3),
         })
         .expect("sphere(5mm) should build via OCCT");
 
@@ -555,9 +556,9 @@ fn profile_topology_selectors_and_sub_handle_memory() {
     let n_iters = 100_usize;
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(20.0e-3),
-            size_z: Value::Real(30.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(20.0e-3),
+            size_z: metres(30.0e-3),
         })
         .expect("box should build for latency profiling");
 

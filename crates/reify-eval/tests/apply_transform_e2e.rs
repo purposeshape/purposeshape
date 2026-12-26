@@ -8,6 +8,7 @@
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_test_support::{MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib};
+use reify_test_support::quantities::metres;
 
 /// Parse the x-component from a JSON centroid value produced by `GeometryQuery::Centroid`.
 ///
@@ -295,18 +296,9 @@ fn apply_transform_occt_acceptance() {
 
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Scalar {
-                si_value: 0.01,
-                dimension: reify_core::DimensionVector::LENGTH,
-            },
-            size_y: Value::Scalar {
-                si_value: 0.01,
-                dimension: reify_core::DimensionVector::LENGTH,
-            },
-            size_z: Value::Scalar {
-                si_value: 0.01,
-                dimension: reify_core::DimensionVector::LENGTH,
-            },
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box execute must succeed");
 

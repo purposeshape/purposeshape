@@ -63,6 +63,7 @@ use reify_core::identity::ValueCellId;
 use reify_eval::Engine;
 use reify_ir::{ExportFormat, GeometryOp, Value};
 use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
+use reify_test_support::quantities::metres;
 
 fn fixture_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("selectors/relational_selectors_v2.ri")
@@ -106,9 +107,9 @@ fn relational_selectors_v2_compile_and_return_correct_semantics() {
     // Build the same 10×10×10 mm box that relational_selectors_v2.ri models.
     let box_id = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(10.0e-3),
-            size_z: Value::Real(10.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(10.0e-3),
+            size_z: metres(10.0e-3),
         })
         .expect("10×10×10 mm box should build via OCCT")
         .id;

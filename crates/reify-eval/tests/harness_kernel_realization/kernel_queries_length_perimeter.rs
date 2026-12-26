@@ -42,6 +42,7 @@
 use reify_ir::{GeometryOp, GeometryQuery, Value};
 
 use super::fixture_scaffolding::read_and_compile_fixture;
+use reify_test_support::quantities::metres;
 
 fn length_perimeter_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/length_perimeter.ri")
@@ -80,9 +81,9 @@ fn length_perimeter_compiles_and_occt_queries_match_expected() {
 
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.020),
-            size_z: Value::Real(0.030),
+            size_x: metres(0.010),
+            size_y: metres(0.020),
+            size_z: metres(0.030),
         })
         .expect("box(10mm, 20mm, 30mm) should build successfully");
 
@@ -140,9 +141,9 @@ fn length_perimeter_compiles_and_occt_queries_match_expected() {
 
     let cube_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("box(10mm, 10mm, 10mm) should build successfully");
 
