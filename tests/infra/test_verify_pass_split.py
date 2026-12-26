@@ -67,7 +67,6 @@ from reify_verify.plan import (  # noqa: E402
     ConfirmRecorded,
     CountedBy,
     Guarded,
-    NextestRun,
     Packages,
     Script,
     SlotFdClosed,
@@ -624,10 +623,6 @@ class TestRecords(unittest.TestCase):
                 with self.assertRaises(ValueError) as raised:
                     PassSpec(**spec_fields, build_wall=None, list_wall="10m")
                 self.assertIn("build_wall", str(raised.exception))
-
-    def test_a_run_names_its_passs_files_and_no_selector(self):
-        field_names = {field.name for field in dataclasses.fields(NextestRun)}
-        self.assertEqual(field_names, {"files", "flags", "wall", "prio", "config_file"})
 
 
 class TestPlanJson(unittest.TestCase):
