@@ -210,8 +210,8 @@ The fix is a ~30-line `tests/infra/test_<name>.sh` wrapper that asserts
 `command -v python3` and that `python3 <the .py>` exits 0. The **wrapper** is
 what `run_all.sh` discovers and what takes the
 `# run-all-bucket:` pragma. Wrappers to copy — `test_sn_gate.sh`,
-`test_prd_capability_check.sh`, `test_prd_decompose_verify.sh`,
-`test_reify_overlap_detector.sh`, and `test_flake_density_report.sh`, the one
+`test_prd_capability_check.sh`, `test_prd_decompose_verify.sh` and
+`test_flake_density_report.sh`, the one
 this policy landed and the only one whose `.py` lives beside it in
 `tests/infra/` rather than in `scripts/`.
 

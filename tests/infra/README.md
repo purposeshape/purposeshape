@@ -100,8 +100,8 @@ assert "test_<name>.py exits 0" python3 "$SCRIPT_DIR/test_<name>.py"
 
 **The wrapper is the discovered file and the wrapper is what carries the
 `# run-all-bucket:` pragma** — not the `.py`. Copy any of
-`test_sn_gate.sh`, `test_prd_capability_check.sh`,
-`test_prd_decompose_verify.sh` or `test_reify_overlap_detector.sh`.
+`test_sn_gate.sh`, `test_prd_capability_check.sh` or
+`test_prd_decompose_verify.sh`.
 
 One thing a `.py` still drops out from under, `.sh`-scoped by construction:
 the wall-clock upper-bound ratchet (`test_no_new_wallclock_upper_bounds.sh`),
