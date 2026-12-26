@@ -91,7 +91,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent

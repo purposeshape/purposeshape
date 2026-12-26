@@ -51,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -68,9 +68,9 @@ before the resources are stopped; since #12070 `end` and `end_exhausted` by
 `let_go_ended`, which empties a finished snapshot's kept set and lets its
 remembered result go in one step, and `trim` and `keep_store_within_budgets` by
 `Indexes::trim_keepers`; since #12077 the `Ask::Exclusive` arm of `advance`
-takes the run's section step and notes it (`note_request`) before it starts the
-section, which can drop the run there as at a read request, releasing what it
-holds as any drop does'''
+takes the run's section step and notes it (`noted_request_dropped_the_run`)
+before it starts the section, which can drop the run there as at a read
+request, releasing what it holds as any drop does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'

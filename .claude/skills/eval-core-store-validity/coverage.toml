@@ -86,7 +86,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/engine.rs'
-blob = 'f9b85b466e58bc4bd408606e02318961aa5545a6'
+blob = '3ea4311e68da7b5ac86435e19c5b54a8f69ad1d4'
 what = '''
 `OutsideEngine` (a name and a version; `OutsideEngine::encode`, which
 `Key::after_section` and `Frame::encode` hash), `EngineUse` (a section's
@@ -339,7 +339,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -381,12 +381,13 @@ inheriting snapshot's first demand through `Confirming::start`
 in one step where the ended request was the last on it and its walk has ended
 (`let_go_ended`); since #12077 `follow`'s section arm (a stored or in-flight
 section step taken with the engine this core's resource of that type states, a
-miss where it states none), `note_request` (the in-progress note of a read or a
-section request, which releases the joiners there and drops the run where
-nothing else waits on it), the `Ask::Exclusive` arm of `advance` (the run's
-section step, `Task::ran_section`, where its core states an engine for the
-resource), `engines_so_far`, which `withdraw` hands `recorder::dropped`, and
-`open_check` and `finish` with the core's engines (`Resources::engines`)'''
+miss where it states none), `noted_request_dropped_the_run` (the in-progress
+note of a read or a section request, which releases the joiners there and drops
+the run where nothing else waits on it), the `Ask::Exclusive` arm of `advance`
+(the run's section step, `Task::ran_section`, where its core states an engine
+for the resource), `engines_so_far`, which `withdraw` hands
+`recorder::dropped`, and `open_check` and `finish` with the core's engines
+(`Resources::engines`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor/openers.rs'

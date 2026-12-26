@@ -15,7 +15,7 @@ it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
@@ -48,9 +48,9 @@ kept set go by `let_go_ended`, in one step where the ended request was the last
 on it and its walk has ended, which withdraws no work: the drop after it is
 `drop_unawaited_work`, as before; since #12077 `follow`'s section arm, a store
 probe and no body run (a step taken with the engine this core's resource
-states, a miss where it states none), and `note_request`, which the `Ask::Read`
-and `Ask::Exclusive` arms of `advance` share to release joiners and drop a run
-nothing else waits on'''
+states, a miss where it states none), and `noted_request_dropped_the_run`,
+which the `Ask::Read` and `Ask::Exclusive` arms of `advance` share to release
+joiners and drop a run nothing else waits on, true when it dropped it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'

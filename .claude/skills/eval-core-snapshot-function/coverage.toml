@@ -31,7 +31,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '0e039621ba08086d7dc3d16b2d289e3dc5af97ab'
+blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -98,12 +98,12 @@ bookkeeping steps an answer's filing took, and `trim` and
 `keep_store_within_budgets` take their keepers from `Indexes::trim_keepers`;
 since #12077 `follow`'s section arm (a section step, stored or made by a run in
 flight, taken with the engine this core's resource states, a miss where it
-states none), `note_request` (shared by the `Ask::Read` arm and the
-`Ask::Exclusive` arm of `advance`, which takes the run's section step where its
-core states an engine for the resource), `engines_so_far` for `withdraw`, and
-the core's engines handed to `open_check`, `finish` and `rederive`: every
-toy-kernel section a walk runs takes a step, which moves session and merge
-counts and no rule'''
+states none), `noted_request_dropped_the_run` (shared by the `Ask::Read` arm
+and the `Ask::Exclusive` arm of `advance`, which takes the run's section step
+where its core states an engine for the resource), `engines_so_far` for
+`withdraw`, and the core's engines handed to `open_check`, `finish` and
+`rederive`: every toy-kernel section a walk runs takes a step, which moves
+session and merge counts and no rule'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -445,7 +445,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/engine.rs'
-blob = 'f9b85b466e58bc4bd408606e02318961aa5545a6'
+blob = '3ea4311e68da7b5ac86435e19c5b54a8f69ad1d4'
 what = '''
 `impl Fingerprinted for OutsideEngine`, for `EngineUse` and for `Engines`
 (since #12077): what each describes of itself, judged by the soundness test and
