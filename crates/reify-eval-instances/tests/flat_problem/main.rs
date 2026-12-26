@@ -20,9 +20,12 @@
 //! it. Clause 3 is checked against grid points: it can refute a bound, it
 //! cannot prove one for every real number.
 //!
-//! The flat side is a probe at every instance's `solves` (`probe.rs`); the
+//! The flat side is a probe at every instance's `solves` (`probe.rs`). The
 //! judge never reads a flat problem: the source with a literal in each
-//! slot on a fresh host (`literal_form.rs`). The probe stands at every
+//! slot on a fresh host (`literal_form.rs`), and a trial the probe opens at
+//! each point of the grid as the reference opens one (`trial_side.rs`); a
+//! difference between the two judges is reported under its own heading.
+//! The probe stands at every
 //! instance's `solves`, so on its host no unknown below the owner is
 //! decided, and a place the part cannot affect whose value an inner solve
 //! decides reads undefined there; no design relies on reading such a place
@@ -43,11 +46,13 @@ mod bounds_hold;
 mod case;
 mod families;
 mod gate;
+mod grid;
 mod literal_form;
 mod part;
 mod probe;
 mod reach;
 mod same_measure;
 mod solver;
+mod trial_side;
 mod walk;
 mod wider;

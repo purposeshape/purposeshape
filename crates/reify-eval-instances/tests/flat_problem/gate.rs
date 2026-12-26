@@ -31,6 +31,12 @@ pub fn walked_as(family: &Family, as_walked: fn(Case) -> Case) {
             .map(|fault| format!("could not be walked: {fault}"))
             .collect();
         why.extend(walked.broken);
+        why.extend(
+            walked
+                .judges_differ
+                .iter()
+                .map(|differ| format!("the trial and the literal form differ: {differ}")),
+        );
         if !why.is_empty() {
             broken.push(format!(
                 "`{}`:\n  {}\n  source:\n{}",

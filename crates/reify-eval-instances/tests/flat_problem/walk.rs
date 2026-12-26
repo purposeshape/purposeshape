@@ -1,5 +1,5 @@
 //! One case walked: the probe's parts, the engine's points, and the three
-//! clauses held of each part at every point.
+//! clauses held of each part at every point, clause 1 against both judges.
 
 use reify_eval_instances::flat_problem::FlatFailed;
 
@@ -8,7 +8,7 @@ use crate::literal_form::LiteralForm;
 use crate::part::Part;
 use crate::probe::{PartBuilt, probed};
 use crate::reach::Reach;
-use crate::{accounted, bounds_hold, same_measure};
+use crate::{accounted, bounds_hold, same_measure, trial_side};
 
 /// What walking one case found.
 pub struct Walked {
@@ -18,6 +18,9 @@ pub struct Walked {
     pub fault: Option<String>,
     /// Each claim broken, in the design's words.
     pub broken: Vec<String>,
+    /// Each difference between the trial and the literal form: not this
+    /// check's property, but a failure all the same.
+    pub judges_differ: Vec<String>,
     pub reach: Reach,
 }
 
@@ -26,6 +29,7 @@ pub fn walked(case: &Case) -> Walked {
         design: case.design.name.clone(),
         fault: None,
         broken: Vec::new(),
+        judges_differ: Vec::new(),
         reach: Reach::default(),
     };
     let built = probed(&case.design)
@@ -40,9 +44,10 @@ pub fn walked(case: &Case) -> Walked {
     let mut reported: Vec<Vec<&'static str>> = Vec::new();
     for built in &report.parts {
         match part_walked(case, built, &engine, &mut walked.reach) {
-            Ok((slots, broken)) => {
-                reported.push(slots);
-                walked.broken.extend(broken);
+            Ok(part) => {
+                reported.push(part.slots);
+                walked.broken.extend(part.broken);
+                walked.judges_differ.extend(part.judges_differ);
             }
             Err(why) => walked.broken.push(why),
         }
@@ -61,14 +66,21 @@ pub fn walked(case: &Case) -> Walked {
     walked
 }
 
-/// The part `built` walked: its slots, and each claim it breaks; or why it
-/// could not be read.
+/// One part walked: its slots, each claim it breaks, and each difference
+/// between the two judges.
+struct PartWalked {
+    slots: Vec<&'static str>,
+    broken: Vec<String>,
+    judges_differ: Vec<String>,
+}
+
+/// The part `built` walked; or why it could not be read.
 fn part_walked(
     case: &Case,
     built: &PartBuilt,
     engine: &LiteralForm,
     reach: &mut Reach,
-) -> Result<(Vec<&'static str>, Vec<String>), String> {
+) -> Result<PartWalked, String> {
     let flat = match &built.flat {
         Ok(flat) => flat,
         Err(failed) => return Err(failed_part(built, failed)),
@@ -85,7 +97,13 @@ fn part_walked(
     broken.extend(accounted::lost(&part, &engine.trials, reach));
     broken.extend(accounted::as_stated(&part, stated.as_ref(), reach));
     broken.extend(bounds_hold::held(&part, &engine.trials, reach));
-    Ok((slots, broken))
+    let trial = trial_side::held(&part, &built.unknowns, &built.walked, engine, reach);
+    broken.extend(trial.broken);
+    Ok(PartWalked {
+        slots,
+        broken,
+        judges_differ: trial.judges_differ,
+    })
 }
 
 fn failed_part(built: &PartBuilt, failed: &FlatFailed) -> String {

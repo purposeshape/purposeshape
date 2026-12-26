@@ -4,6 +4,7 @@
 //! as a path below the root.
 
 use reify_core::{InstancePath, PathStep};
+use reify_eval_instances::UnknownName;
 use reify_eval_instances::flat_problem::{Flat, FlatProblem};
 use reify_ir::Value;
 
@@ -62,10 +63,62 @@ impl<'a> Part<'a> {
 
     /// The value the trial `trial` gives each auto, in the autos' order.
     pub fn point(&self, trial: &Trial) -> Vec<Value> {
+        let indices: Vec<usize> = self
+            .autos
+            .iter()
+            .map(|&index| trial.combination[index])
+            .collect();
+        self.point_at(&indices)
+    }
+
+    /// The value each auto takes at `indices`, an index per auto into its
+    /// unknown's values, in the autos' order.
+    pub fn point_at(&self, indices: &[usize]) -> Vec<Value> {
         self.autos
             .iter()
-            .map(|&index| self.design.unknowns[index].values[trial.combination[index]].value())
+            .zip(indices)
+            .map(|(&unknown, &index)| self.design.unknowns[unknown].values[index].value())
             .collect()
+    }
+
+    /// The index per auto, in the autos' order, of `indices`, an index per
+    /// unknown of `unknowns`.
+    ///
+    /// # Panics
+    ///
+    /// If an auto's unknown is not among `unknowns`.
+    pub fn indices_of(&self, unknowns: &[UnknownName], indices: &[usize]) -> Vec<usize> {
+        let problem = self.problem();
+        (0..self.autos.len())
+            .map(|auto| {
+                let at = unknowns
+                    .iter()
+                    .position(|unknown| unknown == problem.unknown(auto))
+                    .expect("the walk's part holds every auto's unknown");
+                indices[at]
+            })
+            .collect()
+    }
+
+    /// Whether the trial `trial` gives each auto the value at `indices`.
+    pub fn agrees(&self, trial: &Trial, indices: &[usize]) -> bool {
+        self.autos
+            .iter()
+            .zip(indices)
+            .all(|(&unknown, &index)| trial.combination[unknown] == index)
+    }
+
+    /// The point at `indices`, an index per auto, in words.
+    pub fn describe_indices(&self, indices: &[usize]) -> String {
+        self.autos
+            .iter()
+            .zip(indices)
+            .map(|(&unknown, &index)| {
+                let unknown = &self.design.unknowns[unknown];
+                format!("{} = {}", unknown.slot, unknown.values[index].source())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// The path below the root of a name the flat problem gives by its

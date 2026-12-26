@@ -54,6 +54,12 @@ const UNENTERED: Count = ("an unentered instance", |reach| reach.unentered);
 const CELLS: Count = ("a dependent cell", |reach| reach.dependent_cells);
 const VALUES: Count = ("a value place", |reach| reach.value_places);
 const SHORT: Count = ("a part short of a group", |reach| reach.short_of_group);
+const TRIAL_SIDES: Count = ("a comparison's sides compared with the trial's", |reach| {
+    reach.trial_sides
+});
+const JUDGES: Count = ("a verdict compared between the two judges", |reach| {
+    reach.judges_compared
+});
 
 const INNER_SOLVE: Count = ("left out: inner solve", |reach| {
     reach.left_out_for(NotPlainBecause::InnerSolve)
@@ -81,7 +87,17 @@ pub const PLACES: Family = Family {
     name: "places",
     cases: places::cases,
     must_reach: &[
-        COMPARED, VERDICTS, VARYING, ON_A_SIDE, INSIDE, OUTSIDE, SIDES, CELLS, VALUES,
+        COMPARED,
+        VERDICTS,
+        VARYING,
+        ON_A_SIDE,
+        INSIDE,
+        OUTSIDE,
+        SIDES,
+        CELLS,
+        VALUES,
+        TRIAL_SIDES,
+        JUDGES,
     ],
 };
 
@@ -89,7 +105,17 @@ pub const UNITS: Family = Family {
     name: "units",
     cases: units::cases,
     must_reach: &[
-        COMPARED, VERDICTS, ON_A_SIDE, INSIDE, OUTSIDE, SIDES, INT_RANGES, CELLS, VALUES,
+        COMPARED,
+        VERDICTS,
+        ON_A_SIDE,
+        INSIDE,
+        OUTSIDE,
+        SIDES,
+        INT_RANGES,
+        CELLS,
+        VALUES,
+        TRIAL_SIDES,
+        JUDGES,
     ],
 };
 
@@ -106,6 +132,8 @@ pub const UNKNOWNS: Family = Family {
         INSIDE,
         CELLS,
         VALUES,
+        TRIAL_SIDES,
+        JUDGES,
     ],
 };
 
@@ -124,6 +152,8 @@ pub const NOT_PLAIN: Family = Family {
         VARYING,
         ON_A_SIDE,
         INSIDE,
+        TRIAL_SIDES,
+        JUDGES,
     ],
 };
 
@@ -131,7 +161,17 @@ pub const BOUNDS: Family = Family {
     name: "bounds",
     cases: bounds::cases,
     must_reach: &[
-        COMPARED, SIDES, INT_RANGES, CONTRACTED, REFUTED, ON_A_SIDE, INSIDE, OUTSIDE, CELLS,
+        COMPARED,
+        SIDES,
+        INT_RANGES,
+        CONTRACTED,
+        REFUTED,
+        ON_A_SIDE,
+        INSIDE,
+        OUTSIDE,
+        CELLS,
+        TRIAL_SIDES,
+        JUDGES,
     ],
 };
 
@@ -149,5 +189,7 @@ pub const SHARED: Family = Family {
         UNENTERED,
         CELLS,
         SHORT,
+        TRIAL_SIDES,
+        JUDGES,
     ],
 };

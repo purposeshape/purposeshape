@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use reify_core::{DefinitionName, InstancePath, PathName, Severity};
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
+use reify_eval_core::{Input, InputKey};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
 use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::{DefinitionList, compile_entry};
 use reify_ir::Value;
@@ -44,15 +45,18 @@ impl Program {
         self.loaded_on(
             reify_eval_solve::kinds(Registration::new()),
             &reify_eval_solve::with_solves(MemberKinds::built()),
+            Vec::new(),
         )
     }
 
     /// The program loaded as [`Program::loaded`] loads it, on a host of the
-    /// kinds of `registration` instead, its members evaluated by `kinds`.
+    /// kinds of `registration` instead, its members evaluated by `kinds`,
+    /// with the snapshot inputs `extra` beside the reference's candidates.
     pub fn loaded_on(
         &self,
         registration: Registration,
         kinds: &MemberKinds,
+        extra: Vec<(InputKey, Input)>,
     ) -> Result<(Host, Loaded), String> {
         let output = compile_entry(Path::new("/nonexistent/counts-pass.ri"), &self.text)
             .map_err(|refusal| format!("the second output refused it: {refusal:?}"))?;
@@ -67,10 +71,15 @@ impl Program {
         }
         let candidates = ReferenceCandidates::new(self.tried.iter().cloned())
             .map_err(|refused| format!("the reference refuses its candidates: {refused:?}"))?;
+        let inputs = extra
+            .into_iter()
+            .fold(candidates.snapshot_inputs(), |inputs, (key, input)| {
+                inputs.with(key, input)
+            });
         Ok(load(
             &output.definitions,
             &self.root,
-            &candidates,
+            &inputs,
             registration,
             kinds,
         ))
@@ -80,7 +89,7 @@ impl Program {
 fn load(
     definitions: &DefinitionList,
     root: &DefinitionName,
-    candidates: &ReferenceCandidates,
+    inputs: &SnapshotInputs,
     registration: Registration,
     kinds: &MemberKinds,
 ) -> (Host, Loaded) {
@@ -90,7 +99,7 @@ fn load(
         kinds,
         std::slice::from_ref(root),
         &Settings::default(),
-        &candidates.snapshot_inputs(),
+        inputs,
     );
     (host, loaded)
 }

@@ -51,6 +51,12 @@ pub struct Reach {
     pub value_places: usize,
     /// Constraints that the trials show varying with an unknown of a part.
     pub varying: usize,
+    /// Points at which the probe walked a part through a trial.
+    pub trial_points: usize,
+    /// Comparisons whose sides were compared to the bit with the trial's.
+    pub trial_sides: usize,
+    /// Verdicts compared between the trial and the literal form.
+    pub judges_compared: usize,
 }
 
 impl Reach {
@@ -74,6 +80,9 @@ impl Reach {
         self.dependent_cells += other.dependent_cells;
         self.value_places += other.value_places;
         self.varying += other.varying;
+        self.trial_points += other.trial_points;
+        self.trial_sides += other.trial_sides;
+        self.judges_compared += other.judges_compared;
     }
 
     pub fn left_out_for(&self, because: NotPlainBecause) -> usize {
@@ -90,7 +99,8 @@ impl Reach {
             "parts {} (short of a group {}), varying {}; compared: comparisons {}, verdicts {}; \
              fitting on a side {}, inside {}, not fitting outside {}; sides {}, int ranges {}, \
              contracted sides {} (only by the contraction {}), refuted {}; left out: {}; \
-             unentered {}, dependent cells {}, value places {}",
+             unentered {}, dependent cells {}, value places {}; trial points {}, sides compared \
+             with the trial {}, verdicts compared between the judges {}",
             self.parts,
             self.short_of_group,
             self.varying,
@@ -107,7 +117,10 @@ impl Reach {
             left_out.join(", "),
             self.unentered,
             self.dependent_cells,
-            self.value_places
+            self.value_places,
+            self.trial_points,
+            self.trial_sides,
+            self.judges_compared
         )
     }
 }
