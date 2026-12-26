@@ -32,7 +32,7 @@ dep-edge-gated producer) / **FAIL**.
 | GeometricTolerance hierarchy + `nominal_zone` scalar exist (additive base) | wired-on-main | `crates/reify-compiler/stdlib/tolerancing.ri:46-51` (trait + `nominal_zone` let); 18 callout structures below; shipped by 4265–4268 | PASS |
 | Enum + trait/structure grammar for `ZoneShape`, `StraightnessOfAxis`, `…Related` variants, required `datum_refs` | grammar-fixture | `/tmp/prd-gate-fixtures/gdt-zones-2.ri` parses (exit 0, 2026-06-10); mirrors `enum MaterialCondition { MMC, LMC, RFS }` (`tolerancing.ri:13`) | PASS |
 | Structures may re-declare inherited trait params (the α mechanism for per-callout `zone_shape`/`datum_refs`) | wired-on-main | `trait_requirements.rs` re-declaration semantics (substrate correction, PRD §3); the 18 shipped structures already re-declare `tolerance_value`/`feature`/`material_condition` | PASS |
-| B4 regression target exists (Test A/B) | wired-on-main | `examples/tolerancing/std_tolerancing_surface.ri` + `crates/reify-cli/tests/harness_cli/cli_tolerancing_eval.rs:22` (CI-gated) | PASS |
+| B4 regression target exists (Test A/B) | wired-on-main | `examples/tolerancing/std_tolerancing_surface.ri` + `crates/reify-cli/tests/harness_cli_gdt/cli_tolerancing_eval.rs:22` (CI-gated) | PASS |
 | Template-count assertions updatable | wired-on-main | same CI test asserts template counts today; α updates them — its own scope | PASS (producer-self) |
 
 ## Leaf β — check-time GD&T legality diagnostics (Rust)
@@ -108,10 +108,12 @@ dep-edge-gated producer) / **FAIL**.
 
 | Asserted capability | Evidence form | Evidence | Verdict |
 |---|---|---|---|
-| Typed datums (`Direction` etc.) | producer:task-4382 upstream | out-of-batch dep edge ι←4382 (pending, `geometric-relations.md` α) — real `add_dependency` edge; scheduler holds ι | PASS (upstream) |
-| Feature→datum projections (planar face→Plane etc.) | producer:task-4385 upstream | out-of-batch dep edge ι←4385 (pending, `geometric-relations.md` ε) | PASS (upstream) |
+| Typed datums (`Direction` etc.) | producer:task-4382 upstream | out-of-batch dep edge ι←4382, **done** (`geometric-relations.md` β): `Direction` + datum-projection member access (`.dir`/`.normal`/`.origin`) on main | PASS (upstream) |
+| Feature→datum projections (planar face→Plane etc.) | producer:task-4385 upstream | out-of-batch dep edge ι←4385, **done** (`geometric-relations.md` ε): `cyl.axis` / `face.plane` project a realized feature to a datum value, and geometry-op arguments evaluate against the realized world at the Realize slot (`examples/best_practices/feature_datum_as_op_arg.ri`) | PASS (upstream) |
 | Zone constructors + conformance pass to anchor | producer:γ,η upstream | intra-batch dep edges ι←γ,η | PASS (upstream) |
-| `datum_refs` slot exists to retarget | producer:α upstream | α makes runout `datum_refs` required; shipped `datum_refs : Geometry` slots (4 sites, `tolerancing.ri`) — transitively via γ←α | PASS (upstream) |
+| `datum_refs` slot exists to retarget | producer:α upstream | α makes runout `datum_refs` required; `datum_refs : DatumRef` stays the `Type::Geometry` alias and accepts a lattice datum, pinned per callout family (Location / Orientation / Runout / Related profile) in `crates/reify-compiler/tests/harness_statement_semantics/tolerancing_tests.rs`; typed `DatumRef` is follow-up #11653 (PRD §11 Q7) | PASS (upstream) |
+| Datum→wire bridge for γ's constructors | wired-on-main | Axis form `line_segment(axis, start, end)` (`reify-compiler/src/geometry_curve.rs`, eval `curve_line_segment` in `reify-eval/src/geometry_ops.rs`) lowers to the existing `GeometryOp::LineSegment`; no new CurveKind, IR op or zone constructor | PASS |
+| **User-observable signal** — e2e datum-anchored position-zone example green in CI | wired-on-main | `examples/tolerancing/datum_anchored_position_zone.ri` (`reify eval` prints `pilot_in_position = true`), gated by `crates/reify-cli/tests/harness_cli_gdt/cli_datum_anchored_zones.rs`; numeric oracles (zone volumes at γ's B6 bars, centroid on the datum, containment both ways) in `crates/reify-eval/tests/harness_geometry/datum_anchored_zone_e2e.rs` | PASS |
 
 ## Leaf κ — DRF ordering + DOF-arrest diagnostics (rung 4)
 

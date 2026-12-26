@@ -36,7 +36,6 @@ affine_shear_yz
 affine_shear_zx
 affine_shear_zy
 affine_translate
-axis_through
 axis_x
 axis_y
 bbox

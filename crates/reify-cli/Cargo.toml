@@ -87,5 +87,9 @@ name = "harness_cli_eval"
 path = "tests/harness_cli_eval/main.rs"
 
 [[test]]
+name = "harness_cli_gdt"
+path = "tests/harness_cli_gdt/main.rs"
+
+[[test]]
 name = "harness_cli_surface"
 path = "tests/harness_cli_surface/main.rs"

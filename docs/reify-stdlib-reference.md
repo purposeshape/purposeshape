@@ -666,6 +666,11 @@ the caller's explicit vertex coordinates, not auto-centred.
 fn line_segment<N: Nat>(start: Point<N,Length>, end: Point<N,Length>) -> Curve
 // current compiler form: line_segment(x1, y1, z1, x2, y2, z2) — 6 flat
 // scalars; see geometry_curve.rs:22
+fn line_segment(axis: Axis, start: Length, end: Length) -> Curve
+// Axis form: the segment of a datum axis between two signed distances along
+// it, from origin + start·dir to origin + end·dir. A segment whose start and
+// end coincide is rejected at build. This is how a tolerance
+// zone is anchored to a datum (see GD&T tolerance zones below).
 fn arc(center: Point3<Length>, radius: Length, start_angle: Angle, end_angle: Angle, normal: Direction) -> Curve
 fn helix(radius: Length, pitch: Length, height: Length) -> Curve
 fn interp<N: Nat>(points: List<Point<N,Length>>) -> Curve
@@ -723,6 +728,13 @@ extent is the axis wire's own length. `zone_annulus`' `length` is accepted and
 validated but unused: the axis wire sets its extent too. Worked example of all
 four: `examples/tolerancing/gdt_zones.ri`. The GD&T tolerance traits are
 §7.2's.
+
+A zone is anchored to a datum by passing the Axis form of `line_segment` as its
+axis wire: `zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)`
+is a Ø-zone coaxial with the callout's datum axis, over 40mm to 55mm along it.
+A callout's `datum_refs` holds a datum-lattice value such as `journal.axis` or
+`face.plane`. Worked example with position, runout and perpendicularity zones:
+`examples/tolerancing/datum_anchored_position_zone.ri`.
 
 ### 3.3 `std.geometry.compound`
 

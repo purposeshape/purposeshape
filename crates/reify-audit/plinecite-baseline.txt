@@ -60,7 +60,6 @@ crates/reify-cli/src/module_capabilities.rs :: process.ri:55
 crates/reify-cli/src/module_capabilities.rs :: ty.rs:81
 crates/reify-cli/tests/fixtures/auto_minimize.ri :: crates/reify-eval/tests/resolution.rs:876
 crates/reify-cli/tests/fixtures/fea_cantilever_deterministic.ri :: examples/fea_multi_case_smoke.ri:51
-crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs :: entity.rs ~4175
 crates/reify-cli/tests/harness_cli/cli_purpose.rs :: engine_purposes.rs:138
 crates/reify-cli/tests/harness_cli/cli_purpose_stdlib.rs :: reify-expr/src/lib.rs:740
 crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs :: api_surface.rs:70
@@ -68,6 +67,7 @@ crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs :: field_tests.rs:30
 crates/reify-cli/tests/harness_cli/units_length_boundary_gate.rs :: crates/reify-eval/tests/harness_geometry/transform_translation_length_units_e2e.rs:19
 crates/reify-cli/tests/harness_cli/units_length_boundary_gate.rs :: crates/reify-ir/src/arg_acceptance.rs:211
 crates/reify-cli/tests/harness_cli_eval/cli_eval_shell_no_tet_warning.rs :: engine_eval.rs:3197
+crates/reify-cli/tests/harness_cli_gdt/cli_gdt_integration_gate.rs :: entity.rs ~4175
 crates/reify-cli/tests/harness_cli_surface/cli_cache.rs :: cache.rs:348
 crates/reify-cli/tests/harness_cli_surface/cli_lsp_protocol.rs :: crates/reify-fdm/tests/slice.rs:326
 crates/reify-compiler/src/annotations/schema.rs :: annotations.rs:114

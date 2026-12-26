@@ -201,6 +201,23 @@ fn line_segment_bare_endpoint_drops_op_dimensioned_builds() {
     );
 }
 
+/// The Axis form's `start`/`end` are distances along the datum, so they are
+/// length-gated like the six-coordinate form's endpoints.
+#[test]
+fn line_segment_axis_form_bare_start_drops_op_dimensioned_builds() {
+    assert_length_gate(
+        "line_segment",
+        "start",
+        r#"structure def BareAxisLineSegment {
+            let w = line_segment(axis_z(point3(0mm, 0mm, 0mm)), 0, 10mm)
+        }"#,
+        r#"structure def DimAxisLineSegment {
+            let w = line_segment(axis_z(point3(0mm, 0mm, 0mm)), 0mm, 10mm)
+        }"#,
+        |op| matches!(op, GeometryOp::LineSegment { .. }),
+    );
+}
+
 #[test]
 fn arc_bare_center_drops_op_dimensioned_builds() {
     assert_length_gate(

@@ -274,6 +274,12 @@ plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/h
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_eval_result_match.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_eval_result_recovery.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_eval_shell_no_tet_warning.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_gdt_conformance.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_gdt_legality.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_gdt_zones_eval.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_tolerancing_eval.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_vc_clearance.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/specialization_scope_e2e_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/specialization_scope_lowering_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/specialization_scope_validation_tests.rs

@@ -63,6 +63,7 @@ A transform keeps its input's kind: a translated profile is still a face, so `ce
 point2(x, y)          point3(x, y, z)
 vec2(x, y)            vec3(x, y, z)
 line_segment(x1, y1, z1, x2, y2, z2)
+line_segment(axis, start, end)
 arc(center, radius, start_angle, end_angle, normal)
 polygon(x1, y1, x2, y2, x3, y3, …)   rectangle(width, height)
 ```
@@ -209,7 +210,7 @@ rule and why it is a rejection rather than a default; this section says which po
 | `translate` | all three components | — |
 | `rotate_around` | the pivot point | axis direction (a dir); the angle is not dimensionless but an `Angle`, e.g. `45deg` |
 | `revolve` | the axis origin (a point3) | axis direction (a dir); the angle is an `Angle`, e.g. `360deg` |
-| `line_segment` | both endpoints, every coordinate | — |
+| `line_segment` | both endpoints, every coordinate; Axis form: `start` and `end` | Axis form: the axis direction |
 | `arc` | the centre (a point3) and radius | normal (a dir); the start and end angles are `Angle`s, e.g. `0deg` and `90deg` |
 | `helix` | **all three arguments** — `helix(radius, pitch, height)` | — |
 | `interp` / `bezier` | **every argument**: variadic coordinate triples, at least 6 and always a multiple of 3 | — |
@@ -341,6 +342,12 @@ refused rather than offset inexactly. For general shapes, query the realized sol
 computing its volume by hand.
 
 Worked example of all four: `examples/tolerancing/gdt_zones.ri`.
+
+To anchor a zone to a datum, build its axis wire with the Axis form of `line_segment`:
+`zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)` is coaxial with the
+callout's datum axis, from 40mm to 55mm past its origin. For a zone normal to a datum plane, build
+the axis first: `axis_through(o, o + datum_b.normal * 1mm)`. Worked example:
+`examples/tolerancing/datum_anchored_position_zone.ri`.
 
 ## Free-form & Implicit Surfaces
 
@@ -514,8 +521,8 @@ there rather than silently turning a PINNED row into a false claim. A wrapped pa
 invisible to that check, so keep one cite per line when editing this block.
 
   trap 1 (build/eval catches it) — PINNED by
-    crates/reify-cli/tests/harness_cli/cli_vc_clearance.rs::build_vc_bolt_pattern_clearance_satisfied
-    crates/reify-cli/tests/harness_cli/cli_vc_clearance.rs::build_vc_bolt_pattern_interference_violated
+    crates/reify-cli/tests/harness_cli_gdt/cli_vc_clearance.rs::build_vc_bolt_pattern_clearance_satisfied
+    crates/reify-cli/tests/harness_cli_gdt/cli_vc_clearance.rs::build_vc_bolt_pattern_interference_violated
   trap 1 (`check` exits 0) — UNPINNED, prose only.
   trap 2 (inline arg -> undef) — PINNED by
     crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs::intersects_smoke_evals_expected_booleans

@@ -2803,6 +2803,33 @@ fn curve_line_segment(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
+    // The Axis form, `line_segment(axis, start, end)`, told apart by the
+    // presence of `axis` as in sweep_revolve: the segment of the datum between
+    // two signed distances along it. Every argument is read before the first
+    // `?`, so a bare start/end still reports when the axis fails too.
+    if args.iter().any(|(n, _)| n == "axis") {
+        let axis = required_resolved_arg("axis", kind, args, env, diagnostics)
+            .and_then(|axis| decode_axis(&axis, kind, diagnostics));
+        let distances = required_length_args(["start", "end"], kind, args, env, diagnostics);
+        let (origin, dir) = axis?;
+        let [start, end] = distances?;
+        if (end - start).abs() < DEGENERATE_LENGTH_M {
+            return Err(format!(
+                "line_segment is a zero-length segment: start ({start} m) and end ({end} m) \
+                 coincide"
+            ));
+        }
+        let [x1, y1, z1] = [0, 1, 2].map(|i| origin[i] + start * dir[i]);
+        let [x2, y2, z2] = [0, 1, 2].map(|i| origin[i] + end * dir[i]);
+        return Ok(reify_ir::GeometryOp::LineSegment {
+            x1,
+            y1,
+            z1,
+            x2,
+            y2,
+            z2,
+        });
+    }
     // BOTH endpoints are points in space, so all six components are gated
     // (task 5623's R1 sweep). `line_segment` has no dimensionless neighbour —
     // no direction vector, no count, no angle — so no `f64_arg` closure
