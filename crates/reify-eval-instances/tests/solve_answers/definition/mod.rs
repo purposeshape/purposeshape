@@ -8,18 +8,35 @@
 //! (#11844): the check that uses it cannot.
 //!
 //! The data is deliberately plain. A value of an unknown is the position of
-//! a listed value in its list, so "the same value" is the same position; a
-//! real number appears only where the default (2.2, "Third") finds a value
-//! between listed ones.
+//! a listed value in its list, so "the same value" is the same position, or
+//! for a real unknown two positions whose numbers are within its tolerance
+//! ([`values`]); a real number appears only where the default (2.2,
+//! "Third") finds a value between listed ones.
+//!
+//! Scope. This is the listed problem: each unknown takes one of its listed
+//! values, and the default alone tries values between them. The facts of
+//! Part 1 (what counts, what can affect what, what an objective reads
+//! directly, who wrote each objective, what is present) are given to it, not
+//! derived. Of 2.3 it writes neither "Just inside a strict bound" nor "No
+//! bound on that side" for an objective, since among listed values an
+//! objective always has a best listed value; nor does it write a limit that
+//! ends a stretch (2.3, PROPOSED; Part 5, point 14). An `==` inside a
+//! conjunction must be given as a constraint of its own for
+//! [`PartProblem::equalities`] to mean anything. A rank's sum is added in
+//! `f64` in the order of [`PartProblem::terms`], so a caller must not rest a
+//! case on a tie that depends on the order of three or more terms.
 
 pub mod answer;
 pub mod closeness;
+pub mod comparisons;
 pub mod default;
 pub mod fits;
 #[cfg(test)]
 mod model;
 pub mod parts;
 pub mod ranks;
+pub mod stretch;
+pub mod values;
 
 /// An unknown, by its position among the unknowns the caller passed.
 pub type Unknown = usize;
@@ -172,7 +189,9 @@ pub struct Trial {
     pub verdicts: Vec<Verdict>,
     /// One per `==` comparison that counts for the part and that this
     /// trial satisfied (2.2, "First"): how far apart its two sides are, as
-    /// a fraction of its own tolerance. In any order.
+    /// a fraction of its own tolerance. In any order. They are compared
+    /// exactly: a miss the engine's arithmetic cannot resolve is given as 0
+    /// by the caller.
     pub misses: Vec<f64>,
     /// One per term of [`PartProblem::terms`], in its order.
     pub terms: Vec<TermShown>,
@@ -233,9 +252,8 @@ pub enum PartAnswer {
 
 /// The extra trials the default asks for, between listed values.
 pub trait Tries {
-    /// What each constraint that counts for the part answers, in the order
-    /// of [`Trial::verdicts`], under the trial of the candidate that holds
-    /// `held` for every unknown of the part but `unknown`, and the real
-    /// number `at`, in SI units, for `unknown`.
-    fn verdicts(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Vec<Verdict>;
+    /// The trial of the candidate that holds `held` for every unknown of the
+    /// part but `unknown`, and the real number `at`, in SI units, for
+    /// `unknown`: its verdicts, misses and terms, as for a listed candidate.
+    fn trial(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Trial;
 }

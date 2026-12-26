@@ -1,13 +1,13 @@
 //! Specification 2.3, "The answer for a part": 2.1 and the three steps of 2.2
 //! put together, judged unknown by unknown.
 
-use super::closeness::closest;
-use super::default::{default, separated};
+use super::comparisons::first_two;
+use super::default::{default, separated, settled};
 use super::fits::shows;
-use super::ranks::{CannotCompare, Ranked, Stopped, by_ranks};
+use super::ranks::{CannotCompare, Stopped};
+use super::values::{decided_or_not_unique, distinct};
 use super::{
-    Answer, Candidate, Chosen, Nothing, PartAnswer, PartProblem, Shows, Sort, TermShown, Trial,
-    Tries, Unknown,
+    Answer, Candidate, Nothing, PartAnswer, PartProblem, Shows, Sort, Trial, Tries, Unknown,
 };
 
 /// 2.3: "Let the best candidates of a part be the fitting candidates that no
@@ -43,14 +43,11 @@ pub fn answer(
     if fitting.is_empty() {
         return PartAnswer::Answers(vec![Answer::NoValueFits; problem.unknowns.len()]);
     }
-    let ranked = compared(problem, candidates, fitting);
+    let trials: Vec<&Trial> = candidates.iter().map(|(_, trial)| trial).collect();
+    let ranked = first_two(problem, &trials, &fitting);
+    let values = |u: Unknown| values_among(problem, candidates, &ranked.left, u);
     match ranked.stopped {
-        Some(stopped) => PartAnswer::Answers(where_a_rank_stopped(
-            problem,
-            candidates,
-            &ranked.left,
-            stopped,
-        )),
+        Some(stopped) => where_a_rank_stopped(problem, values, stopped),
         None => by_the_default(problem, candidates, &ranked.left, tries)
             .unwrap_or_else(|failure| failure),
     }
@@ -63,73 +60,83 @@ fn nothing_shown(shown: &[Shows]) -> Option<Nothing> {
         .find(|&nothing| shown.contains(&Shows::Nothing(nothing)))
 }
 
-/// 2.2, "Each chooses only among the candidates that the ones before it
-/// leave equally good": the `==` comparison, then the ranks.
-fn compared(
-    problem: &PartProblem,
-    candidates: &[(Candidate, Trial)],
-    fitting: Vec<usize>,
-) -> Ranked {
-    let misses: Vec<&[f64]> = fitting
-        .iter()
-        .map(|&c| candidates[c].1.misses.as_slice())
-        .collect();
-    let closest: Vec<usize> = closest(&misses).into_iter().map(|i| fitting[i]).collect();
-    let terms: Vec<&[TermShown]> = candidates
-        .iter()
-        .map(|(_, trial)| trial.terms.as_slice())
-        .collect();
-    by_ranks(&problem.terms, &terms, closest)
-}
-
 /// 2.2, "A rank that cannot compare": "an unknown that has one value among
 /// the candidates left is decided, and every other unknown of the part has
 /// no value, with a reason that names the objectives".
 fn where_a_rank_stopped(
     problem: &PartProblem,
-    candidates: &[(Candidate, Trial)],
-    left: &[usize],
+    values: impl Fn(Unknown) -> Vec<usize>,
     stopped: Stopped,
-) -> Vec<Answer> {
+) -> PartAnswer {
     let Stopped { rank, why } = stopped;
     let reason = match why {
         CannotCompare::Conflict => Answer::ObjectivesConflict { rank },
         CannotCompare::Undetermined => Answer::ObjectiveUndetermined { rank },
     };
-    (0..problem.unknowns.len())
-        .map(|u| match values_among(candidates, left, u)[..] {
-            [value] => Answer::Decided(Chosen::Listed(value)),
-            _ => reason.clone(),
+    let answers = (0..problem.unknowns.len())
+        .map(|u| {
+            let values = values(u);
+            if values.len() == 1 {
+                decided_or_not_unique(&values)
+            } else {
+                reason.clone()
+            }
         })
-        .collect()
+        .collect();
+    PartAnswer::Answers(answers)
 }
 
-/// 2.3, "Decided": "an unknown that has the same value in every best
-/// candidate has that value"; 2.3, "Not unique", judged unknown by unknown.
-/// The unknowns the first two steps leave open go to the default (2.2,
-/// "Third"), unless the default never chooses one of them; then each open
-/// unknown is not unique (2.2, PROPOSED: "where such an unknown is not
-/// unique, an unknown tied to it is not unique either"). Two or more open
-/// real unknowns are the rooms the plan has not built (2.2, "Until the
-/// search for it is built such a part answers the failure 'not built
-/// yet'").
+/// Where an unknown stands once the first two comparisons are made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// One value, settled: by an `==` or an objective, or as a discrete
+    /// unknown.
+    Settled,
+    /// A real unknown with one value that no comparison settled: the
+    /// default's, by the stretch around its value.
+    LoneForTheDefault,
+    /// A real unknown with several values that the default may choose among.
+    OpenForTheDefault,
+    /// Several values that the default never chooses among.
+    NeverByTheDefault,
+}
+
+/// 2.3, "Decided" and "Not unique", judged unknown by unknown, after the
+/// default (2.2, "Third"). Every unknown is judged first, so the order of
+/// the part's unknowns changes no answer (2.6, "reordering members changes
+/// no answer"); a failure met in judging any of them is the part's answer.
+/// Then:
+///
+/// - an unknown the default never chooses makes every unknown left several
+///   values not unique (2.2, PROPOSED: "where such an unknown is not unique,
+///   an unknown tied to it is not unique either"), and each unknown with one
+///   value keeps it;
+/// - otherwise one unknown for the default gets the default, and two or more
+///   are the rooms the plan has not built (2.2, "Until the search for it is
+///   built such a part answers the failure 'not built yet'").
 fn by_the_default(
     problem: &PartProblem,
     candidates: &[(Candidate, Trial)],
     left: &[usize],
     tries: &mut dyn Tries,
 ) -> Result<PartAnswer, PartAnswer> {
-    let values: Vec<Vec<usize>> = (0..problem.unknowns.len())
-        .map(|u| values_among(candidates, left, u))
+    let unknowns = 0..problem.unknowns.len();
+    let values: Vec<Vec<usize>> = unknowns
+        .clone()
+        .map(|u| values_among(problem, candidates, left, u))
         .collect();
+    let judged: Vec<Result<Standing, PartAnswer>> = unknowns
+        .map(|u| standing(problem, candidates, left, u, values[u].len()))
+        .collect();
+    let standings = strongest_failure_first(judged)?;
     let mut answers: Vec<Answer> = values.iter().map(|v| decided_or_not_unique(v)).collect();
-    let open: Vec<Unknown> = (0..values.len()).filter(|&u| values[u].len() > 1).collect();
-    for &u in &open {
-        if never_by_the_default(problem, candidates, left, u)? {
-            return Ok(PartAnswer::Answers(answers));
-        }
+    if standings.contains(&Standing::NeverByTheDefault) {
+        return Ok(PartAnswer::Answers(answers));
     }
-    match open[..] {
+    let for_the_default: Vec<Unknown> = (0..standings.len())
+        .filter(|&u| standings[u] != Standing::Settled)
+        .collect();
+    match for_the_default[..] {
         [] => {}
         [u] => answers[u] = default(problem, candidates, left, u, tries)?,
         _ => return Ok(PartAnswer::SeveralTiedRealUnknowns),
@@ -140,34 +147,63 @@ fn by_the_default(
 /// 2.2, "Third": the default never chooses an integer, boolean or
 /// enumeration unknown ("The default never ranks two candidates that differ
 /// in" one), a real unknown "that an objective reads directly", nor one
-/// "that the `==` comparison leaves with two or more separate values".
-fn never_by_the_default(
+/// "that the `==` comparison leaves with two or more separate values". A
+/// real unknown left one value is settled only where an `==` or an objective
+/// removed another value of it that fits ([`settled`]).
+fn standing(
     problem: &PartProblem,
     candidates: &[(Candidate, Trial)],
     left: &[usize],
     u: Unknown,
-) -> Result<bool, PartAnswer> {
+    values: usize,
+) -> Result<Standing, PartAnswer> {
     let discrete = problem.unknowns[u].sort == Sort::Discrete;
     let read_directly = problem
         .terms
         .iter()
         .any(|term| term.read_directly_by.contains(&u));
-    Ok(discrete || read_directly || separated(problem, candidates, left, u)?)
+    let several = values > 1;
+    Ok(match (several, discrete || read_directly) {
+        (false, true) => Standing::Settled,
+        (true, true) => Standing::NeverByTheDefault,
+        (false, false) if settled(problem, candidates, left, u)? => Standing::Settled,
+        (false, false) => Standing::LoneForTheDefault,
+        (true, false) if separated(problem, candidates, left, u)? => Standing::NeverByTheDefault,
+        (true, false) => Standing::OpenForTheDefault,
+    })
 }
 
-fn decided_or_not_unique(values: &[usize]) -> Answer {
-    match values {
-        [value] => Answer::Decided(Chosen::Listed(*value)),
-        _ => Answer::NotUnique(values.iter().copied().map(Chosen::Listed).collect()),
+/// The standings, or the strongest failure met in judging them: blocked,
+/// then a failure inside, then "none found" inside.
+fn strongest_failure_first(
+    judged: Vec<Result<Standing, PartAnswer>>,
+) -> Result<Vec<Standing>, PartAnswer> {
+    let strength = |failure: &PartAnswer| match failure {
+        PartAnswer::Blocked => 3,
+        PartAnswer::Unsettled(Nothing::Failure) => 2,
+        PartAnswer::Unsettled(Nothing::NoneFound) => 1,
+        _ => 0,
+    };
+    let strongest = judged
+        .iter()
+        .filter_map(|standing| standing.as_ref().err())
+        .max_by_key(|failure| strength(failure));
+    match strongest {
+        Some(failure) => Err(failure.clone()),
+        None => Ok(judged.into_iter().flatten().collect()),
     }
 }
 
-/// The positions `unknown` takes among the candidates `left`, ascending.
-fn values_among(candidates: &[(Candidate, Trial)], left: &[usize], unknown: Unknown) -> Vec<usize> {
-    let mut values: Vec<usize> = left.iter().map(|&c| candidates[c].0[unknown]).collect();
-    values.sort_unstable();
-    values.dedup();
-    values
+/// The distinct values `unknown` takes among the candidates `left` (Part 3,
+/// "Real values").
+fn values_among(
+    problem: &PartProblem,
+    candidates: &[(Candidate, Trial)],
+    left: &[usize],
+    unknown: Unknown,
+) -> Vec<usize> {
+    let positions = left.iter().map(|&c| candidates[c].0[unknown]);
+    distinct(&problem.unknowns[unknown], positions)
 }
 
 #[cfg(test)]
@@ -401,5 +437,114 @@ mod tests {
             }
         });
         assert_eq!(answer_of(model), PartAnswer::Unsettled(Nothing::NoneFound));
+    }
+
+    /// Critic's A6, 2.6: "reordering members changes no answer". The same
+    /// part with its two unknowns in either order.
+    #[test]
+    fn the_order_of_the_unknowns_changes_no_answer() {
+        let in_order = |reverse: bool| {
+            let mut unknowns = vec![real(&[-1.0, 0.0, 1.0], MICROMETRE), discrete(&[0.0, 1.0])];
+            if reverse {
+                unknowns.reverse();
+            }
+            let (x, n) = if reverse { (1, 0) } else { (0, 1) };
+            Model::new(unknowns)
+                .equality(move |v| v[x] * v[x] - 1.0, MICROMETRE)
+                .verdict(move |v| {
+                    if v[x] == 0.0 && v[n] == 0.0 {
+                        Verdict::Undetermined(vec![Cause {
+                            at: CauseAt::InnerNoneFound,
+                            part_can_affect: true,
+                        }])
+                    } else {
+                        Verdict::Satisfied
+                    }
+                })
+        };
+        let forward = answer_of(in_order(false));
+        assert_eq!(forward, answer_of(in_order(true)));
+        assert_eq!(forward, PartAnswer::Unsettled(Nothing::NoneFound));
+    }
+
+    /// Critic's A12: listed -1, 1, 5 with `0 <= x <= 4` gives the middle of
+    /// the stretch, not the one listed value that fits.
+    #[test]
+    fn a_lone_fitting_real_value_goes_to_the_default() {
+        let model =
+            Model::new(vec![real(&[-1.0, 1.0, 5.0], MICROMETRE)]).constraint(between(0.0, 4.0));
+        let PartAnswer::Answers(found) = answer_of(model) else {
+            panic!("an answer");
+        };
+        let [Answer::Decided(Chosen::Between(x))] = found[..] else {
+            panic!("{found:?}");
+        };
+        assert!((x - 2.0).abs() <= MICROMETRE, "{x}");
+    }
+
+    #[test]
+    fn a_lone_real_value_beside_another_for_the_default_is_not_built_yet() {
+        let model = Model::new(vec![
+            real(&[0.0, 1.0], MICROMETRE),
+            real(&[0.0, 1.0, 2.0, 3.0], MICROMETRE),
+        ])
+        .constraint(|v| v[0] == 0.0 && v[1] >= 1.0 && v[1] <= 2.0);
+        assert_eq!(answer_of(model), PartAnswer::SeveralTiedRealUnknowns);
+    }
+
+    #[test]
+    fn a_lone_real_value_beside_an_integer_left_open_keeps_its_value() {
+        let model = Model::new(vec![
+            real(&[-1.0, 1.0, 5.0], MICROMETRE),
+            discrete(&[0.0, 1.0]),
+        ])
+        .constraint(between(0.0, 4.0));
+        assert_eq!(
+            answer_of(model),
+            answers(vec![listed(1), not_unique(&[0, 1])])
+        );
+    }
+
+    /// Critic's A3: a miss of one part in two million of its tolerance is a
+    /// miss; the caller, not the definition, rounds what it cannot resolve.
+    #[test]
+    fn a_tiny_miss_still_loses_the_equality_comparison() {
+        let model = Model::new(vec![discrete(&[0.0, 1.0])])
+            .equality(|v| v[0] * 5e-10, MICROMETRE)
+            .term(term(&[], Sense::Maximize, &[0]), value(|v| v[0]));
+        assert_eq!(answer_of(model), answers(vec![listed(0)]));
+    }
+
+    /// Critic's A11, Part 3: "Two real values within it are the same value".
+    #[test]
+    fn real_values_within_the_tolerance_are_one_decided_value() {
+        let model = Model::new(vec![real(&[0.0, 0.0001], MICROMETRE)])
+            .term(term(&[], Sense::Maximize, &[0]), value(|v| 0.0 * v[0]));
+        assert_eq!(answer_of(model), answers(vec![listed(0)]));
+    }
+
+    /// "Only what no objective reads": `Beam` with `minimize len` and an
+    /// `Asm` whose `y`, between 0 and `len`, no objective reads: `len` =
+    /// 10 mm and `y` = 5 mm.
+    #[test]
+    fn an_unknown_no_objective_reads_takes_the_default_after_the_objective() {
+        let lengths = [10.0, 50.0, 100.0];
+        let model = Model::new(vec![
+            real(&lengths, MICROMETRE),
+            real(&[-1.0, 0.0, 5.0, 10.0, 11.0], MICROMETRE),
+        ])
+        .constraint(|v| v[1] >= 0.0 && v[1] <= v[0])
+        .term(term(&["a"], Sense::Minimize, &[0]), value(|v| v[0]));
+        let PartAnswer::Answers(found) = answer_of(model) else {
+            panic!("an answer");
+        };
+        let [
+            Answer::Decided(Chosen::Listed(0)),
+            Answer::Decided(Chosen::Between(y)),
+        ] = found[..]
+        else {
+            panic!("{found:?}");
+        };
+        assert!((y - 5.0).abs() <= MICROMETRE, "{y}");
     }
 }

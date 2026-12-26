@@ -131,7 +131,7 @@ impl Model {
         combinations
             .into_iter()
             .map(|c| {
-                let trial = self.trial(&self.values(&c));
+                let trial = self.trial_at(&self.values(&c));
                 (c, trial)
             })
             .collect()
@@ -145,7 +145,7 @@ impl Model {
             .collect()
     }
 
-    fn trial(&self, values: Values) -> Trial {
+    fn trial_at(&self, values: Values) -> Trial {
         let judged: Vec<(Verdict, Option<f64>)> =
             self.constraints.iter().map(|c| judge(c, values)).collect();
         Trial {
@@ -171,10 +171,10 @@ fn judge(constraint: &Constraint, values: Values) -> (Verdict, Option<f64>) {
 }
 
 impl Tries for Model {
-    fn verdicts(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Vec<Verdict> {
+    fn trial(&mut self, unknown: Unknown, at: f64, held: &Candidate) -> Trial {
         self.tries += 1;
         let mut values = self.values(held);
         values[unknown] = at;
-        self.trial(&values).verdicts
+        self.trial_at(&values)
     }
 }
