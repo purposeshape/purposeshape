@@ -29,6 +29,7 @@ pub mod completeness;
 pub mod constraint;
 pub mod datum_attrs;
 pub mod datum_projection;
+pub mod datum_trait;
 mod declared_partition;
 pub mod dense_sdf;
 pub mod direction;
