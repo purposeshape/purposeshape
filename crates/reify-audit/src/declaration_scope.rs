@@ -101,7 +101,7 @@ mod tests {
             .write_bytes("crates/demo/src/bad.rs", &[0xff, 0xfe, 0x00])
             .track_only("crates/demo/src/gone.rs")
             .write("crates/demo/tests/t.rs", "const T: u8 = 1;\n")
-            .write("README.md", "");
+            .write("notes.txt", "");
         let files: Vec<(String, Option<String>)> = fx.run(|ctx, tracked| {
             scoped_files(ctx, tracked)
                 .map(|file| (file.path.to_string(), file.content))

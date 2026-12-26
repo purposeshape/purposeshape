@@ -512,7 +512,7 @@ fn a_registry_entry_for_a_missing_structure_is_structure_not_in_stdlib() {
 fn the_run_reports_reading_the_tasks_db_iff_a_census_is_open() {
     let empty = run_with(
         RES_RI,
-        &[("README.md", "")],
+        &[("notes.txt", "")],
         Some(task_store::open(&[])),
         vec![],
     );

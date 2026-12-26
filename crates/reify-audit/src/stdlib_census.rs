@@ -454,7 +454,7 @@ mod tests {
             "crates/reify-compiler/src/notes.ri",
             "structure def Elsewhere {\n    param e : Int = 1\n}\n",
         )
-        .write("README.md", "");
+        .write("notes.txt", "");
         fx.run(read_census)
     }
 
