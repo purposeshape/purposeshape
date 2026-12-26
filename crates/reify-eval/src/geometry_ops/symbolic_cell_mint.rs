@@ -450,7 +450,7 @@ mod tests {
     };
     use crate::DefEnv;
     use crate::deps::extract_dependency_trace;
-    use crate::geometry_ops::try_eval_symbolic_topology_selector;
+    use crate::geometry_ops::selector_eval::symbolic::try_eval_symbolic_topology_selector;
     use crate::graph::geometry_cell_link_fixture::{
         GEOMETRY_LIST_MEMBERS, SCALAR_GEOMETRY_MEMBERS, SRC, TEMPLATE,
         assert_some_realization_links,

@@ -12,6 +12,9 @@
     };
     use reify_ir::GeometryHandleId;
     use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
+    use super::selector_eval::symbolic::{
+        mint_symbolic_topology_selectors_into_values, try_eval_symbolic_topology_selector,
+    };
     use crate::realized_world::RealizedWorld;
 
     /// Assert an unresolved-selector diagnostic carries none of the STAGING
@@ -22967,7 +22970,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
 
         let sv = match result {
             Some(reify_ir::Value::Selector(ref sv)) => sv.clone(),
@@ -23053,7 +23056,7 @@
         );
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
 
         let sv = match result {
             Some(reify_ir::Value::Selector(ref sv)) => sv.clone(),
@@ -23210,7 +23213,7 @@
             let expr = mk_symbolic_call_3523(name, args);
             let mut diagnostics = Vec::new();
             let result =
-                super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+                try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
             let sv = match result {
                 Some(Value::Selector(sv)) => sv,
                 other => panic!(
@@ -23253,7 +23256,7 @@
         let expr = mk_symbolic_call_3523("faces_perpendicular_to", vec![a, b]);
         let values = reify_ir::ValueMap::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "faces_perpendicular_to with wrong arity (2 != 3) must return None; got {:?}",
@@ -23303,7 +23306,7 @@
             let expr = mk_symbolic_call_3523(name, vec![gh(), feat()]);
             let mut diagnostics = Vec::new();
             let result =
-                super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+                try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
             let sv = match result {
                 Some(Value::Selector(sv)) => sv,
                 other => panic!(
@@ -23459,7 +23462,7 @@
         };
         let mut diagnostics = Vec::new();
 
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
 
         let sv = match result {
             Some(reify_ir::Value::Selector(ref sv)) => sv.clone(),
@@ -23529,7 +23532,7 @@
             content_hash: ch,
         };
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "closest_point is kernel-bearing — must return None; got {:?}",
@@ -23565,7 +23568,7 @@
             content_hash: ch,
         };
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "must return None when target cell is absent/Undef (PRD invariant #2); got {:?}",
@@ -23609,7 +23612,7 @@
         };
         let values = reify_ir::ValueMap::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "faces with wrong arity must return None (arity guard); got {:?}",
@@ -23676,7 +23679,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
 
         let value = result.expect("edges_by_length over symbolic body must return Some");
         let sv = match value {
@@ -23890,7 +23893,7 @@
 
         // ── Run the pass ────────────────────────────────────────────────────
         let mut diagnostics = Vec::new();
-        super::mint_symbolic_topology_selectors_into_values(&module, &mut values, &mut diagnostics);
+        mint_symbolic_topology_selectors_into_values(&module, &mut values, &mut diagnostics);
 
         // ── Assert Cell A was minted ────────────────────────────────────────
         let top_value = values
@@ -24689,7 +24692,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
 
         let sv = match result {
             Some(reify_ir::Value::Selector(sv)) => sv,
@@ -24794,7 +24797,7 @@
         let intersect_expr = mk_symbolic_call_3523("intersect", vec![up_leaf, down_leaf]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &intersect_expr,
             &values,
             &mut diagnostics,
@@ -24886,7 +24889,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&diff_expr, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&diff_expr, &values, &mut diagnostics);
 
         let sv = match result {
             Some(reify_ir::Value::Selector(sv)) => sv,
@@ -24951,7 +24954,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "union(geometry, geometry) is the solid-CSG-boolean overload, not selector \
@@ -24992,7 +24995,7 @@
         let intersect_expr = mk_symbolic_call_3523("intersect", vec![arg_a, arg_b]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &intersect_expr,
             &values,
             &mut diagnostics,
@@ -25035,7 +25038,7 @@
         let difference_expr = mk_symbolic_call_3523("difference", vec![arg_a, arg_b]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &difference_expr,
             &values,
             &mut diagnostics,
@@ -25071,7 +25074,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "union with < 2 args must yield None (arity gate); got {:?}",
@@ -25098,7 +25101,7 @@
         let intersect_expr = mk_symbolic_call_3523("intersect", vec![faces_expr]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &intersect_expr,
             &values,
             &mut diagnostics,
@@ -25133,7 +25136,7 @@
         // 1 operand — below expected_arity() == 2.
         let difference_expr_one = mk_symbolic_call_3523("difference", vec![faces_expr.clone()]);
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &difference_expr_one,
             &values,
             &mut diagnostics,
@@ -25150,7 +25153,7 @@
             vec![faces_expr.clone(), faces_expr.clone(), faces_expr],
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &difference_expr_three,
             &values,
             &mut diagnostics,
@@ -25199,7 +25202,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&union_expr, &values, &mut diagnostics);
 
         assert!(
             matches!(result, Some(reify_ir::Value::Undef)),
@@ -25248,7 +25251,7 @@
         let intersect_expr = mk_symbolic_call_3523("intersect", vec![faces_expr, edges_expr]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &intersect_expr,
             &values,
             &mut diagnostics,
@@ -25303,7 +25306,7 @@
             topology_selector_composition_call("difference", faces_expr, edges_expr);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(
+        let result = try_eval_symbolic_topology_selector(
             &difference_expr,
             &values,
             &mut diagnostics,
@@ -25382,7 +25385,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&outer_union, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&outer_union, &values, &mut diagnostics);
 
         assert!(
             result.is_none(),
@@ -25459,7 +25462,7 @@
 
         let mut diagnostics = Vec::new();
         let result =
-            super::try_eval_symbolic_topology_selector(&outer_union, &values, &mut diagnostics);
+            try_eval_symbolic_topology_selector(&outer_union, &values, &mut diagnostics);
 
         assert!(
             result.is_none(),
@@ -25510,7 +25513,7 @@
             let expr = named_selector_call(name, entity, "body", want_kind, "tag");
             let mut diagnostics = Vec::new();
             let result =
-                super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+                try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
             let sv = match result {
                 Some(reify_ir::Value::Selector(sv)) => sv,
                 other => panic!(
@@ -25574,7 +25577,7 @@
             "tag",
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         let sv = match result {
             Some(reify_ir::Value::Selector(sv)) => sv,
             other => panic!(
@@ -25618,7 +25621,7 @@
             "tag",
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         let sv = match result {
             Some(reify_ir::Value::Selector(sv)) => sv,
             other => panic!(
@@ -25662,7 +25665,7 @@
             "tag",
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         let sv = match result {
             Some(reify_ir::Value::Selector(sv)) => sv,
             other => panic!(
@@ -25716,7 +25719,7 @@
         let expr = topology_selector_composition_call("face", mid_surface_expr, name_lit);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         let sv = match result {
             Some(reify_ir::Value::Selector(sv)) => sv,
             other => panic!(
@@ -25749,7 +25752,7 @@
             "tag",
         );
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "face over a missing target cell must yield None; got {:?}",
@@ -25772,7 +25775,7 @@
         let expr = mk_symbolic_call_3523("face", vec![body_ref]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "face with arity 1 (expects 2) must yield None; got {:?}",
@@ -25816,7 +25819,7 @@
         let expr = mk_symbolic_call_3523("face", vec![body_ref, bad_name_lit]);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "face(body, 1) must yield None — the name arg is not a String; got {:?}",
@@ -25858,7 +25861,7 @@
         let expr = topology_selector_composition_call("face", mid_surface_expr, bad_name_lit);
 
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
+        let result = try_eval_symbolic_topology_selector(&expr, &values, &mut diagnostics);
         assert!(
             result.is_none(),
             "face(mid_surface(body), 1) must yield None — the name arg is not a String; got {:?}",
