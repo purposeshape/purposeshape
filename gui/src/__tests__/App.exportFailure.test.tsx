@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
-import { flushMacrotasks } from './test-utils';
+import { deferred, flushMacrotasks } from './test-utils';
 import { EXPORT_ERROR_KINDS, ExportError, type ExportFormat } from '../types';
 
 vi.mock('@tauri-apps/api/core', async () => (await import('./appHarness/moduleMocks')).tauriCoreMock());
@@ -67,20 +67,30 @@ describe('App export failure (task 13044)', () => {
     },
   );
 
-  it('the failure outlasts the toast auto-dismiss window', async () => {
+  it('the failure outlasts the toast auto-dismiss window, on a clock installed before it lands', async () => {
+    const pending = deferred<void>();
     vi.mocked(bridge.pickSavePath).mockResolvedValue('/chosen/export.step');
-    vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBody());
+    vi.mocked(bridge.exportGeometry).mockReturnValueOnce(pending.promise);
     await renderAndWaitForReady();
     await openExportDialog();
     clickExport();
-    await failureAlert();
+    await waitFor(() => expect(bridge.exportGeometry).toHaveBeenCalledTimes(1));
 
+    // The fake clock goes in before the rejection lands, so any timer the failure
+    // path schedules (the session's catch, the alert region's mount) is on it.
+    // testing-library's waitFor polls on setTimeout, so it is not used below.
     vi.useFakeTimers();
     try {
-      vi.advanceTimersByTime(10_000);
-      await Promise.resolve();
+      pending.reject(noProductBody());
+      await vi.advanceTimersByTimeAsync(0);
       const dialog = screen.getByTestId('export-dialog');
       expect(within(dialog).getByTestId('export-failure').textContent).toContain(NO_PRODUCT_BODY_MESSAGE);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const stillOpen = screen.getByTestId('export-dialog');
+      expect(within(stillOpen).getByTestId('export-failure').textContent).toContain(NO_PRODUCT_BODY_MESSAGE);
+      expect(errorToasts()).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
