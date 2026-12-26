@@ -3,10 +3,11 @@
 //! Free functions with no Engine coupling — they read their arguments through an
 //! `OpEnv` (values, functions, meta_map) passed as a plain argument.
 //!
-//! The family children, one op family per file, each with its `*_COMPILERS`
-//! dispatch table: `primitive`, `profile`, `curve`, `transform`, `pattern`,
-//! `modify`, `sweep`; plus `geom_ref` (GeomRef resolution) and
-//! `dispatch_table` (`lock_dispatch_table!`).
+//! The family children, one op family per file: `primitive`, `profile`, `curve`,
+//! `transform`, `pattern`, `modify`, `sweep`. Each exposes one `compile_<family>`
+//! fn whose exhaustive match over the family's kind enum is its whole dispatch,
+//! so a new kind variant is a compile error there and nowhere needs registering.
+//! Plus `geom_ref` (GeomRef resolution).
 
 use std::collections::HashMap;
 
@@ -23,7 +24,6 @@ use crate::geometry_ops::args::named::{
 use crate::op_env::OpEnv;
 use geom_ref::instance_member_not_yet_realized;
 
-mod dispatch_table;
 mod geom_ref;
 mod primitive;
 mod profile;
@@ -235,11 +235,15 @@ pub(crate) fn compile_geometry_op_in(
             kind,
             profiles,
             args,
-        } => {
-            sweep::lookup_sweep(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, profiles, step_handles, named_steps, args, env, diagnostics)
-        }
+        } => sweep::compile_sweep(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
         CompiledGeometryOp::Curve { kind, args } => {
             curve::compile_curve(kind, args, env, diagnostics)
         }
@@ -630,6 +634,3 @@ pub(crate) fn compile_geometry_op_in(
         }
     }
 }
-
-#[cfg(test)]
-mod dispatch_table_uniqueness;

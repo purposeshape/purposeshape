@@ -1,6 +1,7 @@
 //! The sweep family: `loft`, `extrude`, `revolve`, `sweep`,
 //! `extrude_symmetric`, `extrude_infinite`, `sweep_guided`, `loft_guided` and
-//! `pipe`, each compiled by a `sweep_*` fn registered in `SWEEP_COMPILERS`.
+//! `pipe`, each compiled by a `sweep_*` fn that [`compile_sweep`]'s exhaustive
+//! match over `SweepKind` dispatches to.
 
 use std::collections::HashMap;
 
@@ -14,18 +15,7 @@ use crate::geometry_ops::args::named::{
     required_resolved_arg,
 };
 
-use super::dispatch_table::lock_dispatch_table;
 use super::geom_ref::resolve_geom_ref_impl;
-
-type SweepCompileFn = fn(
-    kind: &reify_compiler::SweepKind,
-    profiles: &[reify_compiler::GeomRef],
-    step_handles: &[GeometryHandleId],
-    named_steps: &HashMap<String, reify_ir::KernelHandle>,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 #[allow(clippy::too_many_arguments)]
 fn sweep_loft(
@@ -420,19 +410,100 @@ fn sweep_pipe(
     })
 }
 
-pub(super) static SWEEP_COMPILERS: &[(reify_compiler::SweepKind, SweepCompileFn)] = &[
-    (reify_compiler::SweepKind::Loft, sweep_loft),
-    (reify_compiler::SweepKind::Extrude, sweep_extrude),
-    (reify_compiler::SweepKind::Revolve, sweep_revolve),
-    (reify_compiler::SweepKind::Sweep, sweep_sweep),
-    (reify_compiler::SweepKind::ExtrudeSymmetric, sweep_extrude_symmetric),
-    (reify_compiler::SweepKind::ExtrudeInfinite, sweep_extrude_infinite),
-    (reify_compiler::SweepKind::SweepGuided, sweep_sweep_guided),
-    (reify_compiler::SweepKind::LoftGuided, sweep_loft_guided),
-    (reify_compiler::SweepKind::Pipe, sweep_pipe),
-];
-lock_dispatch_table!(SWEEP_COMPILERS, reify_compiler::SweepKind);
-
-pub(super) fn lookup_sweep(kind: reify_compiler::SweepKind) -> Option<SweepCompileFn> {
-    SWEEP_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a sweep op: one exhaustive match over `SweepKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compile_sweep(
+    kind: &reify_compiler::SweepKind,
+    profiles: &[reify_compiler::GeomRef],
+    step_handles: &[GeometryHandleId],
+    named_steps: &HashMap<String, reify_ir::KernelHandle>,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::SweepKind;
+    match kind {
+        SweepKind::Loft => sweep_loft(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::Extrude => sweep_extrude(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::Revolve => sweep_revolve(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::Sweep => sweep_sweep(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::ExtrudeSymmetric => sweep_extrude_symmetric(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::ExtrudeInfinite => sweep_extrude_infinite(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::SweepGuided => sweep_sweep_guided(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::LoftGuided => sweep_loft_guided(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+        SweepKind::Pipe => sweep_pipe(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
+    }
 }
