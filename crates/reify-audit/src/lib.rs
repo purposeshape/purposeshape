@@ -72,6 +72,12 @@ pub(crate) mod scan_util;
 pub(crate) mod comment_lex;
 /// Crate-internal: the const struct-literal reader PDROP and PVAC share.
 pub(crate) mod const_literal;
+/// Crate-internal: which tracked files are production Rust a declaration
+/// detector reads, PDROP's and PVAC's shared scope.
+pub(crate) mod declaration_scope;
+/// Crate-internal: the stdlib `.ri` census (structures, `@optimized`
+/// targets) PDROP and PVAC share.
+pub(crate) mod stdlib_census;
 /// Crate-internal: PTODO lane δ-C's owner-position grammar for task cites.
 pub(crate) mod ptodo_promise;
 /// Crate-internal: the §8.2 cite grammar PTODO and PPRDSTATUS share. Not part
