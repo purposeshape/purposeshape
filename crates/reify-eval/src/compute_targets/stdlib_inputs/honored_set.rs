@@ -46,7 +46,7 @@ pub(crate) fn check_honored_set(
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{DiagnosticCode, DimensionVector, Severity};
+    use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity};
     use reify_ir::Value;
     use reify_ir::honored_set::{HonoredSetDeclaration, InapplicableParam};
     use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
@@ -54,8 +54,9 @@ mod tests {
     use super::super::elastic_options::ELASTIC_STATIC_HONORED_SET;
     use super::super::test_support::assert_one_coded_error;
     use super::super::{DecodeFailure, InputDecodeError};
-    use super::check_honored_set;
+    use super::{check_honored_set, with_honored_set_warnings};
     use crate::compute_targets::scalar;
+    use crate::{ComputeOutcome, FeaDetail, StructuredComputeDetail};
 
     const INPUT: &str = "ElasticOptions";
 
@@ -185,5 +186,88 @@ mod tests {
         let err = check_honored_set(&Value::Undef, &ELASTIC_STATIC_HONORED_SET).unwrap_err();
         assert!(err.is_unresolved(), "{err:?}");
         assert_eq!(err.input, INPUT);
+    }
+
+    /// The one real W_PARAM_NOT_APPLICABLE warning `FORCE_TET_NOT_APPLICABLE`
+    /// draws for `force_tet: true`.
+    fn one_not_applicable_warning() -> Vec<Diagnostic> {
+        let options = defaults_with(&[("force_tet", Value::Bool(true))]);
+        let warnings = check_honored_set(&options, &FORCE_TET_NOT_APPLICABLE).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        warnings
+    }
+
+    /// What tells two diagnostics apart here: `Diagnostic` has no `PartialEq`.
+    fn keys(diagnostics: &[Diagnostic]) -> Vec<(Severity, Option<DiagnosticCode>, String)> {
+        diagnostics
+            .iter()
+            .map(|d| (d.severity, d.code, d.message.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_completed_outcome_leads_with_the_check_warnings() {
+        let warnings = one_not_applicable_warning();
+        let own = Diagnostic::info("the solve's own note");
+        let expected = keys(&[warnings[0].clone(), own.clone()]);
+        let outcome = with_honored_set_warnings(
+            ComputeOutcome::completed(Value::Real(4.0), vec![own]),
+            warnings,
+        );
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        assert_eq!(result, Value::Real(4.0));
+        assert_eq!(keys(&diagnostics), expected);
+    }
+
+    #[test]
+    fn a_failed_outcome_leads_with_the_check_warnings_and_keeps_its_detail() {
+        let warnings = one_not_applicable_warning();
+        let err = Diagnostic::error("the solve failed");
+        let expected = keys(&[warnings[0].clone(), err.clone()]);
+        let detail = StructuredComputeDetail::Fea(FeaDetail::UnresolvedSelector {
+            selector_path: "top".to_owned(),
+        });
+        let failed = ComputeOutcome::Failed {
+            diagnostics: vec![err],
+            structured_detail: vec![detail.clone()],
+        };
+        let outcome = with_honored_set_warnings(failed, warnings);
+        let ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+        } = outcome
+        else {
+            panic!("expected Failed, got {outcome:?}");
+        };
+        assert_eq!(keys(&diagnostics), expected);
+        assert_eq!(structured_detail, vec![detail]);
+    }
+
+    #[test]
+    fn a_cancelled_outcome_passes_through() {
+        let outcome =
+            with_honored_set_warnings(ComputeOutcome::Cancelled, one_not_applicable_warning());
+        assert!(matches!(outcome, ComputeOutcome::Cancelled), "{outcome:?}");
+    }
+
+    #[test]
+    fn no_warnings_leave_a_completed_outcome_as_it_was() {
+        let own = vec![Diagnostic::warning("w"), Diagnostic::info("i")];
+        let expected = keys(&own);
+        let outcome = with_honored_set_warnings(
+            ComputeOutcome::completed(Value::Bool(true), own),
+            Vec::new(),
+        );
+        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        assert_eq!(keys(&diagnostics), expected);
     }
 }
