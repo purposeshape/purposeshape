@@ -1,0 +1,39 @@
+// The tangent-roller worked example, with radii carried by the operands (task 5588).
+//
+// The same rig as tangent_roller.ri, but each cylinder is bound to a
+// `CylindricalFeature`, so `tangent` reads its radius off the kernel's datum
+// bundle instead of taking it as a trailing scalar
+// (docs/design/geometric-relations.md §7). The roller's 90° turn about Y and the
+// idler's 20 mm offset in Y are load-bearing, for the reasons tangent_roller.ri's
+// header gives: without them the solve is degenerate at the identity witness.
+// Spent 3, residual 3. A build fixture, not a test.
+
+structure Base {
+    // The base plate slab and its top face as a planar mate datum.
+    let body = box(60mm, 60mm, 5mm)
+    let top = rectangle(60mm, 60mm)
+    let top_plane : Plane = top.plane
+}
+
+structure Idler {
+    // The idler guide post: a vertical cylinder of radius 7 mm, offset 20 mm in Y.
+    let body = translate(cylinder(7mm, 40mm), 0mm, 20mm, 0mm)
+    let post : CylindricalFeature = body
+}
+
+structure Roller {
+    // The driven roller: a cylinder of radius 5 mm lying on its side.
+    let body = rotate(cylinder(5mm, 40mm), dir(0.0, 1.0, 0.0), 90deg)
+    let roll : CylindricalFeature = body
+}
+
+structure RollerRig {
+    sub roller : Roller at auto
+    sub base : Base
+    sub idler : Idler
+
+    relate {
+        tangent(roller.roll, base.top_plane)    // cylinder/plane, radius carried — removes 2
+        tangent(roller.roll, idler.post)        // cylinder/cylinder, both carried — removes 1
+    }
+}

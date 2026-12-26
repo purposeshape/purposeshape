@@ -3285,6 +3285,9 @@ structure PerpendicularScope {
 mod tests_relation_kind;
 
 #[cfg(test)]
+mod tests_carried_radius;
+
+#[cfg(test)]
 mod tests_module_declares_relations;
 
 #[cfg(test)]
