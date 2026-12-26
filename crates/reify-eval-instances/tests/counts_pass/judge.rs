@@ -453,3 +453,56 @@ fn witness(
             },
         )
 }
+
+/// A lone fitting value between two that do not is not pinned: the
+/// reference halves to the stretch's ends and decides the midpoint
+/// (docs/prds/solve-on-the-core.md D15). The harm is still judged, at a
+/// trial worked out at the decided point.
+#[test]
+fn a_decision_between_listed_values_is_judged_at_its_own_trial() {
+    use crate::design::Literal::Mm;
+    const PLATE: &str = "structure def Plate { param t : Length   param w : Length = 1mm   constraint t <= 30mm   constraint w >= 2mm }\n";
+    let listed = [Mm(10.0), Mm(25.0), Mm(40.0)];
+    let design = Design::new(
+        "a lone fitting value between two that do not",
+        "Asm",
+        format!(
+            "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub d : Plate {{ t = u }}   \
+             constraint u >= 15mm }}"
+        ),
+    )
+    .unknown("u", "Asm.u", &listed);
+
+    let (mut host, loaded) = design
+        .with_auto()
+        .loaded()
+        .unwrap_or_else(|why| panic!("the auto form loads: {why}"));
+    let decided = host.answer(&loaded, &design.unknown_path(0));
+    let Ok(HostAnswer::Value(value)) = &decided else {
+        panic!("`Asm.u` is decided a value, not {decided:?}");
+    };
+    assert!(
+        listed
+            .iter()
+            .all(|literal| !same_value(&literal.value(), value)),
+        "`Asm.u` is decided {value}, which is a listed value: the design no longer reaches the default's midpoint"
+    );
+
+    let judged = judged(&design);
+    assert!(
+        judged.fault.is_none(),
+        "no fault: {:?}; harmed {:?}",
+        judged.fault,
+        judged.harmed
+    );
+    assert!(
+        judged.harmed.is_empty(),
+        "no harm at the decided point: {:?}",
+        judged.harmed
+    );
+    assert_eq!(
+        judged.reached.decided, 1,
+        "the decided run is judged for the harm; harmed {:?}",
+        judged.harmed
+    );
+}
