@@ -58,25 +58,39 @@ impl<'a> GivenArguments<'a> {
 
     /// Each parameter its declarer gave an argument, with that argument's
     /// braces guard, and whether the instance's table declares it, as
-    /// `declared` says. A line handed down by path is judged where its
-    /// braces are written, never here.
+    /// `declared` says; then each argument its declarer wrote by path, with
+    /// the subs it passes through and its own braces guard, declared since
+    /// the second output checked the name it ends at (leaf ψ₃ #12085). A
+    /// line handed down by path is judged where its braces are written,
+    /// never here.
     pub(crate) fn given(self, declared: impl Fn(&PathName) -> bool) -> Vec<Given> {
         match self {
-            GivenArguments::Written(arguments) => arguments
-                .own_parameters()
-                .into_iter()
-                .map(|parameter| Given {
-                    argument_guard: match arguments.for_parameter(&parameter) {
+            GivenArguments::Written(arguments) => {
+                let by_name = arguments.own_parameters().into_iter().map(|parameter| Given {
+                    argument_guard: match arguments.own_for_parameter(&parameter) {
                         Some(WrittenArgument::Guarded { guard, .. }) => Some(guard.index),
                         _ => None,
                     },
                     declared: declared(&parameter),
+                    through: Vec::new(),
                     parameter,
-                })
-                .collect(),
+                });
+                let by_path = arguments.paths().iter().map(|path| Given {
+                    parameter: path.argument.parameter.clone(),
+                    argument_guard: path
+                        .argument
+                        .guard
+                        .filter(|guard| guard.unit.is_some())
+                        .map(|guard| guard.index),
+                    declared: true,
+                    through: path.through.clone(),
+                });
+                by_name.chain(by_path).collect()
+            }
             GivenArguments::Made(made) => made
                 .parameters()
                 .map(|parameter| Given {
+                    through: Vec::new(),
                     argument_guard: None,
                     declared: declared(parameter),
                     parameter: parameter.clone(),

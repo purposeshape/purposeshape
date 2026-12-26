@@ -877,13 +877,16 @@ fn own_unit(declaration: Declaration, unit: &InputKey) -> Declaration {
 }
 
 /// A parameter its instance's declarer wrote an argument for: the `k` of
-/// the braces guard that argument is written under, if any, and whether the
-/// instance's table declares that name anywhere.
+/// the braces guard that argument is written under, if any, whether the
+/// instance's table declares that name anywhere, and, for an argument
+/// written by path, the subs the path passes through below the instance,
+/// outermost first (empty for one written by name).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Given {
     pub(crate) parameter: PathName,
     pub(crate) argument_guard: Option<u64>,
     pub(crate) declared: bool,
+    pub(crate) through: Vec<PathName>,
 }
 
 /// The built-in verdict on its declarer's arguments: bound that instance,

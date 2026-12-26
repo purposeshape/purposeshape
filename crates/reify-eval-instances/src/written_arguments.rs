@@ -208,7 +208,18 @@ impl WrittenArguments {
     /// arguments for it, in line order and then written order, then the
     /// declarer's own.
     fn writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
-        let handed = self.handed.iter().enumerate().flat_map(|(line, handed)| {
+        let mut writings = self.handed_writings(parameter);
+        writings.extend(self.own_writings(parameter));
+        writings
+    }
+
+    /// Each handed line's arguments for `parameter`, in line order and then
+    /// written order.
+    fn handed_writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
+        self.handed
+            .iter()
+            .enumerate()
+            .flat_map(|(line, handed)| {
             handed
                 .arguments()
                 .iter()
@@ -217,16 +228,27 @@ impl WrittenArguments {
                     line: Some(line),
                     argument: &argument.argument,
                 })
-        });
-        let own = self
-            .arguments
+            })
+            .collect()
+    }
+
+    /// The declarer's own arguments for `parameter`, in written order.
+    fn own_writings(&self, parameter: &PathName) -> impl Iterator<Item = Writing<'_>> {
+        self.arguments
             .iter()
-            .filter(|argument| argument.parameter == *parameter)
+            .filter(move |argument| argument.parameter == *parameter)
             .map(|argument| Writing {
                 line: None,
                 argument,
-            });
-        handed.chain(own).collect()
+            })
+    }
+
+    /// What the declarer itself wrote for `parameter`, by the rule of
+    /// [`WrittenArguments::for_parameter`] over its own arguments alone:
+    /// what the verdict on the instance's arguments judges, which never
+    /// judges a line handed down to it.
+    pub(crate) fn own_for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
+        self.chosen(self.own_writings(parameter).collect())
     }
 
     /// What was written for `parameter`: its first writer, outermost first
@@ -239,7 +261,12 @@ impl WrittenArguments {
     /// argument written `auto` is an unknown, with no unit, and a guard with
     /// no unit makes its argument one with no unit, whatever it is.
     pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
-        let written = self.writings(parameter);
+        self.chosen(self.writings(parameter))
+    }
+
+    /// What `written`, the writers of one parameter outermost first, give
+    /// it ([`WrittenArguments::for_parameter`]).
+    fn chosen(&self, written: Vec<Writing<'_>>) -> Option<WrittenArgument> {
         let Writing {
             line,
             argument: first,
@@ -289,6 +316,12 @@ impl WrittenArguments {
             .iter()
             .chain(paths)
             .filter_map(|argument| argument.guard)
+    }
+
+    /// The arguments the declarer wrote in the sub's braces by path, in
+    /// written order.
+    pub(crate) fn paths(&self) -> &[PathArgument] {
+        &self.paths
     }
 
     /// Each parameter the declarer wrote an argument for by name, once, in
