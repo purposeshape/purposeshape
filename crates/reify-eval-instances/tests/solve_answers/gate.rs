@@ -10,14 +10,7 @@ use crate::reach::Reach;
 use crate::walk::judged;
 
 fn walked(family: &Family) {
-    walked_as(family, |case| case, family.must_reach);
-}
-
-/// Judges every case of `family`, each as `as_walked` makes it, and fails
-/// on any broken duty or any of `must_reach` left at zero.
-pub fn walked_as(family: &Family, as_walked: fn(Case) -> Case, must_reach: &[Count]) {
-    let cases = (family.cases)().into_iter().map(as_walked).collect();
-    walked_cases(family.name, cases, must_reach);
+    walked_cases(family.name, (family.cases)(), family.must_reach);
 }
 
 /// Judges each of `cases`, printing under `name`, and fails on any broken

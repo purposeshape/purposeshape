@@ -37,6 +37,12 @@ use crate::design::Literal::{self, Int};
 const ZERO_TO_TWO: [Literal; 3] = [Int(0), Int(1), Int(2)];
 
 pub fn cases() -> Vec<Case> {
+    [what_the_inner_solve_answers(), how_deep_and_how_passed()].concat()
+}
+
+/// An inner solve that decides, has no answer, or is not unique, by what
+/// the outer unknown hands it.
+pub fn what_the_inner_solve_answers() -> Vec<Case> {
     vec![
         Case::new(
             "an inner unknown decided from what the outer one feeds it",
@@ -70,6 +76,13 @@ pub fn cases() -> Vec<Case> {
         .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
         .unknown("Asm.a", "k", "Asm.a.k", &[Int(0), Int(1), Int(2)])
         .equality("Asm.a/constraint[0]"),
+    ]
+}
+
+/// Two levels of nesting, the outer unknown passed in an expression or
+/// written as an argument, and one definition used twice.
+pub fn how_deep_and_how_passed() -> Vec<Case> {
+    vec![
         Case::new(
             "two levels of nesting",
             "Asm",

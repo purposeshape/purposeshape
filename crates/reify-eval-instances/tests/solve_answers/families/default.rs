@@ -61,6 +61,11 @@ fn one_length(name: &'static str, constraints: &str, values: &[Literal]) -> Case
 }
 
 pub fn cases() -> Vec<Case> {
+    [bounds(), what_ends_a_stretch(), where_it_does_not_choose()].concat()
+}
+
+/// One stretch, however its bounds are written, and one with no bound.
+pub fn bounds() -> Vec<Case> {
     vec![
         one_length(
             "the middle of one bounded stretch",
@@ -78,6 +83,17 @@ pub fn cases() -> Vec<Case> {
             &[Mm(1.0), Mm(4.0), Mm(12.0), Mm(20.0)],
         ),
         one_length(
+            "a run that reaches the last listed value",
+            "constraint t >= 3mm",
+            &[Mm(2.0), Mm(4.0), Mm(8.0)],
+        ),
+    ]
+}
+
+/// A `!=` that ends a stretch, and two stretches of equal width.
+pub fn what_ends_a_stretch() -> Vec<Case> {
+    vec![
+        one_length(
             "a `!=` ends a stretch",
             "constraint t >= 3mm   constraint t <= 12mm   constraint t != 5mm",
             &[Mm(2.0), Mm(5.0), Mm(7.0), Mm(11.0), Mm(13.0)],
@@ -87,11 +103,12 @@ pub fn cases() -> Vec<Case> {
             "constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm",
             &[Mm(2.0), Mm(4.0), Mm(7.5), Mm(11.0), Mm(13.0)],
         ),
-        one_length(
-            "a run that reaches the last listed value",
-            "constraint t >= 3mm",
-            &[Mm(2.0), Mm(4.0), Mm(8.0)],
-        ),
+    ]
+}
+
+/// The shapes where the default does not choose, or is not built.
+pub fn where_it_does_not_choose() -> Vec<Case> {
+    vec![
         Case::new(
             "an integer beside a real: the default never ranks across it",
             "Asm",

@@ -6,15 +6,27 @@
 //! judges them, then all of them widened by `Design::widened`
 //! (`shared::widened_cases`). `#[ignore]`d: the offline deep-test lane runs
 //! it in release. It requires no count: over more values other answers are
-//! reached, and the gate holds each family's counts.
+//! reached, and the gate holds each family's counts. A family too large to
+//! stay far within the offline lane's ceiling is walked in groups of its
+//! cases (`nesting_*`, `the_default_*`).
 
 use crate::case::Case;
-use crate::families::{self, Family, shared};
-use crate::gate::{walked_as, walked_cases};
+use crate::families::{self, Family, default, nesting, shared};
+use crate::gate::walked_cases;
 
 fn walked_wider(family: &Family) {
-    walked_as(family, Case::in_every_order, &[]);
-    walked_as(family, |case| case.widened().in_gate_orders(), &[]);
+    walked_group(family.name, family.cases);
+}
+
+/// `cases` as written under every order, then widened under the gate's.
+fn walked_group(name: &str, cases: fn() -> Vec<Case>) {
+    let every = cases().into_iter().map(Case::in_every_order).collect();
+    walked_cases(name, every, &[]);
+    let widened = cases()
+        .into_iter()
+        .map(|case| case.widened().in_gate_orders())
+        .collect();
+    walked_cases(&format!("{name}, widened"), widened, &[]);
 }
 
 #[test]
@@ -49,8 +61,14 @@ fn what_is_left_out() {
 
 #[test]
 #[ignore = "the wider walk: the offline deep-test lane runs it"]
-fn nesting() {
-    walked_wider(&families::NESTING);
+fn nesting_what_the_inner_solve_answers() {
+    walked_group("nesting", nesting::what_the_inner_solve_answers);
+}
+
+#[test]
+#[ignore = "the wider walk: the offline deep-test lane runs it"]
+fn nesting_how_deep_and_how_passed() {
+    walked_group("nesting", nesting::how_deep_and_how_passed);
 }
 
 #[test]
@@ -73,13 +91,29 @@ fn ranks() {
 
 #[test]
 #[ignore = "the wider walk: the offline deep-test lane runs it"]
-fn the_default() {
-    walked_wider(&families::DEFAULT);
+fn the_default_bounds() {
+    walked_group("default", default::bounds);
+}
+
+#[test]
+#[ignore = "the wider walk: the offline deep-test lane runs it"]
+fn the_default_what_ends_a_stretch() {
+    walked_group("default", default::what_ends_a_stretch);
+}
+
+#[test]
+#[ignore = "the wider walk: the offline deep-test lane runs it"]
+fn the_default_where_it_does_not_choose() {
+    walked_group("default", default::where_it_does_not_choose);
 }
 
 #[test]
 #[ignore = "the wider walk: the offline deep-test lane runs it"]
 fn the_sibling_s_designs() {
-    walked_as(&families::SHARED, Case::in_every_order, &[]);
+    let every = shared::cases()
+        .into_iter()
+        .map(Case::in_every_order)
+        .collect();
+    walked_cases("shared", every, &[]);
     walked_cases("shared, widened", shared::widened_cases(), &[]);
 }

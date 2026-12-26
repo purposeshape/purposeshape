@@ -73,8 +73,20 @@ pub const LONE_AT_AN_END: &[&str] = &[
 pub const TWO_LONE_AT_AN_END: &[&str] = &["two unknowns into one sub"];
 
 /// The designs that, widened, still have a lone fitting value at an end of
-/// a list.
-pub const LONE_AT_AN_END_WIDENED: &[&str] = &[];
+/// a list: `Design::widened` makes 10 and 40 mm into 10, 25, 40 and 55 mm
+/// (the step below 10 mm is not positive), and only 10 mm fits; for the
+/// last, each of its two unknowns.
+pub const LONE_AT_AN_END_WIDENED: &[&str] = &[
+    "a sub's argument, braces form",
+    "a sub's argument, call form, an expression",
+    "a structure value made inline",
+    "an auto written as a sub's argument",
+    "a writer's name read in a sub's braces",
+    "a named function of a value",
+    "a constructor wrapped in a named function",
+    "a function value making an instance",
+    "two unknowns into one sub",
+];
 
 /// The designs the gate judges here.
 pub fn cases() -> Vec<Case> {
