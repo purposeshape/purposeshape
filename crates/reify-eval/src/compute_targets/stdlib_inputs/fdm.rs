@@ -211,13 +211,17 @@ mod tests {
     use reify_core::{DiagnosticCode, DimensionVector};
     use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
     use reify_ir::{UnitVec3, Value};
+    use reify_test_support::stdlib_defaults::stdlib_default_instance;
 
     use super::super::test_support::{
-        as_printed_options, assert_one_coded_error, coupon_none, fdm_process, fdm_slice_options,
-        hand_built_material, with_field, without_field,
+        as_printed_options, assert_one_coded_error, assert_partitions_its_structure, coupon_none,
+        fdm_process, fdm_slice_options, hand_built_material, with_field, without_field,
     };
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
-    use super::{AsPrintedOptions, FdmProcess, FdmSliceOptions};
+    use super::{
+        AsPrintedOptions, FDM_SLICE_FDM_PROCESS_HONORED_SET, FDM_SLICE_OPTIONS_HONORED_SET,
+        FdmProcess, FdmSliceOptions, check_fdm_slice_inputs,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
 
@@ -699,5 +703,29 @@ mod tests {
             CouponOverride::decode(&coupon_with("ez", Value::Undef)),
             Err(at("FDMCouponOverride", "ez", DecodeFailure::Unresolved))
         );
+    }
+
+    // ── INV-PD-1: fdm::slice's C1 declarations ───────────────────────────────
+
+    #[test]
+    fn the_fdm_slice_process_declaration_partitions_fdm_process() {
+        assert_partitions_its_structure(&FDM_SLICE_FDM_PROCESS_HONORED_SET);
+    }
+
+    #[test]
+    fn the_fdm_slice_options_declaration_partitions_fdm_slice_options() {
+        assert_partitions_its_structure(&FDM_SLICE_OPTIONS_HONORED_SET);
+    }
+
+    /// The stdlib's own `FDMProcess()` and `FDMSliceOptions()` are silent:
+    /// every ignored and not-applicable param sits at its declared default.
+    #[test]
+    fn the_declared_slice_defaults_are_silent() {
+        let warnings = check_fdm_slice_inputs(
+            &stdlib_default_instance("FDMProcess"),
+            &stdlib_default_instance("FDMSliceOptions"),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

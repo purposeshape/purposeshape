@@ -1730,6 +1730,99 @@ mod tests {
         ));
     }
 
+    // ── INV-PD-1: fdm::slice's C1 declarations, checked after the decode ────
+
+    /// A `MaterialPropertyProvenance` citing `source`, text no stdlib default
+    /// carries.
+    fn provenance(source: &str) -> Value {
+        structure(
+            "MaterialPropertyProvenance",
+            vec![
+                ("source", Value::String(source.to_owned())),
+                ("reference", Value::String("a test reference".to_owned())),
+                ("notes", Value::String("a test note".to_owned())),
+            ],
+        )
+    }
+
+    /// `outcome` is the slicer-absent `Completed`: it still carries its
+    /// `FdmSlicerUnavailable` Info, and a Warning coded `ParamNotApplicable`
+    /// names `path`.
+    fn assert_completes_warning_not_applicable(outcome: &ComputeOutcome, path: &str) {
+        use reify_core::Severity;
+        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+            panic!(
+                "expected Completed with a not-applicable warning naming {path}, got {outcome:?}"
+            );
+        };
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Info
+                && d.code == Some(DiagnosticCode::FdmSlicerUnavailable)),
+            "the slicer-absent Info is kept: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Warning
+                && d.code == Some(DiagnosticCode::ParamNotApplicable)
+                && d.message.contains(path)),
+            "a ParamNotApplicable warning must name {path}: {diagnostics:?}"
+        );
+    }
+
+    /// `build_direction` is decoded but never applied: the STL is exported in
+    /// the body frame and PrusaSlicer slices along +Z. Off its default it
+    /// fails the slice naming its owner, whether or not a slicer is installed.
+    #[test]
+    fn a_build_direction_off_its_default_fails_naming_its_owner() {
+        let x = reify_test_support::values::direction_val(1.0, 0.0, 0.0);
+        let outcome = dispatch_without_a_slicer(with_field(fdm_process(), "build_direction", x));
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::ParamNotHonored,
+            "FDMProcess.build_direction",
+        );
+        assert!(
+            diagnostic.message.contains("#13007"),
+            "{:?}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn a_provenance_off_its_default_completes_with_a_not_applicable_warning() {
+        let process = with_field(
+            fdm_process(),
+            "layer_height_provenance",
+            provenance("a measured coupon"),
+        );
+        assert_completes_warning_not_applicable(
+            &dispatch_without_a_slicer(process),
+            "FDMProcess.layer_height_provenance",
+        );
+    }
+
+    #[test]
+    fn a_slice_target_fidelity_off_its_default_completes_with_a_not_applicable_warning() {
+        let options = with_field(fdm_slice_options(), "target_fidelity", Value::Int(1));
+        let outcome = fdm_slice_dispatch(
+            &[Value::Undef, fdm_process(), options],
+            &[],
+            None,
+            None,
+            &CancellationHandle::new(),
+        );
+        assert_completes_warning_not_applicable(&outcome, "FDMSliceOptions.target_fidelity");
+    }
+
+    /// The fixture's hand-built material is not the declared `ABS_Plastic()`:
+    /// its elastic constants shape no toolpath, so the slice warns.
+    #[test]
+    fn a_material_off_its_default_completes_with_a_not_applicable_warning() {
+        assert_completes_warning_not_applicable(
+            &dispatch_without_a_slicer(fdm_process()),
+            "FDMProcess.material",
+        );
+    }
+
     /// REVIEW-FIX (blocking issue 2/2, robustness_unit_mismatch): the STL
     /// PrusaSlicer consumes must carry MILLIMETRES, since the binary-STL
     /// convention is mm. A 0.01 m (= 10 mm) triangle must appear as ~10.0 in the
