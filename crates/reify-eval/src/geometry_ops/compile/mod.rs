@@ -252,9 +252,7 @@ pub(crate) fn compile_geometry_op_in(
                 (kind, args, env, diagnostics)
         }
         CompiledGeometryOp::Profile { kind, args } => {
-            profile::lookup_profile(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, args, env, diagnostics)
+            profile::compile_profile(kind, args, env, diagnostics)
         }
         // u_degree, v_degree) and constructs reify_ir::GeometryOp::NurbsSurface.
         CompiledGeometryOp::Surface { kind, args } => {
