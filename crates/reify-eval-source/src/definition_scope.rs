@@ -2,13 +2,15 @@
 //! template of the definition whose instance it reads, or from a purpose's
 //! own cells, and the templates the modules its names bind in see.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
+    CompilationScope, CompiledField, CompiledModule, CompiledPort, GuardedDeclGroup, ModuleEnvView,
+    ModuleEnvs, ModuleProvider, SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry,
+    ValueCellDecl,
 };
-use reify_core::{DefinitionName, SourceSpan, Type};
+use reify_core::{DefinitionName, ModulePath, SourceSpan, Type};
 
 use crate::module_context::{ModuleContext, SubTarget};
 use crate::structure_names;
@@ -26,11 +28,22 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// call names a trait there. For a member inherited from a trait, the
     /// conformer's module's instead (see [`Self::own`]).
     calls: &'t TraitContracts,
-    /// The path of the module whose contracts `calls` are, which keys a trait
-    /// instance call whose conformer the registry does not hold
-    /// (`CompilationScope::compiling_module`, PRD cross-module-lexical-scoping
-    /// C-I7).
-    calls_module: &'m reify_core::ModulePath,
+    /// The path of the module whose contracts `calls` are: the path of the
+    /// env these names are to the scope ([`ModuleEnvView::path`]), which
+    /// keys a trait instance call whose conformer the registry does not hold
+    /// (PRD cross-module-lexical-scoping C-I7). The scope's env is these
+    /// names themselves, not that module's `ModuleEnv`: the module's context
+    /// binds over the whole stdlib tier, where the env binds the existing
+    /// compile's effective prelude, so the context keeps its own bindings
+    /// until #11206, and the env is added here when a seam method first reads
+    /// one of its tables.
+    path: &'m ModulePath,
+    /// The module-environment provider of that module, which the scope
+    /// carries (`CompilationScope::provider`, C-E4): a [`TextProvider`],
+    /// which builds nothing until a lookup, boxed as the seam's trait object,
+    /// which keeps these names covariant where the provider, which memoises,
+    /// is not.
+    provider: Box<dyn ModuleProvider + 't>,
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
@@ -51,8 +64,9 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     bound: HashMap<String, SubTarget<'m>>,
     /// The templates of `bound`, as the compile scope takes them. A read
     /// through a sub walks this registry, so it holds the sub's own target, of
-    /// any kind; a call is lowered as a constructor only for a structure
-    /// entry.
+    /// any kind. It is also the scope's constructor view
+    /// (`CompilationScope::module`, C-E5); a call is lowered as a constructor
+    /// only for a structure entry.
     registry: HashMap<String, &'m TopologyTemplate>,
     /// The name each sub of `own` whose target resolves is registered under,
     /// by its span and name.
@@ -190,7 +204,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             own,
             units: text.unit_registry(),
             calls: text.trait_contracts(),
-            calls_module: text.path(),
+            path: text.path(),
+            provider: Box::new(TextProvider::of(text)),
             bounds: declaring.trait_contracts(),
             fields: text.fields(),
             meta: None,
@@ -216,7 +231,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
         let mut scope = match self.own {
             Own::Definition(own) => {
-                let mut scope = scope_over(own, &self.registry, &self.sub_keys, self.units);
+                let mut scope = scope_over(own, self);
                 register_fields(&mut scope, self.fields);
                 if let Some(meta) = self.meta {
                     scope.meta_entries = meta.clone();
@@ -229,10 +244,9 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
                 name,
                 cells,
                 traits,
-            } => purpose_scope_over(name, cells, traits, &self.registry, self.units),
+            } => purpose_scope_over(name, cells, traits, self),
         };
         self.calls.apply_calls(&mut scope);
-        scope.set_compiling_module(self.calls_module);
         scope
     }
 
@@ -257,11 +271,57 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     }
 
     /// The definition a constructor call of `written`, compiled in
-    /// [`Self::scope`], makes an instance of.
+    /// [`Self::scope`], makes an instance of: it reads the same bindings as
+    /// the scope's constructor view.
     pub(crate) fn constructed(&self, written: &str) -> Option<DefinitionName> {
         self.bound
             .get(written)
             .map(|definition| definition.name.clone())
+    }
+}
+
+/// The env a unit's scope carries: its text module's path, and the unit's
+/// own bindings as its constructor view and member-walk registry, so every
+/// call the scope lowers as a constructor names a definition the unit binds.
+impl ModuleEnvView for DefinitionNames<'_, '_> {
+    fn path(&self) -> &ModulePath {
+        self.path
+    }
+
+    fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
+        self.registry.get(name).copied()
+    }
+
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
+        Some(&self.registry)
+    }
+}
+
+/// The module-environment provider a unit's scope carries (C-E4): the
+/// modules its text module's compile was handed
+/// ([`ModuleContext::provider`]), built on the first lookup. No scope looks a
+/// module up until the type-directed lookups of #11339 and #11485 land, so
+/// until then a unit builds none.
+struct TextProvider<'t, 'm> {
+    text: &'t ModuleContext<'m>,
+    built: OnceCell<ModuleEnvs<'m>>,
+}
+
+impl<'t, 'm> TextProvider<'t, 'm> {
+    /// The provider of `text`'s compile, not built yet.
+    fn of(text: &'t ModuleContext<'m>) -> Self {
+        Self {
+            text,
+            built: OnceCell::new(),
+        }
+    }
+}
+
+impl ModuleProvider for TextProvider<'_, '_> {
+    fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule> {
+        self.built
+            .get_or_init(|| self.text.provider())
+            .compiled_module(path)
     }
 }
 
@@ -459,20 +519,18 @@ fn register_fields(scope: &mut CompilationScope<'_>, fields: &[&CompiledField]) 
     }
 }
 
-/// The scope the expressions of the purpose `name` compile in, over
-/// `registry` and `units`, before its trait contracts are applied: `cells`
-/// registered as its own, and `traits`' member types. A purpose is no
-/// entity: nothing in it is `self` (PRD D10(e)).
+/// The scope the expressions of the purpose `name` compile in, over `names`
+/// (its env, registry, units and provider), before its trait contracts are
+/// applied: `cells` registered as its own, and `traits`' member types. A
+/// purpose is no entity: nothing in it is `self` (PRD D10(e)).
 fn purpose_scope_over<'u>(
     name: &str,
     cells: &[(String, Type)],
     traits: &[(String, HashMap<String, Type>)],
-    registry: &'u HashMap<String, &'u TopologyTemplate>,
-    units: &'u UnitRegistry,
+    names: &'u DefinitionNames<'_, '_>,
 ) -> CompilationScope<'u> {
-    let mut scope = CompilationScope::new(name);
-    scope.set_template_registry(registry);
-    scope.set_unit_registry(units);
+    let mut scope = CompilationScope::new(name, names, &*names.provider);
+    scope.set_unit_registry(names.units);
     for (cell, ty) in cells {
         scope.register(cell, ty.clone());
     }
@@ -480,19 +538,18 @@ fn purpose_scope_over<'u>(
     scope
 }
 
-/// The scope the expressions of `own` compile in, over `registry` and
-/// `units`, before its trait contracts are applied; each sub's target is
-/// registered under its name in `sub_keys`.
+/// The scope the expressions of `own` compile in, over `names` (its env,
+/// registry, units and provider), before its trait contracts are applied;
+/// each sub's target is registered under its name in `names`' sub keys.
 fn scope_over<'u>(
     own: &'u TopologyTemplate,
-    registry: &'u HashMap<String, &'u TopologyTemplate>,
-    sub_keys: &HashMap<(SourceSpan, String), String>,
-    units: &'u UnitRegistry,
+    names: &'u DefinitionNames<'_, '_>,
 ) -> CompilationScope<'u> {
-    let mut scope = CompilationScope::new(&own.name);
+    let registry: &'u HashMap<String, &'u TopologyTemplate> = &names.registry;
+    let sub_keys = &names.sub_keys;
+    let mut scope = CompilationScope::new(&own.name, names, &*names.provider);
     scope.is_entity_scope = true;
-    scope.set_template_registry(registry);
-    scope.set_unit_registry(units);
+    scope.set_unit_registry(names.units);
     for member in registered(own) {
         match member {
             Registered::Cell(cell) => scope.register(&cell.id.member, cell.cell_type.clone()),
@@ -571,4 +628,41 @@ fn member_types(child: &TopologyTemplate) -> BTreeMap<String, Type> {
         .filter(|c| !c.id.member.starts_with("__"))
         .map(|c| (c.id.member.clone(), c.cell_type.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::ModulePath;
+
+    use super::TextProvider;
+    use crate::module_context::ModuleContext;
+    use reify_compiler::ModuleProvider;
+
+    /// A unit's provider is built on its first lookup, not with the unit,
+    /// and then answers for the modules its text module's compile was handed.
+    #[test]
+    fn a_units_provider_is_built_on_its_first_lookup() {
+        let lib_parsed = reify_syntax::parse("pub structure def L { }", ModulePath::single("lib"));
+        let lib = reify_compiler::compile(&lib_parsed);
+        let source = "structure def Main { }";
+        let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+        let compiled = reify_compiler::compile_with_prelude(&parsed, std::slice::from_ref(&lib));
+        let context = ModuleContext::new(None, source, &parsed, &compiled, vec![&lib], &[&lib]);
+
+        let provider = TextProvider::of(&context);
+        assert!(
+            provider.built.get().is_none(),
+            "a unit no lookup reaches builds no provider"
+        );
+        let held = provider
+            .compiled_module(&lib.path)
+            .expect("the provider holds the module the compile was handed");
+        assert!(std::ptr::eq(held, &lib));
+        assert!(provider.built.get().is_some(), "the first lookup builds it");
+        assert!(
+            provider
+                .compiled_module(&ModulePath::single("absent"))
+                .is_none()
+        );
+    }
 }

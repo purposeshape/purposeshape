@@ -227,6 +227,7 @@ pub(crate) fn check_trait_conformance(
         calls,
         rctx,
         module,
+        scope.provider,
         &structure_fn_sigs,
         diagnostics,
         assoc_fns_out,

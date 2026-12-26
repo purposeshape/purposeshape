@@ -24,7 +24,7 @@ fn make_test_group(name: &str) -> GuardedDeclGroup {
 
 #[test]
 fn register_match_arm_group_stores_in_dedicated_map() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     let group = make_test_group("head");
     scope.register_match_arm_group("head", group.clone());
     let retrieved = scope.resolve_match_arm_group("head");
@@ -38,7 +38,7 @@ fn register_match_arm_group_stores_in_dedicated_map() {
 
 #[test]
 fn register_match_arm_group_does_not_pollute_names_map() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     let group = make_test_group("head");
     scope.register_match_arm_group("head", group);
     assert!(
@@ -53,7 +53,7 @@ fn register_match_arm_group_does_not_pollute_names_map() {
 
 #[test]
 fn resolve_match_arm_group_returns_none_for_unknown_name() {
-    let scope = CompilationScope::new("TestEntity");
+    let scope = CompilationScope::unbound("TestEntity");
     assert!(
         scope.resolve_match_arm_group("nonexistent").is_none(),
         "resolve_match_arm_group must return None for an unknown name"
@@ -62,7 +62,7 @@ fn resolve_match_arm_group_returns_none_for_unknown_name() {
 
 #[test]
 fn register_if_absent_does_not_overwrite() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
 
     // Vacant case: register_if_absent should insert and return None.
     let inserted = scope.register_if_absent("y", Type::Bool);
@@ -103,7 +103,7 @@ fn register_if_absent_does_not_overwrite() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "duplicate cluster registration for")]
 fn register_match_arm_group_panics_on_duplicate_in_debug_builds() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.register_match_arm_group("head", make_test_group("head"));
     // Second call with same name must panic via debug_assert!.
     scope.register_match_arm_group("head", make_test_group("head"));
@@ -115,7 +115,7 @@ fn register_match_arm_group_panics_on_duplicate_in_debug_builds() {
 /// geometry-producing let binding or geometry param on the child template).
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_when_member_is_realization() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members(
         "bolt",
         "Bolt",
@@ -134,7 +134,7 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_when_member
 /// but no resolved members (parent compiled before child).
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_for_forward_declared_sub() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members("bolt", "Bolt", None);
     assert!(
         scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "body"),
@@ -150,7 +150,7 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_for_forward
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wins_scalars_do_not()
 {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members(
         "bolt",
         "Bolt",
@@ -183,7 +183,7 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wi
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_member_is_unknown_on_populated_sub()
  {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members(
         "bolt",
         "Bolt",
@@ -202,7 +202,7 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_membe
 /// Returns false when the sub is not registered at all (unknown sub name).
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_for_unknown_sub() {
-    let scope = CompilationScope::new("TestEntity");
+    let scope = CompilationScope::unbound("TestEntity");
     // No sub record at all.
     assert!(
         !scope.sub_member_is_cross_sub_geometry_or_forward_declared("missing", "anything"),
@@ -255,7 +255,7 @@ fn names(items: &[&str]) -> BTreeSet<String> {
 /// its structure name and nothing else.
 #[test]
 fn sub_recorded_without_a_child_is_forward_declared_and_answers_only_its_structure_name() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members("bolt", "Bolt", None);
 
     let facts = scope.sub_facts("bolt").expect("a recorded sub has facts");
@@ -273,7 +273,7 @@ fn sub_recorded_without_a_child_is_forward_declared_and_answers_only_its_structu
 /// realization from a value member, and records no ports.
 #[test]
 fn sub_recorded_with_members_answers_member_types_and_realizations_but_no_ports() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members(
         "bolt",
         "Bolt",
@@ -294,7 +294,7 @@ fn sub_recorded_with_members_answers_member_types_and_realizations_but_no_ports(
 /// (c) A name nothing recorded answers nothing.
 #[test]
 fn unrecorded_sub_and_structure_names_answer_none() {
-    let scope = CompilationScope::new("TestEntity");
+    let scope = CompilationScope::unbound("TestEntity");
     assert!(scope.sub_facts("missing").is_none());
     assert!(scope.structure_trait_bounds("Nope").is_none());
     assert!(scope.structure_assoc_fn_keys("Nope").is_none());
@@ -304,7 +304,7 @@ fn unrecorded_sub_and_structure_names_answer_none() {
 /// unresolved one never erases facts an earlier resolved one recorded.
 #[test]
 fn later_unresolved_declaration_renames_the_structure_and_keeps_resolved_facts() {
-    let mut scope = CompilationScope::new("TestEntity");
+    let mut scope = CompilationScope::unbound("TestEntity");
     scope.record_sub_members(
         "bolt",
         "Bolt",
@@ -334,12 +334,12 @@ fn later_resolved_declaration_replaces_member_and_port_facts_wholesale() {
     let inner = template(&module, "Inner");
     let resolve = |n: &str| module.templates.iter().find(|t| t.name == n);
 
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_sub("s", "Leaf", Some(leaf), resolve);
     scope.record_sub("s", "Inner", Some(inner), resolve);
 
     // What `Inner` alone answers: the replaced record must match it exactly.
-    let mut only_inner = CompilationScope::new("Asm");
+    let mut only_inner = CompilationScope::unbound("Asm");
     only_inner.record_sub("s", "Inner", Some(inner), resolve);
     let expected = only_inner.sub_facts("s").expect("a recorded sub has facts");
 
@@ -378,7 +378,7 @@ fn later_resolved_declaration_replaces_member_and_port_facts_wholesale() {
 fn later_member_only_declaration_replaces_members_and_keeps_recorded_ports() {
     let module = compile_fixture(ARM_LEAVES_SRC);
     let in_leaf = template(&module, "InLeaf");
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_sub("s", "InLeaf", Some(in_leaf), |n| {
         module.templates.iter().find(|t| t.name == n)
     });
@@ -438,7 +438,7 @@ structure def Leaf : Shape {
 fn record_sub_from_a_resolved_child_records_every_plain_sub_fact() {
     let module = compile_fixture(LEAF_SRC);
     let leaf = template(&module, "Leaf");
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_sub("leaf", "Leaf", Some(leaf), |n| {
         module.templates.iter().find(|t| t.name == n)
     });
@@ -497,7 +497,7 @@ fn record_sub_from_a_resolved_child_records_every_plain_sub_fact() {
 #[test]
 fn record_sub_without_a_child_is_forward_declared_with_no_ports_and_no_structure_facts() {
     let module = compile_fixture(LEAF_SRC);
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_sub("late", "Late", None, |n| {
         module.templates.iter().find(|t| t.name == n)
     });
@@ -542,7 +542,7 @@ fn cluster_keeps_agreed_ports_unions_declared_names_and_takes_the_last_arm_membe
     let module = compile_fixture(ARM_LEAVES_SRC);
     let in_leaf = template(&module, "InLeaf");
     let agree_leaf = template(&module, "AgreeLeaf");
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
         &[
@@ -570,7 +570,7 @@ fn cluster_keeps_agreed_ports_unions_declared_names_and_takes_the_last_arm_membe
 #[test]
 fn cluster_drops_a_port_whose_direction_the_arms_disagree_on() {
     let module = compile_fixture(ARM_LEAVES_SRC);
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
         &[
@@ -596,7 +596,7 @@ fn cluster_drops_a_port_whose_direction_the_arms_disagree_on() {
 fn cluster_with_an_unresolvable_arm_has_empty_ports_unknown_names_and_last_resolved_members() {
     let module = compile_fixture(ARM_LEAVES_SRC);
     let in_leaf = template(&module, "InLeaf");
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
         &[arm("InLeaf", Some(in_leaf)), arm("Later", None)],
@@ -614,7 +614,7 @@ fn cluster_with_an_unresolvable_arm_has_empty_ports_unknown_names_and_last_resol
 /// answers a present, empty port map.
 #[test]
 fn cluster_with_no_resolvable_arm_is_forward_declared_with_present_empty_ports() {
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(Some("s"), &[arm("Early", None), arm("Later", None)]);
 
     let facts = scope.sub_facts("s").expect("the cluster's sub has facts");
@@ -628,7 +628,7 @@ fn cluster_with_no_resolvable_arm_is_forward_declared_with_present_empty_ports()
 #[test]
 fn cluster_with_a_non_sub_arm_has_empty_ports_and_unknown_names() {
     let module = compile_fixture(ARM_LEAVES_SRC);
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
         &[arm("InLeaf", Some(template(&module, "InLeaf"))), None],
@@ -645,7 +645,7 @@ fn cluster_with_a_non_sub_arm_has_empty_ports_and_unknown_names() {
 fn cluster_without_a_logical_name_records_arm_members_but_no_ports() {
     let module = compile_fixture(ARM_LEAVES_SRC);
     let in_leaf = template(&module, "InLeaf");
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(None, &[arm("InLeaf", Some(in_leaf))]);
 
     let facts = scope.sub_facts("s").expect("the arm's sub has facts");
@@ -660,7 +660,7 @@ fn cluster_records_structure_facts_for_every_resolved_arm_only() {
     let module = compile_fixture(ARM_LEAVES_SRC);
     let in_leaf = template(&module, "InLeaf");
     let out_leaf = template(&module, "OutLeaf");
-    let mut scope = CompilationScope::new("Asm");
+    let mut scope = CompilationScope::unbound("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
         &[
@@ -682,4 +682,89 @@ fn cluster_records_structure_facts_for_every_resolved_arm_only() {
     assert!(scope.structure_assoc_fn_keys("OutLeaf").is_some());
     assert!(scope.structure_trait_bounds("Later").is_none());
     assert!(scope.structure_assoc_fn_keys("Later").is_none());
+}
+
+// ── The module env and provider every scope carries (#11488) ─────────────
+
+/// A scope built over a real module env and a provider reports the env's path
+/// and the provider's modules, and a clone (the lambda / quantifier /
+/// match-arm derivation) reports the same.
+#[test]
+fn a_scope_carries_its_module_env_and_provider() {
+    use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
+    use crate::compile_builder::test_support::parse_at;
+
+    let lib = crate::compile(&parse_at("lib", "pub structure def Gear { }"));
+    let main = crate::compile_with_prelude(
+        &parse_at("main", "structure def Widget { }"),
+        std::slice::from_ref(&lib),
+    );
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&main), &[&lib]);
+    let envs = ModuleEnvs::of_graph([&lib]);
+
+    let scope = CompilationScope::new("E", &env, &envs);
+    assert_eq!(scope.module.path(), &main.path);
+    let held = scope
+        .provider
+        .compiled_module(&lib.path)
+        .expect("the scope's provider holds lib");
+    assert!(std::ptr::eq(held, &lib));
+
+    let derived = scope.clone();
+    assert_eq!(derived.module.path(), &main.path);
+    let held = derived
+        .provider
+        .compiled_module(&lib.path)
+        .expect("a derived scope keeps the provider");
+    assert!(std::ptr::eq(held, &lib));
+    assert!(
+        derived.module.constructor("Widget").is_some(),
+        "a derived scope keeps the env"
+    );
+}
+
+/// A scope's member-walk registry is its env's: over a real env, the very
+/// map of the env's ctor view, which holds the env's own templates of every
+/// kind; over the empty env, none. Every writer therefore hands one env, and
+/// the constructor role and the member walk cannot read different maps.
+#[test]
+fn a_scopes_member_walk_registry_is_its_envs() {
+    use super::module_env_view::{EmptyModuleEnv, NoModules};
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+    use crate::compile_builder::test_support::parse_at;
+
+    let main = crate::compile(&parse_at(
+        "main",
+        "structure def Widget { }\noccurrence def Run { }",
+    ));
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&main), &[]);
+    let scope = CompilationScope::new("E", &env, &NoModules);
+    let registry = scope
+        .template_registry
+        .expect("a scope over a real env walks members through its ctor view");
+    assert!(std::ptr::eq(registry, env.ctor_view()));
+    assert!(
+        registry.contains_key("Widget") && registry.contains_key("Run"),
+        "NON-VACUITY: the registry holds the env's own structure and occurrence: {:?}",
+        registry.keys().collect::<Vec<_>>()
+    );
+
+    let empty = EmptyModuleEnv::at(&main.path);
+    let scope = CompilationScope::new("E", &empty, &NoModules);
+    assert!(scope.template_registry.is_none());
+}
+
+/// A scope over the empty env names its module and binds no constructor.
+#[test]
+fn a_scope_over_an_empty_env_binds_no_constructor() {
+    use super::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let p = reify_core::ModulePath::single("m");
+    let empty = EmptyModuleEnv::at(&p);
+    let scope = CompilationScope::new("E", &empty, &NoModules);
+    assert_eq!(scope.module.path(), &p);
+    for name in ["Widget", "Material", "E"] {
+        assert!(scope.module.constructor(name).is_none());
+    }
+    assert!(scope.provider.compiled_module(&p).is_none());
 }

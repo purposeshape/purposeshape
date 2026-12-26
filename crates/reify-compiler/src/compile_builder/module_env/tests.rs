@@ -14,6 +14,7 @@ use reify_core::{DiagnosticCode, Severity, SourceSpan};
 
 use super::{ModuleEnv, ModuleEnvs, OwnDefinitions, Unavailable};
 use crate::name_env::Origin;
+use crate::scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider, NoModules};
 use crate::types::{CompiledModule, EntityKind, Foreign};
 
 fn path(dotted: &str) -> ModulePath {
@@ -420,8 +421,13 @@ fn a_tier_env_binds_only_the_tier() {
         Some(&DefRef::new(f.parts.path.clone(), "S"))
     );
 
-    // A growing local slice overlays the tier's ctor view.
-    let over = env.tier_ctor_view_over(&f.main.templates);
+    // An in-progress env, the templates compiled so far over the tier,
+    // overlays them on the tier's ctor view.
+    let in_progress = ModuleEnv::of(
+        OwnDefinitions::none(&f.main.path).with_templates(&f.main.templates),
+        env.tier(),
+    );
+    let over = in_progress.ctor_view();
     assert!(std::ptr::eq(over["L"], &f.main.templates[0]));
     assert_eq!(over["S"].module, f.parts.path);
 }
@@ -654,4 +660,158 @@ fn a_provider_missing_a_prelude_module_panics_naming_the_invariant() {
     assert!(parsed.errors.is_empty(), "fixture: {:?}", parsed.errors);
     let envs = ModuleEnvs::of_slice(&[&f.std_lo], None);
     let _ = crate::compile_with_prelude_refs(&parsed, &f.tier(), None, &envs);
+}
+
+// ---- The scope's seams (#11488): ModuleEnvView and ModuleProvider ----
+
+const SEAM_PRELUDE: &str = "\
+pub structure def Gear { }
+";
+
+const SEAM_MAIN: &str = "\
+structure def Widget { }
+occurrence def Run { }
+";
+
+/// A module defining `Widget` (a structure) and `Run` (an occurrence),
+/// compiled against a prelude module defining `Gear`.
+fn seam_fixture() -> (CompiledModule, CompiledModule) {
+    let prelude = compile_at("gears", SEAM_PRELUDE, &[]);
+    let main = compile_at("main", SEAM_MAIN, std::slice::from_ref(&prelude));
+    (main, prelude)
+}
+
+/// Read through the seam, an env reports its own path and binds each name to
+/// the template its constructor view binds, of any kind.
+#[test]
+fn module_env_view_path_and_constructor_agree_with_the_env() {
+    let (main, prelude) = seam_fixture();
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&main), &[&prelude]);
+    let view: &dyn ModuleEnvView = &env;
+
+    assert_eq!(view.path(), env.module());
+    assert_eq!(view.path(), &main.path);
+
+    for name in ["Widget", "Gear"] {
+        let through_seam = view
+            .constructor(name)
+            .unwrap_or_else(|| panic!("the seam binds {name}"));
+        assert_eq!(
+            through_seam.def_ref(),
+            env.ctor_view()[name].def_ref(),
+            "the seam binds {name} to the env's ctor-view template"
+        );
+    }
+    assert_eq!(
+        view.constructor("Gear").unwrap().module,
+        prelude.path,
+        "NON-VACUITY: Gear comes from the tier"
+    );
+
+    let run = view
+        .constructor("Run")
+        .expect("the seam does not filter by kind");
+    assert_eq!(run.entity_kind, EntityKind::Occurrence);
+    assert_eq!(run.def_ref(), DefRef::new(main.path.clone(), "Run"));
+
+    assert!(view.constructor("Nope").is_none());
+}
+
+/// The constructor view of an env, by name, as the template each name binds.
+fn ctor_view_refs(env: &ModuleEnv<'_>) -> std::collections::BTreeMap<String, DefRef> {
+    env.ctor_view()
+        .iter()
+        .map(|(name, template)| (name.clone(), template.def_ref()))
+        .collect()
+}
+
+/// An env that reuses a tier env's tier constructor view reads that very
+/// table and builds none of its own, and binds the constructor view an env
+/// over the same definitions and tier builds alone: the in-progress env of an
+/// entity or fn body costs one overlay, not a bind of every tier template.
+#[test]
+fn an_env_reusing_a_tier_envs_ctor_view_binds_as_one_built_alone() {
+    let (main, prelude) = seam_fixture();
+    let tier = [&prelude];
+    let tier_env = ModuleEnv::of(OwnDefinitions::none(&main.path), &tier);
+    let own = OwnDefinitions::none(&main.path).with_templates(&main.templates);
+
+    let reusing = ModuleEnv::of(own, tier_env.tier()).reusing_tier_ctor_view(&tier_env);
+    let alone = ModuleEnv::of(own, &tier);
+
+    assert!(
+        std::ptr::eq(reusing.tier_ctor_view(), tier_env.tier_ctor_view()),
+        "the reusing env reads the tier env's own table"
+    );
+    assert!(
+        reusing.tier_ctor_view.get().is_none(),
+        "the reusing env builds no tier view of its own"
+    );
+    assert_eq!(ctor_view_refs(&reusing), ctor_view_refs(&alone));
+    assert!(
+        ctor_view_refs(&reusing).contains_key("Widget")
+            && ctor_view_refs(&reusing).contains_key("Gear"),
+        "NON-VACUITY: the view holds an own template and a tier one: {:?}",
+        ctor_view_refs(&reusing)
+    );
+}
+
+/// The empty env binds its path and no constructor, not even one a real
+/// module's ctor view binds.
+#[test]
+fn empty_module_env_binds_no_constructor() {
+    let (main, prelude) = seam_fixture();
+    let real = ModuleEnv::of(OwnDefinitions::compiled(&main), &[&prelude]);
+    assert!(
+        real.ctor_view().contains_key("Widget"),
+        "NON-VACUITY: a real env binds Widget"
+    );
+
+    let p = path("some.module");
+    let empty = EmptyModuleEnv::at(&p);
+    let view: &dyn ModuleEnvView = &empty;
+    assert_eq!(view.path(), &p);
+    for name in ["Widget", "Gear", "Run", "Nope"] {
+        assert!(
+            view.constructor(name).is_none(),
+            "the empty env binds no constructor, got one for {name}"
+        );
+    }
+}
+
+/// A provider answers for the modules it holds, std fallback included; the
+/// provider of a scope compiled outside a program holds none.
+#[test]
+fn module_envs_is_a_module_provider() {
+    let chain = Chain::new();
+    let envs = ModuleEnvs::of_graph([&chain.deep, &chain.lib]);
+    let provider: &dyn ModuleProvider = &envs;
+
+    let lib = provider
+        .compiled_module(&chain.lib.path)
+        .expect("the provider holds lib");
+    assert!(std::ptr::eq(lib, &chain.lib));
+    let deep = provider
+        .compiled_module(&chain.deep.path)
+        .expect("the provider holds deep");
+    assert!(std::ptr::eq(deep, &chain.deep));
+    assert!(provider.compiled_module(&path("absent")).is_none());
+
+    let with_std = ModuleEnvs::of_slice(&[], Some(crate::stdlib_loader::load_stdlib));
+    let std_units = path("std.units");
+    let through_seam = (&with_std as &dyn ModuleProvider)
+        .compiled_module(&std_units)
+        .expect("the std fallback answers for std.units");
+    assert_eq!(through_seam.path, std_units);
+    assert!(std::ptr::eq(
+        through_seam,
+        with_std
+            .module(&std_units)
+            .expect("ModuleEnvs::module agrees"),
+    ));
+
+    let none: &dyn ModuleProvider = &NoModules;
+    for p in [&chain.lib.path, &chain.deep.path, &std_units] {
+        assert!(none.compiled_module(p).is_none());
+    }
 }

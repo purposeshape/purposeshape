@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::compile_builder::module_env::ModuleEnv;
 use crate::conformance::ObligationProvenance;
+use crate::scope::module_env_view::ModuleProvider;
 use crate::types::{TopologyTemplate, find_template};
 
 /// The prelude-derived lookup tables `compile_entity` threads through the
@@ -21,9 +22,9 @@ use crate::types::{TopologyTemplate, find_template};
 /// an already 20+-argument signature a future call site could transpose them
 /// and the compiler could not catch it — and the resulting bug (the
 /// Structure-filtered view used for sub targets) is exactly the one task #5867
-/// fixed. Both are now read by name off [`Self::tier_env`]
-/// ([`ModuleEnv::tier_ctor_view_over`], [`ModuleEnv::sub_target_view`]), so
-/// that transposition stays unspellable.
+/// fixed. Both are now read by name off envs over [`Self::tier_env`]'s tier
+/// (an entity env's [`ModuleEnv::ctor_view`], [`ModuleEnv::sub_target_view`]),
+/// so that transposition stays unspellable.
 ///
 /// `'r` is the borrow of the phase-local tables. `'e` is the tier env's, and
 /// the obligation provenance's, which reads the env's tables: an env builds
@@ -31,15 +32,18 @@ use crate::types::{TopologyTemplate, find_template};
 /// pin `'r`.
 pub(crate) struct PreludeRegistries<'r, 'e> {
     /// The compile's tier env, the env over no own definition. CONSTRUCTOR
-    /// lowering reads its ctor view overlaid by the templates compiled so far
-    /// ([`ModuleEnv::tier_ctor_view_over`]): the `EntityKind::Structure`-FILTERED
-    /// view of the prelude, because only `structure def`s are constructible via
+    /// lowering reads the ctor view of an env over its tier and the templates
+    /// compiled so far (`compile_entity`'s entity env, [`ModuleEnv::ctor_view`]):
+    /// the `EntityKind::Structure`-FILTERED view of the prelude, because only `structure def`s are constructible via
     /// `Foo()` (task 3540 / esc-3540-177 RULING 1). SUB-TARGET resolution
     /// reads its sub-target view ([`ModuleEnv::sub_target_view`]), each name
     /// bound by [`crate::name_env`] (NS-P1) and UNFILTERED by `EntityKind`,
     /// because a sub target may be an occurrence (`sub o = STLOutput(…)`),
     /// only via [`resolve_sub_target_template`].
     pub(crate) tier_env: &'e ModuleEnv<'e>,
+    /// The compile's module-environment provider, which each entity scope
+    /// carries (`CompilationScope::provider`).
+    pub(crate) provider: &'r dyn ModuleProvider,
     /// Entity names THIS module declares itself (local only — never seeded
     /// from the prelude). Suppresses the prelude fallback for a name the
     /// module owns; see property 1 of [`resolve_sub_target_template`].

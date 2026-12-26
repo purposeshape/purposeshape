@@ -88,7 +88,7 @@ use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_args;
 use crate::type_resolution::{EnumTable, resolve_type_name};
 use crate::type_unification::unify;
-use crate::types::{EntityKind, ValueCellDecl, ValueCellKind, Visibility};
+use crate::types::{ValueCellDecl, ValueCellKind, Visibility};
 use crate::units::{
     UnitResolveError, resolve_unit_expr, unit_resolve_error_to_diagnostic, unit_to_scalar,
 };
@@ -642,10 +642,11 @@ pub(crate) fn instance_assoc_fn_symbol(conformer: &str, trait_name: &str, method
 /// `fn_ref()` renamed to `symbol`: module and params (with `self`) are then
 /// exactly those of the function the post-entity registration pass pushes
 /// (`phase_register_instance_assoc_fns`, a clone of that same function). Else it
-/// is `(compiling module, symbol)` with `[StructureRef(conformer)] ++ params`:
-/// right for a local conformer the registry does not hold yet, and a recorded
-/// miss at evaluation for a receiver two imports away until #11485. `None`
-/// when neither the registry nor the scope's `compiling_module` names one.
+/// is `(the scope's module, symbol)` with `[StructureRef(conformer)] ++ params`,
+/// the module being the one the scope's env names
+/// ([`CompilationScope::module`]): right for a local conformer the registry
+/// does not hold yet, and a recorded miss at evaluation for a receiver two
+/// imports away until #11485.
 fn instance_call_key(
     scope: &CompilationScope<'_>,
     conformer: &str,
@@ -653,7 +654,7 @@ fn instance_call_key(
     method: &str,
     symbol: &str,
     candidate_params: &[Type],
-) -> Option<reify_ir::FnRef> {
+) -> reify_ir::FnRef {
     let registered = scope
         .template_registry
         .and_then(|registry| registry.get(conformer))
@@ -671,16 +672,15 @@ fn instance_call_key(
     if let Some(af) = registered {
         let mut key = af.function.fn_ref();
         key.def.name = symbol.to_string();
-        return Some(key);
+        return key;
     }
-    let module = scope.compiling_module?;
     let params = std::iter::once(Type::StructureRef(conformer.to_string()))
         .chain(candidate_params.iter().cloned())
         .collect();
-    Some(reify_ir::FnRef::new(
-        reify_core::DefRef::new(module.clone(), symbol),
+    reify_ir::FnRef::new(
+        reify_core::DefRef::new(scope.module.path().clone(), symbol),
         params,
-    ))
+    )
 }
 
 /// Build a `CompiledExpr` for a `UserFunctionCall` node whose callee is the
@@ -1768,8 +1768,8 @@ fn compile_expr_guarded_with_expected_inner(
         reify_ast::ExprKind::FunctionCall { name, args, arg_names } => {
             // ── task 5494: same-module structure declared BELOW this fn ─────
             //
-            // Checked before ANY `scope.template_registry` read: a structure
-            // declared below is absent from the registry, so a later read would
+            // Checked before ANY constructor-role read: a structure declared
+            // below is absent from the scope's env, so a later read would
             // misclassify the ctor (the `auto`-arg gate below), or fall through
             // to the zero-arg return-type fallback, which merely WARNS and
             // lowers a generic `FunctionCall` returning `Real` instead of `Foo`.
@@ -1801,11 +1801,7 @@ fn compile_expr_guarded_with_expected_inner(
             // in `args` at this arm necessarily came from a named arg.  Scanning raw AST
             // args before any compilation avoids wasted effort on poisoned subtrees.
             // Only the first offending arg is reported (anti-cascade; task-448/1912/1921).
-            let is_structure_ctor = scope
-                .template_registry
-                .and_then(|r| r.get(name.as_str()))
-                .map(|t| t.entity_kind == EntityKind::Structure)
-                .unwrap_or(false);
+            let is_structure_ctor = scope.constructor(name).is_some();
             if !is_structure_ctor
                 && let Some(poison) = reject_auto_in_arg_list(
                     args,
@@ -2308,7 +2304,8 @@ fn compile_expr_guarded_with_expected_inner(
 
             // ── task 3540 (SIR-α): structure-instance ctor lowering ─────────
             // When the callee name resolves to a `structure def`
-            // `TopologyTemplate` in `scope.template_registry`, emit a
+            // `TopologyTemplate` through the scope's constructor role
+            // (`CompilationScope::constructor`), emit a
             // `StructureInstanceCtor` instead of a stdlib `FunctionCall`
             // (precedence over `eval_builtin` — design-decision-2). Identity
             // is `(type_name, version)`; `type_id` is a baked
@@ -2318,10 +2315,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (esc-3540-176 / RULING 3). Positional args bind to the
             // template's `Param` cells in declaration order; uncovered params
             // contribute their `default_expr`.
-            if let Some(registry) = scope.template_registry
-                && let Some(template) = registry.get(name.as_str())
-                && template.entity_kind == EntityKind::Structure
-            {
+            if let Some(template) = scope.constructor(name.as_str()) {
                 // The source-unit mode binds over the declared parameters, view
                 // (b) below, so an argument for an `auto` parameter reaches the
                 // instance request instead of a lenient `__arg{i}` slot.
@@ -6096,25 +6090,14 @@ fn compile_expr_guarded_with_expected_inner(
             //     the compiled object prepended as the bound `self` argument. The
             //     symbol is the sole source of truth shared with the registration
             //     pass. The callee key is the registered function's (C-I7).
-            let Some(callee) = instance_call_key(
+            let callee = instance_call_key(
                 scope,
                 &conformer,
                 trait_name,
                 method,
                 &symbol,
                 &candidate_params,
-            ) else {
-                return make_poison_literal(
-                    diagnostics,
-                    Diagnostic::error(format!(
-                        "internal compiler error: cannot name the module of '{}' for the \
-                         instance call of '{}::{}' on '{}'",
-                        symbol, trait_name, method, conformer
-                    ))
-                    .with_code(DiagnosticCode::UnboundCallee)
-                    .with_label(DiagnosticLabel::new(expr.span, "callee module unknown")),
-                );
-            };
+            );
             let mut call_args = Vec::with_capacity(compiled_args.len() + 1);
             call_args.push(compiled_object);
             call_args.extend(compiled_args);

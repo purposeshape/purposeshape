@@ -916,6 +916,9 @@ pub(super) fn check_phase_resolve_assoc_fns(
     rctx: &ResolutionCtx,
     // The conformer's module, which each compiled assoc fn records (C-I4).
     module: &reify_core::ModulePath,
+    // The provider the conformer's entity scope carries, which each assoc fn
+    // scope carries too.
+    provider: &dyn crate::scope::module_env_view::ModuleProvider,
     // Exact-match signatures of the structure's own `fn` members (built by
     // `collect_structure_assoc_fn_sigs`, shared with phase 5). Consulted before
     // pushing a required-fn override so a signature-mismatched override never
@@ -1008,6 +1011,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
                 enum_defs,
                 calls,
                 &body_rctx,
+                provider,
                 diagnostics,
             )
         };
@@ -1097,6 +1101,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
             enum_defs,
             calls,
             rctx,
+            provider,
             diagnostics,
         ) {
             // Robustness (reviewer amendment): only populate the dispatch table

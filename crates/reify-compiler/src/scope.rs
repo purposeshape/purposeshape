@@ -6,11 +6,13 @@ use reify_ir::Value;
 
 use crate::source_unit::{ExprMode, SourceUnitRecorder};
 use crate::source_unit_tables::LOCAL_REFERENCE_ENTITY;
-use crate::types::{CompiledAssocFnSig, GuardedDeclGroup, TopologyTemplate};
+use crate::types::{CompiledAssocFnSig, EntityKind, GuardedDeclGroup, TopologyTemplate};
 use crate::units::UnitRegistry;
 
+pub(crate) mod module_env_view;
 pub(crate) mod sub_facts;
 
+use module_env_view::{ModuleEnvView, ModuleProvider};
 use sub_facts::{ArmMemberMap, MatchArmSub, ResolvedSub, StructureFacts, SubFacts, SubPorts};
 
 // --- Compilation context ---
@@ -169,8 +171,8 @@ pub struct CompilationScope<'u> {
     /// plainly declares. Entity bodies do not have that problem: their table
     /// holds every module fn from the start, as a signature stub until the
     /// unified pass reaches the fn (PRD stdlib-namespace D-8). Constructors are
-    /// the mirror case — wherever no template registry is set (`phase_traits`'s static fn
-    /// bodies, `compile_assoc_function`'s bodies), `Widget(w: 2mm)` is never
+    /// the mirror case — wherever the scope's env binds no constructor (`phase_traits`'s
+    /// static fn bodies, `compile_assoc_function`'s bodies), `Widget(w: 2mm)` is never
     /// claimed as a `StructureInstanceCtor` and falls through carrying a
     /// declared name (esc-5371-12).
     ///
@@ -272,44 +274,67 @@ pub struct CompilationScope<'u> {
     /// is the home for which positions carry a registry; reify-ir's
     /// `ri_literal` qualification 3 defers to it.
     pub unit_registry: Option<&'u UnitRegistry>,
-    /// The name → `TopologyTemplate` view this scope's structure lookups read.
+    /// The name → `TopologyTemplate` view this scope's MEMBER WALK reads:
+    /// which members a `StructureRef` receiver has (the "has no member"
+    /// check, member-type resolution, `member_path`, the `priv` port-member
+    /// gate, connect-param lookup) and the conformer an instance call is keyed
+    /// on. It is not the constructor role, which reads [`Self::module`]
+    /// through [`Self::constructor`]. #11485 replaces it with the template a
+    /// type's `DefRef` names (C-E5).
     ///
-    /// It decides whether `Foo(..)` lowers as a structure constructor
-    /// (`StructureInstanceCtor`, plus the ctor-vs-fn gate on `auto` args) and
-    /// which members a `StructureRef` receiver has: the "has no member" check,
-    /// member-type resolution, `member_path`, the `priv` port-member gate and
-    /// connect-param lookup. Each writer passes its own view:
+    /// [`Self::new`] fills it from the env it hands the scope
+    /// ([`ModuleEnvView::template_registry`]), so a scope's member walk and
+    /// constructor role read one env: in the existing compile that is the
+    /// env's ctor view, and in reify-eval-source's definition scopes their
+    /// `DefinitionNames`' registry, which also holds sub targets of any kind
+    /// and specialisations under their registered names. `None` in the scopes
+    /// whose env binds no constructor (trait-static fn, assoc-fn, field, joint
+    /// and annotation-materialize scopes): member accesses on a `StructureRef`
+    /// receiver go unchecked there.
+    pub template_registry: Option<&'u HashMap<String, &'u TopologyTemplate>>,
+    /// The environment of the module whose text this scope compiles (PRD
+    /// cross-module-lexical-scoping C-E5), through the scope-side seam
+    /// [`ModuleEnvView`]. Its constructor view is the scope's constructor
+    /// role ([`Self::constructor`]), and its path keys a trait-instance call
+    /// whose conformer the template registry does not hold (C-I7). Each
+    /// writer hands the env whose constructor view is the one its position
+    /// binds:
     ///
     /// * entity scopes (`compile_entity`) and free-fn bodies
-    ///   (`SourceOrderFnEnv::compile_function_decl`) get the prelude ctor view
-    ///   (`name_env::prelude_ctor_view`) overlaid by the module's templates
-    ///   compiled before them, of every kind, occurrences included
-    ///   (`name_env::overlay_local_templates`). The unified pass's compile
-    ///   order (`compile_builder/pass_schedule.rs`) decides which those are.
-    ///   A fn body sees the templates declared above it plus any declared
-    ///   below that the schedule emits before its slot. An entity sees at
-    ///   least every local template it reads outside its own read cycle, and
-    ///   the members of that cycle declared above it;
+    ///   (`SourceOrderFnEnv::compile_function_decl`) get an in-progress env:
+    ///   the module's templates compiled before them, of every kind,
+    ///   occurrences included, over the tier, whose ctor view overlays them on
+    ///   the tier's structures (`name_env::overlay_local_templates`). The
+    ///   unified pass's compile order (`compile_builder/pass_schedule.rs`)
+    ///   decides which those are. A fn body sees the templates declared above
+    ///   it plus any declared below that the schedule emits before its slot.
+    ///   An entity sees at least every local template it reads outside its own
+    ///   read cycle, and the members of that cycle declared above it;
     /// * the free-fn param-default probe (`phase_fn_param_defaults`) and the
     ///   ambient-default `<file>` scope (`collect_ambient_defaults`) get the
-    ///   prelude ctor view alone;
-    /// * purpose scopes (`compile_purpose`) get every template of the module
-    ///   and no prelude template. This one is NOT the ctor view.
-    ///
-    /// `None` in every scope no writer configures, such as trait-static fn
-    /// bodies (`register_trait_static_fns` builds their `FnCompileEnv` with no
-    /// template registry), assoc-fn, joint and field scopes. Every lookup misses
-    /// there: `Foo(..)` is not lowered as a constructor and member accesses on
-    /// a `StructureRef` receiver go unchecked.
-    pub template_registry: Option<&'u HashMap<String, &'u TopologyTemplate>>,
-    /// The path of the module whose text this scope compiles, read only by the
-    /// trait-instance call arm to key a call whose conformer the template
-    /// registry does not hold (PRD cross-module-lexical-scoping C-I7). Set only
-    /// in the scopes that carry instance-call dispatch candidates
-    /// (`compile_entity`'s, and reify-eval-source's definition scopes); `None`
-    /// elsewhere. Interim: #11488 replaces it with the scope's module
-    /// environment.
-    pub compiling_module: Option<&'u reify_core::ModulePath>,
+    ///   tier env alone;
+    /// * purpose scopes (`compile_purpose`) get an env over every template of
+    ///   the module and no tier, so they see no prelude template;
+    /// * trait-static fn bodies (`register_trait_static_fns`), assoc-fn
+    ///   bodies and defaults (`compile_assoc_function`), field sources
+    ///   (`compile_field`), joint scopes and annotation-materialize scopes
+    ///   (`annotations::materialize`) get
+    ///   [`EmptyModuleEnv`](module_env_view::EmptyModuleEnv), which binds no
+    ///   constructor: `Foo(..)` is not lowered as one there (esc-5371-12);
+    /// * reify-eval-source's definition scopes get their unit's
+    ///   `DefinitionNames`, until #11206: its path is the text module's, and
+    ///   its constructor view is the unit's own bindings, the same map as
+    ///   their template registry.
+    pub module: &'u dyn ModuleEnvView,
+    /// The module-environment provider (C-E4): the compiled module a
+    /// `DefRef`'s `module` names, where a type-directed lookup finds the
+    /// definition it names (C-I11). The module under compile is not in its own
+    /// provider (a compile's graph holds only finished modules), so a lookup
+    /// of one of its own definitions reads this scope's tables instead.
+    /// [`NoModules`](module_env_view::NoModules) for a scope compiled outside a
+    /// program.
+    // G-allow: the consumers are the type-directed lookups of #11339 and #11485 (C-I11)
+    pub provider: &'u dyn ModuleProvider,
     /// Module-local ctor-view names whose template this scope cannot use
     /// (task #5494, PRD stdlib-namespace D-8).
     ///
@@ -409,7 +434,15 @@ pub struct CompilationScope<'u> {
 }
 
 impl<'u> CompilationScope<'u> {
-    pub fn new(entity_name: &str) -> Self {
+    /// A scope for the text of `entity_name`, compiled in the module `module`
+    /// is the environment of, with `provider` the modules it can look a
+    /// definition up in. It binds no value; its member-walk registry is the
+    /// env's ([`Self::template_registry`]).
+    pub fn new(
+        entity_name: &str,
+        module: &'u dyn ModuleEnvView,
+        provider: &'u dyn ModuleProvider,
+    ) -> Self {
         CompilationScope {
             entity_name: entity_name.to_string(),
             names: HashMap::new(),
@@ -427,8 +460,9 @@ impl<'u> CompilationScope<'u> {
             meta_entries: HashMap::new(),
             has_meta_block: false,
             unit_registry: None,
-            template_registry: None,
-            compiling_module: None,
+            template_registry: module.template_registry(),
+            module,
+            provider,
             unavailable_local_template_names: None,
             fns_with_pending_defaults: None,
             is_entity_scope: false,
@@ -440,6 +474,16 @@ impl<'u> CompilationScope<'u> {
             subs: HashMap::new(),
             structures: HashMap::new(),
         }
+    }
+
+    /// A scope for crate-internal tests, over an empty env at the empty
+    /// module path and a provider that holds no module.
+    #[cfg(test)]
+    pub(crate) fn unbound(entity_name: &str) -> CompilationScope<'static> {
+        static UNBOUND_PATH: reify_core::ModulePath = reify_core::ModulePath(Vec::new());
+        static UNBOUND_ENV: module_env_view::EmptyModuleEnv<'static> =
+            module_env_view::EmptyModuleEnv::at(&UNBOUND_PATH);
+        CompilationScope::new(entity_name, &UNBOUND_ENV, &module_env_view::NoModules)
     }
 
     /// The unit being compiled, in the source-unit mode.
@@ -467,22 +511,33 @@ impl<'u> CompilationScope<'u> {
         self.unit_registry = Some(registry);
     }
 
-    /// Set [`Self::template_registry`].
-    pub fn set_template_registry(
+    /// The structure `name` constructs in this scope: the template its
+    /// module env's constructor view binds `name` to, when that is a
+    /// `structure def`, since only those are constructible via `Foo()` (task
+    /// 3540 / esc-3540-177 RULING 1). The one constructor-role question the
+    /// `auto`-argument gate and the `StructureInstanceCtor` lowering both ask
+    /// (task 3808).
+    pub(crate) fn constructor(&self, name: &str) -> Option<&'u TopologyTemplate> {
+        let module: &'u dyn ModuleEnvView = self.module;
+        module
+            .constructor(name)
+            .filter(|template| template.entity_kind == EntityKind::Structure)
+    }
+
+    /// Set [`Self::template_registry`] to a map other than the env's: a
+    /// test's hand-built member walk. [`Self::new`] fills it from the env,
+    /// and no compile overrides that, so this is test-only.
+    #[cfg(test)]
+    pub(crate) fn set_template_registry(
         &mut self,
         registry: &'u HashMap<String, &'u TopologyTemplate>,
     ) {
         self.template_registry = Some(registry);
     }
 
-    /// Set [`Self::compiling_module`].
-    pub fn set_compiling_module(&mut self, module: &'u reify_core::ModulePath) {
-        self.compiling_module = Some(module);
-    }
-
-    /// Set [`Self::unavailable_local_template_names`] (task #5494). Mirrors
-    /// `set_template_registry`; called from `functions::FnCompileEnv::scope`
-    /// for the param-default and body scopes of a free fn.
+    /// Set [`Self::unavailable_local_template_names`] (task #5494). Called
+    /// from `functions::FnCompileEnv::scope` for the param-default and body
+    /// scopes of a free fn.
     pub(crate) fn set_unavailable_local_template_names(&mut self, names: &'u HashSet<String>) {
         self.unavailable_local_template_names = Some(names);
     }

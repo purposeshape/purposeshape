@@ -16,7 +16,7 @@ use reify_ast::FieldDef;
 
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::compile_builder::module_env::ModuleEnv;
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs};
 use crate::functions::compile_field;
 use crate::module_dir::ModuleDir;
 use crate::type_resolution::ResolutionCtx;
@@ -30,6 +30,7 @@ pub(crate) fn phase_fields(
     trait_names: &HashSet<String>,
     field_refs: &[&FieldDef],
     module_dir: Option<&ModuleDir>,
+    envs: &ModuleEnvs<'_>,
 ) {
     for field_def in field_refs {
         let compiled = compile_field(
@@ -43,6 +44,8 @@ pub(crate) fn phase_fields(
                 &ctx.enum_shadow,
             ),
             module_dir,
+            &ctx.module,
+            envs,
             &mut ctx.diagnostics,
         );
         ctx.fields.push(compiled);

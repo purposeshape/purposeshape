@@ -9,8 +9,9 @@ use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
-    EntityKind, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry,
-    WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
+    EntityKind, ModuleEnvs, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry,
+    UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts,
+    seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName, SourceSpan};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -181,6 +182,20 @@ impl<'m> ModuleContext<'m> {
             compiled_against: compiled_against.to_vec(),
             written_types: OnceLock::new(),
         }
+    }
+
+    /// The module-environment provider of the modules the module's compile
+    /// was handed, whatever `#no_prelude` says, with the stdlib as its std
+    /// fallback (C-E4), which a compile scope of its text carries. A new
+    /// provider each call: a context is shared across threads (the stdlib's
+    /// are cached in a static, `stdlib_modules::contexts`) and a provider,
+    /// which builds its envs on first read, is not `Sync`, so the caller
+    /// holds it.
+    pub(crate) fn provider(&self) -> ModuleEnvs<'m> {
+        ModuleEnvs::of_slice(
+            &self.compiled_against,
+            Some(reify_compiler::stdlib_loader::load_stdlib),
+        )
     }
 
     /// Each name the module's constructor calls can name, with the

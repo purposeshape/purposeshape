@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use reify_compiler::CompilationScope;
+use reify_compiler::{CompilationScope, EmptyModuleEnv, NoModules};
 use reify_core::identity::RealizationNodeId;
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
@@ -111,7 +111,9 @@ fn parse_expr(text: &str) -> reify_ast::Expr {
 
 /// `text` compiled in definition `def`, whose members `reads` have the given types.
 fn compile(def: &str, reads: &[(&str, Type)], text: &str) -> CompiledExpr {
-    let mut scope = CompilationScope::new(def);
+    let path = reify_core::ModulePath::single("probe");
+    let env = EmptyModuleEnv::at(&path);
+    let mut scope = CompilationScope::new(def, &env, &NoModules);
     for (member, ty) in reads {
         scope.register(member, ty.clone());
     }

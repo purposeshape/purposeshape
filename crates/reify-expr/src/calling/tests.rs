@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-use reify_compiler::CompilationScope;
+use reify_compiler::{CompilationScope, EmptyModuleEnv, NoModules};
 use reify_core::{CallChain, Diagnostic, DimensionVector, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, GeometryDescription, Value, ValueMap};
 
@@ -146,7 +146,9 @@ fn parse_expr(text: &str) -> reify_ast::Expr {
 
 /// `text` compiled in `Probe`, whose members `reads` have the given types.
 fn compile(reads: &[(&str, Type)], text: &str) -> CompiledExpr {
-    let mut scope = CompilationScope::new("Probe");
+    let path = reify_core::ModulePath::single("probe");
+    let env = EmptyModuleEnv::at(&path);
+    let mut scope = CompilationScope::new("Probe", &env, &NoModules);
     for (member, ty) in reads {
         scope.register(member, ty.clone());
     }

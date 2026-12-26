@@ -39,7 +39,7 @@ fn conform(
     let entity_ref = EntityDefRef::from(structure_def);
     let trait_registry: HashMap<String, &CompiledTrait> =
         traits.iter().map(|t| (t.name.clone(), t)).collect();
-    let mut scope = CompilationScope::new(&structure_def.name);
+    let mut scope = CompilationScope::unbound(&structure_def.name);
     let mut value_cells: Vec<ValueCellDecl> = vec![];
     let mut constraints: Vec<CompiledConstraint> = vec![];
     let mut constraint_index = 0u32;
@@ -160,7 +160,8 @@ fn conform_source_editing_ast(
     );
     build_resolution_names(&mut ctx, &[], &decl_refs);
     bind_resolution_enums(&mut ctx, &[]);
-    let trait_names = phase_traits(&mut ctx, &[], &decl_refs.trait_refs);
+    let envs = crate::compile_builder::module_env::ModuleEnvs::of_graph([]);
+    let trait_names = phase_traits(&mut ctx, &[], &envs, &decl_refs.trait_refs);
 
     let mut conformers = parsed
         .declarations

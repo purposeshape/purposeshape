@@ -36,12 +36,13 @@ fn run_pass_after(tamper: impl FnOnce(&mut CompilationCtx)) -> (CompilationCtx, 
     );
 
     let mut ctx = CompilationCtx::new();
+    let envs = crate::compile_builder::module_env::ModuleEnvs::of_graph([]);
     let decl_refs = collect_decl_refs(&mut ctx, &parsed);
     build_resolution_names(&mut ctx, &[], &decl_refs);
     bind_resolution_enums(&mut ctx, &[]);
     phase_fn_signatures(&mut ctx, &decl_refs.fn_refs);
-    phase_fn_param_defaults(&mut ctx, &[], &decl_refs.fn_refs);
-    let trait_names = phase_traits(&mut ctx, &[], &decl_refs.trait_refs);
+    phase_fn_param_defaults(&mut ctx, &[], &envs, &decl_refs.fn_refs);
+    let trait_names = phase_traits(&mut ctx, &[], &envs, &decl_refs.trait_refs);
     let fixture_errors = other_errors(&ctx);
     assert!(
         fixture_errors.is_empty(),
@@ -49,7 +50,7 @@ fn run_pass_after(tamper: impl FnOnce(&mut CompilationCtx)) -> (CompilationCtx, 
     );
 
     tamper(&mut ctx);
-    phase_entities(&mut ctx, &parsed, &trait_names, &[]);
+    phase_entities(&mut ctx, &parsed, &trait_names, &[], &envs);
     (ctx, parsed)
 }
 

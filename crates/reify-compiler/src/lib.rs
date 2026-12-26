@@ -180,6 +180,9 @@ pub use compile_builder::module_env::{EnumBindings, ModuleEnv, OwnDefinitions, T
 #[doc(hidden)]
 // G-allow: the module-environment provider (PRD cross-module-lexical-scoping ζ); its consumers are the Foreign::compile_with call sites of #11490, #11491, #11492 and #11494
 pub use compile_builder::module_env::{ModuleEnvs, StdFallback, Unavailable};
+#[doc(hidden)]
+// G-allow: the compile scope's module-env and provider seams (PRD cross-module-lexical-scoping η); their consumers are reify-eval-source's definition scopes and the type-directed lookups of #11339 and #11485
+pub use scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider, NoModules};
 
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
@@ -612,12 +615,14 @@ fn compile_module_body(
     compile_builder::functions_phase::phase_fn_param_defaults(
         &mut compile_ctx,
         prelude_refs,
+        envs,
         &decl_refs.fn_refs,
     );
 
     let trait_names = compile_builder::traits_phase::phase_traits(
         &mut compile_ctx,
         prelude_refs,
+        envs,
         &decl_refs.trait_refs,
     );
 
@@ -626,6 +631,7 @@ fn compile_module_body(
         &trait_names,
         &decl_refs.field_refs,
         module_dir,
+        envs,
     );
 
     compile_builder::defs_phase::phase_constraint_defs(
@@ -640,6 +646,7 @@ fn compile_module_body(
         parsed,
         &trait_names,
         prelude_refs,
+        envs,
     );
 
     // Resolve `auto:` / `auto(free):` type-args raised by `phase_entities`
@@ -727,7 +734,8 @@ fn compile_module_body(
     compile_builder::post_passes::phase_field_composition(&mut compile_ctx, prelude_refs);
     compile_builder::post_passes::phase_augment_composed_captures(&mut compile_ctx, prelude_refs);
 
-    let compiled_purposes = compile_builder::post_passes::phase_purposes(&mut compile_ctx, parsed);
+    let compiled_purposes =
+        compile_builder::post_passes::phase_purposes(&mut compile_ctx, parsed, envs);
     // D-2: report every local definition that shadows a same-kind stdlib one.
     // Runs once, after every kind is compiled and before the prelude's
     // purposes are merged in; diagnostics only, so the hash is unaffected.

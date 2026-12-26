@@ -27,12 +27,13 @@ use reify_ir::CompiledFunction;
 
 use crate::call_table::{CallTable, PendingDefaults};
 use crate::compile_builder::ctx::{CompilationCtx, signature_stub};
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::functions::{
     FnCompileEnv, FnParamDefaults, FnSignature, compile_fn_body, compile_fn_param_defaults,
     resolve_fn_signature,
 };
 use crate::name_env::{Definition, FunctionSignature, Origin};
+use crate::scope::module_env_view::ModuleProvider;
 use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
 use crate::units::UnitRegistry;
@@ -87,10 +88,10 @@ pub(crate) fn phase_fn_signatures(ctx: &mut CompilationCtx, fn_refs: &[&FnDef]) 
 pub(crate) fn phase_fn_param_defaults(
     ctx: &mut CompilationCtx,
     prelude: &[&CompiledModule],
+    envs: &ModuleEnvs<'_>,
     fn_refs: &[&FnDef],
 ) {
     let tier_env = ModuleEnv::of(OwnDefinitions::none(&ctx.module), prelude);
-    let prelude_ctor_view = tier_env.ctor_view();
     let local_ctor_names = ctx.local_entity_names();
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
@@ -105,11 +106,11 @@ pub(crate) fn phase_fn_param_defaults(
             let env = FnCompileEnv {
                 enum_defs: &ctx.resolution_enums,
                 calls: CallTable::with_pending(table.functions(), &pending),
-                template_registry: Some(prelude_ctor_view),
                 unavailable_local_template_names: Some(&local_ctor_names),
                 declared_callable_names: &declared_callables,
                 unit_registry: &ctx.unit_registry,
-                module: &ctx.module,
+                module_env: &tier_env,
+                provider: envs,
             };
             let mut scratch = Vec::new();
             let defaults = compile_fn_param_defaults(fn_def, sig, &env, &mut scratch);
@@ -164,6 +165,9 @@ pub(crate) struct SourceOrderFnEnv<'a> {
     unit_registry: &'a UnitRegistry,
     /// The module being compiled, which each fn compiled here records.
     module: &'a reify_core::ModulePath,
+    /// The compile's module-environment provider, which each fn body's scope
+    /// carries.
+    provider: &'a dyn ModuleProvider,
 }
 
 impl<'a> SourceOrderFnEnv<'a> {
@@ -174,6 +178,7 @@ impl<'a> SourceOrderFnEnv<'a> {
         local_structure_def_names: HashSet<String>,
         unit_registry: &'a UnitRegistry,
         module: &'a reify_core::ModulePath,
+        provider: &'a dyn ModuleProvider,
     ) -> Self {
         Self {
             enum_defs,
@@ -182,6 +187,7 @@ impl<'a> SourceOrderFnEnv<'a> {
             local_structure_def_names,
             unit_registry,
             module,
+            provider,
         }
     }
 
@@ -192,8 +198,8 @@ impl<'a> SourceOrderFnEnv<'a> {
     /// `entities_phase::phase_entities`, in source order, so `calls_above` and
     /// `templates_so_far` hold only what is declared ABOVE this fn:
     ///
-    /// * constructors resolve against the prelude ctor view overlaid by
-    ///   `templates_so_far` ([`ModuleEnv::tier_ctor_view_over`]), so a fn
+    /// * constructors resolve against the ctor view of the env over
+    ///   `templates_so_far` and the tier ([`ModuleEnv::ctor_view`]), so a fn
     ///   body may construct a same-module structure declared above it and get
     ///   that structure's authoritative template — the same
     ///   no-forward-reference rule `compile_entity` obeys for entity → entity
@@ -205,7 +211,7 @@ impl<'a> SourceOrderFnEnv<'a> {
     ///   `templates_so_far` — those declared BELOW this fn — draw
     ///   `StructureDeclaredAfterFunction` rather than a silent fallback.
     ///
-    /// The overlay and the declared-below set are per fn because both derive
+    /// The env and the declared-below set are per fn because both derive
     /// from `templates_so_far`, which the caller pushes to between fns.
     ///
     /// Signature-level diagnostics are NOT emitted here — [`phase_fn_signatures`]
@@ -221,18 +227,26 @@ impl<'a> SourceOrderFnEnv<'a> {
         templates_so_far: &[TopologyTemplate],
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<CompiledFunction> {
-        let template_registry = self.tier_env.tier_ctor_view_over(templates_so_far);
+        // The fn body's env: the templates compiled before its slot over the
+        // tier. Its ctor view is both the body's constructor role and its
+        // member-walk registry; it overlays them on the tier env's tier ctor
+        // view, built once per phase.
+        let fn_env = ModuleEnv::of(
+            OwnDefinitions::none(self.module).with_templates(templates_so_far),
+            self.tier_env.tier(),
+        )
+        .reusing_tier_ctor_view(self.tier_env);
         let declared_below = self.structure_defs_declared_below(templates_so_far);
         let env = FnCompileEnv {
             enum_defs: self.enum_defs,
             // Never holds a pending stub: fns above are real, fns below are
             // #5371's forward references.
             calls: CallTable::complete(calls_above.functions()),
-            template_registry: Some(&template_registry),
             unavailable_local_template_names: Some(&declared_below),
             declared_callable_names: &self.declared_callable_names,
             unit_registry: self.unit_registry,
-            module: self.module,
+            module_env: &fn_env,
+            provider: self.provider,
         };
         let param_defaults = match defaults {
             FnParamDefaults::Compiled(defaults) => {
@@ -315,7 +329,8 @@ mod early_default_recheck {
             "early-default commit rule violated (PRD stdlib-namespace D-8): the defaults \
              `phase_fn_param_defaults` committed as `Compiled` for fn `{}` differ from the \
              unified recompile at {param}\n  early:   {}\n  unified: {}\n\
-             Look for a `scope.template_registry` read in expr.rs that runs before \
+             Look for a constructor-role or `scope.template_registry` read in expr.rs that \
+             runs before \
              `later_declared_structure_error`.",
             fn_def.name,
             describe_slot(early_fingerprints.get(slot)),
@@ -616,6 +631,7 @@ mod tests {
                 HashSet::new(),
                 &unit_registry,
                 &parsed.path,
+                &crate::scope::module_env_view::NoModules,
             )
             .compile_function_decl(
                 fn_def,

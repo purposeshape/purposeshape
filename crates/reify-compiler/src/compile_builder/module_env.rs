@@ -13,8 +13,12 @@
 //! own definitions grow phase by phase, so a phase builds an env over the
 //! kinds it has so far through [`OwnDefinitions`]' per-kind builders, which
 //! keep the disjoint borrows of the compile state the phases rely on. An env
-//! over [`OwnDefinitions::none`] is the tier env: the tier's tables, onto which
-//! [`ModuleEnv::tier_ctor_view_over`] overlays a growing local slice.
+//! over [`OwnDefinitions::none`] is the tier env: the tier's tables. An entity
+//! or fn body compiles in an env over the templates compiled before it
+//! ([`OwnDefinitions::with_templates`]) and the tier env's tier, whose
+//! [`ModuleEnv::ctor_view`] is the scope's constructor role. That env reads
+//! the tier env's tier constructor view ([`ModuleEnv::reusing_tier_ctor_view`])
+//! rather than building its own, so a phase builds the tier's view once.
 //!
 //! Dependency rule (INV-ARCH-1, `scripts/module-scc-baseline.json`): this
 //! file imports `name_env`, `types`, `units` and `trait_contracts`, never
@@ -29,6 +33,7 @@ use reify_core::{DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath
 use reify_ir::{CompiledFunction, EnumDef};
 
 use crate::name_env::{self, Bindings, Tier};
+use crate::scope::module_env_view::{ModuleEnvView, ModuleProvider};
 use crate::trait_contracts::TraitContracts;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledModule, CompiledTrait, CompiledTypeAlias,
@@ -294,6 +299,10 @@ pub struct ModuleEnv<'a> {
     units: OnceCell<UnitRegistry>,
     tier_templates: OnceCell<Bindings<'a, TopologyTemplate>>,
     tier_ctor_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
+    /// Another env's tier constructor view over the same tier, read in place
+    /// of [`Self::tier_ctor_view`]'s own memo
+    /// ([`Self::reusing_tier_ctor_view`]).
+    reused_tier_ctor_view: Option<&'a HashMap<String, &'a TopologyTemplate>>,
     ctor_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
     sub_target_view: OnceCell<HashMap<String, &'a TopologyTemplate>>,
     shadowing_enums: OnceCell<Vec<&'a EnumDef>>,
@@ -322,6 +331,7 @@ impl<'a> ModuleEnv<'a> {
             units: OnceCell::new(),
             tier_templates: OnceCell::new(),
             tier_ctor_view: OnceCell::new(),
+            reused_tier_ctor_view: None,
             ctor_view: OnceCell::new(),
             sub_target_view: OnceCell::new(),
             shadowing_enums: OnceCell::new(),
@@ -438,40 +448,52 @@ impl<'a> ModuleEnv<'a> {
             .get_or_init(|| name_env::bind::<TopologyTemplate, _>(&[], self.tier.iter().copied()))
     }
 
-    /// The tier's constructor view, by [`name_env::prelude_ctor_view`].
+    /// This env, reading `tier_env`'s tier constructor view instead of
+    /// building its own. That view is a function of the tier alone, so an
+    /// env over the same tier binds the same constructor view either way;
+    /// what changes is the cost: the per-entity and per-fn-body envs of a
+    /// phase (`entity::compile_entity`,
+    /// `SourceOrderFnEnv::compile_function_decl`) each overlay their own
+    /// templates on the one view the phase's tier env builds, rather than
+    /// each binding every tier template again.
+    ///
+    /// `tier_env` must be over this env's tier, module for module, which
+    /// debug builds assert.
+    pub fn reusing_tier_ctor_view<'t: 'a>(self, tier_env: &'a ModuleEnv<'t>) -> Self {
+        debug_assert!(
+            self.tier.len() == tier_env.tier.len()
+                && self
+                    .tier
+                    .iter()
+                    .zip(&tier_env.tier)
+                    .all(|(mine, theirs)| std::ptr::eq(*mine, *theirs)),
+            "reusing_tier_ctor_view from an env over another tier would bind another view"
+        );
+        Self {
+            reused_tier_ctor_view: Some(tier_env.tier_ctor_view()),
+            ..self
+        }
+    }
+
+    /// The tier's constructor view, by [`name_env::prelude_ctor_view`], or
+    /// the one this env reuses ([`Self::reusing_tier_ctor_view`]).
     fn tier_ctor_view(&self) -> &HashMap<String, &'a TopologyTemplate> {
-        self.tier_ctor_view
-            .get_or_init(|| name_env::prelude_ctor_view(&self.tier))
+        match self.reused_tier_ctor_view {
+            Some(view) => view,
+            None => self
+                .tier_ctor_view
+                .get_or_init(|| name_env::prelude_ctor_view(&self.tier)),
+        }
     }
 
     /// The module's constructor view: its own templates of every kind, then
     /// the tier STRUCTURES that win their name. That is
     /// [`name_env::overlay_local_templates`] of the module's own templates on
-    /// the memoised tier view, so an env that reads this and
-    /// [`Self::tier_ctor_view_over`] builds the tier view once.
+    /// the memoised tier view.
     pub fn ctor_view(&self) -> &HashMap<String, &'a TopologyTemplate> {
         self.ctor_view.get_or_init(|| {
             name_env::overlay_local_templates(self.tier_ctor_view(), self.own.templates)
         })
-    }
-
-    /// The tier's constructor view with `local`, a growing slice of the
-    /// module's own templates, in place of each entry of its name, by
-    /// [`name_env::overlay_local_templates`]. Not memoised: `local` changes
-    /// between calls.
-    ///
-    /// For a tier env ([`OwnDefinitions::none`]) only: `local` stands in for
-    /// the module's own templates, so an env that has its own would lose
-    /// them, which debug builds assert against.
-    pub fn tier_ctor_view_over<'b>(
-        &'b self,
-        local: &'b [TopologyTemplate],
-    ) -> HashMap<String, &'b TopologyTemplate> {
-        debug_assert!(
-            self.own.templates.is_empty(),
-            "tier_ctor_view_over on an env with its own templates would drop them"
-        );
-        name_env::overlay_local_templates(self.tier_ctor_view(), local)
     }
 
     /// The module's sub-target view: every template the tier binds by name,
@@ -607,6 +629,22 @@ impl<'a> ModuleEnv<'a> {
     }
 }
 
+/// The scope's view of the env (C-E5): its path, and its constructor view,
+/// which is also the scope's member-walk registry.
+impl ModuleEnvView for ModuleEnv<'_> {
+    fn path(&self) -> &ModulePath {
+        self.module()
+    }
+
+    fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
+        self.ctor_view().get(name).copied()
+    }
+
+    fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
+        Some(self.ctor_view())
+    }
+}
+
 /// Why a module has no environment: `missing` is not among the modules the
 /// provider holds (C-E4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,6 +756,13 @@ impl<'a> ModuleEnvs<'a> {
         let env = Rc::new(ModuleEnv::of(OwnDefinitions::compiled(module), &tier));
         self.memo.borrow_mut().insert(&module.path, Rc::clone(&env));
         Ok(env)
+    }
+}
+
+/// The scope's view of the provider (C-E4): [`ModuleEnvs::module`].
+impl ModuleProvider for ModuleEnvs<'_> {
+    fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule> {
+        self.module(path)
     }
 }
 

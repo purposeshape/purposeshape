@@ -23,7 +23,7 @@ fn compile_expr_recursion_cap_fires_past_max_depth() {
         },
         span: reify_core::SourceSpan::new(0, 1),
     };
-    let scope = CompilationScope::new("test");
+    let scope = CompilationScope::unbound("test");
     let enum_defs = crate::type_resolution::EnumTable::default();
     let functions: Vec<CompiledFunction> = vec![];
 
@@ -108,7 +108,7 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
         kind: reify_ast::ExprKind::ListLiteral(vec![num(), num(), num()]),
         span: reify_core::SourceSpan::new(0, 1),
     };
-    let scope = CompilationScope::new("test");
+    let scope = CompilationScope::unbound("test");
     let enum_defs = crate::type_resolution::EnumTable::default();
     let functions: Vec<CompiledFunction> = vec![];
 
@@ -141,7 +141,7 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
 /// and this test documents and guards that contract.
 #[test]
 fn collection_sub_fallback_without_a_sub_record_uses_field_name() {
-    let mut scope = CompilationScope::new("S");
+    let mut scope = CompilationScope::unbound("S");
     // Populate collection_sub_names so the name is recognised as a collection sub,
     // but record no sub facts for it.
     scope.collection_sub_names.insert("parts".to_string());
@@ -253,7 +253,7 @@ fn compile_expr_inner_cluster_missing_per_arm_returns_helper_diagnostic() {
 
     // Build the scope: entity "Bolt" with a registered "head" cluster but no
     // per-arm type map — this is the bug-condition the test pins.
-    let mut scope = CompilationScope::new("Bolt");
+    let mut scope = CompilationScope::unbound("Bolt");
     scope.is_entity_scope = true;
     let group = GuardedDeclGroup {
         name: "head".to_string(),
@@ -412,6 +412,28 @@ fn sct_template(
     }
 }
 
+/// A module env whose constructor view and template registry are
+/// `registry`: what the constructor role and member walk of a hand-built
+/// scope read (#11488).
+struct RegistryEnv<'r>(&'r std::collections::HashMap<String, &'r crate::types::TopologyTemplate>);
+
+impl crate::scope::module_env_view::ModuleEnvView for RegistryEnv<'_> {
+    fn path(&self) -> &reify_core::ModulePath {
+        static PATH: reify_core::ModulePath = reify_core::ModulePath(Vec::new());
+        &PATH
+    }
+
+    fn constructor(&self, name: &str) -> Option<&crate::types::TopologyTemplate> {
+        self.0.get(name).copied()
+    }
+
+    fn template_registry(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, &crate::types::TopologyTemplate>> {
+        Some(self.0)
+    }
+}
+
 fn call_expr(name: &str, args: Vec<reify_ast::Expr>) -> reify_ast::Expr {
     let n = args.len();
     reify_ast::Expr {
@@ -461,9 +483,9 @@ fn structure_def_zero_arg_call_lowers_to_ctor() {
         std::collections::HashMap::new();
     registry.insert("Steel_AISI_1045".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::new("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(
@@ -515,9 +537,9 @@ fn structure_def_positional_args_bind_in_declaration_order() {
         std::collections::HashMap::new();
     registry.insert("PointLoad".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::new("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(
@@ -572,9 +594,9 @@ fn structure_def_ctor_call_carries_source_span() {
         std::collections::HashMap::new();
     registry.insert("FixedSupport".to_string(), &tmpl);
 
-    let mut scope = CompilationScope::new("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     let call_span = SourceSpan::new(40, 68);
@@ -604,7 +626,7 @@ fn builtin_call_not_perturbed_by_ctor_path() {
     // a FunctionCall (the stdlib path), NOT a StructureInstanceCtor.
     let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -652,7 +674,7 @@ fn body_mass_props_resolves_to_function_call_returning_mass_properties() {
     // it must stay a stdlib FunctionCall, NOT a StructureInstanceCtor.
     let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -718,7 +740,7 @@ fn joint_ctor_calls_resolve_to_function_calls_returning_nominal_struct_types() {
     // Empty template registry → joint names are not structure-defs → FunctionCall.
     let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
-    let mut scope = CompilationScope::new("Host");
+    let mut scope = CompilationScope::unbound("Host");
     scope.is_entity_scope = true;
     scope.set_template_registry(&registry);
 
@@ -914,7 +936,7 @@ fn gamma_lowering_wildcard_and_variantbind_produce_compiled_patterns() {
         span: sp,
     };
 
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(&expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
 
@@ -991,7 +1013,7 @@ fn variantbind_binder_brought_into_arm_scope() {
         span: sp,
     };
 
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr(&expr, &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
 
@@ -1117,9 +1139,9 @@ fn structure_def_with_let_cells_lowering_emits_lets_in_ctor() {
     let mut registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> =
         std::collections::HashMap::new();
     registry.insert("DimTol".to_string(), &tmpl);
-    let mut scope = CompilationScope::new("Host");
+    let env = RegistryEnv(&registry);
+    let mut scope = CompilationScope::new("Host", &env, &crate::scope::module_env_view::NoModules);
     scope.is_entity_scope = true;
-    scope.set_template_registry(&registry);
 
     let mut diags: Vec<Diagnostic> = vec![];
     // Call DimTol(5.0, 0.02) — both params supplied as positional args.
@@ -1197,7 +1219,7 @@ fn string_lit_expr(s: &str) -> reify_ast::Expr {
 
 #[test]
 fn list_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int));
@@ -1210,7 +1232,7 @@ fn list_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
 
 #[test]
 fn list_arm_none_empty_warns_and_defaults_to_real() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr_guarded_with_expected(
@@ -1232,7 +1254,7 @@ fn list_arm_none_empty_warns_and_defaults_to_real() {
 #[test]
 fn list_arm_engaged_nested_empty_resolves_inner_elem_type() {
     // [[]] with expected List<List<Int>> → inner [] must resolve to List<Int> (no warning)
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let inner_empty = list_lit_expr(vec![]);
     let outer = list_lit_expr(vec![inner_empty]);
     let mut diags: Vec<Diagnostic> = vec![];
@@ -1247,7 +1269,7 @@ fn list_arm_engaged_nested_empty_resolves_inner_elem_type() {
 #[test]
 fn list_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
     // [true] with expected List<Int> → result is List<Bool> (§11: no enforcement)
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let list_expr = list_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int));
@@ -1264,7 +1286,7 @@ fn list_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
 
 #[test]
 fn set_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::Int));
@@ -1278,7 +1300,7 @@ fn set_arm_engaged_empty_resolves_to_expected_elem_no_warning() {
 #[test]
 fn set_arm_engaged_nested_empty_list_elem_resolves() {
     // set{ [] } with expected Set<List<Int>> → inner [] resolves to List<Int>, no warning
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let inner_empty = list_lit_expr(vec![]);
     let expr = set_lit_expr(vec![inner_empty]);
     let mut diags: Vec<Diagnostic> = vec![];
@@ -1293,7 +1315,7 @@ fn set_arm_engaged_nested_empty_list_elem_resolves() {
 #[test]
 fn set_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
     // set{true} with expected Set<Int> → result is Set<Bool> (§11: no enforcement), no diag
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Set(Box::new(Type::Int));
@@ -1306,7 +1328,7 @@ fn set_arm_engaged_non_empty_uses_actual_child_type_not_expected() {
 
 #[test]
 fn set_arm_none_empty_warns_and_defaults_to_real() {
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr_guarded_with_expected(
@@ -1328,7 +1350,7 @@ fn set_arm_none_empty_warns_and_defaults_to_real() {
 #[test]
 fn map_arm_engaged_empty_resolves_to_expected_key_val_no_warning() {
     // empty map with expected Map<String, Int> → no warning, result is Map<String, Int>
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Map(Box::new(Type::String), Box::new(Type::Int));
@@ -1342,7 +1364,7 @@ fn map_arm_engaged_empty_resolves_to_expected_key_val_no_warning() {
 #[test]
 fn map_arm_engaged_value_nested_empty_list_resolves() {
     // map{"k": []} with expected Map<String, List<Int>> → value [] resolves to List<Int>, no warning
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let key = string_lit_expr("k");
     let val = list_lit_expr(vec![]);
     let expr = map_lit_expr(vec![(key, val)]);
@@ -1362,7 +1384,7 @@ fn map_arm_engaged_value_nested_empty_list_resolves() {
 fn map_arm_engaged_non_empty_uses_actual_child_types_not_expected() {
     // map{"k": true} with expected Map<String, Int> → result is Map<String, Bool>
     // (§11: no enforcement on non-empty engaged literals), no diag
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let key = string_lit_expr("k");
     let val = bool_lit_expr(true);
     let expr = map_lit_expr(vec![(key, val)]);
@@ -1381,7 +1403,7 @@ fn map_arm_engaged_non_empty_uses_actual_child_types_not_expected() {
 #[test]
 fn map_arm_none_empty_warns_and_defaults_to_string_real() {
     // None empty map → warn at key step, key defaults to String, val to Real
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let result = compile_expr_guarded_with_expected(
@@ -1411,7 +1433,7 @@ fn map_arm_none_empty_warns_and_defaults_to_string_real() {
 fn list_arm_kind_mismatch_error_empty() {
     // [] with expected Int (not List<_>) → exactly one CollectionLiteralKindMismatch error;
     // result_type is the natural default List<dimensionless_scalar> (no Type::Error poison).
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ List<_>
@@ -1452,7 +1474,7 @@ fn list_arm_kind_mismatch_error_empty() {
 #[test]
 fn list_arm_kind_mismatch_error_nonempty() {
     // [true] with expected Int (not List<_>) → exactly one CollectionLiteralKindMismatch error.
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = list_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ List<_>
@@ -1483,7 +1505,7 @@ fn list_arm_kind_mismatch_error_nonempty() {
 fn set_arm_kind_mismatch_error_empty() {
     // set{} with expected List<Int> (not Set<_>) → exactly one CollectionLiteralKindMismatch error;
     // result_type is the natural default Set<dimensionless_scalar> (no Type::Error poison).
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int)); // kind mismatch: List ≠ Set<_>
@@ -1519,7 +1541,7 @@ fn set_arm_kind_mismatch_error_empty() {
 #[test]
 fn set_arm_kind_mismatch_error_nonempty() {
     // set{true} with expected List<Int> (not Set<_>) → exactly one CollectionLiteralKindMismatch error.
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = set_lit_expr(vec![bool_lit_expr(true)]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::List(Box::new(Type::Int)); // kind mismatch: List ≠ Set<_>
@@ -1550,7 +1572,7 @@ fn set_arm_kind_mismatch_error_nonempty() {
 fn map_arm_kind_mismatch_error_empty() {
     // map{} with expected Int (not Map<_,_>) → exactly one CollectionLiteralKindMismatch error;
     // result_type is the natural default Map<String, dimensionless_scalar> (no Type::Error poison).
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ Map<_,_>
@@ -1586,7 +1608,7 @@ fn map_arm_kind_mismatch_error_empty() {
 #[test]
 fn map_arm_kind_mismatch_error_nonempty() {
     // map{"k": true} with expected Int (not Map<_,_>) → exactly one CollectionLiteralKindMismatch error.
-    let scope = CompilationScope::new("S");
+    let scope = CompilationScope::unbound("S");
     let expr = map_lit_expr(vec![(string_lit_expr("k"), bool_lit_expr(true))]);
     let mut diags: Vec<Diagnostic> = vec![];
     let expected = Type::Int; // kind mismatch: Int ≠ Map<_,_>
@@ -2324,5 +2346,209 @@ structure def Probe {
         "a wrong-kind Selector→Selector no-match must KEEP SelectorKindMismatch \
          and must not be clobbered with NoMatchingOverload, got: {:?}",
         nomatch[0]
+    );
+}
+
+/// An instance call whose conformer the template registry does not hold keys
+/// its callee on the module the scope's env names (C-I7, #11488). Before the
+/// scope carried its env, this path needed `compiling_module` and drew an
+/// internal compiler error without it.
+#[test]
+fn instance_call_keys_on_the_scope_module_when_the_registry_lacks_the_conformer() {
+    use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let module = reify_core::ModulePath::single("m");
+    let env = EmptyModuleEnv::at(&module);
+    let mut scope = CompilationScope::new("E", &env, &NoModules);
+    scope.is_entity_scope = true;
+    assert!(scope.template_registry.is_none());
+    let candidate = AssocFnDispatchCandidate::new(
+        crate::types::CompiledAssocFnSig {
+            name: "f".to_string(),
+            has_self: true,
+            params: vec![],
+            return_type: Type::dimensionless_scalar(),
+        },
+        &HashSet::new(),
+    );
+    scope
+        .trait_assoc_fn_overloads
+        .entry("T".to_string())
+        .or_default()
+        .insert("f".to_string(), vec![candidate]);
+    scope.register("c", Type::StructureRef("C".to_string()));
+
+    let call = reify_ast::Expr {
+        kind: reify_ast::ExprKind::TraitMethodCall {
+            object: Box::new(reify_ast::Expr {
+                kind: reify_ast::ExprKind::Ident("c".to_string()),
+                span: SourceSpan::prelude(),
+            }),
+            trait_name: "T".to_string(),
+            method: "f".to_string(),
+            args: vec![],
+        },
+        span: SourceSpan::prelude(),
+    };
+    let mut diags: Vec<Diagnostic> = vec![];
+    let compiled = compile_expr(
+        &call,
+        &scope,
+        &crate::type_resolution::EnumTable::default(),
+        &[],
+        &mut diags,
+    );
+    assert!(diags.is_empty(), "no diagnostic, got {diags:?}");
+    match &compiled.kind {
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            assert_eq!(callee.def.module, module);
+            assert_eq!(callee.def.name, instance_assoc_fn_symbol("C", "T", "f"));
+            assert_eq!(args.len(), 1, "the receiver is the bound self");
+        }
+        other => panic!("expected a UserFunctionCall, got {other:?}"),
+    }
+}
+
+// ── The constructor role reads the scope's module env (#11488) ──────────
+
+/// A module defining `structure def Widget(w: Length = 1mm)`.
+fn widget_module() -> crate::types::CompiledModule {
+    crate::compile_builder::test_support::compile_src(
+        "structure def Widget { param w : Length = 1mm }",
+    )
+}
+
+/// `Widget(args)` compiled in `scope`.
+fn compile_widget_call(
+    scope: &CompilationScope<'_>,
+    args: Vec<(Option<&str>, reify_ast::Expr)>,
+) -> (CompiledExpr, Vec<Diagnostic>) {
+    let n = args.len();
+    let (arg_names, args): (Vec<Option<String>>, Vec<reify_ast::Expr>) = args
+        .into_iter()
+        .map(|(name, arg)| (name.map(str::to_string), arg))
+        .unzip();
+    assert_eq!(arg_names.len(), n);
+    let call = reify_ast::Expr {
+        kind: reify_ast::ExprKind::FunctionCall {
+            name: "Widget".to_string(),
+            args,
+            arg_names,
+        },
+        span: SourceSpan::prelude(),
+    };
+    let mut diags: Vec<Diagnostic> = vec![];
+    let compiled = compile_expr(
+        &call,
+        scope,
+        &crate::type_resolution::EnumTable::default(),
+        &[],
+        &mut diags,
+    );
+    (compiled, diags)
+}
+
+fn auto_expr() -> reify_ast::Expr {
+    reify_ast::Expr {
+        kind: reify_ast::ExprKind::Auto {
+            free: false,
+            params: vec![],
+        },
+        span: SourceSpan::prelude(),
+    }
+}
+
+fn draws_auto_not_at_binding_site(diags: &[Diagnostic]) -> bool {
+    diags
+        .iter()
+        .any(|d| d.code == Some(reify_core::DiagnosticCode::AutoNotAtBindingSite))
+}
+
+/// A scope over a real env whose own templates hold `Widget`, with no
+/// template registry, lowers `Widget()` as its constructor.
+#[test]
+fn constructor_lowers_from_the_module_env() {
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+    use crate::compile_builder::test_support::constructed_params;
+    use crate::scope::module_env_view::NoModules;
+
+    let module = widget_module();
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&module), &[]);
+    let mut scope = CompilationScope::new("Host", &env, &NoModules);
+    scope.is_entity_scope = true;
+    // The scope's member walk is the env's; clear it, so only the
+    // constructor role's own read of the env can make the constructor.
+    scope.template_registry = None;
+
+    let (compiled, diags) = compile_widget_call(&scope, vec![]);
+    assert_eq!(
+        constructed_params(&compiled),
+        Some(vec!["w".to_string()]),
+        "Widget() constructs Widget, filling w from its default; got {:?}, {diags:?}",
+        compiled.kind
+    );
+}
+
+/// The member-walk registry alone does not make a constructor: a scope over
+/// the empty env whose template registry holds `Widget` lowers no
+/// `StructureInstanceCtor`.
+#[test]
+fn the_member_walk_registry_does_not_make_a_constructor() {
+    use crate::compile_builder::test_support::constructed_params;
+    use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let module = widget_module();
+    let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> = module
+        .templates
+        .iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let path = module.path.clone();
+    let env = EmptyModuleEnv::at(&path);
+    let mut scope = CompilationScope::new("Host", &env, &NoModules);
+    scope.is_entity_scope = true;
+    scope.set_template_registry(&registry);
+
+    let (compiled, _) = compile_widget_call(&scope, vec![]);
+    assert_eq!(
+        constructed_params(&compiled),
+        None,
+        "got {:?}",
+        compiled.kind
+    );
+}
+
+/// The `auto`-argument gate asks the same question as the lowering: over the
+/// env that binds `Widget`, `Widget(w: auto)` is a binding site; over the
+/// registry alone it is a function call, which draws `AutoNotAtBindingSite`.
+#[test]
+fn auto_arg_gate_reads_the_module_env() {
+    use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+    use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let module = widget_module();
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&module), &[]);
+    let mut over_env = CompilationScope::new("Host", &env, &NoModules);
+    over_env.is_entity_scope = true;
+    let (_, diags) = compile_widget_call(&over_env, vec![(Some("w"), auto_expr())]);
+    assert!(
+        !draws_auto_not_at_binding_site(&diags),
+        "Widget(w: auto) over the env is a construction site; got {diags:?}"
+    );
+
+    let registry: std::collections::HashMap<String, &crate::types::TopologyTemplate> = module
+        .templates
+        .iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let path = module.path.clone();
+    let empty = EmptyModuleEnv::at(&path);
+    let mut over_registry = CompilationScope::new("Host", &empty, &NoModules);
+    over_registry.is_entity_scope = true;
+    over_registry.set_template_registry(&registry);
+    let (_, diags) = compile_widget_call(&over_registry, vec![(Some("w"), auto_expr())]);
+    assert!(
+        draws_auto_not_at_binding_site(&diags),
+        "Widget(w: auto) over the registry alone is a function call; got {diags:?}"
     );
 }
