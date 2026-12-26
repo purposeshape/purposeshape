@@ -11,6 +11,7 @@ pub(crate) mod enums_phase;
 pub(crate) mod fields_phase;
 pub(crate) mod functions_phase;
 pub(crate) mod hash;
+pub(crate) mod module_env;
 pub(crate) mod names_phase;
 pub(crate) mod pass_schedule;
 pub(crate) mod post_passes;
