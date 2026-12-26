@@ -9,8 +9,9 @@ Discovered through the thin wrapper tests/infra/test_verify_scope_source_mode.sh
 it declares and nothing else happens: no output, no fixture, no EXIT trap, no
 change to the caller's shell options. Every fixture consumer takes its fixture
 directory as its first argument and refuses one its constructor did not build in
-this shell. Run directly, the scope suite must still install the EXIT trap that
-reclaims its fixtures. Both are driven as black boxes through
+this shell. The scenario files (SCENARIO_FILES) declare no function, so the lib
+stays the one home of helpers; run directly, each must still install the EXIT
+trap that reclaims its fixtures. Both are driven as black boxes through
 `bash -c 'source ...'` or `bash <suite>`; every value reaches bash through the
 environment, never by interpolation into the -c text (a sourced file also
 inherits the caller's positionals, so they are no channel either).
@@ -26,6 +27,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SUITE = REPO_ROOT / "tests" / "infra" / "test_verify_scope.sh"
 LIB = REPO_ROOT / "tests" / "infra" / "verify_scope_fixture_lib.sh"
+SCENARIO_FILES = tuple(
+    REPO_ROOT / "tests" / "infra" / name
+    for name in (
+        "test_verify_scope.sh",
+        "test_verify_scope_branch.sh",
+        "test_verify_scope_narrowing.sh",
+        "test_verify_scope_infra_map.sh",
+        "test_verify_scope_gui_vitest.sh",
+    )
+)
 
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -259,22 +270,28 @@ class SourceModeContractTest(SourcedSuiteTestCase):
 
 
 class ExecutedModeTest(SourcedSuiteTestCase):
-    """Run directly, the suite must still reclaim its fixtures through its EXIT trap."""
+    """Run directly, each scenario file must reclaim its fixtures through its EXIT trap."""
 
     def test_executed_suite_reclaims_its_first_fixture_on_exit(self):
+        for scenario_file in SCENARIO_FILES:
+            with self.subTest(member=scenario_file.name):
+                self.assert_reclaims_first_fixture(scenario_file)
+
+    def assert_reclaims_first_fixture(self, scenario_file):
+        tmpdir = self.make_tmpdir()
         shim_dir = self.make_tmpdir()
         git_log = shim_dir / "git.log"
         failing_git = shim_dir / "git"
         failing_git.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$_SM_GIT_LOG"\nexit 1\n')
         failing_git.chmod(0o755)
         env = child_env(
-            self.tmpdir,
-            SUITE,
+            tmpdir,
+            scenario_file,
             extra_env={"PATH": f"{shim_dir}:{os.environ['PATH']}", "_SM_GIT_LOG": str(git_log)},
         )
 
         proc = subprocess.run(
-            ["bash", str(SUITE)],
+            ["bash", str(scenario_file)],
             cwd=self.cwd,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -287,12 +304,22 @@ class ExecutedModeTest(SourcedSuiteTestCase):
         git_args = git_log.read_text().splitlines()
         self.assertIn("-C", git_args, self.describe(proc))
         fixture = Path(git_args[git_args.index("-C") + 1])
-        self.assertEqual(fixture.parent, self.tmpdir, self.describe(proc))
+        self.assertEqual(fixture.parent, tmpdir, self.describe(proc))
         self.assertEqual(
-            sorted(p.name for p in self.tmpdir.iterdir()),
+            sorted(p.name for p in tmpdir.iterdir()),
             [],
-            "the executed suite exited without reclaiming its fixture: no EXIT trap ran cleanup",
+            f"{scenario_file.name} exited without reclaiming its fixture: no EXIT trap ran cleanup",
         )
+
+    def test_scenario_files_declare_no_function(self):
+        for scenario_file in SCENARIO_FILES:
+            with self.subTest(member=scenario_file.name):
+                self.assertTrue(scenario_file.is_file(), f"{scenario_file} is missing")
+                self.assertEqual(
+                    declared_functions(scenario_file),
+                    set(),
+                    f"{scenario_file.name} declares functions: helpers belong in {LIB.name}",
+                )
 
 
 class FixtureRefusalTest(SourcedSuiteTestCase):
