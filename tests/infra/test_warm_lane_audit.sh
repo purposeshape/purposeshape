@@ -308,11 +308,15 @@ _hold_lane_lock_shared() {
 }
 
 # make_lane_state_shaped <shape> <mount> <lane> <state> [task_id] [branch]
-# Writes <mount>/.lane-state/<lane>.json DERIVED from the vendored golden
-# lane-state.json by tests/infra/warm_lane_golden_fixtures.py: the golden ASSIGNED
-# record with state, task_id and branch substituted. Every other key and value
-# is the golden's. Creates the state dir on first use. <shape> is indented or
-# compact.
+# Writes <mount>/.lane-state/<lane>.json DERIVED from a vendored golden by
+# tests/infra/warm_lane_golden_fixtures.py, with state, task_id and branch
+# substituted. A record with a task_id derives from the ASSIGNED golden
+# lane-state.json. A task-less record derives from the RELEASED golden
+# lane-state-released.json, the producer's free-lane record, so it names no
+# task anywhere: its title and seeded_from_sha are that golden's nulls, not
+# the ASSIGNED golden's task-4242 values. Every key and value not substituted
+# is the chosen golden's. Creates the state dir on first use. <shape> is
+# indented or compact.
 #
 # An omitted/empty task_id or branch becomes a JSON null, not `""` -- the
 # unassigned-lane value the record-vs-branch pin fallback is asserted against.
@@ -322,8 +326,10 @@ _hold_lane_lock_shared() {
 make_lane_state_shaped() {
     local shape="$1" mount="$2" lane="$3" state="$4" task_id="${5:-}" branch="${6:-}"
     local state_dir="$mount/.lane-state"
+    local golden="$GOLDEN_DIR/lane-state.json"
+    [ -n "$task_id" ] || golden="$GOLDEN_DIR/lane-state-released.json"
     mkdir -p "$state_dir"
-    python3 -I "$GOLDEN_FIXTURES" lane-state "$GOLDEN_DIR/lane-state.json" \
+    python3 -I "$GOLDEN_FIXTURES" lane-state "$golden" \
         "$shape" "$state" "$task_id" "$branch" > "$state_dir/$lane.json"
 }
 
@@ -3853,6 +3859,11 @@ make_lane_state "$X_MOUNT" _lane-x2 released
 run_records lane-state "$X_STATE/_lane-x2.json"
 assert "X2: a null task_id is an empty second line (bytes 'released\\n\\n')" \
     _x_fields 0 released ""
+# A task-less record derives from the RELEASED golden, so a released one with no
+# task or branch carries that golden's every value and names no task.
+assert "X2-fix: the task-less released record parses equal to the vendored lane-state-released.json" \
+    python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+    "$X_STATE/_lane-x2.json" "$GOLDEN_DIR/lane-state-released.json"
 
 make_lane_state_raw "$X_MOUNT" _lane-x3 '{"task_id":"7001","state":"assigned"}'
 run_records lane-state "$X_STATE/_lane-x3.json"
