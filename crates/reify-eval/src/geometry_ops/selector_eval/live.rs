@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use reify_core::Diagnostic;
-use reify_ir::{GeometryHandleId, KernelHandle, kernel_calls};
+use reify_ir::{KernelHandle, kernel_calls};
 
 use super::helper::TopologySelectorHelper;
 use super::leaf::{build_leaf_selector, resolve_selector_target, try_build_kernel_free_leaf_selector};

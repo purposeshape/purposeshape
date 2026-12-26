@@ -15,24 +15,13 @@ use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
 
 use crate::kernel_owner::resolve_owning_kernel_name;
 use crate::op_env::OpEnv;
-use crate::realized_world::first_leaf_target;
-use self::kinematic::kernel_distance;
-use self::query::{
-    dispatch_curvature, dispatch_edge_length, dispatch_inertia_tensor,
-    dispatch_normal_direction, dispatch_perimeter, dispatch_point3_length_reply,
-    dispatch_point_on_shape, dispatch_surface_angle
-};
 use self::pose::{
     FrameSubShapeKind, accept_transform_to_arrays, compose_pose_pair,
     construct_frame_from_kernel, decode_orientation_to_axis_angle,
     decompose_transform_to_arrays, diagnose_pose_composition_failure, eval_auto_sub_pose,
     eval_sub_pose, push_pose_diagnostic_deduped
 };
-use self::args::positional::{
-    resolve_density_arg, resolve_direction_arg, resolve_geometry_handle_arg,
-    resolve_length_scalar_arg, resolve_parent_geometry_handle_arg, resolve_point3_length_arg,
-    resolve_string_literal_arg
-};
+use self::args::positional::{resolve_parent_geometry_handle_arg, resolve_string_literal_arg};
 use self::args::named::{
     CoordName, DEGENERATE_ANGLE_RAD, DEGENERATE_LENGTH_M, GridCoordName,
     accept_dimensionless_value, accept_length_point3, accept_variadic_length_args, decode_axis,
