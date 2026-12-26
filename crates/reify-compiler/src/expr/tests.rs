@@ -2326,3 +2326,63 @@ structure def Probe {
         nomatch[0]
     );
 }
+
+/// An instance call whose conformer the template registry does not hold keys
+/// its callee on the module the scope's env names (C-I7, #11488). Before the
+/// scope carried its env, this path needed `compiling_module` and drew an
+/// internal compiler error without it.
+#[test]
+fn instance_call_keys_on_the_scope_module_when_the_registry_lacks_the_conformer() {
+    use crate::scope::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let module = reify_core::ModulePath::single("m");
+    let env = EmptyModuleEnv::at(&module);
+    let mut scope = CompilationScope::new("E", &env, &NoModules);
+    scope.is_entity_scope = true;
+    assert!(scope.template_registry.is_none());
+    let candidate = AssocFnDispatchCandidate::new(
+        crate::types::CompiledAssocFnSig {
+            name: "f".to_string(),
+            has_self: true,
+            params: vec![],
+            return_type: Type::dimensionless_scalar(),
+        },
+        &HashSet::new(),
+    );
+    scope
+        .trait_assoc_fn_overloads
+        .entry("T".to_string())
+        .or_default()
+        .insert("f".to_string(), vec![candidate]);
+    scope.register("c", Type::StructureRef("C".to_string()));
+
+    let call = reify_ast::Expr {
+        kind: reify_ast::ExprKind::TraitMethodCall {
+            object: Box::new(reify_ast::Expr {
+                kind: reify_ast::ExprKind::Ident("c".to_string()),
+                span: SourceSpan::prelude(),
+            }),
+            trait_name: "T".to_string(),
+            method: "f".to_string(),
+            args: vec![],
+        },
+        span: SourceSpan::prelude(),
+    };
+    let mut diags: Vec<Diagnostic> = vec![];
+    let compiled = compile_expr(
+        &call,
+        &scope,
+        &crate::type_resolution::EnumTable::default(),
+        &[],
+        &mut diags,
+    );
+    assert!(diags.is_empty(), "no diagnostic, got {diags:?}");
+    match &compiled.kind {
+        CompiledExprKind::UserFunctionCall { callee, args } => {
+            assert_eq!(callee.def.module, module);
+            assert_eq!(callee.def.name, instance_assoc_fn_symbol("C", "T", "f"));
+            assert_eq!(args.len(), 1, "the receiver is the bound self");
+        }
+        other => panic!("expected a UserFunctionCall, got {other:?}"),
+    }
+}

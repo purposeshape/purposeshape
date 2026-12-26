@@ -683,3 +683,57 @@ fn cluster_records_structure_facts_for_every_resolved_arm_only() {
     assert!(scope.structure_trait_bounds("Later").is_none());
     assert!(scope.structure_assoc_fn_keys("Later").is_none());
 }
+
+// ── The module env and provider every scope carries (#11488) ─────────────
+
+/// A scope built over a real module env and a provider reports the env's path
+/// and the provider's modules, and a clone (the lambda / quantifier /
+/// match-arm derivation) reports the same.
+#[test]
+fn a_scope_carries_its_module_env_and_provider() {
+    use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
+    use crate::compile_builder::test_support::parse_at;
+
+    let lib = crate::compile(&parse_at("lib", "pub structure def Gear { }"));
+    let main = crate::compile_with_prelude(
+        &parse_at("main", "structure def Widget { }"),
+        std::slice::from_ref(&lib),
+    );
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&main), &[&lib]);
+    let envs = ModuleEnvs::of_graph([&lib]);
+
+    let scope = CompilationScope::new("E", &env, &envs);
+    assert_eq!(scope.module.path(), &main.path);
+    let held = scope
+        .provider
+        .compiled_module(&lib.path)
+        .expect("the scope's provider holds lib");
+    assert!(std::ptr::eq(held, &lib));
+
+    let derived = scope.clone();
+    assert_eq!(derived.module.path(), &main.path);
+    let held = derived
+        .provider
+        .compiled_module(&lib.path)
+        .expect("a derived scope keeps the provider");
+    assert!(std::ptr::eq(held, &lib));
+    assert!(
+        derived.module.constructor("Widget").is_some(),
+        "a derived scope keeps the env"
+    );
+}
+
+/// A scope over the empty env names its module and binds no constructor.
+#[test]
+fn a_scope_over_an_empty_env_binds_no_constructor() {
+    use super::module_env_view::{EmptyModuleEnv, NoModules};
+
+    let p = reify_core::ModulePath::single("m");
+    let empty = EmptyModuleEnv::at(&p);
+    let scope = CompilationScope::new("E", &empty, &NoModules);
+    assert_eq!(scope.module.path(), &p);
+    for name in ["Widget", "Material", "E"] {
+        assert!(scope.module.constructor(name).is_none());
+    }
+    assert!(scope.provider.compiled_module(&p).is_none());
+}
