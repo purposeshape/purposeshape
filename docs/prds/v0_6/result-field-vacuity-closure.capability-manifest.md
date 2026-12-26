@@ -1,5 +1,25 @@
 # Capability manifest — result-field-vacuity-closure
 
+**Status: SHIPPED (v0.6).** The PRD's leaves α #7099, β #7100, δ #7101, γ #7102 and ε #7103 have
+landed; close leaf η #7105 recorded the terminal stamp on 2026-12-26.
+
+**The body below is the AS-AUTHORED record.** The "confirmed RED today" executions, the D3
+adversarial-verification narrative, the "batch queues clean" statements and the leaf table's
+`(stamped in yaml)` placeholders are dated 2026-08-31 decompose-time measurements, retained as
+provenance. They are not current statements of fact: every deliverable `delivered_check` now
+passes on main (ε's `stale-prose-present-today` after its 2026-12-24 re-anchor, esc-7105-1). Of
+the `manual` bindings, the owner-liveness ones are checked by PVAC's failure mode (c) on an
+on-demand `reify-audit --pattern PVAC` run (the merge gate runs PVAC with no task statuses), and
+value honesty by β's V7/V8 Rust tests; every other `manual` binding's yaml `reason` states its
+own cover, if it has one. **Do not "refresh" them.**
+
+- **LIVE:** the PRD parts named in the LIVE vs AS-AUTHORED map of the PRD's own header
+  (`result-field-vacuity-closure.md`, "Which half of this document is live."; not restated here);
+  and the yaml sidecar, which stays the normative home of the `delivered_check` descriptors (the
+  task ids stamped there are the immutable leaf ids).
+- **AS-AUTHORED:** everything in this file's prose — decompose-time As-of anchor (main `4dc3e1da77`),
+  the D3 resolution summary, the leaf table, and the bindings mirror.
+
 **PRD:** `docs/prds/v0_6/result-field-vacuity-closure.md` · **Decomposed:** 2026-08-31 ·
 **As-of:** main `4dc3e1da77` (2026-08-31; the PRD's own landing commit — anchors by symbol).
 

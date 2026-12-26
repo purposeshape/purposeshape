@@ -1,6 +1,65 @@
 # Result-field vacuity closure: a declared result field is populated, degraded-with-reason, or owned
 
-**Milestone:** v0_6 · **Status:** active (gap-fill 2026-10-16: §7 degenerate-builder row; β #7100) · **Date:** 2026-08-31 · **Approach:** B + H (contract + two-way boundary tests)
+**Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; #7097 owns work that outlives it; #7098 landed D6's bookmark as PTODO lane δ-C; #7012 ruled the §2.3 family). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
+
+**The body below is the AS-AUTHORED design record, with in-place amendments.** The parts the map
+below names AS-AUTHORED are the 2026-08-31 design record and its pre-implementation measurements
+(plus leaf-time amendments), retained as provenance for why the decomposition was shaped as it
+was. Their present-tense gap descriptions
+(`placeholder_part()` as the only `.part` producer, "no detector", "no declaration mechanism",
+undeclared files in the ~22-file family) describe the codebase **before this PRD's own leaves
+closed those gaps** — the PRD succeeding is what made them false. They are not current statements
+of fact, and their code anchors have drifted. **Do not "refresh" the as-authored half**; it is a
+snapshot.
+
+**Which half of this document is live.**
+
+- **LIVE — maintained, must stay true:** §1's guarantee (its blockquote) and its "After this PRD"
+  bullets; §4 (the contract C1′–C4′, which
+  INV-PD-2 in `docs/legibility/design-invariants.md` defers to, and which the module docs of
+  `reify_ir::field_disposition`, PVAC, the declaring builders and the test-side checks cite); §6
+  (the resolved design decisions D1–D9, cited by PVAC's module doc and by the declarations'
+  gate-only D2 reasons); and §7 (the disposition table). §7's allowlist owners are the ones the
+  producers' C1′ declarations carry, and PVAC reads those declarations for owner liveness, so a
+  dead owner is re-pointed in the declaration and here together, never left. Four parts of
+  sections the next bullet otherwise freezes are LIVE too, because code or a maintained doc defers
+  to them:
+  - **(a) §2.1's "Ratified disposition" paragraph** — part identity is a join key, not a payload.
+    `crates/reify-compiler/stdlib/modal_analysis.ri` cites it in its module header's encoding
+    note 2 and in the `structure def Part` comment.
+  - **(b) §2.5's 2026-12-17 δ amendment (#7101)** — the census table, the C1′-2 registry note
+    (`BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE`) and the "Measured and NOT declared"
+    list. `docs/legibility/design-invariants.md` points here from INV-PD-2's **Enforcement** note
+    (the census and the constructions deliberately left undeclared) and from the convention /
+    unenforced census row "Rust-written result key sets … outside the C3 builders", which names it
+    census handle and owner. Maintenance duty: a new Rust producer of a `.ri`-declared result
+    structure adds its row to the census table, or its not-declared reason to the list.
+  - **(c) §5's V1–V9 scenario table.** The V7/V8 tests in `crates/reify-eval/src/modal_ops.rs`,
+    `crates/reify-eval/src/compute_targets/modal_result/test_support.rs` and
+    `crates/reify-test-support/src/field_honesty.rs` cite it as V7's and V8's definition.
+  - **(d) §12 OQ1's and OQ4's "Resolved in …" blocks** — OQ1's α #7099 resolution with the dated
+    β #7100 and γ #7102 amendments under it, and OQ4's δ #7101 resolution. OQ1 is cited by
+    `crates/reify-audit/src/pvac.rs` (its module doc's canonical definition),
+    `crates/reify-ir/src/field_disposition.rs` and `tests/infra/test_trampoline_decode_ratchet.py`
+    (`FIELD_DISPOSITION_DECLARATION`). OQ4(i) pins the `registry_free` idiom as mandatory for result
+    producers; §6 D1's amendment defers to it, and OQ4(i)'s own 2026-12-26 amendment names the
+    ratchet rows that hold it (PVAC does not rely on it).
+
+  Inside a LIVE part, a dated count or tally ("Measured 2026-…", "On 2026-12-26 that was …") is
+  an as-of measurement, not a maintained count; the amendment markers' dates record when a ruling
+  entered and do not freeze it.
+- **AS-AUTHORED RECORD — everything else:** the Code-anchors, Provenance and Normative-substrate
+  paragraphs below this map; §1's "Today the fake and the orphan are both shipping" paragraph;
+  the §2.1–§2.4, §2.6 and §2.7 narrative, outside (a); §2.5's first
+  (2026-08-31) paragraph; §3; §5's G6 note with its #7100 amendment, and its Seam (G1) paragraph;
+  §8, §9 and §10; §11; §12's question text, OQ2 and OQ3; and the Gap-fill amendments section.
+  §10's leaf rows record *which task owns a leaf*; resolve status from the task record.
+- **Enforcement lives elsewhere.** The gate is `reify-audit --pattern PVAC`
+  (`tests/infra/test_reify_audit_pvac.sh`); the invariant and its census row are in
+  `docs/legibility/design-invariants.md`.
+
+**Leaf rows cite task IDs, never task status.** Status is queryable from the task record and would
+rot here; the ID is immutable.
 
 **Code anchors** verified against main `90e27653bb` (2026-08-31). Main moves fast — cite-by-symbol; re-locate lines at implementation time.
 
@@ -38,6 +97,12 @@ cannot distinguish from real data — while the "will be grown in a later task" 
 declaration cites **#4578**, which is `done`: the growth has no owner. `ModalResult.topology` is
 written by the engine without being declared in the `.ri` at all, and is always `Value::Undef` on
 the dims path.
+
+*(Amendment 2026-12-26, task #7105: this paragraph is as-authored, per the header map. The
+orphan is gone: ε #7103 rewrote the growth promise, so `modal_analysis.ri` cites #4578 only as
+provenance and names #7097 as owner of `.part`'s join-key convergence, and β #7100 registered
+`.topology` as the C1′-2 entry `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`, owned by #7097. The fake
+is owned: `placeholder_part()` stays, tolerated under `.part`'s allowlist entry (§7).)*
 
 After this PRD:
 
@@ -178,6 +243,7 @@ modal rows included:*
 | `modal::free_vibration` | `Mode` | `FREE_VIBRATION_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
 | `modal::mechanism_modal` | `ModalResult` | `MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
 | `modal::mechanism_modal` | `Mode` | `MECHANISM_MODAL_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
+| `solver::prestress_stability` | `StabilityResult` | `SOLVER_PRESTRESS_STABILITY_STABILITY_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/prestress_stability.rs` |
 | `solver::tensegrity_load` | `TensegrityLoadResult` | `SOLVER_TENSEGRITY_LOAD_TENSEGRITY_LOAD_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/tensegrity_load.rs` |
 | `body_mass_props` | `MassProperties` | `BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
 | `dynamics::inverse_dynamics` | `JointForce` | `DYNAMICS_INVERSE_DYNAMICS_JOINT_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
@@ -216,6 +282,8 @@ modal rows included:*
 | `gcode_import` | `GcodeMotionSegment` | `GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
 | `gcode_import` | `GcodeWaypoint` | `GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
 | `input_shape` | `PiecewisePolynomialProfile` | `INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/input_shape.rs` |
+
+*(The `solver::prestress_stability` row was added at PRD close by η #7105: #12740 introduced that producer, with its declaration, after δ.)*
 
 *The one C1′-2 registry entry δ added is `BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE`
 (`compute_targets/buckling.rs`, owner #12262): both `BucklingResult` builders write
@@ -382,6 +450,11 @@ Rust-side result-structure producer enumerable via the `StructureTypeId(u32::MAX
 idiom — ~22 files across `reify-eval` and `reify-stdlib` (§2.5). A modal-only v1 was rejected: it
 leaves the residue invisible until a follow-up lands, the exact decay pattern the umbrella exists
 to prevent. The decomposition still lands one vertical slice first (β, modal) before the sweep (δ).
+*(Amendment 2026-12-26, task #7105: the full-family scope stands; the enumeration idiom does not.
+S15 δ #8686 replaced `StructureTypeId(u32::MAX)` with `StructureInstanceData::registry_free`, which
+§12 OQ4(i) pins as mandatory for result producers; §2.5's δ amendment holds the census. PVAC
+enumerates no producers by construction idiom: it finds each C1′ declaration by its typed
+`const` / `static` header (§12 OQ1 (3)).)*
 
 **D2 — Gate-only v1 plus the value-honesty rule (Leo, 2026-08-31).** No runtime diagnostic ships:
 loudness comes from the gate plus C2′'s honest `Undef` form, which a reader *can* distinguish from
@@ -437,9 +510,9 @@ Every measured finding, with its exit. No finding is unassigned (D4).
 
 | Finding | Disposition | Owner |
 |---|---|---|
-| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) *(Amendment 2026-12-15, task #7100: `ForcingTimeHistory` has no Rust producer — the `.ri` ctor builds it from caller input — so its `.part` has no C1′ declaration; its #7097 ownership is stated in `modal_analysis.ri`'s field-semantics prose. `DisplacementTimeHistory.part` is allowlisted to #7097 in `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`)* | whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time |
-| `ModalResult.topology` (written-but-undeclared, `Undef`) | **undeclared-write registry entry** (C1′-2's own arm — it is not a declared field, so it can never sit in the field allowlist; adversary finding ADV-β-3) — populated form is `CarriedTopology` (R3b twin) | same owner as `.part` (one convergence, one owner) |
-| `run_transient_response` `.part` re-echo identity discard | **allowlist** — rides the `.part` entry; noted for its owner | same owner |
+| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) *(Amendment 2026-12-15, task #7100: `ForcingTimeHistory` has no Rust producer — the `.ri` ctor builds it from caller input — so its `.part` has no C1′ declaration; its #7097 ownership is stated in `modal_analysis.ri`'s field-semantics prose. `DisplacementTimeHistory.part` is allowlisted to #7097 in `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`)* | **#7097** *(Amendment 2026-12-26, task #7105: as authored, "whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time" — superseded: ζ filed #7097, which the C1′ declarations carry)* |
+| `ModalResult.topology` (written-but-undeclared, `Undef`) | **undeclared-write registry entry** (C1′-2's own arm — it is not a declared field, so it can never sit in the field allowlist; adversary finding ADV-β-3) — populated form is `CarriedTopology` (R3b twin) | **#7097** — same owner as `.part` (one convergence, one owner); `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE` carries it |
+| `run_transient_response` `.part` re-echo identity discard | **allowlist** — rides the `.part` entry; noted for its owner | **#7097** (same owner as `.part`) |
 | `mechanism_modal` `Mode.shape` / `participation_mass` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3). The entry cites **no** task: #7012, which ruled it, is done, and a degraded entry citing a done task reds C4′(c) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the values were the C2′ fakes `[]` / `0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
 | `mechanism_modal` `ModalResult.boundary_conditions` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3); cites **no** task, for the same C4′(c) reason *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the value was a hard-coded `[]`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
 | `mechanism_modal` `mass_matrix_norm` / `stiffness_matrix_norm` | **populated** — the Frobenius norms of the physical lumped M / K (§2.3) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while both were a hard-coded `0.0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
@@ -447,7 +520,7 @@ Every measured finding, with its exit. No finding is unassigned (D4).
 | buckling `pre_stress` / degenerate `damping` `Undef` convention | **degraded** — already honest; declarations land in δ *(Amendment 2026-12-17, task #7101: the pre-stress `ElasticResult`'s five derivative channels, `frame` and `shell_channels` are declared degraded in `SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS` (`compute_targets/elastic_result.rs`), with `iterations` allowlisted to #7884 and `convergence_status` to #8266. The degenerate `damping` builder no longer exists: S15 ζ₀ #9287 deleted it, so error paths return Failed)* | this PRD, leaf δ |
 | `placeholder_part()` plausible-fake form | tolerated under `.part`'s allowlist entry per C1′; the honest-form flip belongs to the owner | `.part`'s owner |
 | stale prose promises (§2.7) | **fix** — rewrite to cite live owners; delete false consumer claims | this PRD, leaf ε |
-| prose-task-promise class (detection) | **bookmark** — PTODO grammar extension | leaf ζ files it |
+| prose-task-promise class (detection) | **bookmark** — PTODO grammar extension | **#7098** *(Amendment 2026-12-26, task #7105: as authored, "leaf ζ files it" — superseded: ζ filed #7098, which landed the extension as PTODO lane δ-C (`reify-audit-ptodo-detector.md` §21); `docs/legibility/design-invariants.md`'s census rows record which prose promises that lane gates)* |
 | remaining ~20 producer files' dispositions | **sweep + declare** *(Amendment 2026-12-17, task #7101: declared by δ, census in §2.5. Allowlist owners: #8266 (`convergence_status`), #7884 (buckling `iterations`), #9283 (`EndEffectorTrack` `mechanism` / `modal_result`), #8881 (`EndEffectorTrack` pose matrices), #12121 (`FlexureCompliance`), #12122 (`fdm::slice` `Toolpath` lists, `Bead.nominal_temp`), #12123 (as-printed `*_provenance`, `MaterialPropertyProvenance`), #7097 (`.part`), and, filed by δ, #12262 (`BucklingResult.base_node_positions`, undeclared write), #12265 (`input_shape` Waypoint `vels` / `accels`), #12266 (`inverse_dynamics_at_snapshot` sprung-flexure `magnitude`), #12269 (`input_shape` body-fallback echo `waypoints`). Degraded-field upgrade owner, filed by δ: #12275 (`solver::elastic_static`'s `ElasticResult.frame`, which the shell solve computes and then drops before the value is built))* | this PRD, leaf δ |
 
 ## 8. Pre-conditions
@@ -597,6 +670,11 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    `StructureInstanceData::registry_free`, directly or through a helper that calls it. This is
    pinned as mandatory for result producers: γ #7102's discovery and the C4 parity tests rely on
    it.
+   *(Amendment 2026-12-26, task #7105: γ as landed does not rely on the idiom. PVAC reads each
+   declaration by its typed `const` / `static` header (OQ1 (3)) and infers no writes from source
+   text. The idiom stays mandatory: `tests/infra/test_trampoline_decode_ratchet.py`'s
+   result-type-literal rows read a `registry_free(` / `mint_instance(` argument as a result-type
+   write, and its `registry-free-literal` row counts the bare literal down.)*
    (ii) The measured constructions outside the idiom, and their status:
    - `modal_ops` `run_transient_response`'s `StructureTypeId(u32::MAX)` literal is the same
      sentinel. #9899 lowers it (trampoline-decode ratchet row `registry-free-literal`).
