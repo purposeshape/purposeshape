@@ -344,18 +344,15 @@ describe('App error-path integration: errorMessage propagation', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Export' }));
   }
 
-  it('export failure toast contains the original error message', async () => {
+  it('export failure in the dialog contains the original error message', async () => {
     await withSuppressedRejections(async () => {
       vi.mocked(bridge.exportGeometry).mockRejectedValueOnce(new Error('geometry kernel crashed'));
       render(() => <App />);
       await triggerExportDialog();
 
       await waitFor(() => {
-        const toasts = screen.getAllByTestId('toast');
-        const errorToast = toasts.find((t) => t.dataset.type === 'error');
-        expect(errorToast).toBeTruthy();
-        expect(errorToast!.textContent).toContain('Export failed');
-        expect(errorToast!.textContent).toContain('geometry kernel crashed');
+        const failure = within(screen.getByTestId('export-dialog')).getByTestId('export-failure');
+        expect(failure.textContent).toContain('geometry kernel crashed');
       });
     });
   });
