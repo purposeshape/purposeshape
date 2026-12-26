@@ -20,15 +20,18 @@ one place a further Rust-comment reader is added.
 The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
 A test unit a branch grows in one of those crates, or a change to one's
 Cargo.toml, selects the harness-layout member.
-The ptodo, pdiag and pdoccover predicates are copies of reify-audit's
+The ptodo, pdiag, pdoccover and pdrop predicates are copies of reify-audit's
 (crates/reify-audit/src/ptodo.rs::is_swept_ext, pdiag.rs::is_swept_path and
 SCOPE_EXCLUDE_PREFIXES, pdoccover.rs::is_chunk_path and in_oracle_scope,
-pdoccover_baseline.rs::BASELINE_PATH). They are probed against that Rust
-source with corpora derived from it: through the gate by
-test_verify_scope.sh's PT-DRIFT and test_verify_scope_branch.sh's PDIAG-DRIFT
-and PDOCCOVER-DRIFT, and
+pdoccover_baseline.rs::BASELINE_PATH, stdlib_census.rs::read_census and
+STDLIB_PREFIX, declaration_scope.rs::in_scope and SELF_CRATE,
+source_shape.rs::is_test_path, pdrop_baseline.rs::BASELINE_PATH). They are
+probed against that Rust source with corpora derived from it: through the
+gate by test_verify_scope.sh's PT-DRIFT and test_verify_scope_branch.sh's
+PDIAG-DRIFT and PDOCCOVER-DRIFT, and
 directly by tests/infra/test_verify_selector_copies.py through
-tests/infra/reify_audit_inputs.py (PRD §2.3, §8).
+tests/infra/reify_audit_inputs.py (PRD §2.3, §8); pdrop's copies have no bash
+DRIFT twin, only that direct probe.
 
 The lock-charter selector asks scripts/lock-charter-guard.sh itself, so its
 allowlist keeps its one home (docs/notes/verify-pipeline-design.md, "The
@@ -57,6 +60,7 @@ LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
 PDIAG_LEAF = "tests/infra/test_reify_audit_pdiag.sh"
 PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
+PDROP_LEAF = "tests/infra/test_reify_audit_pdrop.sh"
 CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
 STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
@@ -94,7 +98,6 @@ PDIAG_BASELINE = "crates/reify-audit/pdiag-baseline.txt"
 PDIAG_EXCLUDED_PREFIXES = ("crates/reify-audit/", "crates/reify-test-support/")
 PDIAG_SOURCE = re.compile(r"crates/[^/]*/src/")
 PDIAG_GUI_SOURCE_PREFIX = "gui/src-tauri/src/"
-TESTS_SEGMENT = re.compile(r"(^|/)tests/")
 PDOCCOVER_INPUTS = (
     "crates/reify-mcp/src/tools/chunks/*.md",
     "crates/reify-compiler/src/*.rs",
@@ -103,6 +106,10 @@ PDOCCOVER_INPUTS = (
     "crates/reify-builtins/src/*.rs",
     "crates/reify-audit/pdoccover-baseline.txt",
 )
+PDROP_BASELINE = "crates/reify-audit/pdrop-baseline.txt"
+STDLIB_CENSUS_PREFIX = "crates/reify-compiler/stdlib/"
+STDLIB_CENSUS_SUFFIX = ".ri"
+DECLARATION_SCOPE_SELF_CRATE = "reify-audit"
 TEST_UNIT_GLOB = "crates/*/tests/*.rs"
 
 INFRA_LEAF_WALL = "10m"
@@ -145,6 +152,7 @@ def select_infra(
         *(RUST_COMMENT_LEAVES if reads_rust_comments(decision) else ()),
         *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, _pdiag_input_path, "--diff-filter=AM"),
         *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, _pdoccover_input_path),
+        *_branch_ratchet(decision, repo_root, env, PDROP_LEAF, _pdrop_input_path),
         *_staged_whole_tree_gates(decision),
         *lock_charter,
     )
@@ -295,14 +303,49 @@ def _pdiag_swept_path(path: str) -> bool:
         return False
     if not (PDIAG_SOURCE.match(path) or path.startswith(PDIAG_GUI_SOURCE_PREFIX)):
         return False
-    if TESTS_SEGMENT.search(path):
-        return False
-    stem = path.rsplit("/", 1)[-1].removesuffix(".rs")
-    return stem != "tests" and not stem.endswith("_tests")
+    return not _is_test_path(path)
+
+
+def _is_test_path(path: str) -> bool:
+    """source_shape.rs::is_test_path, the one production/test line pdiag and pdrop both draw."""
+    file = path.rsplit("/", 1)[-1]
+    stem = file.removesuffix(".rs")
+    return (
+        path.startswith("tests/")
+        or "/tests/" in path
+        or path.endswith("_test.rs")
+        or "__tests__/" in path
+        or ".test." in path
+        or ".spec." in path
+        or stem == "tests"
+        or stem.endswith("_tests")
+    )
 
 
 def _pdoccover_input_path(path: str) -> bool:
     return any(fnmatchcase(path, glob) for glob in PDOCCOVER_INPUTS)
+
+
+def _pdrop_input_path(path: str) -> bool:
+    return path == PDROP_BASELINE or _in_stdlib_census(path) or _in_declaration_scope(path)
+
+
+def _in_stdlib_census(path: str) -> bool:
+    """stdlib_census.rs::read_census's filter: a tracked .ri under STDLIB_PREFIX, at any depth."""
+    return path.startswith(STDLIB_CENSUS_PREFIX) and path.endswith(STDLIB_CENSUS_SUFFIX)
+
+
+def _in_declaration_scope(path: str) -> bool:
+    """declaration_scope.rs::in_scope: production Rust under a crates/<crate>/src/ outside SELF_CRATE."""
+    parts = path.split("/")
+    return (
+        len(parts) > 3
+        and parts[0] == "crates"
+        and parts[2] == "src"
+        and parts[1] != DECLARATION_SCOPE_SELF_CRATE
+        and path.endswith(".rs")
+        and not _is_test_path(path)
+    )
 
 
 def _staged_whole_tree_gates(decision: ScopeDecision) -> tuple[str, ...]:
