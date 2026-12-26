@@ -24,8 +24,7 @@ use crate::op_env::OpEnv;
 // TRANSITIONAL reach-back to the parent: each family step removes its own
 // entry, and step-16 removes the last one.
 use super::{
-    instance_member_not_yet_realized, lookup_curve, lookup_modify, lookup_pattern, lookup_sweep,
-    lookup_transform,
+    instance_member_not_yet_realized, lookup_modify, lookup_pattern, lookup_sweep, lookup_transform,
 };
 
 mod dispatch_table;
@@ -247,7 +246,7 @@ pub(crate) fn compile_geometry_op_in(
                 (kind, profiles, step_handles, named_steps, args, env, diagnostics)
         }
         CompiledGeometryOp::Curve { kind, args } => {
-            lookup_curve(*kind)
+            curve::lookup_curve(*kind)
                 .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
                 (kind, args, env, diagnostics)
         }
