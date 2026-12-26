@@ -1,0 +1,53 @@
+//! The flat problem of a part (docs/prds/solve-on-the-core.md 5.6, leaf
+//! κ₁ #11846) checked against the engine on the real crates: the gate of
+//! section 11.1, introduced by #12000. For every small part in the
+//! families and every point of a small grid of values for its unknowns:
+//!
+//! 1. The same measure. Each constraint the flat problem holds, evaluated
+//!    at the point by the solver's own arithmetic, gives the measure the
+//!    engine gives for that constraint under a trial of that point.
+//! 2. Nothing is lost, and nothing is taken wrongly. Each constraint that
+//!    counts for the part is in the flat problem or is marked not plain;
+//!    one that reaches an unknown through an inner solve, a count, a made
+//!    instance or a member that is not an expression is marked not plain.
+//! 3. A bound cuts off no candidate that fits. Every grid point that a
+//!    trial shows to fit lies inside the range the flat problem's bounds
+//!    give each unknown; and where those bounds say that no value fits, no
+//!    grid point fits.
+//!
+//! The harm when it breaks: a design is told "no value fits" when a value
+//! fits, or a search never tries the value that fits, and nothing reports
+//! it. Clause 3 is checked against grid points: it can refute a bound, it
+//! cannot prove one for every real number.
+//!
+//! The flat side is a probe at every instance's `solves` (`probe.rs`); the
+//! judge never reads a flat problem: the source with a literal in each
+//! slot on a fresh host (`literal_form.rs`). The probe stands at every
+//! instance's `solves`, so on its host no unknown below the owner is
+//! decided, and a place the part cannot affect whose value an inner solve
+//! decides reads undefined there; no design relies on reading such a place
+//! plainly.
+
+#[allow(dead_code)]
+#[path = "../counts_pass/design.rs"]
+mod design;
+#[allow(dead_code)]
+#[path = "../counts_pass/program.rs"]
+mod program;
+#[allow(dead_code)]
+#[path = "../counts_pass/trials.rs"]
+mod trials;
+
+mod accounted;
+mod bounds_hold;
+mod case;
+mod families;
+mod gate;
+mod literal_form;
+mod part;
+mod probe;
+mod reach;
+mod same_measure;
+mod solver;
+mod walk;
+mod wider;

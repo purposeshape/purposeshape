@@ -37,10 +37,23 @@ impl Program {
         self
     }
 
-    /// The program loaded on a fresh host in the core's debug mode; or why
-    /// it cannot be: the second output's refusal, its errors, or the
-    /// candidates the reference refuses.
+    /// The program loaded on a fresh host of the instance and solve kinds
+    /// in the core's debug mode; or why it cannot be: the second output's
+    /// refusal, its errors, or the candidates the reference refuses.
     pub fn loaded(&self) -> Result<(Host, Loaded), String> {
+        self.loaded_on(
+            reify_eval_solve::kinds(Registration::new()),
+            &reify_eval_solve::with_solves(MemberKinds::built()),
+        )
+    }
+
+    /// The program loaded as [`Program::loaded`] loads it, on a host of the
+    /// kinds of `registration` instead, its members evaluated by `kinds`.
+    pub fn loaded_on(
+        &self,
+        registration: Registration,
+        kinds: &MemberKinds,
+    ) -> Result<(Host, Loaded), String> {
         let output = compile_entry(Path::new("/nonexistent/counts-pass.ri"), &self.text)
             .map_err(|refusal| format!("the second output refused it: {refusal:?}"))?;
         let errors: Vec<&str> = output
@@ -54,7 +67,13 @@ impl Program {
         }
         let candidates = ReferenceCandidates::new(self.tried.iter().cloned())
             .map_err(|refused| format!("the reference refuses its candidates: {refused:?}"))?;
-        Ok(load(&output.definitions, &self.root, &candidates))
+        Ok(load(
+            &output.definitions,
+            &self.root,
+            &candidates,
+            registration,
+            kinds,
+        ))
     }
 }
 
@@ -62,12 +81,13 @@ fn load(
     definitions: &DefinitionList,
     root: &DefinitionName,
     candidates: &ReferenceCandidates,
+    registration: Registration,
+    kinds: &MemberKinds,
 ) -> (Host, Loaded) {
-    let mut host = Host::debugging_with(reify_eval_solve::kinds(Registration::new()));
-    let kinds = reify_eval_solve::with_solves(MemberKinds::built());
+    let mut host = Host::debugging_with(registration);
     let loaded = host.load_with_inputs(
         definitions,
-        &kinds,
+        kinds,
         std::slice::from_ref(root),
         &Settings::default(),
         &candidates.snapshot_inputs(),

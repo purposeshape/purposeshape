@@ -1,0 +1,82 @@
+//! One part the probe built, read in its design's words: which of the
+//! design's unknowns each auto of its flat problem is, the value a trial
+//! of the design gives each auto, and each name the flat problem gives
+//! as a path below the root.
+
+use reify_core::{InstancePath, PathStep};
+use reify_eval_instances::flat_problem::{Flat, FlatProblem};
+use reify_ir::Value;
+
+use crate::design::Design;
+use crate::trials::{Trial, joined};
+
+pub struct Part<'a> {
+    pub design: &'a Design,
+    pub flat: &'a Flat,
+    pub short_of_group: bool,
+    /// The design's index of each auto's unknown, in the autos' order.
+    pub autos: Vec<usize>,
+}
+
+impl<'a> Part<'a> {
+    /// The part whose flat problem is `flat`, of `design`; or the auto no
+    /// unknown of the design is.
+    pub fn of(design: &'a Design, flat: &'a Flat, short_of_group: bool) -> Result<Self, String> {
+        let problem = flat.problem();
+        let autos = (0..problem.autos().len())
+            .map(|auto| {
+                let steps = problem.unknown(auto).typed();
+                (0..design.unknowns.len())
+                    .find(|&index| below_owner(design, &design.unknown_path(index)) == steps)
+                    .ok_or_else(|| format!("its auto {auto} is the unknown {steps:?}, which the design does not list"))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            design,
+            flat,
+            short_of_group,
+            autos,
+        })
+    }
+
+    pub fn problem(&self) -> &'a FlatProblem {
+        self.flat.problem()
+    }
+
+    /// Its unknowns' slots, in the autos' order.
+    pub fn slots(&self) -> Vec<&'static str> {
+        self.autos
+            .iter()
+            .map(|&index| self.design.unknowns[index].slot)
+            .collect()
+    }
+
+    /// The part in words: its slots, and whether it is short of its group.
+    pub fn describe(&self) -> String {
+        let slots = self.slots().join(", ");
+        match self.short_of_group {
+            true => format!("the part {{{slots}}}, short of its group"),
+            false => format!("the part {{{slots}}}"),
+        }
+    }
+
+    /// The value the trial `trial` gives each auto, in the autos' order.
+    pub fn point(&self, trial: &Trial) -> Vec<Value> {
+        self.autos
+            .iter()
+            .map(|&index| self.design.unknowns[index].values[trial.combination[index]].value())
+            .collect()
+    }
+
+    /// The path below the root of a name the flat problem gives by its
+    /// steps below the owner.
+    pub fn at(&self, steps: &[PathStep]) -> InstancePath {
+        joined(&self.design.owner_path(), steps)
+    }
+}
+
+/// The steps below `design`'s owner of `path`, a path at or below it.
+fn below_owner(design: &Design, path: &InstancePath) -> Vec<PathStep> {
+    let owner = design.owner_path().steps().len();
+    path.steps()[owner..].to_vec()
+}

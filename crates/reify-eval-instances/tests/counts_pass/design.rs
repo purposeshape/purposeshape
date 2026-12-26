@@ -21,6 +21,8 @@ use crate::program::{Program, path};
 pub enum Literal {
     Mm(f64),
     Int(i64),
+    /// A number with no unit, written with a decimal point.
+    Real(f64),
     Bool(bool),
 }
 
@@ -29,6 +31,7 @@ impl Literal {
         match self {
             Literal::Mm(millimetres) => format!("{millimetres}mm"),
             Literal::Int(value) => value.to_string(),
+            Literal::Real(value) => format!("{value:?}"),
             Literal::Bool(value) => value.to_string(),
         }
     }
@@ -40,6 +43,7 @@ impl Literal {
                 dimension: DimensionVector::LENGTH,
             },
             Literal::Int(value) => Value::Int(value),
+            Literal::Real(value) => Value::Real(value),
             Literal::Bool(value) => Value::Bool(value),
         }
     }
@@ -225,14 +229,22 @@ fn slot(name: &str) -> String {
 }
 
 /// `values` with more of their kind: every midpoint of two lengths in
-/// order, and a step beyond each end where it stays positive; for integers,
-/// every one from one below the least (not below zero) to one above the
-/// greatest. Booleans have no more.
+/// order, and a step beyond each end where it stays positive; the same of
+/// numbers with no unit, whatever their sign; for integers, every one from
+/// one below the least (not below zero) to one above the greatest.
+/// Booleans have no more.
 fn wider(values: &[Literal]) -> Vec<Literal> {
     let lengths: Vec<f64> = values
         .iter()
         .filter_map(|value| match value {
             Literal::Mm(length) => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let reals: Vec<f64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Literal::Real(real) => Some(*real),
             _ => None,
         })
         .collect();
@@ -244,19 +256,14 @@ fn wider(values: &[Literal]) -> Vec<Literal> {
         })
         .collect();
     if lengths.len() == values.len() && lengths.len() >= 2 {
-        let mut sorted = lengths.clone();
-        sorted.sort_by(f64::total_cmp);
-        let step = (sorted[sorted.len() - 1] - sorted[0]) / 2.0;
-        let mut wider = vec![sorted[0] - step];
-        for pair in sorted.windows(2) {
-            wider.extend([pair[0], (pair[0] + pair[1]) / 2.0]);
-        }
-        wider.extend([sorted[sorted.len() - 1], sorted[sorted.len() - 1] + step]);
-        return wider
+        return spread(lengths)
             .into_iter()
             .filter(|length| *length > 0.0)
             .map(Literal::Mm)
             .collect();
+    }
+    if reals.len() == values.len() && reals.len() >= 2 {
+        return spread(reals).into_iter().map(Literal::Real).collect();
     }
     if integers.len() == values.len() && !integers.is_empty() {
         let least = (integers.iter().min().copied().unwrap_or(0) - 1).max(0);
@@ -264,4 +271,18 @@ fn wider(values: &[Literal]) -> Vec<Literal> {
         return (least..=greatest).map(Literal::Int).collect();
     }
     values.to_vec()
+}
+
+/// `numbers` in order, with every midpoint of two in order, and a step of
+/// half their span beyond each end.
+fn spread(mut numbers: Vec<f64>) -> Vec<f64> {
+    numbers.sort_by(f64::total_cmp);
+    let (least, greatest) = (numbers[0], numbers[numbers.len() - 1]);
+    let step = (greatest - least) / 2.0;
+    let mut wider = vec![least - step];
+    for pair in numbers.windows(2) {
+        wider.extend([pair[0], (pair[0] + pair[1]) / 2.0]);
+    }
+    wider.extend([greatest, greatest + step]);
+    wider
 }
