@@ -34,7 +34,12 @@
 //!   the objective written by the owner): `minimize self.a.k` reads `len`
 //!   only through the answer of `k`'s own solve, leaves 10, 25 and 40 mm of
 //!   the stretch 10 to 100 mm, and 40 mm has most room. The entry's own
-//!   form, the objective `Beam`'s alone, is in `disputed.rs`.
+//!   form is the next case.
+//! - "a term below used through an inner solve": the entry
+//!   `default-where-an-objective-leaves-part-of-a-stretch` in its own
+//!   form, the objective `Beam`'s alone: `Beam`'s `minimize k` is used for
+//!   `len` only through the answer of `k`'s own solve (2.2, "Used": "the
+//!   answer of a solve below included"), and 40 mm has most room.
 //! - "a `!=` at the middle of a stretch no listed value shows": 2.2,
 //!   "Third", the midpoint of a stretch the listed values show unbroken
 //!   does not fit (`t != 7.5mm`, listed 2, 4, 10 and 14 mm): no value is
@@ -116,6 +121,24 @@ pub fn bounds() -> Vec<Case> {
              constraint self.a.len >= 10mm   constraint self.a.len <= 100mm   {goal} }",
         )
         .goal("minimize self.a.k", &["self.a.k"], Minimize)
+        .unknown(
+            "Asm",
+            "len",
+            "Asm/auto[a.len]",
+            &[Mm(5.0), Mm(10.0), Mm(25.0), Mm(40.0), Mm(55.0), Mm(105.0)],
+        )
+        .below(
+            "Asm.a.k",
+            &[Mm(-10.0), Mm(0.0), Mm(15.0), Mm(60.0), Mm(65.0), Mm(110.0)],
+        ),
+        Case::new(
+            "a term below used through an inner solve",
+            "Asm",
+            "structure def Beam { param len : Length   param k : Length = auto   \
+             constraint k >= 0mm   constraint k >= len - 40mm   constraint k <= len   minimize k }\n\
+             structure def Asm { sub a : Beam { len = {len} }   \
+             constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }",
+        )
         .unknown(
             "Asm",
             "len",

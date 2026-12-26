@@ -2,9 +2,9 @@
 //! disagree, each walking its case of `families/disputed.rs`, whose head
 //! comment says what disagrees, so that each cites its own owner and is
 //! released alone. One is a fault of the reference, with its fix task;
-//! four are differences of reading that gate #11844 brings to Leo;
-//! one is a gap of the judge's own evidence, with its task. Nothing runs
-//! them until then: the offline lane's filter takes only `wider::`.
+//! four are differences of reading that gate #11844 brings to Leo.
+//! Nothing runs them until then: the offline lane's filter takes only
+//! `wider::`.
 
 use crate::case::Case;
 use crate::families::disputed;
@@ -42,10 +42,4 @@ fn two_lone_fitting_reals_in_one_part() {
 #[ignore = "blocked on #11844 — an `==` whose guard the unknown controls ends the reference's stretch, where 2.2 says an `==` never ends one: 7 mm against 7.5 mm"]
 fn an_equality_ends_a_stretch() {
     walked(disputed::an_equality_under_a_guard_the_unknown_controls());
-}
-
-#[test]
-#[ignore = "blocked on #13060 — the judge's evidence, not the reference: a term below that the owner's unknown reaches only through an inner unknown's solve is not seen as used (counts_pass relation's uses_term), so the judge answers 55 mm where the reference's 40 mm by most room is the entry's"]
-fn a_term_below_used_through_an_inner_solve() {
-    walked(disputed::a_term_below_used_through_an_inner_solve());
 }
