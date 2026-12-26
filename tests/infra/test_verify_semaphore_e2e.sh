@@ -1168,6 +1168,44 @@ assert "_dump_captured_stderr: missing errfile -> output has a '(no stderr captu
     bash -c 'grep -qi "no stderr captured" "$1"' _ "$_DCS_OUT3"
 
 # ===========================================================================
+# apply_hermetic_env lane-isolation exports
+# ===========================================================================
+# The nested verify.sh runs must not write the lane's merge-role attempt stamp
+# (target/reify-verify-attempt.json) or the ledger tool's
+# scripts/**/__pycache__. Only an EXPORTED value reaches a nested verify, so a
+# GRANDCHILD `bash -c` reads each knob after apply_hermetic_env ran in a
+# subshell that first dropped any ambient value. Spawns no verify.sh.
+echo ""
+echo "--- apply_hermetic_env lane-isolation exports ---"
+
+_HE_DIR="$(mktemp -d)"
+_TMPDIRS+=("$_HE_DIR")
+mkdir -p "$_HE_DIR/run/stubs"
+
+# _path_is_under <path> <dir/>: 0 iff <path> starts with <dir/>.
+_path_is_under() {
+    case "$1" in
+        "$2"*) return 0 ;;
+    esac
+    return 1
+}
+
+_HE_OUT="$(
+    unset REIFY_VERIFY_ATTEMPT_SIDECAR PYTHONDONTWRITEBYTECODE
+    apply_hermetic_env "$_HE_DIR/run/stubs" "$_HE_DIR/run/sem.lock" 1
+    bash -c 'printf "%s\n%s\n" "${REIFY_VERIFY_ATTEMPT_SIDECAR:-__UNSET__}" "${PYTHONDONTWRITEBYTECODE:-__UNSET__}"'
+)"
+_HE_SIDECAR="$(sed -n 1p <<<"$_HE_OUT")"
+_HE_NO_BYTECODE="$(sed -n 2p <<<"$_HE_OUT")"
+
+assert "apply_hermetic_env: exports REIFY_VERIFY_ATTEMPT_SIDECAR under the run's own dir (got '${_HE_SIDECAR}')" \
+    _path_is_under "$_HE_SIDECAR" "$_HE_DIR/run/"
+assert "apply_hermetic_env: the exported attempt sidecar is not under the lane's target/ (got '${_HE_SIDECAR}')" \
+    bash -c 'case "$1" in "$2"*) exit 1 ;; esac' _ "$_HE_SIDECAR" "$REPO_ROOT/target"
+assert "apply_hermetic_env: exports PYTHONDONTWRITEBYTECODE=1 (got '${_HE_NO_BYTECODE}')" \
+    test "$_HE_NO_BYTECODE" = "1"
+
+# ===========================================================================
 # Suite-start lane readiness gate
 # ===========================================================================
 # Checked ONCE, read-only, before ANY execute-mode section runs a nested
@@ -1252,10 +1290,12 @@ fi
 # DF_VERIFY_ROLE=merge verify.sh run with REIFY_TEST_SEMAPHORE_WAIT=MERGE_WAIT (so a
 # non-exempt run would block, not exit-75 quickly).  Sets MERGE_RC, MERGE_S, MERGE_ERR.
 # Mirrors test_occt_flock_gate.sh Test 14: `( flock -x 9; sleep N ) 9>>"${LOCK}.slot-1" &`.
+# Also sets B_RUN_ROOT, the run's own mktemp root.
 run_merge_while_task_slot_held() {
     local _tmpdir _stubdir _lock
     _tmpdir="$(mktemp -d)"
     _TMPDIRS+=("$_tmpdir")
+    B_RUN_ROOT="$_tmpdir"  # global: Section B's lane-isolation assert searches it
     _stubdir="$_tmpdir/stubs"
     _lock="$_tmpdir/sem.lock"
     mkdir -p "$_stubdir"
@@ -1305,6 +1345,24 @@ run_merge_while_task_slot_held() {
     rm -f "${_lock}.slot-1"
 }
 
+# _count_attempt_stamps <root> <want>
+# 0 iff exactly <want> files under <root> have a name containing
+# `verify-attempt`, and each is non-empty and carries "tree_oid".
+_count_attempt_stamps() {
+    local _root="$1" _want="$2" _f _n=0
+    while IFS= read -r -d '' _f; do
+        _n=$((_n + 1))
+        if [ ! -s "$_f" ] || ! grep -qF '"tree_oid"' "$_f"; then
+            echo "attempt stamp '$_f' is empty or carries no \"tree_oid\"" >&2
+            return 1
+        fi
+    done < <(find "$_root" -type f -name '*verify-attempt*' -print0)
+    if [ "$_n" -ne "$_want" ]; then
+        echo "expected $_want attempt stamp(s) under '$_root', found $_n" >&2
+        return 1
+    fi
+}
+
 # ===========================================================================
 # Section B: merge exemption (execute mode)
 # ===========================================================================
@@ -1336,6 +1394,16 @@ if [ "$_LANE_READY" = "1" ]; then
     # RED when DF_VERIFY_ROLE=task (bypass marker absent → grep fails).
     assert "Section B structural: stderr contains merge-bypass marker (lib_test_semaphore.sh: bypass (role=merge))" \
         grep -qF 'lib_test_semaphore.sh: bypass (role=merge)' "$MERGE_ERR"
+    # --- Section B lane isolation: the merge-role attempt stamp stays in the run ---
+    # The planner writes the stamp only when the cwd has a target/ directory,
+    # so with no lane target/ none may exist at all.
+    if [ -d "$REPO_ROOT/target" ]; then
+        assert "Section B lane isolation: the merge-role run's attempt stamp landed under its own temp root" \
+            _count_attempt_stamps "$B_RUN_ROOT" 1
+    else
+        assert "Section B lane isolation: no lane target/, so the merge-role run wrote no attempt stamp" \
+            _count_attempt_stamps "$B_RUN_ROOT" 0
+    fi
 else
     assert "Section B SKIPPED: the lane's preflight outputs are not ready — cannot run execute-mode e2e sections (see the [lane-ready] diagnostic above)" \
         false
