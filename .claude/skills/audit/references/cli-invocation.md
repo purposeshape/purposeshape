@@ -56,7 +56,7 @@ trap 'rm -f "$TMPFILE"' EXIT
 
 $REIFY_AUDIT_BIN \
   [--task <id>] \
-  [--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP] \
+  [--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP|PVAC] \
   [--fused-memory-url <url>] \  # default: $FUSED_MEMORY_URL or http://localhost:8002/mcp (no trailing slash)
   [--jcodemunch-url <url>]   \  # default: $JCODEMUNCH_URL or http://127.0.0.1:8901/mcp
   [--jcodemunch-repo <id>]   \  # NO default: derived per-path as local/<basename>-<sha1(abs project_root)[..8]>
@@ -136,20 +136,21 @@ Each failure mode yields exit code 125. The skill should surface the human-reada
 
 ### §4.1 jcodemunch unreachable — fail-soft (NOT an infra error)
 
-**The structural lanes — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK, PSPEC, PDROP — are unaffected by jcodemunch outages.** Whether they run in the default sweep or because `--pattern` names them, each uses only deterministic tracked-file enumeration and working-tree reads, plus, for PTODO, PDCHECK, PSPEC and PDROP, the run's task statuses. Those come through the task API: one paged `get_statuses` per run at the fused-memory endpoint, read before any detector runs. None opens a jcodemunch connection, so none degrades on a down serve. Those four degrade gracefully when the statuses are unavailable, with the exit class unchanged:
+**The structural lanes — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK, PSPEC, PDROP, PVAC — are unaffected by jcodemunch outages.** Whether they run in the default sweep or because `--pattern` names them, each uses only deterministic tracked-file enumeration and working-tree reads, plus, for PTODO, PDCHECK, PSPEC, PDROP and PVAC, the run's task statuses. Those come through the task API: one paged `get_statuses` per run at the fused-memory endpoint, read before any detector runs. None opens a jcodemunch connection, so none degrades on a down serve. Those five degrade gracefully when the statuses are unavailable, with the exit class unchanged:
 
 - PTODO's status lanes (liveness, inverse and G-allow) contribute nothing; its structural lane still runs.
 - PDCHECK contributes nothing at all.
 - PSPEC's baseline-owner lane contributes nothing; its cite and coverage lanes still run.
 - PDROP's owner-liveness lane contributes nothing; its structural and coverage-ledger kinds still run.
+- PVAC's owner-liveness lane raises no owner High; it still lists every allowlist and registry entry as a Low whose detail says its owner's liveness was not checked, and its structural kinds and scan line still run.
 
 Each degraded detector gets the same one-line breadcrumb from the dispatcher, ahead of the JSON array in the stderr tempfile, like the jcodemunch breadcrumb below:
 ```
 reify-audit: <TOKEN>: task statuses unavailable — <cause>; its status lanes degraded, so its findings are NOT a clean bill of health
 ```
-`<cause>` names what failed: the fused-memory URL and its error, a `--statuses-file` that would not decode, or a `--tasks-file` run given no `--statuses-file`. Zero PDCHECK findings, no PTODO liveness findings, no PSPEC baseline-owner findings, or no PDROP owner findings, behind that line mean "not checked", not "clean". Recover by making fused-memory reachable at `--fused-memory-url` (or `$FUSED_MEMORY_URL`); a worktree root resolves to the same project as the main checkout. `--statuses-file <path>` is the fixtures-only partner of `--tasks-file`: a recorded `get_statuses` reply, rejected with exit 125 without `--tasks-file`.
+`<cause>` names what failed: the fused-memory URL and its error, a `--statuses-file` that would not decode, or a `--tasks-file` run given no `--statuses-file`. Zero PDCHECK findings, no PTODO liveness findings, no PSPEC baseline-owner findings, no PDROP owner findings, or no PVAC owner Highs, behind that line mean "not checked", not "clean". Recover by making fused-memory reachable at `--fused-memory-url` (or `$FUSED_MEMORY_URL`); a worktree root resolves to the same project as the main checkout. `--statuses-file <path>` is the fixtures-only partner of `--tasks-file`: a recorded `get_statuses` reply, rejected with exit 125 without `--tasks-file`.
 
-To make a missing census (the breadcrumb above) a refusal instead, pass `--require-tasks-db`: the run exits 255 naming the cause, before the task load and with no JSON array. It guards the status-reading detectors, PTODO, PDCHECK, PSPEC and PDROP, and is an argument error (exit 125) on a run set that selects none of them.
+To make a missing census (the breadcrumb above) a refusal instead, pass `--require-tasks-db`: the run exits 255 naming the cause, before the task load and with no JSON array. It guards the status-reading detectors, PTODO, PDCHECK, PSPEC, PDROP and PVAC, and is an argument error (exit 125) on a run set that selects none of them.
 
 A second breadcrumb marks the case where the statuses WERE available but a status-reading detector ran none of its status lanes, typically because the tree could not be enumerated:
 ```
@@ -218,7 +219,7 @@ jcodemunch is still not listed in reify's `.mcp.json`, so it must be brought up 
 
 ### §4.2 Tree enumeration failed — one run-level High per tree lane (NOT exit 125)
 
-The tree-enumerating detectors — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK, PCITE, PPRDSTATUS, PLINECITE and PDROP — read the tracked tree the dispatcher enumerates once per run with `git ls-files`. When that fails (e.g. `--project-root` is not a git worktree) or lists nothing, no such detector runs. Instead each one the run selected records **one High run-level finding**: `kind` `unexamined`, `subject` `run`, the detector's own `pattern`, and the cause in `detail`. The run still emits its findings array and exits with the High count (§3), so it is never read as a clean sweep. PPRDSTATUS, the one tree lane that also needs the task corpus, records none when an empty corpus already skipped it (§4.1). The baseline generators (`ptodo-`, `pdiag-`, `pdoccover-`, `plinecite-` and `pdrop-baseline-gen`) exit 3 with nothing on stdout on the same failure.
+The tree-enumerating detectors — PTODO, PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK, PCITE, PPRDSTATUS, PLINECITE, PDROP and PVAC — read the tracked tree the dispatcher enumerates once per run with `git ls-files`. When that fails (e.g. `--project-root` is not a git worktree) or lists nothing, no such detector runs. Instead each one the run selected records **one High run-level finding**: `kind` `unexamined`, `subject` `run`, the detector's own `pattern`, and the cause in `detail`. The run still emits its findings array and exits with the High count (§3), so it is never read as a clean sweep. PPRDSTATUS, the one tree lane that also needs the task corpus, records none when an empty corpus already skipped it (§4.1). The baseline generators (`ptodo-`, `pdiag-`, `pdoccover-`, `plinecite-` and `pdrop-baseline-gen`) exit 3 with nothing on stdout on the same failure.
 
 ---
 

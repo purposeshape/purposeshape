@@ -52,6 +52,7 @@ pub mod poldcore;
 pub mod pspec;
 pub mod pdrop;
 pub mod pdrop_baseline;
+pub mod pvac;
 pub mod pattern_flag;
 /// A task's status, parsed once at load, and the classifications the
 /// detectors read from it.
@@ -70,6 +71,16 @@ pub(crate) mod scan_util;
 /// Crate-internal: the comment-region lexer PDIAG and PDOCCOVER share. Not
 /// part of the detector API surface — the detectors are.
 pub(crate) mod comment_lex;
+/// Crate-internal: the const struct-literal reader the declaration
+/// detectors (PDROP and the result-field vacuity gate) share.
+pub(crate) mod const_literal;
+/// Crate-internal: which tracked files are production Rust a declaration
+/// detector reads, the scope PDROP and the result-field vacuity gate share.
+pub(crate) mod declaration_scope;
+/// Crate-internal: the stdlib `.ri` census (structures, `@optimized`
+/// targets) the declaration detectors (PDROP and the result-field vacuity
+/// gate) share.
+pub(crate) mod stdlib_census;
 /// Crate-internal: PTODO lane δ-C's owner-position grammar for task cites.
 pub(crate) mod ptodo_promise;
 /// Crate-internal: the §8.2 cite grammar PTODO and PPRDSTATUS share. Not part

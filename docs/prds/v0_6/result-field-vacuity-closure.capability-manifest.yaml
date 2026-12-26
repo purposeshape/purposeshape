@@ -135,7 +135,8 @@ tasks:
       so γ''s tests can and must discriminate the two. Delivered check verified ABSENT
       on main 2026-08-31 (red-today, flips on delivery); case-tolerant deliberately -
       the variant casing is γ''s call, and a dispatch-gate false-red on a casing choice
-      would be the esc-6739-1 shape.'
+      would be the esc-6739-1 shape. Paths widened 2026-12-26 (esc-7102-1): the Pattern
+      enum now lives in crates/reify-audit/src/kind.rs, which lib.rs re-exports.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -143,6 +144,7 @@ tasks:
       paths:
       - crates/reify-audit/src/lib.rs
       - crates/reify-audit/src/model.rs
+      - crates/reify-audit/src/kind.rs
       expect: present
   - name: infra-ratchet-registration-same-diff
     binding: 'drift-guard registration (esc-4914-162 rule) - the run-all-classification

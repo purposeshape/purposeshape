@@ -4,7 +4,7 @@ use crate::capped_list::join_capped;
 use crate::git_ops::{GitError, GitOps};
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
-use crate::task_rows::{RunsDb, StatusSource};
+use crate::task_rows::{RunsDb, StatusSource, TaskLiveness, task_liveness};
 use crate::task_status::TaskStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -699,6 +699,22 @@ impl<'a> AuditContext<'a> {
     pub(crate) fn read_relative(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(self.project_root.join(path)).ok()
     }
+
+    /// How the owning task `owner` resolves against this run's status
+    /// census: `None` when the run has no census (liveness unchecked), else
+    /// the one owner predicate, `task_rows::task_liveness`, over the census
+    /// status and the corpus entry's `do_not_complete` (false when the corpus
+    /// lacks the task). The declaration detectors' owner lanes (PDROP's and
+    /// the result-field vacuity gate's) both read owners through here.
+    pub(crate) fn owner_liveness(&self, owner: u32) -> Option<TaskLiveness<'_>> {
+        let statuses = self.status_source.statuses()?;
+        let owner = owner.to_string();
+        let parked = self
+            .task_metadata
+            .get(&owner)
+            .is_some_and(|task| task.do_not_complete);
+        Some(task_liveness(statuses.status(&owner), parked))
+    }
 }
 
 fn system_clock_epoch_seconds() -> i64 {
@@ -859,6 +875,96 @@ mod tests {
             .with_runs_db(RunsDb::from_connection(":memory:", seeded));
         assert_eq!(ctx.runs_db().unavailable_cause(), None);
         assert_eq!(ctx.runs_db().path(), Path::new(":memory:"));
+    }
+
+    /// A corpus entry for `id` in `status`, parked or not.
+    fn corpus_task(id: &str, status: &str, do_not_complete: bool) -> super::TaskMetadata {
+        super::TaskMetadata {
+            task_id: id.to_string(),
+            status: status.into(),
+            files: vec![],
+            done_provenance: None,
+            title: format!("task {id}"),
+            prd: None,
+            consumer_ref: None,
+            audit_foundation: None,
+            done_at: None,
+            dependencies: vec![],
+            has_old_core_release: false,
+            has_deferred_watch: false,
+            trigger_met: false,
+            do_not_complete,
+            delivered_checks: vec![],
+        }
+    }
+
+    /// `owner_liveness` is the one owner predicate over the run's census: no
+    /// verdict without a census, and with one the four-condition
+    /// `task_rows::task_liveness` over the census status and the corpus
+    /// entry's `do_not_complete`, where terminal outranks parked.
+    #[test]
+    fn owner_liveness_classifies_an_owner_by_the_census_and_the_parked_flag() {
+        use super::AuditContext;
+        use crate::git_ops::MockGitOps;
+        use crate::jcodemunch_ops::MockJCodemunchOps;
+        use crate::task_rows::{StatusSource, TaskLiveness, TaskStatuses};
+        use std::collections::HashMap;
+
+        let git = MockGitOps::new();
+        let jc = MockJCodemunchOps::new();
+        let corpus = || {
+            HashMap::from([
+                ("1".to_string(), corpus_task("1", "pending", false)),
+                ("4".to_string(), corpus_task("4", "pending", true)),
+                ("5".to_string(), corpus_task("5", "done", true)),
+            ])
+        };
+
+        let no_census = AuditContext::new("/tmp/fake-project", &git, &jc).with_tasks(corpus());
+        assert_eq!(
+            no_census.owner_liveness(1),
+            None,
+            "an unavailable status source gives no verdict, whatever the corpus holds"
+        );
+
+        let statuses: TaskStatuses = [
+            ("1", "pending"),
+            ("2", "done"),
+            ("3", "cancelled"),
+            ("4", "pending"),
+            ("5", "done"),
+            ("6", "in-progress"),
+        ]
+        .into_iter()
+        .map(|(id, status)| (id.to_string(), status.to_string()))
+        .collect();
+        let ctx = AuditContext::new("/tmp/fake-project", &git, &jc)
+            .with_status_source(StatusSource::Open(statuses))
+            .with_tasks(corpus());
+        let verdict = |owner: u32| -> String {
+            match ctx.owner_liveness(owner) {
+                None => "unchecked".to_string(),
+                Some(TaskLiveness::Absent) => "absent".to_string(),
+                Some(TaskLiveness::Live { status }) => format!("live {status}"),
+                Some(TaskLiveness::Terminal { status }) => format!("terminal {status}"),
+                Some(TaskLiveness::Parked { status }) => format!("parked {status}"),
+            }
+        };
+        assert_eq!(verdict(9), "absent", "an id the census lacks");
+        assert_eq!(verdict(2), "terminal done");
+        assert_eq!(verdict(3), "terminal cancelled");
+        assert_eq!(verdict(4), "parked pending", "non-terminal and do_not_complete");
+        assert_eq!(
+            verdict(5),
+            "terminal done",
+            "a terminal owner that is also do_not_complete is terminal, not parked"
+        );
+        assert_eq!(verdict(1), "live pending");
+        assert_eq!(
+            verdict(6),
+            "live in-progress",
+            "an owner with no corpus entry is not parked"
+        );
     }
 
     /// A subject's key is the string the legacy `task_id` field carried.

@@ -44,6 +44,11 @@ pub(crate) fn assert_builtin_declaration_holds(
     );
 }
 
+// Redundant for the compiler (lib.rs reaches this file only through
+// `#[cfg(test)] mod disposition_test_support;`), but the reify-audit PVAC/PDROP
+// declaration scope reads each file on its own, so this gate is what keeps
+// the fixture declarations below from reading as production ones.
+#[cfg(test)]
 mod tests {
     use reify_ir::field_disposition::FieldDispositionDeclaration;
     use reify_ir::{PersistentMap, StructureInstanceData, Value};

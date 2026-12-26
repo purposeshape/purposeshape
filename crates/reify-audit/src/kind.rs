@@ -335,6 +335,9 @@ enum_with_all! {
         /// PDROP — INV-PD-1 declared-param-reaches-kernel. The [`pdrop`](crate::pdrop) module
         /// doc is the canonical definition.
         PDrop,
+        /// PVAC — the INV-PD-2 result-field vacuity gate. The [`pvac`](crate::pvac) module doc
+        /// is the canonical definition.
+        PVac,
     }
 }
 
@@ -500,6 +503,29 @@ token_kinds! {
     }
 }
 
+token_kinds! {
+    /// PVAC's kinds: one per contract-C4′ failure mode, the live-allowlist
+    /// and admitted-registry Lows, and the read-phase and floor kinds.
+    pub enum PvacKind {
+        FieldInNoSet => "field-in-no-set",
+        FieldNotOnStructure => "field-not-on-structure",
+        SetsOverlap => "sets-overlap",
+        OwnerTerminal => "owner-terminal",
+        OwnerParked => "owner-parked",
+        OwnerAbsent => "owner-absent",
+        AllowlistEntry => "allowlist-entry",
+        UndeclaredWrite => "undeclared-write",
+        UndeclaredWriteUnowned => "undeclared-write-unowned",
+        UndeclaredWriteStale => "undeclared-write-stale",
+        ReasonMalformed => "reason-malformed",
+        StructureNotInStdlib => "structure-not-in-stdlib",
+        DeclarationUnreadable => "declaration-unreadable",
+        DeclarationDuplicated => "declaration-duplicated",
+        InputUnreadable => "input-unreadable",
+        ScanVacuous => "scan-vacuous",
+    }
+}
+
 /// The kind of a finding: one variant per [`Pattern`], carrying the
 /// detector's own kind where a pattern has several, plus
 /// [`Kind::Unexamined`], the one variant every pattern shares except those
@@ -529,6 +555,7 @@ pub enum Kind {
     POldCoreHold(PoldCoreKind),
     PSpec(PspecKind),
     PDrop(PdropKind),
+    PVac(PvacKind),
     /// This pattern's detector left some or all of its input unexamined:
     /// either the dispatcher could not run it at all (a failed tree
     /// enumeration, High), or a git question it asked went unanswered, so the
@@ -586,7 +613,8 @@ impl Kind {
             | Kind::PLineCite(_)
             | Kind::POldCoreHold(_)
             | Kind::PSpec(_)
-            | Kind::PDrop(_) => false,
+            | Kind::PDrop(_)
+            | Kind::PVac(_) => false,
         }
     }
 
@@ -621,6 +649,7 @@ impl Kind {
             Pattern::POldCoreHold => each(PoldCoreKind::ALL, Kind::POldCoreHold),
             Pattern::PSpec => each(PspecKind::ALL, Kind::PSpec),
             Pattern::PDrop => each(PdropKind::ALL, Kind::PDrop),
+            Pattern::PVac => each(PvacKind::ALL, Kind::PVac),
         }
     }
 
@@ -649,6 +678,7 @@ impl Kind {
             Kind::POldCoreHold(_) => Pattern::POldCoreHold,
             Kind::PSpec(_) => Pattern::PSpec,
             Kind::PDrop(_) => Pattern::PDrop,
+            Kind::PVac(_) => Pattern::PVac,
             Kind::Unexamined { pattern } => pattern,
         }
     }
@@ -680,6 +710,7 @@ impl Kind {
             Kind::POldCoreHold(kind) => kind.token(),
             Kind::PSpec(kind) => kind.token(),
             Kind::PDrop(kind) => kind.token(),
+            Kind::PVac(kind) => kind.token(),
             Kind::Unexamined { .. } => "unexamined",
         }
     }
@@ -774,6 +805,24 @@ impl Kind {
                 | PdropKind::InputUnreadable
                 | PdropKind::CensusEmpty => Path,
             },
+            Kind::PVac(kind) => match kind {
+                PvacKind::FieldInNoSet
+                | PvacKind::FieldNotOnStructure
+                | PvacKind::SetsOverlap
+                | PvacKind::OwnerTerminal
+                | PvacKind::OwnerParked
+                | PvacKind::OwnerAbsent
+                | PvacKind::AllowlistEntry
+                | PvacKind::UndeclaredWrite
+                | PvacKind::UndeclaredWriteUnowned
+                | PvacKind::UndeclaredWriteStale
+                | PvacKind::ReasonMalformed
+                | PvacKind::StructureNotInStdlib
+                | PvacKind::DeclarationUnreadable
+                | PvacKind::DeclarationDuplicated => Line,
+                PvacKind::InputUnreadable => Path,
+                PvacKind::ScanVacuous => Run,
+            },
         }
     }
 
@@ -803,7 +852,7 @@ impl Kind {
             | Kind::PSpec(_)
             | Kind::Unexamined { .. } => PREFIXED,
             Kind::PDsSentinel => PREFIXED_LINE,
-            Kind::PTodo(_) | Kind::PDrop(_) => Layout::Prefixed {
+            Kind::PTodo(_) | Kind::PDrop(_) | Kind::PVac(_) => Layout::Prefixed {
                 line: matches!(self.locus(), Locus::Line),
             },
         }
@@ -1275,6 +1324,118 @@ mod tests {
                 PREFIXED,
             ),
             (
+                Kind::PVac(PvacKind::FieldInNoSet),
+                P::PVac,
+                "field-in-no-set",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::FieldNotOnStructure),
+                P::PVac,
+                "field-not-on-structure",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::SetsOverlap),
+                P::PVac,
+                "sets-overlap",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::OwnerTerminal),
+                P::PVac,
+                "owner-terminal",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::OwnerParked),
+                P::PVac,
+                "owner-parked",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::OwnerAbsent),
+                P::PVac,
+                "owner-absent",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::AllowlistEntry),
+                P::PVac,
+                "allowlist-entry",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::UndeclaredWrite),
+                P::PVac,
+                "undeclared-write",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::UndeclaredWriteUnowned),
+                P::PVac,
+                "undeclared-write-unowned",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::UndeclaredWriteStale),
+                P::PVac,
+                "undeclared-write-stale",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::ReasonMalformed),
+                P::PVac,
+                "reason-malformed",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::StructureNotInStdlib),
+                P::PVac,
+                "structure-not-in-stdlib",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::DeclarationUnreadable),
+                P::PVac,
+                "declaration-unreadable",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::DeclarationDuplicated),
+                P::PVac,
+                "declaration-duplicated",
+                Line,
+                PREFIXED_LINE,
+            ),
+            (
+                Kind::PVac(PvacKind::InputUnreadable),
+                P::PVac,
+                "input-unreadable",
+                Path,
+                PREFIXED,
+            ),
+            (
+                Kind::PVac(PvacKind::ScanVacuous),
+                P::PVac,
+                "scan-vacuous",
+                Run,
+                PREFIXED,
+            ),
+            (
                 Kind::P1ProducerOrphan,
                 P::P1ProducerOrphan,
                 "producer-orphan",
@@ -1436,6 +1597,7 @@ mod tests {
         );
         assert_eq!(set(PspecKind::ALL, Kind::PSpec), rows_of(Pattern::PSpec));
         assert_eq!(set(PdropKind::ALL, Kind::PDrop), rows_of(Pattern::PDrop));
+        assert_eq!(set(PvacKind::ALL, Kind::PVac), rows_of(Pattern::PVac));
         assert_eq!(
             set(UnexaminedScope::ALL, Kind::P1TaskUnexamined),
             rows_of(Pattern::P1TaskUnexamined),
@@ -1453,7 +1615,7 @@ mod tests {
         for pattern in Pattern::ALL {
             assert!(covered.contains(pattern), "no Kind has pattern {pattern:?}");
         }
-        assert_eq!(Pattern::ALL.len(), 23);
+        assert_eq!(Pattern::ALL.len(), 24);
     }
 
     /// A summary numbers its line only when the finding is about a line.

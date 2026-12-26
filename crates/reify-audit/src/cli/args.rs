@@ -672,10 +672,12 @@ mod tests {
             Some("PSPEC"),
             Some("PDROP"),
             Some("P2,PDROP"),
+            Some("PVAC"),
+            Some("P2,PVAC"),
         ] {
             assert!(
                 make_args(false, pattern).reads_tasks_db(),
-                "{pattern:?} selects a task-status reader (PTODO, PDCHECK, PSPEC or PDROP)"
+                "{pattern:?} selects a task-status reader (PTODO, PDCHECK, PSPEC, PDROP or PVAC)"
             );
         }
         for pattern in [Some("P1"), Some("P2,P5,PDSSENTINEL")] {
@@ -1397,6 +1399,37 @@ mod tests {
         assert!(
             !make_args(false, Some("PDROP")).run_set.jcodemunch_only(),
             "a PDROP-only run must not reach RunSet::jcodemunch_only's \
+             stale-index refusal (exit 125)"
+        );
+    }
+
+    // -------------------------------------------------------------------
+    // PVAC (task #7102) — the INV-PD-2 result-field vacuity gate
+    // -------------------------------------------------------------------
+
+    /// Accepted alone, and as a NON-LEADING member of a comma-separated union.
+    #[test]
+    fn parse_args_accepts_pvac_pattern() {
+        let args = parse_args(&["--pattern".to_string(), "PVAC".to_string()])
+            .unwrap_or_else(|e| panic!("--pattern PVAC must parse successfully; got: {e}"));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::PVAC]);
+
+        let args = parse_args(&["--pattern".to_string(), "P1,PVAC".to_string()])
+            .unwrap_or_else(|e| panic!("--pattern P1,PVAC must parse successfully; got: {e}"));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::P1, pattern_flag::PVAC]);
+    }
+
+    /// PVAC reads tracked files and the run's task statuses, never the
+    /// jcodemunch serve.
+    #[test]
+    fn needs_jcodemunch_pvac_routes_false() {
+        assert!(
+            !make_args(false, Some("PVAC")).needs_jcodemunch(),
+            "PVAC must not open a jcodemunch connection"
+        );
+        assert!(
+            !make_args(false, Some("PVAC")).run_set.jcodemunch_only(),
+            "a PVAC-only run must not reach RunSet::jcodemunch_only's \
              stale-index refusal (exit 125)"
         );
     }

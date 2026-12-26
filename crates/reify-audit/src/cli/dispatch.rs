@@ -7,7 +7,7 @@
 use std::cell::OnceCell;
 use std::io::Write;
 
-use super::detectors::{Check, DETECTORS, Detector, DetectorOutput};
+use super::detectors::{Check, DETECTORS, Detector, DetectorOutput, ScanReport};
 use super::seams::write_line;
 use crate::{
     AuditContext, EnumerationError, Finding, Severity, TrackedFiles,
@@ -181,8 +181,18 @@ pub(super) fn pre_done(
 /// The run's one enumeration of the tracked tree, made on first need.
 type Enumeration = OnceCell<Result<TrackedFiles, EnumerationError>>;
 
+/// What a sweep's dispatch produced: every finding in dispatch order, and
+/// the scan report of each row that made one, keyed by its token, in the
+/// same order.
+#[derive(Debug)]
+pub(super) struct Dispatched {
+    pub(super) findings: Vec<Finding>,
+    pub(super) scans: Vec<(&'static str, ScanReport)>,
+}
+
 /// Run `detectors` over `ctx` in order and collect their findings, each
-/// followed by its jcodemunch-unexamined record when `seam_unavailable`.
+/// followed by its jcodemunch-unexamined record when `seam_unavailable`,
+/// and the scan report of each row whose check made one.
 ///
 /// The tracked tree is enumerated once, when the first [`Check::Tree`] row
 /// actually runs, and every Tree row reads that one listing. A row that is
@@ -196,20 +206,22 @@ pub(super) fn dispatch<'d>(
     require_tasks_db: bool,
     seam_unavailable: Option<&SeamUnavailable>,
     stderr: &mut dyn Write,
-) -> Result<Vec<Finding>, String> {
+) -> Result<Dispatched, String> {
     let enumeration = Enumeration::new();
     let mut findings = Vec::new();
+    let mut scans = Vec::new();
     for detector in detectors {
         let output = run_detector(detector, ctx, &enumeration, stderr);
         report_degradations(detector, ctx, &output, require_tasks_db, stderr)?;
         findings.extend(output.findings);
+        scans.extend(output.scan.map(|scan| (detector.token, scan)));
         if let Some(reason) = seam_unavailable
             && let Some(unexamined) = detector.unexamined(ctx, &reason.to_string())
         {
             findings.push(unexamined);
         }
     }
-    Ok(findings)
+    Ok(Dispatched { findings, scans })
 }
 
 /// Run one detector. In order:
@@ -320,6 +332,10 @@ mod tests {
     }
 
     fn run(pattern: &str, ctx: &AuditContext<'_>) -> Vec<Finding> {
+        dispatched(pattern, ctx).findings
+    }
+
+    fn dispatched(pattern: &str, ctx: &AuditContext<'_>) -> Dispatched {
         dispatch(run_set(Some(pattern)).detectors(), ctx, false, None, &mut Vec::new())
             .expect("no --require-tasks-db refusal")
     }
@@ -416,6 +432,24 @@ mod tests {
 
         assert!(unexamined(&findings).is_empty(), "{findings:#?}");
         assert_eq!(git.ls_files_calls(), 0);
+    }
+
+    /// A row's scan report comes back keyed by its token, and a row whose
+    /// check makes none contributes nothing to the list.
+    #[test]
+    fn dispatch_returns_each_reporting_rows_scan_under_its_token() {
+        let mut git = MockGitOps::new();
+        git.set_ls_files(vec!["a.rs".to_string()]);
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from(ROOT), &git, &jc);
+
+        let dispatched = dispatched("PTODO,PDSSENTINEL,PVAC", &ctx);
+
+        assert_eq!(
+            dispatched.scans,
+            [(pattern_flag::PVAC, crate::pvac::PvacStats::default().counts())],
+            "only PVAC reports a scan, and over a tree with no input every count is zero"
+        );
     }
 
     #[test]

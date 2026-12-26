@@ -1,17 +1,14 @@
 //! PDROP's C1 declaration reader: every `HonoredSetDeclaration` const literal
 //! in one Rust source file, read as text.
 //!
-//! The reading is textual, by the literal's delimiters, because `reify-audit`
-//! links neither `syn` nor `reify-ir`: PRD §12.1 resolved the declaration
-//! syntax to a plain `const` struct literal so this reader could consume it
-//! directly, and §12.2 fixed discovery by convention, skipping test-only
-//! items. So a rustfmt reflow of the house layout reads the same sets, while
-//! a literal outside α's grammar is [`Unreadable`], never silently skipped.
+//! PRD §12.1 resolved the declaration syntax to a plain `const` struct
+//! literal so this reader could consume it directly, and §12.2 fixed
+//! discovery by convention, skipping test-only items. Discovery, masking,
+//! lines and the token readers are the shared `crate::const_literal`'s; this
+//! module holds only PDROP's grammar. So a rustfmt reflow of the house layout
+//! reads the same sets, while a literal outside α's grammar is
+//! [`Unreadable`], never silently skipped.
 //!
-//! - **Discovery.** A declaration starts on a line outside every
-//!   `#[cfg(test)]` item whose code holds a `const` or `static` typed
-//!   `HonoredSetDeclaration` (optionally path-qualified) and initialised
-//!   with `=`. Comments are invisible, so a commented-out header is none.
 //! - **Grammar.** After the `=`, exactly
 //!   `[path::]HonoredSetDeclaration { field: value, .. }` with each of
 //!   `trampoline` and `structure` (a string literal), `honored`
@@ -23,11 +20,8 @@
 //! - **Lines.** A declaration is at its header line; each entry at the line
 //!   of its `param` literal.
 
-use crate::source_shape::{
-    BraceMode, CodeLine, CodeView, CommentSyntax, TEST_ONLY_STRICT, test_line_mask,
-};
-use std::collections::VecDeque;
-use std::fmt;
+pub(crate) use crate::const_literal::Unreadable;
+use crate::const_literal::{Tokens, read_literals};
 
 /// The type every declaration is typed and built as.
 const DECLARATION_TYPE: &str = "HonoredSetDeclaration";
@@ -71,336 +65,10 @@ pub(crate) struct NotApplicableEntry {
     pub(crate) line: usize,
 }
 
-/// A declaration header whose literal departs from α's grammar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Unreadable {
-    /// The 1-based line of the header.
-    pub(crate) line: usize,
-    /// What was expected, naming the field and the token found.
-    pub(crate) reason: String,
-}
-
 /// Every declaration in `content`, in source order: each readable one, and
 /// each header whose literal cannot be read.
 pub(crate) fn declarations_in(content: &str) -> Vec<Result<Declaration, Unreadable>> {
-    if !content.contains(DECLARATION_TYPE) {
-        return Vec::new();
-    }
-    let view = CodeView::new(content, CommentSyntax::Slash);
-    let in_test = test_line_mask(&view, TEST_ONLY_STRICT, BraceMode::LiteralAware);
-    let lines = view.lines();
-    let mut found = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if in_test[index] || !line.code().contains(DECLARATION_TYPE) {
-            continue;
-        }
-        let header = tokenize(line.code(), index + 1);
-        let Some(after_eq) = header_initialiser(&header) else {
-            continue;
-        };
-        let mut tokens = Tokens {
-            lines,
-            next_line: index + 1,
-            pending: header.into_iter().skip(after_eq).collect(),
-        };
-        found.push(
-            read_literal(&mut tokens, index + 1).map_err(|reason| Unreadable {
-                line: index + 1,
-                reason,
-            }),
-        );
-    }
-    found
-}
-
-/// The index of the token after the `=` of a `const`/`static` header typed
-/// [`DECLARATION_TYPE`], or `None` when `tokens` hold no such header.
-fn header_initialiser(tokens: &[Token]) -> Option<usize> {
-    let start = tokens
-        .iter()
-        .position(|t| matches!(&t.tok, Tok::Ident(kw) if kw == "const" || kw == "static"))?;
-    let mut i = start + 1;
-    if matches!(&tokens.get(i)?.tok, Tok::Ident(kw) if kw == "mut") {
-        i += 1;
-    }
-    let (Tok::Ident(_), Tok::Punct(':')) = (&tokens.get(i)?.tok, &tokens.get(i + 1)?.tok) else {
-        return None;
-    };
-    i += 2;
-    let last = loop {
-        let Tok::Ident(segment) = &tokens.get(i)?.tok else {
-            return None;
-        };
-        i += 1;
-        if tokens.get(i).map(|t| &t.tok) != Some(&Tok::PathSep) {
-            break segment;
-        }
-        i += 1;
-    };
-    (last == DECLARATION_TYPE && tokens.get(i).map(|t| &t.tok) == Some(&Tok::Punct('=')))
-        .then_some(i + 1)
-}
-
-/// One lexical token of a declaration literal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Tok {
-    /// A string literal, escapes decoded.
-    Str(String),
-    /// An integer literal, verbatim.
-    Int(String),
-    Ident(String),
-    /// `::`.
-    PathSep,
-    /// Any other single character outside a literal.
-    Punct(char),
-    /// A string literal the lexer cannot read: unclosed on its line, or
-    /// holding an escape it does not know.
-    BadStr(String),
-}
-
-impl fmt::Display for Tok {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Tok::Str(text) => write!(f, "{text:?}"),
-            Tok::Int(text) | Tok::Ident(text) => write!(f, "`{text}`"),
-            Tok::PathSep => f.write_str("`::`"),
-            Tok::Punct(c) => write!(f, "`{c}`"),
-            Tok::BadStr(why) => write!(f, "a string literal that {why}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Token {
-    tok: Tok,
-    line: usize,
-}
-
-/// The tokens of `code`, one line's code view, all at line `line`.
-fn tokenize(code: &str, line: usize) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut chars = code.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let tok = match c {
-            c if c.is_whitespace() => continue,
-            '"' => string_literal(&mut chars),
-            ':' if chars.peek().map(|&(_, n)| n) == Some(':') => {
-                chars.next();
-                Tok::PathSep
-            }
-            c if c.is_ascii_digit() || c.is_alphabetic() || c == '_' => {
-                let mut end = at + c.len_utf8();
-                while let Some(&(next_at, n)) = chars.peek() {
-                    if !(n.is_alphanumeric() || n == '_') {
-                        break;
-                    }
-                    end = next_at + n.len_utf8();
-                    chars.next();
-                }
-                let word = code[at..end].to_string();
-                if c.is_ascii_digit() {
-                    Tok::Int(word)
-                } else {
-                    Tok::Ident(word)
-                }
-            }
-            c => Tok::Punct(c),
-        };
-        tokens.push(Token { tok, line });
-    }
-    tokens
-}
-
-/// The string literal whose opening quote was just consumed from `chars`.
-fn string_literal(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) -> Tok {
-    let mut text = String::new();
-    while let Some((_, c)) = chars.next() {
-        match c {
-            '"' => return Tok::Str(text),
-            '\\' => match chars.next().map(|(_, e)| e) {
-                Some('"') => text.push('"'),
-                Some('\\') => text.push('\\'),
-                Some('\'') => text.push('\''),
-                Some('n') => text.push('\n'),
-                Some('t') => text.push('\t'),
-                Some('r') => text.push('\r'),
-                Some('0') => text.push('\0'),
-                Some(other) => {
-                    // Drain the rest of the literal so its quote cannot be
-                    // read as the start of another one.
-                    for (_, c) in chars.by_ref() {
-                        if c == '"' {
-                            break;
-                        }
-                    }
-                    return Tok::BadStr(format!("holds the unsupported escape `\\{other}`"));
-                }
-                None => break,
-            },
-            c => text.push(c),
-        }
-    }
-    Tok::BadStr("is not closed on its line".to_string())
-}
-
-/// A lazy token stream over the code of `lines` from `next_line` on, after
-/// the `pending` tokens.
-struct Tokens<'v, 'a> {
-    lines: &'v [CodeLine<'a>],
-    next_line: usize,
-    pending: VecDeque<Token>,
-}
-
-impl Tokens<'_, '_> {
-    fn fill(&mut self) {
-        while self.pending.is_empty() && self.next_line < self.lines.len() {
-            let index = self.next_line;
-            self.next_line += 1;
-            self.pending = tokenize(self.lines[index].code(), index + 1).into();
-        }
-    }
-
-    fn peek(&mut self) -> Option<&Token> {
-        self.fill();
-        self.pending.front()
-    }
-
-    fn next(&mut self) -> Option<Token> {
-        self.fill();
-        self.pending.pop_front()
-    }
-
-    /// The next token when it is the punctuation `c`, else an error naming
-    /// `what` was being read and the token found instead.
-    fn punct(&mut self, c: char, what: &str) -> Result<(), String> {
-        match self.next() {
-            Some(Token {
-                tok: Tok::Punct(p), ..
-            }) if p == c => Ok(()),
-            other => Err(expected(&format!("`{c}`"), what, other)),
-        }
-    }
-
-    /// Consume `c` when it is next; `true` when it was.
-    fn eat(&mut self, c: char) -> bool {
-        let found = matches!(self.peek(), Some(Token { tok: Tok::Punct(p), .. }) if *p == c);
-        if found {
-            self.next();
-        }
-        found
-    }
-
-    /// A string literal and its line.
-    fn string(&mut self, what: &str) -> Result<(String, usize), String> {
-        match self.next() {
-            Some(Token {
-                tok: Tok::Str(text),
-                line,
-            }) => Ok((text, line)),
-            other => Err(expected("a string literal", what, other)),
-        }
-    }
-
-    /// An identifier.
-    fn ident(&mut self, what: &str) -> Result<String, String> {
-        match self.next() {
-            Some(Token {
-                tok: Tok::Ident(name),
-                ..
-            }) => Ok(name),
-            other => Err(expected("a field name", what, other)),
-        }
-    }
-
-    /// A struct path, optionally qualified, whose last segment is `name`.
-    fn path_to(&mut self, name: &str, what: &str) -> Result<(), String> {
-        loop {
-            match self.next() {
-                Some(Token {
-                    tok: Tok::Ident(segment),
-                    ..
-                }) => {
-                    if self.peek().map(|t| &t.tok) == Some(&Tok::PathSep) {
-                        self.next();
-                        continue;
-                    }
-                    if segment == name {
-                        return Ok(());
-                    }
-                    return Err(format!(
-                        "{what}: expected `{name} {{ .. }}`, found `{segment}`"
-                    ));
-                }
-                other => return Err(expected(&format!("`{name} {{ .. }}`"), what, other)),
-            }
-        }
-    }
-
-    /// `&[ item, .. ]`, each item read by `item`, trailing comma allowed.
-    fn slice<T>(
-        &mut self,
-        what: &str,
-        mut item: impl FnMut(&mut Self) -> Result<T, String>,
-    ) -> Result<Vec<T>, String> {
-        self.punct('&', what)?;
-        self.punct('[', what)?;
-        let mut items = Vec::new();
-        loop {
-            if self.eat(']') {
-                return Ok(items);
-            }
-            items.push(item(self)?);
-            if !self.eat(',') {
-                self.punct(']', what)?;
-                return Ok(items);
-            }
-        }
-    }
-
-    /// `{ name: value, .. }`, each field read by `field` and given exactly
-    /// once, trailing comma allowed; `fields` are the names it accepts.
-    fn braced_fields(
-        &mut self,
-        what: &str,
-        fields: &[&str],
-        mut field: impl FnMut(&mut Self, &str) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.punct('{', what)?;
-        let mut seen: Vec<&str> = Vec::new();
-        loop {
-            if self.eat('}') {
-                break;
-            }
-            let name = self.ident(what)?;
-            let Some(&known) = fields.iter().find(|f| **f == name) else {
-                return Err(format!("{what}: unknown field `{name}`"));
-            };
-            if seen.contains(&known) {
-                return Err(format!("{what}: field `{known}` is given twice"));
-            }
-            seen.push(known);
-            self.punct(':', &format!("{what}: field `{known}`"))?;
-            field(self, known)?;
-            if !self.eat(',') {
-                self.punct('}', what)?;
-                break;
-            }
-        }
-        match fields.iter().find(|f| !seen.contains(f)) {
-            Some(missing) => Err(format!("{what}: field `{missing}` is missing")),
-            None => Ok(()),
-        }
-    }
-}
-
-/// "<what>: expected <wanted>, found <token at its line | end of file>".
-fn expected(wanted: &str, what: &str, found: Option<Token>) -> String {
-    match found {
-        Some(Token { tok, line }) => {
-            format!("{what}: expected {wanted}, found {tok} at line {line}")
-        }
-        None => format!("{what}: expected {wanted}, found end of file"),
-    }
+    read_literals(content, DECLARATION_TYPE, read_literal)
 }
 
 /// The literal after a header's `=`, whose header is at `line`.
@@ -462,17 +130,9 @@ fn ignored_entry(tokens: &mut Tokens<'_, '_>, what: &str) -> Result<IgnoredEntry
         let field_what = format!("{what} field `{field}`");
         if field == "param" {
             (entry.param, entry.line) = tokens.string(&field_what)?;
-            return Ok(());
+        } else {
+            entry.owner = tokens.task_number(&field_what)?;
         }
-        entry.owner = match tokens.next() {
-            Some(Token {
-                tok: Tok::Int(text),
-                ..
-            }) if text.replace('_', "").parse::<u32>().is_ok() => {
-                text.replace('_', "").parse().expect("checked above")
-            }
-            other => return Err(expected("a task number", &field_what, other)),
-        };
         Ok(())
     })?;
     Ok(entry)

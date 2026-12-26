@@ -10,7 +10,7 @@ use crate::{
     kind::Pattern,
     p1_producer_orphan, p2_consumer_stub, p5_phantom_done, pattern_flag, pcite, pdcheck,
     pdead_dead_code, pdiag, pdoccover, pdrop, pdssentinel, plinecite, poldcore, pprdstatus, pspec,
-    ptodo, puntested,
+    ptodo, puntested, pvac,
 };
 
 /// One detector a sweep can dispatch. Every fact `cli::run` knows about a
@@ -136,6 +136,7 @@ pub(super) const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::POLDCORE,    in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Corpus(|ctx| poldcore::check(ctx).into()),                                   jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PSPEC,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PSpec, |ctx, tracked| DetectorOutput::reading_task_statuses(pspec::check(ctx, tracked, ptodo::ledger_liveness(ctx, tracked, pspec::OWNER_LEDGER)))), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDROP,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PDrop, |ctx, tracked| DetectorOutput::reading_task_statuses(pdrop::check(ctx, tracked))), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PVAC,        in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PVac, |ctx, tracked| pvac::check(ctx, tracked).into()),         jcodemunch: JcodemunchUse::Never },
 ];
 
 /// The [`DETECTORS`] rows a run dispatches, resolved from `--pattern` once, in
@@ -246,7 +247,16 @@ pub(super) struct DetectorOutput {
     /// [`DbUse::NotRead`] for one that reads none or was not run. Every
     /// runs.db degradation is breadcrumbed, never refused.
     pub(super) runs_db: DbUse,
+    /// What the detector's scan read, for a detector that reports it; `None`
+    /// for every other row, and for a row that was not run.
+    pub(super) scan: Option<ScanReport>,
 }
+
+/// One detector run's scan report: labelled counts of what it read, in the
+/// order `cli::emit` prints them on its `reify-audit: <TOKEN> scan:` stdout
+/// line. The detector owns its labels and any floor over them; the
+/// dispatcher only carries the report.
+pub(super) type ScanReport = Vec<(&'static str, usize)>;
 
 impl From<Vec<Finding>> for DetectorOutput {
     fn from(findings: Vec<Finding>) -> Self {
@@ -254,6 +264,7 @@ impl From<Vec<Finding>> for DetectorOutput {
             findings,
             tasks_db: DbUse::NotRead,
             runs_db: DbUse::NotRead,
+            scan: None,
         }
     }
 }
@@ -264,6 +275,20 @@ impl From<(Vec<Finding>, ptodo::ScanStats)> for DetectorOutput {
             findings,
             tasks_db: stats.tasks_db,
             runs_db: DbUse::NotRead,
+            scan: None,
+        }
+    }
+}
+
+/// PVAC's run: its findings, whether its owner lane read the statuses, and
+/// its scan counts, which the merge gate's runner re-asserts.
+impl From<pvac::PvacRun> for DetectorOutput {
+    fn from(run: pvac::PvacRun) -> Self {
+        DetectorOutput {
+            findings: run.findings,
+            tasks_db: run.tasks_db,
+            runs_db: DbUse::NotRead,
+            scan: Some(run.stats.counts()),
         }
     }
 }
@@ -277,6 +302,7 @@ impl DetectorOutput {
             findings,
             tasks_db,
             runs_db: DbUse::NotRead,
+            scan: None,
         }
     }
 
@@ -286,6 +312,7 @@ impl DetectorOutput {
             findings,
             tasks_db: DbUse::NotRead,
             runs_db,
+            scan: None,
         }
     }
 }
@@ -687,6 +714,24 @@ mod tests {
         assert!(
             !selects(pattern_flag::PDROP, Some("P2")),
             "PDROP must be excluded when a named non-PDROP pattern is given"
+        );
+    }
+
+    /// PVAC is OPT-IN: its findings are High, and the exit code is the High
+    /// count, so a dead allowlist owner would red every bare run.
+    #[test]
+    fn pvac_is_opt_in_not_in_default_sweep() {
+        assert!(
+            !selects(pattern_flag::PVAC, None),
+            "PVAC must NOT run in the no-`--pattern` default sweep"
+        );
+        assert!(
+            selects(pattern_flag::PVAC, Some("PVAC")),
+            "PVAC must activate when --pattern PVAC is given"
+        );
+        assert!(
+            !selects(pattern_flag::PVAC, Some("P2")),
+            "PVAC must be excluded when a named non-PVAC pattern is given"
         );
     }
 

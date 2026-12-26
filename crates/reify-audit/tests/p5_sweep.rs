@@ -127,6 +127,7 @@ mod tests {
             Pattern::POldCoreHold,
             Pattern::PSpec,
             Pattern::PDrop,
+            Pattern::PVac,
         ] {
             match p {
                 Pattern::P5PhantomDone => {}
@@ -152,6 +153,7 @@ mod tests {
                 Pattern::POldCoreHold => {}
                 Pattern::PSpec => {}
                 Pattern::PDrop => {}
+                Pattern::PVac => {}
             }
         }
 
