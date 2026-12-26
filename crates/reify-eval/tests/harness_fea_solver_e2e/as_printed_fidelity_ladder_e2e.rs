@@ -379,7 +379,8 @@ fn production_ladder_at_r0_follows_slicer_discovery() {
 /// (2) target_fidelity = 1 with a slicer: the R0 field over the body's AABB,
 /// from one real subprocess run. The stub's toolpath sits in the slicer's bed
 /// frame ([`bed_centred_gcode`]), so a domain taken from the toolpath would
-/// miss the body the FEA consumer meshes.
+/// miss the body the FEA consumer meshes. The engine-built `FDMProcess()`
+/// draws no INV-PD-1 diagnostic: the dispatch checks it before it slices.
 #[cfg(unix)]
 #[test]
 fn target_fidelity_one_slices_and_maps_r0() {
@@ -395,6 +396,8 @@ fn target_fidelity_one_slices_and_maps_r0() {
     for code in [
         DiagnosticCode::FdmSlicerUnavailable,
         DiagnosticCode::FdmSliceFailed,
+        DiagnosticCode::ParamNotApplicable,
+        DiagnosticCode::ParamNotHonored,
     ] {
         assert!(
             coded(&built.diagnostics, code).is_empty(),
@@ -414,7 +417,8 @@ fn target_fidelity_one_slices_and_maps_r0() {
 }
 
 /// (3) The declared default target_fidelity (0) is R-fast over the body's
-/// AABB, and never slices.
+/// AABB, and never slices. The engine-built `FDMProcess()` draws no INV-PD-1
+/// diagnostic: the dispatch checks it before it builds the field.
 #[cfg(unix)]
 #[test]
 fn default_target_fidelity_is_r_fast_and_never_slices() {
@@ -434,6 +438,8 @@ fn default_target_fidelity_is_r_fast_and_never_slices() {
     for code in [
         DiagnosticCode::FdmSlicerUnavailable,
         DiagnosticCode::FdmSliceFailed,
+        DiagnosticCode::ParamNotApplicable,
+        DiagnosticCode::ParamNotHonored,
     ] {
         assert!(
             coded(&built.diagnostics, code).is_empty(),
