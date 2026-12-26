@@ -4,7 +4,10 @@
 //! where its braces' rule reads names, and an instance given one differs in
 //! content from one given none (scenario P1).
 
-use reify_eval_instances::{Host, HostAnswer, Loaded, MemberKinds, Settings};
+use reify_eval_instances::{
+    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings,
+    Unbuilt, VerdictAnswer,
+};
 
 use crate::debug_mode::assert_quiet;
 use crate::expected_value;
@@ -165,6 +168,101 @@ fn a_handed_value_drops_the_parameter_s_own_auto() {
         "TopA.m.leaf.t",
         &ask(&mut host, &loaded, "TopA.m.leaf.t"),
         "5 mm",
+    );
+    assert_quiet(&mut host);
+}
+
+/// A `Leaf` whose own default reads its own instance, and a `MidG2` whose
+/// `leaf` is guarded, beside a parameter `on` its braces' guards read.
+const GUARDED: &str = "structure def Leaf { param t : Length = 3mm + 1mm   constraint t >= 1mm }\n\
+                       structure def MidG2 { param has_leaf : Bool = true   param on : Bool = \
+                       true   sub leaf : Leaf where has_leaf }\n";
+
+/// A path argument under a braces guard is given where its guard holds,
+/// and where it is false the parameter keeps its own default, read at its
+/// own instance.
+#[test]
+fn a_guarded_path_argument_is_given_where_its_guard_holds() {
+    let source = format!(
+        "{GUARDED}structure def TopG {{ sub m : MidG2 {{ leaf.t = 5mm where on }} }}\n\
+         structure def TopGoff {{ sub m : MidG2 {{ on = false   leaf.t = 5mm where on }} }}\n"
+    );
+    let (mut host, loaded) = load(&source, "TopG");
+    assert_value("TopG.m.leaf.t", &ask(&mut host, &loaded, "TopG.m.leaf.t"), "5 mm");
+    assert_quiet(&mut host);
+    let (mut host, loaded) = load(&source, "TopGoff");
+    assert_value(
+        "TopGoff.m.leaf.t",
+        &ask(&mut host, &loaded, "TopGoff.m.leaf.t"),
+        "4 mm",
+    );
+    assert_quiet(&mut host);
+}
+
+/// A guard that reads an undefined parameter of the instance its braces
+/// are written on leaves the parameter undefined, of that guard's class:
+/// here partial, since the root's `p` has no value.
+#[test]
+fn an_undefined_guard_leaves_the_handed_parameter_undefined_of_its_class() {
+    let source = format!(
+        "{GUARDED}structure def MidF {{ param flag : Bool   sub leaf : Leaf }}\n\
+         structure def TopGu {{ param p : Bool   sub m : MidF {{ flag = self.p   leaf.t = 5mm \
+         where flag }} }}\n"
+    );
+    let (mut host, loaded) = load(&source, "TopGu");
+    assert_value(
+        "TopGu.m.leaf.t",
+        &ask(&mut host, &loaded, "TopGu.m.leaf.t"),
+        "undefined",
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "TopGu.m.leaf/constraint[0]"),
+        HostAnswer::Verdict(VerdictAnswer::Undetermined(Class::Partial)),
+        "`t` is undefined of the guard's class, partial"
+    );
+    assert_quiet(&mut host);
+}
+
+/// One parameter written in two braces bodies, one of them under a guard:
+/// no rule yet chooses, so its cell answers that it is not built.
+#[test]
+fn written_across_bodies_with_one_guarded_is_not_built() {
+    const SOURCE: &str = "structure def LeafW { param w : Length = 3mm }\n\
+                          structure def Mid { param on : Bool = true   sub leaf : LeafW { w = \
+                          6mm } }\n\
+                          structure def TopD3 { sub m : Mid { leaf.w = 5mm where on } }\n";
+    let (mut host, loaded) = load(SOURCE, "TopD3");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopD3.m.leaf.w"),
+        HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(
+            Unbuilt::SeveralGuardedArguments
+        )))
+    );
+}
+
+/// The gap behind a handed value starts at the name its unit reads, the
+/// writer's `missing`, not at the parameter it is handed to.
+#[test]
+fn the_gap_behind_a_handed_value_starts_where_its_unit_reads() {
+    const SOURCE: &str = "structure def LeafC { param t : Length = 3mm   constraint t >= 1mm }\n\
+                          structure def MidC { sub leaf : LeafC }\n\
+                          structure def TopC { param missing : Length   sub m : MidC { leaf.t = \
+                          self.missing } }\n";
+    let (mut host, loaded) = load(SOURCE, "TopC");
+    let at = path("TopC.m.leaf/constraint[0]");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopC.m.leaf/constraint[0]"),
+        HostAnswer::Verdict(VerdictAnswer::Undetermined(Class::Partial))
+    );
+    let gap = host
+        .gap(&loaded, &at)
+        .unwrap_or_else(|error| panic!("`{at}` can be asked its gap: {error}"))
+        .unwrap_or_else(|| panic!("`{at}` is undetermined, so it has a gap"));
+    let missing = path("TopC.missing");
+    assert_eq!(
+        gap.starts_at,
+        [missing.steps().to_vec()],
+        "the gap starts at the writer's `missing`"
     );
     assert_quiet(&mut host);
 }
