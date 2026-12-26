@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
 import { deferred, flushMacrotasks } from './test-utils';
-import { EXPORT_ERROR_KINDS, ExportError, type ExportFormat } from '../types';
+import type { ExportFormat } from '../types';
+import { NO_PRODUCT_BODY_MESSAGE, noProductBodyError } from './exportFixtures';
 
 vi.mock('@tauri-apps/api/core', async () => (await import('./appHarness/moduleMocks')).tauriCoreMock());
 vi.mock('@tauri-apps/api/event', async () => (await import('./appHarness/moduleMocks')).tauriEventMock());
@@ -17,25 +18,7 @@ import App from '../App';
 import * as bridge from '../bridge';
 import './appHarness/harness';
 import { renderAndWaitForReady } from './appHarness/harness';
-
-const NO_PRODUCT_BODY_MESSAGE = 'Build error: all realized bodies are aux; no product geometry to export';
-
-const noProductBody = () => new ExportError(EXPORT_ERROR_KINDS.noProductBody, NO_PRODUCT_BODY_MESSAGE);
-
-/** Open the Export dialog from the toolbar. */
-async function openExportDialog(): Promise<HTMLElement> {
-  fireEvent.click(screen.getByText('Export'));
-  return waitFor(() => screen.getByTestId('export-dialog'));
-}
-
-/** Click the dialog's Export button, choosing `format` first unless it is the default STEP. */
-function clickExport(format: ExportFormat = 'step') {
-  const dialog = screen.getByTestId('export-dialog');
-  if (format !== 'step') {
-    fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: format } });
-  }
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Export' }));
-}
+import { clickExport, openExportDialog } from './appHarness/exportDialog';
 
 /** The dialog's failure alert, once it shows. */
 function failureAlert(): Promise<HTMLElement> {
@@ -51,7 +34,7 @@ describe('App export failure (task 13044)', () => {
     'a refused %s export keeps the dialog open with an explained failure, and no error toast',
     async (format) => {
       vi.mocked(bridge.pickSavePath).mockResolvedValue(`/chosen/export.${format}`);
-      vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBody());
+      vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBodyError());
       await renderAndWaitForReady();
 
       await openExportDialog();
@@ -81,7 +64,7 @@ describe('App export failure (task 13044)', () => {
     // testing-library's waitFor polls on setTimeout, so it is not used below.
     vi.useFakeTimers();
     try {
-      pending.reject(noProductBody());
+      pending.reject(noProductBodyError());
       await vi.advanceTimersByTimeAsync(0);
       const dialog = screen.getByTestId('export-dialog');
       expect(within(dialog).getByTestId('export-failure').textContent).toContain(NO_PRODUCT_BODY_MESSAGE);
@@ -98,7 +81,7 @@ describe('App export failure (task 13044)', () => {
 
   it('a successful retry closes the dialog and toasts the format and the path', async () => {
     vi.mocked(bridge.pickSavePath).mockResolvedValue('/chosen/export.step');
-    vi.mocked(bridge.exportGeometry).mockRejectedValueOnce(noProductBody()).mockResolvedValueOnce(undefined);
+    vi.mocked(bridge.exportGeometry).mockRejectedValueOnce(noProductBodyError()).mockResolvedValueOnce(undefined);
     await renderAndWaitForReady();
     await openExportDialog();
     clickExport();
@@ -117,7 +100,7 @@ describe('App export failure (task 13044)', () => {
 
   it('cancelling the picker after a failure attempts nothing and keeps the failure', async () => {
     vi.mocked(bridge.pickSavePath).mockResolvedValueOnce('/chosen/export.step').mockResolvedValueOnce(null);
-    vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBody());
+    vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBodyError());
     await renderAndWaitForReady();
     await openExportDialog();
     clickExport();
@@ -134,7 +117,7 @@ describe('App export failure (task 13044)', () => {
 
   it('closing the dialog dismisses the failure', async () => {
     vi.mocked(bridge.pickSavePath).mockResolvedValue('/chosen/export.step');
-    vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBody());
+    vi.mocked(bridge.exportGeometry).mockRejectedValue(noProductBodyError());
     await renderAndWaitForReady();
     await openExportDialog();
     clickExport();

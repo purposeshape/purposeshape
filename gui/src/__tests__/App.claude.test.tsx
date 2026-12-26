@@ -19,6 +19,7 @@ import { listen, type EventCallback } from '@tauri-apps/api/event';
 import App from '../App';
 import * as bridge from '../bridge';
 import './appHarness/harness';
+import { clickExport, openExportDialog } from './appHarness/exportDialog';
 
 describe('App Claude error handling', () => {
   let consoleSpy: ReturnType<typeof vi.spyOn> | undefined;
@@ -336,12 +337,8 @@ describe('App error-path integration: errorMessage propagation', () => {
   async function triggerExportDialog() {
     // Wait for app to reach ready state
     await waitFor(() => expect(screen.getByTestId('app-layout')).toBeTruthy());
-    // Open export dialog via toolbar Export button
-    fireEvent.click(screen.getByText('Export'));
-    await waitFor(() => expect(screen.getByTestId('export-dialog')).toBeTruthy());
-    // Click the Export button inside the dialog
-    const dialog = screen.getByTestId('export-dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Export' }));
+    await openExportDialog();
+    clickExport();
   }
 
   it('export failure in the dialog contains the original error message', async () => {

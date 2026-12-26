@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RawGuiState, RawConstraintData, EvaluationStatus, MechanismDescriptor, PublishedState, RawPublishedState } from '../types';
 import { CONSTRAINT_STATUSES, DebugListenerBindFailure, EXPORT_ERROR_KINDS, ExportError } from '../types';
 import { makeRawConstraint } from './constraintFixtures';
+import { NO_PRODUCT_BODY_MESSAGE } from './exportFixtures';
 
 // Mock Tauri API modules
 vi.mock('@tauri-apps/api/core', () => ({
@@ -215,7 +216,7 @@ describe('bridge commands', () => {
     ['no_product_body', EXPORT_ERROR_KINDS.noProductBody],
     ['failed', EXPORT_ERROR_KINDS.failed],
   ])('exportGeometry rejects with an ExportError when export reports a %s rejection', async (wireKind, kind) => {
-    const message = 'Build error: all realized bodies are aux; no product geometry to export';
+    const message = NO_PRODUCT_BODY_MESSAGE;
     mockInvoke.mockRejectedValue({ kind: wireKind, message });
 
     const rejection = await exportGeometry('step', '/tmp/output.step').then(

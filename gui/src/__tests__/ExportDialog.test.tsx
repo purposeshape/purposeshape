@@ -3,6 +3,7 @@ import { render, screen, fireEvent, within } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
 import { ExportDialog } from '../panels/ExportDialog';
 import { EXPORT_ERROR_KINDS, type ExportFailure } from '../types';
+import { NO_PRODUCT_BODY_MESSAGE } from './exportFixtures';
 
 describe('ExportDialog', () => {
   it('renders modal with data-testid="export-dialog" when open=true', () => {
@@ -311,7 +312,7 @@ describe('ExportDialog failure state', () => {
   const NO_PRODUCT_BODY: ExportFailure = {
     format: 'step',
     path: '/out/export.step',
-    detail: 'Build error: all realized bodies are aux; no product geometry to export',
+    detail: NO_PRODUCT_BODY_MESSAGE,
     kind: EXPORT_ERROR_KINDS.noProductBody,
   };
   const WRITE_FAILURE: ExportFailure = {

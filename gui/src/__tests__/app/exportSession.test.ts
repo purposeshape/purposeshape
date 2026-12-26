@@ -2,8 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { createExportSession } from '../../app/exportSession';
 import { EXPORT_ERROR_KINDS, ExportError, type ExportFormat } from '../../types';
 import { deferred } from '../test-utils';
-
-const NO_PRODUCT_BODY_MESSAGE = 'Build error: all realized bodies are aux; no product geometry to export';
+import { NO_PRODUCT_BODY_MESSAGE, noProductBodyError } from '../exportFixtures';
 
 function setup() {
   const notices: { message: string; type: 'success' | 'error' }[] = [];
@@ -24,7 +23,7 @@ async function failedSession() {
   const s = setup();
   s.session.show();
   s.pickSavePath.mockResolvedValueOnce('/out/export.step');
-  s.exportGeometry.mockRejectedValueOnce(new ExportError(EXPORT_ERROR_KINDS.noProductBody, NO_PRODUCT_BODY_MESSAGE));
+  s.exportGeometry.mockRejectedValueOnce(noProductBodyError());
   await s.session.run('step');
   return s;
 }
@@ -36,7 +35,7 @@ describe('createExportSession', () => {
       const { session, pickSavePath, exportGeometry, notices } = setup();
       session.show();
       pickSavePath.mockResolvedValueOnce(`/out/export.${format}`);
-      exportGeometry.mockRejectedValueOnce(new ExportError(EXPORT_ERROR_KINDS.noProductBody, NO_PRODUCT_BODY_MESSAGE));
+      exportGeometry.mockRejectedValueOnce(noProductBodyError());
 
       await session.run(format);
 
@@ -92,7 +91,7 @@ describe('createExportSession', () => {
     try {
       session.show();
       pickSavePath.mockResolvedValueOnce('/out/export.step');
-      exportGeometry.mockRejectedValueOnce(new ExportError(EXPORT_ERROR_KINDS.noProductBody, NO_PRODUCT_BODY_MESSAGE));
+      exportGeometry.mockRejectedValueOnce(noProductBodyError());
       await session.run('step');
       const before = session.failure();
       expect(before).not.toBeNull();
@@ -190,7 +189,7 @@ describe('createExportSession', () => {
     session.close();
     expect(session.open()).toBe(false);
 
-    pending.reject(new ExportError(EXPORT_ERROR_KINDS.noProductBody, NO_PRODUCT_BODY_MESSAGE));
+    pending.reject(noProductBodyError());
     await attempt;
 
     expect(session.open()).toBe(true);
