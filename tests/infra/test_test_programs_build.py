@@ -15,7 +15,7 @@ offline workspace written to a tempdir:
   tests `common` and `only_alpha`;
 - beta: a lib, an integration test `common` (alpha's name too), and bin
   `beta-extra`, which requires the feature `extra`;
-- gamma: a lib only.
+- gamma: a lib only, with a dependency on alpha that only Windows builds take.
 
 No package has a dependency, so it builds offline in seconds in its own
 CARGO_TARGET_DIR and CARGO_HOME. It skips when `cargo nextest` is not on
@@ -61,7 +61,12 @@ FIXTURE = {
     "beta/src/lib.rs": "#[test]\nfn beta_lib() {}\n",
     "beta/src/bin/beta-extra.rs": "fn main() {}\n\n#[test]\nfn beta_extra() {}\n",
     "beta/tests/common.rs": "#[test]\nfn beta_common() {}\n",
-    "gamma/Cargo.toml": '[package]\nname = "gamma"\nversion = "0.1.0"\nedition = "2021"\n',
+    # A dependency only another platform takes: nextest's own cargo metadata, filtered to the build's
+    # platform, drops it from the resolve, and an unfiltered one keeps it (TestCargoMetadata).
+    "gamma/Cargo.toml": (
+        '[package]\nname = "gamma"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        "[target.'cfg(windows)'.dependencies]\nalpha = { path = \"../alpha\" }\n"
+    ),
     "gamma/src/lib.rs": "#[test]\nfn gamma_lib() {}\n",
 }
 
@@ -290,6 +295,25 @@ class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
         files = self.split("alpha", SELECTIONS["alpha"])
         outcome = self.reuse(files, "run", "-E", "test(=no_such_test)")
         self.assertEqual(outcome.returncode, 4, outcome.stderr)
+
+
+class TestCargoMetadata(FixtureWorkspace):
+    """The cargo metadata the build writes is the one nextest computes for itself.
+
+    nextest's own call, read from an strace of `cargo nextest list` (task 12926,
+    docs/notes/nextest-split-pass-comparison.md), is `cargo metadata --format-version=1
+    --all-features --filter-platform <the build's target triple>`, so the listing and run read
+    the package graph the old single command read.
+    """
+
+    def test_it_is_filtered_to_the_platform_the_build_targeted(self):
+        files = self.split("workspace", SELECTIONS["workspace"])
+        metadata = json.loads(files["cargo_metadata"].read_text(encoding="utf-8"))
+        binaries = json.loads(files["binaries"].read_text(encoding="utf-8"))
+        gamma = next(package["id"] for package in metadata["packages"] if package["name"] == "gamma")
+        node = next(node for node in metadata["resolve"]["nodes"] if node["id"] == gamma)
+        self.assertEqual(node["deps"], [], "gamma's Windows-only dependency is in the resolve")
+        self.assertEqual(len(binaries["rust-build-meta"]["target-platforms"]), 1)
 
 
 class TestBuildRefusals(FixtureWorkspace):

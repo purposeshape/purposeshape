@@ -13,9 +13,15 @@ programs (reify_verify.programs.target_args), and its stdout is nextest's
 binaries metadata, B. It then writes C, the cargo metadata the listing and run
 read beside B, through
 
-    canon_run.py exec -- cargo metadata --format-version 1 --all-features --offline --locked
+    canon_run.py exec -- cargo metadata --format-version 1 --all-features --offline --locked --filter-platform <T>
 
-so C is rooted where the build ran: at CANON on a stamped lane, where the
+where T is the one target triple B records (rust-build-meta.target-platforms).
+That is the call nextest makes for itself before a listing, read from an
+strace of `cargo nextest list` (`--format-version=1 --all-features
+--filter-platform <T>`, plus any --offline or --locked it was given;
+docs/notes/nextest-split-pass-comparison.md), so the listing and run read the
+package graph a single `cargo nextest run` would have. --offline and --locked
+only refuse; they never change what is written. C is rooted where the build ran: at CANON on a stamped lane, where the
 trampoline builds (a real-path `cargo metadata` there is PASS_THROUGH, and
 nextest refuses the pair with "unknown package ID"), and untouched at the real
 path anywhere else. Measured 2026-12-26: on a scratch workspace inside no tree,
@@ -33,7 +39,7 @@ a binary of B.
 cargo comes from PATH, as the gate's CARGO steps take it.
 
 Exit status: 0 B and C written and consistent; 1 the written pair failed its
-check (both removed); 2 a usage or input error (P missing, malformed or empty);
+check, or B records no single target platform (both removed); 2 a usage or input error (P missing, malformed or empty);
 otherwise cargo's own status when the build or `cargo metadata` fails.
 """
 
@@ -53,6 +59,7 @@ EXIT_BREACH = 1
 EXIT_USAGE = 2
 BUILD = ("cargo", "nextest", "list", "--list-type", "binaries-only", "--message-format", "json")
 CARGO_METADATA = ("cargo", "metadata", "--format-version", "1", "--all-features", "--offline", "--locked")
+FILTER_PLATFORM = "--filter-platform"
 
 
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -96,6 +103,14 @@ def run_to_file(argv: list[str], target: Path) -> int:
         Path(temporary).unlink(missing_ok=True)
 
 
+def target_triple(binaries: dict) -> str:
+    """The one platform the build targeted, which nextest filters its own cargo metadata to."""
+    platforms = binaries["rust-build-meta"]["target-platforms"]
+    if len(platforms) != 1:
+        raise ValueError(f"the binaries metadata records {len(platforms)} target platforms, not one")
+    return platforms[0]["triple"]
+
+
 def first_breach(binaries: dict, cargo_metadata: dict, named: tuple[programs.Program, ...]) -> str | None:
     """The first way B and C disagree with each other or with the programs file, or None."""
     package_ids = {package["id"] for package in cargo_metadata["packages"]}
@@ -132,11 +147,18 @@ def main(argv: list[str]) -> int:
     if status != 0:
         print(f"build-test-programs: the build exited {status}", file=sys.stderr)
         return status
-    metadata = [sys.executable, "-I", "-B", os.path.join(SCRIPTS_DIR, "canon_run.py"), "exec", "--", *CARGO_METADATA]
+    try:
+        triple = target_triple(json.loads(binaries_path.read_text(encoding="utf-8")))
+    except (ValueError, KeyError, TypeError, IndexError) as error:
+        binaries_path.unlink(missing_ok=True)
+        print(f"build-test-programs: no target platform in the binaries metadata: {error}", file=sys.stderr)
+        return EXIT_BREACH
+    cargo_metadata = (*CARGO_METADATA, FILTER_PLATFORM, triple)
+    metadata = [sys.executable, "-I", "-B", os.path.join(SCRIPTS_DIR, "canon_run.py"), "exec", "--", *cargo_metadata]
     status = run_to_file(metadata, metadata_path)
     if status != 0:
         binaries_path.unlink(missing_ok=True)
-        print(f"build-test-programs: `{' '.join(CARGO_METADATA)}` exited {status}", file=sys.stderr)
+        print(f"build-test-programs: `{' '.join(cargo_metadata)}` exited {status}", file=sys.stderr)
         return status
 
     try:

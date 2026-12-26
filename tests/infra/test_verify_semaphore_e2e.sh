@@ -438,7 +438,8 @@ make_stub_bin() {
     # table, rooted at a target dir under the stub dir. Naming then names one
     # lib program per selected package, the build's binaries metadata names
     # every member's lib with the same package ids (the build's consistency
-    # check passes), and `harness_layout.py check-dep-info` finds no
+    # check passes) and one target platform (the triple the build filters its
+    # `cargo metadata` to), and `harness_layout.py check-dep-info` finds no
     # integration-test target, so it checks zero units, never reading the
     # lane's real target/.
     cat > "$dir/cargo" <<'STUB_CARGO'
@@ -509,7 +510,9 @@ if args[:1] == ["metadata"]:
     }
 elif "binaries-only" in args:
     answer = {
-        "rust-build-meta": {},
+        "rust-build-meta": {
+            "target-platforms": [{"triple": "x86_64-unknown-linux-gnu", "target-features": "unknown"}]
+        },
         "rust-binaries": {
             package["name"]: {"binary-id": package["name"], "package-id": package["id"], "kind": "lib"}
             for package in packages
