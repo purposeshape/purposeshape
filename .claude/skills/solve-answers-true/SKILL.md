@@ -62,7 +62,7 @@ The definition's own readings of the text, 28 of them, and four places where the
 cargo test -p reify-eval-instances --test solve_answers -- --nocapture
 ```
 
-Eleven gate tests, one per family (`gate::…`), and the 80 unit tests of the definition (`definition::…`). On 2026-12-26, at a load average of about 90 on 32 cores, the test binary alone took 97 CPU-seconds (42 s of wall time) in the dev profile: 1,921 fresh hosts and 930 runs of the solver. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per case with what it reached, then a total per family; a failing test prints every broken duty with the case's source written with `auto` and its lists.
+Eleven gate tests, one per family (`gate::…`), and the 80 unit tests of the definition (`definition::…`); the binary also runs the unit tests of the sibling modules it shares by `#[path]`. On 2026-12-26, at a load average of about 90 on 32 cores, the test binary alone took 97 CPU-seconds (42 s of wall time) in the dev profile: 1,921 fresh hosts and 930 runs of the solver. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per case with what it reached, then a total per family; a failing test prints every broken duty with the case's source written with `auto` and its lists.
 
 The **disputed cases** are eight `#[ignore]`d tests, `disputed::…`. Nothing runs them: they are outside the offline lane's atom. To see one fail:
 
