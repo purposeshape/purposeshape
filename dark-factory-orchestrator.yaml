@@ -226,10 +226,11 @@ verify_command_timeout_secs: 7200
 # removed by dark-factory 12492, the review checkpoint's Phase 1 is its remaining
 # caller, and since task 10837 the offline deep lane is the heavy set's dedicated
 # runner; see that key's own comment.
-# dark-factory orchestrator/src/orchestrator/verify.py's
-# `_resolve_verify_timeout` resolves the cold merge-verify OUTER wall via a
-# cascade whose FIRST branch returns this key when set (the is_merge_verify
-# branch), overriding dark-factory defaults.yaml's 7200s default. 320m (19200s)
+# dark-factory's `verify_budget.resolve_verify_timeout` (called from
+# orchestrator/src/orchestrator/verify.py) resolves the cold merge-verify OUTER
+# wall via a cascade whose FIRST cold branch returns this key when set (its
+# `merge_cold` branch, which verify.py passes is_merge_verify into), overriding
+# dark-factory defaults.yaml's 7200s default. 320m (19200s)
 # covers the cold OCCT/OpenVDB/gmsh/manifold native-kernel compile that
 # precedes nextest on a cold cache. Since task 12907 it is sized above the
 # test-slot walls it must not preempt, and since task 12926 every pass builds

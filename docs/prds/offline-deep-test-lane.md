@@ -838,7 +838,9 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `background` sweep is off.** This DA names the `background` main-tip sweep as the role that runs the
   heavy set in debug. That sweep is off for every project (`main_tip_sweep_enabled: false` in
   `dark-factory-orchestrator.yaml`; Leo 2026-11-29, esc-10458-1 ruling 4), which left the debug run of
-  the heavy set with no runner. Since task 10837 the offline lane is that runner: `offline` runs the
+  the heavy set with no runner. (Correction, task 13093: dark-factory's review checkpoint Phase 1 has
+  run role=`background`, heavy set included, since dark-factory task 5628, so the debug heavy run was
+  not left without a runner; the offline lane became its dedicated runner.) Since task 10837 the offline lane is that runner: `offline` runs the
   heavy filter in debug and then in release, each under the role's 13h wall, and a debug red does not
   stop the release pass, because a role that does not fail fast defers a red test pass to the end of
   the run (since task 12235 a red node-lane step, the gui vitest step included, is deferred too, so it
