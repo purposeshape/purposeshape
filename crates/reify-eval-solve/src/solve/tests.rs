@@ -837,6 +837,45 @@ fn one_trial_that_reads_an_inner_none_found_and_an_inner_failure_answers_the_fai
     }
 }
 
+// Reproduces #13046 (C4 with C5, through the default's trials).
+/// The default's trials across holdings: `n` is left not unique (0 and 1
+/// fit at x = 10 and 20 mm, every listed x keeping the guards false), so
+/// `x` is shown by what the default takes under each holding of `n`, its
+/// asks in the order the holdings were first held, which is the order the
+/// candidates were tried. Between 12 and 18 mm the inner `k` is unbounded
+/// above where `p` is 0, and `j`, which nothing lists, is present where
+/// `p` is 1: so the finder's trial at the midpoint meets an inner "none
+/// found" under n = 0 and an inner failure under n = 1. The failure
+/// outranks, whichever holding is asked first: `n` and `x` answer it with
+/// `n` listed 0, 1 and 1, 0.
+#[test]
+fn the_default_s_trials_under_two_holdings_answer_the_inner_failure_in_either_order() {
+    let source = "structure def Inner { param p : Int   param q : Length   \
+        pub let k : Length = auto   \
+        constraint k == 2mm where not (p == 0 && q > 12mm && q < 18mm)   \
+        constraint k >= 2mm where p == 0 && q > 12mm && q < 18mm }\n\
+        structure def Failing { param p : Int   param q : Length   \
+        where p == 1 && q > 12mm && q < 18mm { pub let j : Int = auto   constraint j >= 0 } }\n\
+        structure def Asm { let n : Int = auto   let x : Length = auto   \
+        constraint n >= 0   constraint n <= 1   constraint x >= 10mm   constraint x <= 20mm   \
+        sub a : Inner { p = n   q = x }   sub b : Failing { p = n   q = x }   \
+        constraint self.a.k <= 5mm }\n";
+    for n in [ints(&[0, 1]), ints(&[1, 0])] {
+        let answered = answers(
+            source,
+            "Asm",
+            &[
+                ("Asm.n", n.clone()),
+                ("Asm.x", mms(&[5.0, 10.0, 20.0, 25.0])),
+                ("Asm.a.k", mms(&[1.0, 2.0, 3.0])),
+            ],
+            &["Asm/solves.n", "Asm/solves.x"],
+        );
+        let failure = not_built_yet(UnbuiltSolve::DiscreteSearch);
+        assert_eq!(answered, vec![failure.clone(), failure], "n listed {n:?}");
+    }
+}
+
 /// With the inner `k` listed too, each outer trial runs the inner solve,
 /// and the last trial agrees with the accepting one.
 #[test]
