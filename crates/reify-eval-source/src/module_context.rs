@@ -184,22 +184,27 @@ impl<'m> ModuleContext<'m> {
         }
     }
 
-    /// The module's environment over the prelude the existing compile
-    /// compiled it against (C-E1), which a compile scope of its text carries
-    /// (C-E5). A new env each call: a context is shared across threads (the
-    /// stdlib's are cached in a static, `stdlib_modules::contexts`) and an env,
-    /// which builds its tables on first read, is not `Sync`, so the caller
-    /// holds it. Building one builds no table.
+    /// The module's environment as its existing compile bound it (C-E1):
+    /// over the prelude it was compiled against, or none under `#no_prelude`
+    /// (`pre_pass::effective_prelude`). This context's own bindings
+    /// (`templates`, `sub_targets`, ...) bind over `tier` instead. A new env
+    /// each call: a context is shared across threads (the stdlib's are cached
+    /// in a static, `stdlib_modules::contexts`) and an env, which builds its
+    /// tables on first read, is not `Sync`, so the caller holds it. Building
+    /// one builds no table.
     pub(crate) fn module_env(&self) -> ModuleEnv<'m> {
-        ModuleEnv::of(
-            OwnDefinitions::compiled(self.compiled),
-            &self.compiled_against,
-        )
+        let prelude: &[&'m CompiledModule] = if has_no_prelude(self.parsed) {
+            &[]
+        } else {
+            &self.compiled_against
+        };
+        ModuleEnv::of(OwnDefinitions::compiled(self.compiled), prelude)
     }
 
-    /// The module-environment provider over that prelude, with the stdlib as
-    /// its std fallback (C-E4), which a compile scope of its text carries. A
-    /// new provider each call, for the reason [`Self::module_env`] gives.
+    /// The module-environment provider of the modules the module's compile
+    /// was handed, whatever `#no_prelude` says, with the stdlib as its std
+    /// fallback (C-E4), which a compile scope of its text carries. A new
+    /// provider each call, for the reason [`Self::module_env`] gives.
     pub(crate) fn provider(&self) -> ModuleEnvs<'m> {
         ModuleEnvs::of_slice(
             &self.compiled_against,

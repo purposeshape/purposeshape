@@ -8,7 +8,7 @@ use reify_compiler::{
     CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, ModuleEnvView, ModuleProvider,
     SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
 };
-use reify_core::{DefinitionName, SourceSpan, Type};
+use reify_core::{DefinitionName, ModulePath, SourceSpan, Type};
 
 use crate::module_context::{ModuleContext, SubTarget};
 use crate::structure_names;
@@ -26,13 +26,16 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// call names a trait there. For a member inherited from a trait, the
     /// conformer's module's instead (see [`Self::own`]).
     calls: &'t TraitContracts,
-    /// The environment of the module whose contracts `calls` are, which the
-    /// scope carries (`CompilationScope::module`, PRD
-    /// cross-module-lexical-scoping C-E5): its path keys a trait instance call
-    /// whose conformer the registry does not hold (C-I7). Held here, not by
-    /// the module's context, which is shared across threads
-    /// ([`ModuleContext::module_env`]), and boxed as the seam's trait object,
-    /// which keeps these names covariant where the env is not.
+    /// The environment of the module whose contracts `calls` are, read for
+    /// its path, which keys a trait instance call whose conformer the
+    /// registry does not hold (PRD cross-module-lexical-scoping C-I7). Its
+    /// constructor view is not the unit's constructor role: the module's
+    /// context binds over the whole stdlib tier, where the env binds the
+    /// existing compile's effective prelude, so the context keeps its own
+    /// bindings until #11206. Held here, not by the module's context, which
+    /// is shared across threads ([`ModuleContext::module_env`]), and boxed as
+    /// the seam's trait object, which keeps these names covariant where the
+    /// env is not.
     module_env: Box<dyn ModuleEnvView + 'm>,
     /// The module-environment provider of that module, which the scope
     /// carries (`CompilationScope::provider`, C-E4), boxed for the same
@@ -58,8 +61,9 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     bound: HashMap<String, SubTarget<'m>>,
     /// The templates of `bound`, as the compile scope takes them. A read
     /// through a sub walks this registry, so it holds the sub's own target, of
-    /// any kind; a call is lowered as a constructor only for a structure
-    /// entry.
+    /// any kind. It is also the scope's constructor view
+    /// (`CompilationScope::module`, C-E5); a call is lowered as a constructor
+    /// only for a structure entry.
     registry: HashMap<String, &'m TopologyTemplate>,
     /// The name each sub of `own` whose target resolves is registered under,
     /// by its span and name.
@@ -229,7 +233,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
                     &self.registry,
                     &self.sub_keys,
                     self.units,
-                    &*self.module_env,
+                    self,
                     &*self.provider,
                 );
                 register_fields(&mut scope, self.fields);
@@ -250,7 +254,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
                 traits,
                 &self.registry,
                 self.units,
-                &*self.module_env,
+                self,
                 &*self.provider,
             ),
         };
@@ -279,11 +283,25 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     }
 
     /// The definition a constructor call of `written`, compiled in
-    /// [`Self::scope`], makes an instance of.
+    /// [`Self::scope`], makes an instance of: it reads the same bindings as
+    /// the scope's constructor view.
     pub(crate) fn constructed(&self, written: &str) -> Option<DefinitionName> {
         self.bound
             .get(written)
             .map(|definition| definition.name.clone())
+    }
+}
+
+/// The env a unit's scope carries: its text module's path, and the unit's
+/// own bindings as its constructor view, so every call the scope lowers as a
+/// constructor names a definition the unit binds.
+impl ModuleEnvView for DefinitionNames<'_, '_> {
+    fn path(&self) -> &ModulePath {
+        self.module_env.path()
+    }
+
+    fn constructor(&self, name: &str) -> Option<&TopologyTemplate> {
+        self.registry.get(name).copied()
     }
 }
 

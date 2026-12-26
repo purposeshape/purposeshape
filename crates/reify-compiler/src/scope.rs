@@ -320,8 +320,10 @@ pub struct CompilationScope<'u> {
     ///   (`annotations::materialize`) get
     ///   [`EmptyModuleEnv`](module_env_view::EmptyModuleEnv), which binds no
     ///   constructor: `Foo(..)` is not lowered as one there (esc-5371-12);
-    /// * reify-eval-source's definition scopes get the env of the text
-    ///   module, over the prelude its existing compile was compiled against.
+    /// * reify-eval-source's definition scopes get their unit's
+    ///   `DefinitionNames`, until #11206: its path is the text module's, and
+    ///   its constructor view is the unit's own bindings, the same map as
+    ///   their template registry.
     pub module: &'u dyn ModuleEnvView,
     /// The module-environment provider (C-E4): the compiled module a
     /// `DefRef`'s `module` names, where a type-directed lookup finds the
