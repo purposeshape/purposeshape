@@ -271,7 +271,11 @@ impl WrittenArguments {
             line,
             argument: first,
         } = written.first()?;
-        if written.len() > 1 && written.iter().any(|writing| writing.argument.guard.is_some()) {
+        if written.len() > 1
+            && written
+                .iter()
+                .any(|writing| writing.argument.guard.is_some())
+        {
             return Some(WrittenArgument::SeveralGuarded);
         }
         let guard = first.guard;
@@ -409,7 +413,8 @@ mod tests {
         let definitions = compiled(SOURCE);
         let arguments = member_of(&definitions, "Asm", sub).arguments.clone();
         let written_for = WrittenFor::member(PathName::new(sub).expect("an identifier"), None);
-        WrittenArguments::new(in_entry("Asm"), written_for, arguments, Vec::new()).for_parameter(&len())
+        WrittenArguments::new(in_entry("Asm"), written_for, arguments, Vec::new())
+            .for_parameter(&len())
     }
 
     /// What `sub` writes for `len` once `change` is applied to it.
@@ -460,14 +465,32 @@ mod tests {
             );
         }
         assert_ne!(
-            WrittenArguments::new(in_entry("Asm"), written_for(None), arguments.clone(), Vec::new()).content(),
-            WrittenArguments::new(in_entry("Asm"), written_for(Some("k")), arguments, Vec::new()).content(),
+            WrittenArguments::new(
+                in_entry("Asm"),
+                written_for(None),
+                arguments.clone(),
+                Vec::new()
+            )
+            .content(),
+            WrittenArguments::new(
+                in_entry("Asm"),
+                written_for(Some("k")),
+                arguments,
+                Vec::new()
+            )
+            .content(),
             "the sub and key written for are part of the content"
         );
         let no_auto = member_of(&definitions, "Asm", "d").arguments.clone();
         let other_sub = WrittenFor::member(PathName::new("d").expect("an identifier"), None);
         assert_eq!(
-            WrittenArguments::new(in_entry("Asm"), written_for(None), no_auto.clone(), Vec::new()).content(),
+            WrittenArguments::new(
+                in_entry("Asm"),
+                written_for(None),
+                no_auto.clone(),
+                Vec::new()
+            )
+            .content(),
             WrittenArguments::new(in_entry("Asm"), other_sub, no_auto, Vec::new()).content(),
             "with no `auto` written, the member written for is no part of the content"
         );

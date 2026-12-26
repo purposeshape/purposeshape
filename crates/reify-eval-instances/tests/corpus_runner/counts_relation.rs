@@ -93,10 +93,35 @@ fn root_path(root: &DefinitionName) -> InstancePath {
 /// The problems the sweep may find refused, by path: those the PRD's
 /// section 8 allows, an `auto` the instance layer cannot place (an
 /// unanchored constructor `auto`, a port's cell), or a port body's
-/// constraint, which no kind evaluates yet. No entry needing `counts` has
-/// one today. One that does is listed here, so that a problem refused for
-/// any other cause, or at any other path, is still a fault.
-const ALLOWED_REFUSALS: &[&str] = &[];
+/// constraint, which no kind evaluates yet. Each is listed here, so that a
+/// problem refused for any other cause, or at any other path, is still a
+/// fault.
+///
+/// Listed today: the writer of an `auto` written by path
+/// (`sub m : Mid { leaf.t = auto }`), whose unknown the instance layer
+/// cannot place until leaf ψ₄ (#12087) declares it at its writer, so the
+/// writer's problem is refused `Unbuilt::Unknown` (leaf ψ₃, #12085). Each
+/// is a root of an entry needing `claim`.
+const ALLOWED_REFUSALS: &[&str] = &[
+    // claim-by-path-lets-a-container-decide-at-any-depth
+    "Top/problem",
+    "TopBare/problem",
+    "TopFollows/problem",
+    "TopUser/problem",
+    // claim-through-a-guarded-sub
+    "TopG1/problem",
+    "TopG1off/problem",
+    "TopG1guarded/problem",
+    "TopG3/problem",
+    // claimed-and-unclaimed-instances-share-only-when-identical
+    "Root8.a/problem",
+    "Root8.b/problem",
+    "Root8.e/problem",
+    // two-definitions-write-one-parameter-the-outermost-holds-mid5
+    "TopS1/problem",
+    // two-definitions-write-one-parameter-the-outermost-holds-root
+    "Root/problem",
+];
 
 /// Whether `failure`, the answer to `problem`, is a refusal
 /// [`ALLOWED_REFUSALS`] lists, of one of the two kinds it allows.

@@ -1078,11 +1078,12 @@ fn handed_read<'p>(problem: &'p Problem, at: &[Step]) -> Option<&'p HandedRead> 
 /// The instance `up` writers above the instance at `instance`, each the
 /// writer of the one below it ([`writer`]).
 fn writers_up(instance: &[Step], up: u32) -> Base {
-    (0..up).try_fold(Base::Below(instance.to_vec()), |at, _| match at {
-        Base::Below(at) => Ok(writer(&at)),
-        Base::Outside | Base::Unplaced => Err(at),
-    })
-    .unwrap_or_else(|stopped| stopped)
+    (0..up)
+        .try_fold(Base::Below(instance.to_vec()), |at, _| match at {
+            Base::Below(at) => Ok(writer(&at)),
+            Base::Outside | Base::Unplaced => Err(at),
+        })
+        .unwrap_or_else(|stopped| stopped)
 }
 
 /// Whether the cell at `at` is a parameter `problem` lists as given a

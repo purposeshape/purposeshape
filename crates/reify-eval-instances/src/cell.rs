@@ -79,8 +79,8 @@ use crate::core_seam::{self, Answered};
 use crate::decision::Decision;
 use crate::declaration_choice;
 use crate::declarations::{
-    ARGUMENT_GUARD, ARGUMENT_INSTANCE, ARGUMENT_LINE, AT_ROOT, AUTOS_AT, AtRoot, DECISION,
-    DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN,
+    ARGUMENT_GUARD, ARGUMENT_INSTANCE, ARGUMENT_LINE, AT_ROOT, AUTOS_AT, AtRoot, DECISION, DEFAULT,
+    GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN,
     at_position,
 };
 use crate::guards::{self, GuardReading};

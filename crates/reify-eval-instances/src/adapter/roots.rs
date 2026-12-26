@@ -45,7 +45,9 @@ impl Roots {
         }
         at.steps()
             .iter()
-            .fold(Ref::binding(binding), |rebased, step| rebased.step(step.clone()))
+            .fold(Ref::binding(binding), |rebased, step| {
+                rebased.step(step.clone())
+            })
     }
 }
 
