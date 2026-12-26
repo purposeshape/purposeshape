@@ -6,8 +6,9 @@ landed; close leaf η #7105 recorded the terminal stamp on 2026-12-26.
 **The body below is the AS-AUTHORED record.** The "confirmed RED today" executions, the D3
 adversarial-verification narrative, the "batch queues clean" statements and the leaf table's
 `(stamped in yaml)` placeholders are dated 2026-08-31 decompose-time measurements, retained as
-provenance. They are not current statements of fact: every `delivered_check` flipped green as its
-leaf landed. **Do not "refresh" them.**
+provenance. They are not current statements of fact: every deliverable `delivered_check` now
+passes on main (ε's `stale-prose-present-today` after its 2026-12-24 re-anchor, esc-7105-1), and
+the `manual` bindings are covered behaviourally by PVAC. **Do not "refresh" them.**
 
 - **LIVE:** the PRD parts named in the LIVE vs AS-AUTHORED map of the PRD's own header
   (`result-field-vacuity-closure.md`, "Which half of this document is live."; not restated here);

@@ -1,6 +1,6 @@
 # Result-field vacuity closure: a declared result field is populated, degraded-with-reason, or owned
 
-**Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; each is expected to outlive it). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
+**Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; #7097 and #7098 own work that outlives it; #7012 ruled the §2.3 family). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
 
 **The body below is the AS-AUTHORED design record, with in-place amendments.** The measured censuses
 of §2 (outside the live parts the map below names), the approach sketch (§3) and §5's
@@ -45,8 +45,9 @@ snapshot.
     (`FIELD_DISPOSITION_DECLARATION`). OQ4(i) pins the `registry_free` idiom as mandatory for result
     producers, and γ's discovery relies on it.
 
-  Inside a LIVE part, a sentence carrying its own date ("Measured 2026-…", "On 2026-12-26 that was
-  …") is an as-of measurement, not a maintained count.
+  Inside a LIVE part, a dated count or tally ("Measured 2026-…", "On 2026-12-26 that was …") is
+  an as-of measurement, not a maintained count; the amendment markers' dates record when a ruling
+  entered and do not freeze it.
 - **AS-AUTHORED RECORD — everything else:** the Code-anchors, Provenance and Normative-substrate
   paragraphs below this map; the §2.1–§2.4, §2.6 and §2.7 narrative, outside (a); §2.5's first
   (2026-08-31) paragraph; §3; §5's G6 note with its #7100 amendment, and its Seam (G1) paragraph;
@@ -235,6 +236,7 @@ modal rows included:*
 | `modal::free_vibration` | `Mode` | `FREE_VIBRATION_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
 | `modal::mechanism_modal` | `ModalResult` | `MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
 | `modal::mechanism_modal` | `Mode` | `MECHANISM_MODAL_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
+| `solver::prestress_stability` | `StabilityResult` | `SOLVER_PRESTRESS_STABILITY_STABILITY_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/prestress_stability.rs` |
 | `solver::tensegrity_load` | `TensegrityLoadResult` | `SOLVER_TENSEGRITY_LOAD_TENSEGRITY_LOAD_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/tensegrity_load.rs` |
 | `body_mass_props` | `MassProperties` | `BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
 | `dynamics::inverse_dynamics` | `JointForce` | `DYNAMICS_INVERSE_DYNAMICS_JOINT_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
@@ -273,6 +275,8 @@ modal rows included:*
 | `gcode_import` | `GcodeMotionSegment` | `GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
 | `gcode_import` | `GcodeWaypoint` | `GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
 | `input_shape` | `PiecewisePolynomialProfile` | `INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/input_shape.rs` |
+
+*(The `solver::prestress_stability` row was added at PRD close by η #7105: #12740 introduced that producer, with its declaration, after δ.)*
 
 *The one C1′-2 registry entry δ added is `BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE`
 (`compute_targets/buckling.rs`, owner #12262): both `BucklingResult` builders write
@@ -494,9 +498,9 @@ Every measured finding, with its exit. No finding is unassigned (D4).
 
 | Finding | Disposition | Owner |
 |---|---|---|
-| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) *(Amendment 2026-12-15, task #7100: `ForcingTimeHistory` has no Rust producer — the `.ri` ctor builds it from caller input — so its `.part` has no C1′ declaration; its #7097 ownership is stated in `modal_analysis.ri`'s field-semantics prose. `DisplacementTimeHistory.part` is allowlisted to #7097 in `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`)* | whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time |
-| `ModalResult.topology` (written-but-undeclared, `Undef`) | **undeclared-write registry entry** (C1′-2's own arm — it is not a declared field, so it can never sit in the field allowlist; adversary finding ADV-β-3) — populated form is `CarriedTopology` (R3b twin) | same owner as `.part` (one convergence, one owner) |
-| `run_transient_response` `.part` re-echo identity discard | **allowlist** — rides the `.part` entry; noted for its owner | same owner |
+| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) *(Amendment 2026-12-15, task #7100: `ForcingTimeHistory` has no Rust producer — the `.ri` ctor builds it from caller input — so its `.part` has no C1′ declaration; its #7097 ownership is stated in `modal_analysis.ri`'s field-semantics prose. `DisplacementTimeHistory.part` is allowlisted to #7097 in `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`)* | **#7097** *(Amendment 2026-12-26, task #7105: as authored, "whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time" — superseded: ζ filed #7097, which the C1′ declarations carry)* |
+| `ModalResult.topology` (written-but-undeclared, `Undef`) | **undeclared-write registry entry** (C1′-2's own arm — it is not a declared field, so it can never sit in the field allowlist; adversary finding ADV-β-3) — populated form is `CarriedTopology` (R3b twin) | **#7097** — same owner as `.part` (one convergence, one owner); `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE` carries it |
+| `run_transient_response` `.part` re-echo identity discard | **allowlist** — rides the `.part` entry; noted for its owner | **#7097** (same owner as `.part`) |
 | `mechanism_modal` `Mode.shape` / `participation_mass` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3). The entry cites **no** task: #7012, which ruled it, is done, and a degraded entry citing a done task reds C4′(c) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the values were the C2′ fakes `[]` / `0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
 | `mechanism_modal` `ModalResult.boundary_conditions` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3); cites **no** task, for the same C4′(c) reason *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the value was a hard-coded `[]`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
 | `mechanism_modal` `mass_matrix_norm` / `stiffness_matrix_norm` | **populated** — the Frobenius norms of the physical lumped M / K (§2.3) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while both were a hard-coded `0.0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
