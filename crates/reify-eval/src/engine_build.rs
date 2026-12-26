@@ -4039,8 +4039,9 @@ impl Engine {
             // structures (compile_builder/entities_phase.rs pushes templates
             // in declaration order; SCC detection tags cycles but does not
             // reorder).  Forward-declared subs and recursive structures fall
-            // back to the existing "named_steps miss → Error" path in
-            // `geometry_ops.rs::resolve_geom_ref`.
+            // back to the existing "named_steps miss → Error" path in the
+            // `resolve_geom_ref` closure of
+            // `geometry_ops/compile/mod.rs::compile_geometry_op_in`.
             //
             // Helper invocations (`seed_cross_sub_named_steps`,
             // `snapshot_named_steps`) factor the per-template seed/snapshot
@@ -4856,8 +4857,9 @@ impl Engine {
             // structures (compile_builder/entities_phase.rs pushes templates
             // in declaration order; SCC detection tags cycles but does not
             // reorder).  Forward-declared subs and recursive structures fall
-            // back to the existing "named_steps miss → Error" path in
-            // `geometry_ops.rs::resolve_geom_ref`.
+            // back to the existing "named_steps miss → Error" path in the
+            // `resolve_geom_ref` closure of
+            // `geometry_ops/compile/mod.rs::compile_geometry_op_in`.
             //
             // Helper invocations (`seed_cross_sub_named_steps`,
             // `snapshot_named_steps`) factor the per-template seed/snapshot
@@ -7032,8 +7034,9 @@ impl Engine {
         // structures (compile_builder/entities_phase.rs pushes templates
         // in declaration order; SCC detection tags cycles but does not
         // reorder).  Forward-declared subs and recursive structures fall
-        // back to the existing "named_steps miss → Error" path in
-        // `geometry_ops.rs::resolve_geom_ref`.
+        // back to the existing "named_steps miss → Error" path in the
+        // `resolve_geom_ref` closure of
+        // `geometry_ops/compile/mod.rs::compile_geometry_op_in`.
         //
         // Helper invocations (`seed_cross_sub_named_steps`,
         // `snapshot_named_steps`) factor the per-template seed/snapshot
@@ -10003,7 +10006,8 @@ impl Engine {
                     // refs emitted by the compiler's sibling pre-check (task #4668
                     // step-2, geometry.rs).  Cross-sub keys ("sub.member") are seeded
                     // separately via the compound-key injection path below.  Both are
-                    // consumed by geometry_ops.rs::resolve_geom_ref's Sub arm.
+                    // consumed by the Sub arm of the resolve_geom_ref closure in
+                    // geometry_ops/compile/mod.rs::compile_geometry_op_in.
                     named_steps.insert(name.to_string(), last);
                     // Task 5033 Gap #2 Gap A: by-name repr sibling write,
                     // unconditional (unlike the terminal-only cache insert
