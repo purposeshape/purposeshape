@@ -105,9 +105,9 @@ mod self_tests;
 ///   reify_test_support::assert_kernel_contract!(real;
 ///       OcctKernelHandle::spawn,
 ///       valid_op = reify_ir::GeometryOp::Box {
-///           size_x: Value::Real(10.0),
-///           size_y: Value::Real(10.0),
-///           size_z: Value::Real(10.0),
+///           size_x: reify_test_support::quantities::metres(10.0),
+///           size_y: reify_test_support::quantities::metres(10.0),
+///           size_z: reify_test_support::quantities::metres(10.0),
 ///       },
 ///   );
 ///   ```

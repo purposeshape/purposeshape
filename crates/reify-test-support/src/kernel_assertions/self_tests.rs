@@ -4,6 +4,7 @@
 use reify_ir::{ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, TessError, Value};
 
 use crate::panic_capture::panic_message_of;
+use crate::quantities::metres;
 
 const STUB_MSG: &str = "TestStub kernel not available — fixture only";
 
@@ -618,9 +619,9 @@ fn unsupported_catches_strict_variant_on_extract() {
 /// A `Box` every real-like fixture kernel can execute.
 fn ten_unit_box() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_x: metres(10.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     }
 }
 

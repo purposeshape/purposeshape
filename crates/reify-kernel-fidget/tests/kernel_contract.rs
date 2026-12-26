@@ -19,9 +19,9 @@ fn reset_frees_every_handle() {
             reify_ir::GeometryKernel::execute(
                 k,
                 &reify_ir::GeometryOp::Box {
-                    size_x: reify_ir::Value::length(1.0),
-                    size_y: reify_ir::Value::length(1.0),
-                    size_z: reify_ir::Value::length(1.0),
+                    size_x: reify_test_support::quantities::metres(1.0),
+                    size_y: reify_test_support::quantities::metres(1.0),
+                    size_z: reify_test_support::quantities::metres(1.0),
                 },
             )
             .expect("Fidget executes a Box")

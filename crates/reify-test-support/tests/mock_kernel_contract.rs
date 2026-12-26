@@ -3,6 +3,7 @@
 
 use reify_ir::{GeometryHandleId, Value};
 use reify_test_support::mocks::MockGeometryKernel;
+use reify_test_support::quantities::metres;
 
 fn strict_mock() -> MockGeometryKernel {
     MockGeometryKernel::new()
@@ -13,9 +14,9 @@ fn strict_mock() -> MockGeometryKernel {
 reify_test_support::assert_kernel_contract!(core;
     strict_mock,
     fixture = |k| reify_ir::GeometryKernel::execute(k, &reify_ir::GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(1.0),
-        size_z: Value::Real(1.0),
+        size_x: metres(1.0),
+        size_y: metres(1.0),
+        size_z: metres(1.0),
     }),
     probe = reify_ir::GeometryQuery::Volume,
 );

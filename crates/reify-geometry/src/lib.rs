@@ -269,9 +269,10 @@ impl GeometryKernel for SingleKernelHolder {
 mod tests {
     use reify_test_support::MockGeometryKernel;
     use reify_test_support::mm3;
-    use reify_ir::{BRepKind, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError, TessError, Value};
+    use reify_ir::{BRepKind, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError, TessError};
 
     use super::*;
+    use reify_test_support::quantities::metres;
 
     #[test]
     fn new_holder_has_no_kernel() {
@@ -291,9 +292,9 @@ mod tests {
     fn execute_no_kernel_returns_error() {
         let mut planner = SingleKernelHolder::new();
         let op = GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         };
         let result = planner.execute(&op);
         assert!(result.is_err());
@@ -315,9 +316,9 @@ mod tests {
         planner.register_kernel(Box::new(MockGeometryKernel::new()));
 
         let op = GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         };
         let handle = planner.execute(&op).expect("execute should succeed");
         assert_eq!(handle.id, GeometryHandleId(1));
@@ -352,9 +353,9 @@ mod tests {
 
         // Execute an op first to create handle 1
         let op = GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         };
         planner.execute(&op).unwrap();
 
@@ -388,9 +389,9 @@ mod tests {
 
         // Execute an op to create a handle
         let op = GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         };
         planner.execute(&op).unwrap();
 
@@ -425,9 +426,9 @@ mod tests {
 
         // Execute an op to create a handle
         let op = GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         };
         planner.execute(&op).unwrap();
 
@@ -458,9 +459,9 @@ mod tests {
 
         // Create a box
         let box_op = GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.02),
-            size_z: Value::length(0.03),
+            size_x: metres(0.01),
+            size_y: metres(0.02),
+            size_z: metres(0.03),
         };
         let box_handle = planner.execute(&box_op).expect("box should succeed");
         assert_eq!(box_handle.id, GeometryHandleId(1));
@@ -500,7 +501,7 @@ mod tests {
         // Use through trait interface
         let mut kernel = kernel;
         let op = GeometryOp::Sphere {
-            radius: Value::length(0.05),
+            radius: metres(0.05),
         };
         let handle = kernel
             .execute(&op)

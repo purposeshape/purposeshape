@@ -30,6 +30,7 @@ use reify_ir::{
 use reify_test_support::kernel_capabilities::{geometry_kernel_method_names, served_capabilities};
 use reify_test_support::kernel_doubles::ObservingKernel;
 use strum::IntoEnumIterator;
+use reify_test_support::quantities::metres;
 
 /// Records every method invoked on it, and answers each with a value that is
 /// not the trait default's and is derived from its arguments, so a forward
@@ -543,9 +544,9 @@ reify_test_support::impl_all_error_kernel!(Unregistered, NO_KERNEL);
 fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> {
     let handle = GeometryHandleId(7);
     let op = GeometryOp::Box {
-        size_x: Value::length(0.01),
-        size_y: Value::length(0.02),
-        size_z: Value::length(0.03),
+        size_x: metres(0.01),
+        size_y: metres(0.02),
+        size_z: metres(0.03),
     };
     let query = GeometryQuery::Volume(handle);
     let mesh = Mesh {

@@ -549,6 +549,7 @@ impl GeometryKernel for FidgetKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_test_support::quantities::metres;
 
     /// Pins the contract that `execute(GeometryOp::Sphere { radius })`
     /// returns a fresh handle with `repr: None`.
@@ -573,7 +574,7 @@ mod tests {
     fn fidget_kernel_execute_sphere_returns_handle_with_unclassified_repr() {
         let mut kernel = FidgetKernel::new();
         let result = kernel.execute(&GeometryOp::Sphere {
-            radius: Value::Real(1.0),
+            radius: metres(1.0),
         });
         let handle = result.expect("Sphere execution must succeed on FidgetKernel");
         assert!(handle.repr.is_none());
@@ -590,9 +591,9 @@ mod tests {
     fn fidget_kernel_execute_box_returns_handle() {
         let mut kernel = FidgetKernel::new();
         let result = kernel.execute(&GeometryOp::Box {
-            size_x: Value::Real(2.0),
-            size_y: Value::Real(2.0),
-            size_z: Value::Real(2.0),
+            size_x: metres(2.0),
+            size_y: metres(2.0),
+            size_z: metres(2.0),
         });
         let handle = result.expect("Box execution must succeed on FidgetKernel");
         assert!(handle.repr.is_none());
@@ -607,9 +608,9 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: Value::length(2.0),
-                size_y: Value::length(4.0),
-                size_z: Value::length(6.0),
+                size_x: metres(2.0),
+                size_y: metres(4.0),
+                size_z: metres(6.0),
             })
             .expect("Box execution must succeed on FidgetKernel")
             .id;
@@ -639,12 +640,12 @@ mod tests {
     fn two_spheres(kernel: &mut FidgetKernel) -> (GeometryHandleId, GeometryHandleId) {
         let a = kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("first Sphere");
         let b = kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("second Sphere");
         (a.id, b.id)
@@ -679,7 +680,7 @@ mod tests {
     fn sphere_of_radius(kernel: &mut FidgetKernel, radius: f64) -> GeometryHandleId {
         kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(radius),
+                radius: metres(radius),
             })
             .expect("Sphere build")
             .id
@@ -802,7 +803,7 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         let sphere = kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("Sphere build");
         let h = sphere.id;
@@ -831,9 +832,9 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         let cube = kernel
             .execute(&GeometryOp::Box {
-                size_x: Value::Real(2.0),
-                size_y: Value::Real(2.0),
-                size_z: Value::Real(2.0),
+                size_x: metres(2.0),
+                size_y: metres(2.0),
+                size_z: metres(2.0),
             })
             .expect("Box build");
         let h = cube.id;
@@ -874,7 +875,7 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         let live = kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("Sphere execution must succeed on FidgetKernel")
             .id;
@@ -996,7 +997,7 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("execute(Sphere) with radius=1.0 must succeed");
     }
@@ -1064,9 +1065,9 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         kernel
             .execute(&GeometryOp::Box {
-                size_x: Value::Real(2.0),
-                size_y: Value::Real(2.0),
-                size_z: Value::Real(2.0),
+                size_x: metres(2.0),
+                size_y: metres(2.0),
+                size_z: metres(2.0),
             })
             .expect("execute(Box) with valid dimensions must succeed");
     }
@@ -1080,7 +1081,7 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         let sphere = kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("Sphere build");
         let result = kernel.iso_mesh(sphere.id, &IsoMeshOptions::default());
@@ -1132,7 +1133,7 @@ mod tests {
         let mut kernel = FidgetKernel::new();
         let sphere = kernel
             .execute(&GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             })
             .expect("Sphere build");
         // tolerance = 0.5 → depth = ceil(log2(16/0.5)) = ceil(5.0) = 5

@@ -4,14 +4,15 @@ use reify_ir::{BRepKind, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQ
 use reify_test_support::assert_value_approx;
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::values::{meters, mm3, point3};
+use reify_test_support::quantities::metres;
 
 #[test]
 fn mock_geometry_kernel_tracks_ops() {
     let mut kernel = MockGeometryKernel::new();
     let op = GeometryOp::Box {
-        size_x: Value::length(0.08),
-        size_y: Value::length(0.1),
-        size_z: Value::length(0.005),
+        size_x: metres(0.08),
+        size_y: metres(0.1),
+        size_z: metres(0.005),
     };
 
     let handle = kernel.execute(&op).unwrap();
@@ -23,7 +24,7 @@ fn mock_geometry_kernel_tracks_ops() {
 fn mock_geometry_kernel_incrementing_handles() {
     let mut kernel = MockGeometryKernel::new();
     let op = GeometryOp::Sphere {
-        radius: Value::length(0.01),
+        radius: metres(0.01),
     };
 
     let h1 = kernel.execute(&op).unwrap();
@@ -44,14 +45,14 @@ fn mock_last_op_returns_most_recent() {
     let mut kernel = MockGeometryKernel::new();
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
 
@@ -67,14 +68,14 @@ fn mock_op_count_tracks_operations() {
 
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
     assert_eq!(kernel.op_count(), 1);
 
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.02),
+            radius: metres(0.02),
         })
         .unwrap();
     assert_eq!(kernel.op_count(), 2);
@@ -85,19 +86,19 @@ fn mock_find_ops_filters_by_predicate() {
     let mut kernel = MockGeometryKernel::new();
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.05),
+            radius: metres(0.05),
         })
         .unwrap();
 
@@ -112,7 +113,7 @@ fn mock_has_op_returns_true_when_match_exists() {
     let mut kernel = MockGeometryKernel::new();
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
 
@@ -126,9 +127,9 @@ fn mock_execute_translate_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let base = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
 
@@ -160,7 +161,7 @@ fn mock_execute_rotate_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let base = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.05),
+            radius: metres(0.05),
         })
         .unwrap();
 
@@ -192,9 +193,9 @@ fn mock_execute_scale_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let base = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
 
@@ -220,8 +221,8 @@ fn mock_execute_rotate_around_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let base = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::length(0.02),
-            height: Value::length(0.1),
+            radius: metres(0.02),
+            height: metres(0.1),
         })
         .unwrap();
 
@@ -257,14 +258,14 @@ fn mock_execute_union_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let left = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
     let right = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.05),
+            radius: metres(0.05),
         })
         .unwrap();
 
@@ -290,15 +291,15 @@ fn mock_execute_difference_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let left = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
     let right = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::length(0.02),
-            height: Value::length(0.2),
+            radius: metres(0.02),
+            height: metres(0.2),
         })
         .unwrap();
 
@@ -324,14 +325,14 @@ fn mock_execute_intersection_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let left = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
     let right = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.08),
+            radius: metres(0.08),
         })
         .unwrap();
 
@@ -375,9 +376,9 @@ fn boolean_repr_staged(
         kernel = kernel.with_bbox_result(GeometryHandleId(2), payload);
     }
     let unit_box = GeometryOp::Box {
-        size_x: Value::length(1.0),
-        size_y: Value::length(1.0),
-        size_z: Value::length(1.0),
+        size_x: metres(1.0),
+        size_y: metres(1.0),
+        size_z: metres(1.0),
     };
     let left = kernel.execute(&unit_box).unwrap();
     let right = kernel.execute(&unit_box).unwrap();
@@ -518,9 +519,9 @@ fn mock_execute_extrude_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let profile = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.001),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.001),
         })
         .unwrap();
 
@@ -546,9 +547,9 @@ fn mock_execute_revolve_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let profile = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.05),
-            size_z: Value::length(0.001),
+            size_x: metres(0.1),
+            size_y: metres(0.05),
+            size_z: metres(0.001),
         })
         .unwrap();
 
@@ -583,13 +584,13 @@ fn mock_execute_sweep_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let profile = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
     let path = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::length(0.005),
-            height: Value::length(0.1),
+            radius: metres(0.005),
+            height: metres(0.1),
         })
         .unwrap();
 
@@ -615,17 +616,17 @@ fn mock_execute_loft_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let p1 = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.05),
+            radius: metres(0.05),
         })
         .unwrap();
     let p2 = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.03),
+            radius: metres(0.03),
         })
         .unwrap();
     let p3 = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
 
@@ -656,9 +657,9 @@ fn mock_execute_draft_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.05),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.05),
         })
         .unwrap();
 
@@ -704,7 +705,7 @@ fn mock_execute_thicken_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.05),
+            radius: metres(0.05),
         })
         .unwrap();
 
@@ -730,9 +731,9 @@ fn mock_execute_shell_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
 
@@ -767,9 +768,9 @@ fn mock_execute_linear_pattern_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
 
@@ -804,8 +805,8 @@ fn mock_execute_circular_pattern_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::length(0.005),
-            height: Value::length(0.02),
+            radius: metres(0.005),
+            height: metres(0.02),
         })
         .unwrap();
 
@@ -843,9 +844,9 @@ fn mock_execute_mirror_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.05),
-            size_y: Value::length(0.05),
-            size_z: Value::length(0.05),
+            size_x: metres(0.05),
+            size_y: metres(0.05),
+            size_z: metres(0.05),
         })
         .unwrap();
 
@@ -877,9 +878,9 @@ fn mock_execute_linear_pattern_2d_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
 
@@ -923,9 +924,9 @@ fn mock_execute_arbitrary_pattern_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
 
@@ -963,9 +964,9 @@ fn mock_execute_fillet_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
 
@@ -992,9 +993,9 @@ fn mock_execute_chamfer_records_op() {
     let mut kernel = MockGeometryKernel::new();
     let target = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.1),
+            size_x: metres(0.1),
+            size_y: metres(0.1),
+            size_z: metres(0.1),
         })
         .unwrap();
 
@@ -1026,9 +1027,9 @@ fn mock_multi_op_workflow_with_queries_and_inspection() {
     // Create a box
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.1),
-            size_y: Value::length(0.2),
-            size_z: Value::length(0.05),
+            size_x: metres(0.1),
+            size_y: metres(0.2),
+            size_z: metres(0.05),
         })
         .unwrap();
     assert_eq!(box_h.id, GeometryHandleId(1));
@@ -1131,7 +1132,7 @@ fn mock_find_ops_does_not_poison_mutex_on_closure_panic() {
     let mut kernel = MockGeometryKernel::new();
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
 
@@ -1154,7 +1155,7 @@ fn mock_has_op_does_not_poison_mutex_on_closure_panic() {
     let mut kernel = MockGeometryKernel::new();
     kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
 

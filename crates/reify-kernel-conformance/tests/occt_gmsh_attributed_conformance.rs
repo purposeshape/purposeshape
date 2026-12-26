@@ -16,10 +16,11 @@
 
 mod common;
 
-use reify_ir::{ElementOrderTag, GeometryOp, Value, VolumeMeshing};
+use reify_ir::{ElementOrderTag, GeometryOp, VolumeMeshing};
 use reify_kernel_gmsh::GmshKernel;
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::validated;
+use reify_test_support::quantities::metres;
 
 /// ξ (#5116) threads a vertex-merge correspondence map through
 /// `repair_surface_mesh` so per-node attribution survives welding: the
@@ -36,9 +37,9 @@ fn occt_box_attributed_volume_preserves_face_attribution() {
     let mut kernel = OcctKernel::new();
     let solid = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(20.0e-3),
-            size_z: Value::Real(30.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(20.0e-3),
+            size_z: metres(30.0e-3),
         })
         .expect("box creation should succeed");
     let mesh = kernel
