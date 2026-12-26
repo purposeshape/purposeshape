@@ -284,7 +284,7 @@ fn drift_report(blocks: &[String]) -> String {
 /// both match arms and this array are updated. This array's width is also
 /// cross-checked against `PrimitiveKind::VARIANT_COUNT` in
 /// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_PRIMITIVE` in `reify-eval/src/geometry_ops/tests.rs`.
+/// beside `ALL_PRIMITIVE` in `reify-eval/src/geometry_ops/compile/tests.rs`.
 const ALL_PRIMITIVE: [PrimitiveKind; 8] = [
     PrimitiveKind::Box,
     PrimitiveKind::Cylinder,
@@ -297,7 +297,7 @@ const ALL_PRIMITIVE: [PrimitiveKind; 8] = [
 ];
 
 /// Build a representative `Primitive` op for `k`, supplying each arm's required
-/// `eval_arg(...)` named args (see `geometry_ops.rs` Primitive arm). EXHAUSTIVE
+/// `eval_arg(...)` named args (see `geometry_ops/compile/primitive.rs`). EXHAUSTIVE
 /// match (no `_`): a new `PrimitiveKind` is a compile error until a case exists.
 fn primitive_case(k: PrimitiveKind) -> CompiledGeometryOp {
     let args = match k {
@@ -1417,7 +1417,7 @@ const ALL_BOOLEAN: [BooleanOp; 3] =
 /// `BooleanOp` has no production `*_COMPILERS` fn-table (booleans dispatch by
 /// inline match), so `ALL_BOOLEAN` here is the whole registry surface for this
 /// family — which is why its lock lives in this file rather than beside the
-/// other seven in `geometry_ops/tests.rs`.
+/// other seven in `geometry_ops/compile/tests.rs`.
 const _: () = assert!(
     ALL_BOOLEAN.len() == BooleanOp::VARIANT_COUNT,
     "ALL_BOOLEAN / BooleanOp::VARIANT_COUNT mismatch — a variant was added without \
@@ -1500,7 +1500,7 @@ fn transform_step_handles() -> Vec<GeometryHandleId> {
 /// primary compile-time tripwire. This array's width is also cross-checked
 /// against `TransformKind::VARIANT_COUNT` in
 /// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_TRANSFORM` in `reify-eval/src/geometry_ops/tests.rs`.
+/// beside `ALL_TRANSFORM` in `reify-eval/src/geometry_ops/compile/tests.rs`.
 const ALL_TRANSFORM: [TransformKind; 7] = [
     TransformKind::Translate,
     TransformKind::Rotate,
@@ -1512,7 +1512,7 @@ const ALL_TRANSFORM: [TransformKind; 7] = [
 ];
 
 /// Build a representative `Transform` op for `k`, supplying each arm's required
-/// args (see `geometry_ops.rs` Transform arm). EXHAUSTIVE match (no `_`). Args
+/// args (see `geometry_ops/compile/transform.rs`). EXHAUSTIVE match (no `_`). Args
 /// mirror the in-module `compile_geometry_op_{scale,rotate_around,apply_transform}`
 /// unit tests; ApplyTransform uses an identity-rotation `lit_transform`.
 fn transform_case(k: TransformKind) -> CompiledGeometryOp {
@@ -1729,7 +1729,7 @@ const MODIFY_EDGES_VARIANTS: [ModifyKind; 3] =
 
 /// Build a representative base `Modify` op for `k` (the 2-arg / no-selector form
 /// for the Fillet/Chamfer/ChamferAsymmetric kinds). EXHAUSTIVE match (no `_`):
-/// see `geometry_ops.rs` Modify arm for each kind's required `eval_arg` names.
+/// see `geometry_ops/compile/modify.rs` for each kind's required `eval_arg` names.
 fn modify_case(k: ModifyKind) -> CompiledGeometryOp {
     let args = match k {
         ModifyKind::Fillet => vec![("radius".to_string(), length_literal(0.005))],
@@ -2560,7 +2560,7 @@ fn pattern_step_handles() -> Vec<GeometryHandleId> {
 /// primary compile-time tripwire. This array's width is also cross-checked
 /// against `PatternKind::VARIANT_COUNT` in
 /// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_PATTERN` in `reify-eval/src/geometry_ops/tests.rs`.
+/// beside `ALL_PATTERN` in `reify-eval/src/geometry_ops/compile/tests.rs`.
 const ALL_PATTERN: [PatternKind; 5] = [
     PatternKind::Linear,
     PatternKind::Circular,
@@ -2577,8 +2577,9 @@ const ALL_PATTERN: [PatternKind; 5] = [
 const PATTERN_VALUE_VARIANTS: [PatternKind; 2] = [PatternKind::Circular, PatternKind::Mirror];
 
 /// Build a representative base `Pattern` op for `k` (for Mirror its
-/// `origin`/`normal` form). EXHAUSTIVE match (no `_`); see `geometry_ops.rs` Pattern
-/// arm. Circular's `angle` is ANGLE-dimensioned via `angle_literal` (angle-units
+/// `origin`/`normal` form). EXHAUSTIVE match (no `_`); see
+/// `geometry_ops/compile/pattern.rs`. Circular's `angle` is ANGLE-dimensioned
+/// via `angle_literal` (angle-units
 /// PRD leaf ε retired the bare-number degrees→radians path).
 fn pattern_case(k: PatternKind) -> CompiledGeometryOp {
     let args = match k {
@@ -2774,7 +2775,7 @@ fn sweep_step_handles() -> Vec<GeometryHandleId> {
 /// primary compile-time tripwire. This array's width is also cross-checked
 /// against `SweepKind::VARIANT_COUNT` in
 /// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_SWEEP` in `reify-eval/src/geometry_ops/tests.rs` — where that
+/// beside `ALL_SWEEP` in `reify-eval/src/geometry_ops/compile/tests.rs` — where that
 /// lock caught a real hole (that array had silently omitted `ExtrudeInfinite`).
 const ALL_SWEEP: [SweepKind; 9] = [
     SweepKind::Loft,
@@ -2790,7 +2791,7 @@ const ALL_SWEEP: [SweepKind; 9] = [
 
 /// Build a representative `Sweep` op for `k`, supplying the profile/path/guide
 /// `GeomRef`s (resolvable via `sweep_step_handles`) and each arm's args.
-/// EXHAUSTIVE match (no `_`); see `geometry_ops.rs` Sweep arm. Distances/angles
+/// EXHAUSTIVE match (no `_`); see `geometry_ops/compile/sweep.rs`. Distances/angles
 /// clear the degeneracy floors so each case yields a clean Ok.
 fn sweep_case(k: SweepKind) -> CompiledGeometryOp {
     let (profiles, args): (Vec<GeomRef>, Vec<(String, CompiledExpr)>) = match k {
@@ -3126,7 +3127,7 @@ fn characterize_sweep_family() {
 /// primary compile-time tripwire. This array's width is also cross-checked
 /// against `CurveKind::VARIANT_COUNT` in
 /// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_CURVE` in `reify-eval/src/geometry_ops/tests.rs`.
+/// beside `ALL_CURVE` in `reify-eval/src/geometry_ops/compile/tests.rs`.
 const ALL_CURVE: [CurveKind; 6] = [
     CurveKind::LineSegment,
     CurveKind::Arc,
@@ -3137,7 +3138,7 @@ const ALL_CURVE: [CurveKind; 6] = [
 ];
 
 /// Build a representative `Curve` op for `k` (no target / no step handles).
-/// EXHAUSTIVE match (no `_`); see `geometry_ops.rs` Curve arm. The Interp/Bezier
+/// EXHAUSTIVE match (no `_`); see `geometry_ops/compile/curve.rs`. The Interp/Bezier
 /// coords are flat triples; NurbsCurve uses the positional
 /// `degree, n_points, poles…, weights…, knots…` layout (a minimal valid
 /// degree-1 / 2-point curve).
@@ -3347,7 +3348,7 @@ fn characterize_curve_family() {
 /// primary compile-time tripwire. This array's width is also cross-checked
 /// against `ProfileKind::VARIANT_COUNT` in
 /// `coverage_all_variant_families_and_nested_kinds`, and locked at compile time
-/// beside `ALL_PROFILE` in `reify-eval/src/geometry_ops/tests.rs`.
+/// beside `ALL_PROFILE` in `reify-eval/src/geometry_ops/compile/tests.rs`.
 const ALL_PROFILE: [ProfileKind; 4] = [
     ProfileKind::Rectangle,
     ProfileKind::Circle,
@@ -3356,7 +3357,7 @@ const ALL_PROFILE: [ProfileKind; 4] = [
 ];
 
 /// Build a representative `Profile` op for `k` (no target / no step handles).
-/// EXHAUSTIVE match (no `_`); see `geometry_ops.rs` Profile arm. Rectangle/
+/// EXHAUSTIVE match (no `_`); see `geometry_ops/compile/profile.rs`. Rectangle/
 /// Circle/Ellipse take named `Value` args; Polygon takes flat coordinate pairs.
 fn profile_case(k: ProfileKind) -> CompiledGeometryOp {
     let args = match k {
@@ -4026,7 +4027,7 @@ const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 54;
 /// `VARIANT_COUNT` pairs are additionally locked with
 /// `const _: () = assert!(…)`, which fires at `cargo check` before any test
 /// runs. Seven of them sit beside their tables in
-/// `reify-eval/src/geometry_ops/tests.rs::compile_geometry_op_registry_completeness`;
+/// `reify-eval/src/geometry_ops/compile/tests.rs::compile_geometry_op_registry_completeness`;
 /// Boolean's and Surface's sit beside `ALL_BOOLEAN`/`ALL_SURFACE` in this file,
 /// because those two families have no production `*_COMPILERS` fn-table (they
 /// dispatch by inline match) and so have no table over there to attach to.
@@ -4051,7 +4052,7 @@ fn coverage_all_variant_families_and_nested_kinds() {
     // tautological: `XKind::VARIANT_COUNT` is derived from `XKind::ALL` in
     // reify-compiler, so a variant added there but omitted from the `ALL_*`
     // array here fails this assertion. (The same pairs are additionally locked
-    // at compile time — seven beside their tables in `geometry_ops/tests.rs`,
+    // at compile time — seven beside their tables in `geometry_ops/compile/tests.rs`,
     // and Boolean/Surface beside theirs above.)
     assert_eq!(ALL_PRIMITIVE.len(), PrimitiveKind::VARIANT_COUNT, "ALL_PRIMITIVE is out of sync with PrimitiveKind::VARIANT_COUNT — update both together");
     assert_eq!(ALL_BOOLEAN.len(), BooleanOp::VARIANT_COUNT, "ALL_BOOLEAN is out of sync with BooleanOp::VARIANT_COUNT — update both together");
