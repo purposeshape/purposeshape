@@ -5,7 +5,7 @@
 //! content from one given none (scenario P1).
 
 use reify_eval_instances::{
-    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings,
+    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings, Totals,
     Unbuilt, VerdictAnswer,
 };
 
@@ -265,4 +265,86 @@ fn the_gap_behind_a_handed_value_starts_where_its_unit_reads() {
         "the gap starts at the writer's `missing`"
     );
     assert_quiet(&mut host);
+}
+
+/// The catalogue's guarded source (`plain-value-by-path-guarded`): a path
+/// through a guarded sub.
+const THROUGH_GUARDED: &str = "structure def Leaf { param t : Length = auto   constraint t >= \
+                               3mm   constraint t <= 9mm   pub let mass = t * 2 }\n\
+                               structure def MidG { param has_leaf : Bool = true   sub leaf : \
+                               Leaf where has_leaf }\n\
+                               structure def TopP1 { sub m : MidG { leaf.t = 5mm } }\n\
+                               structure def TopP1off { sub m : MidG { has_leaf = false   \
+                               leaf.t = 5mm } }\n\
+                               structure def TopP1guarded { sub m : MidG { has_leaf = false   \
+                               leaf.t = 5mm where has_leaf } }\n";
+
+fn verdict(answer: VerdictAnswer) -> HostAnswer {
+    HostAnswer::Verdict(answer)
+}
+
+/// The summary's counts at `at`, summed over its groups.
+fn totals(host: &mut Host, loaded: &Loaded, at: &str) -> Totals {
+    match ask(host, loaded, at) {
+        HostAnswer::Summary(summary) => summary.totals(),
+        other => panic!("`{at}` answers a summary, not {other:?}"),
+    }
+}
+
+/// The verdict on the arguments of the instance a path's braces are written
+/// on judges the path: satisfied where every hop is there, violated where a
+/// hop is absent, and skipped under its own false guard.
+#[test]
+fn the_verdict_on_arguments_judges_a_path_where_its_braces_are_written() {
+    let (mut host, loaded) = load(THROUGH_GUARDED, "TopP1");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopP1.m/arguments"),
+        verdict(VerdictAnswer::Satisfied)
+    );
+    assert_quiet(&mut host);
+
+    let (mut host, loaded) = load(THROUGH_GUARDED, "TopP1off");
+    assert_eq!(ask(&mut host, &loaded, "TopP1off.m.leaf"), HostAnswer::Absent);
+    assert_eq!(
+        ask(&mut host, &loaded, "TopP1off.m/arguments"),
+        verdict(VerdictAnswer::Violated)
+    );
+    assert_eq!(
+        totals(&mut host, &loaded, "TopP1off/summary"),
+        Totals {
+            violated: 1,
+            undetermined: 0,
+            failed: 0
+        }
+    );
+    assert_quiet(&mut host);
+
+    let (mut host, loaded) = load(THROUGH_GUARDED, "TopP1guarded");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopP1guarded.m/arguments"),
+        verdict(VerdictAnswer::Satisfied)
+    );
+    assert_eq!(
+        totals(&mut host, &loaded, "TopP1guarded/summary"),
+        Totals {
+            violated: 0,
+            undetermined: 0,
+            failed: 0
+        }
+    );
+    assert_quiet(&mut host);
+}
+
+/// A hop whose presence is undetermined leaves the verdict undetermined.
+#[test]
+fn a_hop_of_undetermined_presence_leaves_the_verdict_undetermined() {
+    const SOURCE: &str = "structure def Leaf { param t : Length = 3mm }\n\
+                          structure def MidU { param has_leaf : Bool   sub leaf : Leaf where \
+                          has_leaf }\n\
+                          structure def TopU { sub m : MidU { leaf.t = 5mm } }\n";
+    let (mut host, loaded) = load(SOURCE, "TopU");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopU.m/arguments"),
+        verdict(VerdictAnswer::Undetermined(Class::Other))
+    );
 }

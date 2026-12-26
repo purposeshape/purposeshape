@@ -175,3 +175,83 @@ impl Judged {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{InstancePath, PathName};
+    use reify_eval_core::Ref;
+
+    use crate::declarations::INSTANCE;
+    use crate::member_kinds::MemberKinds;
+    use crate::step_map;
+    use crate::test_support::{compiled, in_entry};
+    use crate::verdict::{Verdict, VerdictState};
+    use crate::{Host, Settings};
+
+    /// Paths through guarded subs: `TopP1off`'s `leaf` is absent, as is
+    /// `TopDeep`'s `mid.leaf`, one hop further in; `TopP1`'s is there.
+    const SOURCE: &str = "structure def Leaf { param t : Length = 3mm }\n\
+                          structure def MidG { param has_leaf : Bool = true   sub leaf : Leaf \
+                          where has_leaf }\n\
+                          structure def TopP1 { sub m : MidG { leaf.t = 5mm } }\n\
+                          structure def TopP1off { sub m : MidG { has_leaf = false   leaf.t = \
+                          5mm } }\n\
+                          structure def Outer { sub mid : MidG { has_leaf = false } }\n\
+                          structure def TopDeep { sub s : Outer { mid.leaf.t = 4mm } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    /// The verdict at `at`, under the root `root`.
+    fn verdict_at(root: &str, at: &str) -> Verdict {
+        let definitions = compiled(SOURCE);
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &definitions,
+            &MemberKinds::built(),
+            &[in_entry(root)],
+            &Settings::default(),
+        );
+        let path: InstancePath = at.parse().expect("a path");
+        (*host
+            .value_at::<Verdict>(&loaded, &path)
+            .unwrap_or_else(|| panic!("`{at}` gives a verdict")))
+        .clone()
+    }
+
+    #[test]
+    fn a_path_through_an_absent_sub_is_violated_about_that_sub() {
+        let verdict = verdict_at("TopP1off", "TopP1off.m/arguments");
+        assert_eq!(verdict.state, VerdictState::Violated);
+        assert_eq!(
+            verdict.about,
+            [Ref::binding(INSTANCE).step(step_map::member(&name("leaf")))],
+            "about the absent `leaf`, not a cell below it"
+        );
+    }
+
+    #[test]
+    fn a_deeper_path_is_violated_about_its_first_absent_hop() {
+        let verdict = verdict_at("TopDeep", "TopDeep.s/arguments");
+        assert_eq!(verdict.state, VerdictState::Violated);
+        assert_eq!(
+            verdict.about,
+            [Ref::binding(INSTANCE)
+                .step(step_map::member(&name("mid")))
+                .step(step_map::member(&name("leaf")))],
+            "`mid` is there, so the verdict is about `mid.leaf`"
+        );
+    }
+
+    #[test]
+    fn the_receiver_s_own_verdict_does_not_judge_a_handed_argument() {
+        let verdict = verdict_at("TopP1", "TopP1.m.leaf/arguments");
+        assert_eq!(verdict.state, VerdictState::Satisfied);
+        assert!(
+            verdict.about.is_empty(),
+            "`leaf`'s declarer gave it nothing, so it judges nothing: {:?}",
+            verdict.about
+        );
+    }
+}
