@@ -129,7 +129,6 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; scenario V6's probe (reify-eval-instances corpus runner), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
