@@ -668,7 +668,8 @@ mod tests {
         };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
 
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
 
         // t_samples: first=0, last=duration.
         assert!(!result.t_samples.is_empty(), "t_samples non-empty");
@@ -776,7 +777,8 @@ mod tests {
         };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
 
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
 
         assert!(!result.t_samples.is_empty(), "non-empty output");
         assert_eq!(result.vibration_offset.len(), 1, "1 location");
@@ -824,7 +826,8 @@ mod tests {
         let modal = ModalModel { modes: vec![] };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![] }];
 
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
         assert!(!result.t_samples.is_empty(), "should produce samples");
         for &[dx, dy, dz] in &result.vibration_offset[0] {
             assert_eq!([dx, dy, dz], [0.0, 0.0, 0.0], "vibration must be zero");
@@ -860,7 +863,8 @@ mod tests {
             EffectorLocation { mode_coeffs: vec![0.5] },
             EffectorLocation { mode_coeffs: vec![0.0] },
         ];
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
         let n_t = result.t_samples.len();
         assert_eq!(result.nominal_pose.len(), 3, "3 locations in nominal_pose");
         assert_eq!(result.vibration_offset.len(), 3, "3 locations in vibration_offset");
@@ -1140,20 +1144,59 @@ mod tests {
         }
     }
 
-    /// (d) DOF/shape length mismatch → truncate to common length, no panic.
+    // ─── task 12411: the participation invariant is enforced at use ──────────
+
+    /// One-link prismatic-X mechanism: one DOF.
+    fn one_dof_prismatic_x() -> MechanismModel {
+        MechanismModel {
+            links: vec![LinkDesc {
+                parent_to_child: SpatialTransform6::from_frame3(&Frame3::identity()),
+                subspace: vec![SpatialVector6::from_array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])],
+                mass: 1.0,
+                com: [0.0; 3],
+                inertia_about_com: [[0.0; 3]; 3],
+            }],
+        }
+    }
+
+    /// A participation that is not one entry per DOF (the flattened one-node
+    /// shape `[1, 0, 0]` against one DOF) is refused before any sampling,
+    /// rather than truncated to the DOF count.
     #[test]
-    fn forces_to_forcing_history_dof_mismatch_no_panic() {
-        // Force has 3 DOFs, mode shape has 2 → common = 2; result is defined, no panic.
-        let forces: Vec<Vec<f64>> = vec![
-            vec![1.0, 2.0, 3.0],
-            vec![4.0, 5.0, 6.0],
-        ];
-        let projections: Vec<Vec<f64>> = vec![vec![1.0, 1.0]]; // only 2 entries
-        let result = forces_to_forcing_history(&forces, &projections);
-        assert_eq!(result.len(), 1, "n_modes");
-        assert_eq!(result[0].len(), 2, "n_times");
-        // mode 0, t=0: dot([1.0, 2.0], [1.0, 1.0]) = 3.0
-        assert!((result[0][0] - 3.0).abs() < 1e-14, "t0 mismatch: {}", result[0][0]);
+    fn simulate_trajectory_core_refuses_a_participation_not_sized_to_the_dofs() {
+        let spline = constant_accel_spline(0.4, 3.0);
+        let mech = one_dof_prismatic_x();
+        let modal = ModalModel {
+            modes: vec![ModeDesc {
+                freq_hz: 5.0,
+                zeta: 0.05,
+                joint_participation: vec![1.0, 0.0, 0.0],
+            }],
+        };
+        let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
+
+        let err = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect_err("a 3-entry participation against 1 DOF must be refused");
+        assert_eq!(err, ParticipationMismatch { mode: 0, entries: 3, dofs: 1 });
+    }
+
+    /// The refusal names the first offending mode: a well-sized mode 0 passes
+    /// and mode 1 is the one reported.
+    #[test]
+    fn simulate_trajectory_core_names_the_offending_mode() {
+        let spline = constant_accel_spline(0.4, 3.0);
+        let mech = one_dof_prismatic_x();
+        let modal = ModalModel {
+            modes: vec![
+                ModeDesc { freq_hz: 5.0, zeta: 0.05, joint_participation: vec![1.0] },
+                ModeDesc { freq_hz: 12.0, zeta: 0.02, joint_participation: vec![1.0, 0.0] },
+            ],
+        };
+        let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0, 1.0] }];
+
+        let err = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect_err("mode 1 has 2 entries against 1 DOF");
+        assert_eq!(err, ParticipationMismatch { mode: 1, entries: 2, dofs: 1 });
     }
 
     // ─── step-1: RED — modal_aware_dt ─────────────────────────────────────────

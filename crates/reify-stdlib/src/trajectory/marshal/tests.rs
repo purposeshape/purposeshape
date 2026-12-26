@@ -242,6 +242,70 @@ fn value_to_modal_one_mode_maps_fields_and_flattens_shape() {
     );
 }
 
+/// A `Mode` with the given raw `shape` value (`frequency` 10 Hz, ζ 0.05).
+fn mode_with_raw_shape(shape: Value) -> Value {
+    instance(
+        "Mode",
+        vec![
+            ("frequency".to_string(), Value::Real(10.0)),
+            ("damping_ratio".to_string(), Value::Real(0.05)),
+            ("shape".to_string(), shape),
+        ],
+    )
+}
+
+/// (a2) A shape with a non-numeric component is unreadable as a whole: it
+/// supplies NO participation entries, so the simulator refuses the mode.
+/// Skipping the component would shorten the vector to `[1, 0, 0, 2, 0]` and
+/// shift every later component onto the wrong DOF.
+#[test]
+fn value_to_modal_shape_with_a_non_numeric_component_supplies_no_entries() {
+    let shape = Value::List(vec![
+        Value::Vector(vec![
+            Value::Real(1.0),
+            Value::String("x".to_string()),
+            Value::Real(0.0),
+        ]),
+        Value::Vector(vec![Value::Real(0.0), Value::Real(2.0), Value::Real(0.0)]),
+    ]);
+    let mm = value_to_modal_model(&modal_result(vec![mode_with_raw_shape(shape)]));
+    assert_eq!(mm.modes.len(), 1, "the mode itself is still marshalled");
+    assert!(
+        mm.modes[0].joint_participation.is_empty(),
+        "an unreadable shape supplies no entries, got {:?}",
+        mm.modes[0].joint_participation
+    );
+}
+
+/// (a2') Likewise a node that is not a `Vector` / `List`: dropping it would
+/// shift the next node's components onto its DOFs.
+#[test]
+fn value_to_modal_shape_with_a_non_vector_node_supplies_no_entries() {
+    let shape = Value::List(vec![
+        Value::Real(1.0),
+        Value::Vector(vec![Value::Real(0.0), Value::Real(2.0), Value::Real(0.0)]),
+    ]);
+    let mm = value_to_modal_model(&modal_result(vec![mode_with_raw_shape(shape)]));
+    assert_eq!(mm.modes.len(), 1, "the mode itself is still marshalled");
+    assert!(
+        mm.modes[0].joint_participation.is_empty(),
+        "an unreadable shape supplies no entries, got {:?}",
+        mm.modes[0].joint_participation
+    );
+}
+
+/// (a3) An `Undef` shape (what `mechanism_modal` emits) supplies no entries.
+#[test]
+fn value_to_modal_undef_shape_supplies_no_entries() {
+    let mm = value_to_modal_model(&modal_result(vec![mode_with_raw_shape(Value::Undef)]));
+    assert_eq!(mm.modes.len(), 1, "the mode itself is still marshalled");
+    assert!(
+        mm.modes[0].joint_participation.is_empty(),
+        "an Undef shape supplies no entries, got {:?}",
+        mm.modes[0].joint_participation
+    );
+}
+
 /// (b) An empty `modes` list → an empty `ModalModel` (no panic).
 #[test]
 fn value_to_modal_empty_modes_is_empty_model() {

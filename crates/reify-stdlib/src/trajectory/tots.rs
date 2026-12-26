@@ -1164,7 +1164,7 @@ pub(crate) fn solve_tots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::simulate::ModeDesc;
+    use super::super::simulate::{ModeDesc, ParticipationMismatch};
     use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 
     // ── Shared fixture builders ───────────────────────────────────────────────
@@ -1200,6 +1200,33 @@ mod tests {
             modal: unit_modal(freq_hz, zeta),
             effector_locations: unit_effector(),
         }
+    }
+
+    // ── task 12411: the participation invariant is enforced at construction ──
+
+    /// `TotsModel::new` refuses a mode whose participation is not one entry
+    /// per mechanism DOF (the flattened one-node shape `[1, 0, 0]` against the
+    /// one-DOF gantry), naming the mode, its entry count and the DOF count.
+    #[test]
+    fn tots_model_new_refuses_a_participation_not_sized_to_the_dofs() {
+        let modal = ModalModel {
+            modes: vec![ModeDesc {
+                freq_hz: 5.0,
+                zeta: 0.05,
+                joint_participation: vec![1.0, 0.0, 0.0],
+            }],
+        };
+        let err = TotsModel::new(gantry_mechanism(1.0), modal, unit_effector())
+            .err()
+            .expect("a 3-entry participation against 1 DOF must be refused");
+        assert_eq!(err, ParticipationMismatch { mode: 0, entries: 3, dofs: 1 });
+    }
+
+    /// `TotsModel::new` accepts the canonical one-entry participation.
+    #[test]
+    fn tots_model_new_accepts_a_participation_sized_to_the_dofs() {
+        let model = TotsModel::new(gantry_mechanism(1.0), unit_modal(5.0, 0.05), unit_effector());
+        assert!(model.is_ok(), "one entry per DOF must be accepted");
     }
 
     fn simple_params(t: f64) -> TotsParams {
