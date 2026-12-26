@@ -438,7 +438,8 @@ fn an_entry_on_disk_claims_its_path_alone() {
 fn the_program_provider_has_every_module_env() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let main_source = "module main\nimport lib\nimport std.units\nstructure def Rig { sub w = Wrap() }\n";
+    let main_source =
+        "module main\nimport lib\nimport std.units\nstructure def Rig { sub w = Wrap() }\n";
     write_tree(
         dir,
         &[
@@ -524,7 +525,11 @@ fn module_env_cost_of_one_recompile_is_reported() {
     );
     let entry = dir.join("main.ri");
     let parsed = reify_syntax::parse(main_source, path("main"));
-    assert!(parsed.errors.is_empty(), "fixture parses: {:?}", parsed.errors);
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture parses: {:?}",
+        parsed.errors
+    );
     let compile_once = || {
         compile_program_with_parsed_entry(
             &entry,
@@ -544,7 +549,10 @@ fn module_env_cost_of_one_recompile_is_reported() {
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
-    assert!(errors.is_empty(), "the fixture compiles cleanly: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "the fixture compiles cleanly: {errors:?}"
+    );
 
     // 2. One recompile.
     let started = Instant::now();

@@ -202,7 +202,7 @@ pub(crate) fn phase_entities(
     // purpose (task 4639).
     let ambient_defaults = collect_ambient_defaults(
         parsed,
-        &prelude_template_registry,
+        prelude_template_registry,
         &rctx,
         &ctx.resolution_enums,
         CallTable::with_pending(&ctx.resolution_functions, &ctx.fns_with_pending_defaults),
@@ -940,8 +940,8 @@ pub(crate) fn phase_pending_bound_checks(
     // valid). The window is the check's own `forall_decl`; see that field.
     let mut ctor_named_arg_kept: Vec<(SourceSpan, usize)> = Vec::new();
     let registries = TypeArgBoundRegistries {
-        templates: &template_registry,
-        traits: &trait_registry,
+        templates: template_registry,
+        traits: trait_registry,
     };
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
@@ -1022,8 +1022,8 @@ pub(crate) fn phase_pending_bound_checks(
                     // disjoint-field shared borrows alongside the
                     // `&mut ctx.diagnostics` below.
                     ConformanceRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
+                        templates: template_registry,
+                        traits: trait_registry,
                         enum_defs: ctx.resolution_enums.all_including_hidden(),
                     },
                     &mut ctx.diagnostics,
@@ -1043,8 +1043,8 @@ pub(crate) fn phase_pending_bound_checks(
                     &compiled_arg,
                     span,
                     ConformanceRegistries {
-                        templates: &template_registry,
-                        traits: &trait_registry,
+                        templates: template_registry,
+                        traits: trait_registry,
                         enum_defs: ctx.resolution_enums.all_including_hidden(),
                     },
                     &mut emitted,
@@ -1493,8 +1493,8 @@ pub(crate) fn phase_fn_arg_conformance(
     // Built ONCE here rather than unbundled into three trailing arguments at
     // every call site (task 5465 amendment: reviewer_comprehensive architecture).
     let registries = ConformanceRegistries {
-        templates: &template_registry,
-        traits: &trait_registry,
+        templates: template_registry,
+        traits: trait_registry,
         enum_defs: resolution_enums.all_including_hidden(),
     };
 
@@ -1529,7 +1529,7 @@ pub(crate) fn phase_fn_arg_conformance(
         );
         // task 4310 (mechanism γ): L2 compile-time DrivingJoint-bound check.
         // Rejects bind(couple(...), v) etc. with MechanismNonDrivingJoint.
-        check_expr_mechanism_joint_bound(expr, &template_registry, &trait_registry, span, diags);
+        check_expr_mechanism_joint_bound(expr, template_registry, trait_registry, span, diags);
         // task 4444 ζ: StructureInstanceCtor trait-arg conformance for value-cell
         // let bindings.  phase_pending_bound_checks covers sub-component ctor args
         // (queued in entity.rs at sub-lowering time); value-cell `let c = Foo(...)`

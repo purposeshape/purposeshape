@@ -160,7 +160,6 @@ impl<'a> OwnDefinitions<'a> {
     pub fn path(&self) -> &'a ModulePath {
         self.path
     }
-
 }
 
 /// The enum bindings of a module: every enum name it binds, the ones it may
@@ -348,10 +347,7 @@ impl<'a> ModuleEnv<'a> {
         &'b self,
         local: &'b [CompiledFunction],
     ) -> Bindings<'b, CompiledFunction> {
-        name_env::bind(
-            local,
-            self.tier.iter().map(|&module| -> &'b CompiledModule { module }),
-        )
+        name_env::bind(local, self.tier.iter().copied())
     }
 
     /// The module's trait bindings, by [`name_env::bind`].

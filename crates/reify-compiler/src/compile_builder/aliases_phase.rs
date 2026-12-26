@@ -244,8 +244,8 @@ pub(crate) fn phase_validate_pub_parametric_alias_defs(
                 &ctx.enum_shadow,
             ),
             &ctx.resolution_enums,
-            &template_registry,
-            &trait_registry,
+            template_registry,
+            trait_registry,
             &mut ctx.diagnostics,
         );
     }

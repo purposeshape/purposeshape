@@ -376,8 +376,8 @@ pub(crate) fn phase_auto_type_param_resolution(
 
             let outcome = resolve_auto_type_params_with_backtracking(
                 &params,
-                &template_registry,
-                &trait_registry,
+                template_registry,
+                trait_registry,
                 target,
                 checker,
                 functions,
@@ -422,7 +422,7 @@ pub(crate) fn phase_auto_type_param_resolution(
                 .and_then(|owner| owner.sub_components.get(req.sub_index));
             let non_auto = sub
                 .map(|sub| {
-                    classify_non_auto_type_args(target, sub, &req.auto_clauses, &template_registry)
+                    classify_non_auto_type_args(target, sub, &req.auto_clauses, template_registry)
                 })
                 .unwrap_or_default();
             for seed in &non_auto.seeded {
