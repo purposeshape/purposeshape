@@ -152,29 +152,33 @@ module_overrides:
 # argument recorded below sits under 7200s, and an operator who believed cold verifies
 # were capped at 5400 would be sizing against a wall that does not exist.
 #
-# SWEEP OFF, HEAVY SET MOVED (task 10837). The role=background main-tip sweep that
-# the paragraphs below describe is off for every project (`main_tip_sweep_enabled:
-# false`, further down this file), so this key bounds no heavy run today. The heavy
-# set runs in the offline deep lane instead (DF_VERIFY_ROLE=offline, in the debug and
-# release profiles since task 10837), under that role's own verify.sh walls and
-# dark-factory's git.offline_lane_run_timeout_secs, not under this key. Which wall
-# binds which role is normative in docs/prds/offline-deep-test-lane.md DA6. Those
-# paragraphs stay as the record of what bounds the sweep if it is switched back on.
+# SWEEP REMOVED, HEAVY SET MOVED (task 10837). The role=background main-tip sweep,
+# switched off for every project on 2026-11-29 (esc-10458-1 ruling 4), was removed
+# from dark-factory by its task 12492, so this key bounds no cadenced heavy run. The
+# heavy set runs in the offline deep lane instead (DF_VERIFY_ROLE=offline, in the
+# debug and release profiles since task 10837), under that role's own verify.sh walls
+# and dark-factory's git.offline_lane_run_timeout_secs, not under this key. Which wall
+# binds which role is normative in docs/prds/offline-deep-test-lane.md DA6. The
+# paragraphs below record why the 2160s per-test heavy ceiling was sized as it was,
+# and they still describe any role=background verify.
 #
-# THIS KEY IS ALSO THE OUTER WALL FOR THE role=background MAIN-TIP SWEEP
-# (task 7552). `run_main_tip_sweep` calls `run_full_verification(..., role='background')`,
-# which is the NON-merge branch of `_resolve_verify_timeout`: `is_merge_verify`
+# THIS KEY IS ALSO THE OUTER WALL FOR role=background VERIFIES (task 7552). The
+# main-tip sweep that motivated this paragraph was removed by dark-factory 12492;
+# dark-factory's remaining role=background caller is the review checkpoint's
+# Phase 1 (`review_checkpoint.py::_run_phase1`, which calls
+# `run_full_verification(..., role='background')`). That is the NON-merge branch of
+# `verify_budget.resolve_verify_timeout` (`merge_cold` false): `is_merge_verify`
 # is passed True only alongside role='merge', so merge_verify_cold_command_timeout_secs
-# below never applies to the sweep, and the cold cascade falls through to this
-# warm value because no verify_cold_command_timeout_secs is set at any level.
-# Warm or cold, the sweep's whole `--profile both --scope all` run is bounded
-# HERE.
+# below never applies to a role=background run, and the cold cascade falls through
+# to this warm value because no verify_cold_command_timeout_secs is set at any level.
+# Warm or cold, the whole `--profile both --scope all` run of a role=background
+# verify is bounded HERE.
 #
 # WHAT THAT BOUNDS, AND WHAT IT DOES NOT MODEL. Like the merge wall below, this
 # is an expected-duration bound, not a sum of inner per-step GNU-`timeout`
 # ceilings; there is no margin arithmetic here to defend. What it DOES decide is
 # a cross-file relationship worth recording at the key that creates it: because
-# the sweep runs `--profile both --scope all` and is outside verify.sh's
+# a role=background verify runs `--profile both --scope all` and is outside verify.sh's
 # `task|merge` heavy-exclusion, it runs every member of
 # REIFY_HEAVY_NEXTEST_FILTER. As of task 7552 the per-test heavy ceiling in
 # reify's .config/nextest.toml (2160s) is sized to be REACHABLE under verify.sh's
@@ -196,7 +200,7 @@ module_overrides:
 # verify.sh's INNER walls above ~3600s for background — the obvious-looking way
 # to make a large per-test ceiling reachable instead — is INERT unless this outer
 # wall is also raised past that ceiling, which would let one hung heavy test
-# stall the cadence sweep for the full window. That is the outcome the remedy was
+# stall a role=background run for the full window. That is the outcome the remedy was
 # rejected for. Argument and derivation are normative in ONE place:
 # reify's docs/prds/offline-deep-test-lane.md DA6. Do not restate them here.
 # NOTE the relationship runs the other way from the merge wall's: there the inner
@@ -213,9 +217,9 @@ verify_command_timeout_secs: 7200
 # CORRECTION (task 7552): this parenthesis used to read "so no non-merge path runs the
 # debug+release passes cold together". That is false — role=background is non-merge and
 # forces --profile both. The conclusion it supported is unaffected (the merge path is still
-# bounded by the key below, not the one above), but the background sweep, when enabled,
-# runs both passes under verify_command_timeout_secs. It is off today
-# (`main_tip_sweep_enabled: false`), and since task 10837 the heavy set's debug and
+# bounded by the key below, not the one above), but a role=background verify runs both
+# passes under verify_command_timeout_secs. Its cadenced caller, the main-tip sweep, was
+# removed by dark-factory 12492, and since task 10837 the heavy set's debug and
 # release passes run in the offline deep lane instead; see that key's own comment.
 # dark-factory orchestrator/src/orchestrator/verify.py's
 # `_resolve_verify_timeout` resolves the cold merge-verify OUTER wall via a
@@ -430,14 +434,16 @@ verify_env:
   # (scripts/reify_verify/releasescope.py::decide_release_delta) omits the ~17-min
   # release nextest pass and emits the plan marker "RELEASE-PASS: skipped (delta-clean)"
   # instead (scripts/reify_verify/testregion.py::RELEASE_SKIP_MARKER). Role=background
-  # NEVER skips (its ROLE_TABLE row has release_delta_skip_eligible false) — the
-  # main-tip background sweep re-runs the full release-sensitive set on cadence
-  # as the backstop. COVERAGE IS CONDITIONAL ON THAT SWEEP BACKSTOP, NEVER
-  # ABSOLUTE: this knob was activated only after task 5280's pre-1 hard
-  # pre-flight re-verified (a) the sweep is green-on-cadence and (b) a red
-  # sweep alerts/escalates instead of silently retrying env_transient forever
-  # (post dark_factory:2821 + dark_factory:2831; PRD §5.3). Pre-flip evidence
-  # recorded on task 5280 via esc-5280-7.
+  # NEVER skips (its ROLE_TABLE row has release_delta_skip_eligible false). The
+  # activation's condition: the main-tip background sweep re-ran the full
+  # release-sensitive set on cadence as the backstop, so coverage was conditional
+  # on that sweep backstop, never absolute, and this knob was activated only after
+  # task 5280's pre-1 hard pre-flight re-verified (a) the sweep is green-on-cadence
+  # and (b) a red sweep alerts/escalates instead of silently retrying env_transient
+  # forever (post dark_factory:2821 + dark_factory:2831; PRD §5.3). Pre-flip
+  # evidence recorded on task 5280 via esc-5280-7. That sweep was switched off
+  # 2026-11-29 (esc-10458-1 ruling 4) and removed by dark-factory 12492, so the
+  # sweep backstop this activation was conditioned on is gone.
   REIFY_RELEASE_DELTA_SKIP: "1"
   RUSTC_WRAPPER: sccache
   CARGO_INCREMENTAL: "0"
