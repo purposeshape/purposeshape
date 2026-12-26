@@ -4,7 +4,6 @@
 //! `geometry_modify.rs` runs for `ModifyKind::CASES` in
 //! `single_geom_target_kinds_cases_table_unique_variant_set`.
 
-use super::curve::CURVE_COMPILERS;
 use super::transform::TRANSFORM_COMPILERS;
 use super::pattern::PATTERN_COMPILERS;
 use super::modify::MODIFY_COMPILERS;
@@ -47,9 +46,4 @@ fn pattern_compilers_keys_are_unique() {
 #[test]
 fn sweep_compilers_keys_are_unique() {
     assert_dispatch_table_keys_unique!(SWEEP_COMPILERS, reify_compiler::SweepKind);
-}
-
-#[test]
-fn curve_compilers_keys_are_unique() {
-    assert_dispatch_table_keys_unique!(CURVE_COMPILERS, reify_compiler::CurveKind);
 }

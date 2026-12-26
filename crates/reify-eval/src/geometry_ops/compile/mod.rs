@@ -247,9 +247,7 @@ pub(crate) fn compile_geometry_op_in(
                 (kind, profiles, step_handles, named_steps, args, env, diagnostics)
         }
         CompiledGeometryOp::Curve { kind, args } => {
-            curve::lookup_curve(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, args, env, diagnostics)
+            curve::compile_curve(kind, args, env, diagnostics)
         }
         CompiledGeometryOp::Profile { kind, args } => {
             profile::compile_profile(kind, args, env, diagnostics)
