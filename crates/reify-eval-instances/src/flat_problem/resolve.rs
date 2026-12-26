@@ -625,14 +625,20 @@ fn verdict_unit(source: &ConstraintSource) -> &InputKey {
     }
 }
 
-/// Why `unit` itself is not plain: it may make an instance; or the engine
-/// answers some read of it through kinds a plain evaluation never asks, a
-/// geometry read through a sub placed by its placement, or a value typed
-/// geometry anywhere in it or in a function it reaches, which may give a
-/// built-in call a shape.
+/// Why `unit` itself is not plain: it may make an instance, looking into
+/// the bodies of the source functions it reaches, so a call of one is plain
+/// where its callee makes none; or the engine does not build it (the
+/// adapter's census refuses it, and every node of it answers this crate's
+/// `NotBuilt` failure); or the engine answers some read of it through kinds
+/// a plain evaluation never asks, a geometry read through a sub placed by
+/// its placement, or a value typed geometry anywhere in it or in a function
+/// it reaches, which may give a built-in call a shape.
 fn unit_not_plain(unit: &Unit) -> Option<NotPlainBecause> {
-    if unit.may_make_instances() {
+    if unit.may_make_instances_looking_into_functions() {
         return Some(NotPlainBecause::MadeInstance);
+    }
+    if adapter::census(unit).is_some() {
+        return Some(NotPlainBecause::NotAnExpression);
     }
     let placed = placed_read::placements(unit, adapter::walked);
     let geometry_function = unit.functions.iter().any(|function| {
