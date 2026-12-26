@@ -2,9 +2,7 @@
 //! make instances when it is evaluated. Leaf κ₂'s (#10651) table of
 //! constructor sites reuses it. It is conservative: what it cannot see
 //! into, a source function's body or a value of function type, may make
-//! one. It stays that conservative for each of its readers: the table of
-//! constructor sites, and the solve's `can_read.rs`, `argument_reads.rs`
-//! and `affect_closures.rs`.
+//! one. It stays that conservative for every reader but the flat problem.
 //!
 //! Beside it, a finer test asks the same question looking into the bodies of
 //! the source functions a unit reaches, by the same per-node rule: a call of
