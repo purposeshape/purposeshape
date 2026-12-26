@@ -788,6 +788,52 @@ fn two_different_nothings_answer_the_inner_failure_under_every_order_of_candidat
     }
 }
 
+// Reproduces #13046 (the check's reading 2, "within one trial").
+/// Within one trial too, a failure inside outranks a "none found" inside,
+/// whichever the walk reads first. The inner `k` is unbounded above where
+/// `p` is 2, and `j` is present there, so u = 2's one trial reads both an
+/// inner "none found" (`k`, through `self.a.k <= 5mm`) and an inner
+/// failure (`b.j`, which nothing lists). The forms differ only in the
+/// order the walk meets the two: `a` declared before `b` or after it, and
+/// an owner constraint reading `self.b.j` written before `self.a.k <= 5mm`,
+/// after it, or not at all. Before #13046 the walk's first read decided:
+/// the form reading `self.b.j` first answered the failure, the other three
+/// "none found". Each answers the failure.
+#[test]
+fn one_trial_that_reads_an_inner_none_found_and_an_inner_failure_answers_the_failure() {
+    const INNER: &str = "structure def Inner { param p : Int   pub let k : Length = auto   \
+        constraint k == 2mm where p != 2   constraint k >= 2mm where p == 2 }\n\
+        structure def Failing { param p : Int   \
+        where p == 2 { pub let j : Int = auto   constraint j >= 0 } }\n";
+    let forms = [
+        "structure def Asm { let u : Int = auto   sub a : Inner { p = u }   \
+         sub b : Failing { p = u }   constraint self.a.k <= 5mm }\n",
+        "structure def Asm { let u : Int = auto   sub b : Failing { p = u }   \
+         sub a : Inner { p = u }   constraint self.a.k <= 5mm }\n",
+        "structure def Asm { let u : Int = auto   sub b : Failing { p = u }   \
+         sub a : Inner { p = u }   constraint self.b.j >= 0 where u == 2   \
+         constraint self.a.k <= 5mm }\n",
+        "structure def Asm { let u : Int = auto   sub a : Inner { p = u }   \
+         sub b : Failing { p = u }   constraint self.a.k <= 5mm   \
+         constraint self.b.j >= 0 where u == 2 }\n",
+    ];
+    for asm in forms {
+        for listed in [ints(&[2]), ints(&[0, 2])] {
+            let answered = answers(
+                &format!("{INNER}{asm}"),
+                "Asm",
+                &[("Asm.u", listed.clone()), ("Asm.a.k", mms(&[1.0, 2.0, 3.0]))],
+                &["Asm/solves.u"],
+            );
+            assert_eq!(
+                answered,
+                vec![not_built_yet(UnbuiltSolve::DiscreteSearch)],
+                "{asm} with u listed {listed:?}"
+            );
+        }
+    }
+}
+
 /// With the inner `k` listed too, each outer trial runs the inner solve,
 /// and the last trial agrees with the accepting one.
 #[test]
