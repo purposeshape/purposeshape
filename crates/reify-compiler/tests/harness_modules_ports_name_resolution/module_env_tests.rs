@@ -8,8 +8,8 @@ use std::fs;
 
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::program::{compile_program, entry_dir_resolver};
-use reify_compiler::{CompiledModule, compile, compile_with_prelude, stdlib_loader};
-use reify_core::{DefRef, ModulePath};
+use reify_compiler::{CompiledModule, ModuleEnvs, compile, compile_with_prelude, stdlib_loader};
+use reify_core::{DefRef, DiagnosticCode, ModulePath, Severity};
 use reify_ir::Satisfaction;
 use reify_test_support::mocks::MockConstraintChecker;
 
@@ -309,5 +309,178 @@ fn a_slice_compile_records_its_slice() {
         no_prelude.compiled_against.is_empty(),
         "a `#no_prelude` module could see nothing, got {:?}",
         no_prelude.compiled_against
+    );
+}
+
+/// Write each `(relative path, source)` under `dir`, creating directories.
+fn write_tree(dir: &std::path::Path, files: &[(&str, &str)]) {
+    for (name, source) in files {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, source).unwrap();
+    }
+}
+
+fn checker() -> MockConstraintChecker {
+    MockConstraintChecker::new().with_default(Satisfaction::Indeterminate)
+}
+
+/// The entry's diagnostics with `code`.
+fn with_code(
+    program: &reify_compiler::program::CompiledProgram,
+    code: DiagnosticCode,
+) -> Vec<&reify_core::Diagnostic> {
+    program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(code))
+        .collect()
+}
+
+/// Q8: a dirty buffer `dir/foo.ri` that is not on disk, whose import `bar`
+/// imports `foo`, makes the import DAG resolve `foo` to `dir/foo/mod.ri`,
+/// so two files claim the path `foo`. That is an Error naming the path and
+/// both files.
+#[test]
+fn a_buffer_and_a_file_claiming_one_path_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_tree(
+        dir,
+        &[
+            ("foo/mod.ri", "module foo\npub fn f() -> Real { 1.0 }\n"),
+            (
+                "bar.ri",
+                "module bar\nimport foo\npub fn g() -> Real { f() }\n",
+            ),
+        ],
+    );
+    let entry = dir.join("foo.ri");
+    let buffer = "module foo\nimport bar\nstructure def S { let x = g() }\n";
+    let program = compile_program(
+        &entry,
+        buffer,
+        &entry_dir_resolver(&entry),
+        &CfgSet::host_default(),
+        &checker(),
+    );
+
+    let other = dir.join("foo").join("mod.ri");
+    assert_eq!(program.entry().path, path("foo"));
+    assert!(
+        program
+            .sources
+            .iter()
+            .any(|s| s.module_key == "foo" && s.path == other),
+        "NON-VACUITY: the DAG compiled `foo` from foo/mod.ri beside the entry, got {:?}",
+        program.sources
+    );
+
+    let claimed = with_code(&program, DiagnosticCode::ModulePathClaimedTwice);
+    assert_eq!(claimed.len(), 1, "got {:?}", program.entry().diagnostics);
+    let error = claimed[0];
+    assert_eq!(error.severity, Severity::Error);
+    for needle in [
+        "'foo'".to_string(),
+        entry.display().to_string(),
+        other.display().to_string(),
+    ] {
+        assert!(
+            error.message.contains(&needle),
+            "the Error names {needle}: {}",
+            error.message
+        );
+    }
+}
+
+/// The control: `foo.ri` on disk and no `foo/mod.ri`, with no import back to
+/// the entry, is an ordinary entry.
+#[test]
+fn an_entry_on_disk_claims_its_path_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let buffer = "module foo\nimport bar\nstructure def S { let x = g() }\n";
+    write_tree(
+        dir,
+        &[
+            ("foo.ri", buffer),
+            ("bar.ri", "module bar\npub fn g() -> Real { 1.0 }\n"),
+        ],
+    );
+    let entry = dir.join("foo.ri");
+    let program = compile_program(
+        &entry,
+        buffer,
+        &entry_dir_resolver(&entry),
+        &CfgSet::host_default(),
+        &checker(),
+    );
+    assert!(
+        program.modules.contains_key(&path("bar")),
+        "NON-VACUITY: bar compiled"
+    );
+    assert!(
+        with_code(&program, DiagnosticCode::ModulePathClaimedTwice).is_empty(),
+        "got {:?}",
+        program.entry().diagnostics
+    );
+}
+
+/// The program provider holds an env for every module of the program, the
+/// entry included, two hops and std alike.
+#[test]
+fn the_program_provider_has_every_module_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let main_source = "module main\nimport lib\nimport std.units\nstructure def Rig { sub w = Wrap() }\n";
+    write_tree(
+        dir,
+        &[
+            ("main.ri", main_source),
+            (
+                "lib.ri",
+                "module lib\nimport deep\npub structure def Wrap { sub d = D() }\n",
+            ),
+            ("deep.ri", "module deep\npub structure def D { }\n"),
+        ],
+    );
+    let entry = dir.join("main.ri");
+    let program = compile_program(
+        &entry,
+        main_source,
+        &entry_dir_resolver(&entry),
+        &CfgSet::host_default(),
+        &checker(),
+    );
+    for expected in ["lib", "deep", "std.units"] {
+        assert!(
+            program.modules.contains_key(&path(expected)),
+            "NON-VACUITY: the program compiled {expected}"
+        );
+    }
+
+    let envs = ModuleEnvs::of_program(&program, Some(stdlib_loader::load_stdlib));
+    let mut paths: Vec<&ModulePath> = program.modules.keys().collect();
+    paths.push(&program.entry().path);
+    let mut distinct: Vec<std::rc::Rc<reify_compiler::ModuleEnv<'_>>> = Vec::new();
+    for module in &paths {
+        let env = envs
+            .env(module)
+            .unwrap_or_else(|u| panic!("{} has an env, got {u:?}", module.to_dotted()));
+        assert_eq!(env.module(), *module);
+        if !distinct.iter().any(|seen| std::rc::Rc::ptr_eq(seen, &env)) {
+            distinct.push(env);
+        }
+    }
+    assert_eq!(distinct.len(), program.modules.len() + 1);
+
+    let lib = envs.env(&path("lib")).unwrap();
+    assert_eq!(
+        lib.type_names().structure("D"),
+        Some(&DefRef::new(path("deep"), "D")),
+        "lib's env binds its private import"
     );
 }
