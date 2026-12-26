@@ -146,7 +146,6 @@ crates/reify-compiler/src/type_resolution.rs :: crates/reify-core/src/ty.rs:305
 crates/reify-compiler/src/type_resolution.rs :: reify-ast/src/decl.rs:36
 crates/reify-compiler/src/type_resolution.rs :: stdlib/tolerancing.ri:268
 crates/reify-compiler/src/type_resolution.rs :: ty.rs:462
-crates/reify-compiler/src/types.rs :: materials_appearance.ri:17
 crates/reify-compiler/src/types.rs :: type_resolution.rs:629
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:138
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:160

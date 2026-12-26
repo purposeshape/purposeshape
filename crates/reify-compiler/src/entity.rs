@@ -812,9 +812,10 @@ pub(crate) struct PreludeRegistries<'r, 't, 'e> {
 ///    arm for any name the module declares, restoring the pre-existing
 ///    forward-declared/optimistic path for that case. MEASURED without the
 ///    guard: `structure def User { sub c = Color(alpha: 0.5mm) … }` followed by
-///    a local `structure def Color` bound to stdlib `Color`
-///    (`materials_appearance.ri:17`) and hard-errored `unknown member 'alpha'
-///    on sub 'c'` — a new build failure on source that compiled clean before.
+///    a local `structure def Color` bound to stdlib `Color` (the
+///    `structure def Color` of `stdlib/materials_appearance.ri`) and
+///    hard-errored `unknown member 'alpha' on sub 'c'` — a new build failure
+///    on source that compiled clean before.
 ///    Guard reach: `local_entity_names` comes from `ctx.seen_entity_names`,
 ///    which `pre_pass::collect_decl_refs` fills via
 ///    `CompilationCtx::record_or_report_duplicate` from EVERY entity
