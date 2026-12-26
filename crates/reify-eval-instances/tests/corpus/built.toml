@@ -21,6 +21,7 @@ built = [
     "objective",
     "one-name",
     "open",
+    "path-argument",
     "paths",
     "purpose",
     "reference",

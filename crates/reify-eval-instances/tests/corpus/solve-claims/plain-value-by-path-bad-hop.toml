@@ -9,3 +9,4 @@ candidates_line = { holds = "no-other-reason", text = '''no: other reason (nothi
 
 [[expect]]
 compile_error = "compile error of the second output naming the hop `bogus` and `MidW`, in which no sub of that name exists"
+code = "PathHopNamesNoMember"
