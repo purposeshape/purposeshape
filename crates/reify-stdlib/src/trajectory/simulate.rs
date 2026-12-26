@@ -14,6 +14,10 @@
 //! # Robustness contract
 //!
 //! `simulate_trajectory_core` handles all degenerate inputs without panicking:
+//! - **Joint participation not sized to the DOFs**: refused with
+//!   `Err(ParticipationMismatch)` before any sampling. Every mode must have one
+//!   `joint_participation` entry per mechanism DOF; a per-node mode shape is
+//!   never truncated to fit.
 //! - **Empty modal modes**: vibration_offset is all-zero; combined == nominal.
 //! - **Degenerate/short trajectory** (spline duration ≤ 0, or
 //!   `to_trajectory_samples` returns `None` or < 2 samples): returns
@@ -384,33 +388,40 @@ fn superpose_modes(
         .collect()
 }
 
-/// Project per-sample generalized forces onto modal shapes to produce per-mode
-/// scalar modal forcing series: f_i(t_j) = Φᵢᵀ · F(t_j).
+/// Dot per-sample joint forces with each mode's joint participation to produce
+/// per-mode scalar modal forcing series: f_i(t_j) = pᵢᵀ · τ(t_j).
 ///
 /// # Arguments
-/// * `forces` — `[n_times][n_dofs]` — per-sample generalized force vectors.
-/// * `projections` — `[n_modes][n_dofs]` — per-mode projection (modal shape)
-///   coefficients.  Each entry is the projection of this mode onto the
-///   generalized-force DOF space.
+/// * `forces` — `[n_times][n_dofs]` — per-sample joint-force vectors (RNEA τ).
+/// * `participations` — `[n_modes][n_dofs]` — each mode's
+///   [`ModeDesc::joint_participation`].
 ///
 /// # Returns
 /// `[n_modes][n_times]` — per-mode scalar modal forcing series.
 ///
-/// # Graceful handling of mismatched DOF counts
-/// The dot product at each time step uses the common DOF length
-/// `min(forces[j].len(), projections[i].len())` — surplus entries are silently
-/// ignored rather than indexing out of bounds.
-fn forces_to_forcing_history(forces: &[Vec<f64>], projections: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let n_modes = projections.len();
+/// # Precondition
+/// Every participation has exactly as many entries as every force vector: one
+/// per mechanism DOF. [`simulate_trajectory_core`] establishes it with
+/// [`ModalModel::check_participation`] before it computes any force. A
+/// mismatch here is a broken invariant and panics; the dot product never
+/// truncates to a common length, because that would project a vector from
+/// one space onto another.
+fn forces_to_forcing_history(forces: &[Vec<f64>], participations: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n_modes = participations.len();
     let n_times = forces.len();
     let mut result: Vec<Vec<f64>> = Vec::with_capacity(n_modes);
-    for shape in projections {
+    for (mode, participation) in participations.iter().enumerate() {
         let mut series = Vec::with_capacity(n_times);
         for f_at_t in forces {
-            let common_len = f_at_t.len().min(shape.len());
-            let dot: f64 = f_at_t[..common_len]
+            assert_eq!(
+                f_at_t.len(),
+                participation.len(),
+                "mode {mode}: joint-participation entries must equal the joint-force \
+                 DOF count (checked by ModalModel::check_participation)"
+            );
+            let dot: f64 = f_at_t
                 .iter()
-                .zip(shape[..common_len].iter())
+                .zip(participation.iter())
                 .map(|(a, b)| a * b)
                 .sum();
             series.push(dot);
@@ -422,30 +433,6 @@ fn forces_to_forcing_history(forces: &[Vec<f64>], projections: &[Vec<f64>]) -> V
 
 // ── Main entry point ─────────────────────────────────────────────────────────
 
-/// Pure-Rust forward-pass simulator core (PRD §6.1, Phase 3 θ).
-///
-/// Pipeline:
-/// 1. `dt = modal_aware_dt(modal freqs, spline.duration())`
-/// 2. `traj = to_trajectory_samples(spline, dt)` (or empty if spline is degenerate)
-/// 3. Per sample: build `RneaLink` chain from `(q, q̇, q̈)`, call
-///    `inverse_dynamics_open_chain(links, [0,0,0])` → `τ(t_j)`.
-///    (gravity = 0 so the static-pose mandate holds by construction.)
-/// 4. `forcing = forces_to_forcing_history(τ-history, mode projections)`
-/// 5. `vibration = superpose_modes(times, modes, location_coeffs)`
-///    — maps each location's scalar superposition to `[dx, dy, dz]` by treating
-///    the scalar as a displacement along the first effector axis (Z by default).
-///    The downstream Value-wiring task applies proper physical-space mapping.
-/// 6. `nominal = nominal_fk_chain(link_chain)` per sample per location
-/// 7. `combined = nominal + vibration`
-///
-/// Returns `EndEffectorTrackData` with consistent `[location][time]` indexing.
-///
-/// # Degenerate inputs
-/// - Empty/degenerate spline (duration ≤ 0 or < 2 valid samples): returns
-///   well-formed empty output vectors — no panic, no index-out-of-bounds.
-/// - Empty modal modes: vibration_offset is all-zero, combined == nominal.
-/// - Location count is respected in all output inner-vector lengths.
-///
 /// Return an empty [`EndEffectorTrackData`] shaped for `n_loc` effector locations.
 ///
 /// All inner `Vec`s are empty and `t_samples` is empty.  This is the canonical
@@ -506,12 +493,45 @@ pub(crate) fn build_rnea_links_for_sample(
     links
 }
 
+/// Pure-Rust forward-pass simulator core (PRD §6.1, Phase 3 θ).
+///
+/// Pipeline:
+/// 0. `modal.check_participation(mechanism)?` — every mode must have one
+///    [`ModeDesc::joint_participation`] entry per mechanism DOF.
+/// 1. `dt = modal_aware_dt(modal freqs, spline.duration())`
+/// 2. `traj = to_trajectory_samples(spline, dt)` (or empty if spline is degenerate)
+/// 3. Per sample: build `RneaLink` chain from `(q, q̇, q̈)`, call
+///    `inverse_dynamics_open_chain(links, [0,0,0])` → `τ(t_j)`.
+///    (gravity = 0 so the static-pose mandate holds by construction.)
+/// 4. `forcing = forces_to_forcing_history(τ-history, joint participations)`
+/// 5. `vibration = superpose_modes(times, modes, location_coeffs)`
+///    — maps each location's scalar superposition to `[dx, dy, dz]` by treating
+///    the scalar as a displacement along the first effector axis (Z by default).
+///    The downstream Value-wiring task applies proper physical-space mapping.
+/// 6. `nominal = nominal_fk_chain(link_chain)` per sample per location
+/// 7. `combined = nominal + vibration`
+///
+/// Returns `EndEffectorTrackData` with consistent `[location][time]` indexing.
+///
+/// # Errors
+/// [`ParticipationMismatch`] naming the first mode whose joint participation
+/// is not one entry per mechanism DOF. The check runs before any sampling, so
+/// a degenerate spline does not mask it.
+///
+/// # Degenerate inputs
+/// - Empty/degenerate spline (duration ≤ 0 or < 2 valid samples): returns
+///   well-formed empty output vectors — no panic, no index-out-of-bounds.
+/// - Empty modal modes: vibration_offset is all-zero, combined == nominal.
+/// - Location count is respected in all output inner-vector lengths.
 pub(crate) fn simulate_trajectory_core(
     spline: &MultiJointSpline,
     mechanism: &MechanismModel,
     modal: &ModalModel,
     effector_locations: &[EffectorLocation],
-) -> EndEffectorTrackData {
+) -> Result<EndEffectorTrackData, ParticipationMismatch> {
+    // ── (0) Joint-participation invariant ───────────────────────────────────
+    modal.check_participation(mechanism)?;
+
     let n_loc = effector_locations.len();
     let freqs_hz: Vec<f64> = modal.modes.iter().map(|m| m.freq_hz).collect();
 
@@ -522,7 +542,7 @@ pub(crate) fn simulate_trajectory_core(
     let traj_opt = to_trajectory_samples(spline, dt);
     let traj = match traj_opt {
         Some(t) if t.samples.len() >= 2 => t,
-        _ => return empty_track_data(n_loc),
+        _ => return Ok(empty_track_data(n_loc)),
     };
     let times = traj.times();
     let n_times = times.len();
@@ -547,11 +567,12 @@ pub(crate) fn simulate_trajectory_core(
     }
 
     // ── (4) Modal forcing history ────────────────────────────────────────────
-    let projections: Vec<Vec<f64>> = modal.modes
+    let participations: Vec<Vec<f64>> = modal
+        .modes
         .iter()
         .map(|m| m.joint_participation.clone())
         .collect();
-    let modal_forcing: Vec<Vec<f64>> = forces_to_forcing_history(&tau_history, &projections);
+    let modal_forcing: Vec<Vec<f64>> = forces_to_forcing_history(&tau_history, &participations);
 
     // ── (5) Modal superposition → vibration offsets ──────────────────────────
     // Prepare per-mode (omega, zeta, forcing) tuples.
@@ -611,12 +632,12 @@ pub(crate) fn simulate_trajectory_core(
         })
         .collect();
 
-    EndEffectorTrackData {
+    Ok(EndEffectorTrackData {
         t_samples: times,
         nominal_pose,
         vibration_offset,
         combined_pose,
-    }
+    })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1173,11 +1194,20 @@ mod tests {
                 joint_participation: vec![1.0, 0.0, 0.0],
             }],
         };
-        let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
+        let effector_locs = vec![EffectorLocation {
+            mode_coeffs: vec![1.0],
+        }];
 
         let err = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
             .expect_err("a 3-entry participation against 1 DOF must be refused");
-        assert_eq!(err, ParticipationMismatch { mode: 0, entries: 3, dofs: 1 });
+        assert_eq!(
+            err,
+            ParticipationMismatch {
+                mode: 0,
+                entries: 3,
+                dofs: 1
+            }
+        );
     }
 
     /// The refusal names the first offending mode: a well-sized mode 0 passes
@@ -1188,15 +1218,32 @@ mod tests {
         let mech = one_dof_prismatic_x();
         let modal = ModalModel {
             modes: vec![
-                ModeDesc { freq_hz: 5.0, zeta: 0.05, joint_participation: vec![1.0] },
-                ModeDesc { freq_hz: 12.0, zeta: 0.02, joint_participation: vec![1.0, 0.0] },
+                ModeDesc {
+                    freq_hz: 5.0,
+                    zeta: 0.05,
+                    joint_participation: vec![1.0],
+                },
+                ModeDesc {
+                    freq_hz: 12.0,
+                    zeta: 0.02,
+                    joint_participation: vec![1.0, 0.0],
+                },
             ],
         };
-        let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0, 1.0] }];
+        let effector_locs = vec![EffectorLocation {
+            mode_coeffs: vec![1.0, 1.0],
+        }];
 
         let err = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
             .expect_err("mode 1 has 2 entries against 1 DOF");
-        assert_eq!(err, ParticipationMismatch { mode: 1, entries: 2, dofs: 1 });
+        assert_eq!(
+            err,
+            ParticipationMismatch {
+                mode: 1,
+                entries: 2,
+                dofs: 1
+            }
+        );
     }
 
     // ─── step-1: RED — modal_aware_dt ─────────────────────────────────────────

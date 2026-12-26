@@ -181,7 +181,7 @@ pub fn simulate_trajectory_value(
 
     let track = match value_to_multijoint_spline(profile)? {
         Some(spline) => {
-            simulate_trajectory_core(&spline, &mech_model, &modal_model, &effector_locs)
+            simulate_trajectory_core(&spline, &mech_model, &modal_model, &effector_locs)?
         }
         // A recognizable but degenerate profile → a well-formed empty track
         // (this mirrors `simulate.rs::empty_track_data`, which is private there:
@@ -563,19 +563,15 @@ fn input_shape_tots(
         .unwrap_or(&fallback_mech);
     let (mechanism, effector_locations) = value_to_mechanism_model(mech_value, modal.modes.len());
     // The solve simulates through the same forcing as `simulate_trajectory`,
-    // so the same participation invariant holds before it runs.
-    modal.check_participation(&mechanism)?;
+    // so the validating constructor refuses the same participation mismatch
+    // before it runs.
+    let model = TotsModel::new(mechanism, modal, effector_locations)?;
 
     let params = TotsParams {
         joints,
         t_initial: domain.end() - domain.start(),
         vib_tol: shaper_params.vib_tol,
         n_grid: 30,
-    };
-    let model = TotsModel {
-        mechanism,
-        modal,
-        effector_locations,
     };
     let config = SqpConfig {
         max_iters: shaper_params.max_iters,

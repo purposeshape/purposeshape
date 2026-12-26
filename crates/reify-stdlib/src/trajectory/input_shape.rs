@@ -341,17 +341,20 @@ fn canonical_tots_model() -> TotsModel {
         com: [0.0; 3],
         inertia_about_com: [[0.0; 3]; 3],
     };
-    TotsModel {
-        mechanism: MechanismModel { links: vec![link] },
-        modal: ModalModel {
+    TotsModel::new(
+        MechanismModel { links: vec![link] },
+        ModalModel {
             modes: vec![ModeDesc {
                 freq_hz: 10.0,
                 zeta: 0.01,
                 joint_participation: vec![1.0],
             }],
         },
-        effector_locations: vec![EffectorLocation { mode_coeffs: vec![1.0] }],
-    }
+        vec![EffectorLocation {
+            mode_coeffs: vec![1.0],
+        }],
+    )
+    .expect("the canonical model has one participation entry for its one DOF")
 }
 
 /// Run the TOTS SQP loop for a TOTS-family shaper of joint kind `kind` on a
