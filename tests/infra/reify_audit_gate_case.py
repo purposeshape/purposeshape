@@ -6,8 +6,8 @@ exit code and the findings array it printed.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the suites import it via the sys.path idiom. Its consumers today are
-tests/infra/test_reify_audit_plinecite.py and
-tests/infra/test_reify_audit_pdrop.py; tests/infra/test_reify_audit_pdoccover.py
+tests/infra/test_reify_audit_plinecite.py, tests/infra/test_reify_audit_pdrop.py
+and tests/infra/test_reify_audit_pvac.py; tests/infra/test_reify_audit_pdoccover.py
 still carries the copy this harness was extracted from.
 
 A suite subclasses GateCase and sets three class attributes:
@@ -19,6 +19,11 @@ A suite subclasses GateCase and sets three class attributes:
              in REIFY_GIT_ENV_SCRUB_VARS. reify-audit runs git itself, so an
              inherited GIT_DIR would aim it at the wrong repository just as it
              would a fixture git.
+
+A run may pass extra argv after the fixed ones (`extra_args`, e.g. a
+`--statuses-file`), and sweep another `--pattern` or `--project-root` than the
+suite's own; a run that passes none sends exactly the fixed argv. The last
+run's stdout, where reify-audit prints its summary, is `self.last_stdout`.
 
 The findings array is read with scripts/reify_audit_findings.py's
 parse_findings.
@@ -75,6 +80,8 @@ class GateCase(unittest.TestCase):
         self.tasks_file.write_text("[]")
         self.runs_db = work / "runs.db"
         self.runs_db.touch()
+        self.work = work
+        self.last_stdout = None
 
     def stage(self, files):
         """Write `files` (repo path to content) and stage them in a fresh repo."""
@@ -92,26 +99,31 @@ class GateCase(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, f"git {args}: {result.stderr}")
 
-    def audit(self):
-        """One sweep of the fixture repo, retried while it fails transiently."""
+    def audit(self, extra_args=(), pattern=None, project_root=None):
+        """One sweep of the fixture repo (or `project_root`) for the suite's
+        pattern (or `pattern`), with `extra_args` after the fixed argv,
+        retried while it fails transiently. Keeps its stdout in
+        `self.last_stdout`."""
         for _ in range(3):
             result = subprocess.run(
-                [self.audit_bin, "--pattern", self.pattern,
-                 "--project-root", str(self.repo),
+                [self.audit_bin, "--pattern", pattern or self.pattern,
+                 "--project-root", str(project_root or self.repo),
                  "--tasks-file", str(self.tasks_file),
                  "--runs-db", str(self.runs_db),
-                 "--no-jcodemunch"],
+                 "--no-jcodemunch", *extra_args],
                 capture_output=True, text=True, env=self.git_env,
             )
             if result.returncode >= 0 and result.returncode not in TRANSIENT:
                 break
+        self.last_stdout = result.stdout
         return result
 
-    def run_gate(self, exit_code):
+    def run_gate(self, exit_code, extra_args=(), project_root=None):
         """Runs the gate, asserts its exact exit code, and returns its parsed
         findings with the tail every failure message carries."""
-        result = self.audit()
-        tail = f"reify-audit stderr tail:\n{result.stderr[-3000:]}"
+        result = self.audit(extra_args, project_root=project_root)
+        tail = (f"reify-audit stdout tail:\n{result.stdout[-2000:]}\n"
+                f"reify-audit stderr tail:\n{result.stderr[-3000:]}")
         self.assertEqual(result.returncode, exit_code, tail)
         findings = parse_findings(result.stderr)
         self.assertIsNotNone(findings, tail)
