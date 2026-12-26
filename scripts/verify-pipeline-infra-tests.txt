@@ -1750,8 +1750,13 @@ tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrow_merge_gat
 tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gate.sh
 # Task 12926: the module that names a Rust test pass's programs and the files its steps share. A package
 # module, so it takes the glob rows as every package module above; the member's own .py selects its wrapper.
+# The two members outside that glob that import it select too: test_test_programs_build.sh checks
+# target_args and pass_programs against a real cargo and nextest (both scripts import the module), and
+# test_harness_layout.sh covers harness_layout.py, which reads read_programs and target_program.
 scripts/reify_verify/programs.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/programs.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/programs.py    tests/infra/test_test_programs_build.sh
+scripts/reify_verify/programs.py    tests/infra/test_harness_layout.sh
 tests/infra/test_verify_programs.py    tests/infra/test_verify_programs.sh
 # Task 12926: the naming and build scripts every Rust test pass runs, and the fixture member that runs them
 # against a real cargo and nextest; the member's own .py selects its wrapper.
