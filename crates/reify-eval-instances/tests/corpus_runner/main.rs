@@ -37,6 +37,7 @@ mod needs;
 mod objective_forms;
 mod ordered_answers;
 mod parse_check;
+mod path_argument_fixtures;
 mod path_argument_scenarios;
 mod path_text;
 mod placement_scenarios;

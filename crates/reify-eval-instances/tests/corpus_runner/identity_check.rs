@@ -116,7 +116,7 @@ fn refusal(at: &InstancePath, refused: &DemandError) -> String {
 #[cfg(test)]
 mod tests {
     use crate::evaluate_step::evaluate_problems;
-    use crate::path_argument_scenarios::P1;
+    use crate::path_argument_fixtures::P1;
     use crate::row_placement::{BuiltGates, ReadyRun, runs_for};
     use crate::seeded::seeded;
 

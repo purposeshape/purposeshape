@@ -13,19 +13,10 @@ use crate::debug_mode::assert_quiet;
 use crate::expected_value;
 use crate::identity_check::instance_runs_of;
 use crate::ordered_answers::answers_on;
+use crate::path_argument_fixtures::P1;
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::solving::{solve_host, solve_kinds};
 use crate::value_match::value_mismatch;
-
-/// Scenario P1's source: `Holder`'s `m` has one writer and the same own
-/// arguments under `Given` and `Bare`, and differs only by the path
-/// argument `Given` writes for it.
-pub const P1: &str = "structure def LeafW { param w : Length = 3mm }\n\
-                  structure def Mid { sub leaf : LeafW }\n\
-                  structure def Holder { sub m : Mid }\n\
-                  structure def Given { sub h : Holder { m.leaf.w = 4mm } }\n\
-                  structure def Bare { sub h : Holder }\n\
-                  structure def Root { sub a : Given  sub b : Given  sub c : Bare }\n";
 
 /// A host loaded with `source`, whose one root is `root`.
 fn load(source: &str, root: &str) -> (Host, Loaded) {
@@ -118,6 +109,38 @@ fn the_outermost_line_holds() {
         "7 mm",
     );
     assert_quiet(&mut host);
+}
+
+/// Siblings handed equal lines, one writer's unit with the same arguments,
+/// each read their own writer: the lines are in content, the instances
+/// they bind (`self`, the writer; a bare name, the instance the braces are
+/// written on) are not, so `self.k` reads each sibling's own `k`. Asked in
+/// order and in reverse, each on a fresh host, so no answer is one an
+/// earlier ask left behind.
+#[test]
+fn siblings_handed_equal_lines_read_their_own_writers() {
+    const SOURCE: &str = "structure def LeafW { param w : Length = 9mm }\n\
+                          structure def Mid { sub leaf : LeafW }\n\
+                          structure def Holder { param q : Length = 1mm   sub m : Mid }\n\
+                          structure def Given { param k : Length = 1mm   sub h : Holder { \
+                          m.leaf.w = self.k + q } }\n\
+                          structure def RootP { sub a : Given { k = 2mm }   sub b : Given { k \
+                          = 3mm }   sub c : Given }\n";
+    let expected = [
+        ("RootP.a.h.m.leaf.w", "3 mm"),
+        ("RootP.b.h.m.leaf.w", "4 mm"),
+        ("RootP.c.h.m.leaf.w", "2 mm"),
+    ];
+    for order in [
+        expected.to_vec(),
+        expected.iter().rev().copied().collect::<Vec<_>>(),
+    ] {
+        let (mut host, loaded) = load(SOURCE, "RootP");
+        for (at, value) in order {
+            assert_value(at, &ask(&mut host, &loaded, at), value);
+        }
+        assert_quiet(&mut host);
+    }
 }
 
 /// A path argument's value reads a bare name at the instance its braces
