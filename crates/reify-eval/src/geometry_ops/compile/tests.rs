@@ -4,7 +4,7 @@ use super::curve::lookup_curve;
 use super::transform::lookup_transform;
 use super::pattern::lookup_pattern;
 use super::modify::lookup_modify;
-use crate::geometry_ops::lookup_sweep;
+use super::sweep::lookup_sweep;
 
     // ── L5 registry completeness tests ──────────────────────────────────────
 

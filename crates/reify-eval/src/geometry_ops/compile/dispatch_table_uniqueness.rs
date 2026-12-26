@@ -10,7 +10,7 @@ use super::curve::CURVE_COMPILERS;
 use super::transform::TRANSFORM_COMPILERS;
 use super::pattern::PATTERN_COMPILERS;
 use super::modify::MODIFY_COMPILERS;
-use crate::geometry_ops::SWEEP_COMPILERS;
+use super::sweep::SWEEP_COMPILERS;
 use std::collections::HashSet;
 
 /// Asserts every key in `$table` is distinct, i.e. the table has exactly one row per
