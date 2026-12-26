@@ -46,7 +46,7 @@
 use std::sync::Arc;
 
 use reify_core::PathStep;
-use reify_eval_core::{Cx, Step};
+use reify_eval_core::{Cx, Ref, Step};
 
 use crate::affect::{Affectors, ProblemRelation};
 use crate::before_trial::{self, LinkPresence, OwnProblem, ReadFailed};
@@ -113,8 +113,9 @@ pub async fn read(
             .into_iter()
             .map(|(objective, presence)| ((Vec::new(), objective), presence))
             .collect();
-    for (at, reaching) in below {
-        let Some((step, child)) = expanded(cx, owner, &at, &reaching).await else {
+    let children = expanded(cx, owner, &below).await;
+    for ((at, reaching), child) in below.into_iter().zip(children) {
+        let Some((step, child)) = child else {
             tie_each(
                 &mut links,
                 &Key::Below(at.clone()),
@@ -213,37 +214,57 @@ fn inside(relation: &ProblemRelation, reaching: &Reaching) -> Links {
     links
 }
 
-/// The instance one level below the owner, whose problem is `owner`, at
-/// the typed steps `at`, which `reaching` reaches, where it is expanded:
-/// its core step and its problem, read before the first trial. None where
-/// an unknown reaches it whole, where the owner's problem does not declare
-/// it once, or where its problem reads no value.
+/// Each instance one level below the owner, whose problem is `owner`,
+/// that `below` lists with what reaches it, in `below`'s order, where it
+/// is expanded: its core step and its problem. The problems are read
+/// before the first trial, all in one request, since such a read is from
+/// source alone and blocks nothing. None where an unknown reaches it
+/// whole, where the owner's problem does not declare it once, or where
+/// its problem reads no value.
 async fn expanded(
     cx: &Cx,
     owner: &Problem,
-    at: &[PathStep],
-    reaching: &Reaching,
-) -> Option<(Step, Arc<Problem>)> {
+    below: &[(Vec<PathStep>, Reaching)],
+) -> Vec<Option<(Step, Arc<Problem>)>> {
+    let steps: Vec<Option<Step>> = below
+        .iter()
+        .map(|(at, reaching)| declared_once(owner, at, reaching))
+        .collect();
+    let wanted: Vec<Ref> = steps
+        .iter()
+        .flatten()
+        .map(|step| before_trial::below_instance([step, &step_map::problem()]))
+        .collect();
+    let mut read = if wanted.is_empty() {
+        Vec::new()
+    } else {
+        core_seam::read_each::<Problem>(cx, &wanted).await
+    }
+    .into_iter();
+    steps
+        .into_iter()
+        .map(|step| {
+            let step = step?;
+            match read.next() {
+                Some(Read::Value(problem)) => Some((step, problem)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The core step of the instance one level below the owner, whose problem
+/// is `owner`, at the typed steps `at`, which `reaching` reaches, where it
+/// can be expanded; none where an unknown reaches it whole, or where the
+/// owner's problem does not declare it once.
+fn declared_once(owner: &Problem, at: &[PathStep], reaching: &Reaching) -> Option<Step> {
     if reaching.iter().any(|(_, reach)| *reach == PartReach::Whole) {
         return None;
     }
-    let step = owner
-        .children
-        .iter()
-        .find(|child| {
-            matches!(child.instances, ChildInstances::One { .. })
-                && step_map::typed(&child.at) == at
-        })?
-        .at
-        .clone();
-    let wanted = before_trial::below_instance([&step, &step_map::problem()]);
-    match core_seam::read_each::<Problem>(cx, std::slice::from_ref(&wanted))
-        .await
-        .pop()
-    {
-        Some(Read::Value(problem)) => Some((step, problem)),
-        _ => None,
-    }
+    let child = owner.children.iter().find(|child| {
+        matches!(child.instances, ChildInstances::One { .. }) && step_map::typed(&child.at) == at
+    })?;
+    Some(child.at.clone())
 }
 
 /// Each objective a term link among `links` uses, once, in the order the
