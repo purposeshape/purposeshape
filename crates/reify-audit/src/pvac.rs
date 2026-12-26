@@ -139,6 +139,7 @@ impl PvacStats {
     /// The C4′ (e) floor: a scan that read no declaration, or no stdlib
     /// structure, checked nothing, so it is a broken scanner, never a clean
     /// tree.
+    // G-allow: the floor's one home; its production caller is `floor_finding` in this file, which the orphan audit does not count, and it is public so tests/pvac.rs pins the floor on the same stats the CLI's scan line prints.
     pub fn is_vacuous(&self) -> bool {
         self.declarations == 0 || self.stdlib_structures == 0
     }

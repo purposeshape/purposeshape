@@ -60,7 +60,7 @@ reify-audit \
 
 ---
 
-## §4 Pattern-restricted mode (`--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP`)
+## §4 Pattern-restricted mode (`--pattern P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP|PVAC`)
 
 **When to use:** User wants to run only one detector, e.g. `/audit --pattern P5`, `/audit --pattern PTODO`, `/audit --pattern PDEAD`, or `/audit --pattern PDOCCOVER`.
 
@@ -68,7 +68,7 @@ reify-audit \
 
 ```bash
 reify-audit \
-  --pattern <P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP> \
+  --pattern <P1|P2|P5|PTODO|PDSSENTINEL|PDEAD|PUNTESTED|PDIAG|PDOCCOVER|PDCHECK|PCITE|PPRDSTATUS|PLINECITE|POLDCORE|PSPEC|PDROP|PVAC> \
   --runs-db    "$REPO_ROOT/data/orchestrator/runs.db" \
   --project-root "$REPO_ROOT"
 ```
@@ -92,6 +92,7 @@ reify-audit \
 { "patterns": ["POLDCORE"] }  // opt-in: the old-core hold (reads the loaded task corpus)
 { "patterns": ["PSPEC"] }     // structural opt-in: spec-conformance anchor cites, coverage, baseline owners (reads task statuses)
 { "patterns": ["PDROP"] }     // structural opt-in: INV-PD-1 param-drop gate (owner lane needs task statuses from fused-memory)
+{ "patterns": ["PVAC"] }      // structural opt-in: INV-PD-2 result-field gate (owner lane needs task statuses from fused-memory)
 ```
 
 **Detectors run:** The named detector only.
@@ -195,6 +196,28 @@ PDROP (`--pattern PDROP`) is the INV-PD-1 gate of `docs/prds/v0_6/trampoline-par
 - **Task statuses:** the owner lane reads the run's task statuses (one `get_statuses` per run) and each owner's `do_not_complete` from the task corpus. When the statuses are unavailable the owner lane is skipped (breadcrumb: `references/cli-invocation.md` §4.1) and the structural kinds still run; `--require-tasks-db` turns that into an exit-255 refusal.
 - **No jcodemunch**, and `--task` is ignored (§6).
 
+### PVAC — notes
+
+PVAC (`--pattern PVAC`) is the INV-PD-2 gate of `docs/prds/v0_6/result-field-vacuity-closure.md` (contract C4′): every field of a `.ri`-declared result structure a Rust producer builds is populated, declared degraded with a reason, or allowlisted to a live owning task, and a field written but not declared is carried by a C1′-2 `UndeclaredWrite` registry entry with a live owner. It reads every C1′ `FieldDispositionDeclaration` and `UndeclaredWrite` const literal in the declaration scope PDROP reads (tracked `crates/*/src/**/*.rs` outside `crates/reify-audit/`, outside the test paths and outside `#[cfg(test)]` items) against the stdlib `.ri` result structure it names, whose declared fields are its own top-level `param`s. It is **opt-in only**: every kind but `allowlist-entry` and `undeclared-write` is High, and the exit code is the High count. A finding's `kind` field names its kind, which the rendered summary shows as its prefix:
+
+- `field-in-no-set:` (High, C4′ a) — a structure field no set of the declaration names; at the declaration's header line, citing the structure def.
+- `field-not-on-structure:` (High, C4′ b) — a listed field the structure does not declare; at the entry's line.
+- `sets-overlap:` (High, C4′ d) — one field in two of `populated` / `degraded` / `allowlisted`, or twice in one; at the header line.
+- `owner-terminal:` / `owner-parked:` / `owner-absent:` (High, C4′ c) — an `allowlisted` owner, or a `degraded` entry's `upgrade` task, that is done or cancelled, non-terminal but `do_not_complete`, or not in the census; at the entry's line.
+- `allowlist-entry:` (Low, logged) — an allowlisted field whose owner is live, or whose liveness was not checked (no census); the detail names `Structure.field` and `#owner`. These Lows ARE the field allowlist: there is no second ledger (D8). A live `upgrade` cite emits nothing, since a degraded field is honest already.
+- `undeclared-write:` (Low, logged, C4′ b′) — an admitted C1′-2 registry entry, owner live or unchecked, naming `Structure.field` and `#owner`. `undeclared-write-unowned:` (High) — its owner is terminal, parked or absent. `undeclared-write-stale:` (High) — the structure now declares the field, so the entry must go. PVAC infers no writes from source text: a write with no registry entry is the per-builder `key_set_parity` tests' to catch.
+- `reason-malformed:` (High) — a degraded reason that is not one brace-free line.
+- `structure-not-in-stdlib:` (High) — a declaration or registry entry naming a structure the stdlib does not define.
+- `declaration-unreadable:` (High) — a literal outside the grammar PVAC reads (a non-literal field, a missing or unknown field, a non-literal owner).
+- `declaration-duplicated:` (High) — a second readable declaration of one (producer, structure) pair; at its header line, citing the first. Two producers of one structure each declare it, and read clean.
+- `input-unreadable:` (High) — a stdlib file or a declaration-scope `.rs` file that cannot be read or parsed. An `@optimized` annotation the census cannot read is PDROP's, not PVAC's.
+- `scan-vacuous:` (High, run-level, C4′ e) — the scan read no declaration or no stdlib structure, so it checked nothing and is never a clean result; check `--project-root`.
+
+- **Scan line:** after the summary, stdout carries `reify-audit: PVAC scan: declarations=N producers=N structures=N allowlisted=N undeclared-writes=N stdlib-structures=N`. The merge gate `tests/infra/test_reify_audit_pvac.sh` holds the live tree at exit 0 and asserts that line's counts against the Low lines it lists.
+- **No ledger:** the allowlist and registry live in the declarations themselves (D8): no baseline file and no generator.
+- **Task statuses:** the owner lane reads the run's task statuses (one `get_statuses` per run) and each owner's `do_not_complete` from the task corpus. When the statuses are unavailable the allowlist and registry Lows are still listed, each saying liveness was not checked, no owner High fires (breadcrumb: `references/cli-invocation.md` §4.1), and the structural kinds still run; `--require-tasks-db` turns that into an exit-255 refusal.
+- **No jcodemunch**, and `--task` is ignored (§6).
+
 ---
 
 ## §5 Markdown format (`--format markdown`)
@@ -235,6 +258,7 @@ Slice-2 deeper rendering (per-finding evidence expansion, links to task URLs) is
 | `--task` with POLDCORE | No narrowing: the holder's state and the list fault are not per task, so the whole loaded task corpus is checked |
 | `--task` with PSPEC | No narrowing: findings are keyed by fixture, spec, waiver or baseline path, so the whole suite is checked |
 | `--task` with PDROP | No narrowing: findings are keyed by the declaration, stdlib or ledger path, so every declaration and stdlib target is checked |
+| `--task` with PVAC | No narrowing: findings are keyed by the declaration, registry or stdlib path, so every declaration and registry entry is checked |
 | `--format markdown` | Adds markdown output to **any** of the above |
 
 **`--pre-done` is NOT composable from the skill.** It is reserved exclusively for the dark-factory D-1 pre-done hook (`REIFY_AUDIT_PREDONE_CMD`). The skill never passes `--pre-done` to the CLI. If a user asks to simulate a pre-done check, use `--task <id> --pattern P5 --no-jcodemunch` instead, which runs P5 in periodic-sweep (not blocking) mode and, like the hook, never connects. Without `--no-jcodemunch` the run dials jcodemunch for P5's H2 pass, and a port that accepts but never replies costs the client's HTTP timeout (`HTTP_TIMEOUT_SECS` in `jcodemunch_client.rs`, 60 s) before H2 is skipped.

@@ -29,6 +29,9 @@
 //!   run each of them is skipped with a breadcrumb instead.
 //!   `PDROP` is the INV-PD-1 param-drop gate — opt-in only, High, and reads
 //!   task statuses for its owner-liveness lane.
+//!   `PVAC` is the INV-PD-2 result-field vacuity gate — opt-in only, High, and
+//!   reads task statuses for its owner-liveness lane; its stdout summary ends
+//!   with one `reify-audit: PVAC scan: <label>=<count> …` line.
 //!
 //! ## Output
 //!
@@ -79,7 +82,8 @@ use std::path::{Path, PathBuf};
 
 use self::args::{Args, TaskSource, parse_args, print_usage};
 use self::detectors::{RunSet, status_reading_tokens};
-use self::dispatch::{dispatch, pre_done, tasks_db_refusal};
+use self::detectors::ScanReport;
+use self::dispatch::{Dispatched, dispatch, pre_done, tasks_db_refusal};
 use self::seams::{GitSeam, JcodemunchSeam, RunGit, Seams, TaskSeam, write_line};
 use crate::{
     AuditContext, Finding, PreDonePosture, Severity, TaskMetadata,
@@ -275,7 +279,10 @@ fn audit(
     // findings array is serialized, like the fast path.
     let dispatched = if args.pre_done {
         let task_id = args.task_id.as_deref().expect("pre_done requires task_id");
-        pre_done(&ctx, task_id, args.require_tasks_db, stderr)
+        pre_done(&ctx, task_id, args.require_tasks_db, stderr).map(|findings| Dispatched {
+            findings,
+            scans: Vec::new(),
+        })
     } else {
         dispatch(
             args.run_set.detectors(),
@@ -285,15 +292,15 @@ fn audit(
             stderr,
         )
     };
-    let findings = match dispatched {
-        Ok(findings) => findings,
+    let dispatched = match dispatched {
+        Ok(dispatched) => dispatched,
         Err(refusal) => {
             write_line(stderr, "stderr", format_args!("reify-audit: {refusal}"));
             return Err(ExitClass::StatusesUnavailable);
         }
     };
 
-    Ok(emit(&findings, stdout, stderr))
+    Ok(emit(&dispatched.findings, &dispatched.scans, stdout, stderr))
 }
 
 /// Refuse a flag combination that has no meaning, before any input is read.
@@ -402,8 +409,13 @@ fn load_task_corpus(
 }
 
 /// Emit a completed run: the findings JSON array on stderr, then the summary
-/// on stdout.
-fn emit(findings: &[Finding], stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitClass {
+/// on stdout, then one stdout scan line per row that reported its scan.
+fn emit(
+    findings: &[Finding],
+    scans: &[(&'static str, ScanReport)],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitClass {
     // If serialization fails, return SetupError rather than falling through
     // with a misleading finding-count exit code.
     let serialized = serde_json::to_writer_pretty(&mut *stderr, findings);
@@ -420,8 +432,21 @@ fn emit(findings: &[Finding], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
 
     // Emit human-readable summary on stdout.
     print_summary(findings, stdout);
+    for (token, scan) in scans {
+        write_line(stdout, "stdout", scan_line(token, scan));
+    }
 
     ExitClass::audited(findings)
+}
+
+/// The stdout line for one row's scan report: `reify-audit: <TOKEN> scan:`
+/// and each count as `label=count`, in the report's order.
+fn scan_line(token: &str, scan: &ScanReport) -> String {
+    let counts: Vec<String> = scan
+        .iter()
+        .map(|(label, count)| format!("{label}={count}"))
+        .collect();
+    format!("reify-audit: {token} scan: {}", counts.join(" "))
 }
 
 // -----------------------------------------------------------------------

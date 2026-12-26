@@ -216,12 +216,15 @@ fn a_clean_tree_exits_zero_listing_its_allowlist_and_its_scan() {
     assert_eq!(output.status.code(), Some(0), "{findings:#?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    let allowlist = stdout_lines_with(&stdout, "allowlist-entry");
+    // Each needle is the kind's summary prefix, `<kind>: `: the bare token
+    // `undeclared-write` is also a prefix of the scan line's
+    // `undeclared-writes=` label.
+    let allowlist = stdout_lines_with(&stdout, "allowlist-entry: ");
     assert_eq!(allowlist.len(), 1, "stdout:\n{stdout}");
     for name in ["[Low] PVac", "Res.c", "#1"] {
         assert!(allowlist[0].contains(name), "{name:?}: {allowlist:?}");
     }
-    let registry = stdout_lines_with(&stdout, "undeclared-write");
+    let registry = stdout_lines_with(&stdout, "undeclared-write: ");
     assert_eq!(registry.len(), 1, "stdout:\n{stdout}");
     for name in ["[Low] PVac", "Res.extra", "#3"] {
         assert!(registry[0].contains(name), "{name:?}: {registry:?}");
