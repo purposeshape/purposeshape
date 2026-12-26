@@ -1,6 +1,32 @@
 # Result-field vacuity closure: a declared result field is populated, degraded-with-reason, or owned
 
-**Milestone:** v0_6 · **Status:** active (gap-fill 2026-10-16: §7 degenerate-builder row; β #7100) · **Date:** 2026-08-31 · **Approach:** B + H (contract + two-way boundary tests)
+**Milestone:** v0_6 · **Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #7099, β #7100, δ #7101, γ #7102, ε #7103; the ζ discharge filed the owners #7097, #7098 and rewrote #7012 (none is a leaf of this PRD; each is expected to outlive it). Close leaf η #7105. · **Date:** 2026-08-31 · **Shipped-status recorded:** 2026-12-26 · **Approach:** B + H (contract + two-way boundary tests)
+
+**The body below is the AS-AUTHORED design record, with in-place amendments.** The measured censuses
+(§2), the sketch and boundary-test sketch (§3, §5), the pre-conditions and cross-PRD table (§8, §9),
+the decomposition plan's observable-signal and prerequisite columns (§10) and the open-question
+discussion (§12) are dated 2026-08-31 pre-implementation measurements (plus leaf-time amendments),
+retained as provenance for why the decomposition was shaped as it was. Their present-tense gap
+descriptions (`placeholder_part()` as the only `.part` producer, "no detector", "no declaration
+mechanism", undeclared files in the ~22-file family) describe the codebase **before this PRD's own
+leaves closed those gaps** — the PRD succeeding is what made them false. They are not current
+statements of fact, and their code anchors have drifted. **Do not "refresh" the as-authored half**;
+it is a snapshot.
+
+**Which half of this document is live.**
+
+- **LIVE — maintained, must stay true:** §1 (the guarantee), §4 (the contract C1′–C4′, which is what
+  INV-PD-2 in `docs/legibility/design-invariants.md` defers to), §6 (resolved design decisions), and
+  §7 (the disposition table, whose allowlist rows name owners that PVAC checks for liveness — a
+  dead owner must be re-pointed here and in the producer's declaration, not left).
+- **AS-AUTHORED RECORD — §2, §3, §5, §8, §9, §10, §12** and the gap-fill amendments, as described
+  above. §10's leaf rows record *which task owns a leaf*; resolve status from the task record.
+- **Enforcement lives elsewhere.** The gate is `reify-audit --pattern PVAC`
+  (`tests/infra/test_reify_audit_pvac.sh`); the invariant and its census row are in
+  `docs/legibility/design-invariants.md`.
+
+**Leaf rows cite task IDs, never task status.** Status is queryable from the task record and would
+rot here; the ID is immutable.
 
 **Code anchors** verified against main `90e27653bb` (2026-08-31). Main moves fast — cite-by-symbol; re-locate lines at implementation time.
 
