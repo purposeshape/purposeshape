@@ -4,7 +4,6 @@
 //! `geometry_modify.rs` runs for `ModifyKind::CASES` in
 //! `single_geom_target_kinds_cases_table_unique_variant_set`.
 
-use super::primitive::PRIMITIVE_COMPILERS;
 use super::profile::PROFILE_COMPILERS;
 use super::curve::CURVE_COMPILERS;
 use super::transform::TRANSFORM_COMPILERS;
@@ -29,11 +28,6 @@ macro_rules! assert_dispatch_table_keys_unique {
             <$kind>::VARIANT_COUNT,
         );
     }};
-}
-
-#[test]
-fn primitive_compilers_keys_are_unique() {
-    assert_dispatch_table_keys_unique!(PRIMITIVE_COMPILERS, reify_compiler::PrimitiveKind);
 }
 
 #[test]

@@ -182,9 +182,9 @@ pub(crate) fn compile_geometry_op_in(
     };
 
     match op {
-        CompiledGeometryOp::Primitive { kind, args } => primitive::lookup_primitive(*kind)
-            .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-            (kind, args, env, diagnostics),
+        CompiledGeometryOp::Primitive { kind, args } => {
+            primitive::compile_primitive(kind, args, env, diagnostics)
+        }
         CompiledGeometryOp::Boolean { op, left, right } => {
             // Fail-fast: `?` on `left` short-circuits before `right` is resolved,
             // so at most one "unresolvable GeomRef::Step" Error surfaces per
