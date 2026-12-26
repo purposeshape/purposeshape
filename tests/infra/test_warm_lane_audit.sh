@@ -324,8 +324,9 @@ make_lane_state_shaped() {
 make_lane_state() { make_lane_state_shaped indented "$@"; }
 
 # make_lane_state_raw <mount> <lane> <text>
-# Writes arbitrary bytes to <mount>/.lane-state/<lane>.json -- the corrupt- and
-# compact-record cases, which by construction cannot go through make_lane_state.
+# Writes arbitrary bytes to <mount>/.lane-state/<lane>.json -- the corrupt
+# records and the hand-written key orders, types and characters (Blocks X and
+# Y), which by construction cannot go through make_lane_state.
 make_lane_state_raw() {
     local mount="$1" lane="$2" text="$3"
     local state_dir="$mount/.lane-state"
@@ -1072,23 +1073,50 @@ echo "--- Block L: assigned= from the .lane-state record ---"
 L_MOUNT="$(mktemp -d /tmp/test-warm-lane-audit-l-XXXXXX)"
 _TMPDIRS+=("$L_MOUNT")
 
-# lane:raw-record-state:expected-column:expected-unknown-cause. The raw states
-# are exactly dark-factory's LaneState enum (lane_lifecycle.py: seed/registered/
-# assigned/in_use/released/quarantined) plus the three unresolvable cases. The
-# cause field is `-` for a resolvable record, and otherwise the A5 cause the
-# stderr warning must name -- the three UNKNOWN lanes are UNKNOWN for three
-# DIFFERENT reasons, and a warning that cannot tell them apart sends triage
-# after a missing file that is sitting right there.
+# lane:raw-record-state:expected-column:expected-unknown-cause. The LaneState
+# rows come from the vendored golden lane-states.json, so dark-factory's enum
+# is the one source of which states exist. L_STATE_COLUMN is this suite's own
+# expectation of the column each state lands in, independent of the audit's
+# mapping case in _read_lane_assignment. After them come the three unresolvable
+# cases and a compact record. The cause field is `-` for a resolvable record,
+# and otherwise the A5 cause the stderr warning must name -- the three UNKNOWN
+# lanes are UNKNOWN for three DIFFERENT reasons, and a warning that cannot tell
+# them apart sends triage after a missing file that is sitting right there.
 #
 # The cause is LAST because `unrecognized-state:wat` itself contains the
 # delimiter: `read` assigns the unsplit remainder to its final variable.
-L_CASES=(
-    "_lane-assigned:assigned:ASSIGNED:-"
-    "_lane-inuse:in_use:ASSIGNED:-"
-    "_lane-released:released:RELEASED:-"
-    "_lane-seed:seed:RELEASED:-"
-    "_lane-registered:registered:RELEASED:-"
-    "_lane-quarantined:quarantined:QUARANTINED:-"
+#
+# A plain assignment, never a process substitution, so a builder that cannot
+# list the golden aborts the suite under `set -e`.
+L_GOLDEN_STATES_TEXT="$(python3 -I "$GOLDEN_FIXTURES" lane-states "$GOLDEN_DIR/lane-states.json")"
+L_GOLDEN_STATES=()
+if [ -n "$L_GOLDEN_STATES_TEXT" ]; then
+    mapfile -t L_GOLDEN_STATES <<< "$L_GOLDEN_STATES_TEXT"
+fi
+declare -A L_STATE_COLUMN=(
+    [assigned]=ASSIGNED
+    [in_use]=ASSIGNED
+    [released]=RELEASED
+    [seed]=RELEASED
+    [registered]=RELEASED
+    [quarantined]=QUARANTINED
+)
+
+# _l_state_column STATE — STATE's expected column, or NO_EXPECTED_COLUMN.
+# An empty STATE is never looked up: bash refuses an empty associative key.
+_l_state_column() {
+    if [ -n "$1" ] && [ -n "${L_STATE_COLUMN[$1]+set}" ]; then
+        printf '%s' "${L_STATE_COLUMN[$1]}"
+    else
+        printf 'NO_EXPECTED_COLUMN'
+    fi
+}
+
+L_CASES=()
+for l_state in "${L_GOLDEN_STATES[@]+"${L_GOLDEN_STATES[@]}"}"; do
+    L_CASES+=("_lane-${l_state//_/}:$l_state:$(_l_state_column "$l_state"):-")
+done
+L_CASES+=(
     "_lane-norecord::UNKNOWN:no-readable-record"
     "_lane-corrupt:CORRUPT:UNKNOWN:unparseable-record"
     "_lane-badstate:wat:UNKNOWN:unrecognized-state:wat"
@@ -1101,13 +1129,50 @@ for l_case in "${L_CASES[@]}"; do
     case "$l_state" in
         "")        : ;;  # no record at all
         CORRUPT)   make_lane_state_raw "$L_MOUNT" "$l_lane" 'not json{' ;;
-        # A compact, single-line record: the reader must not depend on the
-        # producer's current indent=2 pretty-printing.
-        COMPACT)   make_lane_state_raw "$L_MOUNT" "$l_lane" \
-                       '{"state":"assigned","task_id":"7001","title":null,"branch":null,"seeded_from_sha":null,"updated_at":"2026-07-26T12:43:10.704531+00:00"}' ;;
+        # The golden lane-state re-rendered without whitespace: the reader
+        # must not depend on any record's layout.
+        COMPACT)   make_lane_state_shaped compact "$L_MOUNT" "$l_lane" assigned 7001 ;;
         *)         make_lane_state "$L_MOUNT" "$l_lane" "$l_state" ;;
     esac
 done
+
+# L0a/L0b: the golden's LaneStates and L_STATE_COLUMN's keys are the same set.
+# L0a reds, naming the state, when dark-factory adds a LaneState; L0b reds when
+# one is retired, and also when the golden list is empty, which would leave
+# every per-state loop below with nothing to check.
+_l0a_unmapped() {
+    local l_s
+    local -a l_off=()
+    for l_s in "${L_GOLDEN_STATES[@]+"${L_GOLDEN_STATES[@]}"}"; do
+        if [ "$(_l_state_column "$l_s")" = NO_EXPECTED_COLUMN ]; then
+            l_off+=("$l_s")
+        fi
+    done
+    [ "${#l_off[@]}" -eq 0 ] && return 0
+    printf "dark-factory added a LaneState: extend the audit's mapping case in _read_lane_assignment and L_STATE_COLUMN. Unmapped: %s\n" "${l_off[*]}"
+    return 1
+}
+_l0b_retired() {
+    local l_k l_s l_found
+    local -a l_off=()
+    for l_k in "${!L_STATE_COLUMN[@]}"; do
+        l_found=0
+        for l_s in "${L_GOLDEN_STATES[@]+"${L_GOLDEN_STATES[@]}"}"; do
+            if [ "$l_s" = "$l_k" ]; then
+                l_found=1
+            fi
+        done
+        if [ "$l_found" -eq 0 ]; then
+            l_off+=("$l_k")
+        fi
+    done
+    [ "${#l_off[@]}" -eq 0 ] && return 0
+    printf 'L_STATE_COLUMN keys that are not golden LaneStates (remove a retired state from both): %s\n' \
+        "$(printf '%s\n' "${l_off[@]}" | sort | tr '\n' ' ')"
+    return 1
+}
+assert "L0a: every golden LaneState has an expected column in L_STATE_COLUMN" _l0a_unmapped
+assert "L0b: every L_STATE_COLUMN key is a golden LaneState" _l0b_retired
 
 # Every aggregate below is DERIVED from L_CASES, never typed: no lane in this
 # block is live, so the four-way partition collapses onto the assigned column
