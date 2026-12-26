@@ -25,7 +25,9 @@
 #         below) asks each lane preflight output's owning script for its
 #         `--check`, and the execute-mode sections run only when both are
 #         ready, so every nested verify hits the up-to-date fast-path. The
-#         suite never generates: the verify gate's preflight already has.
+#         suite never generates: every verify plan that runs an infra member
+#         makes both outputs first, in scripts/reify_verify/build.py
+#         STATIC_GATES.
 #     (b) an empty REIFY_SLOT_EVENT_LOG (both nested runs exiting before ever
 #         acquiring the slot) fed an empty operand into Section A's raw
 #         `test -ge` causal check, surfacing as "integer expression expected"
@@ -278,10 +280,11 @@ assert_marker() {
 # Lane preflight readiness gate
 # ===========================================================================
 # require_lane_preflight_outputs <root>
-# The nested verify.sh runs below read two gitignored lane outputs that the
-# verify gate's preflight makes before any infra suite runs: the generated
-# tree-sitter-reify/src/ (scripts/tree-sitter-generate.sh) and the GUI
-# sidecar placeholder (scripts/ensure-gui-sidecar-placeholder.sh). This gate
+# The nested verify.sh runs below read two gitignored lane outputs: the
+# generated tree-sitter-reify/src/ (scripts/tree-sitter-generate.sh) and the
+# GUI sidecar placeholder (scripts/ensure-gui-sidecar-placeholder.sh). Every
+# verify plan that runs an infra member makes both first, in
+# scripts/reify_verify/build.py STATIC_GATES. This gate
 # asks each owning script's read-only `--check` and never makes either output,
 # because this suite shares the lane with other run_all members. Sets the
 # GLOBAL _LANE_READY to "1" (rc 0), or to "0" (rc 1) with one stderr line
@@ -305,7 +308,7 @@ require_lane_preflight_outputs() {
     _LANE_READY=0
     local _list
     _list="$(printf '%s; ' "${_missing[@]}")"
-    echo "require_lane_preflight_outputs: lane preflight outputs under '$_root' are not ready: ${_list%; }. The verify gate's preflight runs both scripts before the infra suites; this suite never makes the outputs itself, because it shares the lane with other run_all members." >&2
+    echo "require_lane_preflight_outputs: lane preflight outputs under '$_root' are not ready: ${_list%; }. Every verify plan that runs an infra member runs both scripts first, in scripts/reify_verify/build.py STATIC_GATES (pinned by tests/infra/test_verify_plan_cases.py TestInfraAfterPreflight); this suite never makes the outputs itself, because it shares the lane with other run_all members." >&2
     return 1
 }
 
@@ -1226,8 +1229,9 @@ assert "apply_hermetic_env: exports PYTHONDONTWRITEBYTECODE=1 (got '${_HE_NO_BYT
 # verify.sh: those runs read the lane's generated tree-sitter-reify/src/ (and
 # must hit tree-sitter-generate.sh's up-to-date fast path, which needs no
 # CLI) and the GUI sidecar placeholder the gui-feature pass builds against.
-# Inside the verify gate both already exist, because its preflight makes them
-# before the infra suites. Sections A/B/C/F1/H gate on _LANE_READY; on a lane
+# Inside the verify gate both already exist: every verify plan that runs an
+# infra member makes them first, in scripts/reify_verify/build.py
+# STATIC_GATES. Sections A/B/C/F1/H gate on _LANE_READY; on a lane
 # that is not ready each FAILs loudly through its SKIPPED assert instead of
 # cascading. Grep this suite's log for "lane-ready" or "SKIPPED: the lane's
 # preflight" before suspecting the semaphore mechanism itself.
