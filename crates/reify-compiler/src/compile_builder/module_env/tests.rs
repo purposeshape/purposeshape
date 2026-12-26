@@ -164,7 +164,12 @@ fn type_names_map_names_to_def_refs() {
     // Each value is the winning definition's own stamp.
     let parts_s = f.parts.templates.iter().find(|t| t.name == "S").unwrap();
     assert_eq!(type_names.structure("S"), Some(&parts_s.def_ref()));
-    let parts_len = f.parts.type_aliases.iter().find(|a| a.name == "Len").unwrap();
+    let parts_len = f
+        .parts
+        .type_aliases
+        .iter()
+        .find(|a| a.name == "Len")
+        .unwrap();
     assert_eq!(type_names.alias("Len"), Some(&parts_len.def_ref()));
 
     // No template is named `Own` or `Shade`, so both user enums shadow.
@@ -178,10 +183,7 @@ fn type_names_map_names_to_def_refs() {
 #[test]
 fn type_names_follow_todays_order_rules() {
     let f = Fixture::new();
-    let env = ModuleEnv::of(
-        OwnDefinitions::compiled(&f.main),
-        &[&f.std_lo, &f.parts],
-    );
+    let env = ModuleEnv::of(OwnDefinitions::compiled(&f.main), &[&f.std_lo, &f.parts]);
     let type_names = env.type_names();
     assert_eq!(
         type_names.structure("S"),
@@ -250,7 +252,10 @@ fn unit_registry_resolves_a_tier_unit() {
     let env = f.main_env();
     let qq = env.units().lookup("qq").expect("std.lo's qq");
     assert_eq!(qq.factor, 0.5);
-    assert_eq!(qq.source_module.as_deref(), Some(f.std_lo.path.to_string().as_str()));
+    assert_eq!(
+        qq.source_module.as_deref(),
+        Some(f.std_lo.path.to_string().as_str())
+    );
 }
 
 /// (f) Two envs over one module bind the same definitions, and building one
@@ -273,7 +278,10 @@ fn an_env_is_a_pure_function_of_its_inputs() {
             second.enums().bound().get(name).unwrap()
         ));
     }
-    assert!(std::ptr::eq(first.ctor_view()["S"], second.ctor_view()["S"]));
+    assert!(std::ptr::eq(
+        first.ctor_view()["S"],
+        second.ctor_view()["S"]
+    ));
     let _ = (
         first.type_names(),
         first.functions(),
@@ -298,7 +306,10 @@ fn a_tier_env_binds_only_the_tier() {
     let env = ModuleEnv::of(OwnDefinitions::none(&f.main.path), &f.tier());
 
     assert!(env.enums().bound().get("Own").is_none());
-    assert_eq!(env.enums().bound().get("Shade").unwrap().module, f.parts.path);
+    assert_eq!(
+        env.enums().bound().get("Shade").unwrap().module,
+        f.parts.path
+    );
     let functions: HashSet<&str> = env
         .functions()
         .winners()

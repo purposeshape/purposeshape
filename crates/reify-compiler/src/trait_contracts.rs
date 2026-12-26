@@ -62,6 +62,12 @@ impl TraitContracts {
         contracts
     }
 
+    /// The traits this holds a contract for.
+    #[cfg(test)]
+    pub(crate) fn trait_names(&self) -> impl Iterator<Item = &str> {
+        self.members.keys().map(String::as_str)
+    }
+
     /// Fill `scope` as [`Self::apply_calls`] and [`Self::apply_bounds`] do,
     /// moving the contracts into it rather than copying them, for a scope
     /// built with its own contracts.
