@@ -70,7 +70,7 @@ use crate::compute_targets::stdlib_inputs::{
     FaceSupportSpec, InputDecodeError, MechanismModalOptions, ModalOptions, PartitionedSupports,
     Target, check_honored_set, partition_supports, positional, read_direction, read_list,
     read_positional, required_direction, required_field, required_value, structure_fields,
-    support_structure_name,
+    support_structure_name, with_honored_set_warnings,
 };
 use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
@@ -1452,12 +1452,41 @@ pub(crate) fn run_modal_analysis(
         Err(err) => return ModalTrampolineRun::decode_failed(err),
     };
     // INV-PD-1 C2/C3 after the decode, so a malformed option still reports as
-    // malformed; its warnings join the input-interpretation notes below.
+    // malformed. Its not-applicable warnings lead every outcome after the
+    // check, Completed or Failed, attached once here as the other declared
+    // trampolines attach theirs.
     let honored_set_warnings =
         match check_honored_set(&value_inputs[4], &FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET) {
             Ok(warnings) => warnings,
             Err(err) => return ModalTrampolineRun::decode_failed(err),
         };
+    let ModalTrampolineRun {
+        outcome,
+        reused_assembly,
+    } = solve_checked_modal_analysis(
+        value_inputs,
+        density,
+        options,
+        prior_warm_state,
+        cancellation,
+    );
+    ModalTrampolineRun {
+        outcome: with_honored_set_warnings(outcome, honored_set_warnings),
+        reused_assembly,
+    }
+}
+
+/// [`run_modal_analysis`] once the density guard has passed and its
+/// `ModalOptions` has decoded and passed the INV-PD-1 check: the damping
+/// plan, the mesh and supports, the cached or fresh `(K, M)` assembly and the
+/// eigensolve.
+fn solve_checked_modal_analysis(
+    value_inputs: &[Value],
+    density: f64,
+    options: ModalOptions,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ModalTrampolineRun {
     let (plan, damping_diagnostics) = match plan_modal_damping(&options.damping, &value_inputs[0]) {
         Ok(planned) => planned,
         Err(outcome) => {
@@ -1631,17 +1660,17 @@ pub(crate) fn run_modal_analysis(
 
     // BC-realization notes FIRST, then the damping plan's, then the solve's own:
     // an author reading a `W_ModalRigidBodyMode` warning wants the realization
-    // that produced it above the warning, not below. The INV-PD-1 not-applicable
-    // warnings and the damping notes sit between them because they describe the
-    // same INPUT-interpretation stage as the BC realization (what the trampoline
-    // made of the options you wrote), whereas `core.diagnostics` reports what the
-    // SOLVE then found. Ordering is deterministic by construction — all are
-    // plain appends, none depends on iteration order.
+    // that produced it above the warning, not below. The damping notes sit
+    // between them because they describe the same INPUT-interpretation stage as
+    // the BC realization (what the trampoline made of the options you wrote),
+    // whereas `core.diagnostics` reports what the SOLVE then found. Ordering is
+    // deterministic by construction — all three are plain appends, none depends
+    // on iteration order.
     // The grid cap Warning, when the ceiling bound, leads them all: it says
-    // what mesh the realization ran on.
+    // what mesh the realization ran on. Only the INV-PD-1 warnings come before
+    // it, led onto the outcome by `run_modal_analysis`.
     let mut diagnostics = grid_diagnostics;
     diagnostics.extend(bc_diagnostics);
-    diagnostics.extend(honored_set_warnings);
     diagnostics.extend(damping_diagnostics);
     diagnostics.extend(core.diagnostics);
 
