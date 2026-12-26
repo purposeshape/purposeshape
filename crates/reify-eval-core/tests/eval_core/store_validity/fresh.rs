@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use reify_eval_core::{Core, OutsideFailure, Path, Store};
 
-use super::family::{Family, Kernel, State, shown};
+use super::family::{Family, Resource, State, shown};
 use super::probe::{Probed, Told, asked_in_turn};
 use crate::sequences::seen::Seen;
 
@@ -63,17 +63,17 @@ impl<'a> FreshAnswers<'a> {
 
 /// Fails if a core on an empty store answers any of `paths`, as `alone`
 /// tells it, pending for want of a resource: the family needs the
-/// resource a `Kernel` variant names, and without it would hold failure
+/// resource a `Resource` variant names, and without it would hold failure
 /// against failure.
 fn refuse_a_missing_resource(family: &Family, paths: &[&Path], alone: &[Told]) {
     for (path, told) in paths.iter().zip(alone) {
         if let Some(resource) = missing_resource(told) {
-            let needed = match Kernel::giving(resource) {
-                Some(kernel) => format!(
-                    "the {} (Family::kernel: Kernel::{kernel:?})",
-                    kernel.named()
+            let needed = match Resource::giving(resource) {
+                Some(giving) => format!(
+                    "the {} (Family::resource: Resource::{giving:?})",
+                    giving.named()
                 ),
-                None => "a resource no Family::kernel gives".to_owned(),
+                None => "a resource no Family::resource gives".to_owned(),
             };
             panic!(
                 "{}: a core on an empty store answers {} pending for want of the resource \

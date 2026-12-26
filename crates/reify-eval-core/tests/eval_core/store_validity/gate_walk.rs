@@ -5,7 +5,7 @@
 
 use reify_eval_core::{Builder, Core, Kind, Store};
 
-use super::family::{Family, Holds, Kernel};
+use super::family::{Family, Holds, Resource};
 use super::fresh;
 use super::inheriting;
 use super::walk::walk;
@@ -77,12 +77,12 @@ impl Compared {
 
 /// A core with the kinds `compared` names, the probe and its log's
 /// reader, the scope whose run declares a child, slow and the engine
-/// cell, on `store`, with the resource `kernel` names: the toy kernel,
+/// cell, on `store`, carrying the resource `resource` names: the toy kernel,
 /// which slow's last step needs, or the versioned engine at the version
 /// `compared` names, which an engine cell's section needs. A core with a
 /// resource starts a thread of its own and stops and joins it when
 /// dropped. No family holds a shape.
-fn core_with(compared: Compared, kernel: Kernel, store: Store) -> Core {
+fn core_with(compared: Compared, resource: Resource, store: Store) -> Core {
     let builder = toy::with_every_kind_but(toy::Cell::ID, compared.cell())
         .kind::<Probe>()
         .and_then(|builder| builder.kind::<DependedReads>())
@@ -91,20 +91,20 @@ fn core_with(compared: Compared, kernel: Kernel, store: Store) -> Core {
         .and_then(|builder| builder.kind::<EngineCell>())
         .expect("kind ids are distinct")
         .on_store(store);
-    match kernel {
-        Kernel::Toy => toy::ungated(builder, &toy::Watch::default()),
-        Kernel::Versioned => {
+    match resource {
+        Resource::Toy => toy::ungated(builder, &toy::Watch::default()),
+        Resource::Versioned => {
             let mut core = builder.build();
             versioned::add_versioned(&mut core, compared.engine_version());
             core
         }
-        Kernel::Absent => builder.build(),
+        Resource::Absent => builder.build(),
     }
 }
 
 /// `core_with` the sessions' kinds.
-fn toy_core(kernel: Kernel, store: Store) -> Core {
-    core_with(Compared::SameKinds, kernel, store)
+fn toy_core(resource: Resource, store: Store) -> Core {
+    core_with(Compared::SameKinds, resource, store)
 }
 
 /// The counts of solves: all of them, and the one that needs two places.
@@ -163,15 +163,15 @@ pub fn walked_across_an_engine_bump(family: &Family, extent: &Extent) {
 /// own and stops and joins it when dropped, which is what once made the
 /// wider walk overrun its ceiling; the oracle (`fresh.rs`) refuses the
 /// other way round.
-fn refuse_a_needless_kernel(family: &Family) {
-    let without_the_kernel = |store| toy_core(Kernel::Absent, store);
-    let kernel = family.kernel;
-    if kernel != Kernel::Absent && !fresh::needs_a_resource(family, &without_the_kernel) {
-        let named = kernel.named();
+fn refuse_a_needless_resource(family: &Family) {
+    let without_it = |store| toy_core(Resource::Absent, store);
+    let resource = family.resource;
+    if resource != Resource::Absent && !fresh::needs_a_resource(family, &without_it) {
+        let named = resource.named();
         panic!(
-            "{}: declares the {named} (Family::kernel: Kernel::{kernel:?}), but a core without \
-             it answers no compared path of any state pending for want of a resource; the \
-             family needs no {named} (Family::kernel: Kernel::Absent)",
+            "{}: declares the {named} (Family::resource: Resource::{resource:?}), but a core \
+             without it answers no compared path of any state pending for want of a resource; \
+             the family needs no {named} (Family::resource: Resource::Absent)",
             family.name
         );
     }
@@ -181,9 +181,9 @@ fn refuse_a_needless_kernel(family: &Family) {
 /// kind, and the cores compared with them holding the kinds `compared`
 /// names.
 fn walked_on_store(family: &Family, extent: &Extent, compared: Compared) {
-    refuse_a_needless_kernel(family);
-    let make_session_core = |store| toy_core(family.kernel, store);
-    let make_core = |store| core_with(compared, family.kernel, store);
+    refuse_a_needless_resource(family);
+    let make_session_core = |store| toy_core(family.resource, store);
+    let make_core = |store| core_with(compared, family.resource, store);
     let walked = format!("{}{}", family.name, compared.setting());
     let reached = walk(family, &make_session_core, &make_core, extent.longest)
         .unwrap_or_else(|mismatch| panic!("{walked}: {mismatch}"));
@@ -220,7 +220,7 @@ fn is_as_inheriting_expects(unreached: &[&str], holds: Holds) -> bool {
 /// Walks `family` with each request left live until the next, failing on
 /// a mismatch or on a count the walk should have reached and did not.
 fn walked_inheriting(family: &Family, longest: u32) {
-    let make_core = |store| toy_core(family.kernel, store);
+    let make_core = |store| toy_core(family.resource, store);
     let setting = "each request left live until the next";
     let reached = inheriting::walk(family, &make_core, longest)
         .unwrap_or_else(|mismatch| panic!("with {setting}: {mismatch}"));

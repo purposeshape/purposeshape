@@ -27,7 +27,7 @@ use super::families::{
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
 };
-use super::family::{Family, Kernel};
+use super::family::{Family, Resource};
 use super::gate_walk::{
     Extent, walked, walked_across_a_version_bump, walked_across_an_engine_bump,
 };
@@ -179,7 +179,7 @@ fn a_cell_over_a_slow_node_is_found_only_where_a_fresh_run_gives_it() {
 fn a_family_with_a_slow_node_walked_without_the_toy_kernel_is_refused() {
     walked(
         &Family {
-            kernel: Kernel::Absent,
+            resource: Resource::Absent,
             ..a_cell_over_a_slow_node()
         },
         &Extent::GATE,
@@ -191,7 +191,7 @@ fn a_family_with_a_slow_node_walked_without_the_toy_kernel_is_refused() {
 fn a_family_with_no_slow_node_walked_on_the_toy_kernel_is_refused() {
     walked(
         &Family {
-            kernel: Kernel::Toy,
+            resource: Resource::Toy,
             ..cells_behind_a_guard()
         },
         &Extent::GATE,

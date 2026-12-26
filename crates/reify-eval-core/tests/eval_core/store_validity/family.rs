@@ -28,7 +28,7 @@ pub struct Family {
     /// The places one source of members is instantiated at, if at several.
     pub places: Vec<Path>,
     pub holds: Holds,
-    pub kernel: Kernel,
+    pub resource: Resource,
 }
 
 /// Which resource a family's cores carry, if any. Only a family with a
@@ -36,7 +36,7 @@ pub struct Family {
 /// it, and only a family with an engine cell that runs its section needs
 /// the versioned engine.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kernel {
+pub enum Resource {
     Absent,
     Toy,
     /// The versioned outside engine of tests/eval_core/versioned.rs
@@ -46,22 +46,22 @@ pub enum Kernel {
     Versioned,
 }
 
-impl Kernel {
+impl Resource {
     /// The resource in words.
     pub fn named(self) -> &'static str {
         match self {
-            Kernel::Absent => "no resource",
-            Kernel::Toy => "toy kernel",
-            Kernel::Versioned => "versioned engine",
+            Resource::Absent => "no resource",
+            Resource::Toy => "toy kernel",
+            Resource::Versioned => "versioned engine",
         }
     }
 
     /// The variant whose cores carry the resource of the type named
     /// `resource`, if one does.
-    pub fn giving(resource: &str) -> Option<Kernel> {
+    pub fn giving(resource: &str) -> Option<Resource> {
         match resource {
-            _ if resource == type_name::<ToyKernel>() => Some(Kernel::Toy),
-            _ if resource == type_name::<Versioned>() => Some(Kernel::Versioned),
+            _ if resource == type_name::<ToyKernel>() => Some(Resource::Toy),
+            _ if resource == type_name::<Versioned>() => Some(Resource::Versioned),
             _ => None,
         }
     }
@@ -199,7 +199,7 @@ fn shown_key(key: &InputKey) -> String {
 }
 
 mod tests {
-    use super::{Family, Holds, Kernel, Varied};
+    use super::{Family, Holds, Resource, Varied};
     use crate::toy;
 
     fn two_by_two() -> Family {
@@ -221,7 +221,7 @@ mod tests {
             never_asked: Vec::new(),
             places: Vec::new(),
             holds: Holds::NoSolve,
-            kernel: Kernel::Absent,
+            resource: Resource::Absent,
         }
     }
 
