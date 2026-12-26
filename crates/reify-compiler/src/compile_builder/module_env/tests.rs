@@ -6,9 +6,15 @@ use std::collections::{BTreeSet, HashSet};
 
 use reify_core::{DefRef, ModulePath};
 
-use super::{ModuleEnv, OwnDefinitions};
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use reify_core::{DiagnosticCode, Severity, SourceSpan};
+
+use super::{ModuleEnv, ModuleEnvs, OwnDefinitions, Unavailable};
 use crate::name_env::Origin;
-use crate::types::{CompiledModule, EntityKind};
+use crate::types::{CompiledModule, EntityKind, Foreign};
 
 fn path(dotted: &str) -> ModulePath {
     ModulePath::from_dotted(dotted).expect("valid dotted path")
@@ -328,4 +334,211 @@ fn a_tier_env_binds_only_the_tier() {
     let over = env.ctor_view_over(&f.main.templates);
     assert!(std::ptr::eq(over["L"], &f.main.templates[0]));
     assert_eq!(over["S"].module, f.parts.path);
+}
+
+// ---- The provider (C-E4) and the Foreign wrapper (C-E6, I4) ----
+
+const DEEP: &str = "\
+pub structure def D { }
+pub enum Depth { Shallow, Far }
+";
+
+const LIB: &str = "\
+pub structure def Wrap { sub d = D() }
+";
+
+/// A two-hop chain: `lib` is compiled against `[deep, std.lo]`, so its
+/// environment needs `deep` as well as `std.lo`.
+struct Chain {
+    deep: CompiledModule,
+    lib: CompiledModule,
+    std_lo: CompiledModule,
+}
+
+impl Chain {
+    fn new() -> Self {
+        let std_lo = compile_at("std.lo", STD_LO, &[]);
+        let deep = compile_at("deep", DEEP, &[]);
+        let lib = compile_at("lib", LIB, &[deep.clone(), std_lo.clone()]);
+        assert_eq!(
+            lib.compiled_against,
+            [deep.path.clone(), std_lo.path.clone()],
+            "NON-VACUITY: lib was compiled against deep and std.lo"
+        );
+        Self { deep, lib, std_lo }
+    }
+}
+
+/// A std fallback holding `std.lo` alone, as `load_stdlib` would hold the
+/// whole stdlib.
+fn std_lo_fallback() -> &'static [CompiledModule] {
+    static STD: OnceLock<Vec<CompiledModule>> = OnceLock::new();
+    STD.get_or_init(|| vec![compile_at("std.lo", STD_LO, &[])])
+}
+
+#[test]
+fn a_graph_provider_builds_a_two_hop_env_once() {
+    let chain = Chain::new();
+    let envs = ModuleEnvs::of_graph([&chain.deep, &chain.lib, &chain.std_lo]);
+
+    let lib = envs.env(&chain.lib.path).expect("lib's env is available");
+    assert_eq!(lib.module(), &chain.lib.path);
+    assert_eq!(
+        lib.type_names().structure("D"),
+        Some(&DefRef::new(chain.deep.path.clone(), "D")),
+        "lib's tier binds deep's definitions"
+    );
+    assert_eq!(
+        lib.type_names().enum_def("Depth"),
+        Some(&DefRef::new(chain.deep.path.clone(), "Depth"))
+    );
+    let again = envs.env(&chain.lib.path).expect("still available");
+    assert!(Rc::ptr_eq(&lib, &again), "the env is memoised per path");
+
+    let nowhere = ModulePath::single("nowhere");
+    match envs.env(&nowhere) {
+        Err(Unavailable { missing, .. }) => assert_eq!(missing, nowhere),
+        Ok(_) => panic!("a module the graph does not hold has no env"),
+    }
+}
+
+#[test]
+fn a_slice_provider_is_never_partial() {
+    let chain = Chain::new();
+    let envs = ModuleEnvs::of_slice(&[&chain.lib], Some(std_lo_fallback));
+
+    match envs.env(&chain.lib.path) {
+        Err(unavailable) => assert_eq!(
+            unavailable,
+            Unavailable {
+                needed_by: Some(chain.lib.path.clone()),
+                missing: chain.deep.path.clone(),
+            },
+            "deep is not in the slice, so lib has no env, not a partial one"
+        ),
+        Ok(_) => panic!("lib's env needs deep"),
+    }
+    let std_lo = envs
+        .env(&chain.std_lo.path)
+        .expect("a std module is available through the fallback");
+    assert_eq!(std_lo.module(), &chain.std_lo.path);
+}
+
+static HIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+fn counted_hit_fallback() -> &'static [CompiledModule] {
+    HIT_CALLS.fetch_add(1, Ordering::SeqCst);
+    std_lo_fallback()
+}
+
+static MISS_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+fn counted_miss_fallback() -> &'static [CompiledModule] {
+    MISS_CALLS.fetch_add(1, Ordering::SeqCst);
+    std_lo_fallback()
+}
+
+/// The guard against re-entering `load_stdlib` during the stdlib build: the
+/// fallback is consulted only on a std-path miss, and at most once.
+#[test]
+fn the_std_fallback_is_lazy_and_loaded_once() {
+    let chain = Chain::new();
+    let hits = ModuleEnvs::of_slice(
+        &[&chain.lib, &chain.deep, &chain.std_lo],
+        Some(counted_hit_fallback),
+    );
+    for path in [&chain.lib.path, &chain.deep.path, &chain.std_lo.path] {
+        assert!(hits.env(path).is_ok());
+    }
+    assert_eq!(
+        HIT_CALLS.load(Ordering::SeqCst),
+        0,
+        "every lookup hit the slice"
+    );
+
+    let misses = ModuleEnvs::of_slice(&[&chain.deep], Some(counted_miss_fallback));
+    assert!(misses.env(&chain.std_lo.path).is_ok());
+    assert!(misses.env(&ModulePath::from_dotted("std.other").unwrap()).is_err());
+    assert!(misses.env(&ModulePath::single("user_miss")).is_err());
+    assert_eq!(
+        MISS_CALLS.load(Ordering::SeqCst),
+        1,
+        "the fallback loads once per provider, and only for a std path"
+    );
+}
+
+#[test]
+fn foreign_text_compiles_in_its_origin_env() {
+    let chain = Chain::new();
+    let envs = ModuleEnvs::of_graph([&chain.deep, &chain.lib, &chain.std_lo]);
+    let consumer = ModulePath::single("consumer");
+    let site = SourceSpan::new(3, 9);
+    let mut diagnostics = Vec::new();
+
+    let text = Foreign::new(chain.lib.path.clone(), "self.d".to_string());
+    assert_eq!(text.syntax(), "self.d");
+    assert_eq!(text.origin(), &chain.lib.path);
+    let mut calls = 0;
+    let compiled = text.compile_with(&envs, &consumer, site, &mut diagnostics, |env, written| {
+        calls += 1;
+        assert_eq!(env.module(), &chain.lib.path, "the origin's env, not the consumer's");
+        assert_eq!(written, "self.d");
+        written.len()
+    });
+    assert_eq!(compiled, Some(6));
+    assert_eq!(calls, 1);
+    assert!(diagnostics.is_empty(), "got {diagnostics:?}");
+}
+
+/// I4: with no env for the origin the text is not compiled at all, so it can
+/// never be handed the consumer's tables, and the absence is one Error per
+/// (needer, missing) pair.
+#[test]
+fn foreign_text_with_no_env_is_reported_once_per_pair() {
+    let chain = Chain::new();
+    let envs = ModuleEnvs::of_slice(&[&chain.lib], None);
+    let consumer = ModulePath::single("consumer");
+    let nowhere = ModulePath::single("nowhere");
+    let site = SourceSpan::new(3, 9);
+    let mut diagnostics = Vec::new();
+
+    let absent = Foreign::new(nowhere.clone(), "x".to_string());
+    let mut called = false;
+    let compiled = absent.compile_with(&envs, &consumer, site, &mut diagnostics, |_, _| {
+        called = true;
+    });
+    assert_eq!(compiled, None);
+    assert!(!called, "no env, no compile");
+    assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+    let error = &diagnostics[0];
+    assert_eq!(error.severity, Severity::Error);
+    assert_eq!(error.code, Some(DiagnosticCode::ForeignModuleUnavailable));
+    assert!(
+        error.message.contains("'consumer'") && error.message.contains("'nowhere'"),
+        "the Error names both modules: {}",
+        error.message
+    );
+    assert!(
+        error.labels.iter().any(|label| label.span == site),
+        "labelled at the site: {error:?}"
+    );
+
+    // The same pair again: nothing more.
+    let _ = absent.compile_with(&envs, &consumer, site, &mut diagnostics, |_, _| ());
+    assert_eq!(diagnostics.len(), 1, "once per pair, got {diagnostics:?}");
+
+    // A different pair: a second Error. Here the origin is present, but one of
+    // its own tier modules is not, so the origin is what needs it.
+    let two_hop = Foreign::new(chain.lib.path.clone(), "self.d".to_string());
+    let compiled = two_hop.compile_with(&envs, &consumer, site, &mut diagnostics, |_, _| {
+        called = true;
+    });
+    assert_eq!(compiled, None);
+    assert!(!called, "a partial env is never handed out");
+    assert_eq!(diagnostics.len(), 2, "got {diagnostics:?}");
+    assert!(
+        diagnostics[1].message.contains("'lib'") && diagnostics[1].message.contains("'deep'"),
+        "{}",
+        diagnostics[1].message
+    );
 }
