@@ -512,11 +512,16 @@ STUB_NPM
     # Execute-mode sections run only when the suite-start
     # require_lane_preflight_outputs gate read the lane's tree-sitter-reify/src/
     # as current, so each nested run takes the generator's up-to-date fast path
-    # and never reaches this stub's 'generate' branch. If it IS somehow reached,
-    # the stub writes to a hermetic tmpdir, never $PWD/src/ (=
-    # tree-sitter-reify/src/); tree-sitter-generate.sh's post-check then fails,
-    # propagating as verify.sh non-zero → caught by the relevant section's
-    # exit-code assertion (fail-fast).
+    # and never reaches this stub's 'generate' branch: that suite-start gate is
+    # what keeps the slow path unreachable. If it IS somehow reached, the stub
+    # writes to a hermetic tmpdir, never $PWD/src/ (= tree-sitter-reify/src/).
+    # That fallback is safe only when an output is MISSING:
+    # tree-sitter-generate.sh's post-check then fails, propagating as verify.sh
+    # non-zero → caught by the relevant section's exit-code assertion
+    # (fail-fast). When every output exists but reads stale (say grammar.js
+    # changed mid-suite), the post-check passes and the script's _write_stamps
+    # attests the lane's untouched, stale outputs as current: a lane write that
+    # falsifies `--check` for every other run_all member.
     local _ts_hermetic_out="$dir/ts-output"
     cat > "$dir/tree-sitter" <<STUB_TREESITTER
 #!/usr/bin/env bash
