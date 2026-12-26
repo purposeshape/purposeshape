@@ -32,6 +32,7 @@ use reify_gui::eval_queue::{
     EditOrder, EvalActivity, EvalObserver, EvalQueue, EvalRequest, PublishedState,
 };
 use reify_gui::event_bus::emit_typed;
+use reify_gui::export_error::ExportError;
 use reify_gui::launch_mode::{Mode, ModeState, SetModeError};
 use reify_gui::lsp_bridge::LspBridge;
 use reify_gui::recent_files::RecentEntry;
@@ -534,11 +535,15 @@ async fn export(
     evals: tauri::State<'_, Arc<EvalQueue>>,
     format: String,
     path: String,
-) -> Result<(), String> {
+) -> Result<(), ExportError> {
     engine_call(&state, &evals, move |engine| {
-        reify_gui::commands::export_impl(engine, &format, &path)
+        Ok(reify_gui::commands::export_for_frontend(
+            engine, &format, &path,
+        ))
     })
     .await
+    .map_err(ExportError::from_message)
+    .and_then(std::convert::identity)
 }
 
 #[tauri::command]

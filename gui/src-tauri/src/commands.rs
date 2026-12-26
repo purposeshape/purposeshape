@@ -13,6 +13,7 @@ use crate::engine::EngineSession;
 use crate::eval_queue::{
     EditIdentity, EditOrder, EvalOutcome, EvalQueue, EvalRequest, EvalTicket, PublishedState,
 };
+use crate::export_error::ExportError;
 use crate::types::{
     DefInfo, EntityIdentity, EntityTreeNode, FileData, GuiState, MechanismDescriptor,
     PersistentViewState,
@@ -837,6 +838,17 @@ pub fn export_impl(engine: &Mutex<EngineSession>, format: &str, path: &str) -> R
     let export_format = parse_export_format(format)?;
     crate::engine_lock::with_engine_lock(engine, |s| s.export(export_format, Path::new(path)))
         .and_then(std::convert::identity)
+}
+
+/// The Tauri `export` command's body: [`export_impl`] with its refusal typed for
+/// the frontend. It routes through `export_impl`, so the η chokepoint pins on
+/// `export_impl` still cover the frontend's path.
+pub fn export_for_frontend(
+    engine: &Mutex<EngineSession>,
+    format: &str,
+    path: &str,
+) -> Result<(), ExportError> {
+    export_impl(engine, format, path).map_err(ExportError::from_message)
 }
 
 /// Get source location for an entity path.

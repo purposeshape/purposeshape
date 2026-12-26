@@ -26,6 +26,46 @@
   margin: 0 0 16px 0;
 }
 
+.failure {
+  max-width: 480px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--reify-error, #f38ba8);
+  border-radius: 4px;
+  color: var(--reify-error, #f38ba8);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.failure p {
+  margin: 0 0 6px 0;
+}
+
+.failure code {
+  font-family: var(--reify-font-mono, monospace);
+}
+
+.failureSummary {
+  font-weight: 600;
+}
+
+.failureDetail {
+  color: var(--reify-text, #cdd6f4);
+}
+
+.failureGuidance {
+  color: var(--reify-text, #cdd6f4);
+}
+
+.failureGuidance ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.failureGuidance li {
+  margin-bottom: 4px;
+}
+
 .field {
   margin-bottom: 16px;
 }

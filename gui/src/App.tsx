@@ -34,6 +34,7 @@ import { createSubscriptionSet, type SubscriptionRow, type Unsubscribe } from '.
 import { createLauncherActions, LaunchFailure } from './app/launcherActions';
 import { createDebugBridgeStarter } from './app/debugBridgeStarter';
 import { openInEngine } from './app/openInEngine';
+import { createExportSession } from './app/exportSession';
 import { KeyboardHelp } from './components/KeyboardHelp';
 import { CommandPalette } from './components/CommandPalette';
 import { useKeyboardShortcuts, paletteCommands, runCommand } from './hooks/useKeyboardShortcuts';
@@ -104,7 +105,7 @@ import {
   type OpenFailureReporter,
 } from './navigation';
 import { diagnosticSourceLocation } from './panels/diagnosticsView';
-import type { ExportFormat, FileData, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
+import type { FileData, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
 import { applyTheme } from './theme';
 import { errorMessage } from './utils/errorClassifier';
 import { isSameFile, pathToUri } from './utils/pathUtils';
@@ -938,9 +939,6 @@ const App: Component = () => {
   // Chat panel open/closed state
   const [chatOpen, setChatOpen] = createSignal(true);
 
-  // Export dialog state
-  const [showExportDialog, setShowExportDialog] = createSignal(false);
-
   // View manage modal state
   const [viewManageOpen, setViewManageOpen] = createSignal(false);
 
@@ -969,7 +967,6 @@ const App: Component = () => {
   // Command palette state
   const [showPalette, setShowPalette] = createSignal(false);
   const [paletteMode, setPaletteMode] = createSignal<'command' | 'symbol'>('command');
-  const [exporting, setExporting] = createSignal(false);
   // Gate for REIFY_DEBUG=1 panels (WarmPoolDebugPanel, etc.) — set in initApp()
   const [debugEnabled, setDebugEnabled] = createSignal(false);
 
@@ -981,6 +978,14 @@ const App: Component = () => {
     setToasts((prev) => [...prev, { id, type, message, actions }]);
     return id;
   }
+
+  const exportSession = createExportSession({
+    pickSavePath,
+    exportGeometry: bridgeExportGeometry,
+    notify: (message, type) => {
+      showToast(message, type);
+    },
+  });
 
   // Coalescer for serialization-error events — debounces and deduplicates bursts
   const serializationErrorCoalescer = createSerializationErrorCoalescer(showToast);
@@ -1347,7 +1352,7 @@ const App: Component = () => {
     onSave: handleSave,
     onReEvaluate: handleReEvaluate,
     onExportDialog: () => {
-      setShowExportDialog((v) => !v);
+      exportSession.toggle();
     },
     onHelp: () => {
       setShowHelp((v) => !v);
@@ -1749,38 +1754,6 @@ const App: Component = () => {
       () => undefined,
       (err) => console.error('Parameter preview failed:', errorMessage(err)),
     );
-  }
-
-  function handleExport() {
-    setShowExportDialog(true);
-  }
-
-  async function handleDoExport(format: ExportFormat) {
-    const defaultName = `export.${format}`;
-
-    let chosenPath: string | null;
-    try {
-      chosenPath = await pickSavePath(defaultName, format);
-    } catch (err) {
-      showToast(`Could not open save dialog: ${errorMessage(err)}`, 'error');
-      return;
-    }
-
-    if (!chosenPath) {
-      // User cancelled the file picker — stay on dialog
-      return;
-    }
-
-    setExporting(true);
-    try {
-      await bridgeExportGeometry(format, chosenPath);
-      showToast(`Exported successfully as ${format.toUpperCase()}`, 'success');
-    } catch (err) {
-      showToast(`Export failed: ${errorMessage(err)}`, 'error');
-    } finally {
-      setExporting(false);
-      setShowExportDialog(false);
-    }
   }
 
   function handleFitToView() {
@@ -2191,14 +2164,14 @@ const App: Component = () => {
             onNew={handleNew}
             onOpen={handleOpen}
             onSave={handleSave}
-            onExport={handleExport}
+            onExport={exportSession.show}
             onReEvaluate={handleReEvaluate}
             onFitToView={handleFitToView}
             onToggleChat={handleToggleChat}
             onHelp={() => setShowHelp((v) => !v)}
           />
           <Toolbar
-            onExport={handleExport}
+            onExport={exportSession.show}
             onFitToView={handleFitToView}
             edges={viewportDisplayStore.state.edges}
             onToggleEdges={() => viewportDisplayStore.toggleEdges()}
@@ -2292,10 +2265,11 @@ const App: Component = () => {
             diagnosticsCollapsed={layoutStore.state.problemsCollapsed}
           />
           <ExportDialog
-            open={showExportDialog()}
-            exporting={exporting()}
-            onExport={handleDoExport}
-            onClose={() => setShowExportDialog(false)}
+            open={exportSession.open()}
+            exporting={exportSession.exporting()}
+            failure={exportSession.failure()}
+            onExport={exportSession.run}
+            onClose={exportSession.close}
           />
           {/* DiagnosticsPanel relocated to .editorPanel (docked) — see below */}
           <FindUsesPanel

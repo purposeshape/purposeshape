@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@solidjs/testing-library';
+import { render, screen, fireEvent, within } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
 import { ExportDialog } from '../panels/ExportDialog';
+import { EXPORT_ERROR_KINDS, type ExportFailure } from '../types';
+import { NO_PRODUCT_BODY_MESSAGE } from './exportFixtures';
 
 describe('ExportDialog', () => {
   it('renders modal with data-testid="export-dialog" when open=true', () => {
@@ -245,6 +247,26 @@ describe('ExportDialog', () => {
     expect(document.activeElement).toBe(exportBtn);
   });
 
+  it('puts focus back on Export when an attempt ends with the dialog still open', () => {
+    const [exporting, setExporting] = createSignal(false);
+    render(() => (
+      <ExportDialog open={true} exporting={exporting()} onExport={vi.fn()} onClose={vi.fn()} />
+    ));
+    const exportBtn = screen.getByRole('button', { name: 'Export' });
+    exportBtn.focus();
+
+    // A browser's focus fixup drops focus from the button to <body> once it is disabled. jsdom
+    // neither does that nor blurs a disabled element, so drop focus first, then disable.
+    exportBtn.blur();
+    setExporting(true);
+    expect(document.activeElement).toBe(document.body);
+
+    setExporting(false);
+
+    expect(document.activeElement).toBe(exportBtn);
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  });
+
   // ── Format persistence across open/close (E-7) ──────────────────
 
   it('format selection persists across close/reopen', () => {
@@ -283,5 +305,113 @@ describe('ExportDialog', () => {
       <ExportDialog open={true} exporting={false} onExport={vi.fn()} onClose={vi.fn()} />
     ));
     expect(screen.queryByTestId('export-spinner')).toBeNull();
+  });
+});
+
+describe('ExportDialog failure state', () => {
+  const NO_PRODUCT_BODY: ExportFailure = {
+    format: 'step',
+    path: '/out/export.step',
+    detail: NO_PRODUCT_BODY_MESSAGE,
+    kind: EXPORT_ERROR_KINDS.noProductBody,
+  };
+  const WRITE_FAILURE: ExportFailure = {
+    format: 'stl',
+    path: '/out/x.stl',
+    detail: 'Error writing /out/x.stl: Permission denied',
+    kind: EXPORT_ERROR_KINDS.failed,
+  };
+
+  function renderWith(failure: ExportFailure | null | undefined) {
+    render(() => (
+      <ExportDialog open={true} exporting={false} failure={failure} onExport={vi.fn()} onClose={vi.fn()} />
+    ));
+    return screen.getByRole('dialog');
+  }
+
+  it('shows the failure as an alert inside the dialog naming the format, the path and the detail', () => {
+    const dialog = renderWith(NO_PRODUCT_BODY);
+
+    const alert = within(dialog).getByRole('alert');
+    expect(alert.dataset.testid).toBe('export-failure');
+    expect(alert.textContent).toContain('STEP');
+    expect(alert.textContent).toContain('/out/export.step');
+    expect(alert.textContent).toContain('No export was saved');
+    expect(alert.textContent).toContain(NO_PRODUCT_BODY.detail);
+    expect(alert.id).not.toBe('');
+    expect(dialog.getAttribute('aria-describedby')).toBe(alert.id);
+  });
+
+  it('explains the final-body rule and the recoveries only for a no-product-body failure', () => {
+    const dialog = renderWith(NO_PRODUCT_BODY);
+
+    const guidance = within(dialog).getByTestId('export-failure-guidance');
+    expect(guidance.textContent).toContain('last');
+    expect(guidance.textContent).toContain('reify build');
+    expect(guidance.textContent).toContain('--out-dir');
+  });
+
+  it('a failure of another kind names the format, the path and the detail, with no guidance', () => {
+    const dialog = renderWith(WRITE_FAILURE);
+
+    const alert = within(dialog).getByTestId('export-failure');
+    expect(alert.textContent).toContain('STL');
+    expect(alert.textContent).toContain('/out/x.stl');
+    expect(alert.textContent).toContain(WRITE_FAILURE.detail);
+    expect(within(dialog).queryByTestId('export-failure-guidance')).toBeNull();
+  });
+
+  it('the guidance text does not depend on the requested format', () => {
+    const guidanceFor = (failure: ExportFailure) => {
+      const { unmount } = render(() => (
+        <ExportDialog open={true} exporting={false} failure={failure} onExport={vi.fn()} onClose={vi.fn()} />
+      ));
+      const text = screen.getByTestId('export-failure-guidance').textContent;
+      unmount();
+      return text;
+    };
+
+    const stepGuidance = guidanceFor(NO_PRODUCT_BODY);
+    const stlGuidance = guidanceFor({ ...NO_PRODUCT_BODY, format: 'stl', path: '/out/export.stl' });
+
+    expect(stepGuidance).not.toBe('');
+    expect(stlGuidance).toBe(stepGuidance);
+  });
+
+  it.each([
+    ['null', null],
+    ['omitted', undefined],
+  ])('with the failure %s there is no alert and no aria-describedby', (_name, failure) => {
+    const dialog = renderWith(failure);
+
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    expect(dialog.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('the failure region stays rendered past the toast auto-dismiss window', () => {
+    // The fake clock goes in before render, so a timer the region schedules on mount is on it.
+    vi.useFakeTimers();
+    try {
+      const dialog = renderWith(NO_PRODUCT_BODY);
+      const alert = within(dialog).getByRole('alert');
+
+      vi.advanceTimersByTime(10_000);
+
+      expect(within(dialog).getByRole('alert')).toBe(alert);
+      expect(within(dialog).getByTestId('export-failure-guidance')).toBeTruthy();
+      expect(dialog.getAttribute('aria-describedby')).toBe(alert.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the failure adds no focusable element: Tab on Export still cycles to the format select', () => {
+    const dialog = renderWith(NO_PRODUCT_BODY);
+
+    const exportBtn = within(dialog).getByRole('button', { name: 'Export' });
+    exportBtn.focus();
+    fireEvent.keyDown(exportBtn, { key: 'Tab' });
+
+    expect(document.activeElement).toBe(document.getElementById('export-format-select'));
   });
 });
