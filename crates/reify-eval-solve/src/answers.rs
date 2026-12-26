@@ -289,14 +289,14 @@ impl NothingShown {
 fn value_order(a: &[Value], b: &[Value]) -> Ordering {
     a.iter()
         .zip(b)
-        .map(|(a, b)| {
-            let by_number = match (si_number(a), si_number(b)) {
-                (Some((a, _)), Some((b, _))) => a.total_cmp(&b),
+        .map(|(left, right)| {
+            let by_number = match (si_number(left), si_number(right)) {
+                (Some((x, _)), Some((y, _))) => x.total_cmp(&y),
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => Ordering::Equal,
             };
-            by_number.then_with(|| a.content_hash().0.cmp(&b.content_hash().0))
+            by_number.then_with(|| left.content_hash().0.cmp(&right.content_hash().0))
         })
         .find(|order| order.is_ne())
         .unwrap_or_else(|| a.len().cmp(&b.len()))
