@@ -67,7 +67,7 @@ from verify_package_query import query_env, role_policy_records  # noqa: E402
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 STEP_KINDS = ("cargo", "tool", "builtin", "main_shell", "sentinel")
 UNSCRUBBED_KINDS = ("cargo", "builtin", "sentinel")
-CARGO_COMMANDS = frozenset({"Cargo", "NextestRun", "NextestBuild"})
+CARGO_COMMANDS = frozenset({"Cargo", "NextestRun", "NextestBuild", "NextestList"})
 PRINT_JSON = "--print-plan=json"
 WIDE = ("--scope", "all", "--profile", "both")
 CORPUS_ACTIONS = (("all", "--include-infra"), ("test",), ("lint",), ("typecheck",))

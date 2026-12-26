@@ -434,12 +434,14 @@ CONFIRM_JUNIT = "REIFY_VERIFY_CONFIRM_JUNIT"
 
 
 def nextest_pass() -> Step:
-    """A nextest pass as the planner emits it."""
+    """A nextest pass's run step as the planner emits it: the last of its steps (task 12926), the one its
+    JUnit report counts."""
     runner = TestRunner(
         prio="", test_threads=None, config=NextestConfig("nextest.toml", ConfigOrigin.OVERRIDE),
         heavy_filter="H", no_fail_fast=False, confirm=None,
     )
-    return nextest.emit_pass(PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), runner)
+    spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", build_wall="60m", list_wall="10m")
+    return nextest.emit_steps(spec, runner)[-1]
 
 
 def guarded_script(path: str) -> Guarded:
