@@ -22,7 +22,11 @@
 //!   at a node the part reaches, so it turns the candidate down (2.1's
 //!   ruled limit rule);
 //! - showing nothing (C4): its gap starts at an inner unknown whose solve
-//!   found none, or it failed for a solve's own failure inside;
+//!   found none, or it failed for a solve's own failure inside. Where a
+//!   trial reads both, a failure inside outranks a "none found" inside,
+//!   whichever the walk read first, as across a part's trials
+//!   ([`ShowsNothing::outranks`], since #13046); of two of one kind the
+//!   first read is kept, the candidate being the same;
 //! - blocking the solve: it failed for a cause no unknown of the part can
 //!   affect, named by where the failure starts (decision D10), a depth
 //!   limit whose start no unknown can affect included.
@@ -276,8 +280,15 @@ impl Judged {
         }
     }
 
+    /// The trial showing `nothing`: kept where nothing was kept yet or it
+    /// outranks the one kept ([`ShowsNothing::outranks`]), so the walk's
+    /// read order never decides the kind; within one kind the first read,
+    /// its tie included, stays.
     fn shows(&mut self, nothing: ShowsNothing) {
-        self.nothing.get_or_insert(nothing);
+        match &self.nothing {
+            Some(kept) if !nothing.outranks(kept) => {}
+            _ => self.nothing = Some(nothing),
+        }
     }
 
     /// A failed reading, `failed`, a verdict of `constraint` or a structure

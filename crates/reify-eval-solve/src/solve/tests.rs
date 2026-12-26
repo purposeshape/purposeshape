@@ -822,7 +822,10 @@ fn one_trial_that_reads_an_inner_none_found_and_an_inner_failure_answers_the_fai
             let answered = answers(
                 &format!("{INNER}{asm}"),
                 "Asm",
-                &[("Asm.u", listed.clone()), ("Asm.a.k", mms(&[1.0, 2.0, 3.0]))],
+                &[
+                    ("Asm.u", listed.clone()),
+                    ("Asm.a.k", mms(&[1.0, 2.0, 3.0])),
+                ],
                 &["Asm/solves.u"],
             );
             assert_eq!(
