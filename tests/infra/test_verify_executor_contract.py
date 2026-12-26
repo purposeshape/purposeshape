@@ -32,12 +32,16 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
     ALL_PASS_JUNIT,
+    BUILD_FAILED,
     CONFIRM_JUNIT,
     CONFIRM_LOG,
     CONFIRM_SUMMARY,
+    FAILED_PREFIX,
+    NAMING_SCRIPT,
     BUILD_SCRIPT,
     NEXTEST_BUILD_CALL,
     NEXTEST_CALL,
+    RECORDED,
     STILL_FAILING,
     SWEEP_LEDGER,
     Handshake,
@@ -48,6 +52,7 @@ from executor_harness import (  # noqa: E402
     await_readable,
     await_stderr_line,
     build_reds_in,
+    builds_feed_their_passes,
     cargo_knob,
     child_of,
     combined,
@@ -70,6 +75,7 @@ from executor_harness import (  # noqa: E402
     nextest_builds,
     nextest_listings,
     nextest_test_runs,
+    normalise_text,
     open_fifo,
     pass_of,
     plan_steps,
@@ -1495,6 +1501,138 @@ class TestDeferredRedPass(unittest.TestCase):
         self.assertEqual([pass_of(run) for run in seen.nextest_runs], ["debug"], seen.stub_log)
         self.assertEqual(len(failed_lines(side.outcome)), 1, side.outcome.stderr)
         self.assertEqual(seen.released, seen.acquired)
+
+
+PASS_LINE_KINDS = (("naming", f"{NAMING_SCRIPT} "), ("build", NEXTEST_BUILD_CALL), ("listing", "cargo nextest list "),
+                   ("run", NEXTEST_CALL))
+
+
+def _pass_lines(stub_log: str, root: Path) -> tuple[tuple[str, str, str], ...]:
+    """Each naming, build, listing and run line of the stub log, in call order, as (kind, pass, line); the
+    line normalised under the side's `root`, so two runs' generated config paths compare equal."""
+    found = []
+    for line in stub_log.splitlines():
+        for kind, prefix in PASS_LINE_KINDS:
+            if line.startswith(prefix):
+                found.append((kind, pass_of(line), normalise_text(line, root)))
+    return tuple(found)
+
+
+@dataclass(frozen=True)
+class PassLinesSeen:
+    """A run's pass lines (_pass_lines) and ledger record, read before its scratch dir is deleted."""
+
+    lines: tuple[tuple[str, str, str], ...]
+    runs: tuple[dict, ...]
+
+    def of(self, pass_name: str) -> dict[str, str]:
+        """The pass's lines by kind; a kind the run called twice for that pass is refused."""
+        lines = [(kind, line) for kind, name, line in self.lines if name == pass_name]
+        kinds = [kind for kind, _ in lines]
+        assert len(kinds) == len(set(kinds)), lines
+        return dict(lines)
+
+    def kinds(self, pass_name: str) -> list[str]:
+        return [kind for kind, name, _ in self.lines if name == pass_name]
+
+    def step(self, phase: str) -> dict:
+        (run,) = self.runs
+        (step,) = [step for step in run["steps"] if step["phase"] == phase]
+        return step
+
+
+def _pass_lines_seen(side) -> PassLinesSeen:
+    return PassLinesSeen(
+        lines=_pass_lines(_read(side.root / "stub.log"), side.root),
+        runs=tuple(json.loads(line) for line in _lines(side.run_ledger)) if side.run_ledger.exists() else (),
+    )
+
+
+def _ids_expression(line: str) -> list[str]:
+    """The ids of a line's `test(=<id>)` filter terms, in order."""
+    return re.findall(r"test\(=([^)]*)\)", line)
+
+
+class TestConfirmAndRetryRunTheWholePass(unittest.TestCase):
+    """A confirm reruns its profile's whole pass, in order: naming, build, listing, run. A failed_only retry
+    rebuilds the programs its first attempt built: only its listing and run carry the ids. On a role that does
+    not fail fast, a pass whose build fails still starts its listing and run, which fail on the binaries
+    metadata the failed build left absent, and the run's status is the build's (task 12926)."""
+
+    OFFLINE_PLAN = stubbed("the offline debug test plan", "test", "--profile", "debug", **OFFLINE)
+    CONFIRMED = stubbed("two of three recorded ids still fail", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state())
+    FIRST = stubbed("a merge first attempt", *TEST_ALL, DF_VERIFY_ROLE="merge", setup=_attempt_sidecar)
+    RETRY = stubbed("a failed_only retry", *TEST_ALL, DF_VERIFY_ROLE="merge", setup=_eligible_retry)
+    BUILD_RED = stubbed(
+        "an offline test run whose debug build exits 101",
+        *TEST_ALL,
+        **OFFLINE,
+        setup=builds_feed_their_passes("debug", BUILD_FAILED),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        plant_release_artifacts(clone)
+        apply_overlay([cls.OFFLINE_PLAN, cls.FIRST, cls.RETRY, cls.BUILD_RED])
+        cls.confirmed, cls.first, cls.retry, cls.build_red = run_many_py(
+            [cls.CONFIRMED, cls.FIRST, cls.RETRY, cls.BUILD_RED], _pass_lines_seen
+        )
+
+    def test_a_confirm_names_builds_lists_and_runs_its_pass_in_order(self):
+        side, seen = self.confirmed
+        self.assertEqual(side.outcome.returncode, 100, side.outcome.stderr)
+        self.assertEqual(seen.kinds("debug"), ["naming", "build", "listing", "run"], seen.lines)
+        self.assertEqual([name for _, name, _ in seen.lines], ["debug"] * 4, "the confirm reruns its profile alone")
+
+    def test_a_confirm_narrows_its_listing_and_run_to_the_recorded_ids(self):
+        _, seen = self.confirmed
+        lines = seen.of("debug")
+        for kind in ("listing", "run"):
+            with self.subTest(kind=kind):
+                self.assertEqual(sorted(_ids_expression(lines.get(kind, ""))), sorted(RECORDED), lines)
+        for kind in ("naming", "build"):
+            with self.subTest(kind=kind):
+                self.assertEqual(_ids_expression(lines.get(kind, "")), [], lines)
+                self.assertNotIn(" -E ", lines.get(kind, ""), lines)
+
+    def test_a_retry_rebuilds_the_first_attempts_programs(self):
+        (first, first_seen), (retry, retry_seen) = self.first, self.retry
+        self.assertEqual((first.outcome.returncode, retry.outcome.returncode), (0, 0), retry.outcome.stderr)
+        first_lines, retry_lines = first_seen.of("debug"), retry_seen.of("debug")
+        self.assertEqual(set(retry_lines), {"naming", "build", "listing", "run"}, retry_seen.lines)
+        for kind in ("naming", "build"):
+            with self.subTest(kind=kind):
+                self.assertEqual(retry_lines[kind], first_lines[kind])
+        for kind in ("listing", "run"):
+            with self.subTest(kind=kind):
+                self.assertEqual(_ids_expression(first_lines[kind]), [], "premise: the first attempt is not narrowed")
+                self.assertEqual(_ids_expression(retry_lines[kind]), ["reify_doc::tests::alpha"], retry_lines[kind])
+
+    def test_a_failed_build_still_starts_its_listing_and_run_which_fail_on_its_absent_metadata(self):
+        side, seen = self.build_red
+        self.assertEqual(seen.kinds("debug"), ["naming", "build", "listing", "run"], seen.lines)
+        self.assertEqual(seen.step("debug_nextest_build")["rc"], BUILD_FAILED, seen.runs)
+        for phase in ("debug_nextest_list", "debug_nextest"):
+            with self.subTest(phase=phase):
+                self.assertIsNotNone(seen.step(phase)["began_at"], seen.runs)
+                self.assertEqual(seen.step(phase)["rc"], 1, seen.runs)
+        for phase in ("release_nextest_build", "release_nextest_list", "release_nextest"):
+            with self.subTest(phase=phase):
+                self.assertEqual(seen.step(phase)["rc"], 0, "the green pass read its own build")
+
+    def test_a_failed_build_is_the_runs_status_and_its_first_failed_line(self):
+        side, _ = self.build_red
+        self.assertEqual(side.outcome.returncode, BUILD_FAILED, side.outcome.stderr)
+        failed = failed_lines(side.outcome)
+        self.assertEqual(len(failed), 3, side.outcome.stderr)
+        build, listing, run = failed
+        self.assertTrue(build.startswith(f"{FAILED_PREFIX}(exit {BUILD_FAILED}): "), build)
+        self.assertIn(NEXTEST_BUILD_CALL, build)
+        self.assertIn("cargo nextest list ", listing)
+        self.assertIn("cargo nextest run ", run)
+        self.assertEqual({pass_of(line) for line in failed}, {"debug"}, failed)
 
 
 if __name__ == "__main__":

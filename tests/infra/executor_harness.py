@@ -972,6 +972,53 @@ def build_reds_in(pass_name: str, rc: int) -> Setup:
     return setup
 
 
+def builds_feed_their_passes(red_pass: str, rc: int) -> Setup:
+    """A setup modelling a pass's build and its reuse on the one axis that decides whether a listing or run
+    can read its build (task 12926): the build stub removes its --binaries-metadata and --cargo-metadata
+    files, as scripts/build-test-programs.py does before it runs, then exits `rc` writing neither in the
+    NEXTEST_PASSES pass `red_pass`, and writes both and exits 0 in every other pass. Every `cargo nextest
+    list` and `cargo nextest run` exits 1 when the binaries metadata it names is missing, as nextest does;
+    otherwise a listing exits 0 and a run plants ALL_PASS_JUNIT at REIFY_VERIFY_CONFIRM_JUNIT and exits 0."""
+    if red_pass not in NEXTEST_PASSES:
+        raise ValueError(f"builds_feed_their_passes: pass {red_pass!r} is not one of {NEXTEST_PASSES}")
+    value_of = (
+        '_value_of() { _want="$1"; shift; while [ "$#" -gt 1 ]; do '
+        '[ "$1" = "$_want" ] && { printf "%s" "$2"; return; }; shift; done; }\n'
+    )
+
+    def setup(inputs: Path) -> dict[str, str]:
+        green = inputs / "all-pass.xml"
+        green.write_text(ALL_PASS_JUNIT, encoding="utf-8")
+        build, reuse = inputs / "build-feeds", inputs / "reuse-reads-build"
+        write_stub(
+            build,
+            value_of
+            + PASS_OF_ARGV
+            + '_binaries=$(_value_of --binaries-metadata "$@"); _cargo=$(_value_of --cargo-metadata "$@")\n'
+            'rm -f "$_binaries" "$_cargo"\n'
+            f'if [ "$_pass" = {red_pass} ]; then exit {rc}; fi\n'
+            'mkdir -p "$(dirname "$_binaries")"\n'
+            'printf "{}\\n" > "$_binaries"; printf "{}\\n" > "$_cargo"\n',
+        )
+        write_stub(
+            reuse,
+            value_of
+            + '_binaries=$(_value_of --binaries-metadata "$@")\n'
+            'if [ ! -f "$_binaries" ]; then echo "error: binaries metadata $_binaries not found" >&2; exit 1; fi\n'
+            'if [ "${2:-}" = run ]; then\n'
+            '    mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
+            f'    cp {shlex.quote(str(green))} "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
+            "fi\n",
+        )
+        return {
+            tool_knob(BUILD_SCRIPT, "EXEC"): str(build),
+            cargo_knob(NEXTEST_LIST, "EXEC"): str(reuse),
+            cargo_knob("nextest", "EXEC"): str(reuse),
+        }
+
+    return setup
+
+
 def nextest_reports_red_in(profile: str, other_builds: bool = True) -> Setup:
     """A setup making the farm's `cargo nextest run` plant TWO_FAILURES_JUNIT at
     REIFY_VERIFY_CONFIRM_JUNIT and exit 100 in `profile`'s pass, the pass told by the
