@@ -1,5 +1,5 @@
 import { type Component, Show, createEffect, createSignal, on } from 'solid-js';
-import type { ExportFailure, ExportFormat } from '../types';
+import { EXPORT_ERROR_KINDS, type ExportFailure, type ExportFormat } from '../types';
 import styles from './ExportDialog.module.css';
 
 export interface ExportDialogProps {
@@ -110,7 +110,7 @@ export const ExportDialog: Component<ExportDialogProps> = (props) => {
                   {failure().format.toUpperCase()} export to <code>{failure().path}</code> failed. No export was saved.
                 </p>
                 <p class={styles.failureDetail}>Details: {failure().detail}</p>
-                <Show when={failure().noProductBody}>
+                <Show when={failure().kind === EXPORT_ERROR_KINDS.noProductBody}>
                   <div class={styles.failureGuidance} data-testid="export-failure-guidance">
                     <p>
                       Export saves the design's final body: the last body each structure declares, counting aux

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
 import { ExportDialog } from '../panels/ExportDialog';
-import type { ExportFailure } from '../types';
+import { EXPORT_ERROR_KINDS, type ExportFailure } from '../types';
 
 describe('ExportDialog', () => {
   it('renders modal with data-testid="export-dialog" when open=true', () => {
@@ -312,13 +312,13 @@ describe('ExportDialog failure state', () => {
     format: 'step',
     path: '/out/export.step',
     detail: 'Build error: all realized bodies are aux; no product geometry to export',
-    noProductBody: true,
+    kind: EXPORT_ERROR_KINDS.noProductBody,
   };
   const WRITE_FAILURE: ExportFailure = {
     format: 'stl',
     path: '/out/x.stl',
     detail: 'Error writing /out/x.stl: Permission denied',
-    noProductBody: false,
+    kind: EXPORT_ERROR_KINDS.failed,
   };
 
   function renderWith(failure: ExportFailure | null | undefined) {

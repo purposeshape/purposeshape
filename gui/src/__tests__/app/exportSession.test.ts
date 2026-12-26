@@ -48,16 +48,16 @@ describe('createExportSession', () => {
         format,
         path: `/out/export.${format}`,
         detail: NO_PRODUCT_BODY_MESSAGE,
-        noProductBody: true,
+        kind: EXPORT_ERROR_KINDS.noProductBody,
       });
       expect(notices).toEqual([]);
     },
   );
 
   it.each([
-    ['an ExportError of kind failed', new ExportError(EXPORT_ERROR_KINDS.failed, 'Error writing /out/x.stl: Permission denied'), 'Error writing /out/x.stl: Permission denied'],
-    ['a plain-string IPC failure', 'IPC channel closed', 'IPC channel closed'],
-  ])('%s is recorded as a failure without the no-product-body guidance', async (_name, rejected, detail) => {
+    ['an ExportError of kind failed', new ExportError(EXPORT_ERROR_KINDS.failed, 'Error writing /out/x.stl: Permission denied'), 'Error writing /out/x.stl: Permission denied', EXPORT_ERROR_KINDS.failed],
+    ['a plain-string IPC failure', 'IPC channel closed', 'IPC channel closed', null],
+  ])('%s is recorded as a failure of its own kind, not no-product-body', async (_name, rejected, detail, kind) => {
     const { session, pickSavePath, exportGeometry } = setup();
     session.show();
     pickSavePath.mockResolvedValueOnce('/out/x.stl');
@@ -65,7 +65,7 @@ describe('createExportSession', () => {
 
     await session.run('stl');
 
-    expect(session.failure()).toEqual({ format: 'stl', path: '/out/x.stl', detail, noProductBody: false });
+    expect(session.failure()).toEqual({ format: 'stl', path: '/out/x.stl', detail, kind });
     expect(session.open()).toBe(true);
   });
 
@@ -198,7 +198,7 @@ describe('createExportSession', () => {
       format: 'stl',
       path: '/out/export.stl',
       detail: NO_PRODUCT_BODY_MESSAGE,
-      noProductBody: true,
+      kind: EXPORT_ERROR_KINDS.noProductBody,
     });
   });
 });

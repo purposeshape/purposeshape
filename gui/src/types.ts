@@ -847,8 +847,8 @@ export interface ExportFailure {
   readonly path: string;
   /** The backend's message, verbatim. */
   readonly detail: string;
-  /** Whether the export set held no product body (every final body is aux). */
-  readonly noProductBody: boolean;
+  /** The backend's rejection kind, which selects the dialog's guidance; null for an IPC-level failure. */
+  readonly kind: ExportErrorKind | null;
 }
 
 /**

@@ -3,7 +3,7 @@
  * attempt's failure, kept until the dialog closes or another attempt starts.
  */
 import { createSignal, type Accessor } from 'solid-js';
-import { EXPORT_ERROR_KINDS, ExportError, type ExportFailure, type ExportFormat } from '../types';
+import { ExportError, type ExportFailure, type ExportFormat } from '../types';
 import { errorMessage } from '../utils/errorClassifier';
 
 export interface ExportSessionDeps {
@@ -27,7 +27,7 @@ function failureOf(format: ExportFormat, path: string, err: unknown): ExportFail
     format,
     path,
     detail: errorMessage(err),
-    noProductBody: err instanceof ExportError && err.kind === EXPORT_ERROR_KINDS.noProductBody,
+    kind: err instanceof ExportError ? err.kind : null,
   };
 }
 
