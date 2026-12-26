@@ -13,6 +13,7 @@
     use reify_ir::GeometryHandleId;
     use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
     use super::selector_eval::live::try_eval_topology_selector;
+    use super::selector_eval::resolve::try_eval_resolve_selector;
     use super::selector_eval::symbolic::{
         mint_symbolic_topology_selectors_into_values, try_eval_symbolic_topology_selector,
     };
@@ -15798,7 +15799,7 @@
 
         let table = reify_ir::TopologyAttributeTable::default();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -15900,7 +15901,7 @@
 
         let table = reify_ir::TopologyAttributeTable::default();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -17324,7 +17325,7 @@
         // No extract_faces stubbing — a ByRole resolve must never reach the kernel.
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -17433,7 +17434,7 @@
             let expr = reify_ir::CompiledExpr::resolve_selector(inner);
             let mut kernel = MockGeometryKernel::new();
             let mut diagnostics = Vec::new();
-            let result = super::try_eval_resolve_selector(
+            let result = try_eval_resolve_selector(
                 &expr,
                 &named_steps,
                 &values,
@@ -17524,7 +17525,7 @@
                 let expr = reify_ir::CompiledExpr::resolve_selector(inner);
                 let mut kernel = MockGeometryKernel::new();
                 let mut diagnostics = Vec::new();
-                let result = super::try_eval_resolve_selector(
+                let result = try_eval_resolve_selector(
                     &expr,
                     &named_steps,
                     &values,
@@ -17631,7 +17632,7 @@
 
         let mut kernel = MockGeometryKernel::new();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -17736,7 +17737,7 @@
             let expr = reify_ir::CompiledExpr::resolve_selector(inner);
             let mut kernel = MockGeometryKernel::new();
             let mut diagnostics = Vec::new();
-            let result = super::try_eval_resolve_selector(
+            let result = try_eval_resolve_selector(
                 &expr,
                 &named_steps,
                 &values,
@@ -19359,7 +19360,7 @@
 
         let table = reify_ir::TopologyAttributeTable::default();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &single_expr,
             &named_steps,
             &values,
@@ -19504,7 +19505,7 @@
 
         let table = reify_ir::TopologyAttributeTable::default();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &single_expr,
             &named_steps,
             &values,
@@ -19580,7 +19581,7 @@
 
         let table = reify_ir::TopologyAttributeTable::default();
         let mut diagnostics = Vec::new();
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &single_expr,
             &named_steps,
             &values,
@@ -24125,7 +24126,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::Sdf);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24170,7 +24171,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::Voxel);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24198,7 +24199,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::VolumeMesh);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24295,7 +24296,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::Sdf);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24323,7 +24324,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::Mesh);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24356,7 +24357,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::BRep);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24416,7 +24417,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::Mesh);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24473,7 +24474,7 @@
         let mut realized_reprs = std::collections::HashMap::new();
         realized_reprs.insert(parent_rr, ReprKind::Sdf);
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
@@ -24551,7 +24552,7 @@
             ReprKind,
         > = std::collections::HashMap::new();
 
-        let result = super::try_eval_resolve_selector(
+        let result = try_eval_resolve_selector(
             &expr,
             &named_steps,
             &values,
