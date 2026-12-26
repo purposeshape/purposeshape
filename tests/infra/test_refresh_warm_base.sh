@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_refresh_warm_base.sh
 # Hermetic tests for scripts/refresh-warm-base.sh.
 #
@@ -27,11 +28,11 @@
 #   B — basic refresh happy path: cp --reflink=always, atomic rename, content OK
 #   C — fail-closed reflink: probe failure -> non-zero, no partial base, pre-existing untouched
 #   D — in-flight clone independence: clone dir untouched after refresh (B6)
-#   E — base self-description stamps: .rustflags and .invocation written after swap
+#   E — the per-gen build-config stamp: <gen>.buildconfig (RUSTFLAGS=/INVOCATION= lines), written before the swap, one per gen; a newline in a value is refused before any mutation; no base-level <base>.rustflags/.invocation is written, and a pre-stamp refresh's are removed only after the swap
 #   F — --check-frag defrag signal: verdict token + extent count, read-only
 #   G — basecommit provenance: per-gen .basecommit stamp == --landed-commit, reaped with its gen
 #   H — buildroot provenance: per-gen .buildroot stamp == realpath(advancing worktree root)
-#   REAP — a retired generation leaves no sidecar: refresh creates each gen's reader .lock before the swap; the GC reaps .lock/.basecommit/.buildroot and the pin ref of retired gens whose dir is already gone, unless a reader holds the lock; a reap that fails for another reason warns with its exit status
+#   REAP — a retired generation leaves no sidecar: refresh creates each gen's reader .lock before the swap; the GC reaps .lock/.basecommit/.buildroot/.buildconfig and the pin ref of retired gens whose dir is already gone, unless a reader holds the lock; a reap that fails for another reason warns with its exit status
 #   I — WIP refusal: advancing worktree with tracked WIP is refused; wording advises committing, never stashing
 #   LAND — landed-ness guard: a --landed-commit that is not an ancestor of refs/heads/main (or a repo without it, or an ancestry check git cannot evaluate) is refused before any copy; main's tip and its strict ancestors are accepted
 #   DEPS — debug/deps faithful copy: every hash variant in the advancing debug/deps reaches the new gen, incl. same-mtime registry variants (#8366)
@@ -482,85 +483,221 @@ assert "D5: base has advancing content after refresh" \
     bash -c '[ "$(cat "$1/newfile.txt")" = "new adv content" ]' _ "$D_BASE"
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Block E — base self-description stamps: .rustflags and .invocation
+# Block E — the per-gen build-config stamp <gen>.buildconfig (task 9317)
+#
+# Every gen refresh promotes carries ONE build-config stamp, <base>.gen.<N>.buildconfig:
+# a sibling of the gen dir holding the lines RUSTFLAGS=<v> and INVOCATION=<v>.
+# It is written before the Step 5 swap, so it describes its own gen the instant
+# the symlink flips (inv.8, like .basecommit), and a newline in either value is
+# refused before any mutation, since it would forge or split a line. It replaces
+# the base-level <base>.rustflags/<base>.invocation, which refresh no longer
+# writes and removes after its swap (E10-E12).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "--- Block E: self-description stamps ---"
+echo "--- Block E: the per-gen build-config stamp ---"
 
-E_TMP="$(mktemp -d /tmp/test-refresh-warm-base-e-XXXXXX)"
-_TMPDIRS+=("$E_TMP")
-# Hermetic git-worktree advancing lane (inv.9 guard). E_BASE stays OUTSIDE lane.
-E_LANE="$(mk_git_advancing "$E_TMP")"
-E_ADV="$E_LANE/advancing"
-E_HEAD="$(git -C "$E_LANE" rev-parse HEAD)"
-echo "content" > "$E_ADV/f.txt"
-E_BASE="$E_TMP/base"
+# _stamp_value <stamp> <KEY>: print the rest of the first `KEY=` line of the
+# stamp; return 1 when the stamp or the line is absent.
+_stamp_value() {
+    local line
+    line="$(grep -m1 -- "^$2=" "$1")" || return 1
+    printf '%s\n' "${line#"$2"=}"
+}
 
-# E1: .rustflags stamp written with RUSTFLAGS env value
+# _stamp_is <stamp> <KEY> <expected>: the stamp's KEY line holds exactly <expected>.
+_stamp_is() {
+    local got
+    got="$(_stamp_value "$1" "$2")" || { echo "no $2= line in $1"; return 1; }
+    [ "$got" = "$3" ] || { echo "$1: $2='$got', expected '$3'"; return 1; }
+}
+
+# _e_case <tag>: a fresh lane and base for one case. Sets E_TMP, E_LANE, E_ADV,
+# E_HEAD and E_BASE. E_BASE stays OUTSIDE the lane repo (inv.9 guard).
+_e_case() {
+    E_TMP="$(mktemp -d "/tmp/test-refresh-warm-base-$1-XXXXXX")"
+    _TMPDIRS+=("$E_TMP")
+    E_LANE="$(mk_git_advancing "$E_TMP")"
+    E_ADV="$E_LANE/advancing"
+    E_HEAD="$(git -C "$E_LANE" rev-parse HEAD)"
+    echo "content" > "$E_ADV/f.txt"
+    E_BASE="$E_TMP/base"
+}
+
+# E1: the live gen's stamp, a sibling of the gen dir, records env RUSTFLAGS.
+_e_case e1
 reset_calls
 RUSTFLAGS="-C foo" REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
 assert "E1: refresh with RUSTFLAGS exits 0" test "$RC" -eq 0
-assert "E1: <base_dir>.rustflags exists after refresh" test -f "$E_BASE.rustflags"
-assert "E1: <base_dir>.rustflags contains RUSTFLAGS value" \
-    bash -c '[ "$(cat "$1.rustflags")" = "-C foo" ]' _ "$E_BASE"
+E1_GEN="$(readlink "$E_BASE" || true)"
+assert "E1: <base> is a symlink to a .gen.N dir" \
+    bash -c '[ -d "$1" ] && [[ "$1" =~ [.]gen[.][0-9]+$ ]]' _ "$E1_GEN"
+assert "E1: the live gen's .buildconfig exists after refresh" test -f "${E1_GEN}.buildconfig"
+assert "E1: the stamp holds exactly the lines RUSTFLAGS=-C foo and INVOCATION=" \
+    bash -c 'cmp -s "$1" <(printf "RUSTFLAGS=-C foo\nINVOCATION=\n")' _ "${E1_GEN}.buildconfig"
+# E2: no --invocation → the INVOCATION key is present with an empty value.
+assert "E2: INVOCATION= is empty when --invocation is not passed" \
+    _stamp_is "${E1_GEN}.buildconfig" INVOCATION ""
+# E3: a sibling of the gen dir, never inside it (nor inside the base).
+assert "E3: the stamp is a sibling of the gen dir, not inside it" \
+    bash -c 'test -f "$1.buildconfig" && [ -z "$(find "$1" -name "*buildconfig*")" ]' _ "$E1_GEN"
 
-# E2: .invocation stamp written with --invocation value
-assert "E2: <base_dir>.invocation exists after refresh" test -f "$E_BASE.invocation"
-assert "E2: <base_dir>.invocation is empty when --invocation not passed" \
-    bash -c '[ -z "$(cat "$1.invocation")" ]' _ "$E_BASE"
-
-# E3: stamps present after the symlink-gen swap (siblings of <base>, not inside)
-assert "E3: stamps are siblings of <base_dir> (not inside it)" \
-    bash -c 'test -f "$1.rustflags" && ! test -f "$1/base.rustflags"' _ "$E_BASE"
-
-# E4: --rustflags flag overrides the RUSTFLAGS env
-E2_TMP="$(mktemp -d /tmp/test-refresh-warm-base-e2-XXXXXX)"
-_TMPDIRS+=("$E2_TMP")
-E2_LANE="$(mk_git_advancing "$E2_TMP")"
-E2_ADV="$E2_LANE/advancing"
-E2_HEAD="$(git -C "$E2_LANE" rev-parse HEAD)"
-echo "c" > "$E2_ADV/f.txt"
-E2_BASE="$E2_TMP/base"
-
+# E4: --rustflags overrides the RUSTFLAGS env.
+_e_case e4
 reset_calls
 RUSTFLAGS="-C env-value" REIFY_TEST_REFLINK_OK=1 \
-    run_helper "$E2_ADV" "$E2_BASE" --landed-commit "$E2_HEAD" --rustflags "-C override"
+    run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD" --rustflags "-C override"
 assert "E4: --rustflags override exits 0" test "$RC" -eq 0
-assert "E4: .rustflags contains --rustflags value (not RUSTFLAGS env)" \
-    bash -c '[ "$(cat "$1.rustflags")" = "-C override" ]' _ "$E2_BASE"
+assert "E4: the stamp records the --rustflags value, not the RUSTFLAGS env" \
+    _stamp_is "$(readlink "$E_BASE" || true).buildconfig" RUSTFLAGS "-C override"
 
-# E5: RUSTFLAGS unset -> .rustflags file exists but is empty
-E3_TMP="$(mktemp -d /tmp/test-refresh-warm-base-e3-XXXXXX)"
-_TMPDIRS+=("$E3_TMP")
-E3_LANE="$(mk_git_advancing "$E3_TMP")"
-E3_ADV="$E3_LANE/advancing"
-E3_HEAD="$(git -C "$E3_LANE" rev-parse HEAD)"
-echo "c" > "$E3_ADV/f.txt"
-E3_BASE="$E3_TMP/base"
-
+# E5: RUSTFLAGS unset → the key is present with an empty value.
+_e_case e5
 reset_calls
 unset RUSTFLAGS 2>/dev/null || true
-REIFY_TEST_REFLINK_OK=1 run_helper "$E3_ADV" "$E3_BASE" --landed-commit "$E3_HEAD"
+REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
 assert "E5: unset RUSTFLAGS refresh exits 0" test "$RC" -eq 0
-assert "E5: .rustflags exists even when RUSTFLAGS unset" test -f "$E3_BASE.rustflags"
-assert "E5: .rustflags is empty when RUSTFLAGS unset" \
-    bash -c '[ -z "$(cat "$1.rustflags")" ]' _ "$E3_BASE"
+E5_STAMP="$(readlink "$E_BASE" || true).buildconfig"
+assert "E5: the stamp carries a RUSTFLAGS= line when RUSTFLAGS is unset" \
+    grep -qx 'RUSTFLAGS=' "$E5_STAMP"
+assert "E5: ... whose value is empty" _stamp_is "$E5_STAMP" RUSTFLAGS ""
 
-# E6: --invocation value written to .invocation stamp
-E4_TMP="$(mktemp -d /tmp/test-refresh-warm-base-e4-XXXXXX)"
-_TMPDIRS+=("$E4_TMP")
-E4_LANE="$(mk_git_advancing "$E4_TMP")"
-E4_ADV="$E4_LANE/advancing"
-E4_HEAD="$(git -C "$E4_LANE" rev-parse HEAD)"
-echo "c" > "$E4_ADV/f.txt"
-E4_BASE="$E4_TMP/base"
-
+# E6: --invocation's value is the INVOCATION line.
+_e_case e6
 reset_calls
-REIFY_TEST_REFLINK_OK=1 run_helper "$E4_ADV" "$E4_BASE" --landed-commit "$E4_HEAD" \
+REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD" \
     --invocation "sha256:abc123"
 assert "E6: --invocation refresh exits 0" test "$RC" -eq 0
-assert "E6: .invocation contains --invocation value" \
-    bash -c '[ "$(cat "$1.invocation")" = "sha256:abc123" ]' _ "$E4_BASE"
+assert "E6: the stamp records INVOCATION=sha256:abc123" \
+    _stamp_is "$(readlink "$E_BASE" || true).buildconfig" INVOCATION "sha256:abc123"
+
+# E7: TOCTOU-free (inv.8) — the stamp exists the instant the symlink flips. A
+# PATH shim `ln`, ahead of the real one, records for every `ln -sfn <target>
+# <link>` whether <target>.buildconfig and <link>.rustflags exist at that moment,
+# then execs the real ln.
+E_LN_SHIM_DIR="$(mktemp -d /tmp/test-refresh-warm-base-lnshim-XXXXXX)"
+_TMPDIRS+=("$E_LN_SHIM_DIR")
+_REAL_LN="$(command -v ln)"
+cat > "$E_LN_SHIM_DIR/ln" << STUB_EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 3 ] && [ "\$1" = "-sfn" ] && [ -n "\${REIFY_TEST_LN_RECORD:-}" ]; then
+    if [ -e "\$2.buildconfig" ]; then _s=present; else _s=absent; fi
+    if [ -e "\$3.rustflags" ]; then _r=present; else _r=absent; fi
+    printf 'buildconfig=%s rustflags=%s\n' "\$_s" "\$_r" >> "\$REIFY_TEST_LN_RECORD"
+fi
+exec "${_REAL_LN}" "\$@"
+STUB_EOF
+chmod +x "$E_LN_SHIM_DIR/ln"
+E_LN_RECORD="$E_LN_SHIM_DIR/record"
+
+_e_case e7
+: > "$E_LN_RECORD"
+reset_calls
+PATH="$E_LN_SHIM_DIR:$PATH" REIFY_TEST_LN_RECORD="$E_LN_RECORD" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+assert "E7: refresh under the ln shim exits 0" test "$RC" -eq 0
+assert "E7: the shim saw exactly one swap (ln -sfn)" \
+    bash -c '[ "$(grep -c . "$1")" -eq 1 ]' _ "$E_LN_RECORD"
+assert "E7: the new gen's .buildconfig was present the instant the symlink flipped" \
+    grep -q '^buildconfig=present ' "$E_LN_RECORD"
+
+# E8: each gen carries its OWN stamp. Refresh 1 under RUSTFLAGS=A; a reader
+# holds gen.1's lock across refresh 2 under B, so gen.1 survives the GC.
+_e_case e8
+reset_calls
+RUSTFLAGS="A" REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+assert "E8: refresh #1 (RUSTFLAGS=A) exits 0" test "$RC" -eq 0
+E8_GEN1="$(readlink "$E_BASE" || true)"
+exec {E8_FD}<>"${E8_GEN1}.lock"
+flock -s "$E8_FD"
+echo "content2" > "$E_ADV/f2.txt"
+reset_calls
+RUSTFLAGS="B" REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+E8_RC="$RC"
+E8_GEN2="$(readlink "$E_BASE" || true)"
+flock -u "$E8_FD"
+exec {E8_FD}<&-
+assert "E8: refresh #2 (RUSTFLAGS=B, reader holds gen.1) exits 0" test "$E8_RC" -eq 0
+assert "E8: refresh #2 promoted a new gen" bash -c '[ -n "$1" ] && [ "$1" != "$2" ]' _ "$E8_GEN2" "$E8_GEN1"
+assert "E8: control — the held gen.1 survived the GC" test -d "$E8_GEN1"
+assert "E8: gen.1's stamp still reads RUSTFLAGS=A" _stamp_is "${E8_GEN1}.buildconfig" RUSTFLAGS "A"
+assert "E8: gen.2's stamp reads RUSTFLAGS=B" _stamp_is "${E8_GEN2}.buildconfig" RUSTFLAGS "B"
+
+# E9: a newline in a stamped value would forge or split a line, so it is refused
+# with exit 2 before any mutation (no gen, no symlink), naming its source.
+# _e_no_mutation <base>: no <base>.gen.* entry and no <base> at all.
+_e_no_mutation() {
+    local g
+    for g in "$1".gen.*; do
+        if [ -e "$g" ] || [ -L "$g" ]; then echo "created: $g"; return 1; fi
+    done
+    if [ -e "$1" ] || [ -L "$1" ]; then echo "created: $1"; return 1; fi
+}
+
+_e_case e9a
+reset_calls
+REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD" --rustflags $'a\nb'
+assert "E9a: --rustflags with a newline exits 2" test "$RC" -eq 2
+assert "E9a: stderr names --rustflags" \
+    bash -c 'printf "%s\n" "$1" | grep -F -- "--rustflags" | grep -qi "newline"' _ "$ERR_OUT"
+assert "E9a: nothing was created (no gen, no symlink)" _e_no_mutation "$E_BASE"
+
+_e_case e9b
+reset_calls
+REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD" --invocation $'x\ny'
+assert "E9b: --invocation with a newline exits 2" test "$RC" -eq 2
+assert "E9b: stderr names --invocation" \
+    bash -c 'printf "%s\n" "$1" | grep -F -- "--invocation" | grep -qi "newline"' _ "$ERR_OUT"
+assert "E9b: nothing was created (no gen, no symlink)" _e_no_mutation "$E_BASE"
+
+_e_case e9c
+reset_calls
+RUSTFLAGS=$'c\nd' REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+assert "E9c: an env RUSTFLAGS with a newline exits 2" test "$RC" -eq 2
+assert "E9c: stderr names RUSTFLAGS" \
+    bash -c 'printf "%s\n" "$1" | grep -F "RUSTFLAGS" | grep -qi "newline"' _ "$ERR_OUT"
+assert "E9c: nothing was created (no gen, no symlink)" _e_no_mutation "$E_BASE"
+
+# E10: no base-level self-description files after a refresh: the per-gen stamp
+# is the one record of a gen's build config.
+_e_case e10
+reset_calls
+RUSTFLAGS="-C e10" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD" --invocation "sha256:e10"
+assert "E10: refresh exits 0" test "$RC" -eq 0
+assert "E10: no <base>.rustflags exists after a refresh" test ! -e "$E_BASE.rustflags"
+assert "E10: no <base>.invocation exists after a refresh" test ! -e "$E_BASE.invocation"
+
+# E11: refresh removes the legacy base-level files a pre-stamp refresh left,
+# which closes seed-warm-lane.sh's migration grandfather. Fixture: an existing
+# gen base made pre-stamp (its .buildconfig removed, the two legacy files written
+# as the old refresh wrote them, printf '%s' with no newline), then a second
+# refresh under the E7 ln shim.
+# E12: ... and only AFTER its swap: the legacy .rustflags still exists the
+# instant the symlink flips, so a seed of the old unstamped gen keeps its
+# grandfather until the stamped gen is live.
+_e_case e11
+reset_calls
+REIFY_TEST_REFLINK_OK=1 run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+assert "E11: setup refresh #1 exits 0" test "$RC" -eq 0
+E11_GEN1="$(readlink "$E_BASE" || true)"
+rm -f "${E11_GEN1}.buildconfig"
+printf '%s' "-C legacy" > "$E_BASE.rustflags"
+printf '%s' "" > "$E_BASE.invocation"
+echo "content2" > "$E_ADV/f2.txt"
+: > "$E_LN_RECORD"
+reset_calls
+PATH="$E_LN_SHIM_DIR:$PATH" REIFY_TEST_LN_RECORD="$E_LN_RECORD" REIFY_TEST_REFLINK_OK=1 \
+    run_helper "$E_ADV" "$E_BASE" --landed-commit "$E_HEAD"
+E11_GEN2="$(readlink "$E_BASE" || true)"
+assert "E11: refresh #2 over a pre-stamp base exits 0" test "$RC" -eq 0
+assert "E11: refresh #2 promoted a new gen" bash -c '[ -n "$1" ] && [ "$1" != "$2" ]' _ "$E11_GEN2" "$E11_GEN1"
+assert "E11: the legacy <base>.rustflags is gone after refresh #2" test ! -e "$E_BASE.rustflags"
+assert "E11: the legacy <base>.invocation is gone after refresh #2" test ! -e "$E_BASE.invocation"
+assert "E11: the new live gen has its .buildconfig" test -f "${E11_GEN2}.buildconfig"
+assert "E12: the shim saw exactly one swap (ln -sfn)" \
+    bash -c '[ "$(grep -c . "$1")" -eq 1 ]' _ "$E_LN_RECORD"
+assert "E12: the legacy <base>.rustflags was still present the instant the symlink flipped" \
+    grep -q ' rustflags=present$' "$E_LN_RECORD"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block F — --check-frag defrag signal: verdict token + extent count, read-only
@@ -816,7 +953,7 @@ assert "H3: retired gen.1 .buildroot GONE (reaped with its gen — no orphan)" \
 # ──────────────────────────────────────────────────────────────────────────────
 # Block REAP — a retired generation leaves no sidecar (task 9183)
 #
-# Every <base>.gen.<N>.lock/.basecommit/.buildroot lives exactly as long as its
+# Every <base>.gen.<N>.lock/.basecommit/.buildroot/.buildconfig lives exactly as long as its
 # gen. Refresh creates the gen's reader lock before the swap, so a reader never
 # has to; the Step-6 GC finds a retired gen through its sidecars as well as its
 # dir, so the leftovers of a gen whose dir is already gone (an interrupted reap,
@@ -861,6 +998,7 @@ REAP1_GEN="$(readlink "$REAP_BASE")"
 assert "REAP1: the live gen's .lock exists as a regular file after refresh" test -f "${REAP1_GEN}.lock"
 assert "REAP1: beside its .basecommit" test -f "${REAP1_GEN}.basecommit"
 assert "REAP1: and its .buildroot" test -f "${REAP1_GEN}.buildroot"
+assert "REAP1: and its .buildconfig" test -f "${REAP1_GEN}.buildconfig"
 
 # REAP2: leftovers of gens whose dir is gone are reaped (the live-pool shape:
 # lock-only orphans, and a gen with all three sidecars but no dir). A decoy whose
@@ -879,6 +1017,15 @@ assert "REAP2: every orphaned sidecar of a dirless numeric gen is reaped" \
         "${REAP_BASE}.gen.125.lock" "${REAP_BASE}.gen.125.basecommit" "${REAP_BASE}.gen.125.buildroot" \
         "${REAP_BASE}.gen.7.basecommit"
 assert "REAP2: the non-numeric decoy ${REAP_BASE##*/}.gen.x.lock survives" test -e "${REAP_BASE}.gen.x.lock"
+
+# REAP2b: a lone leftover .buildconfig of a gen with no dir and no other sidecar
+# is a gen sidecar too: the next refresh reaps it.
+_reap_case reap2b
+printf 'RUSTFLAGS=\nINVOCATION=\n' > "${REAP_BASE}.gen.9.buildconfig"
+_reap_refresh
+assert "REAP2b: refresh exits 0" test "$RC" -eq 0
+assert "REAP2b: the dirless gen.9's lone .buildconfig is reaped" \
+    _none_exist "${REAP_BASE}.gen.9.buildconfig"
 
 # REAP3: a held lock defers the reap of a dirless gen's sidecars; once released,
 # the next refresh reaps them.
@@ -914,6 +1061,7 @@ REAP4_GEN2="$(readlink "$REAP_BASE")"
 assert "REAP4: control — the kept gen.1 keeps its .lock" test -e "${REAP4_GEN1}.lock"
 assert "REAP4: control — the kept gen.1 keeps its .basecommit" test -f "${REAP4_GEN1}.basecommit"
 assert "REAP4: control — the kept gen.1 keeps its .buildroot" test -f "${REAP4_GEN1}.buildroot"
+assert "REAP4: control — the kept gen.1 keeps its .buildconfig" test -f "${REAP4_GEN1}.buildconfig"
 assert "REAP4: control — the live gen keeps its .basecommit" test -f "${REAP4_GEN2}.basecommit"
 assert "REAP4: control — the live gen keeps its .buildroot" test -f "${REAP4_GEN2}.buildroot"
 flock -u "$REAP4_FD"
@@ -925,6 +1073,7 @@ assert "REAP4: refresh #3 exits 0" test "$RC" -eq 0
 REAP4_LIVE="$(readlink "$REAP_BASE")"
 assert "REAP4: the dirless gen.1's .lock, .basecommit and .buildroot are reaped" \
     _none_exist "${REAP4_GEN1}.lock" "${REAP4_GEN1}.basecommit" "${REAP4_GEN1}.buildroot"
+assert "REAP4: ... and its .buildconfig" _none_exist "${REAP4_GEN1}.buildconfig"
 REAP4_REFS="$(git -C "$REAP_LANE" for-each-ref --format='%(refname)' refs/reify/warm-base/)"
 assert "REAP4: exactly one pin ref remains, the live gen's (the orphan's pin ref is deleted)" \
     bash -c '[ "$(printf "%s\n" "$1" | grep -c .)" -eq 1 ] && [ "${1##*/}" = "$2" ]' \
@@ -1204,10 +1353,12 @@ assert "DEPS3: gen debug/deps filename set equals the advancing debug/deps filen
 # Executable spec for scripts/refresh-warm-base.sh Step 3b. A depth-1 debug/deps
 # file is a candidate iff its name, final dot-suffix stripped, ends in
 # `-<16 lowercase hex>`; it is pruned iff that hash has a debug/.fingerprint
-# dir AND no file of that dir was read or written (max of atime and mtime)
-# within 7 days of the copied tree's newest consult, the ANCHOR. Cargo reads a
-# unit's fingerprint on every build whose graph contains the unit, so a hash
-# the lanes still build is consulted continuously whatever its artefact mtime.
+# dir AND, within 7 days of the copied tree's newest consult, the ANCHOR, no
+# file of that dir was written and its hash file (`lib-<pkg>` here) was not
+# read: the atime of `*.json` and `dep-*` is no consult. Cargo reads a unit's
+# hash file on every build whose graph contains the unit, so a hash the lanes
+# still build is consulted continuously whatever its artefact mtime. Rule:
+# scripts/prune-unconsulted-target.sh's header.
 # The refresh passes --prune-dead-unit-records, so a pruned hash with no
 # debug/build/<pkg>-<hash> dir also loses its .fingerprint record and its
 # depth-1 .dwo shards, keyed on the shard name cut at its first dot (LIVE7,

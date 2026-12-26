@@ -35,8 +35,8 @@
 use std::collections::HashMap;
 
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::compile_builder::pre_pass::DeclRefs;
-use crate::name_env;
 use crate::type_ctor_table::{CtorTypeParams, TypeCtorTable};
 use crate::types::CompiledModule;
 
@@ -105,7 +105,13 @@ pub(crate) fn build_resolution_names(
     for (name, params) in &decl_refs.enum_ctors {
         local_enums.entry(*name).or_insert(*params);
     }
-    let enums: Vec<(String, CtorTypeParams)> = name_env::bind_visible(&ctx.enum_defs, prelude)
+    let enum_env = ModuleEnv::of(
+        OwnDefinitions::none(&ctx.module).with_enums(&ctx.enum_defs),
+        prelude,
+    );
+    let enums: Vec<(String, CtorTypeParams)> = enum_env
+        .enums()
+        .visible()
         .winners()
         .map(|e| {
             let params = match local_enums.get(e.name.as_str()) {

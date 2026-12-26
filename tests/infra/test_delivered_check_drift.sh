@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 6818 (sidecar <-> task-metadata delivered_check
 # drift checker, scripts/delivered_check_drift.py).
 #

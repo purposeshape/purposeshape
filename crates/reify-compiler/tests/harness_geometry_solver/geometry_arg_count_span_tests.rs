@@ -435,14 +435,14 @@ fn rotate_around_retired_scalar_form_is_an_arity_error_naming_the_direction_form
 
 #[test]
 fn line_segment_arg_count_diagnostic_has_span_label() {
-    // line_segment() expects 6 arguments — passing 3 should produce a labeled diagnostic
+    // line_segment() expects 6 or 3 arguments — passing 4 should produce a labeled diagnostic
     assert_arg_count_label(
         r#"
             structure S {
-                let c = line_segment(0mm, 0mm, 0mm)
+                let c = line_segment(0mm, 0mm, 0mm, 0mm)
             }
         "#,
-        "line_segment() expects 6 arguments",
+        "line_segment() expects 6 arguments (x1, y1, z1, x2, y2, z2) or 3 (axis, start, end)",
     );
 }
 

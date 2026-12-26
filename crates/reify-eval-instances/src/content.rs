@@ -9,8 +9,16 @@
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
 //! silently stops covering it. A unit is hashed as its id: its tree and its
-//! content are not the table's. The arguments a sub's declarer wrote, and
-//! the members it wrote in the sub's braces, are hashed the same way.
+//! content are not the table's. What the second output records beside the
+//! members, what the constraints can read, what each source can affect and
+//! the units a search reads, holds unit ids and places, never a unit's
+//! tree, and is hashed whole: two tables of equal members can differ only
+//! there, and a reader sees it (the instance kind declares a constraint's
+//! measure from it, the planning node groups by it), so equal contents for
+//! two of them handed one definition's table to the other's sub (scenario
+//! H6, PRD instances-on-the-core 5.8; leaf η #11843). The arguments a sub's
+//! declarer wrote, and the members it wrote in the sub's braces, are hashed
+//! the same way.
 
 use std::hash::{Hash, Hasher};
 
@@ -45,13 +53,16 @@ impl Hash for Table<'_> {
 }
 
 /// A member table, hashed as its count, then each member in order, then
-/// what its constraints can read.
+/// what its constraints can read, what each of its sources can affect and
+/// the units a search reads.
 pub(crate) fn hash_table<H: Hasher>(table: &MemberTable, state: &mut H) {
     state.write_usize(table.len());
     for member in table {
         hash_member(member, state);
     }
     table.reads().hash(state);
+    table.affects().hash(state);
+    table.search().hash(state);
 }
 
 fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
@@ -217,6 +228,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         unknown,
         constructor_autos,
         parameter_type,
+        text,
     } = argument;
     parameter.hash(state);
     match written {
@@ -228,6 +240,8 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     unknown.hash(state);
     constructor_autos.hash(state);
     parameter_type.hash(state);
+    // A report names an argument by its text (leaf η #11843).
+    text.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {
@@ -422,6 +436,82 @@ mod tests {
             member_table_content(&members_of_a(
                 "structure def A { aux let t = box(1mm, 1mm, 1mm) }"
             )),
+        );
+    }
+
+    /// A separate test, not a `VARIANTS` row: `A` must write a sub to
+    /// write an argument. Two subs whose written arguments differ only in
+    /// their text (how the expression is spaced) mean the same, but a
+    /// report names an argument by its text (PRD solve-on-the-core 5.11,
+    /// leaf η #11843), so their tables' contents differ.
+    #[test]
+    fn a_member_table_differing_only_in_an_argument_s_text_has_another_content() {
+        let written = |argument: &str| {
+            format!(
+                "structure def B {{ param len : Length }}\n\
+                 structure def A {{ sub b : B {{ len = {argument} }} }}"
+            )
+        };
+        assert_eq!(
+            member_table_content(&members_of_a(&written("2mm * 3"))),
+            member_table_content(&members_of_a(&written("2mm * 3"))),
+        );
+        assert_ne!(
+            member_table_content(&members_of_a(&written("2mm * 3"))),
+            member_table_content(&members_of_a(&written("2mm*3"))),
+        );
+    }
+
+    /// Separate tests, not `VARIANTS` rows: the two tables of each pair
+    /// have the same members and units, which a member table hashes as
+    /// ids, so they differ only in what the second output records beside
+    /// the members. A reader sees that too: the instance kind declares a
+    /// constraint's measure from the table's search reads, and the
+    /// planning node reads what each source can affect. Two definitions
+    /// whose tables hashed alike were told apart at their roots, which read
+    /// their tables as inputs by name, but not as subs, which read them
+    /// through the definition table's answers (scenario H6, PRD
+    /// instances-on-the-core 5.8).
+    #[test]
+    fn a_member_table_differing_only_in_its_measures_has_another_content() {
+        assert_ne!(
+            member_table_content(&members_of_a(
+                "structure def A { param t : Length = 2mm   constraint t <= 5mm or t >= 9mm }"
+            )),
+            member_table_content(&members_of_a(
+                "structure def A { param t : Length = 2mm   constraint t != 5mm }"
+            )),
+        );
+        assert_ne!(
+            member_table_content(&members_of_a(
+                "structure def A { param t : Length = 2mm   constraint t <= 8mm }"
+            )),
+            member_table_content(&members_of_a(
+                "structure def A { param t : Length = 2mm   constraint t >= 5mm }"
+            )),
+            "a measure's comparison differing only in its op",
+        );
+    }
+
+    /// The same `A` in two programs whose `Beam` ties its inputs otherwise
+    /// (one link holds `len` and `k`, or each its own): `A`'s members and
+    /// what its constraints can read are equal, but what its sources can
+    /// affect is not, since the record carries the tie classes of each
+    /// instance one level below. So an edit to `Beam` alone gives `A`'s
+    /// table another content, and what read it is not kept.
+    #[test]
+    fn a_member_table_differing_only_in_what_a_source_can_affect_has_another_content() {
+        let beam = |constraints: &str| {
+            format!(
+                "structure def Beam {{ param len : Length   param k : Length   {constraints} }}\n\
+                 structure def A {{ sub a : Beam {{ len = auto   k = auto }} }}"
+            )
+        };
+        assert_ne!(
+            member_table_content(&members_of_a(&beam("constraint k <= len"))),
+            member_table_content(&members_of_a(&beam(
+                "constraint k <= 5mm   constraint len <= 5mm"
+            ))),
         );
     }
 

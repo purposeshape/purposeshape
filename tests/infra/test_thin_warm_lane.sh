@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_thin_warm_lane.sh
 # Hermetic tests for scripts/thin-warm-lane.sh (task 5174, PRD
 # docs/prds/warm-lane-pool-sizing-lifecycle.md §9.3).

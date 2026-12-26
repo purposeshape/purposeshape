@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Every SCHEMAS entry in a non-test reify build names an annotation a user may
 # write: reify-compiler's test-support feature, which carries the test-only
 # @test_eval, reaches no non-test build. Thin wrapper; the check is

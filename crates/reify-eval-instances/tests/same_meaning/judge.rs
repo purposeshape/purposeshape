@@ -309,12 +309,15 @@ const NONE_COUNTED: GroupCounts = GroupCounts {
     failed: 0,
 };
 
-/// A summary that counts nothing.
+/// A summary that counts nothing. A law compares counts alone, so the
+/// summaries the judge builds list nothing undecided or failed.
 const NOTHING: SummaryAnswer = SummaryAnswer {
     constraints: NONE_COUNTED,
     purposes: NONE_COUNTED,
     arguments: NONE_COUNTED,
     members: NONE_COUNTED,
+    undecided: Vec::new(),
+    failed: Vec::new(),
 };
 
 /// What the things `left_out` says the right program adds under the
@@ -346,7 +349,15 @@ fn contribution(added: &Added, answer: &Asked) -> SummaryAnswer {
         (Added::Cell(_), Ok(HostAnswer::Failed(_))) => comes_to.members.failed += 1,
         (Added::Cell(_), _) => {}
         (Added::Verdict(_), answer) => count_one(answer, &mut comes_to.constraints),
-        (Added::Instance(_), Ok(HostAnswer::Summary(summary))) => comes_to = *summary,
+        (Added::Instance(_), Ok(HostAnswer::Summary(summary))) => {
+            comes_to = SummaryAnswer {
+                constraints: summary.constraints,
+                purposes: summary.purposes,
+                arguments: summary.arguments,
+                members: summary.members,
+                ..NOTHING
+            };
+        }
         (Added::Instance(_), answer) => count_one(answer, &mut comes_to.members),
         (Added::Purpose(_), Ok(HostAnswer::Summary(summary))) => {
             comes_to.purposes = [summary.constraints, summary.arguments, summary.members]
@@ -383,6 +394,7 @@ fn plus(summary: &SummaryAnswer, more: &SummaryAnswer) -> SummaryAnswer {
         purposes: plus_group(&summary.purposes, &more.purposes),
         arguments: plus_group(&summary.arguments, &more.arguments),
         members: plus_group(&summary.members, &more.members),
+        ..NOTHING
     }
 }
 

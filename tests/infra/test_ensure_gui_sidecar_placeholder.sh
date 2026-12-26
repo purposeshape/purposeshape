@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4378.
 # Tests scripts/ensure-gui-sidecar-placeholder.sh behaviour:
 #   (a) creates an executable reify-sidecar-<triple> stub under

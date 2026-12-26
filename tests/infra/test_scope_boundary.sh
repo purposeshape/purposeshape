@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4061 (PRD §7 T5 — B+H integration gate).
 #
 # Proves the verify-scope contract in two directions:
@@ -24,7 +25,7 @@
 #   The override is required because the hermetic fixture has no cargo workspace
 #   (cargo metadata fails → affected_crates() returns ALL); replaying the REAL
 #   Part-1 output keeps the proof grounded in the live graph, distinct from the
-#   synthetic-override scenarios in test_verify_scope.sh.
+#   synthetic-override scenarios in test_verify_scope_narrowing.sh.
 #
 # REUSE:
 #   copy_verify_sandbox  — tests/infra/copy_list_preflight_lib.sh

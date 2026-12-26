@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for tasks 10152 and 9712 (scripts/evict-dirty-target-units.py,
 # the promote-time eviction of build-script runs and compile units the build
 # root's cargo would rerun or rebuild, called by refresh-warm-base.sh Step 3c).

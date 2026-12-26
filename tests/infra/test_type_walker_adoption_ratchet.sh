@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Type walker adoption ratchet (PRD docs/prds/v0_6/compiler-module-namespace.md §4 C7).
 # This wrapper is the member run_all.sh discovers (classification_discovered_set
 # globs test_*.sh only); the assertions live in the sibling .py. It runs the .py

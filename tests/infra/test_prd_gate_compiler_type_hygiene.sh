@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # CI gate for the compiler-type-hygiene §8 boundary-table probe-set (task 5070 λ).
 # Verifies that scripts/prd-capability-check.py returns PASS for every row in
 # tests/prd-gate/compiler-type-hygiene-probe-set.json — confirming that the

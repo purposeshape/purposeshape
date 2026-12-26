@@ -27,7 +27,6 @@ reify-eval.workspace = true
 # reify-mesh-morph normal-deps reify-eval but NOT reify-cli, so no cycle.
 reify-mesh-morph.workspace = true
 reify-constraints.workspace = true
-reify-geometry.workspace = true
 reify-kernel-occt.workspace = true
 reify-kernel-manifold.workspace = true
 reify-kernel-openvdb.workspace = true
@@ -82,6 +81,14 @@ path = "tests/harness_cli/main.rs"
 [[test]]
 name = "harness_cli_check"
 path = "tests/harness_cli_check/main.rs"
+
+[[test]]
+name = "harness_cli_eval"
+path = "tests/harness_cli_eval/main.rs"
+
+[[test]]
+name = "harness_cli_gdt"
+path = "tests/harness_cli_gdt/main.rs"
 
 [[test]]
 name = "harness_cli_surface"

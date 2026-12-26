@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Gate: the code each skill's check covers is as that skill's coverage record
 # (every .claude/skills/*/coverage.toml) confirmed it.
 # The assertions live in the same-stem .py (stdlib unittest); run_all.sh

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_ref_visibility.sh
 # Hermetic tests for scripts/warm-lane-ref-check.sh.
 #
@@ -127,15 +128,15 @@ assert "A2: stdout is a 40-hex SHA" \
 A2_SHA="$OUT"
 
 # ── A3: exercise the reify provisioning path ──────────────────────────────────
-# Set up a dummy base_target with sidecar so seed-warm-lane.sh guards pass.
+# Set up a dummy base_target with its build-config stamp so seed-warm-lane.sh guards pass.
 A_BASE_PARENT="$A_TMP/base-parent"
 A_BASE_TARGET="$A_BASE_PARENT/target"
 mkdir -p "$A_BASE_TARGET"
 echo "dummy-artifact" > "$A_BASE_TARGET/dummy.rlib"
 
-# Record base provenance (empty RUSTFLAGS + INVOCATION) so guards pass.
-RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
-    bash "$SEED_SCRIPT" --record-base "$A_BASE_TARGET" >/dev/null
+# The build-config stamp seed-warm-lane.sh's guards read (empty RUSTFLAGS +
+# INVOCATION, matching the seed call below).
+_write_build_config_stamp "$A_BASE_TARGET" "RUSTFLAGS=" "INVOCATION="
 
 # Probe for XFS reflink support (seed-warm-lane.sh uses cp --reflink=always).
 # If the current filesystem supports reflinks, run a real seed;

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# pool, not intra-run-serial: it drives a stub reify-audit and a stub MCP server, never reify_audit_guard or cargo.
+#
 # Infrastructure test for task 6932 (PPRDSTATUS escalation wiring).
 #
 # This wrapper is the member run_all.sh actually discovers: it globs

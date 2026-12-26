@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9441 (run_all.sh per-member budget).
 #
 # This wrapper is the member run_all.sh actually discovers (it globs

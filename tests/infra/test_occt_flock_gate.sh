@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 1992.
 # Validates that scripts/cargo-test-occt-gated.sh exists with the correct
 # structure, serializes OCCT-touching test processes via flock, and that
@@ -337,15 +338,23 @@ echo "--- Test 17: no REIFY_OCCT_TEST_TIMEOUT in plan; both nextest passes use u
 # Asserted below for BOTH the debug pass (Test 17) and release pass (Test 17b).
 # See verify.sh add_test_passes and docs/prds/jobserver-merge-priority-balancer.acceptance-report.md.
 # Task 4862 revert: build+test are one unbroken slot-held block; no --no-run compile pass
-# exists outside the slot. Assertions target the single combined pass directly.
+# exists outside the slot. Since task 12901 the debug pass's build is its own
+# `cargo nextest run --no-run` step under its own wall, still inside the held slot,
+# right before the run; the wall assertions below target the run lines.
 assert "Test 17: REIFY_OCCT_TEST_TIMEOUT= does NOT appear in the plan (no gated pass, task 4451)" \
     bash -c "[ \"\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -oF 'REIFY_OCCT_TEST_TIMEOUT=' | wc -l | tr -d ' ')\" -eq 0 ]"
 
 assert "Test 17: no ./scripts/cargo-test-occt-gated in the plan at all (folded into nextest, task 4451)" \
     bash -c "! printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -q './scripts/cargo-test-occt-gated'"
 
-assert "Test 17: NO 'cargo nextest run ... --no-run' line in the plan (task 4862 revert: build inside slot)" \
-    bash -c "! printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -q 'cargo nextest run.*--no-run'"
+assert "Test 17: every 'cargo nextest run ... --no-run' line sits inside the held slot (task 4862 revert: build inside slot; task 12901)" \
+    bash -c '
+        acq=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
+        rel=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*RELEASE" | head -1 | cut -d: -f1)
+        builds=$(printf "%s\n" "$1" | grep -n "cargo nextest run.*--no-run" | grep -v "^[0-9]*:#" | cut -d: -f1)
+        [ -n "$acq" ] && [ -n "$rel" ] && [ -n "$builds" ] || exit 1
+        for ln in $builds; do [ "$ln" -gt "$acq" ] && [ "$ln" -lt "$rel" ] || exit 1; done
+    ' _ "$TEST_PLAN_SEGS_RAW"
 
 assert "Test 17: debug full-workspace nextest pass uses unified 60m outer timeout (η/4521 floor 798.9s × 4.5, task 4520; build inside slot, task 4862)" \
     bash -c "printf '%s\n' \"\$TEST_PLAN_SEGS\" | grep -qE 'timeout --kill-after=60 60m .*cargo nextest run --workspace'"

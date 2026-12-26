@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
 # tests/infra/test_reify_audit_ptodo.sh
 #
 # Infra gate for the PTODO detector (task e / #4557):

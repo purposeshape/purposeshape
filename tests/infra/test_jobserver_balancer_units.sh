@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # In-process unit oracle for scripts/jobserver-balancer.py.
 # This wrapper is the member run_all.sh discovers (classification_discovered_set
 # globs test_*.sh only); the assertions live in the sibling .py.

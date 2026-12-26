@@ -123,7 +123,15 @@ where
             .map(|(_, ty)| *ty)
             .filter(|ty| **ty != Type::Error)
     };
-    let arguments = unit::call_arguments(&values, &decl.name, own, value_type, diagnostics, sink);
+    let arguments = unit::call_arguments(
+        &values,
+        &decl.name,
+        applier.module,
+        own,
+        value_type,
+        diagnostics,
+        sink,
+    );
     Application {
         applied: Some(AppliedPurpose {
             purpose: purpose.name,

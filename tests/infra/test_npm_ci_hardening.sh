@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for npm ci hardening (task 816).
 # Validates that test_pm_standardization.sh lives in scripts/ and that
 # dark-factory-orchestrator.yaml uses if/then/fi guards instead of || true for npm ci.

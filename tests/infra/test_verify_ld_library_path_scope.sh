@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_ld_library_path_scope.sh — task 5730.
 #
 # Guards the SCOPE of the OCCT loader path that scripts/verify.sh apply_env()

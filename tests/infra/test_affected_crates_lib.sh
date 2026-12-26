@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_affected_crates_lib.sh — drift test for scripts/affected-crates-lib.sh
 #
 # Validates that affected_crates() correctly maps changed files to the
@@ -809,7 +810,7 @@ assert "ONCE: affected_crates over every tracked crates/reify-cli/** runs attrib
 # ---------------------------------------------------------------------------
 # GV-PREMISE (task 7427): the two crates the vitest-gate fixtures are built on.
 #
-# tests/infra/test_verify_scope.sh's GV-1/GV-2 drive AFFECTED_CLOSURE through
+# tests/infra/test_verify_scope_gui_vitest.sh's GV-1/GV-2 drive AFFECTED_CLOSURE through
 # REIFY_AFFECTED_CRATES_OVERRIDE, because their throwaway fixture repo has no
 # cargo workspace. Those hand-written override values are only meaningful while
 # they describe reality — so pin the two facts they encode against the REAL

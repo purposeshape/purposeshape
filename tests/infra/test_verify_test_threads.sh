@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure drift-guard for task 5264 — scripts/verify.sh must accept the
 # --test-threads=N offline parallelism cap.
 #

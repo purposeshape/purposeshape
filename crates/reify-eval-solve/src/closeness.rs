@@ -76,8 +76,8 @@ impl Closeness {
         Self { misses }
     }
 
-    /// Its misses, largest first, each a fraction of its own tolerance.
-    #[cfg(test)]
+    /// Its misses, largest first, each a fraction of its own tolerance: one
+    /// per `==` the candidate's trial read, none where it read no `==`.
     pub(crate) fn misses(&self) -> &[f64] {
         &self.misses
     }

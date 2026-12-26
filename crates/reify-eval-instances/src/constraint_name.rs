@@ -199,6 +199,7 @@ pub enum TermValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermCause(pub(crate) Cause);
 
-fn typed(steps: &[Step]) -> Vec<PathStep> {
+/// `steps`, each typed, in order.
+pub(crate) fn typed(steps: &[Step]) -> Vec<PathStep> {
     steps.iter().flat_map(step_map::typed).collect()
 }

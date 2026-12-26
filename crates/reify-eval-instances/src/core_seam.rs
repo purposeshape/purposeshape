@@ -26,6 +26,10 @@
 //!   the ref;
 //! - `value` and `passed_on`: the body answers a value it made, or one it
 //!   read, unchanged;
+//! - `read_children`: what each of a batch of children a body declares
+//!   answered, each declared as its declaration says and all read in one
+//!   request, by the same declare-then-read shape `read_and_make` uses for
+//!   its children (first used by solve-on-the-core κ₁, #11846);
 //! - `read_cells`: what each of a batch of refs gave, read as cells in one
 //!   request: a cell's defined value, its undefined value's cause, absent,
 //!   a node that is no cell, a node whose presence is undetermined with its
@@ -257,6 +261,24 @@ fn read_of<T>(outcome: Outcome<T>) -> Read<T> {
             None => Read::Failed,
         },
     }
+}
+
+/// What each child of `children` answered, read as a `T`: each declared at
+/// its step as its declaration says, all in one request, as
+/// [`read_and_make`] declares its children.
+pub(crate) async fn read_children<T: Value>(
+    cx: &Cx,
+    children: Vec<(Step, Declaration)>,
+) -> Vec<Read<T>> {
+    let asked: Vec<Wanted> = children
+        .into_iter()
+        .map(|(step, declaration)| Wanted::child(step, declaration))
+        .collect();
+    cx.read_all::<T>(&asked)
+        .await
+        .into_iter()
+        .map(read_of)
+        .collect()
 }
 
 #[cfg(test)]

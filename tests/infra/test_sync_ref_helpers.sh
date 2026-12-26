@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for tests/infra/sync_ref_helpers.sh: assert_sync_ref_exists's verdicts
 # on fixture SYNC comments, and that a source-time failure leaves the caller's
 # shell alive.

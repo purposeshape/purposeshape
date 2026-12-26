@@ -41,6 +41,7 @@ pub(super) fn problem(
         table,
         arguments.as_ref().map(GivenArguments::Written),
         braces.as_ref(),
+        &MemberKinds::built(),
     )
 }
 

@@ -4349,7 +4349,6 @@ dependencies = [
  "reify-doc",
  "reify-doc-build",
  "reify-eval",
- "reify-geometry",
  "reify-gui",
  "reify-ir",
  "reify-kernel-manifold",
@@ -4565,6 +4564,7 @@ name = "reify-eval-instances"
 version = "0.1.0"
 dependencies = [
  "reify-ast",
+ "reify-constraints",
  "reify-core",
  "reify-eval-core",
  "reify-eval-kind-checks",
@@ -4714,7 +4714,6 @@ dependencies = [
  "reify-core",
  "reify-eval",
  "reify-exec-lookup",
- "reify-geometry",
  "reify-git-env",
  "reify-ir",
  "reify-kernel-occt",

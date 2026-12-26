@@ -11,6 +11,7 @@
 //! [`SampledField::from_fn_3d`] read and write through it, so no caller
 //! restates the order.
 
+use crate::float_identity;
 use crate::value::{InterpolationKind, SampledField, SampledGridKind};
 use std::sync::atomic::AtomicBool;
 
@@ -122,9 +123,9 @@ impl SampledField {
     }
 
     /// Whether `self` and `other` sample the same physical grid: equal kind,
-    /// interpolation, bounds, spacing and axis grids, with floats compared by
-    /// bit pattern as `PartialEq` does (`+0.0` and `-0.0` differ, same-bit
-    /// NaNs match).
+    /// interpolation, bounds, spacing and axis grids, with floats compared as
+    /// `PartialEq` compares them, by `float_identity` (`+0.0` and `-0.0`
+    /// differ, and every NaN matches every other NaN).
     ///
     /// The predicate ignores `name`, `data` and `oob_emitted`, so a caller
     /// that needs equal payload lengths checks `data.len()` itself.
@@ -142,14 +143,14 @@ impl SampledField {
         } = self;
         *kind == other.kind
             && *interpolation == other.interpolation
-            && floats_bit_eq(bounds_min, &other.bounds_min)
-            && floats_bit_eq(bounds_max, &other.bounds_max)
-            && floats_bit_eq(spacing, &other.spacing)
+            && float_identity::same_slices(bounds_min, &other.bounds_min)
+            && float_identity::same_slices(bounds_max, &other.bounds_max)
+            && float_identity::same_slices(spacing, &other.spacing)
             && axis_grids.len() == other.axis_grids.len()
             && axis_grids
                 .iter()
                 .zip(&other.axis_grids)
-                .all(|(axis, other_axis)| floats_bit_eq(axis, other_axis))
+                .all(|(axis, other_axis)| float_identity::same_slices(axis, other_axis))
     }
 
     /// A field named `name` holding `data` on this field's grid, with a fresh
@@ -177,10 +178,6 @@ impl SampledField {
             oob_emitted: AtomicBool::new(false),
         }
     }
-}
-
-fn floats_bit_eq(xs: &[f64], ys: &[f64]) -> bool {
-    xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// Maximum number of intervals allowed per axis in [`linspace_inclusive`].
@@ -619,7 +616,7 @@ mod grid_identity_tests {
     }
 
     #[test]
-    fn same_grid_compares_floats_by_bit_pattern() {
+    fn same_grid_tells_signed_zeros_apart_and_every_nan_alike() {
         let mut positive_zero = grid_field("f");
         positive_zero.spacing[1] = 0.0;
         let mut negative_zero = grid_field("f");
@@ -636,8 +633,8 @@ mod grid_identity_tests {
         other_nan.bounds_max[0] = f64::from_bits(f64::NAN.to_bits() ^ 1);
         assert!(other_nan.bounds_max[0].is_nan());
         assert!(
-            !nan_a.same_grid(&other_nan),
-            "NaNs with different bit patterns"
+            nan_a.same_grid(&other_nan),
+            "NaNs with different bit patterns are one value"
         );
     }
 

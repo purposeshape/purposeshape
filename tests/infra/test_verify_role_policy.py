@@ -78,6 +78,7 @@ class RoleRow:
     role: str
     profiles: tuple[str, ...]
     walls: tuple[tuple[str, int], ...]
+    build_walls: tuple[tuple[str, int], ...]
     heavy_partition: str
 
     @classmethod
@@ -93,10 +94,31 @@ class RoleRow:
                 for profile, wall in record["resolved"]["walls"].items()
             )
         )
-        return cls(record["role"], profiles, walls, record["resolved"]["heavy_partition"])
+        # A profile that walls its build and run together has no build wall (None).
+        build_walls = tuple(
+            sorted(
+                (profile, duration_seconds(wall))
+                for profile, wall in record["resolved"]["build_walls"].items()
+                if wall is not None
+            )
+        )
+        return cls(
+            record["role"], profiles, walls, build_walls, record["resolved"]["heavy_partition"]
+        )
 
     def wall(self, profile):
         return dict(self.walls)[profile]
+
+    def test_slot_walls(self):
+        """(label, seconds) of the default profiles' steps in the held test slot, in plan
+        order: each profile's own build step first, when it has one, then its run."""
+        build_walls = dict(self.build_walls)
+        steps = []
+        for profile in self.profiles:
+            if profile in build_walls:
+                steps.append((f"{profile} build", build_walls[profile]))
+            steps.append((profile, self.wall(profile)))
+        return tuple(steps)
 
     def binding_wall(self):
         """The first wall to fire ends the run."""
@@ -242,18 +264,17 @@ class MergeOuterWallShortfall:
     outer: int
 
     def render(self):
-        passes = " + ".join(f"{profile} {seconds}s" for profile, seconds in self.walls)
+        passes = " + ".join(f"{label} {seconds}s" for label, seconds in self.walls)
         total = sum(seconds for _, seconds in self.walls)
         return (
             f"merge outer wall ({self.outer}s, merge_verify_cold_command_timeout_secs) is below "
-            f"the merge role's terminal nextest walls ({passes} = {total}s), so it can fire "
+            f"the merge role's default-profile test-slot walls ({passes} = {total}s), so it can fire "
             f"before the last pass reaches its own wall"
         )
 
 
 def merge_outer_wall_shortfall(rows, outer):
-    merge = merge_row(rows)
-    walls = tuple((profile, merge.wall(profile)) for profile in merge.profiles)
+    walls = merge_row(rows).test_slot_walls()
     if outer >= sum(seconds for _, seconds in walls):
         return None
     return MergeOuterWallShortfall(walls, outer)
@@ -305,11 +326,12 @@ class TestGateResidentReachability(unittest.TestCase):
 
 
 class TestMergeOuterWall(unittest.TestCase):
-    """The merge outer wall covers the merge role's terminal nextest walls (formerly T10).
+    """The merge outer wall covers the merge role's default-profile test-slot walls (formerly T10).
 
-    A NECESSARY-CONDITION lower bound over the two terminal nextest passes, not a
-    worst-case sum. The model: the merge_verify_cold_command_timeout_secs comment
-    block in dark-factory-orchestrator.yaml.
+    A NECESSARY-CONDITION lower bound, not a worst-case sum, over a subset: the walls
+    of the default profiles' passes in the held test slot, each pass's own build step
+    included. The model: the merge_verify_cold_command_timeout_secs comment block in
+    dark-factory-orchestrator.yaml.
     """
 
     @classmethod
@@ -319,7 +341,7 @@ class TestMergeOuterWall(unittest.TestCase):
     def test_floor(self):
         self.assertTrue(merge_row(self.rows).profiles)
 
-    def test_outer_wall_covers_the_terminal_passes(self):
+    def test_outer_wall_covers_the_default_profiles_test_slot_walls(self):
         shortfall = merge_outer_wall_shortfall(self.rows, merge_outer_wall_seconds(ORCH_YAML))
         self.assertIsNone(shortfall, shortfall and shortfall.render())
 
@@ -407,7 +429,7 @@ class TestCheckersDiscriminate(unittest.TestCase):
     def release_wall_filling_the_outer_wall(self):
         merge = merge_row(self.rows)
         self.assertEqual(merge.profiles, ("debug", "release"))
-        return self.outer - merge.wall("debug")
+        return self.outer - dict(merge.build_walls)["debug"] - merge.wall("debug")
 
     def test_merge_passes_summing_to_exactly_the_outer_wall(self):
         rows = self.merge_release_wall_rows(self.release_wall_filling_the_outer_wall())
@@ -416,6 +438,29 @@ class TestCheckersDiscriminate(unittest.TestCase):
 
     def test_merge_passes_one_second_past_the_outer_wall(self):
         rows = self.merge_release_wall_rows(self.release_wall_filling_the_outer_wall() + 1)
+        self.assertIsNotNone(merge_outer_wall_shortfall(rows, self.outer))
+
+    def merge_build_wall_rows(self, seconds):
+        """Rows with every debug build wall at `seconds`, witnessed on the merge role."""
+        rows = role_rows(REIFY_VERIFY_TEST_BUILD_TIMEOUT=f"{seconds}s")
+        default_build_walls = dict(merge_row(self.rows).build_walls)
+        self.assertEqual(
+            dict(merge_row(rows).build_walls), {**default_build_walls, "debug": seconds}
+        )
+        return rows
+
+    def build_wall_filling_the_outer_wall(self):
+        merge = merge_row(self.rows)
+        self.assertEqual(merge.profiles, ("debug", "release"))
+        return self.outer - merge.wall("debug") - merge.wall("release")
+
+    def test_merge_build_wall_filling_the_outer_wall(self):
+        rows = self.merge_build_wall_rows(self.build_wall_filling_the_outer_wall())
+        shortfall = merge_outer_wall_shortfall(rows, self.outer)
+        self.assertIsNone(shortfall, shortfall and shortfall.render())
+
+    def test_merge_build_wall_one_second_past_the_outer_wall(self):
+        rows = self.merge_build_wall_rows(self.build_wall_filling_the_outer_wall() + 1)
         self.assertIsNotNone(merge_outer_wall_shortfall(rows, self.outer))
 
 

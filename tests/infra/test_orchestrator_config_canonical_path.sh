@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5242.
 # Guards the canonical orchestrator-config path migration:
 #   (A) The canonical top-level config exists at

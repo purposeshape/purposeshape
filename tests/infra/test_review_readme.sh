@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 7790 (scripts/review-readme.sh, the timer-driven
 # README/getting-started reviewer that commits to the main checkout unwatched).
 #

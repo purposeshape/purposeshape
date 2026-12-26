@@ -105,6 +105,19 @@ impl DeclaredMember {
         &self.name
     }
 
+    /// How the member is evaluated: what its problem records as its formula
+    /// ([`crate::problem_formulas`]).
+    pub(crate) fn evaluated_by(&self) -> &Evaluation {
+        &self.evaluated_by
+    }
+
+    /// Whether a declaration of its name is written under a guard, so a
+    /// guard decides whether it is there or which formula it runs: what its
+    /// problem records as a guarded formula ([`crate::problem_formulas`]).
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.guards.iter().any(|tests| !tests.is_empty())
+    }
+
     /// Whether its instance's value reads the member as a parameter.
     pub(crate) fn is_parameter(&self) -> bool {
         self.role.parameter
@@ -164,7 +177,7 @@ impl DeclaredMember {
     /// Whether the member reads its instance's solve: an unknown, or a
     /// parameter given a guarded braces argument whose default is its
     /// solve's decision.
-    fn reads_own_solve(&self) -> bool {
+    pub(crate) fn reads_own_solve(&self) -> bool {
         match &self.evaluated_by {
             Evaluation::Unknown => true,
             Evaluation::Cell(CellSource::GuardedBraces { defaults, .. }) => {

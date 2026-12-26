@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9995: the exclusive module_overrides carve-outs
 # from dark-factory-orchestrator.yaml's unlimited_holder_locks rule are lock
 # keys at lock_depth and pin every ancestor directory key.
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh` only)
-# and the one that holds the run-all-classification.manifest row. The
+# and the one that carries the `# run-all-bucket:` pragma. The
 # assertions live in the sibling tests/infra/test_unlimited_holder_lock_pins.py.
 #
 # Verifies that:

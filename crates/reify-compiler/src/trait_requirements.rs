@@ -369,7 +369,7 @@ pub(crate) fn collect_all_requirements(
             // Attribution (trait_name per surviving default) is recorded by
             // `push_default` in `default_trait_by_idx` (index into ctx.defaults →
             // trait_name) because `TraitDefault` itself carries no originating-trait field.
-            if let DefaultKind::Fn(fn_def) = &default.kind {
+            if let DefaultKind::Fn { fn_def, .. } = &default.kind {
                 let dedup_key = (trait_name.to_string(), name.clone(), fn_def.content_hash);
                 if !ctx.seen_fn_default_keys.insert(dedup_key) {
                     continue; // diamond dedup: same (trait, fn, body) already collected
@@ -444,9 +444,9 @@ pub(crate) fn collect_all_requirements(
                 }
                 DefaultKind::Constraint(_) => (Type::Bool, DefaultKindTag::Constraint),
                 // Unreachable: all Fn defaults are handled by the early
-                // `if let DefaultKind::Fn(_)` block above, which always exits via
+                // `if let DefaultKind::Fn { .. }` block above, which always exits via
                 // `continue` (task 3939 δ, lossless re-key ε #3943).
-                DefaultKind::Fn(_) => {
+                DefaultKind::Fn { .. } => {
                     unreachable!(
                         "Fn defaults must be handled by the seen_fn_default_keys block above"
                     )
@@ -562,6 +562,7 @@ mod tests {
     #[test]
     fn collect_all_requirements_collects_param_from_single_trait() {
         let trait_a = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitA".to_string(),
             is_pub: false,
             doc: None,
@@ -932,6 +933,7 @@ mod tests {
         required_members: Vec<TraitRequirement>,
     ) -> CompiledTrait {
         CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             is_pub: false,
             doc: None,
@@ -1039,6 +1041,7 @@ mod tests {
     #[test]
     fn collect_all_requirements_let_conflict_diagnostic_and_suppression() {
         let trait_a = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitA".to_string(),
             is_pub: false,
             doc: None,
@@ -1058,6 +1061,7 @@ mod tests {
             pragmas: vec![],
         };
         let trait_b = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitB".to_string(),
             is_pub: false,
             doc: None,
@@ -1077,6 +1081,7 @@ mod tests {
             pragmas: vec![],
         };
         let top = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "Top".to_string(),
             is_pub: false,
             doc: None,
@@ -1371,6 +1376,7 @@ mod tests {
     fn collect_all_requirements_collects_assoc_type_default() {
         let steel_ty = Type::StructureRef("Steel".to_string());
         let trait_with_default = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "HasMaterial".to_string(),
             is_pub: false,
             doc: None,
@@ -1387,6 +1393,7 @@ mod tests {
             pragmas: vec![],
         };
         let top = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "Top".to_string(),
             is_pub: false,
             doc: None,
@@ -1445,6 +1452,7 @@ mod tests {
     #[test]
     fn collect_all_requirements_param_and_constraint_same_name_no_cross_interference() {
         let trait_a = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitA".to_string(),
             is_pub: false,
             doc: None,
@@ -1464,6 +1472,7 @@ mod tests {
             pragmas: vec![],
         };
         let trait_b = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitB".to_string(),
             is_pub: false,
             doc: None,
@@ -1480,6 +1489,7 @@ mod tests {
             pragmas: vec![],
         };
         let top = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "Top".to_string(),
             is_pub: false,
             doc: None,
@@ -1539,6 +1549,7 @@ mod tests {
         let alum_ty = Type::StructureRef("Aluminum".to_string());
 
         let trait_a = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitA".to_string(),
             is_pub: false,
             doc: None,
@@ -1555,6 +1566,7 @@ mod tests {
             pragmas: vec![],
         };
         let trait_b = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "TraitB".to_string(),
             is_pub: false,
             doc: None,
@@ -1571,6 +1583,7 @@ mod tests {
             pragmas: vec![],
         };
         let top = CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: "Top".to_string(),
             is_pub: false,
             doc: None,

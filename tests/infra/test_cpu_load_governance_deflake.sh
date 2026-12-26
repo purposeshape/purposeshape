@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: host-exclusive
 # tests/infra/test_cpu_load_governance_deflake.sh — meta-test for PRD T7 (task 4846).
 #
 # Proves that every live cgroup-governance cycle of test_cpu_load_governance.sh

@@ -20595,16 +20595,13 @@
         }
     }
 
-    /// Build a `Value::Axis` along the world Z line at the given z-origin offset,
-    /// direction +Z.  Mirrors `axis_value` from feature_datum_tests.rs.
-    fn z_axis_value_at(z_origin: f64) -> reify_ir::Value {
-        reify_ir::Value::Axis {
-            origin: Box::new(reify_ir::Value::Point(vec![
-                reify_ir::Value::length(0.0),
-                reify_ir::Value::length(0.0),
-                reify_ir::Value::length(z_origin),
-            ])),
-            direction: Box::new(unit_dir(0.0, 0.0, 1.0)),
+    /// A cylindrical face's kernel answer: its axis on the world Z line at the
+    /// given z-origin offset, direction +Z.
+    fn z_cylinder_datum_at(z_origin: f64) -> reify_ir::AnalyticDatum {
+        reify_ir::AnalyticDatum::Cylinder {
+            origin: [0.0, 0.0, z_origin],
+            axis: reify_ir::UnitVec3::from_vector([0.0, 0.0, 1.0]).expect("unit +Z"),
+            radius: 0.003,
         }
     }
 
@@ -20642,7 +20639,7 @@
         let mut kernel = MockGeometryKernel::new()
             .with_extracted_faces(parent, vec![cyl_face])
             .with_extracted_faces(cyl_face, vec![cyl_face])
-            .with_face_analytic_datum_result(cyl_face, z_axis_value_at(0.0));
+            .with_face_analytic_datum_result(cyl_face, z_cylinder_datum_at(0.0));
 
         let mut values = reify_ir::ValueMap::new();
         values.insert(ValueCellId::new("S", "s"), reify_ir::Value::Selector(sv));
@@ -20723,8 +20720,8 @@
             .with_extracted_faces(parent, vec![face_a, face_b])
             .with_extracted_faces(face_a, vec![face_a])
             .with_extracted_faces(face_b, vec![face_b])
-            .with_face_analytic_datum_result(face_a, z_axis_value_at(0.0))
-            .with_face_analytic_datum_result(face_b, z_axis_value_at(5.0));
+            .with_face_analytic_datum_result(face_a, z_cylinder_datum_at(0.0))
+            .with_face_analytic_datum_result(face_b, z_cylinder_datum_at(5.0));
 
         let mut values = reify_ir::ValueMap::new();
         values.insert(ValueCellId::new("S", "s"), reify_ir::Value::Selector(sv));
@@ -20799,21 +20796,18 @@
 
         // An axis on +X, perpendicular to Z — not coaxial with the Z axis so
         // dedup_datums will NOT merge the two.
-        let x_axis_value = reify_ir::Value::Axis {
-            origin: Box::new(reify_ir::Value::Point(vec![
-                reify_ir::Value::length(0.0),
-                reify_ir::Value::length(0.0),
-                reify_ir::Value::length(0.0),
-            ])),
-            direction: Box::new(unit_dir(1.0, 0.0, 0.0)),
+        let x_cylinder_datum = reify_ir::AnalyticDatum::Cylinder {
+            origin: [0.0, 0.0, 0.0],
+            axis: reify_ir::UnitVec3::from_vector([1.0, 0.0, 0.0]).expect("unit +X"),
+            radius: 0.003,
         };
 
         let mut kernel = MockGeometryKernel::new()
             .with_extracted_faces(parent, vec![face_z, face_x])
             .with_extracted_faces(face_z, vec![face_z])
             .with_extracted_faces(face_x, vec![face_x])
-            .with_face_analytic_datum_result(face_z, z_axis_value_at(0.0))
-            .with_face_analytic_datum_result(face_x, x_axis_value);
+            .with_face_analytic_datum_result(face_z, z_cylinder_datum_at(0.0))
+            .with_face_analytic_datum_result(face_x, x_cylinder_datum);
 
         let mut values = reify_ir::ValueMap::new();
         values.insert(ValueCellId::new("S", "s"), reify_ir::Value::Selector(sv));
@@ -24163,6 +24157,7 @@
         };
         use std::collections::{HashMap, HashSet};
         let template = reify_compiler::TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: entity.to_string(),
             doc: None,
             entity_kind: reify_compiler::EntityKind::Structure,
@@ -24201,6 +24196,7 @@
             units: vec![],
             type_aliases: vec![],
             constraint_defs: vec![],
+            compiled_against: vec![],
             pragmas: vec![],
             default_tolerance: None,
             declared_version: None,

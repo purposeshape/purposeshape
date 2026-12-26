@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4608 (prd-gate-exec γ — decompose-phase verification).
 # Verifies that:
 #   1. python3 is on PATH

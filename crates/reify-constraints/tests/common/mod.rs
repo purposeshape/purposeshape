@@ -41,6 +41,7 @@ pub fn dir(x: f64, y: f64, z: f64) -> Value {
 pub fn datum(sub: &str, value: Value) -> Operand {
     Operand {
         sub: Some(sub.to_string()),
+        attrs: None,
         datum: value,
     }
 }

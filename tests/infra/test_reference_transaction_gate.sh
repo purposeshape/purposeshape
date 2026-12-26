@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for Fix 2 (main-gate-hardening): hooks/reference-transaction
 # is the tripwire that detects moves of refs/heads/main made by
 # reset / update-ref / fast-forward — the gap that pre-commit and

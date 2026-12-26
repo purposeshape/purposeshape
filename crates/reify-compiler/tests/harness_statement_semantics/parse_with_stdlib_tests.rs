@@ -25,6 +25,7 @@ use reify_test_support::CompiledModuleBuilder;
 #[test]
 fn enum_names_iterates_in_resolution_enums_order() {
     let enum_a = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "EnumA".to_string(),
         variants: vec!["A1".into(), "A2".into()],
         doc: None,
@@ -32,6 +33,7 @@ fn enum_names_iterates_in_resolution_enums_order() {
         is_pub: true,
     };
     let enum_b = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "EnumB".to_string(),
         variants: vec!["B1".into()],
         doc: None,
@@ -39,6 +41,7 @@ fn enum_names_iterates_in_resolution_enums_order() {
         is_pub: true,
     };
     let enum_c = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "EnumC".to_string(),
         variants: vec!["C1".into(), "C2".into(), "C3".into()],
         doc: None,

@@ -28,8 +28,9 @@ use reify_eval_core::{Cx, Ref, Step};
 
 use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
-use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
-use crate::core_seam::{self, Fate, Read};
+use crate::cause_follow::{self, FollowerSeam, Following};
+use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
+use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
@@ -39,8 +40,9 @@ use crate::step_map;
 /// The binding of a solve's declaration that names its own instance.
 pub const INSTANCE: &str = declarations::INSTANCE;
 
-/// The binding of a solve's declaration that names the scope that wrote
-/// its instance's braces, where it was written with braces.
+/// The binding of a solve's declaration that names the instance that
+/// wrote the solve's instance; a read through it answers absent where
+/// there is none (a root, a made or an opened instance).
 pub const WRITER: &str = declarations::WRITER;
 
 /// The names of the bindings of a solve's declaration that the reads
@@ -60,16 +62,25 @@ pub struct ReadFailed {
 
 impl ReadFailed {
     /// The cell at `steps` below the solve's instance failed.
-    fn below(steps: &[Step]) -> Self {
+    pub(crate) fn below(steps: &[Step]) -> Self {
         Self {
             at: below_instance(steps),
             below: Some(steps.iter().flat_map(step_map::typed).collect()),
         }
     }
 
+    /// The name at `steps` below the solve's writer failed.
+    pub(crate) fn at_writer(steps: &[Step]) -> Self {
+        Self::untyped(
+            steps
+                .iter()
+                .fold(Ref::binding(WRITER), |at, step| at.step(step.clone())),
+        )
+    }
+
     /// What failed at `at` has no typed step below the solve's instance:
     /// the instance's own problem, or a name read at its writer.
-    fn untyped(at: Ref) -> Self {
+    pub(crate) fn untyped(at: Ref) -> Self {
         Self { at, below: None }
     }
 
@@ -86,7 +97,11 @@ impl ReadFailed {
     /// then answers the core's blocked-by at [`ReadFailed::at`].
     // G-allow: a solve's body answers "blocked" with it (reify-eval-solve)
     pub fn blocked(&self) -> Option<SolveFailure> {
-        self.below.clone().map(|by| SolveFailure::Blocked { by })
+        self.below.clone().map(|by| SolveFailure::Blocked {
+            by,
+            // Read before the first trial: no constraint's failure.
+            constraints: Vec::new(),
+        })
     }
 }
 
@@ -114,7 +129,7 @@ impl OwnProblem {
     /// What its unknowns and inputs can affect (PRD 5.3): the constraints
     /// that count for each, the terms of its objectives and what reads each
     /// directly, and what its written arguments read.
-    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    // G-allow: the planning node of reify-eval-solve reads its groups from it and its solve body a part's links and objectives; scenario V6's probe (reify-eval-instances corpus runner), the default (η #11843), the reports on an objective (ψ₅ #12089)
     pub fn relation(&self) -> &ProblemRelation {
         &self.0.relation
     }
@@ -204,6 +219,11 @@ impl OwnProblem {
     pub(crate) fn as_problem(&self) -> &Problem {
         &self.0
     }
+
+    /// The problem itself, shared, never copied.
+    pub(crate) fn shared(&self) -> Arc<Problem> {
+        Arc::clone(&self.0)
+    }
 }
 
 /// A link of a group read before its first trial: a constraint of the
@@ -262,13 +282,13 @@ impl<'p> OwnUnknown<'p> {
         self.unknown.sort
     }
 
-    /// What it can affect: the constraints that count for it, own and one
-    /// level below, and each instance below it reaches.
-    // G-allow: a part's formulas read the constraints that count for each of its unknowns through it (κ₁ #11846)
-    pub fn reach(&self) -> &'p Reach {
-        self.relation
-            .of_unknown(&self.unknown.name())
-            .expect("a problem's relation lists each of its unknowns")
+    /// Its declared value type: a named unknown's declared type, an
+    /// argument `auto`'s receiving parameter's, a constructor's `auto`'s
+    /// too; none for a placement and an unknown declared a structure or
+    /// text. The flat problem types its auto by it (solve-on-the-core κ₁
+    /// #11846).
+    pub(crate) fn value_type(&self) -> Option<&'p reify_core::Type> {
+        self.unknown.value_type.as_ref()
     }
 }
 
@@ -280,8 +300,14 @@ pub enum Presence {
     Own,
     /// A guard of it does not hold, or it is given under one that does.
     NotOwn,
-    /// The first guard read that was undefined, and its class.
-    Undetermined { guard: GuardName, class: Class },
+    /// The first guard read that was undefined, its class, and where its
+    /// cause starts, followed before the first trial as a gap is (leaf η
+    /// #11843).
+    Undetermined {
+        guard: GuardName,
+        class: Class,
+        cause: Vec<PlaceName>,
+    },
     /// A guard failed.
     Failed(ReadFailed),
 }
@@ -393,8 +419,8 @@ pub async fn link_presence(
                     presence = LinkPresence::Absent;
                     break;
                 }
-                Held::Other(Presence::Failed(failed)) => return Err(failed),
-                Held::Other(_) => {
+                Held::Failed(failed) => return Err(failed),
+                Held::Undetermined { .. } => {
                     presence = LinkPresence::Undetermined;
                     break;
                 }
@@ -419,7 +445,10 @@ pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
         match holds(cx, guard).await {
             Held::Holds => {}
             Held::DoesNotHold => return Presence::NotOwn,
-            Held::Other(presence) => return presence,
+            Held::Undetermined { class, answered } => {
+                return undetermined(cx, guard, class, &answered).await;
+            }
+            Held::Failed(failed) => return Presence::Failed(failed),
         }
     }
     let Some(given_under) = &unknown.unknown.given_under else {
@@ -428,7 +457,10 @@ pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
     match holds(cx, given_under).await {
         Held::Holds => Presence::NotOwn,
         Held::DoesNotHold => Presence::Own,
-        Held::Other(presence) => presence,
+        Held::Undetermined { class, answered } => {
+            undetermined(cx, given_under, class, &answered).await
+        }
+        Held::Failed(failed) => Presence::Failed(failed),
     }
 }
 
@@ -436,21 +468,60 @@ pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
 enum Held {
     Holds,
     DoesNotHold,
-    /// Undetermined or failed, as the unknown's presence says it.
-    Other(Presence),
+    /// Undefined, of this class, the cell having answered `answered`.
+    Undetermined {
+        class: Class,
+        answered: Answered,
+    },
+    Failed(ReadFailed),
 }
 
 /// What the guard cell at `guard` says under its condition.
 async fn holds(cx: &Cx, guard: &GuardAt) -> Held {
     let at = below_instance(&guard.steps);
-    match guards::test_reading(&at, &guard.test(), guards::read(cx, &at).await) {
+    let answered = guards::read(cx, &at).await;
+    match guards::test_reading(&at, &guard.test(), answered.clone()) {
         GuardReading::Holds => Held::Holds,
         GuardReading::DoesNotHold => Held::DoesNotHold,
-        GuardReading::Undetermined(class) => Held::Other(Presence::Undetermined {
-            guard: GuardName::below_owner(guard.steps.clone()),
-            class,
-        }),
-        GuardReading::Failed => Held::Other(Presence::Failed(ReadFailed::below(&guard.steps))),
+        GuardReading::Undetermined(class) => Held::Undetermined { class, answered },
+        GuardReading::Failed => Held::Failed(ReadFailed::below(&guard.steps)),
+    }
+}
+
+/// An unknown's presence where its guard `guard` is undefined, of `class`,
+/// its cell having answered `answered`: the guard, and where its cause
+/// starts. An undefined cell's cause is followed through the cells and
+/// instances below the owner by the rule a gap is followed by
+/// (`cause_follow`), with plain reads, since no trial is open yet; a cell
+/// of undetermined presence, or undefined with no cause, starts at itself.
+async fn undetermined(cx: &Cx, guard: &GuardAt, class: Class, answered: &Answered) -> Presence {
+    let cause = match answered {
+        Answered::Undefined(undefined) => {
+            followed(cx, Following::of_cell(guard.steps.clone(), undefined)).await
+        }
+        _ => vec![PlaceName::new(guard.steps.clone(), Located::Below)],
+    };
+    Presence::Undetermined {
+        guard: GuardName::below_owner(guard.steps.clone()),
+        class,
+        cause,
+    }
+}
+
+/// Where `following`'s cause starts, its reads made plainly, before the
+/// first trial, as `Host::gap` makes them of final answers.
+async fn followed(cx: &Cx, following: Following) -> Vec<PlaceName> {
+    cause_follow::drive(following, &mut Plain(cx)).await.starts
+}
+
+/// The follower's reads made plainly below the solve's instance, before
+/// the first trial: the reads of one batch in one request.
+struct Plain<'c>(&'c Cx);
+
+impl FollowerSeam for Plain<'_> {
+    async fn read_each<T: reify_eval_core::Value>(&mut self, at: &[Vec<Step>]) -> Vec<Read<T>> {
+        let at: Vec<Ref> = at.iter().map(below_instance).collect();
+        core_seam::read_each::<T>(self.0, &at).await
     }
 }
 
@@ -474,6 +545,7 @@ mod tests {
     use crate::affect::Input;
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::given_arguments::GivenArguments;
+    use crate::member_kinds::MemberKinds;
     use crate::problem::UnknownSort;
     use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
@@ -494,6 +566,7 @@ mod tests {
             argument.blocked(),
             Some(SolveFailure::Blocked {
                 by: vec![PathStep::Member(PathName::new("load").expect("a name"))],
+                constraints: Vec::new(),
             })
         );
         let guard = ReadFailed::below(&[member_step("s"), step_map::guard(1)]);
@@ -504,6 +577,7 @@ mod tests {
                     PathStep::Member(PathName::new("s").expect("a name")),
                     PathStep::Guard(1),
                 ],
+                constraints: Vec::new(),
             })
         );
     }
@@ -531,7 +605,8 @@ mod tests {
         );
         let holder = in_entry("Holder");
         let table = &definitions.get(&holder).expect("Holder is defined").members;
-        let problem = problem_of(&holder, table, None, None).expect("Holder lists its problem");
+        let problem = problem_of(&holder, table, None, None, &MemberKinds::built())
+            .expect("Holder lists its problem");
         let own = OwnProblem(Arc::new(problem));
         let forms: Vec<Option<(bool, Vec<&str>)>> = own
             .unknowns()
@@ -565,7 +640,8 @@ mod tests {
         );
         let s = in_entry("S");
         let table = &definitions.get(&s).expect("S is defined").members;
-        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let problem =
+            problem_of(&s, table, None, None, &MemberKinds::built()).expect("S lists its problem");
         let own = OwnProblem(Arc::new(problem));
         let names = ["a", "r", "n", "b", "m", "s"].map(member_step);
         let sorts: Vec<(Step, UnknownSort)> = own
@@ -605,7 +681,8 @@ mod tests {
         );
         let s = in_entry("S");
         let table = &definitions.get(&s).expect("S is defined").members;
-        let problem = problem_of(&s, table, None, None).expect("S lists its problem");
+        let problem =
+            problem_of(&s, table, None, None, &MemberKinds::built()).expect("S lists its problem");
         let own = OwnProblem(Arc::new(problem));
         let sorts: Vec<UnknownSort> = own.unknowns().map(|unknown| unknown.sort()).collect();
         assert_eq!(sorts, [UnknownSort::Real, UnknownSort::Discrete]);
@@ -633,6 +710,7 @@ mod tests {
             table,
             Some(GivenArguments::Written(&arguments)),
             braces.as_ref(),
+            &MemberKinds::built(),
         )
         .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
         OwnProblem(Arc::new(problem))
@@ -645,8 +723,14 @@ mod tests {
             .get(&in_entry(definition))
             .unwrap_or_else(|| panic!("{definition} is defined"))
             .members;
-        let problem = problem_of(&in_entry(definition), table, None, None)
-            .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
+        let problem = problem_of(
+            &in_entry(definition),
+            table,
+            None,
+            None,
+            &MemberKinds::built(),
+        )
+        .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"));
         OwnProblem(Arc::new(problem))
     }
 

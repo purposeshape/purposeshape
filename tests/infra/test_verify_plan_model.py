@@ -59,6 +59,7 @@ from reify_verify import (  # noqa: E402
     environment,
     gatepaths,
     jsondata,
+    knobs,
     narrowing,
     nextest,
     policy,
@@ -94,6 +95,7 @@ from reify_verify.plan import (  # noqa: E402
     InfraLeafLoop,
     Launcher,
     Marker,
+    NextestBuild,
     NextestFlags,
     NextestRun,
     NodeLaneJoin,
@@ -683,7 +685,21 @@ class TestNextestConfigPath(unittest.TestCase):
         default = config["profile"]["default"]
         self.assertEqual(default["test-threads"], 3)
         self.assertIsInstance(config["test-groups"]["occt"]["max-threads"], int)
-        self.assertEqual(default["junit"]["path"], "reify-confirm.xml")
+
+    def test_the_generated_config_and_the_readers_name_one_confirm_report(self):
+        env = base_env(TMPDIR=str(self.tmpdir), REIFY_NEXTEST_TEST_THREADS="2")
+        self.assertNotIn("REIFY_VERIFY_CONFIRM_JUNIT", env)
+        config = nextest.generate_config(env, None, REPO_ROOT)
+        self.assertIsInstance(config, nextest.NextestConfig)
+        self.addCleanup(Path(config.path).unlink, missing_ok=True)
+        generated = tomllib.loads(Path(config.path).read_text())
+        # nextest resolves a profile's report under <target dir>/nextest/<profile>/.
+        written = Path("target") / "nextest" / "default" / generated["profile"]["default"]["junit"]["path"]
+        self.assertEqual(written, Path(nextest.confirm_report(env)))
+
+    def test_the_confirm_report_test_seam_is_taken_verbatim(self):
+        env = base_env(REIFY_VERIFY_CONFIRM_JUNIT="some/where/else.xml")
+        self.assertEqual(nextest.confirm_report(env), "some/where/else.xml")
 
     def test_a_callers_mesh_worker_is_named_verbatim(self):
         config = self.generated_config(
@@ -716,6 +732,18 @@ class TestNextestConfigPath(unittest.TestCase):
                 self.assertEqual(run.returncode, 64, run.stderr)
                 self.assertEqual(run.stdout, "")
                 self.assertIn("REIFY_MESH_WORKER", run.stderr)
+                self.assertEqual(self.config_files(), set())
+
+    def test_a_report_name_toml_or_the_readers_cannot_hold_is_refused(self):
+        # One file beside nextest's other reports, in a TOML string held verbatim.
+        for value in ("a/b.xml", 'a"b.xml', "a\\b.xml", "a\nb.xml", "a\tb.xml"):
+            with self.subTest(value=value):
+                run = self.generate(base_env(TMPDIR=str(self.tmpdir), **{nextest.JUNIT_NAME: value}))
+                self.assertEqual(run.returncode, 64, run.stderr)
+                self.assertEqual(run.stdout, "")
+                errors = [line for line in run.stderr.splitlines() if line.startswith("gen-nextest-config.sh: ERROR")]
+                self.assertEqual(len(errors), 1, run.stderr)
+                self.assertIn(nextest.JUNIT_NAME, errors[0])
                 self.assertEqual(self.config_files(), set())
 
     def test_a_relative_mesh_worker_path_is_refused(self):
@@ -857,7 +885,9 @@ def region_inputs(role: Role, raw_env=None, **overrides) -> testregion.RegionInp
         release_delta_skips=False,
         reaches_gui=True,
         walls=testregion.PassWalls(
-            profile=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: "90m"}), gui_feature="30m"
+            profile=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: "90m"}),
+            build=MappingProxyType({Profile.DEBUG: "60m", Profile.RELEASE: None}),
+            gui_feature="30m",
         ),
         prio="",
         test_threads=None,
@@ -899,6 +929,185 @@ class TestSlotFdClosed(unittest.TestCase):
                 with self.assertRaises(ValueError) as raised:
                     SlotFdClosed(body)
                 self.assertIn("SlotFdClosed", str(raised.exception))
+
+
+def nextest_build(**overrides):
+    fields = dict(selector=Workspace(), release=False, features=(), wall="60m", prio="", config_file="c.toml")
+    fields.update(overrides)
+    return NextestBuild(**fields)
+
+
+def debug_spec(**overrides) -> PassSpec:
+    fields = dict(kind=PassKind.PROFILE, profile=Profile.DEBUG, selector=Packages(("reify-doc",)),
+                  wall="60m", build_wall="45m")
+    fields.update(overrides)
+    return PassSpec(**fields)
+
+
+FAIL_FAST_BUILD = (
+    "timeout --kill-after=60 45m cargo nextest run --no-run -p reify-doc --config-file /caller/nextest.toml 9<&-"
+)
+
+
+class TestDebugPassBuild(unittest.TestCase):
+    """The debug profile pass builds as its own step, under its own wall and in its own ledger phase,
+    right before it runs (task 12901); the release and gui-feature passes keep one step each."""
+
+    def test_a_build_renders_the_runs_target_and_config_and_no_run_only_flag(self):
+        cases = (
+            (
+                nextest_build(prio="nice -n 5 "),
+                "timeout --kill-after=60 60m nice -n 5 cargo nextest run --no-run --workspace --config-file c.toml",
+            ),
+            (
+                nextest_build(
+                    selector=Packages(("reify-doc", "reify-cli")), release=True, features=("gui",), wall="7m"
+                ),
+                "timeout --kill-after=60 7m cargo nextest run --no-run -p reify-doc -p reify-cli --release "
+                "--features gui --config-file c.toml",
+            ),
+        )
+        for record, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(render.render_command(record), expected)
+
+    def test_the_slot_closed_wrapper_holds_a_bare_build(self):
+        step = Step(StepKind.CARGO, Phase.DEBUG_NEXTEST_BUILD, SlotFdClosed(nextest_build()), None, None)
+        self.assertTrue(render.render_step(step).endswith(" 9<&-"))
+        for body in (
+            Script("scripts/x.sh"),
+            Guarded("-f", "Cargo.toml", Chain((Script("scripts/x.sh"), nextest_build()))),
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError) as raised:
+                    SlotFdClosed(body)
+                self.assertIn("SlotFdClosed", str(raised.exception))
+
+    def test_the_build_phase_bears_cargo_and_is_no_nextest_pass(self):
+        phase = Phase.DEBUG_NEXTEST_BUILD
+        self.assertEqual(phase.value, "debug_nextest_build")
+        self.assertTrue(phase.cargo_bearing)
+        self.assertFalse(phase.nextest)
+
+    def test_a_spec_with_a_build_wall_emits_its_build(self):
+        for runner in (recording_runner(), recording_runner(confirm=None, no_fail_fast=False)):
+            with self.subTest(no_fail_fast=runner.no_fail_fast):
+                step = nextest.emit_build(debug_spec(), runner)
+                self.assertEqual(
+                    (step.kind, step.phase, step.counted_by, step.defers_failure, step.gate_path, step.guard_file),
+                    (StepKind.CARGO, Phase.DEBUG_NEXTEST_BUILD, None, runner.no_fail_fast, None, None),
+                )
+                self.assertEqual(render.render_step(step), FAIL_FAST_BUILD)
+
+    def test_the_build_names_what_the_run_runs(self):
+        runner = recording_runner(confirm=None, no_fail_fast=False, prio="nice -n 5 ")
+        spec = debug_spec(selector=Packages(("reify-doc", "reify-cli")), features=("x",))
+        build_text = render.render_step(nextest.emit_build(spec, runner))
+        run_text = render.render_step(nextest.emit_pass(spec, runner))
+        self.assertEqual(
+            build_text.replace(" 45m ", " 60m ").replace("nextest run --no-run ", "nextest run "), run_text
+        )
+
+    def test_a_spec_without_a_build_wall_emits_none(self):
+        runner = recording_runner(confirm=None, no_fail_fast=False)
+        for spec in (
+            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
+            PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",),
+                     guard=gatepaths.GUI_CRATE_GUARD),
+        ):
+            with self.subTest(spec=spec.kind.value):
+                self.assertIsNone(nextest.emit_build(spec, runner))
+
+    def test_the_gui_feature_pass_carries_no_build_wall(self):
+        with self.assertRaises(ValueError) as raised:
+            PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", build_wall="45m")
+        self.assertIn("gui-feature", str(raised.exception))
+
+    def test_a_profile_without_a_build_phase_takes_no_build_wall(self):
+        self.assertIsNone(policy.PROFILE_TABLE[Profile.RELEASE].build_phase, "premise: release has none")
+        with self.assertRaises(ValueError) as raised:
+            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m", build_wall="60m")
+        message = str(raised.exception)
+        for part in ("release", "build phase", "'60m'"):
+            self.assertIn(part, message)
+
+    def test_the_build_logs_under_its_profiles_build_phase(self):
+        step = nextest.emit_build(debug_spec(), recording_runner(confirm=None, no_fail_fast=False))
+        self.assertEqual(step.phase, policy.PROFILE_TABLE[Profile.DEBUG].build_phase)
+
+    def test_a_profile_sets_its_build_wall_knob_and_build_phase_together(self):
+        release = policy.PROFILE_TABLE[Profile.RELEASE]
+        cases = (
+            ("a knob without a phase", {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT}, "together"),
+            ("a phase without a knob", {"build_phase": Phase.DEBUG_NEXTEST_BUILD}, "together"),
+            (
+                "a nextest phase",
+                {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT, "build_phase": Phase.RELEASE_NEXTEST},
+                "no nextest phase",
+            ),
+            (
+                "a phase bearing no cargo",
+                {"build_wall_knob": knobs.TEST_BUILD_TIMEOUT, "build_phase": Phase.POSTFLIGHT},
+                "bears cargo",
+            ),
+        )
+        for label, cells, part in cases:
+            with self.subTest(label):
+                with self.assertRaises(ValueError) as raised:
+                    dataclasses.replace(release, **cells)
+                self.assertIn(part, str(raised.exception))
+        opted_in = dataclasses.replace(
+            release, build_wall_knob=knobs.TEST_BUILD_TIMEOUT, build_phase=Phase.DEBUG_NEXTEST_BUILD
+        )
+        self.assertEqual(opted_in.build_phase, Phase.DEBUG_NEXTEST_BUILD)
+
+    def test_a_build_without_a_config_is_refused(self):
+        runner = recording_runner(config=None, confirm=None, no_fail_fast=False)
+        with self.assertRaises(ValueError) as raised:
+            nextest.emit_build(debug_spec(), runner)
+        message = str(raised.exception)
+        for part in ("emit_build", "config", "profile=debug"):
+            self.assertIn(part, message)
+
+    def test_a_retry_narrowed_pass_still_builds_unfiltered(self):
+        runner = recording_runner(confirm=None, no_fail_fast=False)
+        narrowed = debug_spec(heavy=HeavyPartition.EXCLUDED, retry_ids=("a::b", "c::d"))
+        self.assertIn(" -E ", render.render_step(nextest.emit_pass(narrowed, runner)), "premise: the run filters")
+        self.assertEqual(render.render_step(nextest.emit_build(narrowed, runner)), FAIL_FAST_BUILD)
+
+    def region_steps(self, role: Role, after=(), **overrides) -> tuple[Step, ...]:
+        region = testregion.resolve(region_inputs(role, **overrides))
+        self.assertIsInstance(region, testregion.TestRegion)
+        return testregion.steps(region, after)
+
+    def test_the_build_runs_inside_the_slot_right_before_the_debug_pass(self):
+        after = (Step(StepKind.TOOL, Phase.POSTFLIGHT, Script("scripts/after.sh"), None, None),)
+        for role in Role:
+            with self.subTest(role=role.value):
+                steps = self.region_steps(role, after)
+                phases = [step.phase for step in steps]
+                self.assertEqual(phases.count(Phase.DEBUG_NEXTEST_BUILD), 1, phases)
+                build_at, run_at = phases.index(Phase.DEBUG_NEXTEST_BUILD), phases.index(Phase.DEBUG_NEXTEST)
+                self.assertEqual(build_at, run_at - 1, phases)
+                self.assertLess(phases.index(Phase.TEST_SLOT_ACQUIRE), build_at, phases)
+                self.assertEqual(steps[run_at + 1], after[0], phases)
+                self.assertNotIn(Phase.DEBUG_NEXTEST_BUILD, phases[run_at:], phases)
+
+    def test_no_build_without_a_debug_pass(self):
+        cases = (
+            ("release only", {"profiles": (Profile.RELEASE,)}),
+            ("release only, skipped", {"profiles": (Profile.RELEASE,), "release_delta_skips": True}),
+        )
+        for label, overrides in cases:
+            with self.subTest(label):
+                phases = [step.phase for step in self.region_steps(Role.MERGE, **overrides)]
+                self.assertNotIn(Phase.DEBUG_NEXTEST_BUILD, phases)
+
+    def test_a_skipped_release_pass_takes_no_build(self):
+        phases = [step.phase for step in self.region_steps(Role.MERGE, release_delta_skips=True)]
+        self.assertIn(Phase.RELEASE_SKIP_MARKER, phases, "premise: the release pass is skipped")
+        self.assertEqual(phases.count(Phase.DEBUG_NEXTEST_BUILD), 1, phases)
+        self.assertNotEqual(phases[phases.index(Phase.RELEASE_SKIP_MARKER) - 1], Phase.DEBUG_NEXTEST_BUILD)
 
 
 class TestPassInvariants(unittest.TestCase):
@@ -991,7 +1200,7 @@ class TestDeferredFailure(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def plan(self, steps) -> Plan:
-        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE)
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE, None)
         return Plan(
             retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
             narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,
@@ -1099,7 +1308,9 @@ class TestWallsByProfile(unittest.TestCase):
 
     def test_each_profile_pass_takes_its_profiles_wall(self):
         walls = testregion.PassWalls(
-            profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}), gui_feature="31m"
+            profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}),
+            build=MappingProxyType({Profile.DEBUG: "41m", Profile.RELEASE: None}),
+            gui_feature="31m",
         )
         region = testregion.resolve(region_inputs(Role.MERGE, walls=walls))
         self.assertIsInstance(region, testregion.TestRegion)
@@ -1112,6 +1323,27 @@ class TestWallsByProfile(unittest.TestCase):
                 self.assertEqual(spec.wall, walls.profile[spec.profile])
         self.assertIsNotNone(region.gui_feature, "premise: merge runs the gui-feature pass")
         self.assertEqual(region.gui_feature.wall, "31m")
+
+    def test_each_profile_pass_takes_its_profiles_build_wall(self):
+        walls = testregion.PassWalls(
+            profile=MappingProxyType({Profile.DEBUG: "61m", Profile.RELEASE: "91m"}),
+            build=MappingProxyType({Profile.DEBUG: "41m", Profile.RELEASE: None}),
+            gui_feature="31m",
+        )
+        region = testregion.resolve(region_inputs(Role.MERGE, walls=walls))
+        self.assertIsInstance(region, testregion.TestRegion)
+        build_walls = {spec.profile: spec.build_wall for spec in region.passes if isinstance(spec, PassSpec)}
+        self.assertEqual(build_walls, {Profile.DEBUG: "41m", Profile.RELEASE: None})
+        self.assertIsNotNone(region.gui_feature, "premise: merge runs the gui-feature pass")
+        self.assertIsNone(region.gui_feature.build_wall)
+
+    def test_the_planners_build_walls_are_the_policys(self):
+        env = base_env(REIFY_VERIFY_TEST_BUILD_TIMEOUT="7m")
+        for role in Role:
+            role_policy = policy.ROLE_TABLE[role]
+            walls, _ = build.Walls.resolve(role_policy, env)
+            with self.subTest(role=role.value):
+                self.assertEqual(walls.build, {Profile.DEBUG: "7m", Profile.RELEASE: None})
 
     def test_the_build_walls_key_every_profiles_test_wall(self):
         env = base_env()
@@ -1473,6 +1705,15 @@ class TestCountedByInvariant(unittest.TestCase):
                     message = str(raised.exception)
                     for part in ("Step", counted_by.value, type(command).__name__):
                         self.assertIn(part, message)
+
+    def test_a_build_is_never_counted_by_a_junit_report(self):
+        build_step = (StepKind.CARGO, Phase.DEBUG_NEXTEST_BUILD, SlotFdClosed(nextest_build()), None, None)
+        self.assertIsNone(Step(*build_step).counted_by, "premise: an uncounted build step stands")
+        with self.assertRaises(ValueError) as raised:
+            Step(*build_step, counted_by=CountedBy.NEXTEST_JUNIT)
+        message = str(raised.exception)
+        for part in ("Step", CountedBy.NEXTEST_JUNIT.value, "runs tests", "NextestBuild"):
+            self.assertIn(part, message)
 
     def test_an_uncounted_step_holds_any_command_its_kind_allows(self):
         for kind, phase, command in command_samples():

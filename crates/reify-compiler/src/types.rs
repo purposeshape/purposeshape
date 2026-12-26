@@ -8,8 +8,8 @@ use reify_ir::{
     CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind, Value, ValueMap,
 };
 
-use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
+use crate::type_resolution::is_dimension_kinded;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
 
@@ -26,6 +26,10 @@ pub struct CompiledImport {
 #[derive(Debug, Clone)]
 pub struct CompiledTrait {
     pub name: String,
+    /// The module whose compile declared this trait (C-I4). It joins no
+    /// content hash, display or diagnostic text; a substituted or monomorph
+    /// copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     pub is_pub: bool,
     /// Doc comment extracted from the `///` lines preceding the declaration.
     pub doc: Option<String>,
@@ -45,6 +49,11 @@ pub struct CompiledTrait {
 }
 
 impl CompiledTrait {
+    /// This trait named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Return the (name, Type) pairs for all value-bearing required members.
     ///
     /// Only `RequirementKind::Param(ty)` and `RequirementKind::Let(ty)` entries
@@ -214,13 +223,62 @@ pub enum DefaultKind {
     /// Injected into the compiled conformer's assoc-fn table when the
     /// conforming structure does not override it. Added by task 3939 δ (PRD
     /// `docs/prds/v0_6/trait-associated-functions.md` §4.3 / §5.4).
-    Fn(reify_ast::FnDef),
+    Fn {
+        /// The default as written; its body compiles at each conformer.
+        fn_def: reify_ast::FnDef,
+        /// The default's signature, resolved once in the trait's compile, in
+        /// the trait's module, with the fn's and the trait's type parameters
+        /// (see [`default_fn_type_param_names`]) in scope. Conformers and
+        /// `obj.(Trait::f)(…)` dispatch read it rather than resolving the
+        /// written types again in their own module (PRD
+        /// cross-module-lexical-scoping C-E8).
+        sig: CompiledAssocFnSig,
+    },
     /// A default-providing associated type: `type Material = Steel` in a trait body.
     ///
     /// Injected into the resolved assoc-type table when the conforming structure
     /// does not override it with its own `type Material = …` binding. Added by
     /// task 3972 ιβ (trait-assoc-type iota-β).
     AssocType(Type),
+}
+
+/// The type-parameter names a trait default fn's stored signature
+/// ([`DefaultKind::Fn`]'s `sig`) is resolved with: the fn's own, then its
+/// trait's. Both the trait's compile, which resolves the signature (through
+/// [`default_fn_type_param_scope`]), and the dispatch site, whose candidate is
+/// generic exactly when this set is non-empty, read the scope from here.
+pub(crate) fn default_fn_type_param_names<'a>(
+    fn_def: &'a reify_ast::FnDef,
+    trait_type_params: impl IntoIterator<Item = &'a str>,
+) -> HashSet<String> {
+    fn_def
+        .type_params
+        .iter()
+        .map(|tp| tp.name.as_str())
+        .chain(trait_type_params)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The whole scope the trait's compile resolves a default fn's stored
+/// signature with: `(names, dims)`, where `names` is
+/// [`default_fn_type_param_names`] and `dims` is its dimension-kinded subset
+/// (the fn's and the trait's type params bounded by `Dimension`), the two sets
+/// `ResolutionCtx::with_type_params` takes.
+pub(crate) fn default_fn_type_param_scope(
+    fn_def: &reify_ast::FnDef,
+    trait_type_params: &[reify_ast::TypeParamDecl],
+) -> (HashSet<String>, HashSet<String>) {
+    let names =
+        default_fn_type_param_names(fn_def, trait_type_params.iter().map(|tp| tp.name.as_str()));
+    let dims = fn_def
+        .type_params
+        .iter()
+        .chain(trait_type_params)
+        .filter(|tp| is_dimension_kinded(tp))
+        .map(|tp| tp.name.clone())
+        .collect();
+    (names, dims)
 }
 
 /// The compiled source of a field.
@@ -392,6 +450,75 @@ impl std::ops::Deref for AutoTypeSubstitution {
     }
 }
 
+/// Text written in one module and compiled by another module's compile: a
+/// default, an alias body or a constraint def carried into a consumer (PRD
+/// cross-module-lexical-scoping C-E6). Its names resolve in its origin
+/// module's environment, never the consumer's (I4).
+///
+/// The fields are private. [`Self::compile_with`] is how code that resolves
+/// names reaches the text; [`Self::syntax`] is for readers of its shape only
+/// (hashing, display, structural walks), an allow-list held by #11495.
+#[derive(Debug, Clone)]
+pub struct Foreign<T> {
+    origin: reify_core::ModulePath,
+    text: T,
+}
+
+impl<T> Foreign<T> {
+    /// `text`, written in the module `origin`.
+    pub fn new(origin: reify_core::ModulePath, text: T) -> Self {
+        Self { origin, text }
+    }
+
+    /// The module the text was written in.
+    pub fn origin(&self) -> &reify_core::ModulePath {
+        &self.origin
+    }
+
+    /// The text, for a reader of its shape only; see the type's docs.
+    pub fn syntax(&self) -> &T {
+        &self.text
+    }
+
+    /// Compile the text in its origin's environment: `compile` is handed the
+    /// origin's env from `envs` and the text, once. When `envs` has no env
+    /// for the origin, `compile` is not called, `envs` reports the absence at
+    /// `site` on behalf of `needed_by` (the compiling module), and the result
+    /// is `None`: the text is never compiled against the consumer's tables.
+    // G-allow: the consumers are the consumer-compiled-text sites of #11490, #11491, #11492 and #11494 (PRD cross-module-lexical-scoping C-E12)
+    pub fn compile_with<P: ForeignEnvs + ?Sized, R>(
+        &self,
+        envs: &P,
+        needed_by: &reify_core::ModulePath,
+        site: reify_core::SourceSpan,
+        diagnostics: &mut Vec<reify_core::Diagnostic>,
+        compile: impl FnOnce(&P::Env, &T) -> R,
+    ) -> Option<R> {
+        let env = envs.foreign_env(&self.origin, needed_by, site, diagnostics)?;
+        Some(compile(&env, &self.text))
+    }
+}
+
+/// Where [`Foreign::compile_with`] gets an origin's environment: the module
+/// environment provider (C-E4), `compile_builder::module_env::ModuleEnvs`.
+/// Declared here so this module depends on no compile-builder module
+/// (INV-ARCH-1).
+pub trait ForeignEnvs {
+    /// The environment of one module.
+    type Env;
+
+    /// The environment of `origin`, or `None` once the provider has reported
+    /// into `diagnostics`, at `site` and on behalf of `needed_by`, why it has
+    /// none.
+    fn foreign_env(
+        &self,
+        origin: &reify_core::ModulePath,
+        needed_by: &reify_core::ModulePath,
+        site: reify_core::SourceSpan,
+        diagnostics: &mut Vec<reify_core::Diagnostic>,
+    ) -> Option<Self::Env>;
+}
+
 /// A compiled module — the output of the compiler.
 #[derive(Debug, Clone)]
 pub struct CompiledModule {
@@ -414,6 +541,14 @@ pub struct CompiledModule {
     /// via the prelude mechanism (see `compile_with_prelude_refs`); callers that
     /// want the exported subset must apply the `is_pub` filter themselves.
     pub constraint_defs: Vec<CompiledConstraintDef>,
+    /// The modules this module's compile could see, in precedence order,
+    /// after cfg filtering and the re-export closure (PRD
+    /// cross-module-lexical-scoping C-E3): the effective prelude slice, so
+    /// empty under `#no_prelude` and for [`crate::compile`]. The provider
+    /// builds this module's environment from it (C-E4), so the environment
+    /// cannot disagree with what the module was compiled against. Written once,
+    /// by the compile; not folded into [`Self::content_hash`].
+    pub compiled_against: Vec<reify_core::ModulePath>,
     /// Module-level pragmas declared in this module (e.g., `#no_prelude`, `#precision`).
     /// All pragmas are stored here, including consumed ones like `#no_prelude`.
     pub pragmas: Vec<reify_ast::Pragma>,
@@ -682,6 +817,10 @@ pub enum CompiledForallBody {
 #[derive(Debug, Clone)]
 pub struct TopologyTemplate {
     pub name: String,
+    /// The module whose compile declared this structure or occurrence
+    /// (C-I4). It joins no content hash, display or diagnostic text; a
+    /// substituted or monomorph copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     /// Documentation comment from the source `///` lines preceding the declaration.
     ///
     /// `None` when the entity has no doc comment.  Populated by `compile_entity`
@@ -801,6 +940,12 @@ pub struct TopologyTemplate {
 }
 
 impl TopologyTemplate {
+    /// This structure or occurrence named by its module and name (C-I5: from
+    /// the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Returns `true` if this template is tagged with the `@test` annotation.
     ///
     /// Derived from `annotations` on each call (linear scan) — symmetric with
@@ -926,106 +1071,6 @@ pub fn find_template<'a>(
     name: &str,
 ) -> Option<&'a TopologyTemplate> {
     templates.iter().find(|t| t.name == name)
-}
-
-/// The prelude-derived lookup tables `compile_entity` threads through the
-/// entity-compile recursion, bundled into one named-field value.
-///
-/// The two maps have the SAME type and different meanings, so as adjacent
-/// positional parameters in an already 20+-argument signature a future call
-/// site could transpose them and the compiler could not catch it — and the
-/// resulting bug (the Structure-filtered map used for sub targets) is exactly
-/// the one task #5867 fixed. Field names make that transposition unspellable.
-///
-/// `'r` is the borrow of the tables themselves; `'t` is the lifetime of the
-/// prelude templates they point at. They are separate because the tables are
-/// phase-locals in `phase_entities` while the templates outlive it.
-pub(crate) struct PreludeRegistries<'r, 't> {
-    /// Prelude templates for CONSTRUCTOR lowering — the `EntityKind::Structure`-
-    /// FILTERED view of `sub_target`, because only `structure def`s are
-    /// constructible via `Foo()` (task 3540 / esc-3540-177 RULING 1).
-    pub(crate) ctor: &'r HashMap<String, &'t TopologyTemplate>,
-    /// Prelude templates for SUB-TARGET resolution, each name bound by
-    /// [`crate::name_env`] (NS-P1) — UNFILTERED by `EntityKind`, because a sub
-    /// target may be an occurrence (`sub o = STLOutput(…)`). Read only via
-    /// [`resolve_sub_target_template`].
-    pub(crate) sub_target: &'r HashMap<String, &'t TopologyTemplate>,
-    /// Entity names THIS module declares itself (local only — never seeded
-    /// from the prelude). Suppresses the prelude fallback for a name the
-    /// module owns; see property 1 of [`resolve_sub_target_template`].
-    pub(crate) local_entity_names: &'r HashSet<String>,
-    /// Each imported trait's defining-module enum names, by trait name, which
-    /// that trait's default code may spell.
-    pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
-    /// Where a shadowed trait-obligation name comes from, for conformance's error.
-    pub(crate) obligation_provenance: &'r ObligationProvenance<'r>,
-}
-
-/// Resolve a **sub-target** template by name: module-local first, stdlib
-/// prelude second.
-///
-/// This is the compile-side single source of truth for the question "which
-/// template does `sub x = Foo(…)` / `sub x : Foo` point at?", mirroring
-/// `reify_eval::DefEnv::resolve_template` on the eval side. Every
-/// sub-target lookup in `entity.rs` routes through here so no resolver on the
-/// path is left module-only — the asymmetry that caused esc-5360-9, where one
-/// resolver gained the prelude fallback and its sibling did not.
-///
-/// Three properties the callers depend on:
-///
-/// 1. **Module-local definitions shadow the prelude — in BOTH declaration
-///    orders.** `find_template` is consulted first, so a user module that
-///    defines its own `DisplayStyle` wins over the stdlib one. That arm alone
-///    is not enough, though: `templates` holds only the templates compiled
-///    EARLIER in the module, so a local definition appearing AFTER its first
-///    use would miss it and bind to the prelude instead. The
-///    `local_entity_names` guard closes that hole by suppressing the prelude
-///    arm for any name the module declares, restoring the pre-existing
-///    forward-declared/optimistic path for that case. MEASURED without the
-///    guard: `structure def User { sub c = Color(alpha: 0.5mm) … }` followed by
-///    a local `structure def Color` bound to stdlib `Color`
-///    (`materials_appearance.ri:17`) and hard-errored `unknown member 'alpha'
-///    on sub 'c'` — a new build failure on source that compiled clean before.
-///    Guard reach: `local_entity_names` comes from `ctx.seen_entity_names`,
-///    which `pre_pass::collect_decl_refs` fills via
-///    `CompilationCtx::record_or_report_duplicate` from EVERY entity
-///    declaration in the module — top-level `Declaration::Structure` /
-///    `Declaration::Occurrence` AND the structures nested inside a
-///    `Declaration::Purpose` body (task 4639), all recorded under a
-///    "structure"/"occurrence" kind. So a purpose-nested definition shadows a
-///    prelude name exactly as a top-level one does. What the guard does NOT
-///    see is a template that was never a source declaration — a synthesized
-///    monomorph — whose name is mangled and so cannot collide with a prelude
-///    entity name in the first place.
-/// 2. **The prelude fallback is load-bearing, not belt-and-braces.** Stdlib
-///    templates live in the prelude and are deliberately NOT merged into
-///    `CompiledModule::templates` (io-export δ / esc-4287-15), so a bare
-///    `find_template` never sees them. Task #5867: that miss recorded the sub
-///    with its structure name but no member facts — precisely the
-///    "forward-declared" shape (`SubFacts::is_forward_declared`) that makes a
-///    relaying `let` lower to a `RealizationDecl` instead of a value cell,
-///    silently.
-/// 3. **The registry consulted must be UNFILTERED by `EntityKind`.** This
-///    reads [`PreludeRegistries::sub_target`], never `ctor`: the latter is
-///    `EntityKind::Structure`-filtered on purpose, because it drives
-///    constructor lowering where occurrences are correctly excluded. Sub
-///    targets may be occurrences — `sub o = STLOutput(…)` is a shipped shape —
-///    and a Structure-filtered registry leaves exactly that case broken
-///    (MEASURED, task #5867).
-pub(crate) fn resolve_sub_target_template<'a>(
-    templates: &'a [TopologyTemplate],
-    prelude: &PreludeRegistries<'_, 'a>,
-    name: &str,
-) -> Option<&'a TopologyTemplate> {
-    find_template(templates, name).or_else(|| {
-        // Property 1, forward-reference half: a name the module declares is
-        // the module's, whether or not it has been compiled yet.
-        if prelude.local_entity_names.contains(name) {
-            None
-        } else {
-            prelude.sub_target.get(name).copied()
-        }
-    })
 }
 
 /// Return `true` iff synthesizing a monomorph named `mono` would collide with a
@@ -1217,13 +1262,24 @@ pub struct SubComponentDecl {
 }
 
 impl SubComponentDecl {
+    /// The structure this sub's first type argument names: a
+    /// `Type::StructureRef`'s name, or the head of an applied structure
+    /// (`Wrap` for `Wrap<Widget>`). `None` for any other first argument, or
+    /// none at all.
+    fn first_type_arg_structure(&self) -> Option<&str> {
+        match self.type_args.first() {
+            Some(Type::StructureRef(name) | Type::Applied { name, .. }) => Some(name),
+            _ => None,
+        }
+    }
+
     /// The structure each instance of this sub is: a keyed sub's element
-    /// structure from `type_args[0]` (its `structure_name` is the `Keyed`
-    /// wrapper), otherwise `structure_name`. A `List<T>` sub already holds
-    /// `T` in `structure_name`.
+    /// structure from its first type argument (its `structure_name` is the
+    /// `Keyed` wrapper), otherwise `structure_name`. A `List<T>` sub already
+    /// holds `T` in `structure_name`.
     pub fn element_structure_name(&self) -> &str {
-        match (self.keyed_members.is_empty(), self.type_args.first()) {
-            (false, Some(Type::StructureRef(name))) => name,
+        match self.first_type_arg_structure() {
+            Some(name) if !self.keyed_members.is_empty() => name,
             _ => &self.structure_name,
         }
     }
@@ -2102,11 +2158,21 @@ pub struct InstanceMemberRef {
 #[derive(Debug, Clone)]
 pub struct CompiledUnit {
     pub name: String,
+    /// The module whose compile declared this unit (C-I4). It joins no
+    /// content hash, display or diagnostic text.
+    pub module: reify_core::ModulePath,
     pub is_pub: bool,
     pub dimension: DimensionVector,
     pub factor: f64,
     pub offset: Option<f64>,
     pub content_hash: ContentHash,
+}
+
+impl CompiledUnit {
+    /// This unit named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
 }
 
 /// A compiled type alias — the public output representation in `CompiledModule`.
@@ -2124,6 +2190,10 @@ pub struct CompiledUnit {
 #[derive(Debug, Clone)]
 pub struct CompiledTypeAlias {
     pub name: String,
+    /// The module whose compile declared this type alias (C-I4). It joins no
+    /// content hash, display or diagnostic text; a substituted or monomorph
+    /// copy keeps the generic's stamp (C-I12).
+    pub module: reify_core::ModulePath,
     /// The resolved type for non-parameterized aliases; `None` for parameterized aliases.
     pub resolved_type: Option<Type>,
     /// Type parameters for parameterized aliases (empty for simple aliases).
@@ -2142,6 +2212,13 @@ pub struct CompiledTypeAlias {
     pub is_pub: bool,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
+}
+
+impl CompiledTypeAlias {
+    /// This type alias named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
 }
 
 /// A compiled parameter in a constraint definition.
@@ -2173,6 +2250,9 @@ pub struct CompiledConstraintParam {
 #[derive(Debug, Clone)]
 pub struct CompiledConstraintDef {
     pub name: String,
+    /// The module whose compile declared this constraint def (C-I4). It joins no
+    /// content hash, display or diagnostic text.
+    pub module: reify_core::ModulePath,
     /// `true` if declared with the `pub` modifier (exported to importing modules).
     pub is_pub: bool,
     /// Type parameters declared on this constraint def (e.g., `<T: Rigid>`).
@@ -2195,6 +2275,11 @@ pub struct CompiledConstraintDef {
 }
 
 impl CompiledConstraintDef {
+    /// This constraint def named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Returns `true` if this constraint def is tagged with the `@test` annotation.
     pub fn is_test(&self) -> bool {
         reify_ir::annotation::has_test_annotation(&self.annotations)
@@ -2775,6 +2860,7 @@ mod monomorph_collision_tests {
     /// predicates, so a full-fidelity template is not required.
     fn minimal_template(name: &str) -> TopologyTemplate {
         TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             doc: None,
             entity_kind: EntityKind::Structure,
@@ -2838,5 +2924,81 @@ mod monomorph_collision_tests {
             !monomorph_name_would_collide(&templates, &empty, "Bearing$ORingSeal"),
             "should not report collision for a name absent from the template list"
         );
+    }
+}
+
+#[cfg(test)]
+mod default_fn_type_param_scope_tests {
+    //! Unit tests for the scope a trait default fn's stored signature is
+    //! resolved with: `default_fn_type_param_names` and
+    //! `default_fn_type_param_scope` (PRD cross-module-lexical-scoping C-E8).
+    use std::collections::HashSet;
+
+    use super::{default_fn_type_param_names, default_fn_type_param_scope};
+
+    fn type_param(name: &str, bounds: &[&str]) -> reify_ast::TypeParamDecl {
+        reify_ast::TypeParamDecl {
+            name: name.to_string(),
+            bounds: bounds.iter().map(|b| b.to_string()).collect(),
+            default: None,
+            span: reify_core::SourceSpan::new(0, 0),
+        }
+    }
+
+    /// An assoc fn `f` with the given fn-level type params and no params (the
+    /// scope reads only its type params).
+    fn fn_def(type_params: Vec<reify_ast::TypeParamDecl>) -> reify_ast::FnDef {
+        reify_ast::FnDef {
+            name: "f".to_string(),
+            doc: None,
+            is_pub: false,
+            type_params,
+            params: vec![],
+            return_type: None,
+            body: None,
+            span: reify_core::SourceSpan::new(0, 0),
+            content_hash: reify_core::ContentHash::of_str("f"),
+            annotations: vec![],
+        }
+    }
+
+    fn set(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// The fn's own type params and the trait's form one set.
+    #[test]
+    fn names_are_the_fns_and_the_traits() {
+        let f = fn_def(vec![type_param("T", &[])]);
+        assert_eq!(default_fn_type_param_names(&f, ["U"]), set(&["T", "U"]));
+    }
+
+    /// A non-generic fn of a non-generic trait has no type params in scope, so
+    /// its dispatch candidate is not generic.
+    #[test]
+    fn a_non_generic_fn_of_a_non_generic_trait_has_no_names() {
+        let f = fn_def(vec![]);
+        assert!(default_fn_type_param_names(&f, []).is_empty());
+        let (names, dims) = default_fn_type_param_scope(&f, &[]);
+        assert!(names.is_empty(), "names: {names:?}");
+        assert!(dims.is_empty(), "dims: {dims:?}");
+    }
+
+    /// The scope's names are `default_fn_type_param_names`; its dims are the
+    /// `Dimension`-bounded ones, of the fn and of the trait alike.
+    #[test]
+    fn scope_dims_are_the_dimension_bounded_names_of_fn_and_trait() {
+        let f = fn_def(vec![type_param("T", &[]), type_param("Q", &["Dimension"])]);
+        let trait_params = [
+            type_param("U", &["Numeric"]),
+            type_param("R", &["Dimension"]),
+        ];
+        let (names, dims) = default_fn_type_param_scope(&f, &trait_params);
+        assert_eq!(names, set(&["T", "Q", "U", "R"]));
+        assert_eq!(
+            names,
+            default_fn_type_param_names(&f, trait_params.iter().map(|tp| tp.name.as_str())),
+        );
+        assert_eq!(dims, set(&["Q", "R"]));
     }
 }

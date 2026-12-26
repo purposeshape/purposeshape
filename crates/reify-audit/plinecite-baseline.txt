@@ -60,14 +60,14 @@ crates/reify-cli/src/module_capabilities.rs :: process.ri:55
 crates/reify-cli/src/module_capabilities.rs :: ty.rs:81
 crates/reify-cli/tests/fixtures/auto_minimize.ri :: crates/reify-eval/tests/resolution.rs:876
 crates/reify-cli/tests/fixtures/fea_cantilever_deterministic.ri :: examples/fea_multi_case_smoke.ri:51
-crates/reify-cli/tests/harness_cli/cli_eval_shell_no_tet_warning.rs :: engine_eval.rs:3197
-crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs :: entity.rs ~4175
 crates/reify-cli/tests/harness_cli/cli_purpose.rs :: engine_purposes.rs:138
 crates/reify-cli/tests/harness_cli/cli_purpose_stdlib.rs :: reify-expr/src/lib.rs:740
 crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs :: api_surface.rs:70
 crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs :: field_tests.rs:30
 crates/reify-cli/tests/harness_cli/units_length_boundary_gate.rs :: crates/reify-eval/tests/harness_geometry/transform_translation_length_units_e2e.rs:19
 crates/reify-cli/tests/harness_cli/units_length_boundary_gate.rs :: crates/reify-ir/src/arg_acceptance.rs:211
+crates/reify-cli/tests/harness_cli_eval/cli_eval_shell_no_tet_warning.rs :: engine_eval.rs:3197
+crates/reify-cli/tests/harness_cli_gdt/cli_gdt_integration_gate.rs :: entity.rs ~4175
 crates/reify-cli/tests/harness_cli_surface/cli_cache.rs :: cache.rs:348
 crates/reify-cli/tests/harness_cli_surface/cli_lsp_protocol.rs :: crates/reify-fdm/tests/slice.rs:326
 crates/reify-compiler/src/annotations/schema.rs :: annotations.rs:114
@@ -517,34 +517,6 @@ crates/reify-constraints/tests/objective_seed_parking_triage.rs :: solver_integr
 crates/reify-constraints/tests/objective_seed_parking_triage.rs :: tests/robustness_floor.rs:397
 crates/reify-constraints/tests/registry_tests.rs :: registry.rs:246
 crates/reify-constraints/tests/solver_integration.rs :: auto_type_param.rs:1346
-crates/reify-core/src/diagnostics.rs :: annotations.rs:321
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/annotations.rs:321
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/conformance/checker.rs:132
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/conformance/checker.rs:185
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/entity.rs:487
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/entity.rs:742
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/expr.rs:2294
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/expr.rs:2305
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/expr.rs:670
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:122
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:280
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:319
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/functions.rs:34
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/guards.rs:155
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/traits.rs:34
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/traits.rs:87
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/type_resolution.rs:1015
-crates/reify-core/src/diagnostics.rs :: crates/reify-lsp/src/convert.rs:435
-crates/reify-core/src/diagnostics.rs :: crates/reify-stdlib/src/geometry.rs:1670
-crates/reify-core/src/diagnostics.rs :: dispatcher.rs:1010
-crates/reify-core/src/diagnostics.rs :: engine_eval.rs:~2832
-crates/reify-core/src/diagnostics.rs :: entity.rs ~1916
-crates/reify-core/src/diagnostics.rs :: entity.rs ~2810
-crates/reify-core/src/diagnostics.rs :: expr.rs:670
-crates/reify-core/src/diagnostics.rs :: expr.rs:679
-crates/reify-core/src/diagnostics.rs :: solver_buckling.ri:84
-crates/reify-core/src/diagnostics.rs :: solver_buckling.ri:85
-crates/reify-core/src/diagnostics.rs :: solver_buckling.ri:88
 crates/reify-core/src/field_calculus.rs :: calculus.rs:1542
 crates/reify-core/src/field_calculus.rs :: calculus.rs:1591
 crates/reify-core/src/field_calculus.rs :: calculus.rs:2102
@@ -995,7 +967,6 @@ crates/reify-expr/src/branch_signature.rs :: reify-ir/src/expr.rs:209
 crates/reify-expr/src/dual_eval.rs :: lib.rs:459
 crates/reify-expr/src/dual_eval.rs :: lib.rs:488
 crates/reify-expr/src/dual_eval.rs :: lib.rs:490
-crates/reify-expr/src/dual_eval.rs :: lib.rs:751
 crates/reify-expr/src/dual_eval.rs :: lib.rs:780
 crates/reify-expr/src/dual_eval.rs :: lib.rs:783
 crates/reify-expr/src/dual_eval.rs :: lib.rs:803
@@ -1007,10 +978,8 @@ crates/reify-expr/src/lib.rs :: lib.rs line 444
 crates/reify-expr/src/lib.rs :: lib.rs:145
 crates/reify-expr/src/lib.rs :: lib.rs:2022
 crates/reify-expr/src/lib.rs :: lib.rs:206
-crates/reify-expr/src/lib.rs :: lib.rs:2185
 crates/reify-expr/src/lib.rs :: lib.rs:2737
 crates/reify-expr/src/lib.rs :: lib.rs:2848
-crates/reify-expr/src/lib.rs :: lib.rs:2868
 crates/reify-expr/src/lib.rs :: lib.rs:855
 crates/reify-expr/src/lib.rs :: numeric.rs:42
 crates/reify-expr/src/lib.rs :: numeric.rs:63
@@ -1023,7 +992,6 @@ crates/reify-expr/tests/dual_branch_signature_tests.rs :: lib.rs:459
 crates/reify-expr/tests/dual_branch_signature_tests.rs :: lib.rs:490
 crates/reify-expr/tests/dual_branch_signature_tests.rs :: lib.rs:731
 crates/reify-expr/tests/dual_number_ad_tests/active_branch_tangents.rs :: reify-stdlib/src/numeric.rs:89
-crates/reify-expr/tests/dual_number_ad_tests/call_intercepts.rs :: lib.rs:751
 crates/reify-expr/tests/dual_number_ad_tests/call_intercepts.rs :: lib.rs:780
 crates/reify-expr/tests/dual_number_ad_tests/call_intercepts.rs :: lib.rs:783
 crates/reify-expr/tests/dual_number_ad_tests/call_intercepts.rs :: lib.rs:803
@@ -1484,8 +1452,6 @@ tests/infra/test_reify_audit_predone_wrapper.sh :: jcodemunch_index.rs:522
 tests/infra/test_reify_audit_ptodo.sh :: test_helpers.sh:24
 tests/infra/test_reify_audit_ptodo.sh :: test_helpers.sh:48
 tests/infra/test_reify_audit_ptodo.sh :: verify.sh:1049
-tests/infra/test_reify_overlap_deploy_smoke.sh :: scripts/test_reify_overlap_detector.py:382
-tests/infra/test_reify_overlap_deploy_smoke.sh :: tests/infra/test_reify_overlap_detector.sh:31
 tests/infra/test_run_all_ambient_isolation.sh :: dark-factory-orchestrator.yaml:148
 tests/infra/test_run_all_ambient_isolation.sh :: scripts/verify.sh:1430
 tests/infra/test_run_all_ambient_isolation.sh :: tests/infra/test_verify_gate_exclude_heavy.sh:63
@@ -1542,8 +1508,6 @@ tests/infra/test_verify_pipeline_guard.sh :: tests/infra/test_target_per_lane_in
 tests/infra/test_verify_release_delta_skip.sh :: verify.sh:1160
 tests/infra/test_verify_release_delta_skip.sh :: verify.sh:1161
 tests/infra/test_verify_release_delta_skip.sh :: verify.sh:1542
-tests/infra/test_verify_scope.sh :: verify.sh:1272
-tests/infra/test_verify_scope.sh :: verify.sh:845
 tests/infra/test_verify_semaphore_e2e.sh :: test_helpers.sh:42
 tests/infra/test_verify_semaphore_e2e.sh :: verify.sh:449
 tests/infra/test_verify_test_threads.sh :: gen-nextest-config.sh:315
@@ -1560,8 +1524,6 @@ tests/infra/test_with_jcodemunch_serve.sh :: crates/reify-audit/src/bin/reify-au
 tests/infra/test_with_jcodemunch_serve.sh :: index_folder.py:1505
 tests/infra/test_with_jcodemunch_serve.sh :: reify-audit.rs:213
 tests/infra/test_with_jcodemunch_serve.sh :: run-gui-dev.sh:169
-tests/infra/test_with_jcodemunch_serve.sh :: scripts/lib_test_semaphore.sh:66
 tests/infra/test_with_jcodemunch_serve.sh :: scripts/smoke-predone-hook.sh:233
 tests/infra/test_with_jcodemunch_serve.sh :: smoke-predone-hook.sh:233
 tests/infra/test_with_jcodemunch_serve.sh :: sqlite_store.py:1698
-tests/infra/test_with_jcodemunch_serve.sh :: tests/infra/test_verify_pipeline_guard.sh:1374

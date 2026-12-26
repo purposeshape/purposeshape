@@ -62,8 +62,8 @@ tasks:
         verdict: PASS
         delivered_check:
           kind: "grep"
-          pattern: "test_analysis_stratum_ratchet"
-          paths: ["tests/infra/run-all-classification.manifest"]
+          pattern: "^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$"
+          paths: ["tests/infra/test_analysis_stratum_ratchet.sh"]
           expect: "present"
       - name: "persisted-round-trips-unchanged"
         binding: "behavioural: ElasticResult / BucklingResultCache / ShellExtractionResult round-trip tests pass unchanged"

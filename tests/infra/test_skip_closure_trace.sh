@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 12224: tests/infra/skip_closure_trace.py, the
 # audit tool that runs one content-skip member under strace and reports the
 # tracked reads its computed closure misses (the extras a closures row must

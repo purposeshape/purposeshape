@@ -105,7 +105,7 @@ impl TraitDefBuilder {
                     DefaultKind::Param { .. } => "Param",
                     DefaultKind::Let { .. } => "Let",
                     DefaultKind::Constraint(_) => "Constraint",
-                    DefaultKind::Fn(_) => "Fn",
+                    DefaultKind::Fn { .. } => "Fn",
                     DefaultKind::AssocType(_) => "AssocType",
                 };
                 ContentHash::of_str(&format!("{}:{}", d.name.as_deref().unwrap_or(""), kind_tag))
@@ -120,6 +120,9 @@ impl TraitDefBuilder {
 
         CompiledTrait {
             name: self.name,
+            // A builder has no module of its own; `CompiledModuleBuilder`
+            // re-stamps the traits it is given with its path (C-I4).
+            module: reify_core::ModulePath::single("test"),
             is_pub: self.is_pub,
             doc: self.doc,
             type_params: self.type_params,
@@ -245,7 +248,7 @@ impl CompiledTraitBuilder {
                     DefaultKind::Param { .. } => "Param",
                     DefaultKind::Let { .. } => "Let",
                     DefaultKind::Constraint(_) => "Constraint",
-                    DefaultKind::Fn(_) => "Fn",
+                    DefaultKind::Fn { .. } => "Fn",
                     DefaultKind::AssocType(_) => "AssocType",
                 };
                 ContentHash::of_str(&format!("{}:{}", d.name.as_deref().unwrap_or(""), kind_tag))
@@ -260,6 +263,9 @@ impl CompiledTraitBuilder {
 
         CompiledTrait {
             name: self.name,
+            // A builder has no module of its own; `CompiledModuleBuilder`
+            // re-stamps the traits it is given with its path (C-I4).
+            module: reify_core::ModulePath::single("test"),
             is_pub: self.is_pub,
             doc: self.doc,
             type_params: self.type_params,

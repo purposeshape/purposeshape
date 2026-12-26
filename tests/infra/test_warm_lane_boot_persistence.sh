@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_boot_persistence.sh
 # Hermetic tests for boot-persistent warm-lane unit + installer (task 4695).
 #

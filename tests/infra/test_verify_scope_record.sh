@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9097 (S18 β): the scope section of the Python
 # verify package's `--print-scope` record — the CLI surface, the scope decision
 # and the D6 fixture coupling (PRD

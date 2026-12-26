@@ -133,3 +133,15 @@ The D3 `.ri`-fixture workflow applies to ι only (`procedural_prd_d3_verify_work
 | τ | `incoherent-outcome-code` | producer:τ — no DiagnosticCode names an incoherent ComputeOutcome at main; Completed.diagnostics is documented 'Non-fatal' and nothing enforces it (gap-fill 2026-10-16 K5-1) | PASS | grep `ComputeOutcomeIncoherent` present in `crates/reify-core/src` |
 | τ | `census-first` | behavioural: a census test enumerates every registered target and records which return Completed carrying a Severity::Error before the release conversion lands; a scratch trampoline returning Completed with an Error is asserted Failed with ComputeOutcomeIncoherent | PASS | manual: census and scratch-trampoline tests are the enforcement |
 | τ | `upstream-8525` | producer:#8525 (call_compute_fn_guarded) and S15 ζ₀ (modal error paths already Failed) upstream | PASS | manual: dependency edges are the enforcement |
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `ratchet-member-registered` (#8984): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_analysis_stratum_ratchet.sh`; pattern now `test_analysis_stratum_ratchet|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `ratchet-member-registered` (#8984): paths now `tests/infra/test_analysis_stratum_ratchet.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

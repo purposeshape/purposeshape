@@ -819,3 +819,33 @@ fn a_term_step_reads_back_as_its_two_positions_and_no_other_step_does() {
     assert_eq!(super::term_of(&super::measure()), None);
     assert_ne!(super::measure(), summary());
 }
+
+/// Every step a summary counts below its instance types back to the typed
+/// step whose core step it is (leaf η #11843): beside a problem's steps, the
+/// planning node, a purpose instance, the verdict on arguments, and an
+/// opened instance, with or without its chain.
+#[test]
+fn a_step_a_summary_counts_types_back_to_its_typed_step() {
+    let chain = call_chain(&[3, 1]);
+    for step in [
+        PathStep::Solves,
+        PathStep::Purpose(2),
+        PathStep::Arguments,
+        PathStep::Open(None),
+        PathStep::Open(Some(chain.clone())),
+        PathStep::Made(chain),
+    ] {
+        let core = core_steps(std::slice::from_ref(&step))
+            .unwrap_or_else(|at| panic!("{at:?} names a core step"));
+        let typed_back: Vec<PathStep> = core.iter().flat_map(typed).collect();
+        assert_eq!(typed_back, std::slice::from_ref(&step), "{step:?}");
+    }
+    assert_eq!(
+        typed(&open_chain(&call_chain(&[0]))),
+        [PathStep::Open(Some(call_chain(&[0])))]
+    );
+    assert_eq!(typed(&purpose(0)), [PathStep::Purpose(0)]);
+    assert_eq!(typed(&solves()), [PathStep::Solves]);
+    assert_eq!(typed(&arguments()), [PathStep::Arguments]);
+    assert_eq!(typed(&open()), [PathStep::Open(None)]);
+}

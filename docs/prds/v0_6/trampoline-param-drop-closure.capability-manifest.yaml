@@ -717,7 +717,11 @@ tasks:
   task_id: 7086
   title: 'trampoline param-drop η′: PDROP gate-test drift-guard registration'
   capabilities:
-  - name: manifest-row-is-the-forcing-function
+  # 2026-12-26 (task #12994): this binding and manifest-edit-escalates-scope below describe the
+  # retired tests/infra/run-all-classification.manifest; #7086's rewritten task text supersedes
+  # them (the forcing function is the member's own '# run-all-bucket:' line). See the md twin's
+  # 2026-12-26 amendment.
+  - name: bucket-pragma-is-the-forcing-function
     binding: 'capability->producer (substrate) - tests/infra/run-all-classification.manifest
       declares ''<test_basename> <bucket>'' for every discovered tests/infra/test_*.sh, with
       exactly three bucket values: pool, intra-run-serial and host-exclusive. tests/infra/test_run_all_classification.sh
@@ -730,9 +734,9 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: pdrop
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
+      - tests/infra/test_*pdrop*.sh
       expect: present
   - name: registration-must-not-be-prose-ordered
     binding: DAG-direction (the overlay's worked failure, esc-4914-162). Task 4914 landed

@@ -12,6 +12,7 @@ use indexmap::{IndexMap, IndexSet};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, ModulePathParseError};
 
 use crate::cfg::{CfgSet, import_cfg_satisfied};
+use crate::compile_builder::module_env::ModuleEnvs;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::module_dir::ModuleDir;
 use crate::re_exports::ReExports;
@@ -121,8 +122,9 @@ impl DagRegime {
         imports: &[&CompiledModule],
         cfg: &CfgSet,
         module_dir: Option<&ModuleDir>,
+        envs: &ModuleEnvs<'_>,
     ) -> CompiledModule {
-        let mut compiled = crate::compile_with_prelude_refs(parsed, imports, module_dir);
+        let mut compiled = crate::compile_with_prelude_refs(parsed, imports, module_dir, envs);
         if self == Self::Program {
             let fixits = crate::import_headers::std_import_fixits(parsed, &compiled, imports, cfg);
             compiled.diagnostics.extend(fixits);
@@ -225,6 +227,15 @@ impl ModuleDag {
         self.modules
             .get(module_key)
             .or_else(|| self.embedded_std.get(module_key).copied())
+    }
+
+    /// Every module this DAG holds, compiled from a file or embedded std and
+    /// followed, read-only: the backing of a module-environment provider
+    /// (`ModuleEnvs::of_graph`).
+    pub(crate) fn held_modules(&self) -> impl Iterator<Item = &CompiledModule> {
+        self.modules
+            .values()
+            .chain(self.embedded_std.values().copied())
     }
 
     /// Remove the module `module_key` from this DAG, copying it out if it is
@@ -493,8 +504,10 @@ impl ModuleDag {
                             .expect("invariant: import compiled before prelude collection")
                     })
                     .collect();
+                // The DAG as it stands holds the unit's transitive imports.
+                let envs = ModuleEnvs::of_graph(self.held_modules());
                 self.regime
-                    .compile_unit(&parsed, &preludes, &self.cfg, module_dir.as_ref())
+                    .compile_unit(&parsed, &preludes, &self.cfg, module_dir.as_ref(), &envs)
             };
             Ok((compiled, pub_targets))
         })();
@@ -659,10 +672,12 @@ pub fn compile_project_with_entry_source_cfg(
                     .expect("invariant: satisfied import compiled before entry prelude collection")
             })
             .collect();
+        let envs = ModuleEnvs::of_graph(dag.held_modules());
         crate::compile_with_prelude_refs(
             &parsed,
             &preludes,
             ModuleDir::of_file(entry_path).as_ref(),
+            &envs,
         )
     };
     // Enforce module-path declaration (spec §7.1/§7.2, task γ).

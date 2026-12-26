@@ -12,8 +12,8 @@ use reify_core::Type;
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase;
+use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::compile_builder::resolution_context::resolution_context;
-use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_ctor_table::TypeCtorTable;
 use crate::type_resolution::{
@@ -45,11 +45,12 @@ impl WrittenTypes {
             resolution.prelude_refs,
         );
         // Outside a module compile no enum is hidden: every winner is nameable.
+        let enum_env = ModuleEnv::of(
+            OwnDefinitions::none(&resolution.ctx.module).with_enums(&resolution.ctx.enum_defs),
+            resolution.prelude_refs,
+        );
         let enum_fallback = EnumFallback::of(&EnumTable::all_nameable(
-            name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
-                .winners()
-                .cloned()
-                .collect(),
+            enum_env.enums().visible().winners().cloned().collect(),
         ));
         let enum_shadow = EnumShadow::new(
             enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs),

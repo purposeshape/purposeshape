@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9765 (the built-tree arm of
 # scripts/refresh-warm-base.sh's inv.9 provenance guard: a target whose
 # reify-verify-attempt.json names a tree other than --landed-commit's never

@@ -13,7 +13,6 @@ Consumers:
   - scripts/affected-crates-lib.sh — affected_crates, via ``attribute``;
   - scripts/occt-scope-lib.sh — _reify_compile_closure (occt_touching_set and
     affected-crates-lib.sh's affected_crates_closure), via ``closure``;
-  - scripts/reify_overlap_detector.py — imports ``attribute``;
   - scripts/reify_verify/scope.py — decide_scope's planner, imports
     ``attribute``;
   - crates/reify-syntax/tests/common/tracked_corpus.rs — swept_ri_paths drops

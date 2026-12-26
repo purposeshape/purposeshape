@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10229 (scripts/canon_run.py: build-directory
 # modes, real-path pass-through, the cargo trampoline and the CANON
 # composition; canonical-build-path PRD C1-C4, C7).

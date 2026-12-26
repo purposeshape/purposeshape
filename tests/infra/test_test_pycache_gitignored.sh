@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Meta-test for tests/infra/test_pycache_gitignored.sh — verifies the pathspec
 # catches root-level __pycache__ artifacts including non-.pyc extensions.
 #

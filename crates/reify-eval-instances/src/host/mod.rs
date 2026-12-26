@@ -17,17 +17,17 @@ mod scenario_g2;
 mod scenario_g3;
 mod stored_results;
 
-use reify_core::{DefinitionName, InstancePath};
-use reify_eval_core::{Input, InputKey, Path, Snapshot};
+use reify_core::{DefinitionName, InstancePath, PathStep};
+use reify_eval_core::{Input, InputKey, Path, Snapshot, Step};
 use reify_eval_source::DefinitionList;
 
 pub use answer::{
-    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer,
-    DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer, GroupCounts, HostAnswer, ImpliedState,
-    InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer,
-    OutsideReadsAnswer, PartRanksAnswer, PlacementAnswer, PlanningAnswer, ProblemAnswer,
-    ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals, UnknownAnswer,
-    VerdictAnswer,
+    AnswerFailure, BestPointAnswer, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer,
+    DecisionAnswer, DrawnAnswer, ExportedAnswer, GapAnswer, GroupAnswer, GroupCounts, HostAnswer,
+    ImpliedState, InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer, MeasureAnswer,
+    ObjectiveAnswer, OutsideReadsAnswer, PartRanksAnswer, PlacementAnswer, PlanningAnswer,
+    ProblemAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, SummaryAnswer, TermAnswer, Totals,
+    TrialStateAnswer, TrialVerdictAnswer, UndecidedAnswer, UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_calls::Registration;
@@ -36,14 +36,17 @@ pub use core_report::CoreReport;
 pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
-use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
+use crate::cause_follow::{
+    self, FailureFollowing, FailureGot, FailureNext, FailureWanted, FollowerSeam, Following,
+};
 use crate::cell_result::CellResult;
-use crate::constraint_name::PlaceName;
+use crate::constraint_name::{self, PlaceName};
 use crate::core_seam::Read;
 use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
 use crate::planning_layout;
-use crate::solve_results::Planning;
+use crate::solve_failure::{SolveFailure, SolvesOwn};
+use crate::solve_results::{Group, Planning};
 use crate::step_map;
 use crate::verdict::Verdict;
 use core_calls::OnCore;
@@ -238,13 +241,15 @@ impl Host {
     }
 
     /// The value of type `T` at `path` of the program `loaded`, taken from
-    /// its final answer; none where that is no such value.
+    /// its final answer; none where that is no such value: the typed read,
+    /// by path, of what a kind registered from outside this crate
+    /// ([`Registration::kind`]) answers.
     ///
     /// # Panics
     ///
     /// If `path` cannot be asked.
-    #[cfg(test)]
-    pub(crate) fn value_at<T: reify_eval_core::Value>(
+    // G-allow: scenario V6 (reify-eval-instances corpus runner) reads its probe's report through it; the session layer (#10551)
+    pub fn value_at<T: reify_eval_core::Value>(
         &mut self,
         loaded: &Loaded,
         path: &InstancePath,
@@ -281,23 +286,80 @@ impl Host {
         };
         let steps = step_map::core_steps(path.steps())
             .unwrap_or_else(|step| unreachable!("{path} named a core path, not at {step:?}"));
-        let Some(mut following) = Following::of(steps, &verdict) else {
+        let Some(following) = Following::of(steps, &verdict) else {
             return Ok(None);
         };
+        let mut seam = FinalAnswers {
+            on_core: &mut self.on_core,
+            loaded,
+            root: path.root(),
+        };
+        let followed = cause_follow::at_once(cause_follow::drive(following, &mut seam));
+        Ok(Some(GapAnswer {
+            starts_at: followed.starts.iter().map(PlaceName::typed).collect(),
+        }))
+    }
+
+    /// Where the failure of the blocked answer at `path` of the program
+    /// `loaded` starts, each place as typed steps below the root (PRD
+    /// solve-on-the-core 5.8): for the core's blocked-by, the failure
+    /// followed through the final answer with the root as the owner, by the
+    /// one follower the trial walk uses ([`FailureFollowing`]), its first
+    /// hop placed as a verdict's ref where `path` is a constraint's verdict
+    /// and as a cell's otherwise, so a constraint that reads an unknown
+    /// whose solve is blocked starts at the unknown, unless the solve names
+    /// it among the constraints that blocked it; for a solve's own
+    /// "blocked", what blocks it, below the solve's instance
+    /// ([`SolveFailure::below`]). None where the answer is no blocked
+    /// failure.
+    // G-allow: the corpus runner compares its `blocked_by` rows with it (PRD solve-on-the-core 12.1 rule 9); the session layer (#10551) will explain a blocked answer by it
+    pub fn blocked_by(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<Option<Vec<Vec<PathStep>>>, DemandError> {
+        let at = demand::core_path(path)?;
+        let Some(failure) = self.on_core.core_failure_at(&loaded.snapshot, at) else {
+            return Ok(None);
+        };
+        let steps = step_map::core_steps(path.steps())
+            .unwrap_or_else(|step| unreachable!("{path} named a core path, not at {step:?}"));
+        if let Some(SolvesOwn::Solve(own @ SolveFailure::Blocked { .. })) =
+            SolveFailure::own_of(&failure)
+        {
+            let instance = constraint_name::typed(&cause_follow::solving_instance(&steps));
+            return Ok(match own.below(&instance) {
+                SolveFailure::Blocked { by, .. } => Some(vec![by]),
+                SolveFailure::NotBuiltYet { .. } => None,
+            });
+        }
+        if cause_follow::blocked_at(&failure).is_none() {
+            return Ok(None);
+        }
+        let verdict = cause_follow::is_verdict(&steps);
+        let mut following = FailureFollowing::of_node(steps, verdict, failure);
         loop {
             match following.next() {
-                Next::Read(wanted) => {
-                    let got = wanted
-                        .iter()
-                        .map(|wanted| self.got(loaded, path.root(), wanted))
-                        .collect();
+                FailureNext::Read(wanted) => {
+                    let at = wanted
+                        .node()
+                        .into_iter()
+                        .fold(Path::root(step_map::root(path.root())), |at, step| {
+                            at.child(step)
+                        });
+                    let snapshot = &loaded.snapshot;
+                    let got = match wanted {
+                        FailureWanted::Problem(_) => match self.on_core.read_at(snapshot, at) {
+                            Read::Value(problem) => FailureGot::Problem(Some(problem)),
+                            _ => FailureGot::Problem(None),
+                        },
+                        FailureWanted::Failure(_) => {
+                            FailureGot::Failure(self.on_core.core_failure_at(snapshot, at))
+                        }
+                    };
                     following.answer(got);
                 }
-                Next::End(followed) => {
-                    return Ok(Some(GapAnswer {
-                        starts_at: followed.starts.iter().map(PlaceName::typed).collect(),
-                    }));
-                }
+                FailureNext::End { start, .. } => return Ok(Some(vec![start.typed()])),
             }
         }
     }
@@ -349,6 +411,33 @@ impl Host {
         loaded: &Loaded,
         unknown: &InstancePath,
     ) -> Result<HostAnswer, DemandError> {
+        self.of_group(loaded, unknown, planning_layout::solve_step)
+    }
+
+    /// The report node of the group holding the unknown at `unknown` of the
+    /// program `loaded` (PRD 5.4, 5.8): the report for a loop where the
+    /// group's solve is on a ring (leaf η #11843). It is found as
+    /// [`Host::solve`] finds the solve, at the step the planning node lays
+    /// it out at ([`planning_layout::report_step`]).
+    // G-allow: the corpus runner compares its `report` rows with it (PRD solve-on-the-core 12.1 rule 9); the session layer (#10551) will show a loop's report by it
+    pub fn report(
+        &mut self,
+        loaded: &Loaded,
+        unknown: &InstancePath,
+    ) -> Result<HostAnswer, DemandError> {
+        self.of_group(loaded, unknown, planning_layout::report_step)
+    }
+
+    /// The node at `step_of` the group holding the unknown at `unknown` of
+    /// `loaded`, below its instance's planning node; the planning node's
+    /// answer where it is no planning; absent where no group holds the
+    /// unknown, or `unknown`'s last step names none.
+    fn of_group(
+        &mut self,
+        loaded: &Loaded,
+        unknown: &InstancePath,
+        step_of: fn(&Group) -> Step,
+    ) -> Result<HostAnswer, DemandError> {
         demand::core_path(unknown)?;
         let Some((last, above)) = unknown.steps().split_last() else {
             return Ok(HostAnswer::Absent);
@@ -371,9 +460,7 @@ impl Host {
                 .any(|listed| planning_layout::decision_step(listed) == step)
         });
         Ok(match group {
-            Some(group) => self
-                .on_core
-                .answer(snapshot, solves.child(planning_layout::solve_step(group))),
+            Some(group) => self.on_core.answer(snapshot, solves.child(step_of(group))),
             None => HostAnswer::Absent,
         })
     }
@@ -412,20 +499,33 @@ impl Host {
             other => AnswerFailure::Fault(format!("{other:?}")),
         }
     }
+}
 
-    /// What the follower's read `wanted` gives, below the root `root` of
-    /// `loaded`, read from the final answer.
-    fn got(&mut self, loaded: &Loaded, root: &DefinitionName, wanted: &Wanted) -> Got {
-        let at = wanted
-            .node()
-            .into_iter()
-            .fold(Path::root(step_map::root(root)), |at, step| at.child(step));
-        let snapshot = &loaded.snapshot;
-        match wanted.read() {
-            ReadAs::Cell => Got::of(self.on_core.read_at(snapshot, at), Got::Cell),
-            ReadAs::Problem => Got::of(self.on_core.read_at(snapshot, at), Got::Problem),
-            ReadAs::MadeList => Got::of(self.on_core.read_at(snapshot, at), Got::MadeList),
-        }
+/// The follower's reads made of the final answer, below the root `root` of
+/// `loaded` (`Host::gap`). It reads at once, so its future never waits.
+struct FinalAnswers<'h> {
+    on_core: &'h mut OnCore,
+    loaded: &'h Loaded,
+    root: &'h DefinitionName,
+}
+
+impl FollowerSeam for FinalAnswers<'_> {
+    fn read_each<T: reify_eval_core::Value>(
+        &mut self,
+        at: &[Vec<Step>],
+    ) -> impl Future<Output = Vec<Read<T>>> + Send {
+        let read = at
+            .iter()
+            .map(|steps| {
+                let at = steps
+                    .iter()
+                    .fold(Path::root(step_map::root(self.root)), |at, step| {
+                        at.child(step.clone())
+                    });
+                self.on_core.read_at(&self.loaded.snapshot, at)
+            })
+            .collect();
+        std::future::ready(read)
     }
 }
 

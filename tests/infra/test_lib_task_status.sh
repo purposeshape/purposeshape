@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8641 (warm-lane S20 L3: scripts/lib_task_status.sh,
 # the one home of the status-oracle consumer contract).
 #

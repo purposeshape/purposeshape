@@ -10,8 +10,8 @@ unweighted names in input order and prints each name once; spawn_weights and
 spawn_weights_malformed split the file's rows into well-formed and malformed.
 
 RunAllSpawnOrder EXECUTES the real tests/infra/run_all.sh on a tempdir
-fixture INFRA_DIR (private classification manifest, pool lock, flaky ledger
-and TMPDIR, PSI disabled) at pool concurrency 1, where each worker writes its
+fixture INFRA_DIR (members stamped with their bucket pragma, private pool
+lock, flaky ledger and TMPDIR, PSI disabled) at pool concurrency 1, where each worker writes its
 member_start record before the next one starts, so the channel's member_start
 records are in spawn order. With a weights file the pool starts its members
 heaviest first and a weighted intra-run-serial member stays in the serial
@@ -24,7 +24,7 @@ guard.
 
 RealWeightsFile lints the tracked tests/infra/run-all-spawn-weights.manifest
 through the same lib functions: it has rows, none is malformed, and every
-row names a `pool` member of tests/infra/run-all-classification.manifest.
+row names a member whose `# run-all-bucket:` pragma is `pool`.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_run_all_spawn_order.sh.
@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import verify_events  # noqa: E402  (imported after sys.path manipulation)
 from verify_events_lib import read_events  # noqa: E402
-from run_all_fixture import run_all_env, write_executable  # noqa: E402
+from run_all_fixture import run_all_env, write_member  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_ALL = REPO_ROOT / "tests" / "infra" / "run_all.sh"
@@ -147,11 +147,8 @@ class RunAllFixture:
         for directory in (self.infra, self.tmp):
             directory.mkdir()
         for name in DISCOVERED:
-            write_executable(self.infra / name, PASSING_MEMBER)
-        self.manifest = self.root / "classification.manifest"
-        self.manifest.write_text(
-            "".join(f"{name} pool\n" for name in POOL_MEMBERS) + f"{SERIAL_MEMBER} intra-run-serial\n"
-        )
+            bucket = "intra-run-serial" if name == SERIAL_MEMBER else "pool"
+            write_member(self.infra / name, bucket, PASSING_MEMBER)
 
     def run(self, label, weights, **env_overrides):
         """Run run_all.sh on the fixture with `weights` rows (None: no weights file)."""
@@ -162,7 +159,6 @@ class RunAllFixture:
         channel = self.root / f"channel-{label}.jsonl"
         env = run_all_env(
             self.root,
-            self.manifest,
             REIFY_RUN_ALL_POOL_CONCURRENCY="1",
             TMPDIR=str(self.tmp),
             REIFY_VERIFY_EVENT_LOG=str(channel),
@@ -253,8 +249,7 @@ class RealWeightsFile(unittest.TestCase):
         self.assertEqual(malformed, [], f"malformed rows in {WEIGHTS_FILENAME}")
 
     def test_every_row_names_a_pool_member(self):
-        manifest = INFRA / "run-all-classification.manifest"
-        pool = set(lib_stdout(self, CLASSIFICATION_LIB, "classification_bucket", "pool", manifest).splitlines())
+        pool = set(lib_stdout(self, CLASSIFICATION_LIB, "classification_bucket", "pool", INFRA).splitlines())
         not_pool = [name for name in self.weighted_names() if name not in pool]
         self.assertEqual(not_pool, [], f"rows in {WEIGHTS_FILENAME} naming no pool member")
 

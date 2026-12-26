@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for scripts/prd-gate-fixture-census.py (task 6434).
 #
 # This wrapper is the member run_all.sh actually discovers: it globs

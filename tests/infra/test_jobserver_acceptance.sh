@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for scripts/jobserver-acceptance.py — the end-to-end mixed-load
 # acceptance gate for the dual-FIFO jobserver priority balancer
 # (task η/4521, PRD §9 leaf, docs/prds/jobserver-merge-priority-balancer.md).

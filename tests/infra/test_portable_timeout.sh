@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Unit tests for portable_timeout() from scripts/lib_portable.sh.
 # Tests that the function runs commands with a timeout, using the 3-tier
 # strategy: GNU timeout -> gtimeout -> background+sleep+kill fallback.

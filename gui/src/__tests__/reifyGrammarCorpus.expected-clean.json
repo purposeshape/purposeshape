@@ -400,6 +400,7 @@
   "tests/prd-gate/fixtures/solver_unification_ineq_eq_penalty_offset.ri",
   "tests/prd-gate/fixtures/solver_unification_ineq_eq_two_sided_control.ri",
   "tests/prd-gate/fixtures/solver_unification_tangent_silent_accept.ri",
+  "tests/prd-gate/fixtures/solver_unification_torus_datum_attribute_unavailable.ri",
   "tests/prd-gate/fixtures/spec_conformance_directive_block.ri",
   "tests/prd-gate/fixtures/ssc_ineq_bracketed_strict.ri",
   "tests/prd-gate/fixtures/ssc_refuted_pair.ri",

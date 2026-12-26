@@ -26,6 +26,8 @@
 //!   candidate best for every sum makes it a conflict, naming each of its
 //!   lines. The later ranks are not reached.
 
+use std::sync::Arc;
+
 use reify_core::DimensionVector;
 use reify_eval_instances::{
     ObjectiveLine, PlaceName, RankDid, RankRecord, Reason, SettledBy, Writer,
@@ -45,6 +47,9 @@ pub(crate) struct UsedTerm {
     pub(crate) objective_at: usize,
     /// Its position among its objective's terms.
     pub(crate) term: usize,
+    /// Its text, where it is its objective's whole expression (leaf η
+    /// #11843); none otherwise.
+    pub(crate) text: Option<Arc<str>>,
 }
 
 /// What a used term's cell gave under a candidate's trial, as the ranks
@@ -129,7 +134,10 @@ pub(crate) fn rank<U>(best: &[Candidate<U>]) -> Ranked {
                 left = kept;
                 for (at, settled) in settled.iter_mut().enumerate() {
                     if settled.is_none() && one_value(best, &left, at) {
-                        *settled = Some(SettledBy::Objective { rank });
+                        *settled = Some(SettledBy::Objective {
+                            rank,
+                            lines: lines.clone(),
+                        });
                     }
                 }
                 RankDid::Narrowed
@@ -234,8 +242,8 @@ fn levels(used: &[UsedTerm]) -> Vec<usize> {
 /// The reason the rank `rank`, of the terms `of_rank`, cannot compare the
 /// candidates `left`, where one of its terms under one of them is undefined
 /// for a cause the part cannot affect, or is no number: the first such
-/// term in the rank's order, with its cause under the first candidate left
-/// that gives it.
+/// term in the rank's order, with its text and its cause under the first
+/// candidate left that gives it.
 fn undetermined<U>(
     best: &[Candidate<U>],
     left: &[usize],
@@ -258,6 +266,7 @@ fn undetermined<U>(
                     rank,
                     objective: term.objective.clone(),
                     term: term.term,
+                    text: term.text.clone(),
                     cause,
                 });
             }
@@ -408,7 +417,23 @@ mod tests {
             objective: objective.clone(),
             objective_at: 0,
             term: 0,
+            text: None,
         }
+    }
+
+    /// `reading`, its term carrying the text `text`: a term that is its
+    /// objective's whole expression (leaf η #11843).
+    fn with_text(mut reading: TermReading<&'static str>, text: &str) -> TermReading<&'static str> {
+        reading.used.text = Some(text.into());
+        reading
+    }
+
+    /// Settled by the rank `rank`, whose lines are `lines`, in order.
+    fn by(rank: usize, lines: &[&ObjectiveLine]) -> Option<SettledBy> {
+        Some(SettledBy::Objective {
+            rank,
+            lines: lines.iter().map(|line| (*line).clone()).collect(),
+        })
     }
 
     fn reading(objective: &ObjectiveLine, read: TermRead) -> TermReading<&'static str> {
@@ -612,13 +637,7 @@ mod tests {
         let ranked = rank(&given);
         assert_eq!(left(&ranked, &given), vec![vec![m(10.0), m(50.0)]]);
         assert_eq!(did(&ranked), vec![RankDid::Narrowed]);
-        assert_eq!(
-            ranked.settled,
-            vec![
-                Some(SettledBy::Objective { rank: 0 }),
-                Some(SettledBy::Objective { rank: 0 })
-            ]
-        );
+        assert_eq!(ranked.settled, vec![by(0, &[&len, &h]), by(0, &[&len, &h])]);
     }
 
     /// Two dimensions are two sums, never added: a candidate best for the
@@ -664,7 +683,7 @@ mod tests {
         let ranked = rank(&given);
         assert_eq!(left(&ranked, &given), vec![vec![Value::Int(1)]]);
         assert_eq!(did(&ranked), vec![RankDid::Narrowed, RankDid::NotReached]);
-        assert_eq!(ranked.settled, vec![Some(SettledBy::Objective { rank: 0 })]);
+        assert_eq!(ranked.settled, vec![by(0, &[&owner])]);
     }
 
     // ---- (4) a conflict ----
@@ -729,10 +748,7 @@ mod tests {
         ];
         let ranked = rank(&given);
         assert_eq!(did(&ranked), vec![RankDid::Narrowed, RankDid::Conflict]);
-        assert_eq!(
-            ranked.settled,
-            vec![Some(SettledBy::Objective { rank: 0 }), None, None]
-        );
+        assert_eq!(ranked.settled, vec![by(0, &[&owner]), None, None]);
         assert_eq!(
             ranked.stop,
             Some(Reason::ObjectivesConflict {
@@ -746,11 +762,17 @@ mod tests {
     // ---- (5) a rank that cannot evaluate a term ----
 
     /// `minimize t * load` with `load` missing: the term's cause is one the
-    /// part cannot affect, so the rank is undetermined, naming the term.
+    /// part cannot affect, so the rank is undetermined, naming the term and
+    /// its text (leaf η #11843).
     #[test]
     fn a_term_undefined_for_a_cause_the_part_cannot_affect_makes_the_rank_undetermined() {
         let objective = line(below(&[]), "minimize t * load", MIN);
-        let undetermined = || reading(&objective, TermRead::Undetermined { cause: Vec::new() });
+        let undetermined = || {
+            with_text(
+                reading(&objective, TermRead::Undetermined { cause: Vec::new() }),
+                "t * load",
+            )
+        };
         let given = vec![
             candidate(vec![m(0.003)], vec![undetermined()]),
             candidate(vec![m(0.005)], vec![undetermined()]),
@@ -763,6 +785,7 @@ mod tests {
                 rank: 0,
                 objective,
                 term: 0,
+                text: Some("t * load".into()),
                 cause: Vec::new(),
             })
         );
@@ -788,10 +811,7 @@ mod tests {
         let given = vec![row(1.0, 2.0), row(2.0, 2.0), row(3.0, 1.0)];
         let ranked = rank(&given);
         assert_eq!(did(&ranked), vec![RankDid::Narrowed, RankDid::Undetermined]);
-        assert_eq!(
-            ranked.settled,
-            vec![None, Some(SettledBy::Objective { rank: 0 })]
-        );
+        assert_eq!(ranked.settled, vec![None, by(0, &[&owner])]);
         assert!(matches!(
             ranked.stop,
             Some(Reason::ObjectiveUndetermined { rank: 1, .. })
@@ -850,6 +870,7 @@ mod tests {
                 rank: 0,
                 objective,
                 term: 0,
+                text: None,
                 cause: Vec::new(),
             })
         );
@@ -958,11 +979,43 @@ mod tests {
         assert_eq!(
             ranked.settled,
             vec![
-                Some(SettledBy::Objective { rank: 1 }),
-                Some(SettledBy::Objective { rank: 0 }),
-                Some(SettledBy::Pinned),
+                by(1, &[&len, &h]),
+                by(0, &[&owner]),
+                Some(SettledBy::Pinned)
             ]
         );
+    }
+
+    /// Leaf η (#11843): a value an objective settled carries exactly the
+    /// lines of the rank that settled it, as that rank's record holds them,
+    /// in its order. `user-objective-ranks-before-the-used-parts-own`'s
+    /// `Asm6`: rank 0, `maximize y` alone, settles `y` at 50 mm; rank 1,
+    /// the beam's `minimize len`, settles `a.len` at 50 mm.
+    #[test]
+    fn a_settled_value_carries_exactly_the_lines_of_the_rank_that_settled_it() {
+        let owner = line(below(&[]), "maximize y", MAX);
+        let len = line(below(&["a"]), "minimize len", MIN);
+        let row = |len_value: f64, y: f64| {
+            candidate(
+                vec![m(len_value), m(y)],
+                vec![reads(&owner, m(y)), reads(&len, m(len_value))],
+            )
+        };
+        let given = vec![
+            row(0.01, 0.0),
+            row(0.01, 0.01),
+            row(0.05, 0.05),
+            row(0.1, 0.05),
+        ];
+        let ranked = rank(&given);
+        assert_eq!(left(&ranked, &given), vec![vec![m(0.05), m(0.05)]]);
+        assert_eq!(ranked.settled, vec![by(1, &[&len]), by(0, &[&owner])]);
+        for settled in ranked.settled.iter().flatten() {
+            let SettledBy::Objective { rank, lines } = settled else {
+                panic!("settled by an objective: {settled:?}")
+            };
+            assert_eq!(lines, &ranked.ranks[*rank].terms, "rank {rank}");
+        }
     }
 
     /// The same candidates give the same record and the same choice in

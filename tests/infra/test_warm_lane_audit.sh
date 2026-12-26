@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_audit.sh
 # Hermetic tests for scripts/warm-lane-audit.sh.
 #
@@ -39,6 +40,14 @@
 #       fields in the same order with the same values, and both begin with
 #       the 19 names consumers parse today (append-never-interpose; task 8647).
 #       An appended element naming an unset variable aborts the audit (Z4).
+#   AA — the vendored golden dark-factory records drive the audit (task 8709;
+#       tests/infra/fixtures/warm_lane_golden/). Unmodified, the golden plan
+#       reads plan_sync=UNKNOWN anchor-object-absent:<step-1's commit>, the
+#       ASSIGNED record reads ASSIGNED and pins from its task_id 4242, and the
+#       RELEASED record reads RELEASED with an empty task. Golden-derived
+#       compact, commit-first and steps-first plans give the anchor-correct
+#       OK/STRANDED verdict. Every other block's plan and lane-state fixtures
+#       are golden-derived too, through tests/infra/warm_lane_golden_fixtures.py.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -54,6 +63,38 @@ SCRIPT="$REPO_ROOT/scripts/warm-lane-audit.sh"
 }
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
+
+# The vendored dark-factory golden records (task 8709). Their bytes belong to
+# dark-factory's producers; PROVENANCE.md beside them says where they came from
+# and how they are refreshed. A missing golden is a broken checkout, not a case
+# to skip, so it stops the suite before any block runs.
+GOLDEN_DIR="$SCRIPT_DIR/fixtures/warm_lane_golden"
+# The builder every other plan and lane-state fixture is derived through.
+GOLDEN_FIXTURES="$SCRIPT_DIR/warm_lane_golden_fixtures.py"
+for _golden in plan.json lane-state.json lane-state-released.json lane-states.json; do
+    [ -f "$GOLDEN_DIR/$_golden" ] || {
+        echo "ERROR: vendored golden $GOLDEN_DIR/$_golden missing; see tests/infra/fixtures/warm_lane_golden/PROVENANCE.md"
+        exit 1
+    }
+done
+unset _golden
+
+# _golden_plan_commit ID — the commit the golden plan.json records for entry ID,
+# looked up in prerequisites and then steps. A null commit prints an empty line.
+# Exits non-zero when no entry carries ID.
+_golden_plan_commit() {
+    python3 -I -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    plan = json.load(handle)
+for key in ("prerequisites", "steps"):
+    for entry in plan[key]:
+        if entry["id"] == sys.argv[2]:
+            print(entry["commit"] or "")
+            sys.exit(0)
+sys.exit("no entry " + repr(sys.argv[2]) + " in " + sys.argv[1])
+' "$GOLDEN_DIR/plan.json" "$1"
+}
 
 echo "=== scripts/warm-lane-audit.sh hermetic tests (task 5172) ==="
 
@@ -147,72 +188,36 @@ make_lane() {
     esac
 }
 
-# _join_plan_entries ENTRY... — joins already-rendered plan entries with a
-# ",\n" separator (and a trailing newline when non-empty), so an EMPTY array
-# renders as a genuinely empty `[]` body rather than a stray comma. Split out
-# because both plan arrays need it and bash has no join primitive.
-_join_plan_entries() {
-    local e i=0
-    for e in "$@"; do
-        [ "$i" -eq 0 ] || printf ',\n'
-        printf '%s' "$e"
-        i=$(( i + 1 ))
-    done
-    [ "$i" -eq 0 ] || printf '\n'
-}
-
-# make_plan DIR TASK_ID SPEC...
-# Writes DIR/.task/plan.json in the REAL producer's shape (dark-factory
-# orchestrator plan_tools.py: json.dumps(..., indent=2) over top-level
-# task_id/title/analysis/files/prerequisites/steps, with each entry carrying
-# id/type/description/status/commit).
-#
-# Two shape details follow the producer: a pending entry's `commit` is
-# unquoted `null`, and `prerequisites` is emitted before `steps`. Block X pins
-# the reader on the shapes this helper does not write (commit before status,
-# steps before prerequisites, a done entry with a null commit).
+# make_plan_shaped SHAPE DIR TASK_ID SPEC...
+# Writes DIR/.task/plan.json DERIVED from the vendored golden plan.json by
+# tests/infra/warm_lane_golden_fixtures.py: the golden with its top-level
+# task_id set to TASK_ID, and its prerequisites and steps rebuilt with one
+# entry per SPEC, each a copy of the golden's first entry of that array with
+# id, status and commit substituted. Every other key and value is the golden's.
 #
 # Each SPEC is  <array>:<id>:<status>:<commit>  with <array> in {prereq, step}
-# and an empty <commit> emitting `null`. Arbitrary-byte records (corrupt
-# input, prose containing escaped key text) go through make_plan_raw instead,
-# mirroring the make_lane_state / make_lane_state_raw split above.
-make_plan() {
-    local dir="$1" task_id="$2"; shift 2
-    local -a mp_prereq=() mp_step=()
-    local spec mp_array mp_id mp_status mp_commit mp_commit_json entry
-    for spec in "$@"; do
-        IFS=':' read -r mp_array mp_id mp_status mp_commit <<< "$spec"
-        mp_commit_json='null'
-        if [ -n "$mp_commit" ]; then
-            mp_commit_json="\"$mp_commit\""
-        fi
-        entry="$(printf '    {\n      "id": "%s",\n      "type": "impl",\n      "description": "fixture entry %s",\n      "status": "%s",\n      "commit": %s\n    }' \
-            "$mp_id" "$mp_id" "$mp_status" "$mp_commit_json")"
-        case "$mp_array" in
-            prereq) mp_prereq+=("$entry") ;;
-            *)      mp_step+=("$entry") ;;
-        esac
-    done
+# and an empty <commit> giving a null commit. SHAPE is indented, compact,
+# commit-first or steps-first; the builder's docstring defines each. A golden
+# the builder cannot derive from, or a malformed SPEC, aborts the suite here
+# under `set -e`. Arbitrary-byte records (corrupt input, prose containing
+# escaped key text, a key the golden lacks or a key removed) go through
+# make_plan_raw instead, mirroring the make_lane_state / make_lane_state_raw
+# split below.
+make_plan_shaped() {
+    local shape="$1" dir="$2" task_id="$3"
+    shift 3
     mkdir -p "$dir/.task"
-    {
-        printf '{\n  "task_id": "%s",\n' "$task_id"
-        printf '  "title": "fixture plan for task %s",\n' "$task_id"
-        printf '  "analysis": "fixture analysis",\n'
-        printf '  "files": [],\n'
-        printf '  "prerequisites": [\n'
-        _join_plan_entries "${mp_prereq[@]+"${mp_prereq[@]}"}"
-        printf '  ],\n'
-        printf '  "steps": [\n'
-        _join_plan_entries "${mp_step[@]+"${mp_step[@]}"}"
-        printf '  ],\n'
-        printf '  "_schema_version": 1\n}'
-    } > "$dir/.task/plan.json"
+    python3 -I "$GOLDEN_FIXTURES" plan "$GOLDEN_DIR/plan.json" "$shape" "$task_id" "$@" \
+        > "$dir/.task/plan.json"
 }
+
+# make_plan DIR TASK_ID SPEC... — make_plan_shaped in the indented shape.
+make_plan() { make_plan_shaped indented "$@"; }
 
 # make_plan_raw DIR TEXT
 # Writes arbitrary bytes to DIR/.task/plan.json -- the corrupt-record and
 # escaped-key-prose cases, which by construction cannot go through make_plan.
-# Mirrors the make_lane_state / make_lane_state_raw split above.
+# Mirrors the make_lane_state / make_lane_state_raw split below.
 make_plan_raw() {
     local dir="$1" text="$2"
     mkdir -p "$dir/.task"
@@ -302,42 +307,40 @@ _hold_lane_lock_shared() {
     _wait_for_reader_lock "$ready" 30
 }
 
-# make_lane_state <mount> <lane> <state> [task_id] [branch]
-# Writes <mount>/.lane-state/<lane>.json in the EXACT byte shape dark-factory's
-# LaneRecord.to_json() emits (orchestrator/src/orchestrator/lane_lifecycle.py:
-# json.dumps(to_dict(), indent=2) -- dataclass field order state/task_id/title/
-# branch/seeded_from_sha/updated_at, unquoted `null` for a None field, and NO
-# trailing newline). Creates the state dir on first use.
+# make_lane_state_shaped <shape> <mount> <lane> <state> [task_id] [branch]
+# Writes <mount>/.lane-state/<lane>.json DERIVED from a vendored golden by
+# tests/infra/warm_lane_golden_fixtures.py, with state, task_id and branch
+# substituted. A record with a task_id derives from the ASSIGNED golden
+# lane-state.json. A task-less record derives from the RELEASED golden
+# lane-state-released.json, the producer's free-lane record, so it names no
+# task anywhere: its title and seeded_from_sha are that golden's nulls, not
+# the ASSIGNED golden's task-4242 values. Every key and value not substituted
+# is the chosen golden's. Creates the state dir on first use. <shape> is
+# indented or compact.
 #
-# An omitted/empty task_id or branch is emitted as JSON `null`, not `""` --
-# that is the real producer's shape for an unassigned lane, and it is the
-# fixture the record-vs-branch pin fallback is asserted against.
+# An omitted/empty task_id or branch becomes a JSON null, not `""` -- the
+# unassigned-lane value the record-vs-branch pin fallback is asserted against.
 #
-# updated_at is a FIXED timestamp, not `date`: no fixture in this suite may
-# depend on wall-clock (DD5); the audit never reads this field.
-make_lane_state() {
-    local mount="$1" lane="$2" state="$3" task_id="${4:-}" branch="${5:-}"
+# updated_at is the golden's fixed timestamp, never `date`: no fixture in this
+# suite may depend on wall-clock (DD5); the audit never reads this field.
+make_lane_state_shaped() {
+    local shape="$1" mount="$2" lane="$3" state="$4" task_id="${5:-}" branch="${6:-}"
     local state_dir="$mount/.lane-state"
+    local golden="$GOLDEN_DIR/lane-state.json"
+    [ -n "$task_id" ] || golden="$GOLDEN_DIR/lane-state-released.json"
     mkdir -p "$state_dir"
-    # Plain `if`, not `[ -n .. ] && ..`: an AND-list whose left side fails
-    # yields a non-zero list status, which `set -e` may treat as a function
-    # failure at the call site. Never worth the subtlety in fixture code.
-    local task_json='null' branch_json='null' title_json='null'
-    if [ -n "$task_id" ]; then
-        task_json="\"$task_id\""
-        title_json="\"lane fixture task $task_id\""
-    fi
-    if [ -n "$branch" ]; then
-        branch_json="\"$branch\""
-    fi
-    printf '{\n  "state": "%s",\n  "task_id": %s,\n  "title": %s,\n  "branch": %s,\n  "seeded_from_sha": null,\n  "updated_at": "2026-07-26T12:43:10.704531+00:00"\n}' \
-        "$state" "$task_json" "$title_json" "$branch_json" \
-        > "$state_dir/$lane.json"
+    python3 -I "$GOLDEN_FIXTURES" lane-state "$golden" \
+        "$shape" "$state" "$task_id" "$branch" > "$state_dir/$lane.json"
 }
 
+# make_lane_state <mount> <lane> <state> [task_id] [branch] —
+# make_lane_state_shaped in the indented shape.
+make_lane_state() { make_lane_state_shaped indented "$@"; }
+
 # make_lane_state_raw <mount> <lane> <text>
-# Writes arbitrary bytes to <mount>/.lane-state/<lane>.json -- the corrupt- and
-# compact-record cases, which by construction cannot go through make_lane_state.
+# Writes arbitrary bytes to <mount>/.lane-state/<lane>.json -- the corrupt
+# records and the hand-written key orders, types and characters (Blocks X and
+# Y), which by construction cannot go through make_lane_state.
 make_lane_state_raw() {
     local mount="$1" lane="$2" text="$3"
     local state_dir="$mount/.lane-state"
@@ -1084,23 +1087,50 @@ echo "--- Block L: assigned= from the .lane-state record ---"
 L_MOUNT="$(mktemp -d /tmp/test-warm-lane-audit-l-XXXXXX)"
 _TMPDIRS+=("$L_MOUNT")
 
-# lane:raw-record-state:expected-column:expected-unknown-cause. The raw states
-# are exactly dark-factory's LaneState enum (lane_lifecycle.py: seed/registered/
-# assigned/in_use/released/quarantined) plus the three unresolvable cases. The
-# cause field is `-` for a resolvable record, and otherwise the A5 cause the
-# stderr warning must name -- the three UNKNOWN lanes are UNKNOWN for three
-# DIFFERENT reasons, and a warning that cannot tell them apart sends triage
-# after a missing file that is sitting right there.
+# lane:raw-record-state:expected-column:expected-unknown-cause. The LaneState
+# rows come from the vendored golden lane-states.json, so dark-factory's enum
+# is the one source of which states exist. L_STATE_COLUMN is this suite's own
+# expectation of the column each state lands in, independent of the audit's
+# mapping case in _read_lane_assignment. After them come the three unresolvable
+# cases and a compact record. The cause field is `-` for a resolvable record,
+# and otherwise the A5 cause the stderr warning must name -- the three UNKNOWN
+# lanes are UNKNOWN for three DIFFERENT reasons, and a warning that cannot tell
+# them apart sends triage after a missing file that is sitting right there.
 #
 # The cause is LAST because `unrecognized-state:wat` itself contains the
 # delimiter: `read` assigns the unsplit remainder to its final variable.
-L_CASES=(
-    "_lane-assigned:assigned:ASSIGNED:-"
-    "_lane-inuse:in_use:ASSIGNED:-"
-    "_lane-released:released:RELEASED:-"
-    "_lane-seed:seed:RELEASED:-"
-    "_lane-registered:registered:RELEASED:-"
-    "_lane-quarantined:quarantined:QUARANTINED:-"
+#
+# A plain assignment, never a process substitution, so a builder that cannot
+# list the golden aborts the suite under `set -e`.
+L_GOLDEN_STATES_TEXT="$(python3 -I "$GOLDEN_FIXTURES" lane-states "$GOLDEN_DIR/lane-states.json")"
+L_GOLDEN_STATES=()
+if [ -n "$L_GOLDEN_STATES_TEXT" ]; then
+    mapfile -t L_GOLDEN_STATES <<< "$L_GOLDEN_STATES_TEXT"
+fi
+declare -A L_STATE_COLUMN=(
+    [assigned]=ASSIGNED
+    [in_use]=ASSIGNED
+    [released]=RELEASED
+    [seed]=RELEASED
+    [registered]=RELEASED
+    [quarantined]=QUARANTINED
+)
+
+# _l_state_column STATE — STATE's expected column, or NO_EXPECTED_COLUMN.
+# An empty STATE is never looked up: bash refuses an empty associative key.
+_l_state_column() {
+    if [ -n "$1" ] && [ -n "${L_STATE_COLUMN[$1]+set}" ]; then
+        printf '%s' "${L_STATE_COLUMN[$1]}"
+    else
+        printf 'NO_EXPECTED_COLUMN'
+    fi
+}
+
+L_CASES=()
+for l_state in "${L_GOLDEN_STATES[@]+"${L_GOLDEN_STATES[@]}"}"; do
+    L_CASES+=("_lane-${l_state//_/}:$l_state:$(_l_state_column "$l_state"):-")
+done
+L_CASES+=(
     "_lane-norecord::UNKNOWN:no-readable-record"
     "_lane-corrupt:CORRUPT:UNKNOWN:unparseable-record"
     "_lane-badstate:wat:UNKNOWN:unrecognized-state:wat"
@@ -1113,13 +1143,50 @@ for l_case in "${L_CASES[@]}"; do
     case "$l_state" in
         "")        : ;;  # no record at all
         CORRUPT)   make_lane_state_raw "$L_MOUNT" "$l_lane" 'not json{' ;;
-        # A compact, single-line record: the reader must not depend on the
-        # producer's current indent=2 pretty-printing.
-        COMPACT)   make_lane_state_raw "$L_MOUNT" "$l_lane" \
-                       '{"state":"assigned","task_id":"7001","title":null,"branch":null,"seeded_from_sha":null,"updated_at":"2026-07-26T12:43:10.704531+00:00"}' ;;
+        # The golden lane-state re-rendered without whitespace: the reader
+        # must not depend on any record's layout.
+        COMPACT)   make_lane_state_shaped compact "$L_MOUNT" "$l_lane" assigned 7001 ;;
         *)         make_lane_state "$L_MOUNT" "$l_lane" "$l_state" ;;
     esac
 done
+
+# L0a/L0b: the golden's LaneStates and L_STATE_COLUMN's keys are the same set.
+# L0a reds, naming the state, when dark-factory adds a LaneState; L0b reds when
+# one is retired, and also when the golden list is empty, which would leave
+# every per-state loop below with nothing to check.
+_l0a_unmapped() {
+    local l_s
+    local -a l_off=()
+    for l_s in "${L_GOLDEN_STATES[@]+"${L_GOLDEN_STATES[@]}"}"; do
+        if [ "$(_l_state_column "$l_s")" = NO_EXPECTED_COLUMN ]; then
+            l_off+=("$l_s")
+        fi
+    done
+    [ "${#l_off[@]}" -eq 0 ] && return 0
+    printf "dark-factory added a LaneState: extend the audit's mapping case in _read_lane_assignment and L_STATE_COLUMN. Unmapped: %s\n" "${l_off[*]}"
+    return 1
+}
+_l0b_retired() {
+    local l_k l_s l_found
+    local -a l_off=()
+    for l_k in "${!L_STATE_COLUMN[@]}"; do
+        l_found=0
+        for l_s in "${L_GOLDEN_STATES[@]+"${L_GOLDEN_STATES[@]}"}"; do
+            if [ "$l_s" = "$l_k" ]; then
+                l_found=1
+            fi
+        done
+        if [ "$l_found" -eq 0 ]; then
+            l_off+=("$l_k")
+        fi
+    done
+    [ "${#l_off[@]}" -eq 0 ] && return 0
+    printf 'L_STATE_COLUMN keys that are not golden LaneStates (remove a retired state from both): %s\n' \
+        "$(printf '%s\n' "${l_off[@]}" | sort | tr '\n' ' ')"
+    return 1
+}
+assert "L0a: every golden LaneState has an expected column in L_STATE_COLUMN" _l0a_unmapped
+assert "L0b: every L_STATE_COLUMN key is a golden LaneState" _l0b_retired
 
 # Every aggregate below is DERIVED from L_CASES, never typed: no lane in this
 # block is live, so the four-way partition collapses onto the assigned column
@@ -2281,10 +2348,10 @@ assert "R6a: the absent-anchor fixture's commit really is absent from the object
     bash -c '! git -C "$1" cat-file -e "deadbeef0123^{commit}" 2>/dev/null' _ \
     "$R5_MOUNT/_lane-absent"
 
-# R7 — nothing recorded YET: every entry pending with an unquoted `null`
-# commit. This is the fresh-lane shape, and it must stay `-`. Folding it into
-# UNKNOWN would make that counter permanently large and bury the records that
-# genuinely could not be evaluated.
+# R7 — nothing recorded YET: every entry pending with a null commit. This is
+# the fresh-lane shape, and it must stay `-`. Folding it into UNKNOWN would
+# make that counter permanently large and bury the records that genuinely
+# could not be evaluated.
 make_lane "$R5_MOUNT/_lane-allpending" "task/9008"
 _add_ahead_commit "$R5_MOUNT/_lane-allpending"
 make_plan "$R5_MOUNT/_lane-allpending" 9008 \
@@ -3785,13 +3852,18 @@ X_STATE="$X_MOUNT/.lane-state"
 # -- X(a): lane-state -----------------------------------------------------------
 make_lane_state "$X_MOUNT" _lane-x1 assigned 7001
 run_records lane-state "$X_STATE/_lane-x1.json"
-assert "X1: a producer-shaped record gives [state, task_id] one per line" \
+assert "X1: a golden-derived record gives [state, task_id] one per line" \
     _x_fields 0 assigned 7001
 
 make_lane_state "$X_MOUNT" _lane-x2 released
 run_records lane-state "$X_STATE/_lane-x2.json"
 assert "X2: a null task_id is an empty second line (bytes 'released\\n\\n')" \
     _x_fields 0 released ""
+# A task-less record derives from the RELEASED golden, so a released one with no
+# task or branch carries that golden's every value and names no task.
+assert "X2-fix: the task-less released record parses equal to the vendored lane-state-released.json" \
+    python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+    "$X_STATE/_lane-x2.json" "$GOLDEN_DIR/lane-state-released.json"
 
 make_lane_state_raw "$X_MOUNT" _lane-x3 '{"task_id":"7001","state":"assigned"}'
 run_records lane-state "$X_STATE/_lane-x3.json"
@@ -3948,6 +4020,20 @@ run_records nonsense "$X_MOUNT/p7/.task/plan.json"
 assert "X16: an unknown kind exits 2 (outside the audit's 0/3/4 contract) with empty stdout" \
     _x_refused 2
 
+# X17: the reader over the UNMODIFIED vendored goldens (task 8709). The golden
+# plan's anchor is step-1, the last done entry; pre-1 is done too and step-2 is
+# pending with a null commit. The released record's task_id is null.
+X17_STEP1_COMMIT="$(_golden_plan_commit step-1)"
+run_records plan "$GOLDEN_DIR/plan.json"
+assert "X17: the golden plan.json gives [4242, step-1, <step-1's commit>]" \
+    _x_fields 0 4242 step-1 "$X17_STEP1_COMMIT"
+run_records lane-state "$GOLDEN_DIR/lane-state.json"
+assert "X17: the golden lane-state.json gives [assigned, 4242]" \
+    _x_fields 0 assigned 4242
+run_records lane-state "$GOLDEN_DIR/lane-state-released.json"
+assert "X17: the golden lane-state-released.json gives [released, ''] (a null task_id)" \
+    _x_fields 0 released ""
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Block Y — the audit reads its records through warm_lane_records.py (task 8647)
 #
@@ -3982,14 +4068,36 @@ _y_cbs_plan() {
 }
 
 # _y_row_has OUT LANE COLUMN=VALUE — LANE's table row carries COLUMN=VALUE.
+#
+# Both predicates run in this shell, where pipefail is on, so the last grep
+# reads all of its input (`>/dev/null`, never -q). bash's printf writes a
+# multi-line string one line per write(). A reader that quits at its first
+# match leaves the writer to die of SIGPIPE, and pipefail turns that 141 into
+# "no such row". Y0 below makes that race certain.
 _y_row_has() {
-    printf '%s\n' "$1" | grep -qE "lane=$2 .*$3( |\$)"
+    printf '%s\n' "$1" | grep -E "lane=$2 .*$3( |\$)" >/dev/null
 }
 
 # _y_warn_has ERR PREFIX NEEDLE — the stderr line holding PREFIX also holds NEEDLE.
 _y_warn_has() {
-    printf '%s\n' "$1" | grep -F "$2" | grep -qF "$3"
+    printf '%s\n' "$1" | grep -F "$2" | grep -F "$3" >/dev/null
 }
+
+# ── Y0 — the predicates answer for a present line however much output follows
+# it: 5000 lines after the match. Each also still answers no for a line that
+# is absent.
+y0_out="lane=_lane-y0 role=lane plan_sync=OK"
+y0_out+=$'\n'"$(seq -f 'lane=_lane-y0-filler-%g role=lane plan_sync=-' 1 5000)"
+_y0_absent() { ! "$@"; }
+assert "Y0: _y_row_has finds a row followed by 5000 more lines" \
+    _y_row_has "$y0_out" _lane-y0 plan_sync=OK
+assert "Y0: _y_row_has answers no for a row that is absent" \
+    _y0_absent _y_row_has "$y0_out" _lane-y0-absent plan_sync=OK
+assert "Y0: _y_warn_has finds a line followed by 5000 more lines holding its prefix" \
+    _y_warn_has "$y0_out" "lane=_lane-y0" plan_sync=OK
+assert "Y0: _y_warn_has answers no for a needle that is absent" \
+    _y0_absent _y_warn_has "$y0_out" "lane=_lane-y0" plan_sync=STRANDED
+unset y0_out
 
 # ── Y1 — commit before status (the bug signal). The hand parser paired each
 # status with the FOLLOWING commit, so this shape read '-' and a stranded lane
@@ -4296,5 +4404,238 @@ run_helper --mount "$Y3_MOUNT"
 assert "Z4: control — the unmodified audit exits 0 over the same mount" test "$RC" -eq 0
 assert "Z4: control — ...and prints a HEADROOM line carrying resident=" \
     bash -c 'printf "%s\n" "$1" | grep -qE "^HEADROOM resident=[0-9]+ "' _ "$OUT"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block AA — the vendored golden dark-factory records drive the audit (task 8709)
+#
+# Every other block writes its own records. AA hands the audit the bytes
+# dark-factory's producers wrote (tests/infra/fixtures/warm_lane_golden/,
+# vendored unmodified), so a producer change to a field the audit reads turns
+# this block red. The fix for that is an audit change, never a golden edit.
+#
+# The golden plan records synthetic shas that no fixture repo holds, so its one
+# verdict is UNKNOWN anchor-object-absent. The cause names step-1's commit, not
+# pre-1's and not pending step-2's null, and that is what proves the anchor.
+# The block letter is AA because A-Z are all taken.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block AA: the vendored golden dark-factory records drive the audit ---"
+
+AA_MOUNT="$(mktemp -d /tmp/test-warm-lane-audit-aa-XXXXXX)"
+_TMPDIRS+=("$AA_MOUNT")
+AA_STATE="$AA_MOUNT/.lane-state"
+mkdir -p "$AA_STATE"
+
+# _lane-aa-golden-plan sits on the golden's own branch, task/4242, and carries
+# the golden plan. It also carries the golden ASSIGNED record (branch
+# task/4242), so that no lane in this mount lacks an assignment record and
+# HEADROOM state_unknown=0 is a statement about the golden records alone.
+make_lane "$AA_MOUNT/_lane-aa-golden-plan" task/4242
+mkdir -p "$AA_MOUNT/_lane-aa-golden-plan/.task"
+cp "$GOLDEN_DIR/plan.json" "$AA_MOUNT/_lane-aa-golden-plan/.task/plan.json"
+cp "$GOLDEN_DIR/lane-state.json" "$AA_STATE/_lane-aa-golden-plan.json"
+
+# The two lane-state lanes sit on main, so neither has a branch-derived task id:
+# a pin can only come from the record's own task_id.
+make_lane "$AA_MOUNT/_lane-aa-golden-assigned" main
+cp "$GOLDEN_DIR/lane-state.json" "$AA_STATE/_lane-aa-golden-assigned.json"
+make_lane "$AA_MOUNT/_lane-aa-golden-released" main
+cp "$GOLDEN_DIR/lane-state-released.json" "$AA_STATE/_lane-aa-golden-released.json"
+
+AA_STEP1_COMMIT="$(_golden_plan_commit step-1)"
+AA_PRE1_COMMIT="$(_golden_plan_commit pre-1)"
+
+# Fixture controls: each lane copy is the golden byte for byte, and the golden
+# is the post-dark-factory-7052 shape this block claims to exercise.
+assert "AA-fix: the golden-plan lane's plan.json is the vendored golden, byte for byte" \
+    cmp -s "$GOLDEN_DIR/plan.json" "$AA_MOUNT/_lane-aa-golden-plan/.task/plan.json"
+assert "AA-fix: the golden-plan lane's record is the vendored lane-state.json, byte for byte" \
+    cmp -s "$GOLDEN_DIR/lane-state.json" "$AA_STATE/_lane-aa-golden-plan.json"
+assert "AA-fix: the golden-assigned lane's record is the vendored lane-state.json, byte for byte" \
+    cmp -s "$GOLDEN_DIR/lane-state.json" "$AA_STATE/_lane-aa-golden-assigned.json"
+assert "AA-fix: the golden-released lane's record is the vendored lane-state-released.json, byte for byte" \
+    cmp -s "$GOLDEN_DIR/lane-state-released.json" "$AA_STATE/_lane-aa-golden-released.json"
+
+AA_PY_GOLDEN="$_PY_HELPER_DIR/aa-golden.py"
+cat > "$AA_PY_GOLDEN" << 'PYEOF'
+import json, sys
+
+mode, path = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as handle:
+    steps = json.load(handle)["steps"]
+assert steps, f"{path}: no steps"
+if mode == "steps-carry-7052-keys":
+    missing = [s.get("id") for s in steps if not {"reproduces", "added_at"} <= set(s)]
+    assert not missing, f"steps without reproduces/added_at: {missing}"
+elif mode == "last-step-pending-null":
+    last = steps[-1]
+    assert last["status"] == "pending" and last["commit"] is None, last
+else:
+    sys.exit(f"unknown mode {mode!r}")
+PYEOF
+assert "AA-fix: every golden step carries reproduces and added_at (the post-7052 shape)" \
+    python3 -I "$AA_PY_GOLDEN" steps-carry-7052-keys "$GOLDEN_DIR/plan.json"
+assert "AA-fix: the golden's last step is pending with a null commit" \
+    python3 -I "$AA_PY_GOLDEN" last-step-pending-null "$GOLDEN_DIR/plan.json"
+assert "AA-fix: step-1's commit differs from pre-1's, so a cause naming step-1's commit proves the anchor" \
+    bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$AA_STEP1_COMMIT" "$AA_PRE1_COMMIT"
+
+AA_MAP="$AA_MOUNT/oracle-map"
+printf '4242 in-progress\n' > "$AA_MAP"
+ORACLE_MAP="$AA_MAP" run_helper --mount "$AA_MOUNT" --status-cmd "$ORACLE_STUB_DIR/leak-oracle.sh"
+
+assert "AA0: exit 0 over the unmodified golden records" test "$RC" -eq 0
+assert "AA1: the golden plan reports plan_sync=UNKNOWN (its synthetic anchor is in no repo)" \
+    _y_row_has "$OUT" _lane-aa-golden-plan plan_sync=UNKNOWN
+assert "AA2: ...and the cause names step-1's commit: anchor-object-absent:<step-1 commit>" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lane=_lane-aa-golden-plan: plan_sync=UNKNOWN (anchor-object-absent:$2)"' \
+    _ "$ERR_OUT" "$AA_STEP1_COMMIT"
+assert "AA3: the golden plan's task_id 4242 matches the lane's branch: plan_task=MATCH" \
+    _y_row_has "$OUT" _lane-aa-golden-plan plan_task=MATCH
+assert "AA4: the golden ASSIGNED record reports assigned=ASSIGNED" \
+    _y_row_has "$OUT" _lane-aa-golden-assigned assigned=ASSIGNED
+assert "AA4: ...and, on main, its pin comes from the record's task_id 4242: pin=in-progress" \
+    _y_row_has "$OUT" _lane-aa-golden-assigned pin=in-progress
+assert "AA5: the golden RELEASED record reports assigned=RELEASED" \
+    _y_row_has "$OUT" _lane-aa-golden-released assigned=RELEASED
+assert "AA5: ...and is not pinned: pin=-" \
+    _y_row_has "$OUT" _lane-aa-golden-released 'pin=-'
+for aa_lane in _lane-aa-golden-assigned _lane-aa-golden-released; do
+    assert "AA6: $aa_lane's golden record reads cleanly (no 'assignment state unknown' line)" \
+        bash -c '! printf "%s\n" "$1" | grep -qF "lane=$2: assignment state unknown"' _ "$ERR_OUT" "$aa_lane"
+done
+unset aa_lane
+assert "AA7: HEADROOM state_unknown=0 (every golden record parsed, null fields included)" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" state_unknown)"
+assert "AA7: HEADROOM plan_unknown=1 (the golden plan, and only it)" \
+    bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" plan_unknown)"
+
+# ── AA8-AA10 — golden-DERIVED plans in three shapes give the anchor-correct
+# verdict. Each fixture is the golden plan with only values substituted (the
+# task_id, and each entry's id, status and commit), rendered compact,
+# commit-first or steps-first, with real fixture shas. The anchor is the last
+# done entry, by key, prerequisites then steps. The split topology puts pre-1
+# and step-1 on one dangling and one reachable commit, so each plausible wrong
+# reader inverts or blanks a verdict:
+#   - a document-order walk anchors steps-first on pre-1;
+#   - a parser pairing each status with the next commit misreads commit-first;
+#   - a line-based parser reads compact as `-`.
+# Each shape gets an OK lane and its STRANDED mirror.
+
+# _aa_split_lane DIR BRANCH — commit aa-dangling on a side branch and delete
+# the branch, so the commit is present but unreachable, then commit
+# aa-reachable on BRANCH. Publishes both full shas in AA_DANGLING and
+# AA_REACHABLE.
+AA_DANGLING=""
+AA_REACHABLE=""
+_aa_split_lane() {
+    local dir="$1" branch="$2"
+    make_lane "$dir" "$branch"
+    git -C "$dir" checkout -q -b _aa-side
+    _r_commit "$dir" aa-dangling
+    AA_DANGLING="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" checkout -q "$branch"
+    _r_commit "$dir" aa-reachable
+    AA_REACHABLE="$(git -C "$dir" rev-parse HEAD)"
+    git -C "$dir" branch -q -D _aa-side
+}
+
+# aa-shape.py SHAPE DERIVED GOLDEN — DERIVED has SHAPE's layout, and the
+# vendored GOLDEN does not, so each shape check can fail. DERIVED's top-level
+# key set is GOLDEN's, and each of its entries has the key set of its array's
+# golden entry.
+AA_PY_SHAPE="$_PY_HELPER_DIR/aa-shape.py"
+cat > "$AA_PY_SHAPE" << 'PYEOF'
+import json, sys
+
+ARRAYS = ("prerequisites", "steps")
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    return text, json.loads(text, object_pairs_hook=lambda pairs: pairs)
+
+def keys(obj):
+    return [k for k, _ in obj]
+
+def get(obj, key):
+    return dict(obj)[key]
+
+def entries(doc):
+    return [e for arr in ARRAYS for e in get(doc, arr)]
+
+def compact(text, doc):
+    return "\n" not in text
+
+def commit_first(text, doc):
+    found = entries(doc)
+    return bool(found) and all(
+        keys(e).index("commit") < keys(e).index("status") for e in found)
+
+def steps_first(text, doc):
+    return keys(doc).index("steps") < keys(doc).index("prerequisites")
+
+SHAPES = {"compact": compact, "commit-first": commit_first, "steps-first": steps_first}
+
+shape, derived_path, golden_path = sys.argv[1:]
+check = SHAPES[shape]
+d_text, derived = load(derived_path)
+g_text, golden = load(golden_path)
+assert check(d_text, derived), f"{derived_path} is not {shape}"
+assert not check(g_text, golden), f"control: the golden is already {shape}"
+assert set(keys(derived)) == set(keys(golden)), (sorted(keys(derived)), sorted(keys(golden)))
+for arr in ARRAYS:
+    want = set(keys(get(golden, arr)[0]))
+    for entry in get(derived, arr):
+        assert set(keys(entry)) == want, (arr, sorted(keys(entry)), sorted(want))
+PYEOF
+
+AA_SHAPE_MOUNT="$(mktemp -d /tmp/test-warm-lane-audit-aa-shape-XXXXXX)"
+_TMPDIRS+=("$AA_SHAPE_MOUNT")
+AA_SHAPES=(compact commit-first steps-first)
+declare -A AA_STR_DANGLING=()
+aa_task=9100
+for aa_shape in "${AA_SHAPES[@]}"; do
+    for aa_kind in ok str; do
+        aa_task=$(( aa_task + 1 ))
+        aa_lane="_lane-aa-$aa_shape-$aa_kind"
+        aa_dir="$AA_SHAPE_MOUNT/$aa_lane"
+        _aa_split_lane "$aa_dir" "task/$aa_task"
+        assert "AA-fix: $aa_lane's aa-dangling commit is present but not an ancestor of HEAD" \
+            bash -c 'git -C "$1" cat-file -e "$2^{commit}" && ! git -C "$1" merge-base --is-ancestor "$2" HEAD' \
+            _ "$aa_dir" "$AA_DANGLING"
+        assert "AA-fix: $aa_lane's aa-reachable commit is an ancestor of HEAD" \
+            git -C "$aa_dir" merge-base --is-ancestor "$AA_REACHABLE" HEAD
+        if [ "$aa_kind" = ok ]; then
+            make_plan_shaped "$aa_shape" "$aa_dir" "$aa_task" \
+                "prereq:pre-1:done:$AA_DANGLING" "step:step-1:done:$AA_REACHABLE" "step:step-2:pending:"
+        else
+            AA_STR_DANGLING[$aa_lane]="$AA_DANGLING"
+            make_plan_shaped "$aa_shape" "$aa_dir" "$aa_task" \
+                "prereq:pre-1:done:$AA_REACHABLE" "step:step-1:done:$AA_DANGLING" "step:step-2:pending:"
+        fi
+        assert "AA-fix: $aa_lane's plan is golden-derived and $aa_shape (the golden is not)" \
+            python3 -I "$AA_PY_SHAPE" "$aa_shape" "$aa_dir/.task/plan.json" "$GOLDEN_DIR/plan.json"
+    done
+done
+
+run_helper --mount "$AA_SHAPE_MOUNT"
+
+assert "AA8: exit 0 over the golden-derived shapes" test "$RC" -eq 0
+for aa_shape in "${AA_SHAPES[@]}"; do
+    assert "AA9: $aa_shape — step-1 on the reachable commit anchors: plan_sync=OK" \
+        _y_row_has "$OUT" "_lane-aa-$aa_shape-ok" plan_sync=OK
+    aa_lane="_lane-aa-$aa_shape-str"
+    assert "AA9: $aa_shape — step-1 on the dangling commit anchors: plan_sync=STRANDED" \
+        _y_row_has "$OUT" "$aa_lane" plan_sync=STRANDED
+    assert "AA9: $aa_shape — the STRANDED warning names (step-1 @ <its dangling commit>)" \
+        bash -c 'printf "%s\n" "$1" | grep -F "lane=$2: plan_sync=STRANDED" | grep -qF "(step-1 @ $3)"' \
+        _ "$ERR_OUT" "$aa_lane" "${AA_STR_DANGLING[$aa_lane]}"
+done
+assert "AA10: HEADROOM plan_stranded=3 (one mirror per shape)" \
+    bash -c '[ "$1" = "3" ]' _ "$(_headroom_field "$OUT" plan_stranded)"
+assert "AA10: HEADROOM plan_unknown=0 (every shape parsed)" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" plan_unknown)"
+unset aa_shape aa_kind aa_lane aa_dir aa_task
 
 test_summary

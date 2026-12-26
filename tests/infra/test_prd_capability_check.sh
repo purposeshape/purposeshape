@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4607 (prd-gate-exec α — capability probe runner).
 # Verifies that:
 #   1. python3 is on PATH

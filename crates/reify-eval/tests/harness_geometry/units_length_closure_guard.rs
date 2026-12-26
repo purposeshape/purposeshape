@@ -110,7 +110,7 @@
 //! override classifying as neither heavy nor gate-resident. A block that does
 //! not exist cannot red.
 //!
-//! **`tests/infra/run-all-classification.manifest`: nothing owed.** No
+//! **`tests/infra` bucket pragma: nothing owed.** No
 //! `tests/infra/test_*.sh` is added — this is a Rust integration test, reached
 //! by `cargo test -p reify-eval` (the `test-instrumentation` self-dev-dep
 //! activates the probe seam, so no `--features` flag is needed).
@@ -1328,6 +1328,13 @@ const ALLOWLIST: &[(&str, usize, std::ops::Range<usize>, Justification, &str)] =
         0..1,
         Justification::Index,
         "axis — an Axis datum, the short form of the origin-and-direction call",
+    ),
+    (
+        "line_segment",
+        3,
+        0..1,
+        Justification::Index,
+        "axis — an Axis datum, the form beside the six-coordinate call",
     ),
     (
         "revolve",

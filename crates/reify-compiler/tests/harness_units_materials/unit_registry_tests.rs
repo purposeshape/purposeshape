@@ -1980,6 +1980,7 @@ fn intra_module_duplicate_prelude_units_suppresses_nonsense_collision_warning() 
         templates: vec![],
         units: vec![
             CompiledUnit {
+                module: reify_core::ModulePath::single("test"),
                 name: "foo".to_string(),
                 is_pub: true,
                 dimension: DimensionVector::LENGTH,
@@ -1988,6 +1989,7 @@ fn intra_module_duplicate_prelude_units_suppresses_nonsense_collision_warning() 
                 content_hash: ContentHash::of_str("foo-1"),
             },
             CompiledUnit {
+                module: reify_core::ModulePath::single("test"),
                 name: "foo".to_string(),
                 is_pub: true,
                 dimension: DimensionVector::LENGTH,
@@ -1998,6 +2000,7 @@ fn intra_module_duplicate_prelude_units_suppresses_nonsense_collision_warning() 
         ],
         type_aliases: vec![],
         constraint_defs: vec![],
+        compiled_against: vec![],
         pragmas: vec![],
         default_tolerance: None,
         declared_version: None,
@@ -2081,6 +2084,7 @@ fn from_compiled_for_prelude_populates_shared_fields_and_prelude_defaults() {
 
     let hash = ContentHash::of_str("newton");
     let cu = CompiledUnit {
+        module: reify_core::ModulePath::single("test"),
         name: "newton".to_string(),
         is_pub: true,
         dimension: DimensionVector::FORCE,

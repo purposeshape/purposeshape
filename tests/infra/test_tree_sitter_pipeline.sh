@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_tree_sitter_pipeline.sh (tasks #8725, #11181): every case reads verify.sh
+# --print-plan text, the infra-test routing map, or a mk_verify_fixture copy;
+# none writes the lane's tree.
 #
 # Where the tree-sitter pipeline sits in the gate, read from scripts/verify.sh's
 # emitted --print-plan text and from the infra-test routing map:

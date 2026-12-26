@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 4062.
 # Evidence harness for per-task verify throughput: --scope branch+narrowing vs --scope all.
 #

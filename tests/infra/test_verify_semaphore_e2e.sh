@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
 # Integration gate (PRD task ε): e2e test of the composed semaphore through verify.sh.
 # Proves α+β+γ+δ compose correctly end-to-end by driving the REAL scripts/verify.sh
 # in execute mode and asserting:
@@ -1373,9 +1374,14 @@ assert "all plan: every test run line BETWEEN acquire and release markers (task 
         [ -n "$ACQ" ] && [ -n "$REL" ] && [ -n "$FIRST" ] && [ -n "$LAST" ]
         [ "$FIRST" -gt "$ACQ" ] && [ "$LAST" -lt "$REL" ]
     ' _ "$PLAN_ALL_FULL"
-# No --no-run line exists in any plan post-4862.
+# No --no-run line sits before the acquire marker post-4862; the debug pass's own
+# --no-run build step (task 12901) runs inside the slot, covered by the assertion above.
 assert "all plan: NO 'cargo (test|nextest run) ... --no-run' line before acquire marker (task 4862 revert: build inside slot)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--no-run"' _ "$PLAN_ALL_FULL"
+    bash -c '
+        ACQ=$(printf "%s\n" "$1" | grep -n "test-run semaphore.*ACQUIRE" | head -1 | cut -d: -f1)
+        [ -n "$ACQ" ] || exit 1
+        ! printf "%s\n" "$1" | head -n "$ACQ" | grep -qE "cargo (test|nextest run).*--no-run"
+    ' _ "$PLAN_ALL_FULL"
 
 # task 4853: compile-gate ordering on the test path — compile-gate now sits
 # BEFORE @@SEMAPHORE_ACQUIRE@@ as a block-entry load gate for the unified build+test block.

@@ -108,6 +108,16 @@ impl Trials {
 /// Every trial of `design`; or why one could not be made, which is a fault
 /// of the design or of the crates, never a verdict on the pass.
 pub fn worked_out(design: &Design) -> Result<Trials, String> {
+    worked_out_asking(design, |_, _, _| ()).map(|(trials, _)| trials)
+}
+
+/// Every trial of `design`, and what `ask` gave of each trial's host in the
+/// same load, given every constraint the trials found, parallel to the
+/// trials; or why one could not be made.
+pub fn worked_out_asking<A>(
+    design: &Design,
+    mut ask: impl FnMut(&mut Host, &Loaded, &[InstancePath]) -> A,
+) -> Result<(Trials, Vec<A>), String> {
     let owner = design.owner_path();
     let mut hosts = Vec::new();
     let mut constraints: Vec<InstancePath> = Vec::new();
@@ -175,20 +185,23 @@ pub fn worked_out(design: &Design) -> Result<Trials, String> {
             terms,
         });
     }
+    let mut asked = Vec::new();
     for ((_, host, loaded), trial) in hosts.iter_mut().zip(&mut trials) {
         for place in &places {
             trial
                 .places
                 .insert(place.clone(), held(host.answer(loaded, place)));
         }
+        asked.push(ask(host, loaded, &constraints));
         quiet(host).map_err(|why| format!("at {}: {why}", design.describe(&trial.combination)))?;
     }
-    Ok(Trials {
+    let trials = Trials {
         trials,
         constraints,
         places,
         terms,
-    })
+    };
+    Ok((trials, asked))
 }
 
 fn member(instance: &InstancePath, name: &str) -> InstancePath {

@@ -691,8 +691,9 @@ tasks:
       kind: grep
       pattern: host-exclusive
       paths:
-      - tests/infra/run-all-classification.manifest
+      - tests/infra/run-all-classification-lib.sh
       expect: present
+      role: substrate
   - name: wallclock-guard-does-not-reach-rust
     binding: PASS-WITH-AMENDMENT (A13). tests/infra/test_no_new_wallclock_upper_bounds.sh
       scans tests/infra/*.sh ONLY and has no allowlist file — the escape is an inline

@@ -50,9 +50,10 @@ pub(crate) enum StretchAnswer {
     MostRoom { value: Value, stretch: Stretch },
     /// Two values, each fitting, equally good to the default.
     NotUnique([Value; 2]),
-    /// A run of fitting values reaches the first or last listed value: no
-    /// constraint the list shows bounds the unknown on that side.
-    NoneFound { missing_bound: Side },
+    /// A run of fitting values reaches the first or last listed value,
+    /// `edge`, whose trial showed it: no constraint the list shows bounds
+    /// the unknown on that side.
+    NoneFound { missing_bound: Side, edge: Value },
     /// The midpoint's own trial did not fit, so its stretch was not
     /// unbroken: no value is claimed.
     MidpointDoesNotFit { midpoint: Value },
@@ -113,11 +114,14 @@ impl StretchFinder {
             .iter()
             .find_map(|(value, _)| si_number(value))
             .map_or(DimensionVector::DIMENSIONLESS, |(_, dimension)| dimension);
-        let mut sorted: Vec<(f64, bool)> = listed
+        let mut numbered: Vec<(f64, bool, &Value)> = listed
             .iter()
-            .filter_map(|(value, fits)| si_number(value).map(|(at, _)| (at, *fits)))
+            .filter_map(|(value, fits)| si_number(value).map(|(at, _)| (at, *fits, value)))
             .collect();
-        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        numbered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let edge = |at: Option<&(f64, bool, &Value)>| at.map(|(_, _, value)| (*value).clone());
+        let (lowest, highest) = (edge(numbered.first()), edge(numbered.last()));
+        let sorted: Vec<(f64, bool)> = numbered.iter().map(|(at, fits, _)| (*at, *fits)).collect();
         let done = |answer| Self {
             dimension,
             stretches: Vec::new(),
@@ -125,14 +129,16 @@ impl StretchFinder {
             phase: Phase::Done(answer),
             asked: None,
         };
-        if sorted.first().is_some_and(|(_, fits)| *fits) {
+        if let (Some((_, true)), Some(edge)) = (sorted.first(), lowest) {
             return done(StretchAnswer::NoneFound {
                 missing_bound: Side::Below,
+                edge,
             });
         }
-        if sorted.last().is_some_and(|(_, fits)| *fits) {
+        if let (Some((_, true)), Some(edge)) = (sorted.last(), highest) {
             return done(StretchAnswer::NoneFound {
                 missing_bound: Side::Above,
+                edge,
             });
         }
 
@@ -610,8 +616,9 @@ mod tests {
     }
 
     /// `SplitOpen`: a run of fitting values reaching the last listed value
-    /// answers "none found", naming the missing bound above, whatever
-    /// other stretches exist; no trial is asked for.
+    /// answers "none found", naming the missing bound above and that last
+    /// listed value, the edge whose trial showed it (leaf η #11843),
+    /// whatever other stretches exist; no trial is asked for.
     #[test]
     fn a_run_reaching_the_last_listed_value_is_none_found_above() {
         let split_open = |at: f64| at >= 3.0 * MM && (at <= 5.0 * MM || at >= 9.0 * MM);
@@ -620,7 +627,8 @@ mod tests {
         assert_eq!(
             answer,
             StretchAnswer::NoneFound {
-                missing_bound: Side::Above
+                missing_bound: Side::Above,
+                edge: mm(100.0),
             }
         );
         assert!(tried.is_empty(), "no trial is needed: {tried:?}");
@@ -629,11 +637,12 @@ mod tests {
     #[test]
     fn a_run_reaching_the_first_listed_value_is_none_found_below() {
         let at_most_five = |at: f64| at <= 5.0 * MM;
-        let (answer, _) = found(&[1.0, 3.0, 7.0], None, at_most_five);
+        let (answer, _) = found(&[3.0, 1.0, 7.0], None, at_most_five);
         assert_eq!(
             answer,
             StretchAnswer::NoneFound {
-                missing_bound: Side::Below
+                missing_bound: Side::Below,
+                edge: mm(1.0),
             }
         );
     }

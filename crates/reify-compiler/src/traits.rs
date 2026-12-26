@@ -21,7 +21,8 @@ use crate::type_resolution::{ResolutionCtx, lower_type_params, resolve_type_expr
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
     CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
-    TopologyTemplate, TraitDefault, TraitRequirement, reflective_query_admits,
+    TopologyTemplate, TraitDefault, TraitRequirement, default_fn_type_param_scope,
+    reflective_query_admits,
 };
 use crate::units::UnitRegistry;
 
@@ -136,6 +137,8 @@ pub(crate) fn compile_trait(
     enum_defs: &crate::type_resolution::EnumTable,
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
+    // The module being compiled: the trait records it (C-I4).
+    module: &reify_core::ModulePath,
 ) -> CompiledTrait {
     // The enums the module may name are the enum fallback for every member
     // annotation of this trait (param, let, assoc-fn signature, assoc-type
@@ -234,9 +237,32 @@ pub(crate) fn compile_trait(
                         span: fn_def.span,
                     });
                 } else {
+                    // The stored signature (C-E8) is resolved with the fn's and
+                    // the trait's type parameters in scope, so a generic
+                    // default keeps its `Type::TypeParam`s for dispatch. The
+                    // reporting resolution above keeps its scope, which has no
+                    // type parameters (#7866); this one reports nothing. With
+                    // no type parameter to bring into scope the two scopes are
+                    // the same, so a non-generic default stores the reporting
+                    // resolution's result rather than resolving it again.
+                    let (names, dims) =
+                        default_fn_type_param_scope(fn_def, &trait_decl.type_params);
+                    let stored = if names.is_empty() {
+                        sig
+                    } else {
+                        assoc_fn_sig(
+                            fn_def,
+                            trait_decl,
+                            &rctx.with_type_params(&names, &dims),
+                            &mut Vec::new(),
+                        )
+                    };
                     defaults.push(TraitDefault {
                         name: Some(fn_def.name.clone()),
-                        kind: DefaultKind::Fn(fn_def.clone()),
+                        kind: DefaultKind::Fn {
+                            fn_def: fn_def.clone(),
+                            sig: stored,
+                        },
                         span: fn_def.span,
                     });
                 }
@@ -283,6 +309,7 @@ pub(crate) fn compile_trait(
 
     CompiledTrait {
         name: trait_decl.name.clone(),
+        module: module.clone(),
         is_pub: trait_decl.is_pub,
         doc: trait_decl.doc.clone(),
         type_params,
@@ -888,7 +915,9 @@ mod tests {
     //!   * a bodyless `fn req(self) -> Real` (FnDef.body = None) compiles to a
     //!     `RequirementKind::Fn(sig)` requirement, and
     //!   * a default-providing `fn area(self) -> Real { 3.14 }` (body = Some)
-    //!     compiles to a `DefaultKind::Fn(fn_def)` default.
+    //!     compiles to a `DefaultKind::Fn { fn_def, sig }` default, whose `sig`
+    //!     is resolved once here, in the trait's compile (PRD
+    //!     cross-module-lexical-scoping C-E8).
     //!
     //! `compile_trait` is `pub(crate)`, so these tests must live in-crate.
     use super::*;
@@ -984,6 +1013,7 @@ mod tests {
                 &crate::type_resolution::EnumShadow::default(),
             ),
             &mut diagnostics,
+            &reify_core::ModulePath::single("test"),
         );
         (compiled, diagnostics)
     }
@@ -1021,12 +1051,12 @@ mod tests {
             !compiled
                 .defaults
                 .iter()
-                .any(|d| matches!(d.kind, DefaultKind::Fn(_))),
+                .any(|d| matches!(d.kind, DefaultKind::Fn { .. })),
             "a bodyless required fn must not produce a DefaultKind::Fn"
         );
     }
 
-    // (b) `fn area(self) -> Real { 3.5 }` → DefaultKind::Fn(fn_def).
+    // (b) `fn area(self) -> Real { 3.5 }` → DefaultKind::Fn { fn_def, sig }.
     // (Body value is irrelevant to this test — it only asserts the member becomes
     // a default-providing fn. Kept off `3.14…` to avoid clippy::approx_constant.)
     #[test]
@@ -1049,16 +1079,19 @@ mod tests {
         ))]);
         let (compiled, _diags) = run(&decl);
 
-        let default_fn_def = compiled
-            .defaults
-            .iter()
-            .find_map(|d| match &d.kind {
-                DefaultKind::Fn(fd) => Some(fd.clone()),
-                _ => None,
-            })
-            .expect("expected a DefaultKind::Fn default for the fn with a body");
+        let (default_fn_def, sig) = default_fn(&compiled, "area");
 
         assert_eq!(default_fn_def.name, "area");
+        assert_eq!(
+            sig,
+            CompiledAssocFnSig {
+                name: "area".to_string(),
+                has_self: true,
+                params: vec![],
+                return_type: Type::dimensionless_scalar(),
+            },
+            "the default fn's signature is resolved in the trait's compile and stored"
+        );
         // A default-providing fn must NOT also appear as a requirement.
         assert!(
             !compiled
@@ -1090,8 +1123,118 @@ mod tests {
                 &crate::type_resolution::EnumShadow::default(),
             ),
             &mut diagnostics,
+            &reify_core::ModulePath::single("test"),
         );
         (compiled, diagnostics)
+    }
+
+    /// The `DefaultKind::Fn { fn_def, sig }` default named `name`, cloned.
+    fn default_fn(compiled: &CompiledTrait, name: &str) -> (reify_ast::FnDef, CompiledAssocFnSig) {
+        compiled
+            .defaults
+            .iter()
+            .find_map(|d| match &d.kind {
+                DefaultKind::Fn { fn_def, sig } if fn_def.name == name => {
+                    Some((fn_def.clone(), sig.clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected a DefaultKind::Fn default named {name:?}"))
+    }
+
+    /// A non-self fn parameter `name: <type_expr>`.
+    fn typed_param(name: &str, type_expr: reify_ast::TypeExpr) -> reify_ast::FnParam {
+        reify_ast::FnParam {
+            name: name.to_string(),
+            is_self: false,
+            type_expr,
+            default: None,
+            span: span(),
+        }
+    }
+
+    /// An unbounded type parameter `<name>`.
+    fn type_param(name: &str) -> reify_ast::TypeParamDecl {
+        reify_ast::TypeParamDecl {
+            name: name.to_string(),
+            bounds: vec![],
+            default: None,
+            span: span(),
+        }
+    }
+
+    /// A fn body whose result is the bare identifier `name`.
+    fn ident_body(name: &str) -> reify_ast::FnBody {
+        reify_ast::FnBody {
+            let_bindings: vec![],
+            result_expr: reify_ast::Expr {
+                kind: reify_ast::ExprKind::Ident(name.to_string()),
+                span: span(),
+            },
+        }
+    }
+
+    // `fn g(self, w: Widget, x: Length) -> Widget { w }`: the stored signature
+    // carries the types the trait's own compile resolves its annotations to.
+    #[test]
+    fn default_fn_sig_resolves_written_types_in_the_traits_compile() {
+        let decl = trait_decl(vec![reify_ast::MemberDecl::Fn(fn_def(
+            "g",
+            vec![
+                self_param(),
+                typed_param("w", named_type("Widget")),
+                typed_param("x", named_type("Length")),
+            ],
+            Some(named_type("Widget")),
+            Some(ident_body("w")),
+        ))]);
+        let (compiled, _diags) = run_with_structures(&decl, HashSet::from(["Widget".to_string()]));
+
+        let (_, sig) = default_fn(&compiled, "g");
+        assert!(sig.has_self);
+        assert_eq!(
+            sig.params,
+            vec![Type::StructureRef("Widget".to_string()), Type::length()]
+        );
+        assert_eq!(sig.return_type, Type::StructureRef("Widget".to_string()));
+    }
+
+    // `fn pick<T>(self, x: T) -> T { x }`: the stored signature is resolved
+    // with the fn's own type parameters in scope. (The trait's reporting pass,
+    // which has no type parameters in scope, is #7866's and is not asserted.)
+    #[test]
+    fn default_fn_sig_keeps_the_fns_own_type_params() {
+        let mut pick = fn_def(
+            "pick",
+            vec![self_param(), typed_param("x", named_type("T"))],
+            Some(named_type("T")),
+            Some(ident_body("x")),
+        );
+        pick.type_params = vec![type_param("T")];
+        let decl = trait_decl(vec![reify_ast::MemberDecl::Fn(pick)]);
+        let (compiled, _diags) = run(&decl);
+
+        let (_, sig) = default_fn(&compiled, "pick");
+        assert_eq!(sig.params, vec![Type::TypeParam("T".to_string())]);
+        assert_eq!(sig.return_type, Type::TypeParam("T".to_string()));
+    }
+
+    // `trait T<U> { fn put(self, x: U) -> U { x } }`: the stored signature is
+    // resolved with the trait's type parameters in scope too.
+    #[test]
+    fn default_fn_sig_keeps_the_traits_type_params() {
+        let mut decl = trait_decl(vec![reify_ast::MemberDecl::Fn(fn_def(
+            "put",
+            vec![self_param(), typed_param("x", named_type("U"))],
+            Some(named_type("U")),
+            Some(ident_body("x")),
+        ))]);
+        decl.type_params = vec![type_param("U")];
+        let (compiled, _diags) = run(&decl);
+
+        let (_, sig) = default_fn(&compiled, "put");
+        assert_eq!(sig.params, vec![Type::TypeParam("U".to_string())]);
+        assert_eq!(sig.return_type, Type::TypeParam("U".to_string()));
     }
 
     /// Build an `AssociatedTypeDecl` member.
@@ -1251,6 +1394,7 @@ mod tests {
     /// declares it.
     fn non_pub_pick() -> Vec<reify_ir::EnumDef> {
         vec![reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("test"),
             name: "Pick".to_string(),
             variants: vec!["Left".into(), "Right".into()],
             doc: None,

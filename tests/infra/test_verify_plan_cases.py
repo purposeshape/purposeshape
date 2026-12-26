@@ -503,6 +503,7 @@ class TestRegionFree(PlanCases):
 TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT",
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
+    "REIFY_VERIFY_TEST_BUILD_TIMEOUT",
     "REIFY_VERIFY_PREBUILD_TIMEOUT",
     "REIFY_VERIFY_CLIPPY_TIMEOUT",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
@@ -608,7 +609,7 @@ class TestStartup(PlanCases):
                     stderr=(f"WARNING: invalid {knob}=bogus; using default ",),
                 ))
             cases.append(Case(
-                lint_all(f"all six knobs bogus role={role}",
+                lint_all(f"every timeout knob bogus role={role}",
                          {"DF_VERIFY_ROLE": role, **dict.fromkeys(TIMEOUT_KNOBS, "bogus")}),
                 stderr=tuple(f"WARNING: invalid {knob}=bogus; using default " for knob in TIMEOUT_KNOBS),
             ))
@@ -805,6 +806,7 @@ CALLER_CONFIG = "/nonexistent/plan-cases/caller-nextest.toml"
 REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT",
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE",
+    "REIFY_VERIFY_TEST_BUILD_TIMEOUT",
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
 )
 TREE_SITTER_CHANGE = "tree-sitter-reify/build_support.rs"
@@ -1026,7 +1028,6 @@ RELEASE_SKIP_MARKER = "echo 'RELEASE-PASS: skipped (delta-clean)'"
 RELEASE_PASS = " --release --config-file "
 SKIPPED = {"stdout": (RELEASE_SKIP_MARKER,), "absent": (RELEASE_PASS,)}
 KEPT = {"stdout": (RELEASE_PASS,), "absent": (RELEASE_SKIP_MARKER,)}
-NO_RELEASE = {"absent": (RELEASE_PASS, RELEASE_SKIP_MARKER)}
 DELTA_SKIP_MERGE = {"DF_VERIFY_ROLE": "merge", "REIFY_RELEASE_DELTA_SKIP": "1"}
 NAMED_PROFILES = {"implicit": (), "release": ("--profile", "release"), "debug": ("--profile", "debug")}
 DELTA_DOCS_CHANGE = "docs/plan-cases-release-delta.md"
@@ -1059,10 +1060,8 @@ class TestReleaseDelta(PlanCases):
     def test_affected_crates_override_decides(self):
         cases = []
         for value, profile in itertools.product(("reify-doc", "reify-eval", "ALL"), NAMED_PROFILES):
-            if profile == "debug":
-                verdict = NO_RELEASE
-            else:
-                verdict = SKIPPED if value == "reify-doc" else KEPT
+            # The merge role widens --profile debug to both (R436), so every named profile plans a release pass.
+            verdict = SKIPPED if value == "reify-doc" else KEPT
             cases.append(Case(
                 plan(f"merge skip override={value!r} profile={profile}", "test", "--scope", "all",
                      *NAMED_PROFILES[profile], env={**DELTA_SKIP_MERGE, "REIFY_AFFECTED_CRATES_OVERRIDE": value}),
@@ -1414,7 +1413,12 @@ JSON_CASES = (
     ("lint docs-only, empty plan", DOCS_CHANGE, ("lint", "--scope", "staged"), {}),
     ("all merge all, both profiles: a test region", None,
      ("all", "--scope", "all", "--profile", "both"), {"DF_VERIFY_ROLE": "merge"}),
+    ("test merge all, --profile debug widened to both", None,
+     ("test", "--scope", "all", "--profile", "debug"), {"DF_VERIFY_ROLE": "merge"}),
 )
+# Ground truth, not read from the policy: the roles that widen a narrower --profile to both (R436).
+PROFILE_FORCING_ROLES = {"merge"}
+NARROWER_PROFILES = {"debug", "release"}
 # The renders of the semaphore sentinels, in the order a test region holds them.
 SENTINEL_RENDERS = ("@@SEMAPHORE_ACQUIRE@@", "@@SEMAPHORE_RELEASE@@")
 
@@ -1440,16 +1444,16 @@ class TestJsonPlan(PlanCases):
                 records = [json.loads(line) for line in self.shim((*argv, JSON_PLAN), env).splitlines()]
                 text = plan_sections(self.shim((*argv, "--print-plan"), env))
                 scope_record = json.loads(self.shim((*argv, "--print-scope"), env))
-                self.check_records(label, records, text, scope_record)
+                self.check_records(label, records, text, scope_record, argv, env)
 
-    def check_records(self, label, records, text, scope_record):
+    def check_records(self, label, records, text, scope_record, argv, env):
         self.assertTrue(all(record.get("v") == 1 for record in records), records)
         names = [record["record"] for record in records]
         self.assertRegex(f"{' '.join(names)} ", f"^{RECORD_SEQUENCE.pattern}$")
         by_name = {record["record"]: record for record in records}
         if "retry_scope" in by_name:
             self.assertEqual(text["header"][0].split()[0], "@@REIFY_RETRY_SCOPE=failed_only@@")
-        self.check_header(by_name["header"], text["header"])
+        self.check_header(by_name["header"], text["header"], argv, env)
         for name in ("scope", "narrowing"):
             self.assertEqual(fields_of(by_name[name]), scope_record[name], f"{label}: {name}")
         envs = [record for record in records if record["record"] == "env"]
@@ -1457,11 +1461,16 @@ class TestJsonPlan(PlanCases):
         steps = [record for record in records if record["record"] == "step"]
         self.check_steps(label, steps, text["commands"])
 
-    def check_header(self, header, text_header):
+    def check_header(self, header, text_header, argv, env):
         line = next(line for line in text_header if line.startswith(PLAN_HEADER))
         tokens = dict(token.split("=", 1) for token in line[len(PLAN_HEADER):].split())
         fields = fields_of(header)
         profiles = fields.pop("profiles")
+        self.assertIn("profile_widened", fields)
+        profile_widened = fields.pop("profile_widened")
+        asked = argv[argv.index("--profile") + 1] if "--profile" in argv else None
+        widened = env.get("DF_VERIFY_ROLE") in PROFILE_FORCING_ROLES and asked in NARROWER_PROFILES
+        self.assertEqual(profile_widened, "role_forces_both" if widened else None)
         self.assertEqual({name: str(value) for name, value in fields.items()}, tokens)
         both = tokens["profile"] == "both"
         self.assertEqual(profiles, ["debug", "release"] if both else [tokens["profile"]])

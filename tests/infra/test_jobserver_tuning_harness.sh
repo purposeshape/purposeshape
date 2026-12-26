@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for scripts/jobserver-tuning-harness.py — the ε measurement harness
 # (task 4519, PRD docs/prds/jobserver-merge-priority-balancer.md §9/§10).
 #

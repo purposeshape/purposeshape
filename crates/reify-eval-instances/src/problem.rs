@@ -10,7 +10,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use reify_core::{AutoSite, DefinitionName, PathKey, PathName, Type};
+use reify_core::{AutoSite, DefinitionName, PathElement, PathKey, PathName, PathStep, Type};
 use reify_eval_core::{Hash128, InputKey, Step};
 use reify_eval_source::{Argument, BranchCondition, DeclaredType, MemberTable, Sense, WrittenAuto};
 
@@ -18,6 +18,7 @@ use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
 use crate::declarations::CollectionAt;
+use crate::formulas::Formulas;
 use crate::guards::GuardTest;
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -36,11 +37,21 @@ pub(crate) struct Problem {
     /// What its unknowns and inputs can affect, for the arguments and braces
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
+    /// The content of what its instance's declarer wrote for it, its
+    /// arguments and its braces, as [`written_content`] gives it; none where
+    /// it wrote nothing, for a root or an instance made with arguments. A loop's report finds its
+    /// solve's own instance among its writer's children by it, since the
+    /// core gives a body no path (leaf η #11843, [`crate::loop_side`]).
+    pub(crate) written: Option<Hash128>,
     /// Each of its own constraints listed under a guard, with the unknowns
     /// that can affect its guards: what a solve reads before its first
     /// trial to split a group by its absent links
     /// ([`crate::before_trial::link_presence`]).
     pub(crate) links: Vec<LinkGuards>,
+    /// How its instance computes each member and each constraint: the unit
+    /// each runs and where its names are read, or why it runs none (PRD
+    /// solve-on-the-core 15 point 7), which the flat problem reads.
+    pub(crate) formulas: Formulas,
 }
 
 /// A constraint of the problem's own listed under guards, and the unknowns
@@ -61,6 +72,85 @@ impl Problem {
     pub(crate) fn content(&self) -> Hash128 {
         content_of(self)
     }
+
+    /// The typed steps of the one instance its children declare whose
+    /// declarer wrote what `written` is the content of
+    /// ([`written_content`]): a sub, a connector or a keyed collection's
+    /// entry; none where no child, or more than one place, holds one. A
+    /// list collection's elements are written nothing of their own, so
+    /// none is found among them.
+    pub(crate) fn child_written(&self, written: Hash128) -> Option<Vec<PathStep>> {
+        let mut found: Vec<Vec<PathStep>> = Vec::new();
+        for child in &self.children {
+            let at = step_map::typed(&child.at);
+            let held: Vec<Vec<PathStep>> = match &child.instances {
+                ChildInstances::One { arguments, braces } => {
+                    (written_content(arguments, braces.as_ref()) == written)
+                        .then(|| at.clone())
+                        .into_iter()
+                        .collect()
+                }
+                ChildInstances::Counted { .. } => Vec::new(),
+                ChildInstances::Keyed(entries) => entries
+                    .iter()
+                    .filter(|entry| {
+                        written_content(&entry.arguments, entry.braces.as_ref()) == written
+                    })
+                    .map(|entry| keyed_entry(&at, &entry.key))
+                    .collect(),
+            };
+            for steps in held {
+                if !found.contains(&steps) {
+                    found.push(steps);
+                }
+            }
+        }
+        match found.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// The arguments its children's declarer wrote for the instance at
+    /// `steps` below: a sub's, a connector's or a keyed entry's; none where
+    /// no child declares an instance there with arguments of its own.
+    pub(crate) fn arguments_written_for(&self, steps: &[PathStep]) -> Option<&[Argument]> {
+        self.children.iter().find_map(|child| {
+            let at = step_map::typed(&child.at);
+            match &child.instances {
+                ChildInstances::One { arguments, .. } => {
+                    (at.as_slice() == steps).then_some(arguments.as_slice())
+                }
+                ChildInstances::Counted { .. } => None,
+                ChildInstances::Keyed(entries) => entries
+                    .iter()
+                    .find(|entry| keyed_entry(&at, &entry.key).as_slice() == steps)
+                    .map(|entry| entry.arguments.as_slice()),
+            }
+        })
+    }
+}
+
+/// The typed steps of the entry `key` of the keyed collection at `at`.
+fn keyed_entry(at: &[PathStep], key: &PathKey) -> Vec<PathStep> {
+    at.iter()
+        .cloned()
+        .chain([PathStep::Element(PathElement::Key(key.clone()))])
+        .collect()
+}
+
+/// The content of what a declarer wrote for one instance, its arguments
+/// and its braces' table, hashed as a child's are ([`ChildInstances`]), so
+/// that an instance's own [`Problem::written`] equals its declarer's
+/// child's (leaf η #11843).
+pub(crate) fn written_content(arguments: &[Argument], braces: Option<&MemberTable>) -> Hash128 {
+    struct Written<'w>(&'w [Argument], Option<&'w MemberTable>);
+    impl Hash for Written<'_> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            hash_written(self.0, self.1, state);
+        }
+    }
+    content_of(&Written(arguments, braces))
 }
 
 /// A guard cell, by the core steps from the problem's instance down to it,
@@ -124,7 +214,13 @@ pub(crate) struct ProblemUnknown {
     /// For a sub's placement written `at auto`, how that `auto` is written;
     /// `None` for every other unknown.
     pub(crate) placement: Option<PlacementAuto>,
-    /// What it is solved as, from its declared type.
+    /// Its declared value type: a named unknown's declared value type, an
+    /// argument `auto`'s (a sub's or a constructor call's) receiving
+    /// parameter's type; `None` for a placement and an unknown declared
+    /// otherwise. What a flat problem types it as.
+    pub(crate) value_type: Option<Type>,
+    /// What it is solved as, from its declared value type
+    /// ([`UnknownSort::of_value_type`]).
     pub(crate) sort: UnknownSort,
 }
 
@@ -153,21 +249,20 @@ impl UnknownSort {
         }
     }
 
-    /// The sort of an `auto` written as an argument, a sub's or a
-    /// constructor call's, whose receiving parameter is declared of type
-    /// `parameter_type`: by that type, other where it is not known. The one
-    /// rule for both kinds of argument `auto`.
-    pub(crate) fn received_as(parameter_type: Option<&Type>) -> Self {
-        parameter_type.map_or(UnknownSort::Other, UnknownSort::of)
+    /// The sort of an unknown whose declared value type is `value_type`:
+    /// by that type, other where it has none. The one rule: every unknown's
+    /// sort is computed from the value type it records.
+    pub(crate) fn of_value_type(value_type: Option<&Type>) -> Self {
+        value_type.map_or(UnknownSort::Other, UnknownSort::of)
     }
+}
 
-    /// The sort of an unknown declared as `declared`: a value's by its
-    /// type, anything else other.
-    pub(crate) fn declared(declared: &DeclaredType) -> Self {
-        match declared {
-            DeclaredType::Value(ty) => UnknownSort::of(ty),
-            _ => UnknownSort::Other,
-        }
+/// The declared value type of an unknown declared as `declared`: a value's
+/// type, none for anything else.
+pub(crate) fn declared_value_type(declared: &DeclaredType) -> Option<&Type> {
+    match declared {
+        DeclaredType::Value(ty) => Some(ty),
+        _ => None,
     }
 }
 
@@ -261,6 +356,9 @@ pub(crate) struct ProblemObjective {
     pub(crate) sense: Sense,
     /// The line as written: the sense's word and the expression's text.
     pub(crate) line: Arc<str>,
+    /// The expression's source text alone, as the second output recorded
+    /// it in the line (`reify_eval_source::objective_text`).
+    pub(crate) text: Arc<str>,
     /// Whether the instance's declarer wrote it in the instance's braces,
     /// so that its writer is the declarer.
     pub(crate) in_braces: bool,

@@ -17,6 +17,7 @@ fn compiled_type_alias_fields_exist() {
     let dummy_span = SourceSpan::new(0, 0);
     let hash = ContentHash::of_str("Stress");
     let alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Stress".to_string(),
         resolved_type: Some(Type::Scalar {
             dimension: reify_core::DimensionVector::LENGTH,

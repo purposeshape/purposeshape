@@ -21,7 +21,7 @@ corrected.
 
 ## 1. The three severities
 
-`reify_core::Severity` (`crates/reify-core/src/diagnostics.rs:98-105`) has
+`reify_core::Severity` (`crates/reify-core/src/diagnostics.rs`) has
 exactly three variants. There is no `Debug` variant and none is planned.
 
 | Severity | Rule | Exit-code effect |
@@ -61,13 +61,11 @@ builds, defeating a backstop whose whole point is graceful loudness.
 
 ### `Info` — the debug tier
 
-`Severity::Info` **is** the "debug" tier. This is not a choice made here; it is
-the layering landed for #5196 and stated at
-`crates/reify-core/src/diagnostics.rs` (`DiagnosticCode::HexWedgeForceTet`'s doc):
-
-> The PRD "debug" tier is realized as `Severity::Info` because
-> `reify_core::Severity` has no `Debug` variant; adding one would require
-> cross-cutting changes well outside this task's scope.
+`Severity::Info` **is** the PRD's "debug" tier. It is realized as `Info`
+because `reify_core::Severity` has no `Debug` variant, and adding a fourth
+variant would be a cross-cutting change to every consumer of `Severity`, far
+outside any one diagnostic's emission site. This layering landed with #5196;
+this section is the one place its rationale is written down.
 
 Two landed consequences worth knowing before you pick `Info`:
 
@@ -82,10 +80,11 @@ Two landed consequences worth knowing before you pick `Info`:
   emission; the code is a property of the *condition* and does not change when
   severity does.
 
-Per-code severity choices belong in the `DiagnosticCode` variant's own
-doc-comment (every variant carries an `Origin:` block and a `Severity:` line
-where it is non-obvious), not in this note. #5196 owns the persistent-naming
-de-noise pass; this note owns the written policy.
+A code's severity is set at its emitter, where the diagnostic is built; it is
+not derived from the code, and this note does not set it. The `<Severity>` word
+of the variant's one-line doc (see the `DiagnosticCode` type doc) summarises
+the severity its emitters use. The persistent-naming de-noise pass landed with
+#5196; this note owns the written policy.
 
 ---
 
@@ -107,10 +106,9 @@ sites. Coding an `Info` is welcome, not required.
 ### How to attach one
 
 1. Add a PascalCase variant to `enum DiagnosticCode`
-   (`crates/reify-core/src/diagnostics.rs:156`), with the doc-comment shape its
-   neighbours use: an `Origin:` line naming the emitting function, the task /
-   PRD cite, when it is emitted, and — where non-obvious — a `Severity:` line.
-   The enum is `#[non_exhaustive]`, so adding a variant is additive.
+   (`crates/reify-core/src/diagnostics.rs`), following the convention stated
+   in the `DiagnosticCode` type doc. The enum is `#[non_exhaustive]`, so adding
+   a variant is additive.
 2. Attach it at the construction site with `Diagnostic::with_code`, which
    chains off `Diagnostic::error` or `Diagnostic::warning` (all three are
    inherent methods on `Diagnostic` in the same file).

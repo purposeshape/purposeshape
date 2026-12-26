@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 12226: --confirm-failed names the recorded ids
 # it cleared, in a structured outcome record beside its stdout answer, and
 # refuses (exit 64) when a red detect run recorded no test ids.

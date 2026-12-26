@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 10372 (tests/infra/run-all-member-tmpdir-lib.sh:
 # run_all.sh runs every member with a private, leased TMPDIR removed when the
 # member exits, and reaps stale ones at run start).

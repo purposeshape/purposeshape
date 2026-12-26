@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# run-all-bucket: intra-run-serial
+# test_live_refs_namespace.sh (task #10228) enters mount namespaces with
+# /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
+# starts; the canonical-build-path PRD §6 classifies such members intra-run-serial.
+#
 # Infrastructure test for task 10228 (scripts/lib_live_refs.sh sees processes
 # that reach a lane through another mount namespace; canonical-build-path PRD
 # decision 16 / C11).

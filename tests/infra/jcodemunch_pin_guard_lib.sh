@@ -4,13 +4,21 @@
 #
 # scripts/lib_jcodemunch_pin.sh is the ONE definition site for the triple —
 # wheel pin, interpreter, identity lever (#6454/#6548). Two suites guard it:
-# tests/infra/test_with_jcodemunch_serve.sh (δ, plus α's two mirrored consts)
-# and tests/infra/test_jcodemunch_index_reify.sh (β). Each keeps its OWN argv
+# tests/infra/test_lib_jcodemunch_pin.sh (the lib's own load contract, δ's
+# agreement with it, and α's two mirrored consts) and
+# tests/infra/test_jcodemunch_index_reify.sh (β). Each keeps its OWN argv
 # harness, because reading a CONSTRUCTED --dry-run argv means running that
 # suite's own SUT and centralising it would make either `pool` suite execute a
-# second one. Everything BELOW reads only the lib and one caller-supplied path,
-# so it has no such tie — and a change whose whole subject is single-definition
-# site has no business shipping its guard as a copy-paste pair.
+# second one. Every GUARD function below reads only the lib and one
+# caller-supplied path, so it has no such tie — and a change whose whole subject
+# is single-definition site has no business shipping its guard as a copy-paste
+# pair.
+#
+# THREE MEMBERS SOURCE IT: those two, and tests/infra/test_with_jcodemunch_serve.sh
+# (δ's wrapper contract), which uses only the SHARED SUITE HELPERS at the end of
+# this file. Each sourcing suite, in its MAIN shell, declares `_TMPDIRS=()`,
+# installs `trap cleanup EXIT`, creates `_RUN_ROOT` and appends it to _TMPDIRS;
+# the helpers read that state and own none of it.
 #
 # FUNCTIONS (defined when sourced):
 #   jc_lib_pin_requirement            -> the FULL requirement string, jcodemunch-mcp==<n>.<n>.<n>
@@ -28,6 +36,17 @@
 #   jc_guard_is_registered <path> [hint...]
 #                                     -> 0 iff <path> is a registered verify-pipeline artifact
 #
+# SHARED SUITE HELPERS (defined when sourced; they read the consumer's state):
+#   cleanup                           -> removes every dir in the consumer's _TMPDIRS
+#   mk_tmpdir                         -> a fresh fixture dir under $_RUN_ROOT, on stdout
+#   require_nonempty <label> <value>  -> 0 iff <value> is non-empty
+#   pick_free_port                    -> a loopback port nothing listens on right now
+#   port_is_free <port>               -> 0 iff a connect to <port> is REFUSED
+#   argv_has_in_order <haystack> <needle>...
+#                                     -> 0 iff every needle appears, in order
+#   argv_lacks <haystack> <needle>... -> 0 iff no needle appears (empty haystack refused)
+#   dry_argv <sut> [args...]          -> <sut> --dry-run [args...], stdout+stderr, raw
+#
 # THE TWO PIN ACCESSORS ARE NAMED FOR WHAT THEY RETURN, and that is not
 # cosmetic: this lib replaces a `jc_pin_lib` that returned the BARE version in
 # one suite and the FULL requirement string in the other — one name, two
@@ -36,7 +55,7 @@
 #
 # Sourced, never executed, and deliberately carries no `set -euo pipefail`:
 # setting shell options here would impose them on the sourcing suite. Nothing is
-# printed at load.
+# printed, created or trapped at load.
 
 _JC_GUARD_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _JC_REPO_ROOT="$(cd "$_JC_GUARD_LIB_DIR/../.." && pwd)"
@@ -45,9 +64,9 @@ JC_PIN_LIB_FILE="$_JC_REPO_ROOT/scripts/lib_jcodemunch_pin.sh"
 # Each extractor is ONE awk with an `exit` and no pipeline — a `… | head -n1`
 # would be an early-closing consumer under `set -euo pipefail`. Each emits
 # NOTHING when it does not match, so a renamed file or a reshaped literal fails
-# loudly through jc_guard_value_agrees below (or the caller's own
-# require_nonempty) instead of comparing "" with "" and reporting that every
-# site agrees.
+# loudly through jc_guard_value_agrees below (or the caller's require_nonempty
+# check, a shared suite helper) instead of comparing "" with "" and reporting
+# that every site agrees.
 jc_lib_pin_requirement() {
     [ -f "$JC_PIN_LIB_FILE" ] || return 0
     awk '/^JC_PIN=/ { sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit }' "$JC_PIN_LIB_FILE"
@@ -165,7 +184,7 @@ jc_guard_sources_the_lib() {
 #
 # jc_guard_argv_uses_the_lib <sut> — the SYMMETRIC COUNTERPART, for the two
 # consumers that CAN source the lib, of the b2_alpha_consts_reach_the_argv leg
-# δ's suite runs against α.
+# tests/infra/test_lib_jcodemunch_pin.sh runs against α.
 #
 # WHY NOTHING ELSE COVERS IT. jc_guard_defines_no_triple proves the consumer
 # does not DECLARE the three; jc_guard_sources_the_lib proves a `source` line
@@ -334,4 +353,162 @@ jc_guard_is_registered() {
                "$rc" "$path" "$out" >&2
            return 1 ;;
     esac
+}
+
+# -- SHARED SUITE HELPERS ----------------------------------------------------
+#
+# The fixture and argv helpers all three sourcing members use, defined once so
+# that no member reaches into another for them and none redefines them.
+#
+# CONSUMER CONTRACT. Defining these runs nothing, so the lib stays inert at
+# load. The sourcing suite owns the state they read and sets it up in its MAIN
+# shell, never in a subshell, where an assignment is discarded on exit:
+#   _TMPDIRS=()
+#   trap cleanup EXIT
+#   _RUN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/<suite>-root-XXXXXX")"
+#   _TMPDIRS+=("$_RUN_ROOT")
+# A suite with more to tear down re-installs its EXIT trap to run its own
+# reapers and then cleanup. It never redefines cleanup.
+
+# cleanup — remove every directory the suite registered in _TMPDIRS. The target
+# of the suite's EXIT trap.
+cleanup() {
+    local d
+    for d in ${_TMPDIRS+"${_TMPDIRS[@]}"}; do
+        [ -n "$d" ] && rm -rf "$d"
+    done
+}
+
+# mk_tmpdir — a fixture dir under $_RUN_ROOT, echoed on stdout.
+#
+# SUBSHELL-SAFE BY CONSTRUCTION, and that is the whole reason it nests under
+# $_RUN_ROOT rather than appending to _TMPDIRS itself. Every call site reads
+# `X="$(mk_tmpdir)"`, so this body runs in a command-substitution SUBSHELL, and
+# a `_TMPDIRS+=("$d")` performed here would be silently DISCARDED when that
+# subshell exits — leaking every fixture dir a suite ever mints. (Measured: a
+# suite of exactly that shape had left 1476 dirs in /tmp on one host.)
+# Anchoring cleanup on the one root means the caller's existing `rm -rf`
+# reclaims everything in one shot — the same reasoning test_helpers.sh's
+# make_isolated_lane documents.
+#
+# A suite that never created _RUN_ROOT is refused by name here. Under `set -u`
+# it would otherwise die on an unbound variable inside `$(…)`, which names
+# nothing.
+mk_tmpdir() {
+    [ -d "${_RUN_ROOT:-}" ] || { printf 'mk_tmpdir: _RUN_ROOT is not a directory — the sourcing suite must create it and register it in _TMPDIRS in its MAIN shell\n' >&2; return 1; }
+    mktemp -d "$_RUN_ROOT/fixture-XXXXXX"
+}
+
+# require_nonempty <label> <value> — refuse to run a substring assertion whose
+# needle is empty. An empty needle matches EVERYTHING, so a fixture that failed
+# to produce a value would otherwise turn every downstream assertion into a
+# guaranteed pass. Returns 1, with the reason on stderr.
+require_nonempty() {
+    local label="$1" value="$2"
+    if [ -z "$value" ]; then
+        echo "ERROR: empty $label — a substring assertion on it would pass vacuously" >&2
+        return 1
+    fi
+    return 0
+}
+
+# pick_free_port — a port nothing is listening on RIGHT NOW.
+#
+# Binds an ephemeral port, reads it back, and releases it. Inherently racy in
+# the abstract — another process can claim it in the window — so a caller must
+# not treat the port as reserved. δ's suite can rely on it because the wrapper's
+# readiness probe is an IDENTITY check rather than a liveness check (see
+# scripts/with-jcodemunch-serve.sh's header): a squatter that grabbed the port
+# cannot answer `initialize` as jcodemunch-mcp, so it surfaces as
+# E_JC_SERVE_NOT_READY rather than as a silent wrong-endpoint pass.
+pick_free_port() {
+    python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+}
+
+# port_is_free <port> — the suite's own probe, deliberately NOT the SUT's.
+# A shared implementation could agree with the script while both were wrong.
+#
+# A REFUSED connect is the only evidence of a free port. On loopback a closed
+# port refuses at once, so a connect that merely times out is a listener whose
+# accept queue is full (or a starved probe), and any other failure is no evidence
+# either way: all of them answer "not free". Only ConnectionRefusedError is
+# "free".
+port_is_free() {
+    local port="$1"
+    ! python3 - "$port" <<'PY'
+import socket, sys
+s = socket.socket()
+s.settimeout(0.5)
+free = False
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1])))
+except ConnectionRefusedError:
+    free = True
+except Exception:
+    pass
+finally:
+    s.close()
+# Exit 1 is "free" because the shell function negates this command.
+sys.exit(1 if free else 0)
+PY
+}
+
+# argv_has_in_order <haystack> <needle>... — every needle appears, in this
+# order, in the haystack. Order matters here because argv IS ordered: a
+# `--port` that lands before `serve`, or an `env` prefix that lands after the
+# binary, is a different command with different behaviour even though every
+# individual substring is present.
+argv_has_in_order() {
+    local hay="$1"; shift
+    local rest="$hay" needle
+    require_nonempty "argv haystack" "$hay" || return 1
+    for needle in "$@"; do
+        require_nonempty "argv needle" "$needle" || return 1
+        case "$rest" in
+            *"$needle"*)
+                # Consume up to and including this needle so the NEXT needle is
+                # searched only in what follows.
+                rest="${rest#*"$needle"}" ;;
+            *)
+                printf '%s\n' "argv is missing '$needle' (or it appears out of order)" "  argv: $hay"
+                return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# argv_lacks <haystack> <needle>... — no needle appears anywhere in the
+# haystack. An EMPTY haystack is refused rather than reported as lacking
+# everything, so a SUT that stopped emitting its argv cannot pass a ban
+# vacuously.
+argv_lacks() {
+    local hay="$1"; shift
+    local needle
+    require_nonempty "argv haystack" "$hay" || return 1
+    for needle in "$@"; do
+        require_nonempty "argv needle" "$needle" || return 1
+        case "$hay" in
+            *"$needle"*)
+                printf '%s\n' "argv unexpectedly contains '$needle'" "  argv: $hay"
+                return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# dry_argv <sut> [args...] — <sut>'s `--dry-run` output for [args...], stdout
+# and stderr combined, returned RAW with the SUT's own prefix (δ's
+# `with-jcodemunch-serve: `) left intact. The argv assertions are substring
+# tests, and stripping the prefix would need a second parser that could drift
+# from the SUT's output shape. The SUT is an explicit argument, never a global
+# the sourcing suite defines, which is what keeps this lib SUT-agnostic.
+dry_argv() {
+    local sut="$1"; shift
+    "$sut" --dry-run "$@" 2>&1
 }

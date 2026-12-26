@@ -16,7 +16,8 @@ use reify_compiler::*;
 use reify_core::*;
 use reify_ir::{Satisfaction, Value};
 use reify_test_support::{
-    bootstrap_check_source_with_stdlib, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
+    bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib, make_simple_engine,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -2564,6 +2565,44 @@ structure def GeomProbe {
          zero Error diagnostics (both type names must resolve cleanly); got: {:?}",
         errors
     );
+}
+
+/// ι: every datum-referencing callout family accepts a datum-lattice value at
+/// `datum_refs`, which is what datum-anchored zones read back. DatumRef aliases
+/// Geometry, so this pins that a Geometry value floor (#8101) keeps lattice
+/// datums legal at DatumRef slots.
+#[test]
+fn datum_refs_accepts_lattice_datums_across_callout_families() {
+    for (family, datum) in [
+        (
+            "Position",
+            "axis_through(point3(0mm, 0mm, 0mm), point3(0mm, 0mm, 10mm))",
+        ),
+        ("Perpendicularity", "plane_xy(0mm)"),
+        ("CircularRunout", "axis_z(point3(0mm, 0mm, 0mm))"),
+        (
+            "ProfileOfSurfaceRelated",
+            "frame_at(point3(0mm, 0mm, 0mm), dir(1, 0, 0), dir(0, 0, 1))",
+        ),
+    ] {
+        let source = format!(
+            "structure def DatumProbe {{\n    \
+             let part = cylinder(5mm, 10mm)\n    \
+             let callout = {family}(tolerance_value: 0.1mm, feature: part, datum_refs: {datum})\n\
+             }}\n"
+        );
+        let module = bootstrap_compile_source_with_stdlib(&source);
+        let errors: Vec<_> = module
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{family} must accept the lattice datum `{datum}` at datum_refs with zero \
+             Error diagnostics; got: {errors:?}"
+        );
+    }
 }
 
 // ─── η/4480 step-07: Conforms.actual param + explicit-binding capture (prelude) ──

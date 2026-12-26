@@ -9,10 +9,14 @@ implementing).
 
 **Rungs 0–3 delivered (2026-06-15):** α/4474 · β/4475 · γ/4476 · δ/4477 · ε/4478 · ζ/4479 ·
 η/4480 · **θ/4481** (critical leaf) all done. §9 boundary-test matrix gated as one CI suite
-(`crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs`: B4 regression + B5 oracle cross-check +
+(`crates/reify-cli/tests/harness_cli_gdt/cli_gdt_integration_gate.rs`: B4 regression + B5 oracle cross-check +
 B9 pass-weave); engine-integration-norm §3.11 entry committed (cites §3.8, DFM walk, 4408
-landed first). Remaining rungs: ι (datum-anchored zones, dep 4382/4385 pending) · κ (DRF
-diagnostics, dep 4388 pending).
+landed first). **ι/4482 delivered (2026-12-15):** zones anchor to projected datums through
+the Axis form `line_segment(axis, start, end)`, the one datum→wire bridge into γ's unchanged
+constructors. Example `examples/tolerancing/datum_anchored_position_zone.ri`, gated by
+`crates/reify-cli/tests/harness_cli_gdt/cli_datum_anchored_zones.rs` (CLI) and
+`crates/reify-eval/tests/harness_geometry/datum_anchored_zone_e2e.rs` (numeric oracles).
+Remaining rung: κ (DRF diagnostics, dep 4388 pending).
 
 ## 1. Goal
 
@@ -123,7 +127,7 @@ deviation is B-rep-sampled). Per-instance `.ri` constraint enforcement (general 
 | Other PRD / task | Direction | Seam mechanism | Owner | Status |
 |---|---|---|---|---|
 | #4269 (zone-REGION task) | absorbs | zone-region construction scope | **this PRD** (γ+δ) | decompose closes 4269 cancelled-superseded citing γ/δ |
-| `geometric-relations.md` (4382/4385) | consumes | typed datums + feature→datum projections for ι/κ | **geometric-relations** | dep edges ι←4382,4385 (pending) |
+| `geometric-relations.md` (4382/4385) | consumes | typed datums + feature→datum projections for ι/κ | **geometric-relations** | dep edges ι←4382,4385 (done; ι delivered) |
 | `geometric-relations.md` (4388) | consumes | DOF ledger for DRF-arrest diagnosis (κ) | **geometric-relations** | dep edge κ←4388 (pending) |
 | `process-dfm-overhang-draft.md` (4408/4410) | sibling pattern | check-time measure-pass shape; each pass owns its OWN engine-integration-norm §3 entry | each PRD its own | **θ landed second** — §3.11 (GD&T conformance walk) authored by θ/4481, cross-references §3.8 (DFM walk, 4408 landed first); engine-integration-norm §11 cross-PRD row added |
 | `gdt-measured-feature-import.md` (stub, companion) | produces | `Conforms.actual` (η) is the import PRD's consumer; #4290 named as its substrate | **stub PRD** (future) | bookmark task filed deferred |
@@ -240,13 +244,23 @@ Intra-batch deps by letter; out-of-batch by ID. All tasks `grammar_confirmed=tru
 - **θ — Integration gate + norm entry** (**critical leaf**). Full §9 matrix as one CI suite
   (incl. B4 regression, B5 boolean-oracle cross-check, B9 weave); authors the GD&T pass's
   engine-integration-norm §3.11 entry (citing §3.8, 4408/DFM walk, which landed first); PRD/doc
-  reconcile. **Signal: DELIVERED (2026-06-15)** — `crates/reify-cli/tests/harness_cli/cli_gdt_integration_gate.rs`
+  reconcile. **Signal: DELIVERED (2026-06-15)** — `crates/reify-cli/tests/harness_cli_gdt/cli_gdt_integration_gate.rs`
   green in CI (B4/B5/B9 direct; B1–B3/B6–B8 mapped); §3.11 entry committed and cross-referenced
   to §3.8. Task θ/4481 done. Deps: γ, δ, ε, η.
 - **ι — Datum-anchored zones**. Position/orientation/runout zones anchored to projected datum
   axis/plane (consumes 4385 projections + 4382 Direction); `datum_refs` accepts lattice
   datums. **Signal:** e2e datum-anchored position-zone example green in CI. Deps: γ, η,
-  **4382, 4385** (out-of-batch, pending).
+  **4382, 4385** (out-of-batch, done). **Signal: DELIVERED (2026-12-15)** — task ι/4482.
+  `line_segment(axis, start, end)` builds the straight wire between two signed basic distances
+  along a datum axis, and γ's `zone_cylinder`/`zone_annulus` consume it unchanged (no
+  datum-taking zone constructor). `examples/tolerancing/datum_anchored_position_zone.ri`
+  anchors a position zone, a runout annulus and a perpendicularity zone on datums A (a journal
+  axis) and B (its shoulder plane), and prints `pilot_in_position = true`. It is gated by
+  `crates/reify-cli/tests/harness_cli_gdt/cli_datum_anchored_zones.rs`; volumes, centroids on the
+  datum and containment both ways are in
+  `crates/reify-eval/tests/harness_geometry/datum_anchored_zone_e2e.rs`. `datum_refs` accepting
+  lattice datums is pinned per callout family in
+  `crates/reify-compiler/tests/harness_statement_semantics/tolerancing_tests.rs` (§11 Q7).
 - **κ — DRF ordering + DOF-arrest diagnostics**. Ordered primary/secondary/tertiary refs;
   per-characteristic DOF-arrest completeness check consuming 4388's ledger; diagnostic for
   incomplete/redundant DRFs. **Signal:** DRF-incompleteness fixture emits the diagnostic in
@@ -278,3 +292,10 @@ C1-invariant `engine_constraints.rs:42-125`; neutral-scope defaults `functions.r
    nor depends on it.
 6. **Zone-constructor ergonomics** (callout-struct-aware sugar once struct-arg lowering into
    geometry fns is verified substrate): revisit after θ.
+7. **Typed `DatumRef`** (recorded by ι): `datum_refs` stays the `Type::Geometry` alias. A
+   lattice datum (Axis / Plane / Point3 / Frame / Direction) passes because a Geometry ctor
+   field accepts any argument (known limitation #8101), and ι pins that acceptance per callout
+   family so a future Geometry value floor cannot silently reject it. Projections read off
+   `callout.datum_refs` are limited to the Geometry-receiver arm (`.axis`/`.plane`/`.point`/
+   `.dir`); read `.normal`/`.origin` off the let-bound datum. Typing `DatumRef` as the datum
+   lattice is follow-up scope, owned by #11653.

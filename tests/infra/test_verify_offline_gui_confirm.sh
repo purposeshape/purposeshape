@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 12227: the offline deep lane records the ids of
 # the gui vitest step's failing tests (and its exit when it names none), so its
 # --confirm-failed can rerun them by module or refuse by name.

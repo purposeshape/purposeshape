@@ -106,7 +106,7 @@ pub use member_kind::{MemberKind, is_geometry_type};
 pub use precision::PrecisionLength;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
-    Visibility,
+    Visibility, objective_text,
 };
 pub use names::Names;
 pub use objective::{Sense, WrittenObjective};

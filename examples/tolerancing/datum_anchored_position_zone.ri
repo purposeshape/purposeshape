@@ -1,0 +1,53 @@
+module datum_anchored_position_zone
+
+import std.tolerancing
+
+// datum_anchored_position_zone.ri — GD&T zones anchored on projected datums
+// (zones ι, docs/prds/v0_6/gdt-geometric-zones-and-containment.md).
+//
+// A stepped shaft: datum A is the journal's axis, datum B its shoulder face.
+// The pilot is made 0.02mm off datum A. `line_segment(datum, start, end)`
+// turns a datum axis into the wire a zone is swept along, between basic
+// distances along the datum.
+//
+// `reify eval` must exit 0 with no Error diagnostics and print
+//   pilot_in_position = true
+//   datum_a, position_zone, runout_zone, perpendicularity_zone
+// with `pos`'s datum_refs holding datum A's axis.
+
+structure def DatumAnchoredPositionZone {
+    let journal = translate(cylinder(10mm, 40mm), 20mm, 10mm, 0mm)
+    let pilot   = translate(cylinder(5mm, 15mm), 20.02mm, 10mm, 40mm)
+    let shaft   = union(journal, pilot)
+
+    let datum_a : Axis  = journal.axis
+    let datum_b : Plane = single(faces_by_normal(journal, dir(0, 0, 1), 1deg)).plane
+
+    // Ø0.1 position of the pilot relative to A, over the pilot's 40..55mm span.
+    let pos = Position(
+        tolerance_value: 0.1mm,
+        feature: pilot,
+        datum_refs: datum_a,
+        material_condition: MaterialCondition.RFS
+    )
+    let position_zone = zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)
+    let pilot_mid = pilot.axis.origin + pilot.axis.dir * 7.5mm
+    let pilot_in_position = contains(position_zone, pilot_mid)
+
+    // Circular runout of the pilot about A.
+    let runout = CircularRunout(tolerance_value: 0.05mm, feature: pilot, datum_refs: datum_a)
+    let runout_zone = zone_annulus(line_segment(datum_a, 40mm, 55mm), 5mm, runout.tolerance_value, 15mm)
+
+    // Ø0.05 perpendicularity of the pilot's axis to B.
+    let perp = Perpendicularity(
+        tolerance_value: 0.05mm,
+        feature: pilot,
+        datum_refs: datum_b,
+        zone_shape: ZoneShape.Cylindrical
+    )
+    let o = pilot.axis.origin
+    let perpendicularity_zone = zone_cylinder(
+        line_segment(axis_through(o, o + datum_b.normal * 1mm), 0mm, 15mm),
+        perp.tolerance_value
+    )
+}

@@ -14,7 +14,9 @@
 #      This is the only full cold build — lane clones are reflinked from it. It runs
 #      through the tree's canonical-build-path primitive, so the base is built under
 #      the host's cache policy (canonical-build-path PRD decision 9).
-#   2. Refresh the gen-dir base (initialize <mount>/base/target):
+#   2. Refresh the gen-dir base (initialize <mount>/base/target), which writes
+#      the gen's build-config stamp <base>.gen.<N>.buildconfig (RUSTFLAGS and
+#      INVOCATION) before its swap:
 #        scripts/refresh-warm-base.sh --landed-commit <HEAD> \
 #          --rustflags "$RUSTFLAGS" --invocation "$INVOCATION" \
 #          <merge-verify>/target <mount>/base/target
@@ -67,8 +69,10 @@
 #                       refresh's anti-WIP checks only: the gen is stamped with the
 #                       built-at commit refresh resolves from dark-factory's on-disk
 #                       pin, else SHA
-#   --rustflags VALUE   RUSTFLAGS stamp for the base (default: ${RUSTFLAGS:-})
-#   --invocation FP     Invocation fingerprint stamp (default: '')
+#   --rustflags VALUE   RUSTFLAGS recorded in the gen's build-config stamp
+#                       (default: ${RUSTFLAGS:-})
+#   --invocation FP     Invocation fingerprint recorded in the gen's build-config
+#                       stamp (default: '')
 #   -h, --help          Print this message and exit.
 #
 # Stdout:  empty — all diagnostics on stderr (matches refresh-warm-base.sh +
@@ -141,8 +145,8 @@ Usage: $(basename "$0") [OPTIONS]
                         anti-WIP checks only: the gen is stamped with the built-at
                         commit refresh-warm-base.sh resolves from dark-factory's
                         on-disk pin, else SHA
-    --rustflags VALUE   RUSTFLAGS stamp (default: \${RUSTFLAGS:-})
-    --invocation FP     Invocation fingerprint stamp (default: '')
+    --rustflags VALUE   RUSTFLAGS for the gen's build-config stamp (default: \${RUSTFLAGS:-})
+    --invocation FP     Invocation fingerprint for the gen's build-config stamp (default: '')
     -h, --help          Print this message and exit.
 
   Stdout:  empty (exit code is the signal).
@@ -222,9 +226,10 @@ fi
 # ── export effective RUSTFLAGS once for all downstream consumers ───────────────
 # Three consumers must agree on one effective RUSTFLAGS value:
 #   1. The cold build (bash -c "$BUILD_CMD") — compiles the base.
-#   2. refresh-warm-base.sh --rustflags arg — stamps <base>.rustflags.
-#   3. warm-lane-preflight.sh Check 5 — compares the stamp against its OWN
-#      process ${RUSTFLAGS:-} (it has no --rustflags flag).
+#   2. refresh-warm-base.sh --rustflags arg — records it as the RUSTFLAGS= line
+#      of the gen's build-config stamp <base>.gen.<N>.buildconfig.
+#   3. warm-lane-preflight.sh Check 5 — compares that stamp's RUSTFLAGS against
+#      its OWN process ${RUSTFLAGS:-} (it has no --rustflags flag).
 # Without this export, when --rustflags differs from the ambient env, the build
 # inherits the ambient value (false provenance) and preflight's Check 5 reads
 # ambient != stamp → non-zero even on a correctly seeded base (inv.9 / D4).

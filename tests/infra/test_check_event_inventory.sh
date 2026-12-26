@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Tests for scripts/check_event_inventory.sh.
 # Verifies: existence, executability, smoke run exits 0 (no orphans),
 # synthetic-orphan detection (orphan name in stderr, exit 0 in warning mode),

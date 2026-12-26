@@ -135,3 +135,15 @@ From `plans/review-all-program-reify-20261012.md §Resolved decisions — retro-
 ## T15 re-derivation amendment (2026-10-30)
 
 This follows the PRD's "T15 re-derivation after #7312" (task #9566). #7312 (`10eb8ca95b`) made `reduce_constraint_rank` rank-preserving. T15's target therefore became the KKT value τ = [−20.72, 8.85875] N (G6 bullet above). T14's before-image moved, but its target did not. Both fixture rows were re-measured at `ec9e47f729`, and ρ's `tree-module` binding is amended in both twins. No delivered check changed: it is still `struct MechanismTree` present. So #8845's `metadata.delivered_checks` is untouched, and its `user_observable_signal` carries the new values.
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `ratchet-member-registered` (#8828): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_kinematics_typed_dispatch_ratchet.sh`; pattern now `test_kinematics_typed_dispatch_ratchet|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `ratchet-member-registered` (#8828): paths now `tests/infra/test_kinematics_typed_dispatch_ratchet.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.

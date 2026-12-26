@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_slot_holder_handshake_lib.sh
 #
 # Deterministic unit tests for tests/infra/slot_holder_handshake_lib.sh — the

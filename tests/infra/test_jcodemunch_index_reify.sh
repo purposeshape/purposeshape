@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure tests for the single `watch --once` index primitive
 # scripts/jcodemunch-index-reify.sh (task 6107, β).
 #
@@ -36,13 +37,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
 
-# The SUT-AGNOSTIC half of the invocation-triple guard, shared with δ's suite
-# (tests/infra/test_with_jcodemunch_serve.sh): the lib-value extractors, the
-# positional argv parse, the value comparator, the per-consumer
+# The SUT-AGNOSTIC half of the invocation-triple guard, shared with
+# tests/infra/test_lib_jcodemunch_pin.sh (δ's and α's halves): the lib-value
+# extractors, the positional argv parse, the value comparator, the per-consumer
 # structural/refusal guards and the map-registration oracle. It defines
 # JC_PIN_LIB_FILE. Each suite keeps its OWN argv PRODUCTION, since constructing
 # a --dry-run argv means running that suite's own SUT; everything downstream of
-# that string has no such tie and lives in the shared lib.
+# that string has no such tie and lives in the shared lib. The same lib supplies
+# the shared suite helpers this file uses (cleanup, mk_tmpdir, require_nonempty,
+# argv_lacks), which tests/infra/test_with_jcodemunch_serve.sh sources it for too.
 [ -f "$SCRIPT_DIR/jcodemunch_pin_guard_lib.sh" ] || { echo "ERROR: jcodemunch_pin_guard_lib.sh not found at $SCRIPT_DIR/jcodemunch_pin_guard_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/jcodemunch_pin_guard_lib.sh
 source "$SCRIPT_DIR/jcodemunch_pin_guard_lib.sh"
@@ -59,12 +62,6 @@ CANONICAL_REPO_ID="local/reify-4ae45bbd"
 SUCCESS_MARKER="INDEX-OK"
 
 _TMPDIRS=()
-cleanup() {
-    local d
-    for d in ${_TMPDIRS+"${_TMPDIRS[@]}"}; do
-        [ -n "$d" ] && rm -rf "$d"
-    done
-}
 trap cleanup EXIT
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/jc-index-reify-scratch-XXXXXX")"
@@ -74,22 +71,6 @@ _TMPDIRS+=("$SCRATCH")
 # Registered in _TMPDIRS here, in the MAIN shell, exactly once.
 _RUN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jc-index-reify-root-XXXXXX")"
 _TMPDIRS+=("$_RUN_ROOT")
-
-# mk_tmpdir — a fixture dir, echoed on stdout.
-#
-# SUBSHELL-SAFE BY CONSTRUCTION, and that is the whole reason it nests under
-# $_RUN_ROOT rather than appending to _TMPDIRS itself. Every call site reads
-# `X="$(mk_tmpdir)"`, so this body runs in a command-substitution SUBSHELL, and
-# a `_TMPDIRS+=("$d")` performed here would be silently DISCARDED when that
-# subshell exits — leaking every fixture dir this suite ever mints (measured:
-# 1476 leaked `jc-index-reify-*` dirs on this host before this fix; see
-# test_with_jcodemunch_serve.sh's mk_tmpdir for the sibling fix this mirrors).
-# Anchoring cleanup on the one root means the existing `rm -rf` reclaims
-# everything in one shot — the same reasoning test_helpers.sh's
-# make_isolated_lane documents.
-mk_tmpdir() {
-    mktemp -d "$_RUN_ROOT/fixture-XXXXXX"
-}
 
 # jc_field <field> [args...] — the value of a `<field>` line from one run of the
 # script. The script's exit status is deliberately IGNORED: identity is printed
@@ -281,18 +262,18 @@ with_ld_poison() {
     return "$rc"
 }
 
-# require_nonempty <label> <value> — the anti-vacuity guard every substring
-# assertion below runs FIRST.
+# require_nonempty <label> <value> (shared, from the guard lib) is the
+# anti-vacuity guard every substring assertion below runs FIRST.
 #
 # `grep -qF -- ""` matches EVERY line, so an expected substring that arrives
 # EMPTY does not fail — it silently degrades its assertion to "the command ran",
 # and the test keeps reporting PASS while checking nothing.
 #
-# Same discipline the argv checkers already apply (argv_lacks / argv_word_absent
-# both refuse an empty argv rather than pass vacuously): a dead instrument must
-# fail loudly, never read green.
+# Same discipline the argv checkers already apply (the shared argv_lacks and
+# this suite's argv_word_absent both refuse an empty argv rather than pass
+# vacuously): a dead instrument must fail loudly, never read green.
 #
-# WHAT THIS DOES NOT COVER, measured rather than assumed. It catches a want that
+# WHAT IT DOES NOT COVER, measured rather than assumed. It catches a want that
 # is empty IN FULL. It cannot catch a want built as a literal prefix PLUS a
 # substitution — "repo=local/$(recompute_repo_name …)" stays non-empty as
 # "repo=local/" even when the substitution yields nothing, and the script prints
@@ -302,14 +283,6 @@ with_ld_poison() {
 # why Test 14 hoists SEAM_SLUG into its fixture FAIL arm instead of inlining it.
 # It is the only call site of that shape today (checked: it is the only expect_*
 # call embedding a command substitution).
-require_nonempty() {
-    if [ -z "$2" ]; then
-        printf 'the expected %s is EMPTY — the assertion would be vacuous (an empty substring matches everything)\n' \
-            "$1" >&2
-        return 1
-    fi
-    return 0
-}
 
 # expect_refusal <marker> [args...] — the script must exit NON-ZERO, carry
 # <marker> on STDERR, and print NO success summary. All three together: an
@@ -516,23 +489,14 @@ argv_has() {
     esac
 }
 
-# The two BAN checkers below must refuse an EMPTY argv rather than pass on it.
-# A negative assertion over nothing is satisfied by nothing: without this, a
-# --dry-run that stopped emitting an exec line at all would leave both bans
-# reporting green forever — the dead-instrument shape this suite exists to
-# avoid. (check_dry_run_shape also catches that, but a guard that depends on a
-# sibling assert to not be vacuous is one refactor away from being vacuous.)
-argv_lacks() {
-    local argv; argv="$(dry_run_argv "$1")"
-    if [ -z "$argv" ]; then
-        printf 'no exec line to check the %s ban against (the assertion would be vacuous)\n' "$2" >&2
-        return 1
-    fi
-    case "$argv" in
-        *"$2"*) printf 'constructed argv CONTAINS the banned %s:\n  %s\n' "$2" "$argv" >&2; return 1 ;;
-        *) return 0 ;;
-    esac
-}
+# The two BAN checkers must refuse an EMPTY argv rather than pass on it: the
+# shared argv_lacks <argv> <needle>... (guard lib), called over
+# `$(dry_run_argv <root>)`, and argv_word_absent below. A negative assertion over
+# nothing is satisfied by nothing: without this, a --dry-run that stopped
+# emitting an exec line at all would leave both bans reporting green forever —
+# the dead-instrument shape this suite exists to avoid. (check_dry_run_shape
+# also catches that, but a guard that depends on a sibling assert to not be
+# vacuous is one refactor away from being vacuous.)
 
 # argv_word_absent <root> <word> — no argv WORD equals <word>. Word-wise, not
 # substring: the fixture root is a /tmp/jc-index-reify-XXXXXX path that
@@ -559,25 +523,26 @@ argv_word_absent() {
 # β's half of the cross-site check. The invocation triple — wheel pin,
 # interpreter, identity lever — has ONE definition site,
 # scripts/lib_jcodemunch_pin.sh, and β SOURCES it rather than carrying its own
-# copies. The sibling suite tests/infra/test_with_jcodemunch_serve.sh owns δ's
+# copies. The sibling suite tests/infra/test_lib_jcodemunch_pin.sh owns δ's
 # and α's halves; each suite cross-checks against its OWN SUT's constructed
 # argv, so neither has to execute the other's script.
 # The lib's own values come from jc_lib_pin_requirement / jc_lib_python in
 # tests/infra/jcodemunch_pin_guard_lib.sh, sourced at the top of this file
 # alongside JC_PIN_LIB_FILE. Both emit NOTHING when they do not match, and every
-# caller below refuses that emptiness through this suite's own require_nonempty
+# caller below refuses that emptiness through the shared require_nonempty
 # rather than comparing "" against "" and reporting agreement.
 #
 # jc_lib_pin_REQUIREMENT, not jc_lib_pin_version: β's argv carries the whole
-# `jcodemunch-mcp==<v>` requirement string, and δ's suite compares the bare
-# version out of its argv. The two accessors are named for what they return
+# `jcodemunch-mcp==<v>` requirement string, and tests/infra/test_lib_jcodemunch_pin.sh
+# compares the bare version out of δ's argv. The two accessors are named for what they return
 # precisely because one `jc_pin_lib` meaning both was a trap for anyone copying
 # a call between the sibling suites.
 #
 # β's interpreter comes out of the CONSTRUCTED argv POSITIONALLY — the token
 # FOLLOWING `--python`. The PARSE is jc_argv_python from the shared guard lib,
-# byte-identical to what δ's jc_python_delta wraps; only the argv PRODUCTION
-# stays here, because producing it means running THIS suite's own SUT.
+# byte-identical to what jc_python_delta (tests/infra/test_lib_jcodemunch_pin.sh)
+# wraps; only the argv PRODUCTION stays here, because producing it means
+# running THIS suite's own SUT.
 jc_python_beta_argv() { jc_argv_python "$(dry_run_argv "$1")"; }
 
 # b9_argv_agrees_with_lib <root> — β's CONSTRUCTED argv carries exactly the
@@ -602,9 +567,10 @@ b9_argv_agrees_with_lib() {
 #
 # Compared as WHOLE TOKENS by jc_guard_value_agrees, never as a substring:
 # `argv_has` would report agreement between a lib value of "3.1" and an argv
-# carrying "3.13". That comparator is the shared one δ's suite also uses, and it
-# is what refuses an empty value on either side — so a reshaped literal fails
-# loudly here rather than comparing "" with "" and reporting agreement.
+# carrying "3.13". That comparator is the shared one
+# tests/infra/test_lib_jcodemunch_pin.sh also uses for δ and α, and it is what
+# refuses an empty value on either side — so a reshaped literal fails loudly
+# here rather than comparing "" with "" and reporting agreement.
 b9_python_agrees_with_lib() {
     local root="$1" want got
     want="$(jc_lib_python)" || true
@@ -626,8 +592,9 @@ b9_python_agrees_with_lib() {
 # the argv. Neither half is sufficient alone.
 #
 # Both checkers are the shared, SUT-parameterised ones from
-# tests/infra/jcodemunch_pin_guard_lib.sh, so this is the SAME check δ's suite
-# runs against its own script rather than a copy-pasted twin of it — which, in a
+# tests/infra/jcodemunch_pin_guard_lib.sh, so this is the SAME check
+# tests/infra/test_lib_jcodemunch_pin.sh runs against δ's script rather than a
+# copy-pasted twin of it — which, in a
 # change whose whole subject is single-definition site, is the least it can be.
 b9_beta_defines_no_triple() { jc_guard_defines_no_triple "$JC_INDEX"; }
 b9_beta_sources_the_lib()   { jc_guard_sources_the_lib "$JC_INDEX"; }
@@ -637,8 +604,9 @@ b9_beta_sources_the_lib()   { jc_guard_sources_the_lib "$JC_INDEX"; }
 # when a re-inlined literal DIFFERS from today's lib value. MEASURED: rewriting
 # INDEXER_CMD to `uvx --python 3.13 --from jcodemunch-mcp==1.108.54
 # jcodemunch-mcp` — β reading the lib nowhere at all — left this suite at 54
-# passed, 0 failed. jc_guard_argv_uses_the_lib is the shared counterpart of δ's
-# suite's b2_alpha_consts_reach_the_argv, run here against β's own script.
+# passed, 0 failed. jc_guard_argv_uses_the_lib is the shared counterpart of
+# b2_alpha_consts_reach_the_argv (tests/infra/test_lib_jcodemunch_pin.sh), run
+# here against β's own script.
 b9_beta_argv_uses_the_lib() { jc_guard_argv_uses_the_lib "$JC_INDEX"; }
 
 # The REFUSAL, executed rather than grepped: a lib-less copy of β must exit
@@ -1249,7 +1217,7 @@ else
     # `watch`, so banning the subcommand and the flag are two halves of one
     # guarantee and both are asserted.
     assert "argv NEVER contains --paths-from (PRD §4.4: it silently deletes rows)" \
-        argv_lacks "$ARGV_ROOT" --paths-from
+        argv_lacks "$(dry_run_argv "$ARGV_ROOT")" --paths-from
 
     assert "argv NEVER uses the 'index' subcommand (the only path to --paths-from)" \
         argv_word_absent "$ARGV_ROOT" index

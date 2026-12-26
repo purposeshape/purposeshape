@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_tree_sitter_parse_isolation.sh
 #
 # Structural grammar-cache-isolation guard (task #5925).

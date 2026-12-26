@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9104 (S18 η2): the structural claims about
 # verify's plan and its execution that suites used to read out of
 # scripts/verify.sh's source text, asked of `python3 -I -B scripts/verify.py`'s

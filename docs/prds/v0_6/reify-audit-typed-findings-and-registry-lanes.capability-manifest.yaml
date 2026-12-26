@@ -498,9 +498,9 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'test_reify_audit_pregistry\.sh'
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
+      - tests/infra/test_reify_audit_pregistry.sh
       expect: present
   - name: plinecite-census-row
     binding: PLINECITE (a TOKENS member since #6935) has its census row in ξ, so ξ lands green (critic C1)
@@ -530,9 +530,9 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: 'test_reify_audit_plinecite\.sh'
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
+      - tests/infra/test_reify_audit_plinecite.sh
       expect: present
   - name: rename-mode
     binding: plinecite-baseline-gen carries a moved file's rows (PRD D16, critic C22)

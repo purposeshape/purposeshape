@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Kinematics typed-dispatch adoption ratchet (PRD
 # docs/prds/v0_6/kinematics-typed-kinds-and-mechanism-record.md §4 C10).
 # This wrapper is the member run_all.sh discovers (classification_discovered_set

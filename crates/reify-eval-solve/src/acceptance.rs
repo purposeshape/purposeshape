@@ -36,15 +36,21 @@
 //! of its gap, as a verdict's is judged; one whose read failed or whose
 //! presence is undetermined has no cause to follow, so whether its read
 //! depended on the trial decides it.
+//!
+//! Beside its judgement, a trial gives every verdict it read, in the order
+//! read, as a reason reports one ([`TrialVerdict`]); a structure read names
+//! no constraint, so it gives none. A candidate turned down carries the
+//! verdicts that turned it down, one per constraint, and whether a
+//! structure read did too, for its part's best points (leaf η #11843).
 
 use reify_core::PathStep;
 use reify_eval_instances::before_trial::{OwnProblem, OwnUnknown};
 use reify_eval_instances::trial_walk::{
     self, Asks, DecisionSeen, FailedSeen, Fate, Gap, InnerDecision, Measure, Reading, Seen,
-    TermSeen, Walked,
+    TermSeen, VerdictSeen, Walked,
 };
 use reify_eval_instances::{
-    ConstraintName, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial,
+    Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial, TrialVerdict,
     UnknownName,
 };
 
@@ -73,27 +79,42 @@ pub(crate) enum Judgement {
         terms: Vec<TermReading<UnknownName>>,
     },
     TurnedDown {
-        /// The constraints that turned it down, in the order read.
-        by: Vec<ConstraintName>,
+        /// The verdicts that turned it down, one per constraint, in the
+        /// order read.
+        by: Vec<TrialVerdict>,
+        /// Whether a structure read, which names no constraint, turned it
+        /// down too.
+        unnamed: bool,
         /// The inner solve that decided nothing, where it was a cause.
         inner: Option<InnerReason>,
     },
     ShowsNothing(ShowsNothing),
-    /// The solve is blocked by what failed, by typed steps below its
-    /// instance.
-    Blocked(Vec<PathStep>),
+    /// The solve is blocked by what failed, `by`, by typed steps below its
+    /// instance, and `constraints` names, by the same steps, the counting
+    /// constraints whose failure started there, in the order first read.
+    Blocked {
+        by: Vec<PathStep>,
+        constraints: Vec<Vec<PathStep>>,
+    },
     /// A read is on a ring of waits.
     Cycle,
 }
 
+/// A trial's judgement, and every verdict it read, in the order read.
+#[derive(Debug, Clone)]
+pub(crate) struct JudgedTrial {
+    pub(crate) judgement: Judgement,
+    pub(crate) verdicts: Vec<TrialVerdict>,
+}
+
 /// The judgement of `trial` for `part`, of `problem`'s own unknowns, its
-/// used terms read where `terms` says so.
+/// used terms read where `terms` says so, with the verdicts it read.
 pub(crate) async fn judge(
     trial: &Trial<'_>,
     problem: &OwnProblem,
     part: &[OwnUnknown<'_>],
     terms: Terms,
-) -> Judgement {
+) -> JudgedTrial {
     let asks = Asks {
         measures: true,
         terms: terms == Terms::Read,
@@ -112,10 +133,12 @@ pub(crate) async fn judge(
     .await;
     let mut judged = Judged::default();
     let mut inner: Option<Vec<InnerDecision>> = None;
+    let mut verdicts = Vec::new();
     for reading in walked.readings() {
         match reading {
             Reading::Verdict(verdict) => {
-                let constraint = Some(&verdict.constraint);
+                verdicts.push(TrialVerdict::of(verdict));
+                let constraint = Some(verdict);
                 match &verdict.seen {
                     Seen::Satisfied => {
                         if let Some(Measure::Of(tree)) = &verdict.measure {
@@ -152,7 +175,10 @@ pub(crate) async fn judge(
         .iter()
         .map(|term| digested(&walked, term))
         .collect();
-    judged.judgement(terms)
+    JudgedTrial {
+        judgement: judged.judgement(terms),
+        verdicts,
+    }
 }
 
 /// `term` as the ranks need it, of the part `walked` walked.
@@ -188,6 +214,7 @@ fn digested(walked: &Walked, term: &TermSeen) -> TermReading<UnknownName> {
             objective: term.objective.clone(),
             objective_at: term.term.objective(),
             term: term.term.term(),
+            text: term.text.clone(),
         },
         read,
         read_directly_by: term.read_directly_by.clone(),
@@ -219,21 +246,30 @@ async fn inner_decision(
 #[derive(Debug, Default)]
 struct Judged {
     satisfied: Vec<MeasureTree>,
-    turned_down: Vec<ConstraintName>,
+    turned_down: Vec<TrialVerdict>,
     turned_down_unnamed: bool,
     inner: Option<InnerReason>,
     nothing: Option<ShowsNothing>,
     blocked: Option<Vec<PathStep>>,
+    /// The constraints whose failure started where `blocked` names, each
+    /// once, in the order first read.
+    blocking: Vec<Vec<PathStep>>,
     cycle: bool,
 }
 
 impl Judged {
-    /// The candidate turned down by `constraint`, a verdict's; unnamed for
-    /// a structure read, so "no value fits" names no constraint for it.
-    fn turn_down(&mut self, constraint: Option<&ConstraintName>) {
-        match constraint {
-            Some(constraint) if !self.turned_down.contains(constraint) => {
-                self.turned_down.push(constraint.clone());
+    /// The candidate turned down by `verdict`, the first of its constraint
+    /// kept; unnamed for a structure read (none), so "no value fits" names
+    /// no constraint for it.
+    fn turn_down(&mut self, verdict: Option<&VerdictSeen>) {
+        match verdict {
+            Some(verdict)
+                if !self
+                    .turned_down
+                    .iter()
+                    .any(|seen| seen.constraint == verdict.constraint) =>
+            {
+                self.turned_down.push(TrialVerdict::of(verdict));
             }
             Some(_) => {}
             None => self.turned_down_unnamed = true,
@@ -249,11 +285,14 @@ impl Judged {
     /// failure inside (C4); a cycle; turning the candidate down where the
     /// part can affect where the failure starts, a fault the candidate
     /// causes (2.1); otherwise blocking the solve, named by where the
-    /// failure starts (D10), the first such reading naming it.
+    /// failure starts (D10), the first such reading naming it, and each
+    /// verdict whose failure starts there naming its constraint, so a
+    /// reader of a blocked unknown tells the constraints that blocked its
+    /// solve from those that only read it (esc-11843-1).
     fn failed_at(
         &mut self,
         walked: &Walked,
-        constraint: Option<&ConstraintName>,
+        constraint: Option<&VerdictSeen>,
         failed: &FailedSeen,
     ) {
         if let Some(own) = failed.solves_own() {
@@ -266,13 +305,20 @@ impl Judged {
             .any(|start| walked.part_can_affect(start))
         {
             self.turn_down(constraint);
-        } else if self.blocked.is_none() {
-            self.blocked = Some(
-                failed
-                    .starts()
-                    .first()
-                    .map_or_else(Vec::new, PlaceName::typed),
-            );
+        } else {
+            let start = failed
+                .starts()
+                .first()
+                .map_or_else(Vec::new, PlaceName::typed);
+            let by = self.blocked.get_or_insert_with(|| start.clone());
+            if *by == start
+                && let Some(verdict) = constraint
+            {
+                let constraint = verdict.constraint.typed();
+                if !self.blocking.contains(&constraint) {
+                    self.blocking.push(constraint);
+                }
+            }
         }
     }
 
@@ -286,7 +332,7 @@ impl Judged {
         trial: &Trial<'_>,
         walked: &Walked,
         inner: &mut Option<Vec<InnerDecision>>,
-        constraint: Option<&ConstraintName>,
+        constraint: Option<&VerdictSeen>,
         gap: Option<&Gap>,
     ) {
         let Some(gap) = gap else {
@@ -306,7 +352,7 @@ impl Judged {
     fn undetermined_at(
         &mut self,
         walked: &Walked,
-        constraint: Option<&ConstraintName>,
+        constraint: Option<&VerdictSeen>,
         start: &PlaceName,
         decision: Option<InnerDecision>,
     ) {
@@ -320,7 +366,10 @@ impl Judged {
                 ..
             }))) => self.shows(ShowsNothing::NoneFound {
                 stopped_by,
-                tie: constraint.into_iter().cloned().collect(),
+                tie: constraint
+                    .map(|verdict| verdict.constraint.clone())
+                    .into_iter()
+                    .collect(),
             }),
             Some(DecisionSeen::SolvesOwn(failure)) => self.shows(ShowsNothing::Failure(failure)),
             Some(DecisionSeen::Cycle) => self.cycle = true,
@@ -342,12 +391,16 @@ impl Judged {
 
     fn judgement(self, terms: Vec<TermReading<UnknownName>>) -> Judgement {
         if let Some(by) = self.blocked {
-            Judgement::Blocked(by)
+            Judgement::Blocked {
+                by,
+                constraints: self.blocking,
+            }
         } else if self.cycle {
             Judgement::Cycle
         } else if !self.turned_down.is_empty() || self.turned_down_unnamed {
             Judgement::TurnedDown {
                 by: self.turned_down,
+                unnamed: self.turned_down_unnamed,
                 inner: self.inner,
             }
         } else if let Some(nothing) = self.nothing {

@@ -137,12 +137,12 @@ pub(super) fn extract_initial_point(problem: &ResolutionProblem, table: &DomainT
 /// component's autos and constraints, or the synthesised floor rows) names
 /// that part here instead of building an owned [`ResolutionProblem`].
 #[derive(Clone, Copy)]
-pub(crate) struct ProblemParts<'a> {
-    pub(crate) autos: &'a [AutoParam],
-    pub(crate) constraints: &'a [(ConstraintNodeId, CompiledExpr)],
-    pub(crate) dependent_cells: &'a [(ValueCellId, CompiledExpr)],
-    pub(crate) values: &'a ValueMap,
-    pub(crate) functions: &'a [CompiledFunction],
+pub struct ProblemParts<'a> {
+    pub autos: &'a [AutoParam],
+    pub constraints: &'a [(ConstraintNodeId, CompiledExpr)],
+    pub dependent_cells: &'a [(ValueCellId, CompiledExpr)],
+    pub values: &'a ValueMap,
+    pub functions: &'a [CompiledFunction],
 }
 
 impl<'a> From<&'a ResolutionProblem> for ProblemParts<'a> {
@@ -350,7 +350,8 @@ fn constant_operand_value(expr: &CompiledExpr, ctx: &DerivationCtx<'_>) -> Optio
 ///
 /// The dimension-default box (`default_bounds_for`) is not part of either
 /// proof: a box it empties has no constraint to name.
-pub(crate) fn derive_domains<'a>(
+// G-allow: solve-on-the-core κ₁'s flat-problem bounds, reached by scenario V6 (reify-eval-instances corpus runner) until the searches call it: κ₂ #11847, λ #11848
+pub fn derive_domains<'a>(
     parts: impl Into<ProblemParts<'a>>,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
 ) -> Result<DomainTable, Refuted> {

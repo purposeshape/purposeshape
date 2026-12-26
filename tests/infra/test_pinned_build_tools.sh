@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 12401: scripts/lib_pinned_build_tools.sh, the
 # one home of the sccache and tree-sitter-cli versions scripts/setup-dev.sh
 # installs, and its install-or-reinstall-to-pin functions.

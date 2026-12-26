@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
+# test_tree_sitter_build_rs.sh (task #11181): every case builds its own
+# mk_ts_build_fixture crate in its own mktemp target. Its top `cargo fetch
+# --locked` writes only the host-shared CARGO_HOME, under cargo's own
+# package-cache lock, as the pool member test_run_gui_scripts.sh's fetch does.
+# A long pool member, weighted in run-all-spawn-weights.manifest.
+# ts_case (tree_sitter_test_lib.sh) FAILs any case that moves, rewrites or
+# replaces a lane build input.
 #
 # tree-sitter-reify/build.rs and build_support.rs — generation into $OUT_DIR/src
 # (#9896), on a hermetic fixture crate that runs the real build.rs and
@@ -203,6 +211,29 @@ ts_fixture_out_dir() {
         return 1
     fi
     printf '%s' "${found[0]}"
+}
+
+# ts_fixture_build_script <fixture>
+#
+# The fixture's compiled build script: the one
+# target/debug/build/tree-sitter-reify-*/build-script-build, which sits beside
+# the run dir holding `output`. Fails naming the glob unless there is exactly one.
+ts_fixture_build_script() {
+    local -a found=()
+    local s
+    for s in "$1"/target/debug/build/tree-sitter-reify-*/build-script-build; do
+        [ -f "$s" ] && [ -x "$s" ] && found+=("$s")
+    done
+    if [ "${#found[@]}" -ne 1 ]; then
+        echo "  expected exactly one executable $1/target/debug/build/tree-sitter-reify-*/build-script-build, found ${#found[@]}" >&2
+        return 1
+    fi
+    printf '%s' "${found[0]}"
+}
+
+# ts_tree_listing <dir> — every path under <dir> with its size, sorted.
+ts_tree_listing() {
+    ( cd "$1" && find . -mindepth 1 -printf '%P %s\n' | LC_ALL=C sort )
 }
 
 # ts_fixture_marker <fixture>
@@ -660,6 +691,25 @@ test_build_rs_generates_into_out_dir_and_leaves_src_untouched() {
         "OUT_DIR generation: \$OUT_DIR/src/.generated_outputs.stamp matches the files on disk" "$out/src"
     assert "OUT_DIR generation: the package's src/ holds exactly lib.rs and scanner.c after a build" \
         ts_text_is $'./lib.rs\n./scanner.c' "$(cd "$fix/src" && find . -mindepth 1 | LC_ALL=C sort)"
+
+    # Without OUT_DIR the build script stops, naming it, and writes nothing to
+    # its cwd: there is no source-tree fallback. Run on the build's own compiled
+    # script, from a fresh copy of the fixture crate, so this adds no build.
+    local script scratch before after rc=0 stderr_file
+    if ! script=$(ts_fixture_build_script "$fix"); then
+        echo "  OUT_DIR unset: the built fixture has no compiled build script to run"
+        return "$TS_INFRA_RC"
+    fi
+    scratch=$(mktemp -d); CLEANUP_ACTIONS+=("rm -rf '$scratch'")
+    cp -a "$fix/Cargo.toml" "$fix/build.rs" "$fix/build_support.rs" "$fix/grammar.js" "$fix/src" "$scratch/" || return 1
+    stderr_file=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$stderr_file'")
+    before=$(ts_tree_listing "$scratch")
+    ( cd "$scratch" && env -u OUT_DIR "$script" ) >/dev/null 2>"$stderr_file" || rc=$?
+    after=$(ts_tree_listing "$scratch")
+    assert "OUT_DIR unset: the build script exits non-zero" test "$rc" -ne 0
+    assert "OUT_DIR unset: its stderr names OUT_DIR" ts_text_has "$(cat "$stderr_file")" "OUT_DIR"
+    assert "OUT_DIR unset: it writes nothing to its cwd (no source-tree fallback)" \
+        ts_text_is "$before" "$after"
 }
 
 test_build_rs_never_reruns_for_or_compiles_src_generated_files() {

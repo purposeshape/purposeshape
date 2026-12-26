@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_lib_task_citation.sh
 # Hermetic tests for scripts/lib_task_citation.sh (task #7244).
 #

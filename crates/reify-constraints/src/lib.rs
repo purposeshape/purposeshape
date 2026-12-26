@@ -62,12 +62,26 @@ pub use sketch::{
 // crosses this boundary.
 pub use dual_jacobian::{Jacobian, JacobianError, JacobianModel, residual_jacobian};
 pub use solver::DimensionalSolver;
+// solve-on-the-core κ₁ (#11846): the pieces that take a flat problem — the
+// domain derivation and the tables it returns, the acceptance verdicts and
+// violations, and the solver's own value map at a point — so the new engine's
+// flat problem is bounded and judged by the solver's arithmetic. The modules
+// stay private; constructors and mutators stay crate-private.
+pub use domain::{
+    BoundSource, DefaultBoundedSides, DomainTable, Endpoint, FiniteDomain, IntRangeRefusal,
+    Integrality, ParamDomain, Refuted, Sides, StrictBound,
+};
+pub use solver::{
+    ConstraintSetVerdict, LeafVerdict, ProblemParts, collect_slack_terms, comparison_verdict,
+    comparison_violation, compute_total_violation, derive_domains, judge_constraints,
+    leaf_verdicts,
+};
 // γ cost_robustness_tradeoff (task #4791): re-exported so integration tests can
 // compute the λ=0 Chebyshev-centre reference independently of the tradeoff blend
 // dispatch under test (see `cost_robustness_tradeoff_blend.rs`).
 pub use solver::cost::build_centrality_objective;
 pub use solvespace::{SolveSpaceSolver, solve_sketch};
-pub use trial::TrialModel;
+pub use trial::{TrialModel, build_trial_values, fold_dependent_cells};
 
 use std::ops::ControlFlow;
 use std::sync::OnceLock;

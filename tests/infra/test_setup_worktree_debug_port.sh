@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Meta-tests for scripts/setup-worktree-debug-port.sh and the allocate_free_port()
 # helper in scripts/lib_portable.sh.
 #

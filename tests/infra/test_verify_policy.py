@@ -34,7 +34,7 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from scope_record_harness import base_env  # noqa: E402
-from tree_under_test import shared_clone  # noqa: E402
+from tree_under_test import scratch_git, shared_clone  # noqa: E402
 from verify_scenarios import PLAN_HEADER, path_farm  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -140,16 +140,18 @@ class WallSite:
         return match.group(1)
 
 
+NO_RUN = "--no-run"
 DURATION_SITES = (
     WallSite(
         "REIFY_VERIFY_TEST_TIMEOUT",
         MERGE_TEST,
         ("cargo nextest run --workspace",),
-        (" --release",),
+        (" --release", NO_RUN),
     ),
     WallSite(
         "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", MERGE_TEST, ("cargo nextest run ", " --release")
     ),
+    WallSite("REIFY_VERIFY_TEST_BUILD_TIMEOUT", MERGE_TEST, (f"cargo nextest run {NO_RUN} --workspace",)),
     WallSite(
         "REIFY_VERIFY_PREBUILD_TIMEOUT", MERGE_ALL, ("cargo build --release -p reify-audit",)
     ),
@@ -327,7 +329,7 @@ class TestUsage(unittest.TestCase):
 
 
 class TestKnobRegistry(unittest.TestCase):
-    """`--print-knobs` record shape, the six duration knobs against the plan's walls,
+    """`--print-knobs` record shape, the seven duration knobs against the plan's walls,
     one sampled knob per other parser, and the doc. It does not check that the
     registry covers every knob verify.sh reads."""
 
@@ -336,7 +338,7 @@ class TestKnobRegistry(unittest.TestCase):
     VALID_DURATIONS = ("7", "7s", "7m", "7h", "7d")
     INVALID_DURATIONS = ("7x", "7mm", "m", "-1", "1.5", " 7")
     OVERRIDES = dict(
-        zip((site.knob for site in DURATION_SITES), ("11m", "12m", "13m", "14m", "15m", "16m"))
+        zip((site.knob for site in DURATION_SITES), ("11m", "12m", "13m", "14m", "15m", "16m", "17m"), strict=True)
     )
     PARSER_CASES = (
         ("REIFY_GATE_EXCLUDE_HEAVY", "flag-one", (("1", True), ("0", False), ("true", False), ("", False))),
@@ -444,6 +446,11 @@ class TestKnobRegistry(unittest.TestCase):
                     records, _ = knob_report(env)
                     self.assertEqual(records[name]["value"], expected)
 
+    def test_the_debug_build_wall_is_a_duration_knob(self):
+        record = self.records[BUILD_WALL_KNOB]
+        self.assertEqual((record["parser"], record["default"]), ("duration", "60m"))
+        self.assertEqual(record["value"], "60m")
+
     def test_a_derived_default_is_not_a_value(self):
         record = self.records["REIFY_VERIFY_LEDGER_DIR"]
         self.assertIsNone(record["value"])
@@ -482,6 +489,7 @@ D3_FIELDS = (
     "default_profile",
     "prio_class",
     "force_scope_all",
+    "force_profile_both",
     "jobserver",
     "heavy",
     "runs_ignored_in",
@@ -499,33 +507,39 @@ D3_FIELDS = (
 )
 T, F = True, False
 D3_ROWS = {
-    "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, "task", "exclude-eligible", [], T, F,
+    "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, F, "task", "exclude-eligible", [], T, F,
              None, "release-sensitive", "selective", F, F, F, T, F, F),
-    "merge": ("both", "nice -n 5 ", T, "merge", "exclude-eligible", [], T, F,
+    "merge": ("both", "nice -n 5 ", T, T, "merge", "exclude-eligible", [], T, F,
               None, "release-sensitive", "wholesale", T, T, F, T, T, T),
-    "offline": ("both", "nice -n 19 ionice -c3 ", F, "none", "only", ["release"], F, T,
+    "offline": ("both", "nice -n 19 ionice -c3 ", F, F, "none", "only", ["release"], F, T,
                 "13h", "workspace", "selective", F, F, F, F, F, F),
-    "background": ("both", "nice -n 19 ionice -c3 ", T, "task", "none", [], T, F,
+    "background": ("both", "nice -n 19 ionice -c3 ", T, F, "task", "none", [], T, F,
                    None, "release-sensitive", "wholesale", F, F, T, T, F, T),
 }
 D4_FIELDS = (
     "cargo_release_flag",
     "wall_knob",
+    "build_wall_knob",
+    "build_phase",
     "narrowable",
     "confirm_manifest",
     "confirm_sidecar",
     "retry_filter_env",
     "confirm_id_suffix",
 )
-D4_KNOB_FIELDS = ("wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
+D4_KNOB_FIELDS = ("wall_knob", "build_wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
+# The debug pass's build has its own wall and ledger phase; the release pass keeps one wall over build and run.
 D4_ROWS = {
-    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", T, "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG",
-              "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG", "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG",
-              " (debug profile)"),
-    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", F,
+    "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", "REIFY_VERIFY_TEST_BUILD_TIMEOUT", "debug_nextest_build", T,
+              "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG", "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG",
+              "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG", " (debug profile)"),
+    "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", None, None, F,
                 "REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE", "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE",
                 "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE", ""),
 }
+BUILD_WALL_KNOB = "REIFY_VERIFY_TEST_BUILD_TIMEOUT"
+# `--print-role-policy`'s per-profile build walls; `resolved.walls` stays the test-run walls.
+BUILD_WALLS_KEY = "build_walls"
 
 
 class TestRolePolicyTable(unittest.TestCase):
@@ -580,6 +594,8 @@ class TestRolePolicyTable(unittest.TestCase):
         for profile, line in self.profiles.items():
             for name in D4_KNOB_FIELDS:
                 with self.subTest(profile=profile, field=name):
+                    if line["policy"][name] is None:
+                        continue
                     self.assertIn(line["policy"][name], records)
 
     def test_a_role_test_wall_default_replaces_every_profiles_knob_default(self):
@@ -590,6 +606,15 @@ class TestRolePolicyTable(unittest.TestCase):
         }
         expected = {role: registry_defaults for role in D3_ROWS} | {"offline": {"debug": "13h", "release": "13h"}}
         resolved = {role: line["resolved"]["walls"] for role, line in self.roles.items()}
+        self.assertEqual(resolved, expected)
+
+    def test_a_role_test_wall_default_replaces_the_build_knobs_default(self):
+        records, _ = knob_report(base_env())
+        debug = records[BUILD_WALL_KNOB]["default"]
+        expected = {role: {"debug": debug, "release": None} for role in D3_ROWS} | {
+            "offline": {"debug": "13h", "release": None}
+        }
+        resolved = {role: line["resolved"][BUILD_WALLS_KEY] for role, line in self.roles.items()}
         self.assertEqual(resolved, expected)
 
     def test_queries_are_exclusive(self):
@@ -646,6 +671,7 @@ CARGO_LINE_RE = re.compile(r"timeout --kill-after=60 (\S+) (.*?)cargo (.*)")
 MAKEFLAGS_EXPORT = "export CARGO_MAKEFLAGS=--jobserver-auth=fifo:"
 OFFLINE_MAKEFLAGS_NOTE = "CARGO_MAKEFLAGS left unset (offline role"
 NEXTEST_RUN = "nextest run "
+NEXTEST_BUILD = f"nextest run {NO_RUN} "
 GUI_FEATURE_ARGS = "-p reify-gui --features gui"
 ROLES = tuple(D3_ROWS)
 
@@ -700,12 +726,46 @@ class TextPlan:
         return prios.pop()
 
     def nextest(self, kind):
-        """The `cargo nextest run` lines of one kind: debug, release or gui-feature."""
+        """The `cargo nextest run` lines of one kind, debug, release or gui-feature, that run tests."""
         return [
             line
             for line in self.cargo_lines()
-            if line.args.startswith(NEXTEST_RUN) and _nextest_kind(line.args) == kind
+            if line.args.startswith(NEXTEST_RUN)
+            and not line.args.startswith(NEXTEST_BUILD)
+            and _nextest_kind(line.args) == kind
         ]
+
+    def nextest_builds(self):
+        """The `cargo nextest run --no-run` lines: each builds a pass without running it."""
+        return [line for line in self.cargo_lines() if line.args.startswith(NEXTEST_BUILD)]
+
+    def index_of(self, cargo_line):
+        """The plan line index of `cargo_line`, which the plan holds once."""
+        (index,) = [
+            i for i, line in enumerate(self.lines)
+            if not line.startswith("#") and (match := CARGO_LINE_RE.search(line))
+            and CargoLine(*match.groups()) == cargo_line
+        ]
+        return index
+
+
+def _selector_of(args):
+    """The cargo selector tokens of a `nextest run [--no-run] <selector> …` argument string."""
+    tokens = args.split()[2:]
+    if tokens[:1] == [NO_RUN]:
+        tokens = tokens[1:]
+    if tokens[:1] == ["--workspace"]:
+        return ["--workspace"]
+    selector = []
+    while tokens[:1] == ["-p"]:
+        selector, tokens = selector + tokens[:2], tokens[2:]
+    return selector
+
+
+def _config_of(args):
+    """The --config-file a nextest argument string names."""
+    tokens = args.split()
+    return tokens[tokens.index("--config-file") + 1]
 
 
 def _nextest_kind(args):
@@ -765,9 +825,11 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 resolved = self.roles[role]["resolved"]
                 self.assertEqual(
                     set(resolved),
-                    {"walls", "prio_prefix", "prio_warning", "jobserver_fifo", "heavy_partition"},
+                    {"walls", BUILD_WALLS_KEY, "prio_prefix", "prio_warning", "jobserver_fifo",
+                     "heavy_partition"},
                 )
                 self.assertEqual(set(resolved["walls"]), {"debug", "release"})
+                self.assertEqual(set(resolved[BUILD_WALLS_KEY]), {"debug", "release"})
 
     def test_default_profile(self):
         for role in ROLES:
@@ -784,8 +846,11 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 policy, resolved = line["policy"], line["resolved"]
                 (debug,) = plan.nextest("debug")
                 (release,) = plan.nextest("release")
+                (debug_build,) = plan.nextest_builds()
                 self.assertEqual(debug.wall, resolved["walls"]["debug"])
                 self.assertEqual(release.wall, resolved["walls"]["release"])
+                self.assertEqual(debug_build.wall, resolved["build_walls"]["debug"])
+                self.assertLess(plan.index_of(debug_build), plan.index_of(debug))
                 self.assertEqual(plan.prio(), resolved["prio_prefix"])
                 self.assertIsNone(resolved["prio_warning"])
                 workspace = policy["release_selector"] == "workspace"
@@ -826,6 +891,9 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
                 self.assertEqual(walls, {"debug": "7m", "release": "7h"})
                 self.assertEqual(plan.nextest("debug")[0].wall, walls["debug"])
                 self.assertEqual(plan.nextest("release")[0].wall, walls["release"])
+                (debug_build,) = plan.nextest_builds()
+                self.assertEqual(debug_build.wall, roles[role]["resolved"]["build_walls"]["debug"])
+                self.assertNotEqual(debug_build.wall, "7m", "the run knob leaves the build wall")
 
     def test_a_malformed_release_wall_warns_once_per_default(self):
         knob = "REIFY_VERIFY_TEST_TIMEOUT_RELEASE"
@@ -848,6 +916,94 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
         self.assertEqual(py_stderr.splitlines(), expected)
         for line in expected:
             self.assertIn(line, plan_lines)
+
+
+class TestDebugBuildWall(unittest.TestCase):
+    """The debug pass's build wall: its own knob, resolved per role beside the test-run walls."""
+
+    def test_the_knob_moves_every_roles_debug_build_wall_only(self):
+        env = base_env(**{BUILD_WALL_KNOB: "7m"})
+        records, _ = knob_report(env)
+        self.assertEqual(records[BUILD_WALL_KNOB]["value"], "7m", "witness: the knob took the value set")
+        roles, py_stderr = python_roles(env)
+        defaults, _ = python_roles(base_env())
+        self.assertEqual(py_stderr, "")
+        for role in ROLES:
+            with self.subTest(role=role):
+                resolved = roles[role]["resolved"]
+                self.assertEqual(resolved[BUILD_WALLS_KEY], {"debug": "7m", "release": None})
+                self.assertEqual(resolved["walls"], defaults[role]["resolved"]["walls"])
+
+    def test_the_test_wall_knob_leaves_the_build_wall(self):
+        env = base_env(REIFY_VERIFY_TEST_TIMEOUT="7m")
+        roles, _ = python_roles(env)
+        defaults, _ = python_roles(base_env())
+        for role in ROLES:
+            with self.subTest(role=role):
+                resolved = roles[role]["resolved"]
+                self.assertEqual(resolved["walls"]["debug"], "7m", "witness: the run wall moved")
+                self.assertEqual(
+                    resolved[BUILD_WALLS_KEY], defaults[role]["resolved"][BUILD_WALLS_KEY]
+                )
+
+    def test_a_malformed_build_wall_warns_once_per_default(self):
+        env = base_env(**{BUILD_WALL_KNOB: "abc"})
+        roles, py_stderr = python_roles(env)
+        for role in ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(
+                    roles[role]["resolved"][BUILD_WALLS_KEY],
+                    {"debug": "13h" if role == "offline" else "60m", "release": None},
+                )
+        expected = [
+            f"verify.sh: WARNING: invalid {BUILD_WALL_KNOB}=abc; using default {default}"
+            for default in ("60m", "13h")
+        ]
+        self.assertEqual(py_stderr.splitlines(), expected)
+
+
+class TestDebugBuildPlanLines(unittest.TestCase):
+    """The text plan builds the debug pass as one `cargo nextest run --no-run` line ahead of its run,
+    under the build knob's wall, and builds what the run runs."""
+
+    def merge_plan(self, **env):
+        plan, _ = shim_role_plan("merge", ["test", "--profile", "both", "--print-plan"], base_env(**env))
+        return plan
+
+    def test_a_merge_plan_builds_the_debug_pass_once_before_running_it(self):
+        plan = self.merge_plan()
+        (build,) = plan.nextest_builds()
+        (debug,) = plan.nextest("debug")
+        self.assertTrue(build.args.startswith(f"{NEXTEST_BUILD}--workspace "), build.args)
+        self.assertLess(plan.index_of(build), plan.index_of(debug))
+        self.assertEqual(build.prio, debug.prio)
+        for run_only in (" -E ", "--no-fail-fast", "--test-threads", "--run-ignored"):
+            with self.subTest(flag=run_only):
+                self.assertNotIn(run_only, f" {build.args} ")
+        self.assertEqual(_config_of(build.args), _config_of(debug.args), "both name one nextest config")
+
+    def test_each_knob_moves_only_its_own_line(self):
+        default = self.merge_plan()
+        (default_build,), (default_run,) = default.nextest_builds(), default.nextest("debug")
+        self.assertNotEqual("7m", default_build.wall, "premise: 7m is no default")
+        self.assertNotEqual("7m", default_run.wall, "premise: 7m is no default")
+        built = self.merge_plan(**{BUILD_WALL_KNOB: "7m"})
+        self.assertEqual((built.nextest_builds()[0].wall, built.nextest("debug")[0].wall), ("7m", default_run.wall))
+        ran = self.merge_plan(REIFY_VERIFY_TEST_TIMEOUT="7m")
+        self.assertEqual((ran.nextest_builds()[0].wall, ran.nextest("debug")[0].wall), (default_build.wall, "7m"))
+
+    def test_a_task_branch_plan_builds_what_it_runs(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            clone = shared_clone(Path(scratch) / "tree")
+            scratch_git(clone, "branch", "-f", "main", "HEAD")
+            changed = clone / "crates" / "reify-doc" / "src" / "lib.rs"
+            with changed.open("a", encoding="utf-8") as out:
+                out.write("\n")
+            plan, _ = shim_role_plan("task", ["test", "--scope", "branch", "--print-plan"], base_env(), tree=clone)
+        (build,) = plan.nextest_builds()
+        (debug,) = plan.nextest("debug")
+        self.assertEqual(_selector_of(debug.args)[:1], ["-p"], f"premise: the branch plan narrows: {debug.args}")
+        self.assertEqual(_selector_of(build.args), _selector_of(debug.args))
 
 
 class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
@@ -876,6 +1032,58 @@ class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
                     "(integrity gate never narrows, contract C2)"
                 )
                 self.assertEqual(notice in stderr.splitlines(), forced)
+
+
+class TestForcedProfile(unittest.TestCase):
+    """force_profile_both widens a narrower --profile to both, with a notice and the JSON header's
+    profile_widened; a role that does not force takes the argument, or its default_profile."""
+
+    PROFILE_ARGS = ((), ("--profile", "debug"), ("--profile", "release"), ("--profile", "both"))
+    NARROWER = ("debug", "release")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.roles, _ = python_roles(base_env())
+
+    def test_profile_argument_under_every_role(self):
+        for role in ROLES:
+            policy = self.roles[role]["policy"]
+            forced = policy["force_profile_both"]
+            for profile_args in self.PROFILE_ARGS:
+                asked = profile_args[1] if profile_args else None
+                with self.subTest(role=role, profile=asked):
+                    outcome = run_shim(
+                        ["test", "--scope", "all", *profile_args, "--print-plan=json"],
+                        base_env(DF_VERIFY_ROLE=role),
+                    )
+                    (header,) = [line for line in json_lines(outcome) if line["record"] == "header"]
+                    widened = forced and asked in self.NARROWER
+                    expected = "both" if forced else (asked or policy["default_profile"])
+                    self.assertEqual(header["profile"], expected)
+                    self.assertIn("profile_widened", header)
+                    self.assertEqual(header["profile_widened"], "role_forces_both" if widened else None)
+                    notice = f"verify.sh: DF_VERIFY_ROLE={role} — forcing --profile both (was --profile {asked})"
+                    self.assertEqual(notice in outcome.stderr.splitlines(), widened, outcome.stderr)
+                    self.assertFalse(
+                        any("forcing --profile both" in line for line in outcome.stderr.splitlines())
+                        and not widened,
+                        outcome.stderr,
+                    )
+
+    def test_an_action_without_tests_announces_no_widening(self):
+        # --profile steers only the test family; lint and typecheck ignore it.
+        for action in ("lint", "typecheck"):
+            with self.subTest(action=action):
+                outcome = run_shim(
+                    [action, "--scope", "all", "--profile", "debug", "--print-plan=json"],
+                    base_env(DF_VERIFY_ROLE="merge"),
+                )
+                self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                self.assertEqual(
+                    [line for line in outcome.stderr.splitlines() if "forcing --profile both" in line],
+                    [],
+                    outcome.stderr,
+                )
 
 
 class TestPrioDegradedTools(unittest.TestCase):

@@ -152,9 +152,9 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: '^test_debug_server_gating_boundary\.sh '
+      pattern: '^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$'
       paths:
-      - tests/infra/run-all-classification.manifest
+      - tests/infra/test_debug_server_gating_boundary.sh
       expect: present
   - name: guard-passes-on-a-conforming-tree
     binding: rejection-mechanism (G6 branch 4), forward half — the guard exits 0 against

@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use reify_core::{DefinitionName, InstancePath, PathName, Severity};
-use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings};
+use reify_eval_core::{Input, InputKey};
+use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
 use reify_eval_solve::ReferenceCandidates;
 use reify_eval_source::{DefinitionList, compile_entry};
 use reify_ir::Value;
@@ -37,10 +38,26 @@ impl Program {
         self
     }
 
-    /// The program loaded on a fresh host in the core's debug mode; or why
-    /// it cannot be: the second output's refusal, its errors, or the
-    /// candidates the reference refuses.
+    /// The program loaded on a fresh host of the instance and solve kinds
+    /// in the core's debug mode; or why it cannot be: the second output's
+    /// refusal, its errors, or the candidates the reference refuses.
     pub fn loaded(&self) -> Result<(Host, Loaded), String> {
+        self.loaded_on(
+            reify_eval_solve::kinds(Registration::new()),
+            &reify_eval_solve::with_solves(MemberKinds::built()),
+            Vec::new(),
+        )
+    }
+
+    /// The program loaded as [`Program::loaded`] loads it, on a host of the
+    /// kinds of `registration` instead, its members evaluated by `kinds`,
+    /// with the snapshot inputs `extra` beside the reference's candidates.
+    pub fn loaded_on(
+        &self,
+        registration: Registration,
+        kinds: &MemberKinds,
+        extra: Vec<(InputKey, Input)>,
+    ) -> Result<(Host, Loaded), String> {
         let output = compile_entry(Path::new("/nonexistent/counts-pass.ri"), &self.text)
             .map_err(|refusal| format!("the second output refused it: {refusal:?}"))?;
         let errors: Vec<&str> = output
@@ -54,23 +71,35 @@ impl Program {
         }
         let candidates = ReferenceCandidates::new(self.tried.iter().cloned())
             .map_err(|refused| format!("the reference refuses its candidates: {refused:?}"))?;
-        Ok(load(&output.definitions, &self.root, &candidates))
+        let inputs = extra
+            .into_iter()
+            .fold(candidates.snapshot_inputs(), |inputs, (key, input)| {
+                inputs.with(key, input)
+            });
+        Ok(load(
+            &output.definitions,
+            &self.root,
+            &inputs,
+            registration,
+            kinds,
+        ))
     }
 }
 
 fn load(
     definitions: &DefinitionList,
     root: &DefinitionName,
-    candidates: &ReferenceCandidates,
+    inputs: &SnapshotInputs,
+    registration: Registration,
+    kinds: &MemberKinds,
 ) -> (Host, Loaded) {
-    let mut host = Host::debugging_with(reify_eval_solve::kinds(Registration::new()));
-    let kinds = reify_eval_solve::with_solves(MemberKinds::built());
+    let mut host = Host::debugging_with(registration);
     let loaded = host.load_with_inputs(
         definitions,
-        &kinds,
+        kinds,
         std::slice::from_ref(root),
         &Settings::default(),
-        &candidates.snapshot_inputs(),
+        inputs,
     );
     (host, loaded)
 }

@@ -186,22 +186,23 @@ fn given_solves(declaration: Declaration, solve: Binding) -> Declaration {
 }
 
 /// The solve of its declarer's unknowns: of the kind `kind` the `solves`
-/// row gives, bound its declarer as its instance; where `given`, the
-/// declarer's own declarer's solve passed on; and where `in_braces`, the
-/// declarer was written with braces, whose constraints read names of the
-/// writer, the declarer's writer passed on. Unsupplied, naming the solve,
-/// where the row is empty.
-pub(crate) fn solves(kind: Option<KindId>, given: bool, in_braces: bool) -> Declaration {
+/// row gives, bound its declarer as its instance and the declarer's writer
+/// passed on, whose names a braces constraint reads and whose children the
+/// report for a loop looks among for the solve's own place; and where
+/// `given`, the declarer's own declarer's solve passed on. Where the
+/// declarer has no writer (a root, a made or an opened instance), the
+/// passed writer names nothing, and a read through it answers absent.
+/// Unsupplied, naming the solve, where the row is empty.
+pub(crate) fn solves(kind: Option<KindId>, given: bool) -> Declaration {
     let Some(kind) = kind else {
         return unsupplied(&InstanceFailure::NotBuilt(Unbuilt::Solve));
     };
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
-    let mut declaration = Declaration::new(kind).bind(INSTANCE, Binding::Declarer(Vec::new()));
+    let declaration = Declaration::new(kind)
+        .bind(INSTANCE, Binding::Declarer(Vec::new()))
+        .bind(WRITER, passed(WRITER));
     if given {
-        declaration = declaration.bind(DECLARER_SOLVES, passed(DECLARER_SOLVES));
-    }
-    if in_braces {
-        declaration = declaration.bind(WRITER, passed(WRITER));
+        return declaration.bind(DECLARER_SOLVES, passed(DECLARER_SOLVES));
     }
     declaration
 }
@@ -804,6 +805,13 @@ pub(crate) fn measure(subjects: &SubjectNames) -> Declaration {
     subject_bindings::pass_on(declaration, subjects)
 }
 
+/// The node that passes on the unit at `key`: a child a solve declares to
+/// read a unit by its key (solve-on-the-core κ₁ #11846,
+/// [`crate::unit_node`]).
+pub(crate) fn unit_input(key: &InputKey) -> Declaration {
+    Declaration::new(kind_ids::UNIT).bind(UNIT, Binding::Input(key.clone()))
+}
+
 /// `declaration` evaluating `unit`, its names read at its declarer.
 fn own_unit(declaration: Declaration, unit: &InputKey) -> Declaration {
     declaration
@@ -854,6 +862,12 @@ pub(crate) struct SummaryReads {
     /// instance writes an unknown or an objective (PRD solve-on-the-core
     /// 5.4).
     pub(crate) solves: bool,
+    /// The instance's unknown cells: each member that reads its solve's
+    /// decision, its definition's then its braces', then each unknown
+    /// written as an argument (PRD solve-on-the-core 5.8, leaf η #11843).
+    /// Each is also in `others` or `non_member_cells`, where its failure
+    /// and its presence are counted.
+    pub(crate) unknowns: Vec<Step>,
 }
 
 /// The summary of its declarer: bound that instance, and handed, as a
@@ -904,8 +918,9 @@ pub(crate) fn port(port: &WrittenPort, place: &UnitPlace<'_>) -> Declaration {
 /// What its declarer tells a solve: passed the declarer's table,
 /// definition, and the arguments and braces it was given, which a root,
 /// and a list's element, was not, each as the declarer's declaration at
-/// `position` binds it; or the arguments it was made with. It reads
-/// nothing evaluated.
+/// `position` binds it; or the arguments it was made with; and the table of
+/// member kinds the declarer declares its members by, from which it records
+/// each member's and constraint's formula. It reads nothing evaluated.
 pub(crate) fn problem(position: Position) -> Declaration {
     let chosen = |name: &str| Binding::Passed(Ref::binding(at_position(name, position)));
     Declaration::new(kind_ids::PROBLEM)
@@ -917,6 +932,7 @@ pub(crate) fn problem(position: Position) -> Declaration {
             MADE_ARGUMENTS,
             Binding::Passed(Ref::binding(MADE_ARGUMENTS)),
         )
+        .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)))
 }
 
 /// Whether the member `subject` of the declaring instance is constrained:

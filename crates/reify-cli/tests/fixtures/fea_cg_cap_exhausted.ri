@@ -1,6 +1,6 @@
 // The examples/fea_cantilever_smoke.ri cantilever (its CG solve needs about
 // 718 iterations at the default cg_tolerance) under ElasticOptions(max_iter:
-// 50), for crates/reify-cli/tests/harness_cli/cli_eval_fea_cg_cap.rs.
+// 50), for crates/reify-cli/tests/harness_cli_eval/cli_eval_fea_cg_cap.rs.
 // `reify eval` exits 1 naming E_FEA_CG_CAP_EXHAUSTED and 50/50, and the stress
 // constraint is INDETERMINATE under `reify check`.
 module fea_cg_cap_exhausted

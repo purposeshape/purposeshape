@@ -211,6 +211,7 @@ fn connector(
     let arguments = unit::call_arguments(
         &connect.params,
         name,
+        written.text,
         own,
         parameter_type,
         diagnostics,

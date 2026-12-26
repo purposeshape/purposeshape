@@ -87,6 +87,9 @@ pub struct EnumDef {
     /// surface reads it: a direct import exposes only its `pub` enums (PRD
     /// resolution-unification D-5). Synthetic and builtin enums are `true`.
     pub is_pub: bool,
+    /// The module whose compile declared this enum (C-I4). It joins the
+    /// derived equality, never the content hash or the display name.
+    pub module: reify_core::ModulePath,
 }
 
 /// A reference to a trait, optionally with type arguments.
@@ -172,6 +175,11 @@ pub struct TraitDef {
 }
 
 impl EnumDef {
+    /// This enum named by its module and name (C-I5: from the stamp).
+    pub fn def_ref(&self) -> reify_core::DefRef {
+        reify_core::DefRef::new(self.module.clone(), self.name.clone())
+    }
+
     /// Check if this enum contains a variant with the given name.
     pub fn contains_variant(&self, name: &str) -> bool {
         self.variants.iter().any(|v| v.name == name)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 11573: canon_cache_fixture.process_gone reads a
 # pid reaped mid-probe, between its open and read of /proc/<pid>/stat, as gone.
 #

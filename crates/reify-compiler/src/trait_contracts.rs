@@ -8,9 +8,8 @@ use std::collections::{HashMap, HashSet};
 use reify_core::Type;
 
 use crate::scope::{AssocFnDispatchCandidate, CompilationScope};
-use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 use crate::types::{
-    CompiledAssocFn, CompiledAssocFnSig, CompiledTrait, DefaultKind, RequirementKind,
+    CompiledAssocFn, CompiledTrait, DefaultKind, RequirementKind, default_fn_type_param_names,
 };
 
 /// The trait contracts of one module's scope, as its entities' expressions
@@ -27,13 +26,12 @@ pub struct TraitContracts {
 }
 
 impl TraitContracts {
-    /// The contracts of the traits `trait_registry` binds, a trait fn's
-    /// written types resolved against `rctx`'s module names. Only a trait
+    /// The contracts of the traits `trait_registry` binds, each trait fn's
+    /// signature as its trait's compile resolved it. Only a trait
     /// `member_types_of` accepts gets its member types, since only a
     /// type-parameter bound reads them.
     pub(crate) fn build(
         trait_registry: &HashMap<String, &CompiledTrait>,
-        rctx: &ResolutionCtx,
         member_types_of: impl Fn(&str) -> bool,
     ) -> Self {
         let mut contracts = Self {
@@ -45,7 +43,7 @@ impl TraitContracts {
             contracts
                 .members
                 .insert(trait_name.clone(), member_names(compiled_trait));
-            let overloads = assoc_fn_overloads(compiled_trait, rctx);
+            let overloads = assoc_fn_overloads(compiled_trait);
             if !overloads.is_empty() {
                 contracts
                     .assoc_fn_overloads
@@ -62,6 +60,12 @@ impl TraitContracts {
             }
         }
         contracts
+    }
+
+    /// The traits this holds a contract for.
+    #[cfg(test)]
+    pub(crate) fn trait_names(&self) -> impl Iterator<Item = &str> {
+        self.members.keys().map(String::as_str)
     }
 
     /// Fill `scope` as [`Self::apply_calls`] and [`Self::apply_bounds`] do,
@@ -157,13 +161,13 @@ fn member_names(compiled_trait: &CompiledTrait) -> HashSet<String> {
 /// CompiledFunction is injected into ctx.functions only by the post-entity
 /// pass).
 ///
-/// Required (bodyless) fns carry an already-resolved `CompiledAssocFnSig`
-/// (non-self params + return_type), resolved with no type params in scope.
-/// Default-providing fns carry a raw `FnDef` whose params and return type are
-/// re-resolved here against a throwaway diagnostics sink (the trait fn was
-/// already compiled in `phase_traits`; re-reporting errors would
-/// double-diagnose); their candidate is generic iff that resolution's
-/// type-param scope is non-empty.
+/// Every candidate reads the signature the trait's compile resolved, in the
+/// trait's module; no written type is resolved here. A required (bodyless)
+/// fn's `CompiledAssocFnSig` was resolved with no type params in scope. A
+/// default-providing fn's stored `sig` was resolved with the fn's and the
+/// trait's type params in scope ([`default_fn_type_param_names`]; PRD
+/// cross-module-lexical-scoping C-E8), and its candidate is generic iff that
+/// scope is non-empty.
 ///
 /// Accumulates ALL overloads into per-method Vecs (replaces the old
 /// name-keyed `assoc_fn_returns: HashMap<String, Type>` which was
@@ -171,7 +175,6 @@ fn member_names(compiled_trait: &CompiledTrait) -> HashSet<String> {
 /// independently; the dispatch arm resolves by arity + param types.
 fn assoc_fn_overloads(
     compiled_trait: &CompiledTrait,
-    rctx: &ResolutionCtx,
 ) -> HashMap<String, Vec<AssocFnDispatchCandidate>> {
     let mut assoc_fn_overloads: HashMap<String, Vec<AssocFnDispatchCandidate>> = HashMap::new();
     for req in &compiled_trait.required_members {
@@ -185,67 +188,20 @@ fn assoc_fn_overloads(
         }
     }
     for default in &compiled_trait.defaults {
-        if let DefaultKind::Fn(fn_def) = &default.kind
-            && fn_def.params.iter().any(|p| p.is_self)
+        if let DefaultKind::Fn { fn_def, sig } = &default.kind
+            && sig.has_self
         {
-            // Thread BOTH the fn's own type-params AND the trait's own
-            // type-params into the kinded resolution. A default fn whose
-            // declared return type references a TRAIT-level type-parameter
-            // (rather than a fn-level one) would otherwise resolve via
-            // `unwrap_or(Type::Error)` to `Type::Error` — silently mistyping
-            // the `obj.(Trait::fn)()` call site. Including the trait's params
-            // keeps such a return type a resolvable `Type::TypeParam`, matching
-            // how phase_traits resolved the fn's body. Required (bodyless) fns
-            // avoid this by reusing the already-resolved `sig.return_type`
-            // above; the default branch is the only one that re-resolves from
-            // the raw FnDef, so the trait params must be re-supplied here
-            // (reviewer amendment, correctness).
-            let sig_type_params: HashSet<String> = fn_def
-                .type_params
-                .iter()
-                .map(|tp| tp.name.clone())
-                .chain(compiled_trait.type_params.iter().map(|tp| tp.name.clone()))
-                .collect();
-            let sig_dim_params: HashSet<String> = fn_def
-                .type_params
-                .iter()
-                .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
-                .map(|tp| tp.name.clone())
-                .chain(
-                    compiled_trait
-                        .type_params
-                        .iter()
-                        .filter(|tp| tp.bounds.iter().any(|b| b.trait_ref.name == "Dimension"))
-                        .map(|tp| tp.name.clone()),
-                )
-                .collect();
-            let sig_ctx = rctx.with_type_params(&sig_type_params, &sig_dim_params);
-            let resolve = |written: &reify_ast::TypeExpr| {
-                resolve_type_expr(written, &sig_ctx, &mut Vec::new()).unwrap_or(Type::Error)
-            };
-            let return_type = match &fn_def.return_type {
-                Some(te) => resolve(te),
-                None => Type::dimensionless_scalar(),
-            };
-            // Resolve non-self param types for overload matching.
-            let params: Vec<Type> = fn_def
-                .params
-                .iter()
-                .filter(|p| !p.is_self)
-                .map(|p| resolve(&p.type_expr))
-                .collect();
+            // The scope the trait's compile resolved `sig` with: the fn's own
+            // type params and the trait's, so a generic default's candidate is
+            // generic.
+            let sig_type_params = default_fn_type_param_names(
+                fn_def,
+                compiled_trait.type_params.iter().map(|tp| tp.name.as_str()),
+            );
             assoc_fn_overloads
-                .entry(fn_def.name.clone())
+                .entry(sig.name.clone())
                 .or_default()
-                .push(AssocFnDispatchCandidate::new(
-                    CompiledAssocFnSig {
-                        name: fn_def.name.clone(),
-                        has_self: true,
-                        params,
-                        return_type,
-                    },
-                    &sig_type_params,
-                ));
+                .push(AssocFnDispatchCandidate::new(sig.clone(), &sig_type_params));
         }
     }
     assoc_fn_overloads

@@ -223,16 +223,13 @@ pub enum BranchChoice {
 }
 
 impl Hash for BranchChoice {
-    /// Hand-written because `Value` implements `PartialEq`/`Eq`/`Ord` (all via
-    /// `total_cmp` for floats) but **not** `Hash`.
+    /// Hand-written because `Value` implements `PartialEq`/`Eq`/`Ord` but
+    /// **not** `Hash`.
     ///
     /// The float-bearing [`BranchChoice::FieldArgExtremum`] arm hashes the
     /// value's `content_hash()`, which is reify's canonical content-addressed
-    /// identity.  KNOWN CAVEAT, inherited from that function: `content_hash`
-    /// canonicalises every NaN bit pattern, so two `FieldArgExtremum` values
-    /// differing only in NaN payload are unequal under `PartialEq` yet hash
-    /// alike.  That is a deliberate documented exception in `Value::content_hash`
-    /// itself, and it only ever costs a hash collision, never a wrong `==`.
+    /// identity and follows `==`: both read every NaN as the one canonical
+    /// NaN, so `a == b` implies equal hashes here too.
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
         match self {

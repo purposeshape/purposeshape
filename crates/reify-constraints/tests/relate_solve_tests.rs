@@ -829,6 +829,7 @@ fn distance_over_axes_is_perpendicular_not_origin_to_origin() {
             datum("plate", axis((p, 0.0, axial_slide), (0.0, 0.0, 1.0))),
             Operand {
                 sub: None,
+                attrs: None,
                 datum: Value::length(p),
             },
         ],
@@ -1051,6 +1052,7 @@ fn fasten_solve_grounds_sub_to_identity() {
 fn radius(r: f64) -> Operand {
     Operand {
         sub: None,
+        attrs: None,
         datum: Value::length(r),
     }
 }
@@ -1897,6 +1899,7 @@ fn angle_residual_row_is_dimensionless() {
     // The demanded angle rides as a trailing scalar (non-datum) operand.
     rel.operands.push(Operand {
         sub: None,
+        attrs: None,
         datum: Value::Real(0.0),
     });
 

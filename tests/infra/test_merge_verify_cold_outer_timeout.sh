@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5383.
 # Guards the reify-side cold merge-verify (DF_VERIFY_ROLE=merge) OUTER timeout
 # wall. dark-factory orchestrator/src/orchestrator/verify.py's

@@ -14,7 +14,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 
 **One entry point.** dark-factory's verify commands (`test_command`, `lint_command` in `dark-factory-orchestrator.yaml`) and the main-branch git gate (`hooks/project-checks`, `hooks/pre-merge-commit`) all run `scripts/verify.sh`. The orchestrator gate and the hook gate are therefore one program and cannot drift apart.
 
-**Scope contracts, by name.** `--scope all` is the full workspace with no narrowing (C1). A role whose policy sets `force_scope_all` (merge, background) turns any `staged` or `branch` request into `all` (C2), except a `branch` request carrying `--narrow-merge-gate`, C2's one sanctioned exception (`docs/prds/verify-scope-contract.md` §C2); a merge in progress (`MERGE_HEAD` present) forces `all` the same way. A `branch` request whose `git merge-base main HEAD` cannot be resolved fails wide to `all` rather than guessing a narrower set (C5). Each forced widening prints a notice naming its cause, so a log shows why a narrow request ran wide.
+**Scope contracts, by name.** `--scope all` is the full workspace with no narrowing (C1). A role whose policy sets `force_scope_all` (merge, background) turns any `staged` or `branch` request into `all` (C2), except a `branch` request carrying `--narrow-merge-gate`, C2's one sanctioned exception (`docs/prds/verify-scope-contract.md` §C2); a merge in progress (`MERGE_HEAD` present) forces `all` the same way. A `branch` request whose `git merge-base main HEAD` cannot be resolved fails wide to `all` rather than guessing a narrower set (C5). Each forced widening prints a notice naming its cause, so a log shows why a narrow request ran wide. The profile has the same shape on its own axis: a role whose policy sets `force_profile_both` (merge) widens a narrower `--profile` to `both` (`policy.resolve_profile`), with the JSON plan header's `profile_widened` and, for an action that runs tests (`test`, `all`), a notice; `lint` and `typecheck` ignore `--profile`, so they announce no widening.
 
 **`--print-plan` is a faithful oracle.** `--print-plan` and a real run build the plan through the same call, and only the last step differs: render the steps, or run them. A printed plan is therefore what a run would execute, and a test can assert a plan's shape without running cargo. Planning-time probes still run under `--print-plan` (the nextest availability probe, for one), because the plan they shape must match what a run would get.
 
@@ -101,14 +101,14 @@ Guard: `tests/infra/test_verify_nextest_probe.sh`
 A staged or branch diff is read twice: once for the changed paths, and once more, with explicit `-M`, for the source side of each rename under the two carve-outs that key on a path (`tests/prd-gate/fixtures/*.ri` and `docs/gui-event-channels.md`). `git diff --name-only` prints only a rename's destination, so `git mv <coupled>.ri <new>.ri` would otherwise present a fresh basename, classify as needing no heavy checks, and break the compiled test that opens the old path, on a hook-gated docs commit on `main` that has no later gate (task 5536). Explicit `-M` makes the result independent of the ambient `diff.renames` config. A failure of either diff fails wide to scope all (C5); an empty rename list is the normal case.
 
 Symbol: `scripts/reify_verify/scope.py::RENAME_SOURCE`, `scripts/reify_verify/scope.py::gather_changed`
-Guard: `tests/infra/test_verify_scope.sh` (PG-RENAME, PG-RENAME-b, GEC-RENAME, GV-FAILWIDE-1, GV-FAILWIDE-2)
+Guard: `tests/infra/test_verify_scope.sh` (PG-RENAME, PG-RENAME-b, GEC-RENAME), `tests/infra/test_verify_scope_gui_vitest.sh` (GV-FAILWIDE-1, GV-FAILWIDE-2)
 
 ### A prd-gate fixture runs heavy checks only when something reads it
 
 A changed `tests/prd-gate/fixtures/*.ri` runs every check family when a compiled Rust test names it, the gui family when the vitest ledger pins it, and nothing otherwise. This keeps the `/prd` one-commit landing on `main` (PRD, capability manifest and its fixtures, through the pre-commit hook's `--scope staged`) a seconds-long hook instead of a full workspace run. Adding a fixture is safe because nothing globs the directory: Rust tests name fixtures one leaf at a time. Both coupled sets are now **derived** from the tree, not hand-listed: the Rust set from tracked `*.rs` lines naming a fixture (minus lines carrying the reviewed `pg-drift:allow` marker), and the gui set from `gui/src/__tests__/reifyGrammarCorpus.expected-clean.json`. Under `--scope staged` both are read from the index, which is what the commit holds. A failed derivation counts every fixture as coupled (C5). The merge gate still runs `--scope all` (C2). The no-directory-glob premise is itself tested, and an uncoupled fixture that trips the PTODO ratchet is caught on this path by the cheap PTODO gate (Infra selection, below).
 
 Symbol: `scripts/reify_verify/scope.py::_fixture_signals`, `scripts/reify_verify/scope.py::derive_fixture_coupling`
-Guard: `tests/infra/test_verify_scope.sh` (PG-1, PG-1b, PG-2, PG-3, PG-4, PG-5, PG-DRIFT-LEDGER, PG-DRIFT-DIR, GV-6)
+Guard: `tests/infra/test_verify_scope.sh` (PG-1, PG-1b, PG-2, PG-3, PG-4, PG-5, PG-DRIFT-LEDGER, PG-DRIFT-DIR), `tests/infra/test_verify_scope_gui_vitest.sh` (GV-6)
 
 ### docs/gui-event-channels.md earns the gui family ahead of the docs catch-all
 
@@ -122,7 +122,7 @@ Guard: `tests/infra/test_verify_scope.sh` (GEC-pos, GEC-neg, GEC-neg2, GEC-RENAM
 A changed `examples/*.ri` (nested directories included) runs the rust, gui and OCCT-gate families. Each is earned by a named consumer, not by fall-through caution (task 7427). Rust: the corpus gates are compiled test targets that open these leaves by path. Gui: `gui/src/__tests__/reifyGrammarCorpusLedger.test.ts` walks `examples/` recursively. OCCT gate: reify-eval and reify-cli, which read the corpus, are both in `scripts/occt-touching-crates.txt`. The planner reaches this result through `_classify`'s final arm, and the leaf seeds the corpus crates (`scripts/reify_path_attribution.py::RI_CORPUS_CRATES`) for narrowing, so a narrowed run tests the crates that read the corpus.
 
 Symbol: `scripts/reify_verify/scope.py::_classify`
-Guard: `tests/infra/test_verify_scope.sh` (EX-1, EX-1n, GV-8)
+Guard: `tests/infra/test_verify_scope.sh` (EX-1, EX-1n), `tests/infra/test_verify_scope_gui_vitest.sh` (GV-8)
 
 ## Infra selection
 
@@ -131,21 +131,21 @@ Guard: `tests/infra/test_verify_scope.sh` (EX-1, EX-1n, GV-8)
 On a task-tier run, each changed path is looked up in `scripts/verify-pipeline-infra-tests.txt`, and every row whose artifact matches adds its test glob to the selective-infra leaves (task 4523). A glob, not a name list, so a new `test_verify_*.sh` guard is covered without a map edit. Scope all carries no changed paths, so it selects nothing here; the merge and background roles run the wholesale infra pool instead, so each infra test runs once per gate. A map that is absent selects nothing, which keeps fixtures that omit it working.
 
 Symbol: `scripts/reify_verify/selection.py::select_infra`
-Guard: `tests/infra/test_verify_scope.sh` (VS-pos, VS-neg, VS-incl, VS-coverage, DS-pos, DS-neg)
+Guard: `tests/infra/test_verify_scope_infra_map.sh` (VS-pos, VS-neg, VS-incl, VS-coverage), `tests/infra/test_verify_scope.sh` (DS-pos, DS-neg)
 
 ### The harness-layout member fires on a branch that grows a harness
 
 `tests/infra/test_harness_layout.sh` is selected by two triggers besides its infra-map rows, neither of them one artifact. Under `--scope branch`, a merge-base diff that adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` unit directory, or adds a top-level standalone `crates/<c>/tests/*.rs`, of a consolidatable crate selects it (introduced by task 5328 for the since-deleted kLOC guard, and moved to this member by #9405). Roots and unit files accept A and M: an edit there can break a unit's registration, membership or a selector naming it, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. Under any scope, a changed `crates/<c>/Cargo.toml` of a consolidatable crate selects it too: the manifest's `[[test]]` entries are the test-target list. Both triggers select the same one leaf. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`, for both, so no infra-map row restates it. The cap and membership rules are not this member's: they are the merge gate's `check-dep-info` step (below). The test-unit trigger is branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
 
 Symbol: `scripts/reify_verify/selection.py::_harness_layout_triggers`
-Guard: `tests/infra/test_verify_scope.sh` (B-LAYOUT, B-LAYOUT-rename, B-LAYOUT-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
+Guard: `tests/infra/test_verify_scope_branch.sh` (B-LAYOUT, B-LAYOUT-rename, B-LAYOUT-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
 
 ### The cheap PTODO ratchet runs on the staged hook path
 
 Under `--scope staged`, a staged path with a swept extension selects `tests/infra/test_reify_audit_ptodo.sh`, with `REIFY_PTODO_RATCHET_REQUIRED=1` (task 6817). `hooks/project-checks` is the only production caller of `--scope staged`, and a hook-gated commit on `main` is the one landing path with no later gate. The ratchet had moved to the merge-tier pool only, so a docs landing carrying an uncoupled prd-gate fixture got neither; a phantom-tracking marker reached `main` that way and reddened every task's post-merge verify. Keying on the whole swept-extension set closes the same-class holes (`docs/**/*.ri`, `gui/**/*.{ts,tsx,js}`) in one rule. The leaf requires its ratchet, so a stale `reify-audit` whose rebuild fails refuses instead of skipping the fingerprint ratchet; it also leaves `REIFY_AUDIT_NO_COLD_BUILD` unset, so a stale binary rebuilds inside the leaf's wall. Not extended to `--scope branch`, where the merge gate already provides the signal. Not armed at the merge tier either: there the ratchet runs in the run_all pool under `REIFY_AUDIT_NO_COLD_BUILD=1`, where a stale binary can still skip it.
 
 Symbol: `scripts/reify_verify/selection.py::_ptodo`
-Guard: `tests/infra/test_verify_scope.sh` (PT-1, PT-1-vacuity, PT-CTRL-BRANCH, PT-CTRL-MERGE, PT-RATCHET-REQ)
+Guard: `tests/infra/test_verify_scope.sh` (PT-1, PT-1-vacuity, PT-CTRL-BRANCH, PT-RATCHET-REQ), `tests/infra/test_verify_scope_narrowing.sh` (PT-CTRL-MERGE)
 
 ### The PTODO extension list is a derived copy of is_swept_ext
 
@@ -159,14 +159,14 @@ Guard: `tests/infra/test_verify_scope.sh` (PT-DRIFT, PT-CASE), `tests/infra/test
 Under `--scope branch`, `tests/infra/test_reify_audit_pdiag.sh` is selected when the merge-base diff adds or modifies a file the PDIAG scan counts (a copy of `is_swept_path` in `crates/reify-audit/src/pdiag.rs`), or the baseline `crates/reify-audit/pdiag-baseline.txt` itself (task 7691). The ratchet had run only in the merge-tier pool, and task 7376 learned of two code-less diagnostic sites from two merge-gate cycles and a thrash escalation (esc-7376-2). Only A and M are selected, because a delete can yield only a Medium orphan row, which never reds the gate. Rename detection is off, because a renamed swept file moves its sites to a path with no baseline row (a High new-file verdict), so its new side must appear as an add. Edits to the scanner under `crates/reify-audit/src/` are not a trigger. The leaf leaves `REIFY_AUDIT_NO_COLD_BUILD` unset, so a stale binary rebuilds rather than skipping the ratchet.
 
 Symbol: `scripts/reify_verify/selection.py::_pdiag_swept_path`, `scripts/reify_verify/selection.py::_branch_ratchet`
-Guard: `tests/infra/test_verify_scope.sh` (PDIAG-DRIFT, B-PDIAG-mod, B-PDIAG-rename, B-PDIAG-del), `tests/infra/test_verify_selector_copies.py`
+Guard: `tests/infra/test_verify_scope_branch.sh` (PDIAG-DRIFT, B-PDIAG-mod, B-PDIAG-rename, B-PDIAG-del), `tests/infra/test_verify_selector_copies.py`
 
 ### The PDOCCOVER ratchet fires on any change to what it reads
 
 Under `--scope branch`, `tests/infra/test_reify_audit_pdoccover.sh` is selected when the merge-base diff touches any input the PDOCCOVER scan reads: the MCP doc chunks, the compiler and stdlib sources it checks them against, and its baseline (task 7987). Every diff status counts, with rename detection off, because deleting or moving an input changes what the scan reads as much as editing it does. Scanner edits are not a trigger.
 
 Symbol: `scripts/reify_verify/selection.py::_pdoccover_input_path`
-Guard: `tests/infra/test_verify_scope.sh` (PDOCCOVER-DRIFT, B-PDOCCOVER-del-chunk, B-PDOCCOVER-del-oracle, B-PDOCCOVER-del-baseline, B-PDOCCOVER-rename-out)
+Guard: `tests/infra/test_verify_scope_branch.sh` (PDOCCOVER-DRIFT, B-PDOCCOVER-del-chunk, B-PDOCCOVER-del-oracle, B-PDOCCOVER-del-baseline, B-PDOCCOVER-rename-out)
 
 ### Whole-tree gates fire on any staged change
 
@@ -203,7 +203,7 @@ Guard: `tests/infra/test_verify_narrowing_selection.py` (TestInfraSelectionMatch
 A run may narrow its test, check and clippy passes to the affected-crate closure only when it runs the Rust family under `--scope branch`, or under `--scope staged` with `--narrow`. Scope all can never narrow (C1). The closure comes from one `affected_crates` call over every changed path. That call runs `cargo metadata --locked --offline`, so on the hook tier and under `--print-plan` it cannot rewrite `Cargo.lock` or reach the network. A stale lock or a cold registry cache fails fast to the `ALL` sentinel, which means the full workspace. That fail-wide costs one full-workspace verify and can never produce a false pass (C5), but it does not heal with time: the next real `cargo check` or `clippy` repopulates the cache. An empty closure licenses narrowing only when it was derived from this run's diff, never when it was not computed at all. `REIFY_AFFECTED_CRATES_OVERRIDE` substitutes for the derivation and never claims to be derived from the diff, so a whitespace-only override cannot read as "provably zero crates".
 
 Symbol: `scripts/reify_verify/narrowing.py::narrow`
-Guard: `tests/infra/test_verify_scope.sh` (C1-guard, B9-default, B9-narrowed), `tests/infra/test_verify_narrowing_selection.py`
+Guard: `tests/infra/test_verify_scope_narrowing.sh` (C1-guard, B9-default, B9-narrowed), `tests/infra/test_verify_narrowing_selection.py`
 
 ### closure_reaches_reify_gui is the one answer to "is reify-gui affected?"
 
@@ -217,21 +217,21 @@ One predicate answers whether a run must treat reify-gui as affected. Two consum
 Membership uses the reverse-dependency closure, not a hand-listed trigger set, so a change to an indirect dependency cannot fall out of it. COMPUTED-EMPTY arises in practice from a `tests/infra`-only diff, which also sets the gui path signal, so it narrows the gui-feature pass away and keeps vitest. The exception is an inert file directly under `crates/` (a hypothetical `crates/README.md`; none exists today), which runs the Rust family without the gui signal; that is benign, because the same file one directory up runs no Rust at all. Role-specific skips belong to the consumer, not to this predicate.
 
 Symbol: `scripts/reify_verify/narrowing.py::closure_reaches_reify_gui`
-Guard: `tests/infra/test_verify_scope.sh` (GV-1, GV-2, GV-4, GV-4b, GV-5a, GV-5b, GV-7)
+Guard: `tests/infra/test_verify_scope_gui_vitest.sh` (GV-1, GV-2, GV-4, GV-4b, GV-5a, GV-5b, GV-7)
 
 ### Typecheck the frontend always; vitest must earn its run
 
 Whenever the node lane runs, `npm run typecheck` runs, because the frontend consumes generated Rust→TS bindings and any Rust change can break typechecking. Vitest exercises frontend behaviour, so it runs only when the frontend could have changed (task 7427; contract C7). Three routes, any one sufficient: the gui path signal (a changed path a frontend consumer reads), the closure reaching reify-gui, or a request for named specs through `REIFY_GUI_RETRY_SPECS` (dark-factory's narrowed retry; a set value that this run cannot honour prints a warning). The only shape that skips vitest is a Rust-family branch or staged diff with a real closure that excludes reify-gui and no spec request. A frontend break outside that cone is caught at the merge gate, one gate late, never missed.
 
 Symbol: `scripts/reify_verify/narrowing.py::narrow`, `scripts/reify_verify/narrowing.py::Narrowing.run_gui_vitest`
-Guard: `tests/infra/test_verify_scope.sh` (GV-1, GV-3, GV-9)
+Guard: `tests/infra/test_verify_scope_gui_vitest.sh` (GV-1, GV-3, GV-9)
 
 ### The narrowing header appends closure= and from_diff=
 
-The plan header's narrowing line is `# narrowing — NARROW_ACTIVE=… affected=… closure=… from_diff=…`. New fields are appended, never inserted: `tests/infra/test_verify_scope.sh` matches the leading substrings `NARROW_ACTIVE=1 affected=…` and `NARROW_ACTIVE=0 affected=ALL`, and `tests/infra/plan_capture_lib.sh`'s `plan_narrow_active` matches `NARROW_ACTIVE=([0-9]+)`. All of them survive an append and none survives a reordering. The affected and closure lists are comma-joined, so the header is one physical line however many crates the closure holds (PRD §2.4 defect 7, fixed by ρ #9115). That one line is a `#` comment line, so the plan's non-comment line count cannot see it. `from_diff=` makes the closure three-valued to a reader: `closure=` alone is empty both when a diff proved zero crates and when no closure was computed, and only the first licenses narrowing. Without it, an assertion of "no gui-feature pass" could be satisfied by an implementation that stopped computing the closure.
+The plan header's narrowing line is `# narrowing — NARROW_ACTIVE=… affected=… closure=… from_diff=…`. New fields are appended, never inserted. The `tests/infra/test_verify_scope*.sh` members read `NARROW_ACTIVE` and `affected` by name through `tests/infra/plan_capture_lib.sh`'s `plan_header_fields_are`, and its `plan_narrow_active` matches `NARROW_ACTIVE=([0-9]+)`; both survive an append. The affected and closure lists are comma-joined, so the header is one physical line however many crates the closure holds (PRD §2.4 defect 7, fixed by ρ #9115). That one line is a `#` comment line, so the plan's non-comment line count cannot see it. `from_diff=` makes the closure three-valued to a reader: `closure=` alone is empty both when a diff proved zero crates and when no closure was computed, and only the first licenses narrowing. Without it, an assertion of "no gui-feature pass" could be satisfied by an implementation that stopped computing the closure.
 
 Symbol: `scripts/reify_verify/render.py::_header`
-Guard: `tests/infra/test_verify_scope.sh`, `tests/infra/test_plan_capture_lib.sh`, `tests/infra/test_verify_plan_cases.py`, `tests/infra/test_verify_narrowing_selection.py`
+Guard: `tests/infra/test_verify_scope_branch.sh` (DEL-crate-branch, DEL-global-branch), `tests/infra/test_verify_scope_narrowing.sh`, `tests/infra/test_plan_capture_lib.sh`, `tests/infra/test_verify_plan_cases.py`, `tests/infra/test_verify_narrowing_selection.py`
 
 ## Test region
 
@@ -437,7 +437,7 @@ Guard: `tests/infra/test_verify_gui_feature_check.sh`
 The full `tests/infra/run_all.sh` pool runs for roles whose infra tier is wholesale (merge and background), and never on a task lane, whatever `--include-infra` says (task 5125). It used to be gated on `--include-infra`, which every task lane passes and the merge hook does not, so the full suite ran on every task lane and never at merge, starving the shared pool until outer walls fired. Each role's infra tier is exactly one of wholesale or selective, so no run gets both. A run can get neither: verify nested inside an infra suite, a plan with no test family, or a selective-tier run that selected no leaf. The cost is accepted: ratchets that live in the pool (the PTODO fingerprint ratchet among them) give merge-time feedback rather than task-time feedback, which is latency, not a coverage gap, since the merge gate still blocks landing. The pool is suppressed when verify itself runs nested inside an infra suite (`REIFY_INFRA_SUITE_ACTIVE`), which breaks the recursion an infra test driving a real merge-role verify would otherwise start. That sentinel is set only at the recursion source, never broadcast onto the pool step, where it would leak into every member.
 
 Symbol: `scripts/reify_verify/build.py::_infra_pool`, `scripts/reify_verify/policy.py::InfraTier`
-Guard: `tests/infra/test_run_all_tiering.sh`, `tests/infra/test_verify_scope.sh` (VS-incl)
+Guard: `tests/infra/test_run_all_tiering.sh`, `tests/infra/test_verify_scope_infra_map.sh` (VS-incl)
 
 ### Release pre-builds run outside the run_all envelope
 
@@ -500,7 +500,7 @@ Guard: `tests/infra/test_verify_test_counts.py` (`TestAttestedRuns`, `TestAttest
 
 ### A nextest pass counts its JUnit testcases, vouched for by exit 0
 
-Every pass writes its JUnit report to one shared path (`REIFY_VERIFY_CONFIRM_JUNIT`), so the tally deletes the report before each pass and reads it straight after. The report holds only the tests that ran (a probe on nextest 0.9.136: `tests="1"` for a 3-test fail-fast run), so it never states the selection by itself. A pass that exited 0 is counted with selected = reported = its testcases, because nextest's exit 0 is its own statement that every selected test finished (cancellation exits 100, a kill exits non-zero); a red pass is unknown, and its leg is refused on its exit status anyway. The independent alternative, a `cargo nextest list --message-format json` per pass, was costed from the ledger's `pre_exec_secs` floors on 1500 recent merge records at 34s debug, 57s gui-feature and 78s release, a cost every green merge verify would pay for a cache in log mode. Parsing nextest's `Summary … X/Y tests run` line was rejected too: verify would have to relay each step's stderr through a pipe instead of passing fd 2 on, which risks a hang on a leaked writer, and it routes on human text.
+Every pass writes its JUnit report to one shared path (`nextest.confirm_report`, which composes the file name `nextest.CONFIRM_REPORT_NAME` that `generate_config` hands the generator), so the tally deletes the report before each pass and reads it straight after. The report holds only the tests that ran (a probe on nextest 0.9.136: `tests="1"` for a 3-test fail-fast run), so it never states the selection by itself. A pass that exited 0 is counted with selected = reported = its testcases, because nextest's exit 0 is its own statement that every selected test finished (cancellation exits 100, a kill exits non-zero); a red pass is unknown, and its leg is refused on its exit status anyway. The independent alternative, a `cargo nextest list --message-format json` per pass, was costed from the ledger's `pre_exec_secs` floors on 1500 recent merge records at 34s debug, 57s gui-feature and 78s release, a cost every green merge verify would pay for a cache in log mode. Parsing nextest's `Summary … X/Y tests run` line was rejected too: verify would have to relay each step's stderr through a pipe instead of passing fd 2 on, which risks a hang on a leaked writer, and it routes on human text.
 
 Symbol: `scripts/reify_verify/testcounts.py::nextest_counts`, `scripts/reify_verify/testcounts.py::TestTally.step_began`
 Guard: `tests/infra/test_verify_test_counts.py` (`TestNextestCounts`, `TestAttestedRuns`)

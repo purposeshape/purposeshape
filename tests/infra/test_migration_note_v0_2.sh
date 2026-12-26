@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9734 (docs/prds/alpha-spine.md D8, B10): the
 # v0.2-alpha migration note docs/releases/v0.2-alpha.md stays true. Every
 # before/after snippet it shows is a committed tests/prd-gate/fixtures/
@@ -8,7 +9,7 @@
 # line names the issues scripts/release-alpha.sh will close.
 #
 # This wrapper is the member run_all.sh discovers (it globs `test_*.sh` only)
-# and the one that holds the run-all-classification.manifest row. The
+# and the one that carries the `# run-all-bucket:` pragma. The
 # assertions live in the sibling tests/infra/test_migration_note_v0_2.py.
 #
 # Verifies that:

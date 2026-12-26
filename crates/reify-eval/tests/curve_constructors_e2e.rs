@@ -43,7 +43,7 @@ fn line_segment_compiler_accepts_6_args() {
 #[test]
 fn line_segment_compiler_rejects_wrong_arg_count() {
     let source = r#"structure S {
-    let wire = line_segment(0mm, 0mm, 0mm)
+    let wire = line_segment(0mm, 0mm, 0mm, 0mm)
 }"#;
     let parsed = reify_syntax::parse(source, reify_core::ModulePath::single("test_ls_bad"));
     let compiled = reify_compiler::compile(&parsed);

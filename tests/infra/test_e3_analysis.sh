@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 8455 (the pre-registered E3 §7 analysis under
 # docs/prds/v0_6/e3-granularity/analysis/: e3_protocol, e3_stats, e3_sources,
 # e3_model and the e3_analysis CLI).

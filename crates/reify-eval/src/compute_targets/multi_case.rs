@@ -50,9 +50,11 @@
 //! path each case is dispatched as
 //! `[material, length, width, height, loads, supports, effective_options]`.
 //! `effective_options` is `X` when `LoadCase.options == Option(Some(X))` and the
-//! shared `options` otherwise (mirrors `resolve_load_case_options` in
-//! `crates/reify-expr/src/lib.rs`). An empty `cases` list fails with the
-//! `eval_solve_load_cases` parity message.
+//! shared `options` otherwise. This trampoline is `solve_load_cases`' only
+//! implementation: a call nested in an expression reaches it through
+//! reify-expr's compute-dispatch hook (`try_compute_dispatch`). An empty
+//! `cases` list fails with `SWEEP.empty_cases_message`, which `run_load_cases`
+//! codes `MultiLoadEmptyCases`.
 //!
 //! # Placement rationale
 //!

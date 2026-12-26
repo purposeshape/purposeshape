@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5125.
 #
 # Drift-guard (INV-5 / INV-5′): the full tests/infra/run_all.sh pool suite must
@@ -80,7 +81,7 @@ make_branch_fixture() {
 FIX=""
 make_branch_fixture FIX
 
-# Shared capture var + fork-free predicates (mirrors test_verify_scope.sh's
+# Shared capture var + fork-free predicates (mirrors verify_scope_fixture_lib.sh's
 # PLAN_OUT/plan_has/plan_lacks convention — reassign PLAN_OUT per scenario).
 PLAN_OUT=""
 plan_has()    { plan_match "$PLAN_OUT" "$1"; }

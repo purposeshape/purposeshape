@@ -10,13 +10,13 @@ use std::collections::HashSet;
 use reify_builtins::RelationKind;
 use reify_constraints::relate_solve::{Operand, RelationInstance};
 use reify_core::{DiagnosticCode, Type};
-use reify_ir::{CompiledExpr, CompiledExprKind, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, DatumAttrs, DatumForm, FaceSurfaceKind, Value};
 use strum::IntoEnumIterator;
 
-use super::test_fixtures::{axis_v, frame_v, plane_v, realized, relate_scope};
+use super::test_fixtures::{axis_v, frame_v, plane_v, realized, realized_with_attrs, relate_scope};
 use super::{
-    RealizedDatums, RelateScope, StaticRelateFacts, describe_demand, solve_relate_scope,
-    verify_static_scope,
+    RealizedDatums, RelateScope, StaticRelateFacts, build_relation_instances, describe_demand,
+    solve_relate_scope, verify_static_scope,
 };
 
 const SOURCE: &str = r#"
@@ -235,11 +235,13 @@ fn a_static_relation_typed_call_with_no_relation_row_is_counted_unverifiable() {
 fn instance(kind: RelationKind, metrics: &[Value]) -> RelationInstance {
     let datum = |sub: &str| Operand {
         sub: Some(sub.to_string()),
+        attrs: None,
         datum: Value::Undef,
     };
     let mut operands = vec![datum("a"), datum("b")];
     operands.extend(metrics.iter().map(|metric| Operand {
         sub: None,
+        attrs: None,
         datum: metric.clone(),
     }));
     RelationInstance {
@@ -347,5 +349,68 @@ fn a_violated_fasten_names_its_demand() {
         violated.message.contains(expected),
         "expected {expected:?} in {:?}",
         violated.message
+    );
+}
+
+/// `MateScope`'s peers plus a metric scope: `offset` takes a trailing scalar.
+fn source_with_offset_scope() -> String {
+    format!(
+        "{SOURCE}\nstructure OffsetScope {{\n    sub peg : Peg at auto\n    sub block : Block\n\n    \
+         relate {{\n        offset(peg.seat_plane, block.top_plane, 5mm)\n    }}\n}}\n"
+    )
+}
+
+/// solver-unification α — every DATUM operand of a built [`RelationInstance`]
+/// carries its realized attributes, read through [`RealizedDatums::attrs`], and a
+/// trailing metric operand carries none. The peg's and the block's cylinders
+/// differ in radius, so a swapped lookup cannot pass.
+#[test]
+fn every_datum_operand_carries_its_realized_attributes() {
+    let plane = DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Plane));
+    let cylinder = |radius| DatumAttrs {
+        radius: Some(radius),
+        ..DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Cylinder))
+    };
+    let origin = (0.0, 0.0, 0.0);
+    let z = (0.0, 0.0, 1.0);
+    let realized = realized_with_attrs(&[
+        ("peg", "seat_plane", plane_v(origin, z), Some(plane)),
+        ("block", "top_plane", plane_v(origin, z), Some(plane)),
+        ("peg", "rod_axis", axis_v(origin, z), Some(cylinder(0.001))),
+        (
+            "block",
+            "rail_axis",
+            axis_v(origin, z),
+            Some(cylinder(0.0011)),
+        ),
+    ]);
+
+    let mate = relate_scope(SOURCE, "MateScope");
+    let built = build_relation_instances(&mate, &realized);
+    let attrs: Vec<Vec<Option<DatumAttrs>>> = built
+        .instances
+        .iter()
+        .map(|i| i.operands.iter().map(|o| o.attrs).collect())
+        .collect();
+    assert_eq!(
+        attrs,
+        vec![
+            vec![Some(plane), Some(plane)],
+            vec![Some(cylinder(0.001)), Some(cylinder(0.0011))],
+        ]
+    );
+
+    let source = source_with_offset_scope();
+    let metric = relate_scope(&source, "OffsetScope");
+    let built = build_relation_instances(&metric, &realized);
+    let [instance] = built.instances.as_slice() else {
+        panic!("one offset instance expected");
+    };
+    let attrs: Vec<Option<DatumAttrs>> = instance.operands.iter().map(|o| o.attrs).collect();
+    assert_eq!(
+        attrs,
+        vec![Some(plane), Some(plane), None],
+        "the trailing 5mm is a metric operand: {:?}",
+        instance.operands
     );
 }

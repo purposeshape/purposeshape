@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_orchestrator_redeploy_restart.sh
 # Hermetic tests for scripts/orchestrator-redeploy-restart.sh.
 #

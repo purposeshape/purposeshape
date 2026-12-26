@@ -155,7 +155,8 @@ impl<'u> ImportPlan<'u> {
             .copied()
             .filter(|module| imports.contains(&module.path))
             .collect();
-        let restricted = crate::compile_with_prelude_refs(parsed, &imported, None);
+        let envs = crate::compile_builder::module_env::ModuleEnvs::of_slice(&imported, Some(crate::stdlib_loader::load_stdlib));
+        let restricted = crate::compile_with_prelude_refs(parsed, &imported, None, &envs);
 
         let mut unmatched: HashMap<DiagnosticIdentity<'_>, usize> = HashMap::new();
         for diagnostic in &self.whole_universe_diagnostics {
@@ -189,7 +190,8 @@ pub fn derive_std_imports<'u>(
     parsed: &ParsedModule,
     universe: &[&'u CompiledModule],
 ) -> ImportPlan<'u> {
-    let local = crate::compile_with_prelude_refs(parsed, universe, None);
+    let envs = crate::compile_builder::module_env::ModuleEnvs::of_slice(universe, Some(crate::stdlib_loader::load_stdlib));
+    let local = crate::compile_with_prelude_refs(parsed, universe, None, &envs);
     let uses = crate::name_uses::collect_name_uses(parsed);
     let index = attribution::ExportIndex::new(&local, universe, &uses);
 

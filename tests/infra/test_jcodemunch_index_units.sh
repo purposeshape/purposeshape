@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_jcodemunch_index_units.sh
 # Hermetic tests for the reify-owned jcodemunch index-warming units + installer
 # (task 6920, PRD docs/prds/jcodemunch-substrate-restoration.md tasks ζ and η).

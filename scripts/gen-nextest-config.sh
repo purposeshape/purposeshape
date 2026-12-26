@@ -152,6 +152,14 @@
 #                                       per-invocation env prefix (not exported)
 #                                       at two sites: emit_nextest_pass and the
 #                                       gui-feature pass.
+#   REIFY_NEXTEST_JUNIT_NAME        — the JUnit report's file name, handed in by
+#                                       verify (nextest.CONFIRM_REPORT_NAME, its
+#                                       one home).  Set and not empty: the config
+#                                       gains a [profile.default.junit] table
+#                                       naming it; a name holding '/', a double
+#                                       quote, a backslash or a control character
+#                                       is refused (exit 64).  Unset or empty: no
+#                                       JUnit table, so a bare run captures none.
 #
 # occt cap:
 #   Workstation (32t, ~125 GiB): min(24,32,62)=24 — bit-identical to pre-4621.
@@ -378,6 +386,16 @@ case "${REIFY_NEXTEST_CLI_TEST_THREADS:-}" in
         ;;
 esac
 
+# The JUnit report's file name (header: REIFY_NEXTEST_JUNIT_NAME). Checked
+# before the temp file exists, so a refusal leaves none.
+_junit_name="${REIFY_NEXTEST_JUNIT_NAME:-}"
+case "$_junit_name" in
+    (*[/\"\\]*|*[[:cntrl:]]*)
+        echo "gen-nextest-config.sh: ERROR — REIFY_NEXTEST_JUNIT_NAME holds a slash, a double quote, a backslash or a control character; it names one file beside nextest's other reports, in a TOML string that must hold it verbatim. Refusing to generate a config whose report the confirm readers would not find." >&2
+        exit 64
+        ;;
+esac
+
 # The mesh worker every test is told about (header: "The mesh worker").
 # Resolved and checked before the temp file exists, so a refusal leaves none.
 _mesh_worker="${REIFY_MESH_WORKER:-$REPO_ROOT/target/debug/reify-mesh-worker}"
@@ -444,16 +462,22 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
     -e "s/^test-threads = \(\"num-cpus\"\|[0-9][0-9]*\)$/test-threads = ${tt}/" \
     "$REPO_ROOT/.config/nextest.toml" >> "$tmp"
 
-# JUnit capture, UNCONDITIONAL (task 7423/α, PRD verify-confirm-failed-self-
-# discovery §4.1.1).  nextest 0.9.136 has no --junit CLI flag: JUnit output is
+# JUnit capture (task 7423/α, PRD verify-confirm-failed-self-discovery
+# §4.1.1).  nextest 0.9.136 has no --junit CLI flag: JUnit output is
 # config-file-only, so this is the only seam.  Appended to the GENERATED copy,
-# never to the tracked .config/nextest.toml, which scopes the capture to
-# verify.sh-driven runs and leaves a bare developer `cargo nextest` untouched.
+# never to the tracked .config/nextest.toml.  The report's file name comes
+# from the caller, REIFY_NEXTEST_JUNIT_NAME: verify hands in
+# nextest.CONFIRM_REPORT_NAME on every generate, and its readers compose the
+# same path with nextest.confirm_report, so the name has one home.  A bare
+# run of this script names none and captures no JUnit, which scopes the
+# capture to verify-driven runs and leaves a bare developer `cargo nextest`
+# untouched.
 #
-# WHY UNCONDITIONAL rather than gated on a role or a flag: the recording run
+# WHY UNCONDITIONAL WITHIN VERIFY rather than gated on a role or a flag: the recording run
 # and the confirm run derive their failed-sets from the same JUnit reader, so
 # one capture path (not two) is a soundness property, and it keeps
-# `--confirm-failed` usable from any role.  The report is a pure side-channel
+# `--confirm-failed` usable from every role verify admits it under (cli
+# refuses one that forces --profile both).  The report is a pure side-channel
 # file write — invisible to the plan, the console and every exit code.
 #
 # ONLY A SUB-TABLE OF THE EXISTING profile.default, never a second named
@@ -466,12 +490,14 @@ sed -e "s/^occt = { max-threads = [0-9][0-9]* }$/occt = { max-threads = ${cap} }
 # test-threads key and adds no profile, so that precondition still holds.
 #
 # `path` is relative and resolves to target/nextest/<nextest-profile>/<path>
-# — target/nextest/default/reify-confirm.xml here (verified live on 0.9.136).
+# — target/nextest/default/<name> here (verified live on 0.9.136).
 # It is NOT cargo-profile-qualified, so a `--profile both` run's debug and
 # release passes share one report file.  That is why the manifest write is
 # fused inline into each nextest pass's own PLAN command: each pass must
 # extract its failures before the next pass overwrites the report.
-printf '\n[profile.default.junit]\npath = "reify-confirm.xml"\n' >> "$tmp"
+if [ -n "$_junit_name" ]; then
+    printf '\n[profile.default.junit]\npath = "%s"\n' "$_junit_name" >> "$tmp"
+fi
 
 # The mesh-worker wrapper, applied to every test (header: "The mesh worker").
 printf '\n[scripts.wrapper.reify-mesh-worker]\ncommand = ["env", "REIFY_MESH_WORKER=%s"]\ntarget-runner = "within-wrapper"\n' \

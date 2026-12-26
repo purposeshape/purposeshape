@@ -25,6 +25,7 @@
 mod acceptance;
 mod answers;
 mod before_first_trial;
+mod best_points;
 mod closeness;
 mod core_seam;
 mod decision;

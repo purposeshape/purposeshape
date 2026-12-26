@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_no_dead_taskmaster_artifacts.sh
 #
 # Regression guard: asserts that no dead taskmaster artifacts remain tracked

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_verify_background_sweep_ledger.sh — boundary test for task
 # 7423's GAP 2: making ONE main-tip sweep completion observable.
 #

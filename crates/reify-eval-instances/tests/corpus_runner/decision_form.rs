@@ -107,15 +107,29 @@ impl Decision {
         )
     }
 
-    /// Whether the decision's value part pins a number: a `value` or
-    /// `one_of` holding one, or any `range` or `near`.
+    /// Whether the decision pins a number: its value part (a `value` or
+    /// `one_of` holding one, or any `range` or `near`), or what it carries
+    /// (a `shown` or `shown_from` value holding one, or the stretch of a
+    /// default; leaf η #11843), so that each is compared as the run
+    /// compares numbers.
     pub fn pins_a_number(&self) -> bool {
-        match &self.value {
+        let value = match &self.value {
             None => false,
             Some(ValuePart::Value(value)) => value.holds_a_number(),
             Some(ValuePart::OneOf(values)) => values.iter().any(ExpectedValue::holds_a_number),
             Some(ValuePart::Range(_) | ValuePart::Near(_)) => true,
-        }
+        };
+        let shown = match &self.carried.shown {
+            Some(Shown::Two(values) | Shown::From(values)) => {
+                values.iter().any(ExpectedValue::holds_a_number)
+            }
+            None => false,
+        };
+        let stretch = matches!(
+            self.carried.settled_by,
+            Some(SettledBy::Default { stretch: Some(_) })
+        );
+        value || shown || stretch
     }
 }
 
@@ -718,6 +732,39 @@ mod tests {
                 error.contains(named),
                 "{case}: the refusal must name {named}, got: {error}"
             ),
+        }
+    }
+
+    fn pins(decision: &str) -> bool {
+        #[derive(Deserialize)]
+        struct Pinning {
+            decision: Decision,
+        }
+        toml::from_str::<Pinning>(&format!("decision = {decision}"))
+            .unwrap_or_else(|error| panic!("`{decision}` reads: {error}"))
+            .decision
+            .pins_a_number()
+    }
+
+    /// A number a decision carries is pinned as its value is (leaf η
+    /// #11843): the two values shown, a set two are shown from, and the
+    /// stretch of a default; a rank's line and a bare word pin none.
+    #[test]
+    fn what_a_decision_carries_pins_a_number() {
+        for decision in [
+            r#"{ word = "decided", value = "8 mm" }"#,
+            r#"{ word = "not-unique", shown = ["5.25 mm", "9.75 mm"] }"#,
+            r#"{ word = "not-unique", shown_from = ["35 mm", "25 mm", "20 mm"] }"#,
+            r#"{ word = "decided", settled_by = { by = "default", stretch = { low = "1 mm", high = "15 mm" } } }"#,
+        ] {
+            assert!(pins(decision), "{decision} pins a number");
+        }
+        for decision in [
+            r#"{ word = "no-value-fits" }"#,
+            r#"{ word = "decided", settled_by = { by = "objective", rank = 0, line = "minimize t" } }"#,
+            r#"{ word = "decided", settled_by = { by = "default" } }"#,
+        ] {
+            assert!(!pins(decision), "{decision} pins no number");
         }
     }
 

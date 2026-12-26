@@ -54,6 +54,7 @@ mod tests {
 
     fn trait_refining(name: &str, parents: &[&str]) -> CompiledTrait {
         CompiledTrait {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             is_pub: false,
             doc: None,

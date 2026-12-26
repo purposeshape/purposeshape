@@ -70,11 +70,13 @@
 # below.
 #
 # Concurrent hermetic pool (H2, task 4924): the `pool`-bucket tests (as
-# classified by tests/infra/run-all-classification.manifest, H1 task 4921)
+# declared by each member's `# run-all-bucket:` line, H1 task 4921)
 # run concurrently under a host-global counting semaphore + a soft PSI gate.
-# The `intra-run-serial` and `host-exclusive` buckets, and any UNCLASSIFIED
-# test (fail-safe), run serially in a disjoint phase -- they never overlap
-# the concurrent pool within a single run_all.sh invocation. Per-test output
+# The `intra-run-serial` and `host-exclusive` buckets run serially in a
+# disjoint phase -- they never overlap the concurrent pool within a single
+# run_all.sh invocation. A member with no valid pragma (UNCLASSIFIED) is
+# placed in the serial list too, but never spawned there: _ra_spawn_or_refuse
+# records it as a named FAIL instead (task 9303). Per-test output
 # is buffered and replayed in discovered (sorted) order so the exact output
 # contract above (headers/RESULT/Summary/FAILED) is unaffected by which tests
 # finish first. The pool starts its members heaviest first, by the expected
@@ -559,6 +561,19 @@ _RA_INTERRUPTED_EXIT_CODE=99
 # sidecars, which run_all_output_lib.sh's writers and readers own.
 # ---------------------------------------------------------------------------
 
+# _ra_spawn_or_refuse <name> -- _ra_spawn_member, unless <name> has no valid
+# bucket pragma: then print its reason and the lib's remedy as a FAIL line
+# and return 1. Both texts come from run-all-classification-lib.sh, which is
+# the only place the pragma grammar is spelled.
+_ra_spawn_or_refuse() {
+    if [ -n "${_ra_unclassified_reason[$1]+set}" ]; then
+        printf '  FAIL: %s: %s -- run_all.sh did not run it; %s\n' \
+            "$1" "${_ra_unclassified_reason[$1]}" "$(classification_pragma_remedy)"
+        return 1
+    fi
+    _ra_spawn_member "$1"
+}
+
 # _ra_spawn_member <name> -- the ONE member spawn line. Every member runs
 # under its budget, in a process group of its own (member_budget_run; the
 # REIFY_RUN_ALL_MEMBER_TIMEOUT knob), and gets a private TMPDIR, removed when
@@ -725,12 +740,12 @@ _ra_run_member() {
     event_log_clock_ns _t0
     case "$_mode" in
         capture)
-            _ra_spawn_member "$_name" > "$_out_file" 2>&1 || _rc=$?
+            _ra_spawn_or_refuse "$_name" > "$_out_file" 2>&1 || _rc=$?
             ;;
         stream)
             # The member's own status, never the pipeline's: under pipefail a
             # tee or sed failure would otherwise flip the verdict.
-            _ra_spawn_member "$_name" 2>&1 | tee "$_out_file" 9<&- | _ra_sanitize_stream 9<&- \
+            _ra_spawn_or_refuse "$_name" 2>&1 | tee "$_out_file" 9<&- | _ra_sanitize_stream 9<&- \
                 && _ps=("${PIPESTATUS[@]}") || _ps=("${PIPESTATUS[@]}")
             _rc="${_ps[0]}"
             _ra_note_slot_rewrite "$_out_file" "$_name"
@@ -1171,7 +1186,7 @@ _ra_select_bucket() {
     while IFS= read -r _name; do
         [ -n "$_name" ] || continue
         _declared["$_name"]=1
-    done < <(classification_bucket "$_bucket")
+    done < <(classification_bucket "$_bucket" "$INFRA_DIR" 2>/dev/null)
     for _name in "$@"; do
         [ "${_declared[$_name]:-0}" = "$_want" ] || continue
         printf '%s\n' "$_name"
@@ -1188,6 +1203,30 @@ while IFS= read -r _ra_name; do
     [ -n "$_ra_name" ] || continue
     _ra_discovered+=("$_ra_name")
 done < <(classification_discovered_set "$INFRA_DIR")
+
+# υ (#9303): a member without exactly one valid `# run-all-bucket:` line is
+# discovered, counted and recorded, but never run: _ra_spawn_or_refuse writes
+# its reason as a FAIL line instead of spawning it.
+#
+# classification_unclassified exits 0 whether or not members are unclassified;
+# a non-zero rc means the scan itself failed (one awk pass reads every
+# member, so one unreadable member fails it all, and a vanished INFRA_DIR is
+# rc 64). Every bucket map below would then be empty and every member would
+# fall to the serial phase and run, so the run stops here, before any member
+# runs, with the lib's own stderr left on the run's stderr. A gutted worktree
+# keeps its exit 99 class.
+declare -A _ra_unclassified_reason=()
+_ra_classify_rc=0
+_ra_unclassified_rows="$(classification_unclassified "$INFRA_DIR")" || _ra_classify_rc=$?
+if [ "$_ra_classify_rc" -ne 0 ]; then
+    _ra_interrupt_if_worktree_gone
+    echo "ERROR: run_all.sh: classifying the members of $INFRA_DIR failed (classification_unclassified rc $_ra_classify_rc; its error is above); no member was run" >&2
+    exit 1
+fi
+while IFS=$'\t' read -r _ra_name _ra_reason; do
+    [ -n "$_ra_name" ] && _ra_unclassified_reason["$_ra_name"]="$_ra_reason"
+done <<< "$_ra_unclassified_rows"
+unset _ra_unclassified_rows _ra_classify_rc
 
 # H3 flip-seam (task 4925): REIFY_RUN_ALL_EXCLUDE_HOST_INFRA set to EXACTLY
 # "1" drops the host-exclusive bucket from the members the pool and legacy
@@ -1515,7 +1554,8 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     # the branch chain; this block starts from its H3-filtered result.
     trap '_ra_discovery_diag "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
-    # -- Partition (pool vs serial; unclassified fail-safes serial) --
+    # -- Partition (pool vs serial; an unclassified member goes to the serial
+    # list, where _ra_spawn_or_refuse records a named FAIL and never spawns it) --
     # Content-addressed SKIP engine (task 5273): drop byte-identical mapped
     # members here -- after the H3 exclusion filter, before the pool/serial
     # partition -- so `discovered` and the pool/serial sets below all reflect
@@ -1527,7 +1567,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     declare -A _h2_is_pool=()
     while IFS= read -r _h2_name; do
         [ -n "$_h2_name" ] && _h2_is_pool["$_h2_name"]=1
-    done < <(classification_bucket pool)
+    done < <(classification_bucket pool "$INFRA_DIR" 2>/dev/null)
 
     # W5b (task #5261): membership map for the `intra-run-serial` bucket,
     # mirroring the _h2_is_pool idiom above. Used to extend Phase 2.5's
@@ -1539,7 +1579,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     declare -A _h2_is_intra_serial=()
     while IFS= read -r _h2_name; do
         [ -n "$_h2_name" ] && _h2_is_intra_serial["$_h2_name"]=1
-    done < <(classification_bucket intra-run-serial)
+    done < <(classification_bucket intra-run-serial "$INFRA_DIR" 2>/dev/null)
 
     _h2_pool_members=()
     _h2_serial_members=()
@@ -1792,9 +1832,10 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     # run serially in Phase 2 (task #5261, W5b), so a same-mode serial
     # re-run is likewise cheap and side-effect-free by classification.
     # host-exclusive members (real burn/cgroup/reflink work, non-hermetic)
-    # and any UNCLASSIFIED fail-safe-serial member are deliberately EXCLUDED
-    # -- re-running either risks host side effects or has unknown re-run
-    # safety, so they keep the single-attempt contract. A member that passes
+    # are deliberately EXCLUDED -- re-running one risks host side effects, so
+    # they keep the single-attempt contract. An UNCLASSIFIED member is not
+    # retry-eligible either: _ra_spawn_or_refuse never ran it, so its FAIL is
+    # a refusal, not a run a retry could clear. A member that passes
     # on retry is NOT counted as a failure (flaky_names, not
     # failed_names/failures) -- see Phase 3 below; a member that fails twice
     # keeps the exact existing FAILED contract. Exactly ONE retry per failed

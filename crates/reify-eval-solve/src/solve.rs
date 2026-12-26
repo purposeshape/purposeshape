@@ -36,16 +36,20 @@ use std::marker::PhantomData;
 use reify_core::PathStep;
 use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref};
 use reify_eval_instances::before_trial::{self, INSTANCE, OwnProblem, OwnUnknown, WRITER};
-use reify_eval_instances::{ConstraintName, Decision, Group, PartRanks, SolveResult, UnknownName};
+use reify_eval_instances::{
+    ConstraintName, Decision, Group, PartRanks, SolveResult, TrialVerdict, UnknownName,
+};
 use reify_ir::Value;
 
-use crate::acceptance::{self, Judgement, Terms};
-use crate::answers::{self, Answered, Compared, DefaultAsk, Fitting, PartAnswer, PartOutcome};
+use crate::acceptance::{self, JudgedTrial, Judgement, Terms};
+use crate::answers::{
+    self, Answered, Compared, DefaultAsk, Fitting, PartAnswer, PartOutcome, ShownAsk, ShowsNothing,
+};
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::{Proposals, Search};
 use crate::setting_inputs::{self, ReadSettings};
-use crate::stretch::{Next, StretchFinder};
+use crate::stretch::{Next, StretchAnswer, StretchFinder};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -79,7 +83,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {
@@ -151,6 +155,9 @@ async fn solved<S: Search>(cx: &Cx) -> Result<SolveResult, Produced<SolveResult>
         } = answers::answer(outcome);
         answered.push(match answer {
             Compared::Default(ask) => defaulted(cx, &problem, &present, part, ask).await?,
+            Compared::Shown(shown) => {
+                shown_by_defaults(cx, &problem, &present, part, shown).await?
+            }
             Compared::Answer(answer) => answer,
         });
         ranks.push(part_ranks);
@@ -262,15 +269,24 @@ async fn tried<S: Search>(
     let mut outcome = PartOutcome::new(unknowns, lists, stopped);
     for candidate in candidates {
         let trial = trials::trial(cx, problem, present, part, &candidate);
-        match acceptance::judge(&trial, problem, &own, Terms::Read).await {
+        let JudgedTrial {
+            judgement,
+            verdicts,
+        } = acceptance::judge(&trial, problem, &own, Terms::Read).await;
+        match judgement {
             Judgement::Fits { closeness, terms } => outcome.fits(Fitting {
                 values: candidate,
                 closeness,
                 terms,
+                verdicts,
             }),
-            Judgement::TurnedDown { by, inner } => outcome.turned_down(by, inner),
-            Judgement::ShowsNothing(nothing) => outcome.showed_nothing(nothing),
-            Judgement::Blocked(by) => return Err(blocked(by)),
+            Judgement::TurnedDown { by, unnamed, inner } => {
+                outcome.turned_down(candidate, by, unnamed, verdicts, inner);
+            }
+            Judgement::ShowsNothing(nothing) => {
+                outcome.showed_nothing(candidate, nothing, verdicts);
+            }
+            Judgement::Blocked { by, constraints } => return Err(blocked(by, constraints)),
             Judgement::Cycle => return Err(core_seam::cycle()),
         }
     }
@@ -278,11 +294,11 @@ async fn tried<S: Search>(
 }
 
 /// The answer of `part`, whose one real unknown `ask` leaves to the
-/// default: the stretch finder driven through trials, each made by the one
-/// trial builder and judged by acceptance alone, as any proposal is, but
-/// never one of the search's, so no setting counts it. A trial that shows
-/// nothing gives the part what it showed (C4); one that blocks the solve or
-/// reads a cycle ends it.
+/// default: the stretch finder driven through trials ([`found_by_default`]).
+/// A trial that shows nothing gives the part what it showed (C4), at that
+/// trial's point; one that blocks the solve or reads a cycle ends it. Each
+/// trial's verdicts are kept, so a midpoint that did not fit carries its
+/// own.
 async fn defaulted(
     cx: &Cx,
     problem: &OwnProblem,
@@ -290,36 +306,126 @@ async fn defaulted(
     part: &[UnknownName],
     ask: DefaultAsk<UnknownName>,
 ) -> Result<PartAnswer<UnknownName>, Produced<SolveResult>> {
+    Ok(
+        match found_by_default(cx, problem, present, part, &ask).await? {
+            ByDefault::Found(found, tried) => PartAnswer::Decisions(ask.answered(*found, &tried)),
+            ByDefault::ShowsNothing {
+                value,
+                nothing,
+                verdicts,
+            } => ask.shown_nothing(value, *nothing, verdicts),
+        },
+    )
+}
+
+/// The answer of `part`, whose open unknowns `shown` leaves not unique:
+/// each real one the default would choose shown by the values the default
+/// takes with each holding of the others (entries
+/// `default-never-ranks-candidates-that-differ-in-an-integer` and
+/// `default-never-ranks-across-a-real-unknown-an-objective-leaves-tied`).
+/// A trial that shows nothing gives the part what it showed (C4), as for
+/// one unknown left to the default.
+async fn shown_by_defaults(
+    cx: &Cx,
+    problem: &OwnProblem,
+    present: &[UnknownName],
+    part: &[UnknownName],
+    shown: ShownAsk<UnknownName>,
+) -> Result<PartAnswer<UnknownName>, Produced<SolveResult>> {
+    let mut found = Vec::with_capacity(shown.asks.len());
+    for (_, asks) in &shown.asks {
+        let mut taken = Vec::with_capacity(asks.len());
+        for ask in asks {
+            match found_by_default(cx, problem, present, part, ask).await? {
+                // Each answer listed, so that a new one decides here what
+                // it takes: only a value the default claims is taken. The
+                // others claim none, and where fewer than two values are
+                // taken `ShownAsk::answered` shows the unknown by the
+                // candidates left.
+                ByDefault::Found(answer, _) => taken.push(match *answer {
+                    StretchAnswer::Midpoint { value, .. }
+                    | StretchAnswer::MostRoom { value, .. } => Some(value),
+                    StretchAnswer::NotUnique(_)
+                    | StretchAnswer::NoneFound { .. }
+                    | StretchAnswer::MidpointDoesNotFit { .. } => None,
+                }),
+                ByDefault::ShowsNothing {
+                    value,
+                    nothing,
+                    verdicts,
+                } => return Ok(ask.shown_nothing(value, *nothing, verdicts)),
+            }
+        }
+        found.push(taken);
+    }
+    Ok(shown.answered(found))
+}
+
+/// What the default found for `ask`'s unknown, with each value it tried
+/// and the verdicts its trial read; or the trial that showed nothing.
+enum ByDefault {
+    Found(Box<StretchAnswer>, Vec<(Value, Vec<TrialVerdict>)>),
+    ShowsNothing {
+        value: Value,
+        nothing: Box<ShowsNothing>,
+        verdicts: Vec<TrialVerdict>,
+    },
+}
+
+/// The stretch finder for `ask`'s unknown driven through trials, each made
+/// by the one trial builder and judged by acceptance alone, as any proposal
+/// is, but never one of the search's, so no setting counts it. A trial
+/// that blocks the solve or reads a cycle ends it.
+async fn found_by_default(
+    cx: &Cx,
+    problem: &OwnProblem,
+    present: &[UnknownName],
+    part: &[UnknownName],
+    ask: &DefaultAsk<UnknownName>,
+) -> Result<ByDefault, Produced<SolveResult>> {
     let own: Vec<OwnUnknown<'_>> = part
         .iter()
         .map(|name| before_first_trial::own_unknown(problem, name))
         .collect();
     let mut finder = StretchFinder::new(ask.listed.clone(), &ask.left);
+    let mut tried = Vec::new();
     loop {
         match finder.next() {
             Next::Try(value) => {
-                let candidate = ask.candidate(value);
+                let candidate = ask.candidate(value.clone());
                 let trial = trials::trial(cx, problem, present, part, &candidate);
-                let fits = match acceptance::judge(&trial, problem, &own, Terms::Skipped).await {
+                let JudgedTrial {
+                    judgement,
+                    verdicts,
+                } = acceptance::judge(&trial, problem, &own, Terms::Skipped).await;
+                let fits = match judgement {
                     Judgement::Fits { .. } => true,
                     Judgement::TurnedDown { .. } => false,
-                    Judgement::ShowsNothing(nothing) => return Ok(ask.shown_nothing(nothing)),
-                    Judgement::Blocked(by) => return Err(blocked(by)),
+                    Judgement::ShowsNothing(nothing) => {
+                        return Ok(ByDefault::ShowsNothing {
+                            value,
+                            nothing: Box::new(nothing),
+                            verdicts,
+                        });
+                    }
+                    Judgement::Blocked { by, constraints } => return Err(blocked(by, constraints)),
                     Judgement::Cycle => return Err(core_seam::cycle()),
                 };
+                tried.push((value, verdicts));
                 finder.tell(fits);
             }
-            Next::End(found) => return Ok(PartAnswer::Decisions(ask.answered(*found))),
+            Next::End(found) => return Ok(ByDefault::Found(found, tried)),
         }
     }
 }
 
 /// The solve blocked by what failed, by its typed steps below the
-/// instance (decision D10).
-fn blocked(by: Vec<PathStep>) -> Produced<SolveResult> {
+/// instance (decision D10), naming the constraints whose failure started
+/// there.
+fn blocked(by: Vec<PathStep>, constraints: Vec<Vec<PathStep>>) -> Produced<SolveResult> {
     core_seam::solve_failure(
         kind_ids::SOLVE,
-        reify_eval_instances::SolveFailure::Blocked { by },
+        reify_eval_instances::SolveFailure::Blocked { by, constraints },
     )
 }
 

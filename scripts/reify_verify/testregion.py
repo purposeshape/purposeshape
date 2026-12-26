@@ -9,9 +9,11 @@ steps is a pure function of the TestRegion it returns.
 A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
 
-steps places a caller's after_debug_pass steps right after the debug profile
-pass, inside the semaphore region, and nowhere when the region has no debug
-pass.
+steps places each profile pass's build step, when its spec carries a build
+wall (the debug pass's, policy.ProfilePolicy.build_wall_knob), immediately
+before the pass, and a caller's after_debug_pass steps right after the debug
+profile pass, all inside the semaphore region, and nowhere when the region has
+no debug pass.
 
 On a failed_only retry the region also decides, through retry, whether each
 nextest profile pass narrows to its subset, and collects the lines each
@@ -31,6 +33,7 @@ from reify_verify.nextest import (
     PassKind,
     PassSpec,
     TestRunner,
+    emit_build,
     emit_pass,
     nextest_config_path,
 )
@@ -80,9 +83,11 @@ REGION_ENDS = (
 
 @dataclass(frozen=True)
 class PassWalls:
-    """The outer wall of each profile's pass, keyed by Profile, and of the gui-feature pass."""
+    """The outer wall of each profile's pass and of its build, keyed by Profile, and of the gui-feature
+    pass; a None build wall: the profile's pass builds and runs under its one wall."""
 
     profile: Mapping[Profile, str]
+    build: Mapping[Profile, str | None]
     gui_feature: str
 
 
@@ -229,7 +234,7 @@ def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition)
         selector = Packages(inputs.release_declared)
     return PassSpec(
         PassKind.PROFILE, profile, selector, inputs.walls.profile[profile],
-        heavy=heavy, run_ignored=run_ignored,
+        heavy=heavy, run_ignored=run_ignored, build_wall=inputs.walls.build[profile],
     )
 
 
@@ -258,8 +263,8 @@ def _attempt_stamp(inputs: RegionInputs) -> AttemptStamp | Refused | None:
 
 
 def steps(region: TestRegion, after_debug_pass: tuple[Step, ...] = ()) -> tuple[Step, ...]:
-    """The stamp, the psi and compile gates, then the passes inside the semaphore region, with
-    after_debug_pass right after the debug profile pass."""
+    """The stamp, the psi and compile gates, then the passes inside the semaphore region, each pass's
+    build step (when it has one) right before it and after_debug_pass right after the debug profile pass."""
     stamp = () if region.attempt_stamp is None else (
         Step(
             StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-d", ATTEMPT_STAMP_DIR, region.attempt_stamp),
@@ -275,7 +280,11 @@ def steps(region: TestRegion, after_debug_pass: tuple[Step, ...] = ()) -> tuple[
         *(
             step
             for spec in region.passes
-            for step in (_pass_step(spec, region.runner), *_after(spec, Profile.DEBUG, after_debug_pass))
+            for step in (
+                *_build_step(spec, region.runner),
+                _pass_step(spec, region.runner),
+                *_after(spec, Profile.DEBUG, after_debug_pass),
+            )
         ),
         *gui_feature,
         Step(StepKind.SENTINEL, Phase.TEST_SLOT_RELEASE, SemaphoreRelease(), None, None, REGION_ENDS),
@@ -284,6 +293,11 @@ def steps(region: TestRegion, after_debug_pass: tuple[Step, ...] = ()) -> tuple[
 
 def _after(spec: PassSpec | Marker, profile: Profile, follow: tuple[Step, ...]) -> tuple[Step, ...]:
     return follow if isinstance(spec, PassSpec) and spec.profile is profile else ()
+
+
+def _build_step(spec: PassSpec | Marker, runner: TestRunner) -> tuple[Step, ...]:
+    build = emit_build(spec, runner) if isinstance(spec, PassSpec) else None
+    return () if build is None else (build,)
 
 
 def _pass_step(spec: PassSpec | Marker, runner: TestRunner) -> Step:

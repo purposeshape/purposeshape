@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for Fix 3 (main-gate-hardening): scripts/land.sh is the
 # sanctioned manual path to land a task branch onto main. It must:
 #   - refuse a missing / nonexistent / 'main' branch argument,

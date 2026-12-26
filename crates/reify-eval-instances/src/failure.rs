@@ -191,10 +191,8 @@ pub enum Unbuilt {
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
-    /// field's call, by a calculus operator or by a bounded reduction; or
-    /// in a function body a built-in evaluates itself. `solve_load_cases`
-    /// once reached one so (#11382); the census now refuses that call
-    /// before any round, as a [`Unbuilt::ComputeCall`].
+    /// field's call, by a calculus operator or by a bounded reduction
+    /// (#11382).
     UnnumberedMake,
     /// A member read that opens a value met in mid-expression, reached as
     /// an unnumbered make is, so the opened instance would have no name
@@ -235,8 +233,7 @@ pub enum Unbuilt {
     /// placeholder for the FEA targets, and for some others
     /// (`inverse_dynamics`, `input_shape`) a lowering written in source,
     /// refused all the same, since no compute call evaluates its body. A
-    /// call of `solve_load_cases` is one, refused before reify-expr's
-    /// by-name intercept could run. Leaf β₁ (#12311) builds the compute
+    /// call of `solve_load_cases` is one. Leaf β₁ (#12311) builds the compute
     /// slot that answers it instead.
     ComputeCall { target: String },
     /// A built-in call given a shape, which a child kind answers

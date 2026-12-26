@@ -13,6 +13,7 @@ class Phase(enum.StrEnum):
     GUI_FEATURE_NEXTEST = "gui_feature_nextest"
     RELEASE_NEXTEST = "release_nextest"
     DEBUG_NEXTEST = "debug_nextest"
+    DEBUG_NEXTEST_BUILD = "debug_nextest_build"
     CLIPPY = "clippy"
     GUI_FEATURE_CHECK = "gui_feature_check"
     CARGO_CHECK = "cargo_check"
@@ -41,6 +42,7 @@ class Phase(enum.StrEnum):
 NEXTEST = frozenset({Phase.DEBUG_NEXTEST, Phase.RELEASE_NEXTEST, Phase.GUI_FEATURE_NEXTEST})
 CARGO_BEARING = NEXTEST | frozenset(
     {
+        Phase.DEBUG_NEXTEST_BUILD,
         Phase.CLIPPY,
         Phase.GUI_FEATURE_CHECK,
         Phase.CARGO_CHECK,

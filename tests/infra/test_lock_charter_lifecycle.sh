@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_lock_charter_lifecycle.sh — integration gate for the
 # task module-lock charter lifecycle end-to-end behavior.
 #

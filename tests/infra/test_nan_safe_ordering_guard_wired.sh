@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 5093 (INV-FEA-3 regression guard).
 # Validates that scripts/verify.sh's lint plan includes a guarded, timeout-
 # wrapped invocation of scripts/check-nan-safe-ordering.sh, that the script

@@ -570,6 +570,7 @@ mod inert_objective_tests {
     /// side.
     fn tmpl(name: &str) -> TopologyTemplate {
         TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             doc: None,
             entity_kind: EntityKind::Structure,

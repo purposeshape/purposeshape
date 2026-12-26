@@ -256,6 +256,7 @@ mod tests {
         realizations: Vec<RealizationDecl>,
     ) -> TopologyTemplate {
         TopologyTemplate {
+            module: reify_core::ModulePath::single("test"),
             name: name.to_string(),
             doc: None,
             entity_kind: EntityKind::Structure,

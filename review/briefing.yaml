@@ -175,7 +175,7 @@ subprojects:
       machine-written commits. Merge-gate integrity is review priority #1.
 
     key_scenarios:
-      - "A task branch lands via the merge queue: DF_VERIFY_ROLE=merge forces --scope all --profile both through hooks/pre-merge-commit, release-only tests actually execute, and the main-gate sentinel is marked only on success"
+      - "A task branch lands via the merge queue: DF_VERIFY_ROLE=merge forces --scope all --profile both through the role table (force_scope_all, force_profile_both), not only through hooks/pre-merge-commit's arguments, release-only tests actually execute, and the main-gate sentinel is marked only on success"
       - "Native-dep absence fails the build: every build.rs that detects OCCT/Gmsh/OpenVDB calls reify_build_utils::require, which panics naming the dep, its overrides and scripts/setup-dev.sh (kernel-interface β₁ #8935). scripts/check-manifold-deps.sh is the fast first failure BEFORE cargo runs (the fail-closed rule in its header). Presence is fatal for OCCT/Gmsh/OpenVDB; only OCCT's SONAME is pinned (7.8)"
       - "A docs-only change (docs/, *.md, *.yaml) lands directly on main through hooks/pre-commit → project-checks, which scopes docs to no heavy checks — but a .md under crates/ is CODE for landing purposes (include_str!'d chunks ran a 25k-test gate). TEMPORARY (Leo 2026-09-26): while the train CAS-retry fix is unlanded, route docs through the merge queue on a planning_mode docs-vehicle task instead, because any direct main move under an in-flight verify forces a full re-verify"
       - "Unattended writers (nightly legibility trickle/census) land via hook-gated `git commit --only`, never push, commit as `<writer-id>@automation.reify.invalid`, and a refused commit must not corrupt census-state or leave main dirty — docs/notes/unattended-writers-of-main.md, docs/legibility/landing-contract.md"
@@ -185,7 +185,7 @@ subprojects:
 
     what_working_means:
       - "verify.sh is the single source of truth for test/lint/typecheck; dark-factory-orchestrator.yaml and the hooks invoke it identically and cannot drift"
-      - "Every test_*.sh under tests/infra/ has a run-all-classification.manifest row, checked bidirectionally; no Python member is silently undiscovered"
+      - "Every test_*.sh member under tests/infra/ declares its run_all.sh bucket with exactly one `# run-all-bucket:` line in its first 20 lines, checked by scripts/check-infra-classification-manifest.sh; no Python member is silently undiscovered"
       - "No unsanctioned refs/heads/main move passes hooks/reference-transaction unnoticed (warn-only by default; hard-abort under REIFY_MAIN_GATE_ENFORCE=1)"
       - "rerere is disabled repo-wide with an explicit --local false; scripts/git-rerere-guard.sh check is clean"
       - "A FREE warm lane holds no divergent target/ unless a live process pins it; pool HEADROOM per warm-lane-audit.sh is positive"
@@ -194,7 +194,7 @@ subprojects:
       - decision: "No rustfmt gate, deliberately"
         why: "The workspace was never formatted (~5913 hunks across 685 files). A crate-wide cargo fmt is an unbounded rewrite that becomes a scope breach; targeted fixes check only touched files with rustfmt --check and rewrite a hunk only inside their own new code."
       - decision: "New tests/infra members are Python stdlib unittest — never pytest — and need a thin test_<name>.sh wrapper to be discovered"
-        why: "The gate reaches /usr/bin/python3, where pytest raises ModuleNotFoundError. run_all.sh globs test_*.sh only; a bare .py takes no manifest row and reads as coverage while asserting nothing (scripts/test_legibility_reify_config.py is the live casualty)."
+        why: "The gate reaches /usr/bin/python3, where pytest raises ModuleNotFoundError. run_all.sh globs test_*.sh only; a bare .py is never discovered, takes no `# run-all-bucket:` line and reads as coverage while asserting nothing (scripts/test_legibility_reify_config.py is the live casualty)."
       - decision: "New Python infra tests must not assert a wall-clock upper bound until #7445 lands"
         why: "The flake-class ratchet test_no_new_wallclock_upper_bounds.sh scans *.sh with test-builtin -le/-lt only; assertLess(elapsed, N) is invisible to it. A bound you cannot avoid belongs in a .sh member."
       - decision: "Cross-repo seams follow one pattern: reify ships the primitive, dark-factory wires the invocation"
@@ -205,6 +205,8 @@ subprojects:
         why: "A reify binary loads BOTH; STEP exports carry 'processor 7.8'. Reason about the STEP writer from 7.8 headers. reify-build-utils pins the exact .so filename and materializes a tbb-pin RUNPATH dir so bare ./reify launches resolve oneTBB without LD_LIBRARY_PATH."
       - decision: "Role timeouts are SILENCE bounds, not wall-clock bounds; the lane flock is a reseed mutex, not a liveness oracle"
         why: "A silent cargo call is killed as idle. Liveness is a per-lane live process-reference gate (warm-lane-gc.sh, thin-warm-lane.sh), not the flock."
+      - decision: "reify-build-utils carries the workspace-wide gate tests besides its native-dep helpers"
+        why: "A change to any per-crate manifest (crates/*/Cargo.toml, gui/src-tauri/Cargo.toml) unions reify-build-utils into the task-scoped affected set (DAG_GATE_CRATE in scripts/reify_path_attribution.py; docs/prds/verify-scope-contract.md §3), so the crate-DAG and feature-activation liveness gates hosted there run at task scope. Moving them out of the crate loses that trigger."
 
     known_gaps:
       - what: "Native test_*.py discovery (retiring the .sh-wrapper idiom) and Python-aware wall-clock ratchet grammar"

@@ -426,6 +426,7 @@ fn constraint_arg_type_conforms_string_for_length_is_false() {
 
 fn oracle_enum_def(name: &str, type_params: &[&str]) -> EnumDef {
     EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         variants: vec![],
         doc: None,

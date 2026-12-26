@@ -181,6 +181,7 @@ mod tests {
                 unknown: false,
                 constructor_autos: Vec::new(),
                 parameter_type: None,
+                text: None,
             })
             .collect();
         WrittenEntry {

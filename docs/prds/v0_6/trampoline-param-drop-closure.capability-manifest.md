@@ -404,3 +404,16 @@ call with a supports list, and a `TOTSShaper(actuator_limits: [...])` — were e
 `/tmp/prd-gate-fixtures/` and each parsed with `tree-sitter parse --quiet`, exit 0, zero ERROR nodes.
 Ephemeral decompose-time probes are not committed, per the fixture-location standard. The grammar gate
 is a formality for this PRD, confirmed rather than assumed.
+
+## Amendment 2026-12-25 — delivered checks widened for the run-all bucket pragma
+
+Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `tests/infra/run-all-classification.manifest`: each `tests/infra/test_*.sh` member now declares its bucket on its own `# run-all-bucket: <bucket>` line, which `tests/infra/run-all-classification-lib.sh` reads and `scripts/check-infra-classification-manifest.sh` validates. The checks below were widened so they give the same verdict before the manifest is deleted and after (three writes: task metadata, the `.yaml` sidecar, this note). Each keeps its original pattern and path, adds the member as a second path, and adds the alternative `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`, which matches the member's bucket line:
+
+- `manifest-row-is-the-forcing-function` (#7086; the second path is a glob because PTODO's split precedent can give η′ more than one member, and η′ creates them, so the check stays red until η′ lands): paths now `tests/infra/run-all-classification.manifest`, `tests/infra/test_*pdrop*.sh`; pattern now `pdrop|^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-26 — the retired manifest path dropped from the widened checks
+
+Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
+
+- `bucket-pragma-is-the-forcing-function` (#7086; renamed from `manifest-row-is-the-forcing-function`, because the registration is now the member's own bucket line; the path stays a glob, and the check stays red until a PDROP member carrying a bucket line exists): paths now `tests/infra/test_*pdrop*.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+- The η′ block's prose above (the `manifest-row-is-the-forcing-function` binding, the manual capability `manifest-edit-escalates-scope`, and the η′ row of the contention table naming #6354) describes the retired manifest and is kept as the authoring-time record. #7086's rewritten task text supersedes it: the forcing function is now the member's own `# run-all-bucket:` line, which `tests/infra/run_all.sh` refuses to run without, and η′ no longer edits a shared manifest, so neither the full-gate escalation nor the #6354 contention applies.

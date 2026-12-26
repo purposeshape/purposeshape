@@ -2,7 +2,7 @@ tests = "what a solve concludes when a read is past the end at every trial becau
 rule = "rule C (\"Open: what a solve concludes when an input is absent at every trial because of the unknown's bounds is the solve design's\"); readings A (the count constraint has no `constraint[k]`) and B3. Solve catalogue (docs/prds/solve-on-the-core.corpus.md), Last part A: 2026-12-09, \"Turned down (Recommended)\" (the count `n` affects where the gap starts, so every candidate is turned down) and \"A value (Recommended)\" (not a failure)."
 provenance = "logic-3 R10, second half (`vents[9]` with a count between 5 and 8). Not taken: left open in rule C. Its rows were answered by the solve catalogue's Last part A (docs/prds/solve-on-the-core.corpus.md) and written here by the solve plan's leaf α (#11834)."
 needs = ["compile-error", "collection", "unknown", "counts", "gap-origins", "solve-report", "discrete-search"]
-answer_basis = "RULED for `M.n` and `M/constraint[2]` (solve catalogue, Last part A): 2026-12-09, \"Turned down (Recommended)\" (the count `n` affects where the gap starts, so every candidate is turned down) and \"A value (Recommended)\" (not a failure). Every trial reads `vents[9]` past the end, since `n` is between 5 and 8, so `M.n` is `value undefined (no value fits)`, the reason naming `vents[9].area >= 1mm`, undetermined at every candidate, and `M/constraint[2]` is undetermined. Open for `M.vents`, the other verdicts and `M/summary`: \"stays open: no ruling\"; what would settle them is \"building: leaf η (an undecided unknown in the summary), and what a count reads when its unknown has no value\", so they are owned by η (#11843). The count constraint `vents.count == n` gives no verdict (readings A), so the other verdicts are `M/constraint[0]` and `M/constraint[1]`. Before these rulings every row but the compile outcome was open for #10610, the solve design milestone."
+answer_basis = "RULED for `M.n` and `M/constraint[2]` (solve catalogue, Last part A): 2026-12-09, \"Turned down (Recommended)\" (the count `n` affects where the gap starts, so every candidate is turned down) and \"A value (Recommended)\" (not a failure). Every trial reads `vents[9]` past the end, since `n` is between 5 and 8, so `M.n` is `value undefined (no value fits)`, the reason naming `vents[9].area >= 1mm`, undetermined at every candidate, and `M/constraint[2]` is undetermined. Open for `M.vents`, the other verdicts and `M/summary`: \"stays open: no ruling\"; what would settle them is \"building: leaf η (an undecided unknown in the summary), and what a count reads when its unknown has no value\", so they were owned by η (#11843), which built that count and left them open, no ruling answering them; they are owned by θ₁ (#11844), the gate that rules them. The count constraint `vents.count == n` gives no verdict (readings A), so the other verdicts are `M/constraint[0]` and `M/constraint[1]`. Before these rulings every row but the compile outcome was open for #10610, the solve design milestone."
 
 [[expect]]
 compile = "ok"
@@ -18,16 +18,16 @@ verdict = "undetermined"
 
 [[expect]]
 path = "M.vents"
-open = { owner = 11843 }
+open = { owner = 11844 }
 
 [[expect]]
 path = "M/constraint[0]"
-open = { owner = 11843 }
+open = { owner = 11844 }
 
 [[expect]]
 path = "M/constraint[1]"
-open = { owner = 11843 }
+open = { owner = 11844 }
 
 [[expect]]
 path = "M/summary"
-open = { owner = 11843 }
+open = { owner = 11844 }

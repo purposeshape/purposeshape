@@ -46,6 +46,7 @@ use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
 use crate::step_map;
+use crate::trial_verdict::TrialVerdict;
 use crate::trial_walk::{
     self, Asks, Fate, InnerDecision, Measure, Reading, Seen, Structure, StructureSeen, TermSeen,
     Trial, VerdictSeen, Walked,
@@ -296,6 +297,7 @@ pub(crate) fn decision_for(name: &str) -> Decision {
         Decision::NotDecided(Reason::NoneFound {
             stopped_by: StoppedBy::NoCandidates,
             tie: Vec::new(),
+            best: None,
         })
     } else if name.starts_with("unfit") {
         Decision::NotDecided(Reason::NoValueFits {
@@ -353,6 +355,8 @@ pub(crate) struct GapVerdict {
     pub(crate) starts: Vec<(Vec<PathStep>, bool)>,
     /// Whether the walk read its measure, which it is never asked to.
     pub(crate) measured: bool,
+    /// The verdict as a solve reports it at the trial (leaf η #11843).
+    pub(crate) trial_verdict: TrialVerdict,
 }
 
 /// A structure read the gap probe's walk made that gave no value: where it
@@ -380,7 +384,7 @@ pub(crate) struct GapProbeKind;
 impl Kind for GapProbeKind {
     type Out = GapProbeAnswer;
     const ID: KindId = KindId("instances.test.gap-probe");
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
         match gap_probed(cx).await {
@@ -518,6 +522,7 @@ fn gap_verdict(walked: &Walked, verdict: &VerdictSeen) -> GapVerdict {
         first_hop,
         starts,
         measured: verdict.measure.is_some(),
+        trial_verdict: TrialVerdict::of(verdict),
     }
 }
 

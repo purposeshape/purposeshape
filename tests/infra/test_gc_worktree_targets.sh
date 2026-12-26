@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # Infrastructure test for task 9246 (scripts/gc-worktree-targets.sh, the cron
 # sweep of idle worktrees' target/ dirs: _merge-verify exemption and lane-lock
 # respect).

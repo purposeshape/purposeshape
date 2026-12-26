@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# run-all-bucket: pool
 # tests/infra/test_warm_lane_sizing_lifecycle.sh
 # END-TO-END INTEGRATION GATE for the warm-lane pool sizing lifecycle (task
 # 5176, PRD docs/prds/warm-lane-pool-sizing-lifecycle.md §9/§10 — task ζ).

@@ -868,6 +868,7 @@ fn ir_gamma_widened_types_in_scope() {
 
     // ── EnumDef.variants is Vec<EnumVariantDef> + type_params: Vec<TypeParam> ─
     let edef = EnumDef {
+        module: reify_core::ModulePath::single("test"),
         name: "Shape".to_string(),
         variants: vec![EnumVariantDef::unit("Circle"), EnumVariantDef::unit("Square")],
         doc: None,

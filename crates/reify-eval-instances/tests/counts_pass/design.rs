@@ -21,6 +21,8 @@ use crate::program::{Program, path};
 pub enum Literal {
     Mm(f64),
     Int(i64),
+    /// A number with no unit, written with a decimal point.
+    Real(f64),
     Bool(bool),
 }
 
@@ -29,6 +31,7 @@ impl Literal {
         match self {
             Literal::Mm(millimetres) => format!("{millimetres}mm"),
             Literal::Int(value) => value.to_string(),
+            Literal::Real(value) => format!("{value:?}"),
             Literal::Bool(value) => value.to_string(),
         }
     }
@@ -40,7 +43,30 @@ impl Literal {
                 dimension: DimensionVector::LENGTH,
             },
             Literal::Int(value) => Value::Int(value),
+            Literal::Real(value) => Value::Real(value),
             Literal::Bool(value) => Value::Bool(value),
+        }
+    }
+
+    /// The literal the walk writes for `value`, the inverse of `value`; or
+    /// none where the walk writes no literal of its kind. A number with no
+    /// unit is a `Real` whether the host gives it as a `Real` or as a
+    /// dimensionless `Scalar`, which is how the default's midpoint of a
+    /// real unknown may come.
+    pub fn of(value: &Value) -> Option<Literal> {
+        match value {
+            Value::Scalar {
+                si_value,
+                dimension,
+            } if *dimension == DimensionVector::LENGTH => Some(Literal::Mm(si_value * 1000.0)),
+            Value::Scalar {
+                si_value,
+                dimension,
+            } if dimension.is_dimensionless() => Some(Literal::Real(*si_value)),
+            Value::Real(value) => Some(Literal::Real(*value)),
+            Value::Int(value) => Some(Literal::Int(*value)),
+            Value::Bool(value) => Some(Literal::Bool(*value)),
+            _ => None,
         }
     }
 }
@@ -207,6 +233,23 @@ impl Design {
         self
     }
 
+    /// The design at one point, each of the owner's unknowns listing only
+    /// its value in `values`: for the trial at a decision between listed
+    /// values.
+    pub fn pinned(&self, values: Vec<Literal>) -> Design {
+        assert_eq!(
+            values.len(),
+            self.unknowns.len(),
+            "a point of `{}` gives each of its unknowns one value",
+            self.name
+        );
+        let mut pinned = self.clone();
+        for (unknown, value) in pinned.unknowns.iter_mut().zip(values) {
+            unknown.values = vec![value];
+        }
+        pinned
+    }
+
     /// The combination `combination` picks, in words.
     pub fn describe(&self, combination: &[usize]) -> String {
         self.unknowns
@@ -225,14 +268,22 @@ fn slot(name: &str) -> String {
 }
 
 /// `values` with more of their kind: every midpoint of two lengths in
-/// order, and a step beyond each end where it stays positive; for integers,
-/// every one from one below the least (not below zero) to one above the
-/// greatest. Booleans have no more.
+/// order, and a step beyond each end where it stays positive; the same of
+/// numbers with no unit, whatever their sign; for integers, every one from
+/// one below the least (not below zero) to one above the greatest.
+/// Booleans have no more.
 fn wider(values: &[Literal]) -> Vec<Literal> {
     let lengths: Vec<f64> = values
         .iter()
         .filter_map(|value| match value {
             Literal::Mm(length) => Some(*length),
+            _ => None,
+        })
+        .collect();
+    let reals: Vec<f64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Literal::Real(real) => Some(*real),
             _ => None,
         })
         .collect();
@@ -244,19 +295,14 @@ fn wider(values: &[Literal]) -> Vec<Literal> {
         })
         .collect();
     if lengths.len() == values.len() && lengths.len() >= 2 {
-        let mut sorted = lengths.clone();
-        sorted.sort_by(f64::total_cmp);
-        let step = (sorted[sorted.len() - 1] - sorted[0]) / 2.0;
-        let mut wider = vec![sorted[0] - step];
-        for pair in sorted.windows(2) {
-            wider.extend([pair[0], (pair[0] + pair[1]) / 2.0]);
-        }
-        wider.extend([sorted[sorted.len() - 1], sorted[sorted.len() - 1] + step]);
-        return wider
+        return spread(lengths)
             .into_iter()
             .filter(|length| *length > 0.0)
             .map(Literal::Mm)
             .collect();
+    }
+    if reals.len() == values.len() && reals.len() >= 2 {
+        return spread(reals).into_iter().map(Literal::Real).collect();
     }
     if integers.len() == values.len() && !integers.is_empty() {
         let least = (integers.iter().min().copied().unwrap_or(0) - 1).max(0);
@@ -264,4 +310,61 @@ fn wider(values: &[Literal]) -> Vec<Literal> {
         return (least..=greatest).map(Literal::Int).collect();
     }
     values.to_vec()
+}
+
+/// `numbers` in order, with every midpoint of two in order, and a step of
+/// half their span beyond each end.
+fn spread(mut numbers: Vec<f64>) -> Vec<f64> {
+    numbers.sort_by(f64::total_cmp);
+    let (least, greatest) = (numbers[0], numbers[numbers.len() - 1]);
+    let step = (greatest - least) / 2.0;
+    let mut wider = vec![least - step];
+    for pair in numbers.windows(2) {
+        wider.extend([pair[0], (pair[0] + pair[1]) / 2.0]);
+    }
+    wider.extend([greatest, greatest + step]);
+    wider
+}
+
+/// `of` reads back each kind of literal the walk writes from its value, a
+/// number with no unit whichever way the host gives it, and no other value.
+#[test]
+fn a_literal_is_read_back_from_its_value() {
+    use Literal::{Bool, Int, Mm, Real};
+    let read_back = |literal: Literal| Literal::of(&literal.value());
+    assert!(
+        matches!(read_back(Mm(22.5)), Some(Mm(millimetres)) if (millimetres - 22.5).abs() < 1e-9),
+        "a length: {:?}",
+        read_back(Mm(22.5))
+    );
+    assert_eq!(read_back(Int(3)), Some(Int(3)));
+    assert_eq!(read_back(Real(27.5)), Some(Real(27.5)));
+    assert_eq!(read_back(Bool(true)), Some(Bool(true)));
+    let dimensionless = Value::Scalar {
+        si_value: 2.5,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(Literal::of(&dimensionless), Some(Real(2.5)));
+    assert_eq!(Literal::of(&Value::String("a".to_owned())), None);
+}
+
+/// A design pinned at a point has one combination, which picks each
+/// unknown's one value, and the rest of the design is unchanged.
+#[test]
+fn a_pinned_design_has_one_combination_at_its_point() {
+    use Literal::{Int, Mm};
+    let design = Design::new(
+        "a length and a count",
+        "Asm",
+        "structure def Asm { let u : Length = {u}   let n : Int = {n} }",
+    )
+    .unknown("u", "Asm.u", &[Mm(10.0), Mm(40.0)])
+    .unknown("n", "Asm.n", &[Int(1), Int(2), Int(3)])
+    .inner("Asm.d.t", &[Mm(5.0), Mm(6.0)]);
+    let pinned = design.pinned(vec![Mm(22.5), Int(7)]);
+    assert_eq!(pinned.combinations(), vec![vec![0, 0]]);
+    assert_eq!(pinned.describe(&[0, 0]), "u = 22.5mm, n = 7");
+    assert_eq!(pinned.text, design.text);
+    assert_eq!(pinned.inner.len(), 1);
+    assert_eq!(pinned.inner[0].1, design.inner[0].1);
 }

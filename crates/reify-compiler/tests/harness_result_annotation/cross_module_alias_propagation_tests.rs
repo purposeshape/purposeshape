@@ -19,6 +19,7 @@ use reify_test_support::CompiledModuleBuilder;
 
 fn make_pub_alias(name: &str, resolved_type: Type) -> CompiledTypeAlias {
     CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         resolved_type: Some(resolved_type),
         type_params: vec![],
@@ -40,6 +41,7 @@ fn error_count(module: &reify_compiler::CompiledModule) -> usize {
 
 fn make_alias_with_pub(name: &str, resolved_type: Type, is_pub: bool) -> CompiledTypeAlias {
     CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         resolved_type: Some(resolved_type),
         type_params: vec![],
@@ -298,6 +300,7 @@ fn prelude_alias_visible_when_user_does_not_shadow() {
 fn non_pub_prelude_alias_invisible_in_user_module() {
     // Prelude has a non-pub alias: type Bar = Length (is_pub: false)
     let non_pub_alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Bar".to_string(),
         resolved_type: Some(Type::Scalar {
             dimension: DimensionVector::LENGTH,
@@ -382,6 +385,7 @@ fn no_prelude_pragma_suppresses_alias_seeding() {
 #[test]
 fn parametric_pub_prelude_alias_resolves_via_body_no_panic() {
     let parametric_alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Vec".to_string(),
         resolved_type: None,
         type_params: vec![TypeParam {
@@ -784,6 +788,7 @@ fn parametric_prelude_dimensional_alias_resolves_cross_module() {
 
     // Build CompiledTypeAlias for `Rate<Q: Dimension> = Q / Time`.
     let rate_alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Rate".to_string(),
         resolved_type: None,
         type_params: vec![TypeParam {
@@ -884,6 +889,7 @@ fn parametric_prelude_dimensional_alias_resolves_cross_module() {
 /// instantiation: `Vec<Real>` → body `T` with T=Real → dimensionless_scalar.
 fn make_parametric_pub_alias(name: &str, param_name: &str) -> CompiledTypeAlias {
     CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: name.to_string(),
         resolved_type: None,
         type_params: vec![TypeParam {
@@ -1274,6 +1280,7 @@ fn pub_prelude_alias_to_prelude_enum_resolves_in_user_module() {
 #[test]
 fn seeded_unresolved_non_parametric_alias_retains_its_body() {
     let alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Gq".to_string(),
         // Entity-bodied alias: the DFS in `phase_aliases` could not resolve it
         // (structures/traits/enums are not compiled yet at that point).
@@ -1495,6 +1502,7 @@ fn seeded_parametric_entity_bodied_alias_retains_its_body() {
         span: SourceSpan::new(0, 0),
     };
     let alias = CompiledTypeAlias {
+        module: reify_core::ModulePath::single("test"),
         name: "Gq".to_string(),
         // The realistic shape: the alias DFS cannot resolve a parametric
         // entity-bodied alias, so it leaves `resolved_type: None`.

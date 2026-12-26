@@ -2,6 +2,7 @@
 //! engine type leaks into these.
 
 use std::any::Any;
+use std::sync::Arc;
 
 use reify_core::{DefinitionName, PathKey, PathName, PathStep};
 use reify_eval_core::{Erased, Value};
@@ -12,7 +13,7 @@ use crate::affect::ProblemRelation;
 use crate::bodies::Bodies;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
-use crate::constraint_name::{ConstraintName, PlaceName, UnknownName};
+use crate::constraint_name::{self, ConstraintName, PlaceName, UnknownName};
 use crate::decision::{Decision, Note, SettledBy};
 use crate::display_list::{DisplayList, Drawn, Placement};
 use crate::elements::Elements;
@@ -36,6 +37,7 @@ use crate::solve_results::{Planning, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
 use crate::tolerance_class::ToleranceClass;
+use crate::trial_verdict::{BestPoint, TrialState, TrialVerdict};
 use crate::verdict::{Verdict, VerdictState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,9 +185,12 @@ pub enum VerdictAnswer {
     Undetermined(Class),
 }
 
-/// A summary's counts in each of its four groups. What is counted is not
-/// here, for the same reason as a verdict's refs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A summary's counts in each of its four groups; each unknown a solve
+/// decided nothing for, in its own right, with its reason; and where each
+/// entry counted failed is (PRD solve-on-the-core 5.8, leaf η #11843). What
+/// is counted violated or undetermined is not here, for the same reason as
+/// a verdict's refs.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryAnswer {
     pub constraints: GroupCounts,
     /// Everything at or below a purpose instance.
@@ -194,6 +199,22 @@ pub struct SummaryAnswer {
     pub arguments: GroupCounts,
     /// The members that failed.
     pub members: GroupCounts,
+    /// Each unknown its solve decided nothing for, outside the counts.
+    pub undecided: Vec<UndecidedAnswer>,
+    /// Each entry counted failed, in any group, typed below the summary's
+    /// instance.
+    pub failed: Vec<Vec<PathStep>>,
+}
+
+/// An unknown its solve decided nothing for: where it is, typed below the
+/// summary's instance; its reason, whose names are typed below the
+/// unknown's own instance (`at` without its last step); and the class of
+/// its cause, which is the reason's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndecidedAnswer {
+    pub at: Vec<PathStep>,
+    pub reason: ReasonAnswer,
+    pub class: Class,
 }
 
 /// What one group of a summary counts, the undetermined by class.
@@ -328,7 +349,7 @@ pub enum DecisionAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReasonAnswer {
     NoValueFits {
-        turned_down: Vec<Vec<PathStep>>,
+        turned_down: Vec<TrialVerdictAnswer>,
         inner: Option<InnerReasonAnswer>,
     },
     NotUnique {
@@ -337,24 +358,65 @@ pub enum ReasonAnswer {
     NoneFound {
         stopped_by: StoppedBy,
         tie: Vec<Vec<PathStep>>,
+        best: Option<Box<BestPointAnswer>>,
     },
+    /// The guard, the class of its cause, and where that cause starts,
+    /// each place typed below the solve's instance (below the owner's
+    /// writer for a place outside it).
     PresenceUndetermined {
         guard: Vec<PathStep>,
         class: Class,
+        cause: Vec<Vec<PathStep>>,
     },
     ObjectivesConflict {
         rank: usize,
         objectives: Vec<ObjectiveLine>,
     },
-    /// The term at position `term` of `objective`, and where its cause
-    /// starts, each place typed below the solve's instance (below the
-    /// owner's writer for a place outside it).
+    /// The term at position `term` of `objective`, its text where it is
+    /// its objective's whole expression, and where its cause starts, each
+    /// place typed below the solve's instance (below the owner's writer for
+    /// a place outside it).
     ObjectiveUndetermined {
         rank: usize,
         objective: ObjectiveLine,
         term: usize,
+        text: Option<Arc<str>>,
         cause: Vec<Vec<PathStep>>,
     },
+}
+
+/// A constraint's verdict at a trial, as [`TrialVerdict`] gives it, each
+/// place typed below the solve's instance (below the owner's writer for a
+/// place outside it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrialVerdictAnswer {
+    pub constraint: Vec<PathStep>,
+    pub state: TrialStateAnswer,
+}
+
+/// What a verdict was at a trial, as [`TrialState`] gives it, with typed
+/// places.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrialStateAnswer {
+    Satisfied,
+    Violated,
+    Undetermined {
+        class: Class,
+        starts: Vec<Vec<PathStep>>,
+    },
+    Absent,
+    PresenceUndetermined(Class),
+    Failed {
+        starts: Vec<Vec<PathStep>>,
+    },
+}
+
+/// A best point, as [`BestPoint`] gives it: each unknown typed below the
+/// solve's instance, with its value, and every verdict at its trial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BestPointAnswer {
+    pub values: Vec<(Vec<PathStep>, reify_ir::Value)>,
+    pub verdicts: Vec<TrialVerdictAnswer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,7 +459,8 @@ pub struct ReportAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopReportAnswer {
     pub solves: Vec<Vec<PathStep>>,
-    pub closing_reads: Vec<String>,
+    /// Each closing read's source text; none where it was not recorded.
+    pub closing_reads: Vec<Option<String>>,
     pub auto_at: Vec<Vec<PathStep>>,
 }
 
@@ -562,7 +625,7 @@ fn decision_answer(decision: &Decision) -> DecisionAnswer {
 fn reason_answer(reason: &Reason) -> ReasonAnswer {
     match reason {
         Reason::NoValueFits { turned_down, inner } => ReasonAnswer::NoValueFits {
-            turned_down: typed_names(turned_down),
+            turned_down: turned_down.iter().map(trial_verdict_answer).collect(),
             inner: inner.as_ref().map(|inner| InnerReasonAnswer {
                 unknown: inner.unknown.typed(),
                 reason: Box::new(reason_answer(&inner.reason)),
@@ -571,13 +634,25 @@ fn reason_answer(reason: &Reason) -> ReasonAnswer {
         Reason::NotUnique { shown } => ReasonAnswer::NotUnique {
             shown: shown.clone(),
         },
-        Reason::NoneFound { stopped_by, tie } => ReasonAnswer::NoneFound {
+        Reason::NoneFound {
+            stopped_by,
+            tie,
+            best,
+        } => ReasonAnswer::NoneFound {
             stopped_by: stopped_by.clone(),
             tie: typed_names(tie),
+            best: best
+                .as_deref()
+                .map(|best| Box::new(best_point_answer(best))),
         },
-        Reason::PresenceUndetermined { guard, class } => ReasonAnswer::PresenceUndetermined {
+        Reason::PresenceUndetermined {
+            guard,
+            class,
+            cause,
+        } => ReasonAnswer::PresenceUndetermined {
             guard: guard.typed(),
             class: *class,
+            cause: typed_places(cause),
         },
         Reason::ObjectivesConflict { rank, objectives } => ReasonAnswer::ObjectivesConflict {
             rank: *rank,
@@ -587,18 +662,56 @@ fn reason_answer(reason: &Reason) -> ReasonAnswer {
             rank,
             objective,
             term,
+            text,
             cause,
         } => ReasonAnswer::ObjectiveUndetermined {
             rank: *rank,
             objective: objective.clone(),
             term: *term,
-            cause: cause.iter().map(PlaceName::typed).collect(),
+            text: text.clone(),
+            cause: typed_places(cause),
         },
     }
 }
 
 fn typed_names(names: &[ConstraintName]) -> Vec<Vec<PathStep>> {
     names.iter().map(ConstraintName::typed).collect()
+}
+
+fn typed_places(places: &[PlaceName]) -> Vec<Vec<PathStep>> {
+    places.iter().map(PlaceName::typed).collect()
+}
+
+fn trial_verdict_answer(verdict: &TrialVerdict) -> TrialVerdictAnswer {
+    TrialVerdictAnswer {
+        constraint: verdict.constraint.typed(),
+        state: match &verdict.state {
+            TrialState::Satisfied => TrialStateAnswer::Satisfied,
+            TrialState::Violated => TrialStateAnswer::Violated,
+            TrialState::Undetermined { class, starts } => TrialStateAnswer::Undetermined {
+                class: *class,
+                starts: typed_places(starts),
+            },
+            TrialState::Absent => TrialStateAnswer::Absent,
+            TrialState::PresenceUndetermined(class) => {
+                TrialStateAnswer::PresenceUndetermined(*class)
+            }
+            TrialState::Failed { starts } => TrialStateAnswer::Failed {
+                starts: typed_places(starts),
+            },
+        },
+    }
+}
+
+fn best_point_answer(best: &BestPoint) -> BestPointAnswer {
+    BestPointAnswer {
+        values: best
+            .values
+            .iter()
+            .map(|(unknown, value)| (unknown.typed(), value.clone()))
+            .collect(),
+        verdicts: best.verdicts.iter().map(trial_verdict_answer).collect(),
+    }
 }
 
 fn verdict_answer(verdict: &Verdict) -> VerdictAnswer {
@@ -610,11 +723,31 @@ fn verdict_answer(verdict: &Verdict) -> VerdictAnswer {
 }
 
 fn summary_answer(summary: &SummaryResult) -> SummaryAnswer {
+    let groups = [
+        &summary.constraints,
+        &summary.purposes,
+        &summary.arguments,
+        &summary.members,
+    ];
     SummaryAnswer {
         constraints: group_counts(&summary.constraints),
         purposes: group_counts(&summary.purposes),
         arguments: group_counts(&summary.arguments),
         members: group_counts(&summary.members),
+        undecided: summary
+            .undecided
+            .iter()
+            .map(|undecided| UndecidedAnswer {
+                at: constraint_name::typed(undecided.at.steps()),
+                reason: reason_answer(&undecided.reason),
+                class: undecided.reason.class(),
+            })
+            .collect(),
+        failed: groups
+            .iter()
+            .flat_map(|group| &group.failed)
+            .map(|below| constraint_name::typed(below.steps()))
+            .collect(),
     }
 }
 
@@ -726,16 +859,19 @@ mod tests {
     use reify_ir::Value;
 
     use super::{
-        DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer, LoopReportAnswer,
-        PartRanksAnswer, PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
+        BestPointAnswer, DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer,
+        LoopReportAnswer, PartRanksAnswer, PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer,
+        TrialStateAnswer, TrialVerdictAnswer, of_value,
     };
-    use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
+    use crate::cause::Class;
+    use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
     use crate::decision::{Decided, Decision, Note, SettledBy, Stretch};
     use crate::objective_line::{ObjectiveLine, Writer};
     use crate::rank_record::{PartRanks, RankDid, RankRecord};
-    use crate::solve_reason::{InnerReason, Reason, StoppedBy};
+    use crate::solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
     use crate::solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
     use crate::step_map;
+    use crate::trial_verdict::{BestPoint, TrialState, TrialVerdict};
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("a test name is a name")
@@ -763,17 +899,21 @@ mod tests {
 
     #[test]
     fn a_decision_is_answered_with_its_word_its_value_and_what_it_carries() {
+        let by_rank = SettledBy::Objective {
+            rank: 1,
+            lines: vec![line(&[], "maximize y", Sense::Maximize)],
+        };
         let decided = Decision::Decided(Decided::new(
             Value::Int(3),
             vec![Note::StrictBound],
-            SettledBy::Objective { rank: 1 },
+            by_rank.clone(),
         ));
         assert_eq!(
             of_value(&decided as &Erased),
             HostAnswer::Decision(DecisionAnswer::Decided {
                 value: Value::Int(3),
                 notes: vec![Note::StrictBound],
-                settled_by: SettledBy::Objective { rank: 1 },
+                settled_by: by_rank,
             })
         );
         let by_default = SettledBy::Default {
@@ -791,27 +931,35 @@ mod tests {
             })
         );
         let not_decided = Decision::NotDecided(Reason::NoValueFits {
-            turned_down: vec![ConstraintName::below_owner(vec![
-                step_map::member(&name("a")),
-                step_map::constraint(1),
-            ])],
+            turned_down: vec![TrialVerdict {
+                constraint: ConstraintName::below_owner(vec![
+                    step_map::member(&name("a")),
+                    step_map::constraint(1),
+                ]),
+                state: TrialState::Violated,
+            }],
             inner: Some(InnerReason {
                 unknown: unknown(&["a", "x"]),
                 reason: Box::new(Reason::NoneFound {
                     stopped_by: StoppedBy::NoCandidates,
                     tie: vec![ConstraintName::below_owner(vec![step_map::constraint(0)])],
+                    best: None,
                 }),
             }),
         });
         assert_eq!(
             of_value(&not_decided as &Erased),
             HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits {
-                turned_down: vec![vec![PathStep::Member(name("a")), PathStep::Constraint(1)]],
+                turned_down: vec![TrialVerdictAnswer {
+                    constraint: vec![PathStep::Member(name("a")), PathStep::Constraint(1)],
+                    state: TrialStateAnswer::Violated,
+                }],
                 inner: Some(InnerReasonAnswer {
                     unknown: typed(&["a", "x"]),
                     reason: Box::new(ReasonAnswer::NoneFound {
                         stopped_by: StoppedBy::NoCandidates,
                         tie: vec![vec![PathStep::Constraint(0)]],
+                        best: None,
                     }),
                 }),
             }))
@@ -842,6 +990,7 @@ mod tests {
             rank: 1,
             objective: load.clone(),
             term: 0,
+            text: Some(Arc::from("t * load")),
             cause: vec![PlaceName::new(
                 vec![
                     step_map::member(&name("w")),
@@ -857,7 +1006,149 @@ mod tests {
                     rank: 1,
                     objective: load,
                     term: 0,
+                    text: Some(Arc::from("t * load")),
                     cause: vec![typed(&["w", "load"])],
+                }
+            ))
+        );
+    }
+
+    /// Scenario H1 (PRD 10), at the mapping: each reason a decision names
+    /// is answered with everything it carries, every place typed below the
+    /// solve's instance, so a decision asked by path says on its own why
+    /// (leaf η #11843): a verdict at a trial in each of its states, with
+    /// where an undetermined or failed one starts; "none found"'s best
+    /// point, its values and its verdicts; and "presence undetermined"'s
+    /// guard, its class and where its cause starts.
+    #[test]
+    fn every_reason_is_answered_with_everything_it_carries_typed_below_the_solve_s_instance() {
+        let constraint = |names: &[&str], k: u64| {
+            ConstraintName::below_owner(
+                names
+                    .iter()
+                    .map(|n| step_map::member(&name(n)))
+                    .chain([step_map::constraint(k)])
+                    .collect(),
+            )
+        };
+        let typed_constraint = |names: &[&str], k: u64| {
+            typed(names)
+                .into_iter()
+                .chain([PathStep::Constraint(k)])
+                .collect::<Vec<_>>()
+        };
+        let load = PlaceName::new(vec![step_map::member(&name("load"))], Located::Below);
+        let outside = PlaceName::new(vec![step_map::member(&name("k"))], Located::Outside);
+        let verdicts = vec![
+            TrialVerdict {
+                constraint: constraint(&[], 0),
+                state: TrialState::Satisfied,
+            },
+            TrialVerdict {
+                constraint: constraint(&["a"], 1),
+                state: TrialState::Undetermined {
+                    class: Class::Partial,
+                    starts: vec![load.clone()],
+                },
+            },
+            TrialVerdict {
+                constraint: constraint(&[], 2),
+                state: TrialState::Failed {
+                    starts: vec![outside],
+                },
+            },
+            TrialVerdict {
+                constraint: constraint(&["b"], 0),
+                state: TrialState::Absent,
+            },
+            TrialVerdict {
+                constraint: constraint(&["c"], 0),
+                state: TrialState::PresenceUndetermined(Class::Other),
+            },
+        ];
+        let answered = vec![
+            TrialVerdictAnswer {
+                constraint: typed_constraint(&[], 0),
+                state: TrialStateAnswer::Satisfied,
+            },
+            TrialVerdictAnswer {
+                constraint: typed_constraint(&["a"], 1),
+                state: TrialStateAnswer::Undetermined {
+                    class: Class::Partial,
+                    starts: vec![typed(&["load"])],
+                },
+            },
+            TrialVerdictAnswer {
+                constraint: typed_constraint(&[], 2),
+                state: TrialStateAnswer::Failed {
+                    starts: vec![typed(&["k"])],
+                },
+            },
+            TrialVerdictAnswer {
+                constraint: typed_constraint(&["b"], 0),
+                state: TrialStateAnswer::Absent,
+            },
+            TrialVerdictAnswer {
+                constraint: typed_constraint(&["c"], 0),
+                state: TrialStateAnswer::PresenceUndetermined(Class::Other),
+            },
+        ];
+        let no_value_fits = Decision::NotDecided(Reason::NoValueFits {
+            turned_down: verdicts.clone(),
+            inner: None,
+        });
+        assert_eq!(
+            of_value(&no_value_fits as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits {
+                turned_down: answered.clone(),
+                inner: None,
+            }))
+        );
+
+        let none_found = Decision::NotDecided(Reason::NoneFound {
+            stopped_by: StoppedBy::RangeEdge {
+                edge: Edge::Upper,
+                missing_bound: Side::Above,
+            },
+            tie: Vec::new(),
+            best: Some(Box::new(BestPoint {
+                values: vec![
+                    (unknown(&["t"]), Value::length(10.0)),
+                    (unknown(&["a", "n"]), Value::Int(2)),
+                ],
+                verdicts,
+            })),
+        });
+        assert_eq!(
+            of_value(&none_found as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoneFound {
+                stopped_by: StoppedBy::RangeEdge {
+                    edge: Edge::Upper,
+                    missing_bound: Side::Above,
+                },
+                tie: Vec::new(),
+                best: Some(Box::new(BestPointAnswer {
+                    values: vec![
+                        (typed(&["t"]), Value::length(10.0)),
+                        (typed(&["a", "n"]), Value::Int(2)),
+                    ],
+                    verdicts: answered,
+                })),
+            }))
+        );
+
+        let presence = Decision::NotDecided(Reason::PresenceUndetermined {
+            guard: GuardName::below_owner(vec![step_map::member(&name("b")), step_map::guard(0)]),
+            class: Class::Partial,
+            cause: vec![load],
+        });
+        assert_eq!(
+            of_value(&presence as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(
+                ReasonAnswer::PresenceUndetermined {
+                    guard: vec![PathStep::Member(name("b")), PathStep::Guard(0)],
+                    class: Class::Partial,
+                    cause: vec![typed(&["load"])],
                 }
             ))
         );
@@ -902,7 +1193,13 @@ mod tests {
             decisions: vec![
                 (
                     unknown(&["x"]),
-                    Decision::decided(Value::Int(2), SettledBy::Objective { rank: 0 }),
+                    Decision::decided(
+                        Value::Int(2),
+                        SettledBy::Objective {
+                            rank: 0,
+                            lines: ranks[0].terms.clone(),
+                        },
+                    ),
                 ),
                 (
                     unknown(&["y"]),
@@ -931,7 +1228,10 @@ mod tests {
                         DecisionAnswer::Decided {
                             value: Value::Int(2),
                             notes: Vec::new(),
-                            settled_by: SettledBy::Objective { rank: 0 },
+                            settled_by: SettledBy::Objective {
+                                rank: 0,
+                                lines: ranks[0].terms.clone(),
+                            },
                         },
                     ),
                     (
@@ -960,7 +1260,7 @@ mod tests {
         let report = SolveReport {
             for_loop: Some(LoopReport {
                 solves: vec![typed(&["a"]), typed(&["b"])],
-                closing_reads: vec!["len = self.b.k".to_string()],
+                closing_reads: vec![Some("len = self.b.k".to_string())],
                 auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
             }),
         };
@@ -969,7 +1269,7 @@ mod tests {
             HostAnswer::Report(ReportAnswer {
                 for_loop: Some(LoopReportAnswer {
                     solves: vec![typed(&["a"]), typed(&["b"])],
-                    closing_reads: vec!["len = self.b.k".to_string()],
+                    closing_reads: vec![Some("len = self.b.k".to_string())],
                     auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
                 }),
             })
