@@ -11634,7 +11634,7 @@ impl Engine {
         }
         // (c) topology selector descriptor / scalar / bool / point (closest_point /
         //     is_on / angle_between_surfaces / edges_at_height / …).
-        if let Some(value) = crate::geometry_ops::try_eval_topology_selector(
+        if let Some(value) = crate::geometry_ops::selector_eval::live::try_eval_topology_selector(
             default_expr,
             named_steps,
             values,
@@ -11983,7 +11983,7 @@ impl Engine {
     /// `eval_expr` path. Cells whose dispatch returns `None` (literal arg,
     /// missing `named_steps` or `values` entry, non-helper function call)
     /// are left untouched — see
-    /// [`crate::geometry_ops::try_eval_topology_selector`]'s `None`-return
+    /// [`crate::geometry_ops::selector_eval::live::try_eval_topology_selector`]'s `None`-return
     /// contract.
     ///
     /// Called from the same three sites as `post_process_conformance_queries`
@@ -12015,7 +12015,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_topology_selector(
+            if let Some(value) = crate::geometry_ops::selector_eval::live::try_eval_topology_selector(
                 default_expr,
                 named_steps,
                 values,

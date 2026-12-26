@@ -29,7 +29,7 @@ use crate::geometry_ops::args::positional::resolve_owner_solid_handle;
 ///      `resolve_owner_solid_handle(values, parent_a)`. Falls through to `None`
 ///      when the parent solid is not hydrated in `values` (PRD invariant #2).
 ///   7. Return `Value::List(Vec<Value::GeometryHandle>)` edge sub-handles per PRD §4 (KGQ-κ).
-pub(in crate::geometry_ops) fn dispatch_shared_edges(
+pub(super) fn dispatch_shared_edges(
     kernel: &mut dyn reify_ir::GeometryKernel,
     face_a: GeometryHandleId,
     face_b: GeometryHandleId,
@@ -204,7 +204,7 @@ pub(in crate::geometry_ops) fn dispatch_shared_edges(
 /// rather than crashing — surfaces a malformed kernel state as a
 /// shorter-than-expected list rather than total cell collapse.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::geometry_ops) fn dispatch_filtered_subhandles(
+pub(super) fn dispatch_filtered_subhandles(
     kernel: &mut dyn reify_ir::GeometryKernel,
     parent_kernel_handle: GeometryHandleId,
     sub_kind: crate::topology_selectors::SubKind,

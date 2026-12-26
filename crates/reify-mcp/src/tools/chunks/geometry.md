@@ -542,7 +542,7 @@ invisible to that check, so keep one cite per line when editing this block.
     OCCT-scoped: Manifold parity on a nested pair is unmeasured (task #6475).
   trap 6 (`d <= 0.0`) — PINNED by
     crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs::intersects_smoke_evals_expected_booleans
-    Source of truth is crates/reify-eval/src/geometry_ops.rs's Bool(d <= 0.0). The
+    Source of truth is crates/reify-eval/src/geometry_ops/selector_eval/live.rs's Bool(d <= 0.0). The
     face-TOUCHING edge case specifically is UNPINNED; the test covers overlapping and
     well-apart.
 

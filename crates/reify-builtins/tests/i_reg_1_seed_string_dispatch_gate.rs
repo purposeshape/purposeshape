@@ -168,7 +168,7 @@ const COMPILER_BUILTIN_FAMILIES: &str = "crates/reify-compiler/src/builtin_famil
 const COMPILER_BUILTIN_FAMILIES_TESTS: &str = "crates/reify-compiler/src/builtin_families/tests.rs";
 const COMPILER_BUILTIN_SIGNATURES: &str = "crates/reify-compiler/src/builtin_signatures.rs";
 const STDLIB_GEOMETRY: &str = "crates/reify-stdlib/src/geometry.rs";
-const EVAL_GEOMETRY_OPS: &str = "crates/reify-eval/src/geometry_ops.rs";
+const EVAL_SELECTOR_EVAL_LIVE: &str = "crates/reify-eval/src/geometry_ops/selector_eval/live.rs";
 const EVAL_GEOMETRY_OPS_TESTS: &str = "crates/reify-eval/src/geometry_ops/tests.rs";
 const EVAL_REGISTRY_DRIFT_TESTS: &str = "crates/reify-eval/src/registry_drift_tests.rs";
 const EVAL_TOLERANCE_COMBINE: &str = "crates/reify-eval/src/tolerance_combine.rs";
@@ -268,8 +268,8 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     //
     // The topology-selector helper string map, which #6944 replaces with one
     // `BuiltinId`-keyed dispatch.
-    ledgered(EVAL_GEOMETRY_OPS, "angle", 1, WHY_TOPOLOGY_SELECTOR_HELPER),
-    ledgered(EVAL_GEOMETRY_OPS, "distance", 1, WHY_TOPOLOGY_SELECTOR_HELPER),
+    ledgered(EVAL_SELECTOR_EVAL_LIVE, "angle", 1, WHY_TOPOLOGY_SELECTOR_HELPER),
+    ledgered(EVAL_SELECTOR_EVAL_LIVE, "distance", 1, WHY_TOPOLOGY_SELECTOR_HELPER),
     //
     // The engine-side RepresentationWithin shape matcher, which recognises the
     // constraint verb by its exact name until #6944 binds EnginePostProcessId.

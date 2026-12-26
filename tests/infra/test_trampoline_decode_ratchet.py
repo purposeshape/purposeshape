@@ -105,6 +105,7 @@ DECODED_PARAM_STRUCTURES = (
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
 SELECTOR_EVAL_LEAF = "crates/reify-eval/src/geometry_ops/selector_eval/leaf.rs"
 SELECTOR_EVAL_SYMBOLIC = "crates/reify-eval/src/geometry_ops/selector_eval/symbolic.rs"
+SELECTOR_EVAL_LIVE = "crates/reify-eval/src/geometry_ops/selector_eval/live.rs"
 SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
 # SampledField's own crate: home of with_data and the Clone impl.
 SAMPLED_FIELD_HOME = "crates/reify-ir/"
@@ -113,7 +114,7 @@ PARAM_LABEL_ALLOWLIST = {
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
     "magnitude": (MODAL_OPS,),
     "direction": (GEOMETRY_OPS, MODAL_OPS),
-    "face": (GEOMETRY_OPS, SELECTOR_EVAL_SYMBOLIC,
+    "face": (SELECTOR_EVAL_SYMBOLIC, SELECTOR_EVAL_LIVE,
              "crates/reify-eval/src/topology_attribute_propagation.rs"),
     "material": (ELASTIC_STATIC,
                  "crates/reify-eval/src/appearance.rs",

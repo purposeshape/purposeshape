@@ -1,7 +1,7 @@
 //! The topology-selector helper names and the arity each one accepts.
 
 #[derive(Clone, Copy)]
-pub(in crate::geometry_ops) enum TopologySelectorHelper {
+pub(super) enum TopologySelectorHelper {
     ClosestPoint,
     IsOn,
     AngleBetweenSurfaces,
@@ -280,7 +280,7 @@ impl TopologySelectorHelper {
     /// gate in `try_eval_topology_selector` (and its symbolic twin) before any
     /// arg-shape resolution runs — non-matching arities fall through to
     /// `None` so the cell stays at the `Value::Undef` left by `eval_expr`.
-    pub(in crate::geometry_ops) fn expected_arity(self) -> std::ops::RangeInclusive<usize> {
+    pub(super) fn expected_arity(self) -> std::ops::RangeInclusive<usize> {
         match self {
             TopologySelectorHelper::ClosestPoint
             | TopologySelectorHelper::IsOn

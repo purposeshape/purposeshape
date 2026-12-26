@@ -10,9 +10,9 @@
 //! - `resolve`: the `ResolveSelector` coercion and selector indexing.
 //! - `ad_hoc`: the `@face`/`@edge` ad-hoc selector dispatch.
 
-pub(super) mod helper;
-pub(super) mod leaf;
-pub(super) mod subhandles;
+mod helper;
+mod leaf;
+mod subhandles;
 pub(crate) mod datum_projection;
 pub(crate) mod symbolic;
 pub(crate) mod live;

@@ -24,7 +24,7 @@ use crate::geometry_ops::args::positional::{
 /// realized handle.  All other call sites use the realized-only
 /// [`resolve_selector_target`], which wraps this function and additionally requires
 /// `kernel_handle.is_some()`.
-pub(in crate::geometry_ops) fn resolve_symbolic_selector_target(
+pub(super) fn resolve_symbolic_selector_target(
     expr: &reify_ir::CompiledExpr,
     values: &reify_ir::ValueMap,
 ) -> Option<reify_ir::value::GeometryHandleRef> {
@@ -45,7 +45,7 @@ pub(in crate::geometry_ops) fn resolve_symbolic_selector_target(
 /// topology-selector helpers (`AdjacentFaces`/`SharedEdges`) — all of which need
 /// a live kernel handle to proceed.  Preserves the pre-R2b contract for every
 /// call site except the new kernel-free leaf path.
-pub(in crate::geometry_ops) fn resolve_selector_target(
+pub(super) fn resolve_selector_target(
     expr: &reify_ir::CompiledExpr,
     values: &reify_ir::ValueMap,
 ) -> Option<reify_ir::value::GeometryHandleRef> {
@@ -91,7 +91,7 @@ fn resolve_feature_arg(
 /// Returns `None` for every `TopologySelectorHelper` variant that is NOT one of
 /// the 9 kernel-free leaf ctors (e.g. `ClosestPoint`, `AdjacentFaces`,
 /// composition `Union`/`Intersect`/`Difference`, named-leaf `Face`/`Edge`).
-pub(in crate::geometry_ops) fn try_build_kernel_free_leaf_selector(
+pub(super) fn try_build_kernel_free_leaf_selector(
     helper: TopologySelectorHelper,
     args: &[reify_ir::CompiledExpr],
     values: &reify_ir::ValueMap,
@@ -434,7 +434,7 @@ fn build_edge_class_leaf(
 /// below, so the K1 kind-closure check in `SelectorValue::leaf` never fails in
 /// practice; the defensive `Err` arm emits a Warning and leaves the cell at
 /// `Undef` rather than silently dropping it.
-pub(in crate::geometry_ops) fn build_leaf_selector(
+pub(super) fn build_leaf_selector(
     kind: reify_core::ty::SelectorKind,
     target: reify_ir::value::GeometryHandleRef,
     query: reify_ir::value::LeafQuery,

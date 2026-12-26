@@ -28,7 +28,7 @@
 
      The Result and Eval columns are transcribed from
      crates/reify-compiler/src/builtin_families.rs::topology_selector_result_type and from the eval
-     dispatch in crates/reify-eval/src/geometry_ops.rs. NOTHING IN THIS HARNESS CHECKS THEM — they
+     dispatch in crates/reify-eval/src/geometry_ops/selector_eval/live.rs. NOTHING IN THIS HARNESS CHECKS THEM — they
      are UNPINNED prose, and a result-type change in builtin_families.rs will not turn this table
      red. Re-read both sources before relying on a cell.
 
