@@ -12515,7 +12515,7 @@ impl Engine {
     /// Cells whose dispatch returns `None` (non-AdHocSelector expression,
     /// `@point`, missing `named_steps` entry, non-string-literal arg) are
     /// left untouched — see
-    /// [`crate::geometry_ops::try_eval_ad_hoc_selector`]'s `None`-return
+    /// [`crate::geometry_ops::selector_eval::ad_hoc::try_eval_ad_hoc_selector`]'s `None`-return
     /// contract.
     ///
     /// Cells that dispatch but fail to resolve (Unresolved /
@@ -12551,7 +12551,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_ad_hoc_selector(
+            if let Some(value) = crate::geometry_ops::selector_eval::ad_hoc::try_eval_ad_hoc_selector(
                 default_expr,
                 named_steps,
                 kernel,

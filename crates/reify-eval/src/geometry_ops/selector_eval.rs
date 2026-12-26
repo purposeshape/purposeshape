@@ -17,3 +17,4 @@ pub(crate) mod datum_projection;
 pub(crate) mod symbolic;
 pub(crate) mod live;
 pub(crate) mod resolve;
+pub(crate) mod ad_hoc;

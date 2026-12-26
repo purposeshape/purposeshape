@@ -207,7 +207,7 @@ pub use dispatcher::{
     unpinned_kernel_loaded_diagnostic,
 };
 pub use engine_build::forward_solid_attribute_on_ingest;
-pub use geometry_ops::try_eval_ad_hoc_selector;
+pub use geometry_ops::selector_eval::ad_hoc::try_eval_ad_hoc_selector;
 pub use kernel_attribute_hook::propagate_via_kernel_attribute_hook;
 pub use kernel_registry::{
     collect_registry, pick_lexmin_brep_kernel, pick_lexmin_kernel, registry,
