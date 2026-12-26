@@ -245,12 +245,25 @@ async fn expanded(
         .flatten()
         .map(|step| before_trial::below_instance([step, &step_map::problem()]))
         .collect();
-    let mut read = if wanted.is_empty() {
+    let read = if wanted.is_empty() {
         Vec::new()
     } else {
         core_seam::read_each::<Problem>(cx, &wanted).await
-    }
-    .into_iter();
+    };
+    expansions(steps, read)
+}
+
+/// Each of `steps`, an instance's core step where it can be expanded, with
+/// its problem where `read`, the reads of the problems of those that can,
+/// in order, gives a value. A step that cannot be expanded wants no read
+/// and consumes none, so the reads stay aligned with the steps that wanted
+/// one; none where it cannot, or where its read gives no value, which
+/// leaves its instance to one coarse tie.
+fn expansions(
+    steps: Vec<Option<Step>>,
+    read: Vec<Read<Problem>>,
+) -> Vec<Option<(Step, Arc<Problem>)>> {
+    let mut read = read.into_iter();
     steps
         .into_iter()
         .map(|step| {
