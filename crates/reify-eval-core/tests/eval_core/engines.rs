@@ -1,11 +1,10 @@
-//! An outside engine's version in the key (proposed contract 5.1, 5.3):
-//! a section a body asks for on a resource is a step of the body's key
-//! that holds the outside engine the resource states, so a result is
-//! found only on a core whose resource states the same engine. Each test
-//! answers on a first core whose `Versioned` states version "1", each
-//! place in its own request run to rest, then asks again on a second core
-//! built on that core's store, and compares with a fresh core on an empty
-//! store.
+//! An outside engine's version in the key (contract 5.1, 5.3): a section a
+//! body asks for on a resource is a step of the body's key that holds the
+//! outside engine the resource states, so a result is found only on a core
+//! whose resource states the same engine. Each test answers on a first core
+//! whose `Versioned` states version "1", each place in its own request run
+//! to rest, then asks again on a second core built on that core's store,
+//! and compares with a fresh core on an empty store.
 
 use std::any::type_name;
 

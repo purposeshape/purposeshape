@@ -117,8 +117,8 @@ pub(crate) struct Entry {
     /// The outside engine of each section the run that produced it asked
     /// for, or each section step the lookup that found it passed, in
     /// order, as its core's resources state them: what the record of a
-    /// view-opener's trials takes in from it where it depended (proposed
-    /// contract 6). None for an answer no body produced.
+    /// view-opener's trials takes in from it where it depended (contract 6).
+    /// None for an answer no body produced.
     pub engines: Arc<[EngineUse]>,
 }
 

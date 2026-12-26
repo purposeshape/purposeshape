@@ -40,7 +40,7 @@ impl Builder {
     /// (Leo's ruling of esc-10571-3, contract 5.5). A result whose run
     /// asked for a section, or whose view-opener's trials rested on one, is
     /// found only where this core's resource of that section's type states
-    /// the engine the other core's did (proposed contract 5.1, 6).
+    /// the engine the other core's did (contract 5.1, 6).
     pub fn on_store(mut self, store: Store) -> Self {
         self.store = store;
         self

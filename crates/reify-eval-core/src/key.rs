@@ -4,7 +4,7 @@
 //! step and declaration. A step through a view also covers whether each
 //! item depended on that view's own substitution, which its body is told.
 //! A section request is a step too, over the name and version of the
-//! outside engine its resource states (proposed contract 5.1, 5.3).
+//! outside engine its resource states (contract 5.1, 5.3).
 
 use std::any::TypeId;
 use std::sync::Arc;
@@ -168,8 +168,7 @@ impl Chain {
     /// step, which only moves on the key the chain ends at, the content of
     /// a result not hashed by value, and none is returned: the engine
     /// enters the record of what the run's trials rested on instead
-    /// (proposed contract 6). Either way the engine is among those the
-    /// chain passed.
+    /// (contract 6). Either way the engine is among those the chain passed.
     pub fn section(&mut self, resource: TypeId, engine: &OutsideEngine) -> Option<Key> {
         let at = self.key;
         self.key = at.after_section(engine);

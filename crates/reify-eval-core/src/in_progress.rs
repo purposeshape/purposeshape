@@ -16,13 +16,13 @@
 //! released at a run's request no longer waits on it, so a run left with
 //! no other waiter is dropped there (contract 10).
 //!
-//! A section request is a step of the key (proposed contract 5.1), so a
-//! lookup follows a section request a run made, with the outside engine
-//! its own core's resource states, as it follows one the store holds, and
-//! a joiner is released at a run's section request as at a read request.
-//! From that request on, the run stands at the key past the step, where it
-//! makes its next request: a section step carries no contents, so a lookup
-//! that followed it reads what the run read so far and may join it there.
+//! A section request is a step of the key (contract 5.1), so a lookup
+//! follows a section request a run made, with the outside engine its own
+//! core's resource states, as it follows one the store holds, and a joiner
+//! is released at a run's section request as at a read request. From that
+//! request on, the run stands at the key past the step, where it makes its
+//! next request: a section step carries no contents, so a lookup that
+//! followed it reads what the run read so far and may join it there.
 //!
 //! A run started where its lookup missed stands from its start at the key
 //! the lookup missed at, though it begins at its recipe's: it is the same

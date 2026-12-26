@@ -784,9 +784,9 @@ fn with_an_engine_cell(builder: Builder) -> Core {
     core
 }
 
-/// The chain of an engine cell holds a section step (proposed contract
-/// 5.1): re-deriving its answer follows that step with the engine this
-/// core's resource states, whether the answer was run or found.
+/// The chain of an engine cell holds a section step (contract 5.1):
+/// re-deriving its answer follows that step with the engine this core's
+/// resource states, whether the answer was run or found.
 #[test]
 fn the_debug_mode_rederives_an_answer_whose_chain_holds_a_section_step_and_agrees() {
     let mut core = with_an_engine_cell(toy::with_scope().debug_mode());

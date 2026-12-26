@@ -2073,7 +2073,7 @@ impl Executor {
     /// Follows the store for the lookup at `key` from where it stands. At
     /// a section step it moves on with the outside engine this core's
     /// resource of that type states, and misses where this core states
-    /// none for it (proposed contract 5.1).
+    /// none for it (contract 5.1).
     fn follow(&mut self, key: NodeKey) {
         loop {
             let index = self.indexes.of(key.state);

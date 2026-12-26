@@ -1,14 +1,13 @@
 //! A lookup (contract 4.2): a node in progress following the store from
 //! its recipe's key through the contents of what each stored request
 //! reads, and past each stored section step with the outside engine its
-//! own core's resource states (proposed contract 5.1), until it reaches a
-//! result or a key where nothing is filed. A
-//! stored request that declares children declares them again, at the
-//! lookup's own path (contract 7.1). At the records of what a
-//! view-opener's trials rested on (contract 6) it checks each in turn, in
-//! a view of its own that supposes what the trials supposed, member by
-//! member in the order they were first read, gathering what that view
-//! reads outside it as a run's views gather it.
+//! own core's resource states (contract 5.1), until it reaches a result or
+//! a key where nothing is filed. A stored request that declares children
+//! declares them again, at the lookup's own path (contract 7.1). At the
+//! records of what a view-opener's trials rested on (contract 6) it checks
+//! each in turn, in a view of its own that supposes what the trials
+//! supposed, member by member in the order they were first read, gathering
+//! what that view reads outside it as a run's views gather it.
 
 use std::any::TypeId;
 use std::mem;

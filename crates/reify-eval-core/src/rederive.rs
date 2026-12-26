@@ -5,9 +5,8 @@
 //! each stored request served against the index, where every item must
 //! already be answered, to the result filed at the chain's end. A section
 //! step stored on the chain is followed with the outside engine this
-//! core's resource of that type states (proposed contract 5.1), as a
-//! lookup follows it; where this core states none for it, the chain
-//! reaches no result.
+//! core's resource of that type states (contract 5.1), as a lookup follows
+//! it; where this core states none for it, the chain reaches no result.
 //! Facts about paths that are never stored, and answers a view-opener's
 //! records give, get no verdict.
 

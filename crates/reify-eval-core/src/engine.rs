@@ -1,9 +1,9 @@
-//! The outside engine each resource states (proposed contract 5.3, 5.5):
-//! the code a section on the resource calls that is not the kind's own,
-//! by its name and version. A section a body asks for on a resource is a
-//! step of the body's key that holds the engine the resource states
-//! (proposed contract 5.1), so a stored result is found only on a core
-//! whose resource of that type states the same engine.
+//! The outside engine each resource states (contract 5.3, 5.5): the code a
+//! section on the resource calls that is not the kind's own, by its name
+//! and version. A section a body asks for on a resource is a step of the
+//! body's key that holds the engine the resource states (contract 5.1), so
+//! a stored result is found only on a core whose resource of that type
+//! states the same engine.
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
@@ -80,8 +80,7 @@ impl Engines {
     }
 
     /// Whether the resource of `used`'s type states `used`'s engine here:
-    /// the one check of an engine a record's frame holds (proposed
-    /// contract 6).
+    /// the one check of an engine a record's frame holds (contract 6).
     pub fn states(&self, used: &EngineUse) -> bool {
         self.0.get(&used.resource) == Some(&used.engine)
     }

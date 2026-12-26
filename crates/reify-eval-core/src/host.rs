@@ -157,10 +157,10 @@ impl Core {
     /// `make` returns the resource with the outside engine it calls: the
     /// engine's name and version, read from the library loaded where it
     /// tells them, otherwise given through the closure, or
-    /// `OutsideEngine::none()` for a resource that calls none (proposed
-    /// contract 5.5). A section a body asks for on `R` puts that engine
-    /// into the body's key (proposed contract 5.1, 5.3), so a stored result
-    /// is found only on a core whose resource of type `R` states the same
+    /// `OutsideEngine::none()` for a resource that calls none
+    /// (contract 5.5). A section a body asks for on `R` puts that engine
+    /// into the body's key (contract 5.1, 5.3), so a stored result is
+    /// found only on a core whose resource of type `R` states the same
     /// engine. The call returns once the resource is made. A make that
     /// panics leaves the resource dead, stating no engine.
     ///

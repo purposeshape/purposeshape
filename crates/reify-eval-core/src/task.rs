@@ -325,7 +325,7 @@ impl Task {
     /// (`Chain::section`): the key the request was made at, where lookups
     /// follow the step; none once its run has read through a view, when
     /// the engine is noted in its recording instead, so that it enters the
-    /// frame of the record its run is filed with (proposed contract 6).
+    /// frame of the record its run is filed with (contract 6).
     pub fn ran_section(&mut self, resource: TypeId, engine: &OutsideEngine) -> Option<Key> {
         let at = self.chain.section(resource, engine);
         if at.is_none() {

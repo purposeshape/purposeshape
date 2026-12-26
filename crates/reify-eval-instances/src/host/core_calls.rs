@@ -183,7 +183,7 @@ impl Registration {
     /// engine it calls, its name and version, or `OutsideEngine::none()`
     /// where it calls none, as `Core::add_resource` takes it: a section on
     /// `R` puts that engine into the key of the body that asked for it
-    /// (proposed evaluation-core contract 5.1, 5.5).
+    /// (evaluation-core contract 5.1, 5.5).
     // G-allow: leaf ο registers the real search's arithmetic resource through it (PRD solve-on-the-core 12.2, #11855)
     pub fn resource<R: 'static>(
         mut self,

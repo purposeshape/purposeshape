@@ -1115,10 +1115,9 @@ fn members_of_a_solve_over_u_beside_engine_cells(through_c: bool) -> Option<Inpu
 /// trials d always runs its section, and z runs its section where u is 2
 /// and takes its branch with none where u is 1. Its fault class: a key,
 /// or a record of what a solve's trials rested on, that holds no outside
-/// engine of a section run (proposed contract 5.1, 5.3, 6), so that a
-/// store handed to a core whose resource states another engine version
-/// serves a result that version would not give. The members and the
-/// unrelated input vary.
+/// engine of a section run (contract 5.1, 5.3, 6), so that a store handed
+/// to a core whose resource states another engine version serves a result
+/// that version would not give. The members and the unrelated input vary.
 pub fn a_solve_over_its_unknown_through_an_engine_cell_or_directly() -> Family {
     Family {
         name: "a solve over its unknown through an engine cell or directly",

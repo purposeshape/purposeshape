@@ -24,10 +24,10 @@
 //! declaration, the limit settings, how far from the opener the nodes
 //! that depended lie, the kind and version of each of them a kind
 //! produced, and the outside engine of each section such a node's run
-//! asked for or its lookup passed (proposed contract 6). A check never
-//! runs a node that depended, so no key of its own carries that version or
-//! engine; a member's does, since the checking core works the member out
-//! again from its own recipe's key.
+//! asked for or its lookup passed (contract 6). A check never runs a node
+//! that depended, so no key of its own carries that version or engine; a
+//! member's does, since the checking core works the member out again from
+//! its own recipe's key.
 //!
 //! A record holds only what the opener's own views read. So a run in whose
 //! trials a view-opener opened a view of its own, which reads what no
@@ -517,10 +517,9 @@ impl<N: Ord + Copy> Recording<N> {
     /// Notes that a section, of a node that depended or of the opener
     /// itself after its first read through a view, ran on a resource that
     /// states `used`'s engine: the record applies only where the core's
-    /// resource of that type states it too (proposed contract 6). The
-    /// opener's own such section is past the key its record is filed at,
-    /// so no lookup follows it, and the frame is the one place its engine
-    /// enters.
+    /// resource of that type states it too (contract 6). The opener's own
+    /// such section is past the key its record is filed at, so no lookup
+    /// follows it, and the frame is the one place its engine enters.
     pub fn ran_section(&mut self, used: EngineUse) {
         self.engines.insert(used);
     }
