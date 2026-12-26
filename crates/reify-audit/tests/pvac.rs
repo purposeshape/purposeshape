@@ -6,14 +6,19 @@
 //!
 //! Each case builds a [`RepoFixture`] over a tempdir: the stdlib `.ri` file
 //! whose structures declare the result fields, the C1′ declarations and C1′-2
-//! registry entries PVAC reads, and the tracked listing `check` is handed.
+//! registry entries PVAC reads (the shared `common/pvac_fixtures.rs`, which
+//! `tests/pvac_cli.rs` reads too), and the tracked listing `check` is handed.
 //! Without a status source no owner's liveness is checked, so each allowlist
 //! and registry entry is a Low naming its owner; the owner-lane cases supply
 //! a census and corpus through `tests/common/task_store.rs`.
 
 mod common;
 
+#[path = "common/pvac_fixtures.rs"]
+mod pvac_fixtures;
+
 use common::task_store;
+use pvac_fixtures::{CLEAN_DECL, DECL, REGISTRY, REGISTRY_RS, RES_RI, STDLIB_RES, edited};
 use reify_audit::kind::{Kind, PvacKind};
 use reify_audit::pvac::{self, PvacRun, PvacStats};
 use reify_audit::task_rows::{DbUse, StatusSource};
@@ -21,56 +26,12 @@ use reify_audit::test_support::RepoFixture;
 use reify_audit::{EvidenceRef, Finding, Pattern, Severity, Subject, TaskMetadata};
 use tempfile::TempDir;
 
-const STDLIB_RES: &str = "crates/reify-compiler/stdlib/res.ri";
-const DECL: &str = "crates/demo/src/decl.rs";
-
-/// The stdlib: `Res` (a, b, c) at line 1 and `Other` (x) at line 7.
-const RES_RI: &str = "structure def Res {\n\
-    \x20   param a : Int = 1\n\
-    \x20   param b : Int = 2\n\
-    \x20   param c : Int = 3\n\
-    }\n\
-    \n\
-    structure def Other {\n\
-    \x20   param x : Int = 1\n\
-    }\n";
-
-/// The CLEAN declaration of `demo::produce` for `Res`, its header at line 4:
-/// `a` populated, `b` degraded (no upgrade), `c` allowlisted to #1.
-const CLEAN_DECL: &str = r#"use reify_ir::field_disposition::{AllowlistedField, DegradedField, FieldDispositionDeclaration};
-
-#[rustfmt::skip]
-pub(crate) const DEMO_RES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
-    producer: "demo::produce",
-    structure: "Res",
-    populated: &[
-        "a",
-    ],
-    degraded: &[
-        DegradedField { field: "b", reason: "the demo solve never computes it", upgrade: None },
-    ],
-    allowlisted: &[
-        AllowlistedField { field: "c", owner: 1 },
-    ],
-};
-"#;
-
 /// The declaration's header line in [`CLEAN_DECL`].
 const HEADER: usize = 4;
 /// The line of the degraded `b` entry in [`CLEAN_DECL`].
 const B_LINE: usize = 11;
 /// The line of the allowlisted `c` entry in [`CLEAN_DECL`].
 const C_LINE: usize = 14;
-
-/// `base` with `from` replaced by `to`; `from` must occur in it exactly once.
-fn edited(base: &str, from: &str, to: &str) -> String {
-    assert_eq!(
-        base.matches(from).count(),
-        1,
-        "the fixture edit {from:?} must match exactly once"
-    );
-    base.replacen(from, to, 1)
-}
 
 /// Every finding is a PVAC finding.
 fn assert_all_pvac(findings: &[Finding]) {
@@ -259,16 +220,6 @@ fn a_degraded_reason_holding_a_brace_is_reason_malformed() {
 // ---------------------------------------------------------------------------
 // The owner lane (mode c) and the C1′-2 registry (mode b′).
 // ---------------------------------------------------------------------------
-
-const REGISTRY: &str = "crates/demo/src/registry.rs";
-
-/// A C1′-2 registry file admitting `Res.extra`, a field `Res` does not
-/// declare, to #3; its header at line 4.
-const REGISTRY_RS: &str = r#"use reify_ir::field_disposition::UndeclaredWrite;
-
-#[rustfmt::skip]
-pub(crate) const RES_EXTRA_UNDECLARED_WRITE: UndeclaredWrite = UndeclaredWrite { structure: "Res", field: "extra", owner: 3 };
-"#;
 
 /// The registry entry's header line in [`REGISTRY_RS`].
 const REGISTRY_LINE: usize = 4;

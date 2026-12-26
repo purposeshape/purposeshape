@@ -16,54 +16,16 @@ mod common;
 #[path = "common/cli_fixture.rs"]
 mod cli_fixture;
 
+#[path = "common/pvac_fixtures.rs"]
+mod pvac_fixtures;
+
 use cli_fixture::{write_empty_runs_db, write_empty_tasks_json};
 use common::findings::{parse_findings_from_stderr, stderr_has_parseable_findings_array};
 use common::task_store::{task, write_statuses_file, write_tasks_file};
+use pvac_fixtures::{CLEAN_DECL, DECL, REGISTRY, REGISTRY_RS, RES_RI, STDLIB_RES, edited};
 use reify_audit::TaskMetadata;
 use std::path::Path;
 use std::process::{Command, Output};
-
-const STDLIB: &str = "crates/reify-compiler/stdlib/res.ri";
-const DECL: &str = "crates/demo/src/decl.rs";
-const REGISTRY: &str = "crates/demo/src/registry.rs";
-
-/// `Res` (a, b, c) and `Other` (x).
-const RES_RI: &str = "structure def Res {\n\
-    \x20   param a : Int = 1\n\
-    \x20   param b : Int = 2\n\
-    \x20   param c : Int = 3\n\
-    }\n\
-    \n\
-    structure def Other {\n\
-    \x20   param x : Int = 1\n\
-    }\n";
-
-/// The CLEAN declaration of `demo::produce` for `Res`: `a` populated, `b`
-/// degraded, `c` allowlisted to #1.
-const CLEAN_DECL: &str = r#"use reify_ir::field_disposition::{AllowlistedField, DegradedField, FieldDispositionDeclaration};
-
-#[rustfmt::skip]
-pub(crate) const DEMO_RES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
-    producer: "demo::produce",
-    structure: "Res",
-    populated: &[
-        "a",
-    ],
-    degraded: &[
-        DegradedField { field: "b", reason: "the demo solve never computes it", upgrade: None },
-    ],
-    allowlisted: &[
-        AllowlistedField { field: "c", owner: 1 },
-    ],
-};
-"#;
-
-/// A C1′-2 registry entry admitting `Res.extra` to #3.
-const REGISTRY_RS: &str = r#"use reify_ir::field_disposition::UndeclaredWrite;
-
-#[rustfmt::skip]
-pub(crate) const RES_EXTRA_UNDECLARED_WRITE: UndeclaredWrite = UndeclaredWrite { structure: "Res", field: "extra", owner: 3 };
-"#;
 
 /// `git` on PATH. `false` means "skipped", with the reason already on stderr.
 /// The probe is built by `reify_git_env::command`, the workspace's git
@@ -79,12 +41,6 @@ fn git_available(check: &str) -> bool {
         return false;
     }
     true
-}
-
-/// `base` with `from` replaced by `to`; `from` must occur exactly once.
-fn edited(base: &str, from: &str, to: &str) -> String {
-    assert_eq!(base.matches(from).count(), 1, "{from:?} must match once");
-    base.replacen(from, to, 1)
 }
 
 /// Write `content` at `rel` under `root`.
@@ -162,7 +118,10 @@ fn findings_of(output: &Output) -> Vec<serde_json::Value> {
 
 /// The stdout lines holding `needle`.
 fn stdout_lines_with<'a>(stdout: &'a str, needle: &str) -> Vec<&'a str> {
-    stdout.lines().filter(|line| line.contains(needle)).collect()
+    stdout
+        .lines()
+        .filter(|line| line.contains(needle))
+        .collect()
 }
 
 /// One High (V1) exits exactly 1, while an unknown token on the same repo is
@@ -173,12 +132,15 @@ fn one_high_exits_one_and_an_unknown_token_exits_125() {
         return;
     }
     let decl = edited(CLEAN_DECL, "        \"a\",\n", "");
-    let files = [(STDLIB, RES_RI), (DECL, decl.as_str())];
+    let files = [(STDLIB_RES, RES_RI), (DECL, decl.as_str())];
 
     let output = run_pvac(&files);
     let findings = findings_of(&output);
     assert_eq!(output.status.code(), Some(1), "{findings:#?}");
-    let highs: Vec<_> = findings.iter().filter(|f| f["severity"] == "High").collect();
+    let highs: Vec<_> = findings
+        .iter()
+        .filter(|f| f["severity"] == "High")
+        .collect();
     assert_eq!(highs.len(), 1, "{findings:#?}");
     assert_eq!(highs[0]["kind"], "field-in-no-set", "{findings:#?}");
     assert_eq!(highs[0]["subject_key"], DECL, "{findings:#?}");
@@ -211,7 +173,11 @@ fn a_clean_tree_exits_zero_listing_its_allowlist_and_its_scan() {
     if !git_available("a_clean_tree_exits_zero_listing_its_allowlist_and_its_scan") {
         return;
     }
-    let output = run_pvac(&[(STDLIB, RES_RI), (DECL, CLEAN_DECL), (REGISTRY, REGISTRY_RS)]);
+    let output = run_pvac(&[
+        (STDLIB_RES, RES_RI),
+        (DECL, CLEAN_DECL),
+        (REGISTRY, REGISTRY_RS),
+    ]);
     let findings = findings_of(&output);
     assert_eq!(output.status.code(), Some(0), "{findings:#?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -246,7 +212,7 @@ fn a_producer_free_tree_exits_one_with_a_zero_scan() {
     if !git_available("a_producer_free_tree_exits_one_with_a_zero_scan") {
         return;
     }
-    let output = run_pvac(&[(STDLIB, RES_RI), (DECL, "pub fn produce() {}\n")]);
+    let output = run_pvac(&[(STDLIB_RES, RES_RI), (DECL, "pub fn produce() {}\n")]);
     let findings = findings_of(&output);
     assert_eq!(output.status.code(), Some(1), "{findings:#?}");
     assert_eq!(findings.len(), 1, "{findings:#?}");
@@ -266,7 +232,7 @@ fn a_cancelled_allowlist_owner_exits_one_with_owner_terminal() {
     }
     let output = run_with(
         "PVAC",
-        &[(STDLIB, RES_RI), (DECL, CLEAN_DECL)],
+        &[(STDLIB_RES, RES_RI), (DECL, CLEAN_DECL)],
         &[task("1", "cancelled")],
         Some(&[("1", "cancelled")]),
     );
