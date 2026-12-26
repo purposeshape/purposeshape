@@ -15,8 +15,10 @@
 #
 # Header fields and step order have one parser each: plan_header_field reads a
 # header field by line kind and exact name, and plan_step_index locates a step in
-# the commands block. Read the plan through them rather than through ordered
-# substrings or byte offsets, which a reordered or extended plan silently breaks.
+# the commands block. plan_header_fields_are asserts several fields of one header
+# line, each read through plan_header_field. Read the plan through them rather
+# than through ordered substrings or byte offsets, which a reordered or extended
+# plan silently breaks.
 #
 # Usage:
 #   [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found"; exit 1; }
@@ -128,17 +130,28 @@ plan_narrow_active() {
 # rc 0: prints the value, possibly empty (`closure=`), with no trailing newline.
 # rc 1: the header line or NAME is absent; prints nothing.
 # rc 2: unknown line-kind; prints nothing on stdout, the accepted set on stderr.
-plan_header_field() {
-    local dump="$1" kind="$2" name="$3" label
-    case "$kind" in
-        plan)      label='# verify.sh plan — ' ;;
-        scope)     label='# scope decision — ' ;;
-        narrowing) label='# narrowing — ' ;;
-        heavy)     label='# heavy partition — ' ;;
+
+# _plan_header_label <line-kind>
+#
+# Sets _PLAN_HEADER_LABEL to the label that starts <line-kind>'s header line.
+# rc 2 for an unknown kind, naming it and the accepted set on stderr. Callers
+# declare `local _PLAN_HEADER_LABEL` first, so the label stays theirs.
+_plan_header_label() {
+    case "$1" in
+        plan)      _PLAN_HEADER_LABEL='# verify.sh plan — ' ;;
+        scope)     _PLAN_HEADER_LABEL='# scope decision — ' ;;
+        narrowing) _PLAN_HEADER_LABEL='# narrowing — ' ;;
+        heavy)     _PLAN_HEADER_LABEL='# heavy partition — ' ;;
         *)
-            printf "plan_header_field: unknown line-kind '%s' (expected plan, scope, narrowing or heavy)\n" "$kind" >&2
+            printf "plan_header_field: unknown line-kind '%s' (expected plan, scope, narrowing or heavy)\n" "$1" >&2
             return 2 ;;
     esac
+}
+
+plan_header_field() {
+    local dump="$1" kind="$2" name="$3" label _PLAN_HEADER_LABEL
+    _plan_header_label "$kind" || return 2
+    label="$_PLAN_HEADER_LABEL"
     local _line _tok
     local -a _tokens=()
     while IFS= read -r _line; do
@@ -152,6 +165,50 @@ plan_header_field() {
         done
         return 1
     done <<< "$dump"
+    return 1
+}
+
+# plan_header_fields_are <dump> <line-kind> <NAME> <value> [<NAME> <value> …]
+#
+# rc 0 iff every NAME, read from <line-kind>'s header line by plan_header_field,
+# reads exactly its value. rc 1 otherwise: one stderr line per field that differs
+# (`want '<v>', got '<x>'`) or is absent, then the header line it read, or
+# `(no <kind> header line)`. rc 2 for an unknown line-kind, and for a usage error
+# (no pair, or a NAME without a value). It replaces ordered `RUN_RUST=… RUN_GUI=…`
+# substring greps: docs/prds/v0_6/verify-structured-plan-and-role-table.md §10 ξ.
+plan_header_fields_are() {
+    if [ "$#" -lt 4 ] || [ $(( ($# - 2) % 2 )) -ne 0 ]; then
+        printf 'usage: plan_header_fields_are <dump> <line-kind> <NAME> <value> [<NAME> <value> ...]\n' >&2
+        return 2
+    fi
+    local dump="$1" kind="$2" _name _want _got _rc _bad=0 _line _PLAN_HEADER_LABEL
+    shift 2
+    while [ "$#" -gt 0 ]; do
+        _name="$1"
+        _want="$2"
+        shift 2
+        _rc=0
+        _got="$(plan_header_field "$dump" "$kind" "$_name")" || _rc=$?
+        case "$_rc" in
+            0)
+                [ "$_got" = "$_want" ] && continue
+                printf "plan_header_fields_are: %s %s: want '%s', got '%s'\n" "$kind" "$_name" "$_want" "$_got" >&2 ;;
+            1)
+                printf "plan_header_fields_are: %s %s: want '%s', absent\n" "$kind" "$_name" "$_want" >&2 ;;
+            *)
+                return 2 ;;
+        esac
+        _bad=1
+    done
+    [ "$_bad" -eq 0 ] && return 0
+    _plan_header_label "$kind" || return 2
+    while IFS= read -r _line; do
+        if [[ "$_line" == "$_PLAN_HEADER_LABEL"* ]]; then
+            printf '%s\n' "$_line" >&2
+            return 1
+        fi
+    done <<< "$dump"
+    printf '(no %s header line)\n' "$kind" >&2
     return 1
 }
 
