@@ -10,9 +10,8 @@
 //! `fn_body_ctor_of_later_declared_structure_reports_ordering_error`).
 
 use reify_compiler::{CompiledModule, TopologyTemplate};
-use reify_core::Severity;
 use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::bootstrap_compile_source_with_stdlib;
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
 
 fn template<'m>(module: &'m CompiledModule, name: &str) -> &'m TopologyTemplate {
     module
@@ -41,11 +40,16 @@ fn constructed(expr: &CompiledExpr) -> Option<&str> {
     }
 }
 
-fn errors(module: &CompiledModule) -> Vec<String> {
-    module
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
+/// `source` through `reify check`'s front end, as the lone file
+/// `constructor_role.ri`.
+fn check(source: &str) -> FaithfulCheck {
+    check_source_as("constructor_role", source)
+}
+
+fn errors(check: &FaithfulCheck) -> Vec<String> {
+    check
+        .errors()
+        .into_iter()
         .map(|d| d.message.clone())
         .collect()
 }
@@ -54,8 +58,11 @@ fn errors(module: &CompiledModule) -> Vec<String> {
 /// it, and a prelude structure.
 #[test]
 fn an_entity_let_constructs_a_structure_above_it_and_a_prelude_structure() {
-    let module = bootstrap_compile_source_with_stdlib(
+    let checked = check(
         r#"
+import std.prelude
+import std.materials.mechanical
+
 structure def Widget { param w : Length = 1mm }
 structure def Host {
     let a = Widget()
@@ -63,13 +70,14 @@ structure def Host {
 }
 "#,
     );
-    assert_eq!(errors(&module), Vec::<String>::new());
+    let module = checked.entry();
+    assert_eq!(errors(&checked), Vec::<String>::new());
     assert_eq!(
-        constructed(cell_default(&module, "Host", "a")),
+        constructed(cell_default(module, "Host", "a")),
         Some("Widget")
     );
     assert_eq!(
-        constructed(cell_default(&module, "Host", "m")),
+        constructed(cell_default(module, "Host", "m")),
         Some("Material")
     );
 }
@@ -78,8 +86,12 @@ structure def Host {
 /// which the consumer's unfilled member is injected with.
 #[test]
 fn a_file_scope_ambient_default_constructs_a_prelude_structure() {
-    let module = bootstrap_compile_source_with_stdlib(
+    let checked = check(
         r#"
+import std.prelude
+import std.materials.mechanical
+import std.structural.physical
+
 default Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 
 structure def Bracket : Physical {
@@ -87,9 +99,10 @@ structure def Bracket : Physical {
 }
 "#,
     );
-    assert_eq!(errors(&module), Vec::<String>::new());
+    let module = checked.entry();
+    assert_eq!(errors(&checked), Vec::<String>::new());
     assert_eq!(
-        constructed(cell_default(&module, "Bracket", "material")),
+        constructed(cell_default(module, "Bracket", "material")),
         Some("Material")
     );
 }
@@ -99,8 +112,11 @@ structure def Bracket : Physical {
 /// template of its module and no prelude one.
 #[test]
 fn a_purpose_body_constructs_its_modules_structure_and_no_prelude_one() {
-    let module = bootstrap_compile_source_with_stdlib(
+    let checked = check(
         r#"
+import std.prelude
+import std.materials.mechanical
+
 structure def Widget { param w : Length = 1mm }
 purpose p(s : Structure) {
     let own = Widget()
@@ -108,6 +124,7 @@ purpose p(s : Structure) {
 }
 "#,
     );
+    let module = checked.entry();
     let purpose = module
         .compiled_purposes
         .iter()
@@ -129,12 +146,13 @@ purpose p(s : Structure) {
 /// constructor (esc-5371-12): its scope binds no constructor.
 #[test]
 fn a_trait_static_fn_body_does_not_construct() {
-    let module = bootstrap_compile_source_with_stdlib(
+    let checked = check(
         r#"
 structure Widget { let w: Length = 1mm }
 trait Maker { fn build() -> Real { let x = Widget(w: 2mm); 1.0 } }
 "#,
     );
+    let module = checked.entry();
     let build = module
         .functions
         .iter()
