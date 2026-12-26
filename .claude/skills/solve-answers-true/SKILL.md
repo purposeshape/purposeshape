@@ -24,13 +24,12 @@ It is the first pass of statement T6 of the model-checking catalogue (`/home/leo
 
 ## What the walk found on main
 
-On 2026-12-26, on main `1023907d0df`, the gate's 82 cases pass and eight further cases disagree. Each of the eight is kept whole in `families/disputed.rs` and walked by its own `#[ignore]`d test in `disputed.rs`, which cites its owner. Run with `--ignored`, each fails; that is how to see one.
+On 2026-12-26, on main `1023907d0df`, the gate's 82 cases passed and eight further cases disagreed. One of them, "two different nothings", was a fault of the reference that #13046 fixed (a failure inside now outranks a "none found" inside, reading 2, whatever order the trials ran in), and it moved into the gate's `shows_nothing` family. So the gate's 83 cases pass and seven further cases disagree. Each of the seven is kept whole in `families/disputed.rs` and walked by its own `#[ignore]`d test in `disputed.rs`, which cites its owner. Run with `--ignored`, each fails; that is how to see one.
 
-Three are faults of the reference, each with a fix task:
+Two are faults of the reference, each with a fix task:
 
 | Test | What happens, in the design's words | Task |
 |---|---|---|
-| `disputed::the_answer_changes_with_which_nothing_is_tried_first` | `Asm.u` over 0, 1, 2. Under `u = 1` an inner solve answers "none found"; under `u = 2` another inner solve answers the failure "not built yet". With 1 listed before 2 the outer answer is "none found"; with 2 before 1 it is the failure. The reference keeps the first trial that showed nothing (`answers.rs`, `PartOutcome::showed_nothing`). Against Part 3, C5. | #13046 |
 | `disputed::a_middle_tried_for_fit_alone_loses_to_a_listed_value` | `x` over −1, 0, 2, 3 mm with `0mm <= x <= 2mm` and an `==` that 0 and 2 mm meet exactly. The default takes the midpoint 1 mm, which misses that `==` by half its tolerance, tries it for fit only, and decides it. Against 2.2, "First" (ruled "As close as possible"): 0 and 2 mm are better, so the answer is not unique. Duty 2 refutes it without the expected answer. | #13047 |
 | `disputed::an_absent_objective_still_ties` | `minimize x * y where on` in a sub whose `on` is false, `x` and `y` fed by the owner's `a` and `b`. The term is absent whatever the unknowns are, so it is no link (1, "Link", ruled 2026-12-10). The reference still puts `a` and `b` in one part, so `a`, which has no value that fits, takes `b`'s value away. | #13048 |
 
@@ -62,9 +61,9 @@ The definition's own readings of the text, 28 of them, and four places where the
 cargo test -p reify-eval-instances --test solve_answers -- --nocapture
 ```
 
-Eleven gate tests, one per family (`gate::…`), and the 80 unit tests of the definition (`definition::…`); the binary also runs the unit tests of the sibling modules it shares by `#[path]`. On 2026-12-26, at a load average of about 90 on 32 cores, the test binary alone took 97 CPU-seconds (42 s of wall time) in the dev profile: 1,921 fresh hosts and 930 runs of the solver. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per case with what it reached, then a total per family; a failing test prints every broken duty with the case's source written with `auto` and its lists.
+Eleven gate tests, one per family (`gate::…`), and the 80 unit tests of the definition (`definition::…`); the binary also runs the unit tests of the sibling modules it shares by `#[path]`. On 2026-12-26, at a load average of about 90 on 32 cores, the test binary alone took 97 CPU-seconds (42 s of wall time) in the dev profile: 1,921 fresh hosts and 930 runs of the solver. Since #13046 released "two different nothings" into the gate, it makes 2,000 fresh hosts and 993 runs of the solver. `cargo` is the trampoline on PATH (`CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per case with what it reached, then a total per family; a failing test prints every broken duty with the case's source written with `auto` and its lists.
 
-The **disputed cases** are eight `#[ignore]`d tests, `disputed::…`. Nothing runs them: they are outside the offline lane's atom. To see one fail:
+The **disputed cases** are seven `#[ignore]`d tests, `disputed::…`. Nothing runs them: they are outside the offline lane's atom. To see one fail:
 
 ```
 cargo test -p reify-eval-instances --test solve_answers -- --ignored --nocapture disputed::
@@ -76,7 +75,7 @@ The **wider walk** is sixteen `#[ignore]`d tests, `wider::…`: every case as wr
 cargo test --release -p reify-eval-instances --test solve_answers -- --ignored --nocapture wider::
 ```
 
-In release on 2026-12-26, each alone, at a load average of 78 to 187, they took 6.3 to 54.0 CPU-seconds and at most 107 s of wall time each (429 CPU-seconds together), against the heavy tier's 720 s floor. The three nearest the 60 CPU-second mark this check keeps are `three_unknowns`, `nesting_two_levels` and `nesting_what_the_inner_solve_answers`.
+In release on 2026-12-26, each alone, at a load average of 78 to 187, they took 6.3 to 54.0 CPU-seconds and at most 107 s of wall time each (429 CPU-seconds together), against the heavy tier's 720 s floor. The three nearest the 60 CPU-second mark this check keeps are `three_unknowns`, `nesting_two_levels` and `nesting_what_the_inner_solve_answers`. With the seventh `shows_nothing` case (#13046), `trials_that_show_nothing` alone took 36.9 CPU-seconds and 50.6 s of wall time in release on 2026-12-26, at a load average of about 105: still not among the three nearest.
 
 ## What it does
 
@@ -117,7 +116,7 @@ The normative copy is the head comment of each module of `families/`. Lists hold
 | `three_unknowns` | a chain; the group's first unknown absent under a false guard, the other two still decided; lists of different lengths; a group of three in two parts | 6 |
 | `left_out` | a constraint that cannot be evaluated for a missing parameter is left out; a candidate that itself makes one undetermined is turned down (an element past a count, a division by zero); a left-out constraint still ties; a link whose guard an unknown controls still ties | 5 |
 | `nesting` | an inner solve under each outer candidate, judged in every context; an inner instance with no answer whatever it is given; an inner "not unique" under one outer candidate; two levels; an `auto` written as a sub's argument; two subs of one definition | 8 |
-| `shows_nothing` | an inner "none found" under one outer candidate, and under every one; an inner failure; a candidate turned down beside an inner "none found"; an inner "none found" nothing reads | 6 |
+| `shows_nothing` | an inner "none found" under one outer candidate, and under every one; an inner failure; a candidate turned down beside an inner "none found"; an inner "none found" nothing reads; an inner "none found" under one candidate and an inner failure under another | 7 |
 | `closeness` | an integer that feeds a length `==` met within tolerance at several values and exactly at one; the same before an objective; two `==`, largest miss first; through a `let`; an integer `==` is exact | 5 |
 | `ranks` | minimize and maximize; a sum taken term by term; a product ties; the user's objective before the used part's; an earlier sum a millionth of a millimetre better decides alone; a conflict after an earlier rank decided one unknown; an objective undetermined; a braces objective ranks as its writer's; two walls of one rank | 9 |
 | `default` | the midpoint of the widest stretch (7.5, 8, 8.5 mm of the specification's shown answers); a `!=` ends a stretch; two widest stretches; a run that reaches the last listed value; a `!=` at the midpoint that no listed value shows (stretch broken); an objective through a solve below that leaves part of a stretch (most room, 40 mm); an integer beside a real; a real an objective reads directly; two roots of an `==`; two real unknowns left to the default | 12 |

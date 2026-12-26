@@ -16,8 +16,8 @@
 //! A stopped search reports one point it reached ([`BestPoints::best`]):
 //! the first fitting candidate no fitting one is closer than, else the
 //! first candidate turned down by the fewest objections. A trial that
-//! showed nothing (C4) reports its own candidate, the first such
-//! ([`BestPoints::shown_nothing`]).
+//! showed nothing (C4) reports its own candidate, the trial the part's
+//! outcome keeps (`answers::NothingShown`, since #13046), not this module.
 //!
 //! Generic over the verdict, which needs only the constraint it is of, so
 //! that this module's tests build their own.
@@ -100,8 +100,6 @@ pub(crate) struct BestPoints<V> {
     /// The first fitting candidate no fitting one tried so far is closer
     /// than, with its closeness.
     closest: Option<(Closeness, Point<V>)>,
-    /// The first candidate whose trial showed nothing.
-    nothing: Option<Point<V>>,
 }
 
 impl<V: OfConstraint> BestPoints<V> {
@@ -109,7 +107,6 @@ impl<V: OfConstraint> BestPoints<V> {
         BestPoints {
             fewest: None,
             closest: None,
-            nothing: None,
         }
     }
 
@@ -146,12 +143,6 @@ impl<V: OfConstraint> BestPoints<V> {
         }
     }
 
-    /// The candidate `values`, whose trial showed nothing, reading
-    /// `verdicts`: the first such is kept.
-    pub(crate) fn showed_nothing(&mut self, values: Vec<Value>, verdicts: Vec<V>) {
-        self.nothing.get_or_insert(Point { values, verdicts });
-    }
-
     /// Each constraint that turned a best point down, once, in first-read
     /// order, with its verdict at the trial of the first best point it
     /// turned down.
@@ -171,11 +162,6 @@ impl<V: OfConstraint> BestPoints<V> {
             return Some(point.clone());
         }
         self.fewest.as_ref().map(|fewest| fewest.first.clone())
-    }
-
-    /// The first candidate whose trial showed nothing (C4).
-    pub(crate) fn shown_nothing(&self) -> Option<Point<V>> {
-        self.nothing.clone()
     }
 }
 
@@ -381,23 +367,5 @@ mod tests {
         );
 
         assert_eq!(BestPoints::<Read>::new().best(), None);
-    }
-
-    /// C4: the point of a trial that showed nothing is the first such
-    /// candidate, with its trial's verdicts.
-    #[test]
-    fn the_first_trial_that_showed_nothing_gives_its_point() {
-        let mut points = BestPoints::new();
-        assert_eq!(points.shown_nothing(), None);
-        turned(&mut points, 1, &["c0"], false, &[]);
-        points.showed_nothing(vec![Value::Int(3)], reads(3, &["c0"]));
-        points.showed_nothing(vec![Value::Int(5)], reads(5, &["c1"]));
-        assert_eq!(
-            points.shown_nothing(),
-            Some(Point {
-                values: vec![Value::Int(3)],
-                verdicts: reads(3, &["c0"]),
-            })
-        );
     }
 }

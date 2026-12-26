@@ -560,14 +560,17 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   54.0 CPU-seconds and at most 106.5s of wall time (`the_default_where_it_does_not_choose`),
   428.9 CPU-seconds together, against 720s. The check keeps each at or under about 60 CPU-seconds;
   the three nearest are `three_unknowns` (54.0), `nesting_two_levels` (52.8) and
-  `nesting_what_the_inner_solve_answers` (49.5). A test walks its cases as written under every order of
+  `nesting_what_the_inner_solve_answers` (49.5). Task 13046 added a seventh case to the
+  `shows_nothing` family; `trials_that_show_nothing` alone then took 36.9 CPU-seconds and 50.6s of
+  wall time in release on 2026-12-26, through cargo, the build not included, at a loadavg1 of about
+  105, so the nearest three are unchanged. A test walks its cases as written under every order of
   candidates and of requests (past a bound, the gate's orders of candidates), then with every list
   widened under the gate's orders, so its cost grows with the number of cases, of unknowns in a
   design and of values in a list; if one comes near the floor, walk its family in more groups of
   cases, as the nesting and default families are walked, or narrow the widening, and do not raise
-  the ceiling. The binary's eight other ignored tests, `disputed::*`, are ignored for tasks 13046,
-  13047, 13048 and 13060 and for gate 11844, and are outside the atom, so the lane does not run
-  them.
+  the ceiling. The binary's seven other ignored tests, `disputed::*`, are ignored for tasks 13047,
+  13048 and 13060 and for gate 11844, and are outside the atom, so the lane does not run them
+  (task 13046 released an eighth into the gate's `shows_nothing` family).
   Per-test times: "Run it" in `.claude/skills/solve-answers-true/SKILL.md`.
 
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
