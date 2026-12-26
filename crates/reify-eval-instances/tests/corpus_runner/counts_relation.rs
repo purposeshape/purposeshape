@@ -4,7 +4,8 @@
 //! `counts` is compiled and loaded on a host with no solve kinds, and the
 //! `problem` of each declared root and of each instance below it that the
 //! host can open is read. Each is answered, or refused only where
-//! [`ALLOWED_REFUSALS`] lists it by path as the PRD's section 8 allows.
+//! [`ALLOWED_REFUSALS`] lists it by entry and path as the PRD's section 8
+//! allows.
 //! Every `counts` and `ties` row of those entries is then met by the
 //! problems read.
 //!
@@ -90,43 +91,51 @@ fn root_path(root: &DefinitionName) -> InstancePath {
         .unwrap_or_else(|error| panic!("`{root:?}` is a root's path: {error}"))
 }
 
-/// The problems the sweep may find refused, by path: those the PRD's
-/// section 8 allows, an `auto` the instance layer cannot place (an
+/// The problems the sweep may find refused, by entry and path: those the
+/// PRD's section 8 allows, an `auto` the instance layer cannot place (an
 /// unanchored constructor `auto`, a port's cell), or a port body's
-/// constraint, which no kind evaluates yet. Each is listed here, so that a
-/// problem refused for any other cause, or at any other path, is still a
-/// fault.
+/// constraint, which no kind evaluates yet. Each is listed here with the
+/// entry it is read in, so that a problem refused for any other cause, at
+/// any other path, or in any other entry (a root named `Top` or `Root` is
+/// common to many) is still a fault.
 ///
 /// Listed today: the writer of an `auto` written by path
 /// (`sub m : Mid { leaf.t = auto }`), whose unknown the instance layer
 /// cannot place until leaf ψ₄ (#12087) declares it at its writer, so the
 /// writer's problem is refused `Unbuilt::Unknown` (leaf ψ₃, #12085). Each
 /// is a root of an entry needing `claim`.
-const ALLOWED_REFUSALS: &[&str] = &[
-    // claim-by-path-lets-a-container-decide-at-any-depth
-    "Top/problem",
-    "TopBare/problem",
-    "TopFollows/problem",
-    "TopUser/problem",
-    // claim-through-a-guarded-sub
-    "TopG1/problem",
-    "TopG1off/problem",
-    "TopG1guarded/problem",
-    "TopG3/problem",
-    // claimed-and-unclaimed-instances-share-only-when-identical
-    "Root8.a/problem",
-    "Root8.b/problem",
-    "Root8.e/problem",
-    // two-definitions-write-one-parameter-the-outermost-holds-mid5
-    "TopS1/problem",
-    // two-definitions-write-one-parameter-the-outermost-holds-root
-    "Root/problem",
+const ALLOWED_REFUSALS: &[(&str, &str)] = &[
+    (CLAIM_BY_PATH, "Top/problem"),
+    (CLAIM_BY_PATH, "TopBare/problem"),
+    (CLAIM_BY_PATH, "TopFollows/problem"),
+    (CLAIM_BY_PATH, "TopUser/problem"),
+    (GUARDED_SUB, "TopG1/problem"),
+    (GUARDED_SUB, "TopG1off/problem"),
+    (GUARDED_SUB, "TopG1guarded/problem"),
+    (GUARDED_SUB, "TopG3/problem"),
+    (SHARE_WHEN_IDENTICAL, "Root8.a/problem"),
+    (SHARE_WHEN_IDENTICAL, "Root8.b/problem"),
+    (SHARE_WHEN_IDENTICAL, "Root8.e/problem"),
+    (OUTERMOST_HOLDS_MID5, "TopS1/problem"),
+    (OUTERMOST_HOLDS_ROOT, "Root/problem"),
 ];
 
-/// Whether `failure`, the answer to `problem`, is a refusal
-/// [`ALLOWED_REFUSALS`] lists, of one of the two kinds it allows.
-fn allowed(problem: &InstancePath, failure: &AnswerFailure) -> bool {
-    ALLOWED_REFUSALS.iter().any(|listed| path(listed) == *problem)
+const CLAIM_BY_PATH: &str = "solve-claims/claim-by-path-lets-a-container-decide-at-any-depth";
+const GUARDED_SUB: &str = "solve-claims/claim-through-a-guarded-sub";
+const SHARE_WHEN_IDENTICAL: &str =
+    "solve-claims/claimed-and-unclaimed-instances-share-only-when-identical";
+const OUTERMOST_HOLDS_MID5: &str =
+    "solve-claims/two-definitions-write-one-parameter-the-outermost-holds-mid5";
+const OUTERMOST_HOLDS_ROOT: &str =
+    "solve-claims/two-definitions-write-one-parameter-the-outermost-holds-root";
+
+/// Whether `failure`, the answer to `problem` in the entry `entry`, is a
+/// refusal [`ALLOWED_REFUSALS`] lists for that entry, of one of the two
+/// kinds it allows.
+fn allowed(entry: &str, problem: &InstancePath, failure: &AnswerFailure) -> bool {
+    ALLOWED_REFUSALS
+        .iter()
+        .any(|(listed_entry, listed)| *listed_entry == entry && path(listed) == *problem)
         && matches!(
             failure,
             AnswerFailure::Instance(
@@ -150,12 +159,13 @@ fn loaded_host(definitions: &DefinitionList, roots: &[DefinitionName]) -> (Host,
 }
 
 /// The problems of each of `roots` and of each instance below one that the
-/// host can open, then each of `demanded` not yet read, `definitions`
-/// loaded on a host with no solve kinds. `demanded` holds every path the
+/// host can open, then each of `demanded` not yet read, `definitions` (the
+/// entry `entry`'s) loaded on a host with no solve kinds. `demanded` holds every path the
 /// runner's rule demands of the entry's rows (a row's own path, a `same_as`
 /// path, the problems a relation row reads), not only problems; only the
 /// problems the sweep reads are judged.
 fn read_problems(
+    entry: &str,
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     demanded: &[InstancePath],
@@ -183,7 +193,7 @@ fn read_problems(
                 }
             }
             Ok(HostAnswer::Problem(_)) => {}
-            Ok(HostAnswer::Failed(failure)) if allowed(&problem, failure) => {}
+            Ok(HostAnswer::Failed(failure)) if allowed(entry, &problem, failure) => {}
             Ok(other) => read.faults.push(format!("`{problem}` answered {other:?}")),
             Err(error) => read
                 .faults
@@ -285,7 +295,12 @@ fn read_entry(entry: &LoadedEntry) -> Read {
         .filter_map(|row| row.path.as_ref())
         .collect();
     let roots = declared_roots(entry, &output.definitions, &paths);
-    read_problems(&output.definitions, &roots, &demanded(&path_rows(entry).0))
+    read_problems(
+        &entry.id.to_string(),
+        &output.definitions,
+        &roots,
+        &demanded(&path_rows(entry).0),
+    )
 }
 
 /// How the `counts` and `ties` rows of `entry`'s source as written miss
