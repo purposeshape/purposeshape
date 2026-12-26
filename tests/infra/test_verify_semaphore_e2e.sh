@@ -543,6 +543,9 @@ STUB_TREESITTER
 # tree-sitter freshness guard's ensure/check leaves are clean no-ops under a
 # stubbed cargo and never read or mutate the lane's real ./target (see the
 # rationale at the export below).
+#
+# REIFY_VERIFY_ATTEMPT_SIDECAR and PYTHONDONTWRITEBYTECODE=1 keep the nested
+# runs' attempt stamp and bytecode out of the lane.
 apply_hermetic_env() {
     local stubdir="$1"
     local lock_base="$2"
@@ -621,6 +624,15 @@ apply_hermetic_env() {
     done
     IFS="$_ifs"
     export PATH="$_kept"
+    # A merge-role run (Section B) writes its attempt stamp to verify's own
+    # knob (scripts/reify_verify/knobs.py ATTEMPT_SIDECAR); its default, the
+    # lane's target/reify-verify-attempt.json, is read by dark-factory's retry
+    # verify and by scripts/refresh-warm-base.sh, so a stubbed run must not
+    # write it. Per-run, like the freshness dir above.
+    export REIFY_VERIFY_ATTEMPT_SIDECAR="$stubdir.verify-attempt.json"
+    # A top-level run's ledger tool (journal.py's LedgerTool) is plain python3
+    # scripts/verify-ledger.py, which would write scripts/**/__pycache__ in the lane.
+    export PYTHONDONTWRITEBYTECODE=1
     export REIFY_TEST_SEMAPHORE_CONCURRENCY=1
     export REIFY_TEST_SEMAPHORE_LOCK="$lock_base"
     export REIFY_TEST_SEMAPHORE_WAIT="$wait"
