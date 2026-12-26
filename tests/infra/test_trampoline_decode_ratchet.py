@@ -103,6 +103,9 @@ DECODED_PARAM_STRUCTURES = (
     ("tensegrity", TENSEGRITY_PARAMS, "φ #9295"),
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
+COMPILE_MOD = "crates/reify-eval/src/geometry_ops/compile/mod.rs"
+COMPILE_PATTERN = "crates/reify-eval/src/geometry_ops/compile/pattern.rs"
+COMPILE_SWEEP = "crates/reify-eval/src/geometry_ops/compile/sweep.rs"
 SELECTOR_EVAL_LEAF = "crates/reify-eval/src/geometry_ops/selector_eval/leaf.rs"
 SELECTOR_EVAL_SYMBOLIC = "crates/reify-eval/src/geometry_ops/selector_eval/symbolic.rs"
 SELECTOR_EVAL_LIVE = "crates/reify-eval/src/geometry_ops/selector_eval/live.rs"
@@ -113,7 +116,7 @@ PARAM_LABEL_ALLOWLIST = {
     "youngs_modulus": (COMPUTE_TARGETS + "membrane_load.rs",
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
     "magnitude": (MODAL_OPS,),
-    "direction": (GEOMETRY_OPS, MODAL_OPS),
+    "direction": (COMPILE_PATTERN, COMPILE_SWEEP, MODAL_OPS),
     "face": (SELECTOR_EVAL_SYMBOLIC, SELECTOR_EVAL_LIVE,
              "crates/reify-eval/src/topology_attribute_propagation.rs"),
     "material": (ELASTIC_STATIC,
@@ -122,7 +125,7 @@ PARAM_LABEL_ALLOWLIST = {
                  "crates/reify-eval/src/engine_build.rs"),
     # Builtin argument names, not options params.
     "tol": (SELECTOR_EVAL_LEAF,),
-    "adaptive": (GEOMETRY_OPS,),
+    "adaptive": (COMPILE_MOD,),
 }
 
 REGISTRY_FREE_LITERAL = re.compile(r"StructureTypeId\(\s*(?:u32::MAX|0)\s*\)")

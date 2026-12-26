@@ -1,6 +1,7 @@
 //! How `try_eval_topology_selector` reports a `flat_map` walk it declines.
 
-use super::*;
+use std::collections::HashMap;
+
 use super::selector_eval::live::try_eval_topology_selector;
 use reify_core::{ContentHash, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, ResolvedFunction, Value, ValueMap};

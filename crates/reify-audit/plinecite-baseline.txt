@@ -146,7 +146,6 @@ crates/reify-compiler/src/type_resolution.rs :: crates/reify-core/src/ty.rs:305
 crates/reify-compiler/src/type_resolution.rs :: reify-ast/src/decl.rs:36
 crates/reify-compiler/src/type_resolution.rs :: stdlib/tolerancing.ri:268
 crates/reify-compiler/src/type_resolution.rs :: ty.rs:462
-crates/reify-compiler/src/types.rs :: materials_appearance.ri:17
 crates/reify-compiler/src/types.rs :: type_resolution.rs:629
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:138
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:160
@@ -653,13 +652,11 @@ crates/reify-eval/src/freshness_walk.rs :: dirty.rs:49
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:130
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:131
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:171
-crates/reify-eval/src/geometry_ops/tests.rs :: geometry_modify.rs:1005
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1399
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1909
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:3620
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:368
 crates/reify-eval/src/geometry_ops/tests.rs :: reify-compiler/src/geometry.rs:1631
-crates/reify-eval/src/geometry_ops/tests.rs :: reify-eval/src/cell_eval_ctx.rs:120
 crates/reify-eval/src/geometry_ops/tests.rs :: tests.rs:20630
 crates/reify-eval/src/graph.rs :: cache.rs:171
 crates/reify-eval/src/graph.rs :: hash.rs:32

@@ -1034,7 +1034,7 @@ pub(in crate::geometry_ops) fn accept_variadic_length_args(
 /// SCOPE OF "byte-identical": it holds for a given label, and the label is the
 /// caller's to choose. The value-form callers pass the decoder `Err` through
 /// unwrapped, and each decoder prefixes only its own non-units messages with the
-/// label it is given. `geometry_ops::pattern_mirror` and `pattern_circular` both pass
+/// label it is given. `geometry_ops::compile::pattern::pattern_mirror` and `pattern_circular` both pass
 /// `kind`, whose `Display` is the builtin the author typed, so each value form
 /// names that builtin as the builtin's other reads do.
 ///
@@ -1076,8 +1076,8 @@ pub(in crate::geometry_ops) fn accept_variadic_length_args(
 /// | [`decode_axis`]                        | axis ORIGIN               | **LENGTH**    | yes — a point in space |
 /// | [`required_length_point3_arg`]         | `revolve` axis ORIGIN     | **LENGTH**    | yes — a point in space |
 /// | `compile_geometry_op` `SurfaceKind::Nurbs` | control-point grid    | **LENGTH**    | yes — pole POSITIONS, the SURFACE sibling of the curve poles task 5658 gated |
-/// | `geometry_ops::pattern_mirror`         | mirror ORIGIN             | **LENGTH**    | yes — a point in space (ι-a, task 9646) |
-/// | `geometry_ops::transform_rotate_around` | rotate_around PIVOT       | **LENGTH**    | yes — a point in space (ι-a, task 9646) |
+/// | `geometry_ops::compile::pattern::pattern_mirror` | mirror ORIGIN             | **LENGTH**    | yes — a point in space (ι-a, task 9646) |
+/// | `geometry_ops::compile::transform::transform_rotate_around` | rotate_around PIVOT       | **LENGTH**    | yes — a point in space (ι-a, task 9646) |
 ///
 /// DIRECTIONS are not rows — the D3 adversary finding's ORIGIN-vs-DIRECTION
 /// split (2026-07-28, BINDING). The plane NORMAL, the axis DIRECTION (ε, task

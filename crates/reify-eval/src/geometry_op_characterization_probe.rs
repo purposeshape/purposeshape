@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 
 /// Faithful 1:1 delegate to the `pub(crate)`
-/// [`crate::geometry_ops::compile_geometry_op`].
+/// [`crate::geometry_ops::compile::compile_geometry_op`].
 ///
 /// The signature is IDENTICAL to the wrapped function (same argument order,
 /// types, and return type) so the characterization harness snapshots the
@@ -45,7 +45,7 @@ pub fn compile_geometry_op_probe(
     named_steps: &HashMap<String, reify_ir::KernelHandle>,
     diagnostics: &mut Vec<reify_core::Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    crate::geometry_ops::compile_geometry_op(
+    crate::geometry_ops::compile::compile_geometry_op(
         op,
         values,
         step_handles,

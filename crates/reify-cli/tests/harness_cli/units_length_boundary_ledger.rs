@@ -57,6 +57,7 @@ const BOUNDARY_GATE: &str = "crates/reify-cli/tests/harness_cli/units_length_bou
 const CLOSURE_GUARD: &str =
     "crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs";
 const GEOMETRY_OPS: &str = "crates/reify-eval/src/geometry_ops/tests.rs";
+const GEOMETRY_OPS_COMPILE: &str = "crates/reify-eval/src/geometry_ops/compile/tests.rs";
 const OCCT_KERNEL: &str = "crates/reify-kernel-occt/tests/harness_occt_kernel/length_tripwire.rs";
 const FIDGET_KERNEL: &str = "crates/reify-kernel-fidget/src/kernel.rs";
 const GUI_ENGINE: &str = "gui/src-tauri/src/tests/engine_tests.rs";
@@ -259,7 +260,7 @@ const SECTION_6_ROWS: &[BoundaryRow] = &[
         scenario: "add a new SweepKind variant without registering it — the \
                    registry-completeness test fails via VARIANT_COUNT",
         discharged_by: &[Discharge {
-            file: GEOMETRY_OPS,
+            file: GEOMETRY_OPS_COMPILE,
             test_fn: "seeded_unregistered_sweep_variant_fails_registry_completeness",
         }],
     },

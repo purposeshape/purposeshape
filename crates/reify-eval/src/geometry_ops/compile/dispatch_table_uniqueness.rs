@@ -4,7 +4,13 @@
 //! `geometry_modify.rs` runs for `ModifyKind::CASES` in
 //! `single_geom_target_kinds_cases_table_unique_variant_set`.
 
-use super::*;
+use super::primitive::PRIMITIVE_COMPILERS;
+use super::profile::PROFILE_COMPILERS;
+use super::curve::CURVE_COMPILERS;
+use super::transform::TRANSFORM_COMPILERS;
+use super::pattern::PATTERN_COMPILERS;
+use super::modify::MODIFY_COMPILERS;
+use super::sweep::SWEEP_COMPILERS;
 use std::collections::HashSet;
 
 /// Asserts every key in `$table` is distinct, i.e. the table has exactly one row per
