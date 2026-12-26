@@ -2,9 +2,9 @@
 //! disagree, each walking its case of `families/disputed.rs`, whose head
 //! comment says what disagrees, so that each cites its own owner and is
 //! released alone. Three are faults of the reference, each with its fix
-//! task; four are differences of reading that gate #11844 brings to Leo.
-//! Nothing runs them until then: the offline lane's filter takes only
-//! `wider::`.
+//! task; four are differences of reading that gate #11844 brings to Leo;
+//! one is a gap of the judge's own evidence, with its task. Nothing runs
+//! them until then: the offline lane's filter takes only `wider::`.
 
 use crate::case::Case;
 use crate::families::disputed;
@@ -57,7 +57,7 @@ fn an_absent_objective_still_ties() {
 }
 
 #[test]
-#[ignore = "blocked on #11844 — the judge's evidence: a term below that the owner's unknown reaches only through an inner unknown's solve is not seen as used (counts_pass relation's uses_term), so the judge answers 55 mm where the reference's 40 mm by most room is the entry's"]
+#[ignore = "blocked on #13060 — the judge's evidence, not the reference: a term below that the owner's unknown reaches only through an inner unknown's solve is not seen as used (counts_pass relation's uses_term), so the judge answers 55 mm where the reference's 40 mm by most room is the entry's"]
 fn a_term_below_used_through_an_inner_solve() {
     walked(disputed::a_term_below_used_through_an_inner_solve());
 }
