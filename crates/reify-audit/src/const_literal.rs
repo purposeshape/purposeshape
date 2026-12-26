@@ -760,6 +760,19 @@ fn admitted_by_path() -> crate::m::UndeclaredWrite {
         structure: "S", field: "d", owner: 1 }).unwrap()
 }
 
+fn picked(k: u8) -> UndeclaredWrite {
+    match k {
+        0 => UndeclaredWrite { structure: "S", field: "e", owner: 1 },
+        _ => reify_ir::UndeclaredWrite { structure: "S", field: "f", owner: 1 },
+    }
+}
+
+fn pick(k: u8) -> UndeclaredWrite { match k { 0 => ::reify_ir::UndeclaredWrite { structure: "S", field: "h", owner: 1 }, _ => GOOD } }
+
+impl<T: Into<Vec<u8>>> UndeclaredWrite {}
+
+impl<F: Fn() -> u8> UndeclaredWrite {}
+
 const STALE: StaleUndeclaredWrite = StaleUndeclaredWrite { entry: GOOD };
 // const OLD: &[UndeclaredWrite] = &[UndeclaredWrite { structure: "S", field: "o", owner: 1 }];
 
@@ -771,11 +784,13 @@ mod tests {
 
     /// (6) With strays reported, each literal that is not a header's own is
     /// an `Unreadable` at its line, in source order beside the headers: an
-    /// array element (first or later, path-qualified or not) and a fn's
-    /// value (tail or inside a call). The type's definition, its impls, a
-    /// return type, a `let` or `for` pattern, a header's own literal, a
-    /// different type that ends in the name, a comment and a test item are
-    /// not strays.
+    /// array element (first or later, path-qualified or not), a fn's value
+    /// (tail or inside a call) and a match-arm value (plain, path-qualified
+    /// or leading-`::`, one arm per line or all on the `->` line). The
+    /// type's definition, its impls (an `impl<..>` list holding nested
+    /// `<..>` or an arrow included), a return type, a `let` or `for`
+    /// pattern, a header's own literal, a different type that ends in the
+    /// name, a comment and a test item are not strays.
     #[test]
     fn strays_are_reported_at_their_lines_and_non_literals_are_not() {
         let read = read_literals_and_strays(STRAYS, "UndeclaredWrite", undeclared_write);
@@ -788,7 +803,16 @@ mod tests {
             .collect();
         assert_eq!(
             lines,
-            [Ok(19), Err(22), Err(23), Err(27), Err(31)],
+            [
+                Ok(19),
+                Err(22),
+                Err(23),
+                Err(27),
+                Err(31),
+                Err(37),
+                Err(38),
+                Err(42)
+            ],
             "{read:#?}"
         );
         for read in &read[1..] {

@@ -669,6 +669,51 @@ fn a_literal_that_is_not_its_own_const_is_declaration_unreadable() {
     assert_eq!(run.stats.undeclared_writes, 0);
 }
 
+/// A literal that is a match arm's value (`=> T { .. }`, path-qualified or
+/// not) is no header's own either, so it is `declaration-unreadable` at the
+/// arm's line, never silently dropped; the `-> T` return type on each fn's
+/// signature line is not a literal.
+#[test]
+fn a_match_arm_value_is_declaration_unreadable() {
+    const PICK: &str = "crates/demo/src/pick.rs";
+    const PICK_RS: &str = r#"use reify_ir::field_disposition::{FieldDispositionDeclaration, UndeclaredWrite};
+
+fn pick(k: u8) -> FieldDispositionDeclaration {
+    match k {
+        0 => FieldDispositionDeclaration { producer: "demo::q", structure: "Res", populated: &[], degraded: &[], allowlisted: &[] },
+        _ => DEMO_RES_DISPOSITIONS,
+    }
+}
+
+fn pick_write(k: u8) -> UndeclaredWrite {
+    match k {
+        0 => reify_ir::field_disposition::UndeclaredWrite { structure: "Res", field: "extra", owner: 3 },
+        _ => RES_EXTRA_UNDECLARED_WRITE,
+    }
+}
+"#;
+    /// The two arm lines in [`PICK_RS`], each with the type its literal is.
+    const ARMS: [(usize, &str); 2] = [(5, "FieldDispositionDeclaration"), (12, "UndeclaredWrite")];
+    let run = run_with(RES_RI, &[(DECL, CLEAN_DECL), (PICK, PICK_RS)], None, vec![]);
+    let mut highs = highs(&run.findings);
+    assert_eq!(highs.len(), 2, "{:#?}", run.findings);
+    highs.sort_by_key(|finding| finding.line());
+    for (finding, (line, type_name)) in highs.into_iter().zip(ARMS) {
+        assert_eq!(finding.kind(), Kind::PVac(PvacKind::DeclarationUnreadable));
+        assert_eq!(finding.subject(), &Subject::Path(PICK.to_string()));
+        assert_eq!(finding.line(), Some(line), "{finding:#?}");
+        for name in [type_name, "own `const` or `static`"] {
+            assert!(
+                finding.detail().contains(name),
+                "{name:?}: {:?}",
+                finding.detail()
+            );
+        }
+    }
+    assert_eq!(run.stats.declarations, 1);
+    assert_eq!(run.stats.undeclared_writes, 0);
+}
+
 /// The types' own definitions, impls and `let` destructurings, as reify-ir
 /// writes them, are not literals, so they are no finding.
 #[test]
