@@ -56,6 +56,17 @@ const UNENTERED: Count = ("an unentered instance", |reach| reach.unentered);
 const CELLS: Count = ("a dependent cell", |reach| reach.dependent_cells);
 const VALUES: Count = ("a value place", |reach| reach.value_places);
 const SHORT: Count = ("a part short of a group", |reach| reach.short_of_group);
+const OF_THREE: Count = ("a part of three unknowns", |reach| reach.parts_of_three);
+const LEFT_OUT_BY_THE_TRIAL: Count = (
+    "a point fitting through a constraint the trial leaves out",
+    |reach| reach.left_out_by_the_trial,
+);
+const COMPOSED: Count = ("a fitting point held to the composed ranges", |reach| {
+    reach.held_to_composed
+});
+const ON_A_COMPOSED_EDGE: Count = ("a fitting point on a composed range's edge", |reach| {
+    reach.on_a_composed_edge
+});
 const TRIAL_SIDES: Count = ("a comparison's sides compared with the trial's", |reach| {
     reach.trial_sides
 });
@@ -128,6 +139,7 @@ pub const UNKNOWNS: Family = Family {
         COMPARED,
         VARYING,
         SHORT,
+        OF_THREE,
         OTHER_UNKNOWN,
         CONTRACTED_ONLY,
         ON_A_SIDE,
@@ -171,6 +183,8 @@ pub const BOUNDS: Family = Family {
         ON_A_SIDE,
         INSIDE,
         OUTSIDE,
+        COMPOSED,
+        ON_A_COMPOSED_EDGE,
         CELLS,
         TRIAL_SIDES,
         JUDGES,
@@ -197,6 +211,7 @@ pub const SHARED: Family = Family {
         UNENTERED,
         CELLS,
         SHORT,
+        LEFT_OUT_BY_THE_TRIAL,
         TRIAL_SIDES,
         JUDGES,
     ],

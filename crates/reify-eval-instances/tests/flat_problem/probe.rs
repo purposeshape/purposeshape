@@ -8,7 +8,8 @@
 //! (`grid.rs`), it opens a trial at each combination of the group's lists
 //! as the reference does (`Trial::supposing`) and walks the group's part
 //! asking measures (`trial_walk::walk_part`), answering every verdict the
-//! walk read. A part short of its group is not walked.
+//! walk read and, for each with a gap, whether the walk says the part can
+//! affect a place it starts at. A part short of its group is not walked.
 //!
 //! Since the probe stands at every instance's `solves`, no unknown below
 //! the owner is decided on its host: a place the part cannot affect whose
@@ -53,7 +54,16 @@ pub struct WalkedPoint {
     /// order.
     pub indices: Vec<usize>,
     /// Every verdict the walk read, in the order read.
-    pub verdicts: Vec<VerdictSeen>,
+    pub verdicts: Vec<WalkedVerdict>,
+}
+
+/// A verdict the walk read, with the walk's own answer for its gap.
+#[derive(Debug, Clone)]
+pub struct WalkedVerdict {
+    pub seen: VerdictSeen,
+    /// Whether the part can affect some place its gap starts at
+    /// (`Walked::part_can_affect`); none where it has no gap.
+    pub part_can_affect_its_gap: Option<bool>,
 }
 
 pub struct Probe;
@@ -61,7 +71,7 @@ pub struct Probe;
 impl Kind for Probe {
     type Out = ProbeReport;
     const ID: KindId = KindId("flat-problem-check.probe");
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<ProbeReport> {
         match built(cx).await {
@@ -152,14 +162,19 @@ async fn walked(
         };
         let walk = trial_walk::walk_part(&trial, owner, part, asks, |_| false).await;
         drop(trial);
-        let verdicts = walk
-            .readings()
-            .iter()
-            .filter_map(|reading| match reading {
-                Reading::Verdict(verdict) => Some(verdict.clone()),
-                Reading::Structure(_) => None,
-            })
-            .collect();
+        let verdicts =
+            walk.readings()
+                .iter()
+                .filter_map(|reading| match reading {
+                    Reading::Verdict(verdict) => Some(WalkedVerdict {
+                        seen: verdict.clone(),
+                        part_can_affect_its_gap: verdict.gap.as_ref().map(|gap| {
+                            gap.starts().iter().any(|start| walk.part_can_affect(start))
+                        }),
+                    }),
+                    Reading::Structure(_) => None,
+                })
+                .collect();
         points.push(WalkedPoint { indices, verdicts });
     }
     points

@@ -49,7 +49,7 @@ fn solves_counts_and_instances() -> Vec<Case> {
                 "structure def Vent { param w : Length = 2mm }\n\
                  structure def Asm { let n : Int = {n}   sub vents : List<Vent>   \
                  constraint vents.count == n   constraint n >= 2   constraint n <= 4   \
-                 constraint vents[1].w <= 5mm   constraint 1 < vents.count }",
+                 constraint vents[1].w <= 5mm   constraint 2 < vents.count }",
             )
             .unknown("n", "Asm.n", &[Int(1), Int(2), Int(3), Int(4), Int(5)]),
         )

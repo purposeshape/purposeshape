@@ -4,9 +4,10 @@
 //! exactly where the solver accepts it; where the engine gives it a
 //! measure, the flat constraint has as many comparisons and each
 //! difference is the engine's to the bit, and the state the measure
-//! implies is satisfied exactly where the solver accepts; and the engine
-//! never reads it absent, where the flat problem would enforce what the
-//! engine does not.
+//! implies is satisfied exactly where the solver accepts; where its verdict
+//! is satisfied or violated, its measure is one, or "none" (no combination
+//! of numeric comparisons); and the engine never reads it absent, where the
+//! flat problem would enforce what the engine does not.
 
 use std::collections::HashMap;
 
@@ -75,16 +76,20 @@ fn at_point(
                 read.accepted
             )));
         }
-        if let Some(MeasureAnswer::Measure {
-            differences,
-            implies,
-        }) = measures.get(&at)
-        {
-            broken.extend(
+        match measures.get(&at) {
+            Some(MeasureAnswer::Measure {
+                differences,
+                implies,
+            }) => broken.extend(
                 same_measure(&read, differences, *implies, reach)
                     .into_iter()
                     .map(named),
-            );
+            ),
+            Some(MeasureAnswer::None) => {}
+            other if matches!(seen, Seen::Satisfied | Seen::Violated) => broken.push(named(
+                format!("the engine reads it {seen:?}, but its measure answers {other:?}"),
+            )),
+            _ => {}
         }
     }
     broken

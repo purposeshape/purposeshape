@@ -108,7 +108,11 @@ impl Case {
     }
 }
 
-/// Whether two lists of slots name the same unknowns.
+/// Whether two lists of slots name the same unknowns, each as often.
 pub fn same_slots(one: &[&str], other: &[&str]) -> bool {
-    one.len() == other.len() && one.iter().all(|slot| other.contains(slot))
+    let times = |list: &[&str], slot: &str| list.iter().filter(|it| **it == slot).count();
+    one.len() == other.len()
+        && one
+            .iter()
+            .all(|slot| times(one, slot) == times(other, slot))
 }

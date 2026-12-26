@@ -2,10 +2,12 @@
 //! opened as the reference opens one, each comparison's two sides the
 //! engine's to the bit; and the two judges, that trial and the literal
 //! form on a fresh host, compared on the flat problem's constraints, a
-//! difference between them reported under its own heading.
+//! difference between them reported under its own heading. A group's part
+//! is walked at exactly every combination of its unknowns' lists, each a
+//! point the literal form worked out.
 
 use reify_eval_instances::trial_walk::{Measure, Seen as Walked, VerdictSeen};
-use reify_eval_instances::{Comparison, ImpliedState, MeasureAnswer, MeasureTree, UnknownName};
+use reify_eval_instances::{Comparison, ImpliedState, MeasureAnswer, MeasureTree};
 use reify_expr::kleene::KBool;
 
 use crate::literal_form::LiteralForm;
@@ -23,21 +25,19 @@ pub struct TrialSide {
     pub judges_differ: Vec<String>,
 }
 
-/// Clause 1 at each walked point of `part`, whose unknowns in the walk's
-/// order are `unknowns`, and the two judges compared there.
-pub fn held(
-    part: &Part<'_>,
-    unknowns: &[UnknownName],
-    walked: &[WalkedPoint],
-    engine: &LiteralForm,
-    reach: &mut Reach,
-) -> TrialSide {
-    let mut side = TrialSide::default();
-    for point in walked {
-        let indices = part.indices_of(unknowns, &point.indices);
-        let at = format!("{} at {}", part.describe(), part.describe_indices(&indices));
+/// Clause 1 at each walked point of `part`, and the two judges compared
+/// there; and how the walked points differ from every combination of its
+/// unknowns' lists.
+pub fn held(part: &Part<'_>, engine: &LiteralForm, reach: &mut Reach) -> TrialSide {
+    let mut side = TrialSide {
+        broken: walked_as_listed(part, engine),
+        judges_differ: Vec::new(),
+    };
+    for point in part.walked {
+        let indices = &point.indices;
+        let at = format!("{} at {}", part.describe(), part.describe_indices(indices));
         reach.trial_points += 1;
-        for (why, judges) in at_point(part, &indices, point, engine, reach) {
+        for (why, judges) in at_point(part, indices, point, engine, reach) {
             let line = format!("{at}: {why}");
             match judges {
                 true => side.judges_differ.push(line),
@@ -46,6 +46,43 @@ pub fn held(
         }
     }
     side
+}
+
+/// How the probe's walked points of `part` differ from what a group's part
+/// is walked at: exactly as many as the product of its unknowns' lists'
+/// lengths, each a point the literal form worked out.
+fn walked_as_listed(part: &Part<'_>, engine: &LiteralForm) -> Vec<String> {
+    if part.short_of_group {
+        return Vec::new();
+    }
+    let listed: usize = part
+        .autos
+        .iter()
+        .map(|&unknown| part.design.unknowns[unknown].values.len())
+        .product();
+    let mut broken = Vec::new();
+    if part.walked.len() != listed {
+        broken.push(format!(
+            "{}: the probe walked it at {} points, where its unknowns' lists make {listed}",
+            part.describe(),
+            part.walked.len()
+        ));
+    }
+    for point in part.walked {
+        if !engine
+            .trials
+            .trials
+            .iter()
+            .any(|trial| part.agrees(trial, &point.indices))
+        {
+            broken.push(format!(
+                "{} at {}: the probe walked it at a point the literal form did not work out",
+                part.describe(),
+                part.describe_indices(&point.indices)
+            ));
+        }
+    }
+    broken
 }
 
 /// Each disagreement at one walked point, marked where it is between the
@@ -69,6 +106,7 @@ fn at_point(
         let Some(verdict) = point
             .verdicts
             .iter()
+            .map(|walked| &walked.seen)
             .find(|verdict| verdict.constraint == *name)
         else {
             found.push((

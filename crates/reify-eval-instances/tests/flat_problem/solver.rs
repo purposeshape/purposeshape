@@ -1,5 +1,6 @@
 //! What the solver's own pieces (reify-constraints) say of a flat problem,
-//! and nothing of the engine: its value map at a point, each constraint's
+//! and nothing of the engine: its value map at a point (the fold, and
+//! `build_trial_values` held to it), each constraint's
 //! comparisons there and whether the solver accepts it, the bounds the
 //! domain derivation gives each auto, and the part's box contracted by the
 //! problem's constraints through the public `hc4` module.
@@ -24,7 +25,7 @@ use reify_eval_instances::Comparison;
 use reify_eval_instances::flat_problem::FlatProblem;
 use reify_eval_source::Comparing;
 use reify_expr::EvalContext;
-use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, UnOp, Value, ValueMap};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, UnOp, Value, ValueMap, dimension_of};
 
 /// The absolute slack by which the solver's refutation relaxes an order
 /// row: reify-constraints' `FEASIBILITY_THRESHOLD`
@@ -69,22 +70,31 @@ pub fn values_at(problem: &FlatProblem, point: &[Value]) -> ValueMap {
     values
 }
 
-/// Where every auto is a scalar: how `build_trial_values` at `point`
-/// disagrees with `values` at an auto or a dependent cell; none where it
-/// agrees, or some auto is not a scalar.
+/// How `build_trial_values` at `point` disagrees with `values`, the fold at
+/// `point`, at any id either map holds (a missing id against an undefined
+/// one is a difference). It writes each auto as a scalar of its type's
+/// dimension, so a `Real` auto (a dimensionless scalar type given a
+/// `Value::Real`) as a dimensionless scalar: where the point
+/// holds one, the map is compared with the fold at the point as it writes
+/// it, and each constraint the solver accepts over one of the two maps
+/// must be accepted over the other. A point holding an `Int` or `Bool` auto
+/// is not cross-checked: it would be written as a dimensionless scalar, a
+/// value no such auto holds, and the integer search folds its own map
+/// (`fold_dependent_cells`) rather than build this one.
 pub fn trial_values_disagree(
     problem: &FlatProblem,
     point: &[Value],
     values: &ValueMap,
-) -> Option<String> {
-    let x: Vec<f64> = point
+) -> Vec<String> {
+    let Some(written) = point
         .iter()
         .zip(problem.autos())
-        .map(|(value, auto)| match (value, &auto.param_type) {
-            (Value::Scalar { si_value, .. }, Type::Scalar { .. }) => Some(*si_value),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
+        .map(|(value, auto)| as_build_trial_values_writes(value, &auto.param_type))
+        .collect::<Option<Vec<(f64, Value)>>>()
+    else {
+        return Vec::new();
+    };
+    let (x, written): (Vec<f64>, Vec<Value>) = written.into_iter().unzip();
     let model = TrialModel {
         auto_params: problem.autos(),
         base_values: problem.values(),
@@ -93,24 +103,74 @@ pub fn trial_values_disagree(
         dispatch: None,
     };
     let built = build_trial_values(&model, &x);
-    let ids = problem
-        .autos()
-        .iter()
-        .map(|auto| &auto.id)
-        .chain(problem.dependent_cells().iter().map(|(id, _)| id));
-    for id in ids {
-        let (folded, trial) = (value_of(values, id), value_of(&built, id));
-        if !same_value(&folded, &trial) {
-            return Some(format!(
-                "build_trial_values gives {trial:?} at {id:?} where the fold gives {folded:?}"
-            ));
+    let rewritten = written.as_slice() != point;
+    let folded = match rewritten {
+        true => values_at(problem, &written),
+        false => values.clone(),
+    };
+    let mut broken: Vec<String> = ids_of(&folded, &built)
+        .into_iter()
+        .filter(|id| !same_entry(folded.get(id), built.get(id)))
+        .map(|id| {
+            format!(
+                "build_trial_values gives {:?} at {id:?} where the fold gives {:?}",
+                built.get(&id),
+                folded.get(&id)
+            )
+        })
+        .collect();
+    if rewritten {
+        for constraint in problem.constraints() {
+            let (over_built, over_fold) = (
+                read(problem, constraint, &built).accepted,
+                read(problem, constraint, values).accepted,
+            );
+            if over_built != over_fold {
+                broken.push(format!(
+                    "over build_trial_values' map the solver accepts {:?}: {over_built}; over the \
+                     fold at the point as written: {over_fold}",
+                    problem.constraint_name(&constraint.0)
+                ));
+            }
         }
     }
-    None
+    broken
 }
 
-fn value_of(values: &ValueMap, id: &ValueCellId) -> Value {
-    values.get(id).cloned().unwrap_or(Value::Undef)
+/// The coordinate `build_trial_values` takes for `value`, an auto of type
+/// `ty`, and the value it writes for it; none for an auto it does not
+/// write as its own type's value or a `Real`'s number.
+fn as_build_trial_values_writes(value: &Value, ty: &Type) -> Option<(f64, Value)> {
+    match (value, ty) {
+        (Value::Scalar { si_value, .. }, Type::Scalar { .. }) => Some((*si_value, value.clone())),
+        (Value::Real(real), Type::Scalar { dimension }) if dimension.is_dimensionless() => Some((
+            *real,
+            Value::Scalar {
+                si_value: *real,
+                dimension: dimension_of(ty),
+            },
+        )),
+        _ => None,
+    }
+}
+
+/// Every id either map holds, each once.
+fn ids_of(one: &ValueMap, other: &ValueMap) -> Vec<ValueCellId> {
+    let mut ids: Vec<ValueCellId> = one.iter().map(|(id, _)| id.clone()).collect();
+    for (id, _) in other.iter() {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    ids
+}
+
+fn same_entry(one: Option<&Value>, other: Option<&Value>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => same_value(one, other),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The constraint `constraint` of `problem` read at the value map

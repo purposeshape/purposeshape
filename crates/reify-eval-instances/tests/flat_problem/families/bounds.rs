@@ -84,7 +84,11 @@ fn sides() -> Vec<Case> {
                 "structure def Asm { let u : Length = {u}   constraint u > 2mm   \
                  constraint u < 10mm }",
             )
-            .unknown("u", "Asm.u", &[Mm(2.0), Mm(2.5), Mm(6.0), Mm(10.0), Mm(11.0)]),
+            .unknown(
+                "u",
+                "Asm.u",
+                &[Mm(1.0), Mm(2.0), Mm(2.5), Mm(6.0), Mm(10.0), Mm(11.0)],
+            ),
         ),
         Case::stating(
             Design::new(

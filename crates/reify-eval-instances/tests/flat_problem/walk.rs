@@ -85,19 +85,20 @@ fn part_walked(
         Ok(flat) => flat,
         Err(failed) => return Err(failed_part(built, failed)),
     };
-    let part = Part::of(&case.design, flat, built.short_of_group)
+    let part = Part::of(&case.design, built, flat)
         .map_err(|why| format!("the part {:?}: {why}", built.unknowns))?;
     reach.parts += 1;
     reach.short_of_group += usize::from(part.short_of_group);
+    reach.parts_of_three += usize::from(part.autos.len() == 3);
     reach.dependent_cells += part.problem().dependent_cells().len();
     reach.value_places += part.problem().values().iter().count();
     let slots = part.slots();
     let stated = case.of_part(&slots);
     let mut broken = same_measure::held(&part, engine, reach);
-    broken.extend(accounted::lost(&part, &engine.trials, reach));
+    broken.extend(accounted::lost(&part, engine, reach));
     broken.extend(accounted::as_stated(&part, stated.as_ref(), reach));
     broken.extend(bounds_hold::held(&part, &engine.trials, reach));
-    let trial = trial_side::held(&part, &built.unknowns, &built.walked, engine, reach);
+    let trial = trial_side::held(&part, engine, reach);
     broken.extend(trial.broken);
     Ok(PartWalked {
         slots,

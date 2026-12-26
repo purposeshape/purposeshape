@@ -1,14 +1,16 @@
 //! One part the probe built, read in its design's words: which of the
 //! design's unknowns each auto of its flat problem is, the value a trial
-//! of the design gives each auto, and each name the flat problem gives
-//! as a path below the root.
+//! of the design gives each auto, the probe's walked trial at a point, and
+//! each name the flat problem gives as a path below the root. The flat
+//! problem's autos are exactly the unknowns the probe asked the part for,
+//! in its order.
 
 use reify_core::{InstancePath, PathStep};
-use reify_eval_instances::UnknownName;
 use reify_eval_instances::flat_problem::{Flat, FlatProblem};
 use reify_ir::Value;
 
 use crate::design::Design;
+use crate::probe::{PartBuilt, WalkedPoint};
 use crate::trials::{Trial, joined};
 
 pub struct Part<'a> {
@@ -17,27 +19,51 @@ pub struct Part<'a> {
     pub short_of_group: bool,
     /// The design's index of each auto's unknown, in the autos' order.
     pub autos: Vec<usize>,
+    /// Each trial the probe walked the part at, its indices in the autos'
+    /// order; none for a part short of its group.
+    pub walked: &'a [WalkedPoint],
 }
 
 impl<'a> Part<'a> {
-    /// The part whose flat problem is `flat`, of `design`; or the auto no
-    /// unknown of the design is.
-    pub fn of(design: &'a Design, flat: &'a Flat, short_of_group: bool) -> Result<Self, String> {
+    /// The part `built`, whose flat problem is `flat`, of `design`; or how
+    /// its autos differ from the unknowns the probe asked for, or the auto
+    /// no unknown of the design is.
+    pub fn of(design: &'a Design, built: &'a PartBuilt, flat: &'a Flat) -> Result<Self, String> {
         let problem = flat.problem();
-        let autos = (0..problem.autos().len())
-            .map(|auto| {
-                let steps = problem.unknown(auto).typed();
+        let asked: Vec<_> = built.unknowns.iter().map(|name| name.typed()).collect();
+        let autos: Vec<_> = (0..problem.autos().len())
+            .map(|auto| problem.unknown(auto).typed())
+            .collect();
+        if autos != asked {
+            return Err(format!(
+                "its flat problem's autos are the unknowns {autos:?}, where the probe asked for \
+                 {asked:?}"
+            ));
+        }
+        let autos = autos
+            .iter()
+            .enumerate()
+            .map(|(auto, steps)| {
                 (0..design.unknowns.len())
-                    .find(|&index| below_owner(design, &design.unknown_path(index)) == steps)
+                    .find(|&index| below_owner(design, &design.unknown_path(index)) == *steps)
                     .ok_or_else(|| format!("its auto {auto} is the unknown {steps:?}, which the design does not list"))
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
             design,
             flat,
-            short_of_group,
+            short_of_group: built.short_of_group,
             autos,
+            walked: &built.walked,
         })
+    }
+
+    /// The trial the probe walked the part at the point of the literal
+    /// form's `trial`; none where it walked none there.
+    pub fn walked_at(&self, trial: &Trial) -> Option<&'a WalkedPoint> {
+        self.walked
+            .iter()
+            .find(|point| self.agrees(trial, &point.indices))
     }
 
     pub fn problem(&self) -> &'a FlatProblem {
@@ -78,25 +104,6 @@ impl<'a> Part<'a> {
             .iter()
             .zip(indices)
             .map(|(&unknown, &index)| self.design.unknowns[unknown].values[index].value())
-            .collect()
-    }
-
-    /// The index per auto, in the autos' order, of `indices`, an index per
-    /// unknown of `unknowns`.
-    ///
-    /// # Panics
-    ///
-    /// If an auto's unknown is not among `unknowns`.
-    pub fn indices_of(&self, unknowns: &[UnknownName], indices: &[usize]) -> Vec<usize> {
-        let problem = self.problem();
-        (0..self.autos.len())
-            .map(|auto| {
-                let at = unknowns
-                    .iter()
-                    .position(|unknown| unknown == problem.unknown(auto))
-                    .expect("the walk's part holds every auto's unknown");
-                indices[at]
-            })
             .collect()
     }
 

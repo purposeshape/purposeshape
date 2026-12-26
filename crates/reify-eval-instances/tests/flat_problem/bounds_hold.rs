@@ -1,48 +1,30 @@
-//! Clause 3, a bound cuts off no candidate that fits. A point fits the
-//! plain constraints where the engine reads every constraint the flat
-//! problem holds satisfied there. With no tolerance added: where
-//! `derive_domains` refutes the problem, no point fits; each side it gives
-//! a numeric auto holds every fitting point (an open side never equal to
-//! it), each integer range holds it, and sides that cross, or meet where
-//! one is open, or an empty integer range, mean that none fits; and the
-//! box contracted by the problem's constraints holds every fitting point,
-//! an empty one meaning that none fits. Checked at grid points, so it can
-//! refute a bound and cannot prove one for every real number.
+//! Clause 3, a bound cuts off no candidate that fits (which points fit:
+//! `fitting.rs`). With no tolerance added: where `derive_domains` refutes
+//! the problem, no point fits; each side it gives a numeric auto holds
+//! every fitting point (an open side never equal to it), each integer
+//! range holds every fitting integer, compared as integers, and sides that
+//! cross, or meet where one is open, or an empty integer range, mean that
+//! none fits; the composed ranges a search is handed hold every fitting
+//! point inside the base box (`composed.rs`); and the box contracted by the
+//! problem's constraints holds every fitting point, compared by its two
+//! endpoints, an empty one meaning that none fits. Checked at grid points,
+//! so it can refute a bound and cannot prove one for every real number.
 
 use reify_constraints::interval::Interval;
 use reify_constraints::{DomainTable, Endpoint, IntRangeRefusal, ParamDomain};
-use reify_core::Type;
 
+use crate::fitting::{self, Point, numeric_autos};
 use crate::part::Part;
 use crate::reach::Reach;
-use crate::solver;
-use crate::trials::{Seen, Trial, Trials};
-
-/// A point of the grid read against the bounds: its trial, whether it
-/// fits the plain constraints, and each auto's value in SI, none for an
-/// auto that is not numeric.
-struct Point<'t> {
-    trial: &'t Trial,
-    fits: bool,
-    si: Vec<Option<f64>>,
-}
+use crate::trials::Trials;
+use crate::{composed, solver};
 
 /// Each bound that cuts off a point that fits, and each "no value fits"
 /// that a fitting point refutes, in the design's words.
 pub fn held(part: &Part<'_>, trials: &Trials, reach: &mut Reach) -> Vec<String> {
-    let points = points(part, trials);
-    let first_fitting = points.iter().find(|point| point.fits);
-    let refuted = |why: String| {
-        first_fitting.map(|point| {
-            format!(
-                "{}: {why}, yet {} fits every constraint taken",
-                part.describe(),
-                part.design.describe(&point.trial.combination)
-            )
-        })
-    };
+    let (points, mut broken) = fitting::points(part, trials, reach);
+    let refuted = |why: String| refuted_by_a_fit(part, &points, &why);
     let problem = part.problem();
-    let mut broken = Vec::new();
     let table = match solver::domains(problem) {
         Ok(table) => Some(table),
         Err(refutation) => {
@@ -56,9 +38,9 @@ pub fn held(part: &Part<'_>, trials: &Trials, reach: &mut Reach) -> Vec<String> 
             None
         }
     };
-    for auto in numeric_autos(part) {
-        let slot = part.design.unknowns[part.autos[auto]].slot;
-        if let Some(table) = &table {
+    if let Some(table) = &table {
+        for auto in numeric_autos(part) {
+            let slot = part.design.unknowns[part.autos[auto]].slot;
             let Some(domain) = table.get(auto) else {
                 broken.push(format!(
                     "{}: derive_domains gives `{slot}` no domain",
@@ -73,15 +55,19 @@ pub fn held(part: &Part<'_>, trials: &Trials, reach: &mut Reach) -> Vec<String> 
                 )));
             }
             for point in &points {
-                let Some(x) = point.si[auto] else { continue };
+                let Some(x) = point.numbers[auto] else {
+                    continue;
+                };
                 count_position(domain, x, point.fits, reach);
                 if point.fits {
-                    broken.extend(cut_off(domain, x).into_iter().map(|why| {
-                        at_point(part, point, &format!("`{slot}` = {} is {why}", bits(x)))
+                    let why = cut_off(domain, x, point.integers[auto]);
+                    broken.extend(why.into_iter().map(|why| {
+                        format!("{}: `{slot}` = {} is {why}", point.described(part), bits(x))
                     }));
                 }
             }
         }
+        broken.extend(composed::held(part, table, &points, reach));
     }
     match solver::contracted(problem) {
         None => broken.extend(refuted("the contraction empties its box".to_owned())),
@@ -90,52 +76,15 @@ pub fn held(part: &Part<'_>, trials: &Trials, reach: &mut Reach) -> Vec<String> 
     broken
 }
 
-fn points<'t>(part: &Part<'_>, trials: &'t Trials) -> Vec<Point<'t>> {
-    let numeric: Vec<bool> = part
-        .problem()
-        .autos()
-        .iter()
-        .map(|auto| matches!(auto.param_type, Type::Int | Type::Scalar { .. }))
-        .collect();
-    trials
-        .trials
-        .iter()
-        .map(|trial| Point {
-            trial,
-            fits: fits(part, trial),
-            si: part
-                .point(trial)
-                .iter()
-                .zip(&numeric)
-                .map(|(value, numeric)| value.as_f64().filter(|_| *numeric))
-                .collect(),
-        })
-        .collect()
-}
-
-/// The autos of an integer or scalar type, the only ones a bound is
-/// claimed of.
-fn numeric_autos(part: &Part<'_>) -> Vec<usize> {
-    let autos = part.problem().autos();
-    (0..autos.len())
-        .filter(|&auto| matches!(autos[auto].param_type, Type::Int | Type::Scalar { .. }))
-        .collect()
-}
-
-/// Whether every constraint the flat problem holds is satisfied in `trial`.
-fn fits(part: &Part<'_>, trial: &Trial) -> bool {
-    part.flat
-        .plain()
-        .iter()
-        .all(|name| trial.verdicts.get(&part.at(&name.typed())) == Some(&Seen::Satisfied))
-}
-
-fn at_point(part: &Part<'_>, point: &Point<'_>, why: &str) -> String {
-    format!(
-        "{} at {}: {why}",
+/// The claim that no value fits, `why`, refuted by the first point of
+/// `points` that fits; none where none fits.
+fn refuted_by_a_fit(part: &Part<'_>, points: &[Point<'_>], why: &str) -> Option<String> {
+    let point = points.iter().find(|point| point.fits)?;
+    Some(format!(
+        "{}: {why}, yet {} fits every constraint taken",
         part.describe(),
         part.design.describe(&point.trial.combination)
-    )
+    ))
 }
 
 /// Why `domain`'s sides hold no value: sides that cross, meet where one is
@@ -150,8 +99,9 @@ fn empty_by_sides(domain: &ParamDomain) -> Option<String> {
     (crossing || meeting_open).then(|| format!("low {} and high {}", side(lo), side(hi)))
 }
 
-/// How the sides `domain` gives cut off `x`, a value that fits.
-fn cut_off(domain: &ParamDomain, x: f64) -> Vec<String> {
+/// How the sides `domain` gives cut off `x`, a value that fits, whose
+/// integer is `integer` for an `Int` auto.
+fn cut_off(domain: &ParamDomain, x: f64, integer: Option<i64>) -> Vec<String> {
     let mut why = Vec::new();
     if let Some(lo) = domain.lo()
         && (x < lo.value() || (lo.is_open() && x == lo.value()))
@@ -171,8 +121,8 @@ fn cut_off(domain: &ParamDomain, x: f64) -> Vec<String> {
             apart(x, hi.value())
         ));
     }
-    if let Ok((a, b)) = domain.int_range()
-        && (x < a as f64 || x > b as f64)
+    if let (Ok((a, b)), Some(n)) = (domain.int_range(), integer)
+        && (n < a || n > b)
     {
         why.push(format!("outside the integer range [{a}, {b}]"));
     }
@@ -201,8 +151,9 @@ fn count_position(domain: &ParamDomain, x: f64, fits: bool, reach: &mut Reach) {
     }
 }
 
-/// Each point that fits outside the contracted box `bx`; its finite sides
-/// counted, and those of them on a side `table` does not give.
+/// Each point that fits outside the contracted box `bx`, by its two
+/// endpoints; its finite sides counted, and those of them on a side
+/// `table` does not give.
 fn contraction_holds(
     part: &Part<'_>,
     bx: &[Interval],
@@ -223,15 +174,17 @@ fn contraction_holds(
         }
         let slot = part.design.unknowns[part.autos[auto]].slot;
         for point in points.iter().filter(|point| point.fits) {
-            let Some(x) = point.si[auto] else { continue };
-            if !interval.contains(x) {
-                let why = format!(
-                    "`{slot}` = {} lies outside the contracted box [{}, {}]",
+            let Some(x) = point.numbers[auto] else {
+                continue;
+            };
+            if !(interval.lo() <= x && x <= interval.hi()) {
+                broken.push(format!(
+                    "{}: `{slot}` = {} lies outside the contracted box [{}, {}]",
+                    point.described(part),
                     bits(x),
                     bits(interval.lo()),
                     bits(interval.hi())
-                );
-                broken.push(at_point(part, point, &why));
+                ));
             }
         }
     }

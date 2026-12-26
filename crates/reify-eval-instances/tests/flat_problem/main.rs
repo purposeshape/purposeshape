@@ -20,6 +20,15 @@
 //! it. Clause 3 is checked against grid points: it can refute a bound, it
 //! cannot prove one for every real number.
 //!
+//! A point fits where each constraint the flat problem holds is satisfied
+//! there, or is one the trial leaves out as the solve's acceptance does
+//! (undetermined, or of undetermined presence, where the part can affect
+//! no place its gap starts at: `fitting.rs`); the bounds held are the
+//! derived sides, integer ranges and contracted box, and the composed
+//! ranges a search is handed, for a point inside the base box
+//! (`composed.rs`). Clause 2 counts as varying a constraint whose state or
+//! measure moves with an unknown, and every verdict the trial's walk reads.
+//!
 //! The flat side is a probe at every instance's `solves` (`probe.rs`). The
 //! judge never reads a flat problem: the source with a literal in each
 //! slot on a fresh host (`literal_form.rs`), and a trial the probe opens at
@@ -44,7 +53,9 @@ mod trials;
 mod accounted;
 mod bounds_hold;
 mod case;
+mod composed;
 mod families;
+mod fitting;
 mod gate;
 mod grid;
 mod literal_form;

@@ -50,8 +50,8 @@ pub fn cases() -> Vec<Case> {
                  constraint u >= 2mm   constraint u <= 10mm   constraint v >= 5mm   \
                  constraint v <= 9mm }",
             )
-            .unknown("u", "Asm.u", &[Mm(1.0), Mm(2.0), Mm(10.0), Mm(11.0)])
-            .unknown("v", "Asm.v", &[Mm(4.0), Mm(5.0), Mm(9.0), Mm(10.0)]),
+            .unknown("u", "Asm.u", &[Mm(1.0), Mm(2.0), Mm(6.0), Mm(10.0), Mm(11.0)])
+            .unknown("v", "Asm.v", &[Mm(4.0), Mm(5.0), Mm(7.0), Mm(9.0), Mm(10.0)]),
         ),
         Case::stating(
             Design::new(
