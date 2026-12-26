@@ -590,6 +590,31 @@ fn an_objective_guard_in_a_sub_an_unknown_can_affect_still_ties() {
     assert_eq!(parts_of(&solved[0]), member_parts(&[&["a", "b", "c"]]));
 }
 
+/// Specification 1, "Link": `Pair`'s objective guard reads `Pair`'s own
+/// unknown `k`, whose solve reads `x`, which `a` feeds. Reading that guard
+/// before the first trial would read the outer solve itself, a cycle, so
+/// the term is not read, and it ties `a` and `b`.
+#[test]
+fn an_objective_guard_in_a_sub_reading_its_own_unknown_still_ties() {
+    // Written out: `sub_objective_model` fixes the guard to `where on`.
+    let model = "structure def Pair { param x : Int   param y : Int   let k : Int = auto   \
+         constraint k >= x   constraint k <= 3   minimize x * y where k >= 2 }\n\
+         structure def Asm { let a : Int = auto   let b : Int = auto   \
+         sub p : Pair { x = a   y = b }   constraint a >= 5   constraint b <= 1 }\n";
+    let lists = [
+        ("Asm.a", ints(&[1, 2, 3])),
+        ("Asm.b", ints(&[1, 2, 3])),
+        ("Asm.p.k", ints(&[1, 2, 3])),
+    ];
+    let answered = answers(model, "Asm", &lists, &["Asm/solves.a", "Asm/solves.b"]);
+    for answer in &answered {
+        assert_ne!(*answer, HostAnswer::Failed(AnswerFailure::Cycle));
+        assert!(no_value_fits_word(answer), "{answer:?}");
+    }
+    let solved = solves(model, "Asm", &lists, &["Asm.a"]);
+    assert_eq!(parts_of(&solved[0]), member_parts(&[&["a", "b"]]));
+}
+
 /// Requirement 3, "as for a constraint", inside a sub: a guard of the
 /// sub's objective read before the first trial that is undefined ties its
 /// terms, and one that fails blocks the solve, naming the sub's guard
