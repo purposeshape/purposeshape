@@ -525,7 +525,11 @@ fn at_header(
 
 /// One readable declaration at `path` beside the stdlib structure it names:
 /// what contract C4 (a), (b) and (d) check, that its three sets partition
-/// the structure's params.
+/// the structure's params. This is C1 invariant 1's rule, which reify-ir's
+/// `HonoredSetDeclaration::check_partition` also checks over the linked const
+/// at test time (through `declared_partition::Partition`); PDROP reads
+/// declarations as text and cannot call it, so a change to the rule changes
+/// both.
 struct Partition<'a> {
     path: &'a str,
     declaration: &'a Declaration,
