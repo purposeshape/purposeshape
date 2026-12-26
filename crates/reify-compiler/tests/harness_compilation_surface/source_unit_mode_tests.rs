@@ -33,9 +33,11 @@ fn bare_scope(name: &str) -> CompilationScope<'static> {
     CompilationScope::new(name, &ENV, &NoModules)
 }
 
-/// A module env whose constructor view is a hand-built registry, as a
-/// definition scope's constructor role reads its module's (#11488).
-struct RegistryEnv<'r>(&'r HashMap<String, &'r TopologyTemplate>);
+/// A module env whose constructor view and template registry are one
+/// hand-built map of templates by name, as a definition scope's constructor
+/// role and member walk read its module's (#11488). The caller holds it, so a
+/// scope over it borrows it like any other env.
+struct RegistryEnv<'r>(HashMap<String, &'r TopologyTemplate>);
 
 impl ModuleEnvView for RegistryEnv<'_> {
     fn path(&self) -> &ModulePath {
@@ -47,21 +49,14 @@ impl ModuleEnvView for RegistryEnv<'_> {
     }
 
     fn template_registry(&self) -> Option<&HashMap<String, &TopologyTemplate>> {
-        Some(self.0)
+        Some(&self.0)
     }
 }
 
 /// A scope for `name` whose constructor role and member walk both read
-/// `registry`. The env is leaked so the scope can borrow it for `'a`: one
-/// small allocation per test scope.
-fn registry_scope<'a>(
-    name: &str,
-    registry: &'a HashMap<String, &'a TopologyTemplate>,
-) -> CompilationScope<'a> {
-    let env: &'a RegistryEnv<'a> = Box::leak(Box::new(RegistryEnv(registry)));
-    let mut scope = CompilationScope::new(name, env, &NoModules);
-    scope.set_template_registry(registry);
-    scope
+/// `registry`.
+fn registry_scope<'a>(name: &str, registry: &'a RegistryEnv<'a>) -> CompilationScope<'a> {
+    CompilationScope::new(name, registry, &NoModules)
 }
 
 /// Parse `text` as one expression, by wrapping it in a throwaway definition.
@@ -103,13 +98,16 @@ fn compile_clean(source: &str) -> CompiledModule {
     module
 }
 
-/// The module's templates by name: the registry a definition scope reads.
-fn template_registry(module: &CompiledModule) -> HashMap<String, &TopologyTemplate> {
-    module
-        .templates
-        .iter()
-        .map(|t| (t.name.clone(), t))
-        .collect()
+/// The module's templates by name, as the env whose registry a definition
+/// scope reads.
+fn template_registry(module: &CompiledModule) -> RegistryEnv<'_> {
+    RegistryEnv(
+        module
+            .templates
+            .iter()
+            .map(|t| (t.name.clone(), t))
+            .collect(),
+    )
 }
 
 fn template<'a>(module: &'a CompiledModule, name: &str) -> &'a TopologyTemplate {
@@ -124,7 +122,7 @@ fn template<'a>(module: &'a CompiledModule, name: &str) -> &'a TopologyTemplate 
 /// template and the registry of the module's templates.
 fn definition_scope<'a>(
     module: &'a CompiledModule,
-    registry: &'a HashMap<String, &'a TopologyTemplate>,
+    registry: &'a RegistryEnv<'a>,
     name: &str,
 ) -> CompilationScope<'a> {
     let own = template(module, name);
@@ -148,7 +146,7 @@ fn definition_scope<'a>(
     }
     for sub in &own.sub_components {
         let element = sub.element_structure_name().to_string();
-        let child = registry.get(&element).copied();
+        let child = registry.0.get(&element).copied();
         scope.record_sub_members(
             &sub.name,
             &element,
@@ -179,6 +177,7 @@ fn definition_scope<'a>(
             .iter()
             .filter_map(|arm| match &arm.arm_type {
                 reify_core::Type::StructureRef(arm_def) => registry
+                    .0
                     .get(arm_def)
                     .map(|child| (arm_def.clone(), member_types(child))),
                 _ => None,
@@ -1337,7 +1336,7 @@ fn auto_constructor_argument_is_an_unknown_reference() {
 /// member table will, so `fan` is added by hand.
 fn may_be_absent_scope<'a>(
     module: &'a CompiledModule,
-    registry: &'a HashMap<String, &'a TopologyTemplate>,
+    registry: &'a RegistryEnv<'a>,
 ) -> CompilationScope<'a> {
     let mut scope = definition_scope(module, registry, "Asm");
     scope.record_sub_members("fan", "Fan", None);
@@ -2010,7 +2009,7 @@ purpose thin(subject : Structure, limit : Length) {
 /// The scope a purpose's expressions compile in on the second output: the
 /// purpose's value parameter and `let` are its own cells; its subjects are
 /// none, and are named by the mode instead (PRD D10(e), readings B5).
-fn purpose_scope<'a>(registry: &'a HashMap<String, &'a TopologyTemplate>) -> CompilationScope<'a> {
+fn purpose_scope<'a>(registry: &'a RegistryEnv<'a>) -> CompilationScope<'a> {
     let mut scope = registry_scope("thin", registry);
     let length = Type::length();
     scope.register("limit", length.clone());

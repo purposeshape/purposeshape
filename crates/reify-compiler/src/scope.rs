@@ -525,8 +525,10 @@ impl<'u> CompilationScope<'u> {
     }
 
     /// Set [`Self::template_registry`] to a map other than the env's: a
-    /// test's hand-built member walk. [`Self::new`] fills it from the env.
-    pub fn set_template_registry(
+    /// test's hand-built member walk. [`Self::new`] fills it from the env,
+    /// and no compile overrides that, so this is test-only.
+    #[cfg(test)]
+    pub(crate) fn set_template_registry(
         &mut self,
         registry: &'u HashMap<String, &'u TopologyTemplate>,
     ) {
