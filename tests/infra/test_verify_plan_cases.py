@@ -61,6 +61,7 @@ from verify_scenarios import (  # noqa: E402
     toolchain_env,
     write_stub,
 )
+from infra_test_map import map_rows  # noqa: E402
 
 PLAN_ACTIONS = ("lint", "typecheck")
 TEST_ACTIONS = ("test", "all")
@@ -511,13 +512,10 @@ STAGED_TEST_PLAN = ("test", "--scope", "staged", "--print-plan")
 
 def map_sources_selecting(root: Path, member: str) -> dict[str, tuple[str, ...]]:
     """{source: its globs that select `member`}: each scripts/verify-pipeline-infra-tests.txt row whose glob,
-    expanded under `root` as the selective loop expands it, names `member`."""
+    expanded under `root` as the selective loop expands it, names `member`. The rows are read through
+    infra_test_map.map_rows, the planner's own row grammar, never parsed here."""
     sources: dict[str, list[str]] = {}
-    for line in (root / INFRA_MAP).read_text(encoding="utf-8").splitlines():
-        fields = line.split(None, 1)
-        if len(fields) != 2 or fields[0].startswith("#"):
-            continue
-        source, pattern = fields[0], fields[1].strip()
+    for source, pattern in map_rows(root):
         if member in glob.glob(pattern, root_dir=root):
             sources.setdefault(source, []).append(pattern)
     return {source: tuple(patterns) for source, patterns in sources.items()}
