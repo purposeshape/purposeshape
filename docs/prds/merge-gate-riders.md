@@ -151,7 +151,7 @@ The activation leaf's verification protocol re-checks (a)+(b) live before flippi
 
 ## 9. Decomposition plan
 
-All riders touch verify-pipeline files (`scripts/verify-pipeline-paths.txt` manifest) — **full gate, never trivial-pass**. Every new `tests/infra/test_*.sh` carries its `run-all-classification.manifest` row in the same diff (gate-test registration rule).
+All riders touch verify-pipeline files (`scripts/verify-pipeline-paths.txt` manifest) — **full gate, never trivial-pass**. Every new `tests/infra/test_*.sh` declares its bucket with one `# run-all-bucket: <bucket>` line in its own first 20 lines (gate-test registration rule). **[Amended 2026-12-26, #9303]** That line replaced the `run-all-classification.manifest` row, and the manifest is deleted; read the manifest rows that §5.2 and leaf ε name for a new infra test the same way.
 
 - **α (dark-factory, intermediate → β):** `sequential_lint_first` module-config knob (default off) + merge-role sequential lint-first ordering + lint-red short-circuit (`CheckRun.skipped`) in `verify.py`; DF unit tests for K1 + classification path. *Signal:* DF tests demonstrate order + short-circuit + gate-still-fails; unlocks β. Files: `orchestrator/src/orchestrator/verify.py`, `orchestrator/src/orchestrator/config.py`.
 - **β (reify, leaf):** flip `sequential_lint_first: true` in `dark-factory-orchestrator.yaml` + reify-side seam drift assertions (yaml contract: lint_command present/full-clippy, `concurrent_verify: false`, knob row) + safe restart (`scripts/orchestrator-redeploy-restart.sh`). *Signal:* a lint-red merge attempt's archived logs (`data/verify-logs/<task>/`) show lint phase first and test leg skipped; green merges unchanged. Depends: `dark_factory:α`.
