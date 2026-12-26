@@ -25,11 +25,17 @@ pub(crate) fn declared_default_value(structure: &'static str) -> Value {
 /// C2/C3 of `decl` on the options `value`: the first ignored param set off
 /// its declared default is a `NotHonored` error; otherwise each
 /// not-applicable one so set is a coded warning for the Completed outcome.
+///
+/// An all-honored declaration has nothing to fire, so once `value` reads as
+/// a structure it is silent without evaluating the stdlib's defaults.
 pub(crate) fn check_honored_set(
     value: &Value,
     decl: &HonoredSetDeclaration,
 ) -> Result<Vec<Diagnostic>, InputDecodeError> {
     let actual = structure_fields(value, decl.structure)?;
+    if decl.ignored.is_empty() && decl.not_applicable.is_empty() {
+        return Ok(Vec::new());
+    }
     let defaults = declared_default_value(decl.structure);
     let defaults = structure_fields(&defaults, decl.structure)?;
     match decl.check(actual, defaults) {
