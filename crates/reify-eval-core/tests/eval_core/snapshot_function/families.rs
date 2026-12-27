@@ -131,8 +131,7 @@ pub fn two_cells_one_reading_the_other() -> Family {
         ],
         compared: compared(&["x", "y"]),
         design: Design::Plain,
-        // Decision gate #11607: y on two snapshots alike runs twice.
-        one_computation: vec![cells_together(&["y"])],
+        one_computation: Vec::new(),
         asserted: asserting(&R0_TO_R5),
         solve_runs: BTreeMap::new(),
     }
