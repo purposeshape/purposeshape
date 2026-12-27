@@ -2,13 +2,27 @@
 //! below, down to a member: `self.d.t` counts and `self.d.w` does not. A
 //! sub in its braces form and its call form, a structure value made inline,
 //! an argument that is an expression (`t = u * 2`), a writer's name read by
-//! a constraint in a sub's braces, and two levels of nesting.
+//! a constraint in a sub's braces, and two levels of nesting. A claim (leaf
+//! ψ₄, #12087): an `auto` written by path for a parameter below a sub
+//! (`sub m : Mid { leaf.t = auto }`) is the writer's unknown, its slot at the
+//! writer's site (`Top/auto[m.leaf.t]`), and the leaf's `t` counts for it
+//! while its `w` does not: through one level of subs, through two (over the
+//! inner writer's own claim, which the outer one replaces), and through a
+//! sub declared under `where`, whose guard reads an argument the claimer
+//! writes. That guard holds in every trial: a guard on the path that
+//! another unknown of the claim's group can affect is "not built yet", naming
+//! #11864 (specification 2.8; the corpus's `TopG3`), which leaves the leaf's
+//! presence, and so its problem, undetermined.
 
 use crate::design::{Design, Literal::Mm};
 
 const VALUES: [crate::design::Literal; 2] = [Mm(10.0), Mm(40.0)];
 
 const PLATE: &str = "structure def Plate { param t : Length   param w : Length = 1mm   constraint t <= 30mm   constraint w >= 2mm }\n";
+
+/// `PLATE` with a default for `t`, so that an instance of it needs no
+/// argument where no claim is written.
+const LEAF: &str = "structure def Leaf { param t : Length = 1mm   param w : Length = 1mm   constraint t <= 30mm   constraint w >= 2mm }\n";
 
 pub fn designs() -> Vec<Design> {
     vec![
@@ -93,5 +107,38 @@ pub fn designs() -> Vec<Design> {
         )
         .unknown("u", "Asm.u", &VALUES)
         .unknown("v", "Asm.v", &VALUES),
+        Design::new(
+            "a claim through one level of subs",
+            "Top",
+            format!(
+                "{LEAF}structure def Mid {{ sub leaf : Leaf }}\n\
+                 structure def Top {{ sub m : Mid {{ leaf.t = {{u}} }}   \
+                 constraint self.m.leaf.t <= 20mm   constraint self.m.leaf.w >= 2mm }}"
+            ),
+        )
+        .unknown("u", "Top/auto[m.leaf.t]", &VALUES),
+        Design::new(
+            "a claim through two levels of subs, over the inner writer's own",
+            "Root",
+            format!(
+                "{LEAF}structure def Mid {{ sub leaf : Leaf }}\n\
+                 structure def TopD {{ sub m : Mid {{ leaf.t = auto }} }}\n\
+                 structure def Root {{ sub top : TopD {{ m.leaf.t = {{u}} }}   \
+                 constraint self.top.m.leaf.w >= 2mm }}"
+            ),
+        )
+        .unknown("u", "Root/auto[top.m.leaf.t]", &VALUES),
+        Design::new(
+            "a claim through a guarded sub",
+            "Top",
+            format!(
+                "{LEAF}structure def MidG {{ param has_leaf : Bool = false   \
+                 sub leaf : Leaf where has_leaf }}\n\
+                 structure def Top {{ param on : Bool = true   \
+                 sub m : MidG {{ has_leaf = on   leaf.t = {{u}} }}   \
+                 constraint self.m.leaf.w >= 2mm }}"
+            ),
+        )
+        .unknown("u", "Top/auto[m.leaf.t]", &VALUES),
     ]
 }
