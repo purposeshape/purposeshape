@@ -105,22 +105,6 @@ fn ungated_fixture_guard_reds_on_a_dimensioned_circular_pattern_angle() {
     });
 }
 
-/// Regression teeth: a migration that retypes `Draft.angle` to a
-/// dimensioned `Value` (task 5780's exact shape) must red here instead
-/// of leaving `occt_non_length_fields_stay_ungated` green with its
-/// premise silently gone.
-#[test]
-#[should_panic(expected = "Draft.angle")]
-fn ungated_fixture_guard_reds_on_a_dimensioned_draft_angle() {
-    assert_ungated_fields_are_bare(&GeometryOp::Draft {
-        target: GeometryHandleId(1),
-        faces: vec![],
-        angle: Value::angle(0.05),
-        plane_origin: [0.0, 0.0, 0.0],
-        plane_normal: [0.0, 0.0, 1.0],
-    });
-}
-
 /// Closes the guard's own vacuity hole: an op kind it does not
 /// recognise must fail loudly rather than silently assert nothing.
 #[test]
@@ -131,19 +115,18 @@ fn ungated_fixture_guard_reds_on_an_op_with_no_ungated_field() {
     });
 }
 
-/// The anti-over-reach control: the TWO deliberately ungated OCCT fields.
+/// The anti-over-reach control: the ONE deliberately ungated OCCT field.
 ///
-/// `execute()` reads 13 fields from a `Value`, split 13 = 11 + 2. The 2 are
-/// `CircularPattern.angle` and `Draft.angle` — ANGLE, which is PRD 3's
-/// surface, not this one — and both must stay on the plain, context-free
-/// `extract_f64`.
+/// `execute()` reads 12 fields from a `Value`, split 12 = 11 + 1. The 1 is
+/// `CircularPattern.angle` — ANGLE, which is PRD 3's surface, not this one —
+/// and it must stay on the plain, context-free `extract_f64`.
 ///
-/// Without this control a blanket conversion of all 13 sites would pass
+/// Without this control a blanket conversion of all 12 sites would pass
 /// every other test in this module.
 ///
-/// Bareness of the two fixtures below is now ENFORCED by
+/// Bareness of the fixture below is ENFORCED by
 /// `assert_ungated_fields_are_bare`, not merely asserted in a comment:
-/// the control cannot pass vacuously if a fixture is later dimensioned.
+/// the control cannot pass vacuously if the fixture is later dimensioned.
 #[test]
 fn occt_non_length_fields_stay_ungated() {
     reify_test_support::prime_tracing_callsite_cache();
@@ -161,8 +144,8 @@ fn occt_non_length_fields_stay_ungated() {
         }
     }
 
-    // 2 ANGLE fields. A bare `Value::Real` in each: if either had been
-    // converted, a `field = "angle"` warn would appear.
+    // A bare `Value::Real`: had the field been converted, a
+    // `field = "angle"` warn would appear.
     let mut kernel = OcctKernel::new();
     let target = make_box_20_10_5(&mut kernel);
     let circular_pattern = GeometryOp::CircularPattern {
@@ -172,28 +155,16 @@ fn occt_non_length_fields_stay_ungated() {
         count: 2,
         // Stays bare deliberately — task 5777. ε (5781) migrates
         // `circular_pattern` angles, but NOT this one: it is a control
-        // for the ungated-field split, not a corpus
-        // fixture, and bareness is enforced below by
+        // for the ungated-field split, not a corpus fixture, and bareness
+        // is enforced below by
         // `assert_ungated_fields_are_bare`. See
         // docs/notes/angle-literal-migration-ledger.md §1.2.1.
         angle: Value::Real(std::f64::consts::PI),
     };
-    let draft = GeometryOp::Draft {
-        target,
-        faces: vec![],
-        // Stays bare deliberately — task 5777, same control contract as
-        // the arm above, but δ's (5780): `draft` is δ's migration
-        // target.
-        angle: Value::Real(0.05),
-        plane_origin: [0.0, 0.0, 0.0],
-        plane_normal: [0.0, 0.0, 1.0],
-    };
     assert_ungated_fields_are_bare(&circular_pattern);
-    assert_ungated_fields_are_bare(&draft);
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
     tracing::subscriber::with_default(subscriber, || {
         let _ = kernel.execute(&circular_pattern);
-        let _ = kernel.execute(&draft);
     });
     assert_no_warn_for_field(&capture, "angle");
 }

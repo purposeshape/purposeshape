@@ -133,7 +133,8 @@ use crate::geometry_ops::test_support::{
                     dimension: reify_core::DimensionVector::ANGLE,
                 },
                 &mut diagnostics,
-            ),
+            )
+            .map(Angle::radians),
             Ok(0.25),
             "an ANGLE Scalar is Accepted at the value layer too"
         );

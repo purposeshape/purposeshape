@@ -18,8 +18,8 @@ use reify_core::ty::SelectorKind;
 /// conversion factor of exactly 1.0). So `Value::angle(x)` and
 /// `Value::Real(x)` are indistinguishable to every consumer that reads
 /// through `as_f64` — including `reify-kernel-occt`'s `extract_f64`, which
-/// is a thin wrapper over it, and which is how the migrated OCCT `Draft`
-/// fixtures reach the kernel.
+/// is a thin wrapper over it, and which is how a `CircularPattern`'s angle
+/// reaches the kernel.
 ///
 /// This is a CHARACTERIZATION pin, expected green against unchanged
 /// production code. Its value is prospective: it is what would fail if

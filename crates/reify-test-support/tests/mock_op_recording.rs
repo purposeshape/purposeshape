@@ -684,15 +684,7 @@ fn mock_execute_draft_records_op() {
         } => {
             assert_eq!(*target, GeometryHandleId(1));
             assert!(faces.is_empty(), "expected empty faces for back-compat draft");
-            assert_eq!(
-                *angle,
-                Value::angle(0.05),
-                "Draft fixtures are retyped to ANGLE ahead of δ's (5780) draft \
-                 gate — task 5777. Production's draft path is still an ungated \
-                 raw-Value passthrough (`let angle = eval_arg(\"angle\")?` in \
-                 reify-eval's modify_draft), so for a bare .ri literal it still \
-                 emits Value::Real today"
-            );
+            assert_eq!(*angle, radians(0.05));
             assert_eq!(*plane_origin, [0.0, 0.0, -0.025]);
             assert_eq!(*plane_normal, [0.0, 0.0, 1.0]);
         }

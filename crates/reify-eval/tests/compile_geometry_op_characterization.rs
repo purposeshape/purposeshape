@@ -809,53 +809,9 @@ fn modify_golden(k: ModifyKind) -> &'static str {
             50,
         ),
         faces: [],
-        angle: Scalar {
-            si_value: 0.1,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        angle: Angle(
+            0.1,
+        ),
         plane_origin: [
             0.0,
             0.0,

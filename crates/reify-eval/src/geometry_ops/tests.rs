@@ -3591,24 +3591,11 @@
         }
     }
 
-    /// `draft`'s `angle` is GATED, and is stored re-wrapped as an ANGLE
-    /// `Scalar`.
+    /// `draft`'s `angle` is GATED: a bare number drops the op, and a
+    /// dimensioned one is stored as the `Angle` of the same SI radians.
     ///
-    /// INVERTED by PRD 3 leaf δ (task 5780). This was a NEGATIVE SCOPE LOCK
-    /// asserting the exact opposite — that a bare `Real` angle must still
-    /// compile `Ok` and be stored as the bare `Real` it was written as, on the
-    /// grounds that "re-wrapping it as an ANGLE `Scalar` would be just as wrong
-    /// as rejecting it". That was correct while `draft.angle` belonged to
-    /// another PRD and gating it here would have shipped half a surface with
-    /// none of its migration. δ IS that PRD's leaf for this slot, so both
-    /// halves of the old claim are now false, and flipping them IS the fix.
-    ///
-    /// Preserved deliberately: the STORED-representation assertion. It was the
-    /// sharper half of the old lock and it is the sharper half of the new one —
-    /// it just points the other way. A migrator working uniformly down the
-    /// bucket-2 table would have retyped this fixture's `literal_f64(0.1)` to
-    /// `literal_angle(0.1)`, which would have left the test green while
-    /// silently deleting δ's own boundary assertion.
+    /// The bare half's `literal_f64(0.1)` is the boundary assertion: retyping
+    /// it to `literal_angle(0.1)` would leave the test green while deleting it.
     ///
     /// `draft` is the only modify kind with an angle slot, and it sits in
     /// [`GAMMA_MODIFY_SLOTS`] with `is_length = false`. That datum still says
@@ -3647,8 +3634,8 @@
             "exactly one angle rejection; got: {diagnostics:?}"
         );
 
-        // (b) DIMENSIONED — compiles, and the stored Value is an ANGLE Scalar
-        // carrying the same SI radians. The gate classifies; it never converts.
+        // (b) DIMENSIONED — compiles, and the stored Angle carries the same SI
+        // radians. The gate classifies; it never converts.
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let compiled = compile_geometry_op(
             &CompiledGeometryOp::Modify {
@@ -3672,13 +3659,9 @@
             panic!("expected a Draft op, got {compiled:?}")
         };
         assert_eq!(
-            angle,
-            reify_ir::Value::Scalar {
-                si_value: 0.1,
-                dimension: reify_core::DimensionVector::ANGLE,
-            },
-            "the draft angle must be stored as a re-wrapped ANGLE Scalar — the \
-             R7 raw-Value route keeps the kernel's read shape unchanged"
+            angle.radians(),
+            0.1,
+            "the draft angle must be stored in the argument's own SI radians"
         );
         assert!(
             diagnostics.is_empty(),
@@ -3686,8 +3669,7 @@
         );
     }
 
-    /// δ — `draft.angle` is the R7 raw-`Value` passthrough, and it rejects
-    /// a bare angle at BOTH arities.
+    /// δ — `draft.angle` rejects a bare angle at BOTH arities.
     ///
     /// BOTH ARITIES, which is the point: PRD §11 Q4 asked δ to gate "both
     /// modify_draft arms". The single `angle` binding sits above the

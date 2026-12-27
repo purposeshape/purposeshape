@@ -6,7 +6,7 @@
 //! lists, length points, and the `Plane` / `Axis` / `Direction` datums.
 //! Every rejection is a labelled diagnostic, never a silent default.
 //!
-//! # Naming the LENGTH readers
+//! # Naming the LENGTH and ANGLE readers
 //!
 //! A LENGTH reader that returns [`Length`] carries no unit suffix:
 //! [`required_length_arg`], [`required_lengths`], [`required_length_point3`]
@@ -23,6 +23,12 @@
 //! in compile/{mod,pattern,profile,sweep,transform}.rs and pose.rs, outside
 //! kernel-interface θ₁'s file scope. A leaf that retypes one of those callers
 //! renames the adapter to the `_si` form, or removes it once no caller is left.
+//!
+//! The ANGLE readers follow the same rule: [`required_angle`] returns
+//! [`Angle`], and [`required_angle_value`] re-wraps it for the `GeometryOp`
+//! field that is still a `Value`. The older SI-radian adapters
+//! [`required_angle_arg`] and [`required_angle_args`] keep their names while
+//! their callers' op fields are `f64`.
 
 use reify_core::Diagnostic;
 use reify_ir::{Angle, Length, QuantityAcceptance, UnitVec3, decode_direction};
@@ -450,7 +456,7 @@ pub(in crate::geometry_ops) fn required_length_value(
 /// The SINGLE owner of the caller-facing `Err` wording for an ANGLE-semantic
 /// argument — the counterpart of [`length_arg_to_result`]'s `Invalid` row, and
 /// minted here for the same reason: it is read by BOTH routes into the gate
-/// ([`accept_angle_value`]'s dimension rejection and [`required_angle_arg`]'s
+/// ([`accept_angle_value`]'s dimension rejection and [`required_angle`]'s
 /// missing-arg arm), so a reword that reached only one would fork the two
 /// halves of one contract. The `Unresolved` row delegates to
 /// [`unresolved_arg_message`], which every gated dimension shares.
@@ -470,7 +476,7 @@ fn invalid_angle_message(
 /// angle rejection and a length rejection differ only where their `ArgSpec`s
 /// differ, which is the whole point of contract C1.
 ///
-/// # Why `Result<f64, String>` and not an `AngleArg` three-state enum
+/// # Why `Result<Angle, String>` and not an `AngleArg` three-state enum
 ///
 /// [`LengthArg`] exists to serve the VARIADIC route: a coordinate stream is
 /// classified BEFORE any member is known to be the first failure, so reporting
@@ -493,9 +499,9 @@ fn accept_angle_value(
     kind_label: impl std::fmt::Display + Copy,
     value: &reify_ir::Value,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<f64, String> {
+) -> Result<Angle, String> {
     match Angle::accept(value) {
-        QuantityAcceptance::Accepted(angle) => Ok(angle.radians()),
+        QuantityAcceptance::Accepted(angle) => Ok(angle),
         QuantityAcceptance::NonFinite(_) => {
             // CODE-LESS BY CLASS, not by omission: the dimension was ACCEPTED
             // here and only the numeric value is non-finite, so this is a
@@ -539,13 +545,13 @@ fn accept_angle_value(
 /// Reach for [`required_angle_args`] whenever a builtin has MORE THAN ONE gated
 /// angle slot: this singular form is `?`-chained at its call sites, so a
 /// per-slot read reports only the first bare angle.
-pub(in crate::geometry_ops) fn required_angle_arg(
+pub(in crate::geometry_ops) fn required_angle(
     name: &str,
     kind_label: impl std::fmt::Display + Copy,
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<f64, String> {
+) -> Result<Angle, String> {
     let Some(value) = eval_named_arg(
         name,
         kind_label,
@@ -560,13 +566,24 @@ pub(in crate::geometry_ops) fn required_angle_arg(
     accept_angle_value(name, kind_label, &value, diagnostics)
 }
 
-/// As [`required_angle_arg`], re-wrapped as an ANGLE `Value::Scalar`.
+/// As [`required_angle`], in SI radians, for the callers whose op field is
+/// still an `f64`.
+pub(in crate::geometry_ops) fn required_angle_arg(
+    name: &str,
+    kind_label: impl std::fmt::Display + Copy,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<f64, String> {
+    required_angle(name, kind_label, args, env, diagnostics).map(Angle::radians)
+}
+
+/// As [`required_angle`], re-wrapped as an ANGLE `Value::Scalar` through
+/// `From<Angle> for Value`, the one Angle→Value bridge.
 ///
-/// The ANGLE counterpart of [`required_length_value`], and the R7 raw-`Value`
-/// route the angle-bearing `reify_ir::GeometryOp` FIELDS take — `Draft`'s angle
-/// (leaf δ) and `CircularPattern`'s (leaf ε). It re-wraps the ACCEPTED SI
-/// radians, so the stored representation the kernel reads is unchanged by the
-/// check and gating such a slot stays a one-line swap of its `eval_arg` read.
+/// The ANGLE counterpart of [`required_length_value`]: the route to the one
+/// angle-bearing `reify_ir::GeometryOp` field that is still a `Value`,
+/// `CircularPattern`'s.
 pub(in crate::geometry_ops) fn required_angle_value(
     name: &str,
     kind_label: impl std::fmt::Display + Copy,
@@ -574,14 +591,7 @@ pub(in crate::geometry_ops) fn required_angle_value(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::Value, String> {
-    required_angle_arg(
-        name,
-        kind_label,
-        args,
-        env,
-        diagnostics,
-    )
-    .map(reify_ir::Value::angle)
+    required_angle(name, kind_label, args, env, diagnostics).map(reify_ir::Value::from)
 }
 
 /// The GROUP form of [`required_angle_arg`]: read a whole set of named angle

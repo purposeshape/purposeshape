@@ -10,7 +10,7 @@ use reify_ir::{GeometryHandleId, Length, decode_direction};
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::positional::resolve_parent_geometry_handle_arg;
 use crate::geometry_ops::args::named::{
-    decode_plane, labelled, required_angle_value, required_length_arg, required_lengths,
+    decode_plane, labelled, required_angle, required_length_arg, required_lengths,
     required_resolved_arg, unresolved_arg_message,
 };
 
@@ -448,7 +448,7 @@ fn modify_draft(
     // and the plane is unwrapped first: every angle failure but Undef pushes
     // its own diagnostic, while an Undef, non-Plane or non-Direction plane is
     // reported only through the returned Err.
-    let angle = required_angle_value(
+    let angle = required_angle(
         "angle",
         kind,
         args,

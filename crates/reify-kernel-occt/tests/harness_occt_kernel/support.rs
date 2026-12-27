@@ -125,10 +125,9 @@ pub(crate) fn parse_bbox_field(s: &str, field: &str) -> f64 {
 }
 
 /// Positive precondition backing `occt_non_length_fields_stay_ungated`:
-/// asserts that each of `op`'s deliberately-ungated numeric fields — the
-/// two left after kernel-interface θ₁, `CircularPattern.angle` and
-/// `Draft.angle` — is a bare, undimensioned `Value::Real`/`Value::Int` — never a
-/// `Value::Scalar` of any dimension.
+/// asserts that `op`'s deliberately-ungated numeric field — only
+/// `CircularPattern.angle` is left — is a bare, undimensioned
+/// `Value::Real`/`Value::Int` — never a `Value::Scalar` of any dimension.
 ///
 /// `occt_non_length_fields_stay_ungated` proves a field stayed on the
 /// context-free `extract_f64` by observing that no LENGTH-tripwire WARN
@@ -142,18 +141,14 @@ pub(crate) fn parse_bbox_field(s: &str, field: &str) -> f64 {
 /// later loosened to wave through any dimensioned `Scalar`, not just
 /// `LENGTH`. This guard reads the value out of the SAME `op` the
 /// control executes, so there is no second copy to drift out of sync.
-/// See `docs/notes/angle-literal-migration-ledger.md` §1.2.1; task 5780
-/// (δ) owns migrating `Draft.angle`, task 5781 (ε) owns migrating
-/// `CircularPattern.angle`.
+/// See `docs/notes/angle-literal-migration-ledger.md` §1.2.1.
 ///
-/// Panics naming `{op.kind_name()}.{field}` if a field is dimensioned,
-/// or naming the op kind if it carries no deliberately-ungated field at
-/// all — an unrecognised variant must fail loudly rather than silently
-/// check nothing.
+/// Panics naming `{op.kind_name()}.angle` if the field is dimensioned, or
+/// naming the op kind if it carries no deliberately-ungated field at all — an
+/// unrecognised variant must fail loudly rather than silently check nothing.
 pub(crate) fn assert_ungated_fields_are_bare(op: &GeometryOp) {
-    let fields: Vec<(&str, &Value)> = match op {
-        GeometryOp::CircularPattern { angle, .. } => vec![("angle", angle)],
-        GeometryOp::Draft { angle, .. } => vec![("angle", angle)],
+    let angle = match op {
+        GeometryOp::CircularPattern { angle, .. } => angle,
         other => panic!(
             "{} carries no deliberately-ungated field — teach \
              assert_ungated_fields_are_bare this variant or stop \
@@ -161,16 +156,14 @@ pub(crate) fn assert_ungated_fields_are_bare(op: &GeometryOp) {
             other.kind_name()
         ),
     };
-    for (field, value) in fields {
-        assert!(
-            matches!(value, Value::Real(_) | Value::Int(_)),
-            "{}.{field} is {value:?}, not a bare Value::Real/Int — a \
-             bare value is the one shape check_length_field can never \
-             wave through, so only it stays reachable if \
-             check_length_field's Scalar+LENGTH predicate is ever \
-             loosened to accept other dimensioned Scalars; retyping \
-             this fixture gives that reach up for nothing",
-            op.kind_name(),
-        );
-    }
+    assert!(
+        matches!(angle, Value::Real(_) | Value::Int(_)),
+        "{}.angle is {angle:?}, not a bare Value::Real/Int — a \
+         bare value is the one shape check_length_field can never \
+         wave through, so only it stays reachable if \
+         check_length_field's Scalar+LENGTH predicate is ever \
+         loosened to accept other dimensioned Scalars; retyping \
+         this fixture gives that reach up for nothing",
+        op.kind_name(),
+    );
 }

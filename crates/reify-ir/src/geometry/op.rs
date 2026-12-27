@@ -4,7 +4,7 @@ use super::capability::Operation;
 use super::error::GeometryError;
 use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
-use crate::quantity::Length;
+use crate::quantity::{Angle, Length};
 use crate::value::Value;
 
 /// Operations that can be sent to a geometry kernel.
@@ -503,50 +503,23 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         /// Curated face selection. Empty = all draftable faces (3-arg back-compat).
         faces: Vec<GeometryHandleId>,
-        /// Draft angle. The `Value`'s SI magnitude is RADIANS — see
-        /// [`GeometryOp::Rotate`] for the full angular unit contract
-        /// (INV-AD-4; #6184).
-        ///
-        /// This position is weaker than every site #6184 touched: being a
-        /// `Value` rather than an `f64`, it carries neither a `_rad` suffix nor
-        /// an f64's implied convention, so the contract has nowhere to live but
-        /// here. The kernel DISCARDS the dimension tag — `extract_f64`
-        /// in the `GeometryOp::Draft` dispatch arm
-        /// (`reify-kernel-occt/src/lib.rs`) takes the SI magnitude and hands
-        /// the bare f64 to `BRepOffsetAPI_DraftAngle::Add`, which reads
-        /// radians. `Value::angle(x)` and `Value::Real(x)` are therefore
-        /// DELIBERATELY equivalent here, not accidentally so: pinned at the
-        /// `Value` layer by `angle_and_real_agree_bit_exactly_under_as_f64`
-        /// (`reify-ir/src/value/value_type/tests.rs`) and at real OCCT output by
-        /// `draft_angle_dimensioned_matches_bare_real_volume`
-        /// (`crates/reify-kernel-occt/tests/harness_occt_kernel/modify_ops.rs`).
-        ///
-        /// Since the gate below landed, that equivalence reaches only
-        /// DIRECTLY-CONSTRUCTED IR — which is exactly what both pins build.
-        /// `required_angle_value` re-wraps the ACCEPTED radians through
-        /// `reify_ir::Value::angle`, so a bare `Value::Real` no longer arrives
-        /// here from eval at all. The equivalence still holds and still
-        /// matters — it is what lets the kernel read this field with a
-        /// tag-blind `extract_f64`, and lets a test hand-build the op either
-        /// way — but it is no longer what decides how an author's bare number
-        /// is read.
+        /// Draft angle in finite SI radians; [`GeometryOp::Rotate`] states the
+        /// full angular unit contract (INV-AD-4; #6184). The kernel hands
+        /// `.radians()` to `BRepOffsetAPI_DraftAngle::Add` unconverted.
         ///
         /// **Magnitude pinned:** a draft angle of `0.1` means 0.1 RADIANS, not
-        /// 0.1 degrees — pinned at real OCCT output by
-        /// `draft_angle_magnitude_is_read_as_radians`
-        /// (`crates/reify-kernel-occt/tests/harness_occt/draft_integration.rs`),
-        /// which checks the drafted wall's tilt and the swept volume against
-        /// closed forms. The two tests above pin tag-transparency only.
+        /// 0.1 degrees. `draft_angle_magnitude_is_read_as_radians`
+        /// (`crates/reify-kernel-occt/tests/harness_occt/draft_integration.rs`)
+        /// checks the drafted wall's tilt and the swept volume against closed
+        /// forms.
         ///
         /// **GATED at eval**, like [`GeometryOp::Arc`]'s two angles: a bare
         /// number is REJECTED, not read silently as radians. `modify_draft`
-        /// (`reify-eval/src/geometry_ops.rs`) reads this slot through
-        /// `required_angle_value("angle", ..)` — ONE read covering both
-        /// arities, so no ungated route from eval into this field survives.
-        /// Landed under #6924; chartered by #5780, leaf δ of
-        /// `docs/prds/v0_6/angle-units-surface-convergence.md`, whose C1
-        /// gated-position list carries this position and Arc's together.
-        angle: Value,
+        /// (`crates/reify-eval/src/geometry_ops/compile/modify.rs`) reads this
+        /// slot through `required_angle("angle", ..)`, ONE read covering both
+        /// arities. It is a gated position of
+        /// `docs/prds/v0_6/angle-units-surface-convergence.md` C1.
+        angle: Angle,
         /// Neutral-plane origin in SI metres, from the `plane` argument (a
         /// `Value::Plane` datum, never a step handle). Same contract as
         /// [`GeometryOp::Mirror`]'s `plane_origin`.

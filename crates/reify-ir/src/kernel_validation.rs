@@ -78,20 +78,21 @@
 //! `crates/reify-eval/src/geometry_ops/args/named.rs`.  Start a diagnosis
 //! there — the kernel is the *detector*, not the defect.
 //!
-//! ## (e) The two deliberately ungated OCCT fields
+//! ## (e) The one deliberately ungated OCCT field
 //!
-//! `OcctKernel::execute` (in `crates/reify-kernel-occt/src/execute.rs`) has 13
-//! `Value` extraction sites, split 13 = 11 + 2.  The 11 LENGTH-semantic ones go
-//! through the kernel's `extract_length_f64`; two stay on the context-free
-//! `extract_f64`, each explained by a comment at its call site:
+//! `OcctKernel::execute` (in `crates/reify-kernel-occt/src/execute.rs`) has 12
+//! `Value` extraction sites, split 12 = 11 + 1.  The 11 LENGTH-semantic ones go
+//! through the kernel's `extract_length_f64`; one stays on the context-free
+//! `extract_f64`, explained by a comment at its call site:
 //!
-//! - `CircularPattern.angle` and `Draft.angle` — **ANGLE**, which is the
-//!   surface of PRD 3, not this one.
+//! - `CircularPattern.angle` — **ANGLE**, which is the surface of PRD 3, not
+//!   this one.
 //!
-//! The primitive and modify families' LENGTH fields reach neither extractor:
-//! they are typed `Length`, read through `.metres()`, and `HalfSpace`'s normal
-//! is three plain `f64` components of a decoded `Direction`.  Fidget has no extraction site at all: the only fields it reads,
-//! `Sphere.radius` and `Box.size_x`/`size_y`/`size_z`, are typed `Length`.
+//! The primitive and modify families' fields reach neither extractor: they are
+//! typed `Length` or `Angle`, and `HalfSpace`'s normal is three plain `f64`
+//! components of a decoded `Direction`.  Fidget has no extraction site at all:
+//! the only fields it reads, `Sphere.radius` and `Box.size_x`/`size_y`/`size_z`,
+//! are typed `Length`.
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
 //! keeps a blanket conversion of every site from passing, and
