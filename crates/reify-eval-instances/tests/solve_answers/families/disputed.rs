@@ -42,15 +42,6 @@
 //!   11 mm and `t` is 7 mm; with `==` not judged it ends at 12 mm, and the
 //!   definition answers 7.5 mm (recorded in the plan, 5.7, "Where the finder
 //!   differs from 2.2's stretch", for gate θ₁).
-//! - "a term below used through an inner solve" (a fault of the judge's
-//!   evidence, not of the reference): `Beam`'s `minimize k` reads `len`
-//!   only through the answer of `k`'s solve. The reference uses it and
-//!   decides 40 mm by most room, as the entry
-//!   `default-where-an-objective-leaves-part-of-a-stretch` pins; the
-//!   evidence reads the relation as the sibling check does
-//!   (`counts_pass/relation.rs`, `Relations::uses_term`), which does not
-//!   follow the argument `len` through `k`'s own solve to the term, so the
-//!   judge sees no term and answers the middle of the stretch, 55 mm.
 
 use crate::case::Case;
 use crate::design::Literal::Mm;
@@ -109,25 +100,4 @@ pub fn an_equality_under_a_guard_the_unknown_controls() -> Case {
     )
     .unknown("Asm", "t", "Asm.t", &[Mm(2.0), Mm(4.0), Mm(10.0), Mm(14.0)])
     .equality("Asm/constraint[2]")
-}
-
-pub fn a_term_below_used_through_an_inner_solve() -> Case {
-    Case::new(
-        "a term below used through an inner solve",
-        "Asm",
-        "structure def Beam { param len : Length   param k : Length = auto   \
-         constraint k >= 0mm   constraint k >= len - 40mm   constraint k <= len   minimize k }\n\
-         structure def Asm { sub a : Beam { len = {len} }   \
-         constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }",
-    )
-    .unknown(
-        "Asm",
-        "len",
-        "Asm/auto[a.len]",
-        &[Mm(5.0), Mm(10.0), Mm(25.0), Mm(40.0), Mm(55.0), Mm(105.0)],
-    )
-    .below(
-        "Asm.a.k",
-        &[Mm(-10.0), Mm(0.0), Mm(15.0), Mm(60.0), Mm(65.0), Mm(110.0)],
-    )
 }

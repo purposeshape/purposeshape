@@ -88,19 +88,43 @@ fn vec3(c: [f64; 3]) -> Value {
     Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
 }
 
-/// A `Mode` `Value::StructureInstance` (frequency Hz; damping_ratio ζ;
-/// shape List<Vector3>) as the modal eval path emits it.
-pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
+/// A `Mode` `Value::StructureInstance` (frequency Hz; damping_ratio ζ) whose
+/// `shape` field is `shape` as given, well-formed or not: the one place the
+/// `Mode` field list is spelled. [`mode`] and [`one_dof_mode`] build on it.
+pub(super) fn mode_with_shape(freq_hz: f64, zeta: f64, shape: Value) -> Value {
     instance(
         "Mode",
         vec![
             ("frequency".to_string(), Value::Real(freq_hz)),
             ("damping_ratio".to_string(), Value::Real(zeta)),
-            (
-                "shape".to_string(),
-                Value::List(shape.iter().map(|&c| vec3(c)).collect()),
-            ),
+            ("shape".to_string(), shape),
         ],
+    )
+}
+
+/// A `Mode` `Value::StructureInstance` (frequency Hz; damping_ratio ζ;
+/// shape List<Vector3>) as the modal eval path emits it.
+pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
+    mode_with_shape(
+        freq_hz,
+        zeta,
+        Value::List(shape.iter().map(|&c| vec3(c)).collect()),
+    )
+}
+
+/// A `Mode` whose `shape` is the single-entry joint participation `[[p]]`
+/// that the one-DOF placeholder mechanism (`mech : Real`, one prismatic-X
+/// link) requires: one entry per mechanism DOF.
+///
+/// No modal producer emits this shape: `modal_analysis` emits one `Vector3`
+/// per FE node, which the simulator refuses. It stands in for the joint
+/// participation a node↔joint mapping would supply. Use [`mode`] for a
+/// per-node shape.
+pub(super) fn one_dof_mode(freq_hz: f64, zeta: f64, participation: f64) -> Value {
+    mode_with_shape(
+        freq_hz,
+        zeta,
+        Value::List(vec![Value::Vector(vec![Value::Real(participation)])]),
     )
 }
 

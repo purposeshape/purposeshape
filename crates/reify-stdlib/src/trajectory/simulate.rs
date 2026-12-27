@@ -14,6 +14,10 @@
 //! # Robustness contract
 //!
 //! `simulate_trajectory_core` handles all degenerate inputs without panicking:
+//! - **Joint participation not sized to the DOFs**: refused with
+//!   `Err(ParticipationMismatch)` before any sampling. Every mode must have one
+//!   `joint_participation` entry per mechanism DOF; a per-node mode shape is
+//!   never truncated to fit.
 //! - **Empty modal modes**: vibration_offset is all-zero; combined == nominal.
 //! - **Degenerate/short trajectory** (spline duration ≤ 0, or
 //!   `to_trajectory_samples` returns `None` or < 2 samples): returns
@@ -96,6 +100,15 @@ pub(crate) struct MechanismModel {
     pub(crate) links: Vec<LinkDesc>,
 }
 
+impl MechanismModel {
+    /// The mechanism's degree-of-freedom count, `Σ link.subspace.len()`: the
+    /// length of the joint-force vector RNEA returns per sample, and so the
+    /// entry count every [`ModeDesc::joint_participation`] must have.
+    pub(crate) fn dof_count(&self) -> usize {
+        self.links.iter().map(|l| l.subspace.len()).sum()
+    }
+}
+
 /// Per-mode descriptor for the modal model.
 #[derive(Clone)]
 pub(crate) struct ModeDesc {
@@ -103,12 +116,75 @@ pub(crate) struct ModeDesc {
     pub(crate) freq_hz: f64,
     /// Modal damping ratio ζ (dimensionless, ≥ 0).
     pub(crate) zeta: f64,
-    /// Projection of this mode onto the generalized-force DOF space: Φᵢ vector.
+    /// The mode's participation in joint-DOF space: one entry per mechanism
+    /// DOF, in DOF order. The simulator dots it with the joint forces to form
+    /// the mode's forcing.
     ///
-    /// Length should equal the total DOF count (Σ link.subspace.len()).  A
-    /// shorter vector is silently zero-padded (via `forces_to_forcing_history`'s
-    /// min-length rule).
-    pub(crate) force_projection: Vec<f64>,
+    /// The `Value` marshal fills it with `Mode.shape`'s components in order,
+    /// and the simulator accepts them only when their count equals
+    /// [`MechanismModel::dof_count`] ([`ModalModel::check_participation`]).
+    /// No mapping from FE nodes to mechanism joints exists, so a per-node
+    /// shape is refused. The check counts entries only: a hand-built shape
+    /// whose count happens to equal the DOF count is accepted as it is.
+    pub(crate) joint_participation: Vec<f64>,
+}
+
+/// A mode whose [`ModeDesc::joint_participation`] does not have one entry
+/// per mechanism DOF, so its forcing cannot be formed from the joint forces.
+///
+/// `pub`, not `pub(crate)`: the crate-root composers return it inside
+/// `trampoline::TrajectoryInputFault`, so a narrower visibility trips the
+/// `private_interfaces` lint. This module is private, so nothing outside the
+/// crate can name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticipationMismatch {
+    /// Index of the offending mode in [`ModalModel::modes`]. That list holds
+    /// the modes the `Value` marshal read, so the index counts `Mode`
+    /// instances only: it differs from the position in the user's `modes`
+    /// list only when an earlier entry there is not a `Mode` instance, which
+    /// the marshal skips ([`value_to_modal_model`](super::marshal::value_to_modal_model)).
+    pub(crate) mode: usize,
+    /// The mode's joint-participation entry count.
+    pub(crate) entries: usize,
+    /// The mechanism's DOF count ([`MechanismModel::dof_count`]).
+    pub(crate) dofs: usize,
+}
+
+/// `n` followed by `singular` when `n == 1`, else by `plural`.
+fn count_of(n: usize, singular: &str, plural: &str) -> String {
+    format!("{n} {}", if n == 1 { singular } else { plural })
+}
+
+impl std::fmt::Display for ParticipationMismatch {
+    /// The cause clause follows the entry count. No entries means the shape
+    /// was absent or unreadable (an `Undef` shape, a node that is not a
+    /// vector, a non-numeric component); any other count is a size mismatch,
+    /// usually a per-node `modal_analysis` shape (three entries per FE node).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let dofs = count_of(self.dofs, "degree of freedom", "degrees of freedom");
+        if self.entries == 0 {
+            write!(
+                f,
+                "mode {}'s shape is absent or unreadable, so it supplies no \
+                 joint-participation entries, but the mechanism has {dofs}; the shape \
+                 must give one numeric entry per mechanism degree of freedom",
+                self.mode
+            )
+        } else {
+            write!(
+                f,
+                "mode {} supplies {} but the mechanism has {dofs}; the counts must \
+                 match (the usual cause is a per-node modal_analysis shape, three \
+                 entries per FE node, which cannot be projected onto joint forces)",
+                self.mode,
+                count_of(
+                    self.entries,
+                    "joint-participation entry",
+                    "joint-participation entries"
+                ),
+            )
+        }
+    }
 }
 
 /// Effector location: modal participation coefficients at this location.
@@ -124,6 +200,31 @@ pub(crate) struct EffectorLocation {
 pub(crate) struct ModalModel {
     /// Ordered list of modes (ascending frequency recommended).
     pub(crate) modes: Vec<ModeDesc>,
+}
+
+impl ModalModel {
+    /// The one check of the joint-participation invariant: every mode has one
+    /// [`ModeDesc::joint_participation`] entry per DOF of `mechanism`. `Err`
+    /// names the first mode that does not. A model with no modes passes.
+    pub(crate) fn check_participation(
+        &self,
+        mechanism: &MechanismModel,
+    ) -> Result<(), ParticipationMismatch> {
+        let dofs = mechanism.dof_count();
+        match self
+            .modes
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.joint_participation.len() != dofs)
+        {
+            None => Ok(()),
+            Some((mode, m)) => Err(ParticipationMismatch {
+                mode,
+                entries: m.joint_participation.len(),
+                dofs,
+            }),
+        }
+    }
 }
 
 /// Pure-Rust output of `simulate_trajectory_core`.
@@ -317,33 +418,40 @@ fn superpose_modes(
         .collect()
 }
 
-/// Project per-sample generalized forces onto modal shapes to produce per-mode
-/// scalar modal forcing series: f_i(t_j) = Φᵢᵀ · F(t_j).
+/// Dot per-sample joint forces with each mode's joint participation to produce
+/// per-mode scalar modal forcing series: f_i(t_j) = pᵢᵀ · τ(t_j).
 ///
 /// # Arguments
-/// * `forces` — `[n_times][n_dofs]` — per-sample generalized force vectors.
-/// * `projections` — `[n_modes][n_dofs]` — per-mode projection (modal shape)
-///   coefficients.  Each entry is the projection of this mode onto the
-///   generalized-force DOF space.
+/// * `forces` — `[n_times][n_dofs]` — per-sample joint-force vectors (RNEA τ).
+/// * `participations` — `[n_modes][n_dofs]` — each mode's
+///   [`ModeDesc::joint_participation`].
 ///
 /// # Returns
 /// `[n_modes][n_times]` — per-mode scalar modal forcing series.
 ///
-/// # Graceful handling of mismatched DOF counts
-/// The dot product at each time step uses the common DOF length
-/// `min(forces[j].len(), projections[i].len())` — surplus entries are silently
-/// ignored rather than indexing out of bounds.
-fn forces_to_forcing_history(forces: &[Vec<f64>], projections: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let n_modes = projections.len();
+/// # Precondition
+/// Every participation has exactly as many entries as every force vector: one
+/// per mechanism DOF. [`simulate_trajectory_core`] establishes it with
+/// [`ModalModel::check_participation`] before it computes any force. A
+/// mismatch here is a broken invariant and panics; the dot product never
+/// truncates to a common length, because that would project a vector from
+/// one space onto another.
+fn forces_to_forcing_history(forces: &[Vec<f64>], participations: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n_modes = participations.len();
     let n_times = forces.len();
     let mut result: Vec<Vec<f64>> = Vec::with_capacity(n_modes);
-    for shape in projections {
+    for (mode, participation) in participations.iter().enumerate() {
         let mut series = Vec::with_capacity(n_times);
         for f_at_t in forces {
-            let common_len = f_at_t.len().min(shape.len());
-            let dot: f64 = f_at_t[..common_len]
+            assert_eq!(
+                f_at_t.len(),
+                participation.len(),
+                "mode {mode}: joint-participation entries must equal the joint-force \
+                 DOF count (checked by ModalModel::check_participation)"
+            );
+            let dot: f64 = f_at_t
                 .iter()
-                .zip(shape[..common_len].iter())
+                .zip(participation.iter())
                 .map(|(a, b)| a * b)
                 .sum();
             series.push(dot);
@@ -355,30 +463,6 @@ fn forces_to_forcing_history(forces: &[Vec<f64>], projections: &[Vec<f64>]) -> V
 
 // ── Main entry point ─────────────────────────────────────────────────────────
 
-/// Pure-Rust forward-pass simulator core (PRD §6.1, Phase 3 θ).
-///
-/// Pipeline:
-/// 1. `dt = modal_aware_dt(modal freqs, spline.duration())`
-/// 2. `traj = to_trajectory_samples(spline, dt)` (or empty if spline is degenerate)
-/// 3. Per sample: build `RneaLink` chain from `(q, q̇, q̈)`, call
-///    `inverse_dynamics_open_chain(links, [0,0,0])` → `τ(t_j)`.
-///    (gravity = 0 so the static-pose mandate holds by construction.)
-/// 4. `forcing = forces_to_forcing_history(τ-history, mode projections)`
-/// 5. `vibration = superpose_modes(times, modes, location_coeffs)`
-///    — maps each location's scalar superposition to `[dx, dy, dz]` by treating
-///    the scalar as a displacement along the first effector axis (Z by default).
-///    The downstream Value-wiring task applies proper physical-space mapping.
-/// 6. `nominal = nominal_fk_chain(link_chain)` per sample per location
-/// 7. `combined = nominal + vibration`
-///
-/// Returns `EndEffectorTrackData` with consistent `[location][time]` indexing.
-///
-/// # Degenerate inputs
-/// - Empty/degenerate spline (duration ≤ 0 or < 2 valid samples): returns
-///   well-formed empty output vectors — no panic, no index-out-of-bounds.
-/// - Empty modal modes: vibration_offset is all-zero, combined == nominal.
-/// - Location count is respected in all output inner-vector lengths.
-///
 /// Return an empty [`EndEffectorTrackData`] shaped for `n_loc` effector locations.
 ///
 /// All inner `Vec`s are empty and `t_samples` is empty.  This is the canonical
@@ -439,12 +523,45 @@ pub(crate) fn build_rnea_links_for_sample(
     links
 }
 
+/// Pure-Rust forward-pass simulator core (PRD §6.1, Phase 3 θ).
+///
+/// Pipeline:
+/// 0. `modal.check_participation(mechanism)?` — every mode must have one
+///    [`ModeDesc::joint_participation`] entry per mechanism DOF.
+/// 1. `dt = modal_aware_dt(modal freqs, spline.duration())`
+/// 2. `traj = to_trajectory_samples(spline, dt)` (or empty if spline is degenerate)
+/// 3. Per sample: build `RneaLink` chain from `(q, q̇, q̈)`, call
+///    `inverse_dynamics_open_chain(links, [0,0,0])` → `τ(t_j)`.
+///    (gravity = 0 so the static-pose mandate holds by construction.)
+/// 4. `forcing = forces_to_forcing_history(τ-history, joint participations)`
+/// 5. `vibration = superpose_modes(times, modes, location_coeffs)`
+///    — maps each location's scalar superposition to `[dx, dy, dz]` by treating
+///    the scalar as a displacement along the first effector axis (Z by default).
+///    The downstream Value-wiring task applies proper physical-space mapping.
+/// 6. `nominal = nominal_fk_chain(link_chain)` per sample per location
+/// 7. `combined = nominal + vibration`
+///
+/// Returns `EndEffectorTrackData` with consistent `[location][time]` indexing.
+///
+/// # Errors
+/// [`ParticipationMismatch`] naming the first mode whose joint participation
+/// is not one entry per mechanism DOF. The check runs before any sampling, so
+/// a degenerate spline does not mask it.
+///
+/// # Degenerate inputs
+/// - Empty/degenerate spline (duration ≤ 0 or < 2 valid samples): returns
+///   well-formed empty output vectors — no panic, no index-out-of-bounds.
+/// - Empty modal modes: vibration_offset is all-zero, combined == nominal.
+/// - Location count is respected in all output inner-vector lengths.
 pub(crate) fn simulate_trajectory_core(
     spline: &MultiJointSpline,
     mechanism: &MechanismModel,
     modal: &ModalModel,
     effector_locations: &[EffectorLocation],
-) -> EndEffectorTrackData {
+) -> Result<EndEffectorTrackData, ParticipationMismatch> {
+    // ── (0) Joint-participation invariant ───────────────────────────────────
+    modal.check_participation(mechanism)?;
+
     let n_loc = effector_locations.len();
     let freqs_hz: Vec<f64> = modal.modes.iter().map(|m| m.freq_hz).collect();
 
@@ -455,7 +572,7 @@ pub(crate) fn simulate_trajectory_core(
     let traj_opt = to_trajectory_samples(spline, dt);
     let traj = match traj_opt {
         Some(t) if t.samples.len() >= 2 => t,
-        _ => return empty_track_data(n_loc),
+        _ => return Ok(empty_track_data(n_loc)),
     };
     let times = traj.times();
     let n_times = times.len();
@@ -480,11 +597,12 @@ pub(crate) fn simulate_trajectory_core(
     }
 
     // ── (4) Modal forcing history ────────────────────────────────────────────
-    let projections: Vec<Vec<f64>> = modal.modes
+    let participations: Vec<Vec<f64>> = modal
+        .modes
         .iter()
-        .map(|m| m.force_projection.clone())
+        .map(|m| m.joint_participation.clone())
         .collect();
-    let modal_forcing: Vec<Vec<f64>> = forces_to_forcing_history(&tau_history, &projections);
+    let modal_forcing: Vec<Vec<f64>> = forces_to_forcing_history(&tau_history, &participations);
 
     // ── (5) Modal superposition → vibration offsets ──────────────────────────
     // Prepare per-mode (omega, zeta, forcing) tuples.
@@ -544,12 +662,12 @@ pub(crate) fn simulate_trajectory_core(
         })
         .collect();
 
-    EndEffectorTrackData {
+    Ok(EndEffectorTrackData {
         t_samples: times,
         nominal_pose,
         vibration_offset,
         combined_pose,
-    }
+    })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -596,12 +714,13 @@ mod tests {
             modes: vec![ModeDesc {
                 freq_hz: 5.0,
                 zeta: 0.05,
-                force_projection: vec![1.0],
+                joint_participation: vec![1.0],
             }],
         };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
 
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
 
         // t_samples: first=0, last=duration.
         assert!(!result.t_samples.is_empty(), "t_samples non-empty");
@@ -704,12 +823,13 @@ mod tests {
             modes: vec![ModeDesc {
                 freq_hz,
                 zeta,
-                force_projection: vec![1.0],
+                joint_participation: vec![1.0],
             }],
         };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![1.0] }];
 
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
 
         assert!(!result.t_samples.is_empty(), "non-empty output");
         assert_eq!(result.vibration_offset.len(), 1, "1 location");
@@ -757,7 +877,8 @@ mod tests {
         let modal = ModalModel { modes: vec![] };
         let effector_locs = vec![EffectorLocation { mode_coeffs: vec![] }];
 
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
         assert!(!result.t_samples.is_empty(), "should produce samples");
         for &[dx, dy, dz] in &result.vibration_offset[0] {
             assert_eq!([dx, dy, dz], [0.0, 0.0, 0.0], "vibration must be zero");
@@ -785,7 +906,7 @@ mod tests {
         };
         let mech = MechanismModel { links: vec![link] };
         let modal = ModalModel {
-            modes: vec![ModeDesc { freq_hz: 5.0, zeta: 0.05, force_projection: vec![1.0] }],
+            modes: vec![ModeDesc { freq_hz: 5.0, zeta: 0.05, joint_participation: vec![1.0] }],
         };
         // 3 locations — output inner-vector lengths must all equal n_times.
         let effector_locs = vec![
@@ -793,7 +914,8 @@ mod tests {
             EffectorLocation { mode_coeffs: vec![0.5] },
             EffectorLocation { mode_coeffs: vec![0.0] },
         ];
-        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs);
+        let result = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect("participation sized to the DOFs");
         let n_t = result.t_samples.len();
         assert_eq!(result.nominal_pose.len(), 3, "3 locations in nominal_pose");
         assert_eq!(result.vibration_offset.len(), 3, "3 locations in vibration_offset");
@@ -1073,20 +1195,144 @@ mod tests {
         }
     }
 
-    /// (d) DOF/shape length mismatch → truncate to common length, no panic.
+    // ─── task 12411: the participation invariant is enforced at use ──────────
+
+    /// One-link prismatic-X mechanism: one DOF.
+    fn one_dof_prismatic_x() -> MechanismModel {
+        MechanismModel {
+            links: vec![LinkDesc {
+                parent_to_child: SpatialTransform6::from_frame3(&Frame3::identity()),
+                subspace: vec![SpatialVector6::from_array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])],
+                mass: 1.0,
+                com: [0.0; 3],
+                inertia_about_com: [[0.0; 3]; 3],
+            }],
+        }
+    }
+
+    /// A participation that is not one entry per DOF (the flattened one-node
+    /// shape `[1, 0, 0]` against one DOF) is refused before any sampling,
+    /// rather than truncated to the DOF count.
     #[test]
-    fn forces_to_forcing_history_dof_mismatch_no_panic() {
-        // Force has 3 DOFs, mode shape has 2 → common = 2; result is defined, no panic.
-        let forces: Vec<Vec<f64>> = vec![
-            vec![1.0, 2.0, 3.0],
-            vec![4.0, 5.0, 6.0],
-        ];
-        let projections: Vec<Vec<f64>> = vec![vec![1.0, 1.0]]; // only 2 entries
-        let result = forces_to_forcing_history(&forces, &projections);
-        assert_eq!(result.len(), 1, "n_modes");
-        assert_eq!(result[0].len(), 2, "n_times");
-        // mode 0, t=0: dot([1.0, 2.0], [1.0, 1.0]) = 3.0
-        assert!((result[0][0] - 3.0).abs() < 1e-14, "t0 mismatch: {}", result[0][0]);
+    fn simulate_trajectory_core_refuses_a_participation_not_sized_to_the_dofs() {
+        let spline = constant_accel_spline(0.4, 3.0);
+        let mech = one_dof_prismatic_x();
+        let modal = ModalModel {
+            modes: vec![ModeDesc {
+                freq_hz: 5.0,
+                zeta: 0.05,
+                joint_participation: vec![1.0, 0.0, 0.0],
+            }],
+        };
+        let effector_locs = vec![EffectorLocation {
+            mode_coeffs: vec![1.0],
+        }];
+
+        let err = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect_err("a 3-entry participation against 1 DOF must be refused");
+        assert_eq!(
+            err,
+            ParticipationMismatch {
+                mode: 0,
+                entries: 3,
+                dofs: 1
+            }
+        );
+    }
+
+    /// The refusal names the first offending mode: a well-sized mode 0 passes
+    /// and mode 1 is the one reported.
+    #[test]
+    fn simulate_trajectory_core_names_the_offending_mode() {
+        let spline = constant_accel_spline(0.4, 3.0);
+        let mech = one_dof_prismatic_x();
+        let modal = ModalModel {
+            modes: vec![
+                ModeDesc {
+                    freq_hz: 5.0,
+                    zeta: 0.05,
+                    joint_participation: vec![1.0],
+                },
+                ModeDesc {
+                    freq_hz: 12.0,
+                    zeta: 0.02,
+                    joint_participation: vec![1.0, 0.0],
+                },
+            ],
+        };
+        let effector_locs = vec![EffectorLocation {
+            mode_coeffs: vec![1.0, 1.0],
+        }];
+
+        let err = simulate_trajectory_core(&spline, &mech, &modal, &effector_locs)
+            .expect_err("mode 1 has 2 entries against 1 DOF");
+        assert_eq!(
+            err,
+            ParticipationMismatch {
+                mode: 1,
+                entries: 2,
+                dofs: 1
+            }
+        );
+    }
+
+    /// A mismatch with no entries reports the shape as absent or unreadable
+    /// (an `Undef` or malformed shape), not as a per-node shape, and counts
+    /// one DOF in the singular.
+    #[test]
+    fn participation_mismatch_with_no_entries_reports_an_unreadable_shape() {
+        let msg = ParticipationMismatch {
+            mode: 0,
+            entries: 0,
+            dofs: 1,
+        }
+        .to_string();
+        assert!(
+            msg.contains("absent or unreadable") && msg.contains("supplies no"),
+            "no entries is an absent or unreadable shape, got {msg:?}"
+        );
+        assert!(
+            !msg.contains("per-node"),
+            "an unreadable shape is not a per-node shape, got {msg:?}"
+        );
+        assert!(
+            msg.contains("1 degree of freedom") && !msg.contains("1 degrees"),
+            "one DOF reads in the singular, got {msg:?}"
+        );
+    }
+
+    /// A non-zero mismatch reports both counts, pluralised by value, and
+    /// names a per-node `modal_analysis` shape as the usual cause.
+    #[test]
+    fn participation_mismatch_with_entries_reports_the_counts() {
+        let per_node = ParticipationMismatch {
+            mode: 2,
+            entries: 3,
+            dofs: 1,
+        }
+        .to_string();
+        assert!(
+            per_node.starts_with("mode 2 supplies 3 joint-participation entries")
+                && per_node.contains("1 degree of freedom")
+                && !per_node.contains("1 degrees"),
+            "got {per_node:?}"
+        );
+        assert!(
+            per_node.contains("per-node modal_analysis shape"),
+            "a count mismatch names the usual cause, got {per_node:?}"
+        );
+
+        let short = ParticipationMismatch {
+            mode: 0,
+            entries: 1,
+            dofs: 2,
+        }
+        .to_string();
+        assert!(
+            short.contains("supplies 1 joint-participation entry but")
+                && short.contains("2 degrees of freedom"),
+            "got {short:?}"
+        );
     }
 
     // ─── step-1: RED — modal_aware_dt ─────────────────────────────────────────

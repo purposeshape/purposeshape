@@ -1,6 +1,7 @@
 # Executable copy: each producer task's metadata.delivered_checks (copied once at commit_planning). Edits here after stamping change nothing until mirrored with update_task — check with scripts/delivered_check_drift.py.
 # Written by hand and generated through yaml.safe_dump when the PRD was decomposed (2026-12-16); the .md twin is generated from this file.
 # Checked against main 608c2e53f8: every grep/path check below fails (or, for the one removal check, matches) on that tree as its polarity requires.
+# Rows old-engine-tests-unedited, old-lowering-today and family-dispatch-match-today (renamed from dispatch-uniqueness-test-today) were re-pathed at main ca664d8474 (task #13096).
 prd: docs/prds/geometry-on-the-core.md
 schema_version: 1
 signal_leaves:
@@ -877,7 +878,7 @@ tasks:
       kind: manual
       reason: the PRD leaves the fingerprint's form and the estimate to this leaf (PRD 13, questions 3 and 4), so no name can be written; scenarios C1 and K9 run realize in the merge gate
   - name: old-engine-tests-unedited
-    binding: 'built here, as a regression guard: every test in `crates/reify-eval/src/engine_build/` and every other old-engine test passes unedited, `geometry_ops/dispatch_table_uniqueness.rs` holds, and `python3 scripts/assert-crate-strata.py` and the feature-union check pass with the new dependency (PRD 12.2 ε signal)'
+    binding: 'built here, as a regression guard: every test in `crates/reify-eval/src/engine_build/` and every other old-engine test passes unedited, each family''s exhaustive `compile_<family>` match still dispatches every kind, and `python3 scripts/assert-crate-strata.py` and the feature-union check pass with the new dependency (PRD 12.2 ε signal)'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -925,13 +926,13 @@ tasks:
       kind: manual
       reason: on main before this leaf; a check on it would pass today and so gate nothing
   - name: old-lowering-today
-    binding: '`grep:crates/reify-eval/src/geometry_ops.rs` `fn prim_box`, the old per-family function whose value-level core moves to `lowering.rs` (D8)'
+    binding: '`grep:crates/reify-eval/src/geometry_ops/compile/primitive.rs` `fn prim_box`, the old per-family function whose value-level core moves to `lowering.rs` (D8)'
     verdict: PASS
     delivered_check:
       kind: manual
       reason: on main before this leaf; a check on it would pass today and so gate nothing
-  - name: dispatch-uniqueness-test-today
-    binding: '`grep:crates/reify-eval/src/geometry_ops/dispatch_table_uniqueness.rs` the test that still holds after D8''s move (PRD 12.2 ε signal)'
+  - name: family-dispatch-match-today
+    binding: '`grep:crates/reify-eval/src/geometry_ops/compile/primitive.rs` `fn compile_primitive`, one of the seven exhaustive `compile_<family>` matches (no wildcard arm since selector-resolution-factoring κ #9297) that still dispatch every kind after D8''s move (PRD 12.2 ε signal)'
     verdict: PASS
     delivered_check:
       kind: manual

@@ -386,7 +386,7 @@ GUI, PRDs 3/5).
 | 12 | guard anti-vacuity: stub out one shipped gate | ι | the guard **fails** naming that position |
 | 13 | debug-build kernel receives a bare length for a gated field (test-only injection) | θ | assertion fires naming op kind **and** field name |
 | 14 | release-build same injection | θ | kernel diagnostic names op kind and field; behaviour otherwise unchanged |
-| 15 | add a new `SweepKind` variant without registering it | κ | the registry-completeness test fails via `VARIANT_COUNT` |
+| 15 | add a new `SweepKind` variant | κ | `cargo check` fails at the sweep family's exhaustive match (re-bound by selector-resolution-factoring S13-κ #9297, which deleted the registry-completeness test) |
 | 16 | GUI: type `20` into a dimensioned param cell | μ | rejected at input time with a message naming the expected dimension; `20mm` accepted |
 | 17 | GUI: type `3in` into a LENGTH cell | μ | accepted (`in` is in the DSL registry; the GUI table lacked it) |
 | 18 | `linear_pattern` diagnostic text | λ | names `linear_pattern`, not `linear` (and `linear_pattern_2d`, not `linear_2d`) |

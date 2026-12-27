@@ -919,8 +919,6 @@ crates/reify-eval/tests/pinned_support.rs :: crates/reify-compiler/src/conforman
 crates/reify-eval/tests/ports_breadth_integration_eval.rs :: connect.rs:344
 crates/reify-eval/tests/ports_breadth_integration_eval.rs :: crates/reify-compiler/stdlib/ports_mechanical.ri:72
 crates/reify-eval/tests/ports_mechanical_thread_eval.rs :: examples/m8_tolerancing.ri:7
-crates/reify-eval/tests/printer_print_envelope_e2e.rs :: simulate.rs:470
-crates/reify-eval/tests/printer_print_envelope_e2e.rs :: trampoline.rs:1084
 crates/reify-eval/tests/printer_z_compliant_mount_e2e.rs :: common.rs:329
 crates/reify-eval/tests/printer_z_compliant_mount_e2e.rs :: common.rs:337
 crates/reify-eval/tests/progressive_emission.rs :: freshness_only_propagation.rs:126

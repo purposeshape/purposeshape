@@ -66,10 +66,10 @@ pub struct GroupLink {
     pub presence: LinkPresence,
 }
 
-/// What a link is, in the vocabulary of the relation of the instance
-/// holding it, so that each is found once.
+/// What a link is at one level, in the vocabulary of the relation of the
+/// instance holding it, the owner or an expanded instance below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Key {
+enum LevelKey {
     /// A constraint of the instance, its own or its braces'.
     Constraint(ConstraintName),
     /// A term of an objective of the instance, by the objective's position
@@ -78,13 +78,20 @@ enum Key {
     /// An instance one level below, by typed steps, tying every unknown
     /// that reaches it.
     Below(Vec<PathStep>),
-    /// A link of the expanded instance one level below the owner at these
-    /// typed steps.
-    Inside(Vec<PathStep>, Box<Key>),
+}
+
+/// What a link of the group is, so that each is found once: one at the
+/// owner, or one inside the expanded instance one level below the owner at
+/// these typed steps. Expansion is one level deep, so an inside link is
+/// never nested in another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Key {
+    Owner(LevelKey),
+    Inside(Vec<PathStep>, LevelKey),
 }
 
 /// The links of one level, each with the unknowns of the group it ties.
-type Links = Vec<(Key, Vec<UnknownName>)>;
+type Links = Vec<(LevelKey, Vec<UnknownName>)>;
 
 /// What each unknown of the group that reaches one instance reaches of it.
 type Reaching = Vec<(UnknownName, PartReach)>;
@@ -104,21 +111,24 @@ pub async fn read(
 ) -> Result<Vec<GroupLink>, ReadFailed> {
     let owner = problem.as_problem();
     let constraints = before_trial::link_presence(cx, problem, unknowns).await?;
-    let (mut links, below) = level(&owner.relation, &each_alone(unknowns));
-    let unaffected =
-        |affectors: &Affectors| !affectors.unknowns.iter().any(|u| unknowns.contains(u));
+    let (own, below) = level(&owner.relation, &each_alone(unknowns));
+    let unaffected = |affectors: &Affectors| affectors.names_none_of(unknowns);
     let mut objectives: Vec<(ObjectiveAt, LinkPresence)> =
-        objectives_read(cx, owner, &[], &links, unaffected)
+        objectives_read(cx, owner, &[], &own, unaffected)
             .await?
             .into_iter()
             .map(|(objective, presence)| ((Vec::new(), objective), presence))
             .collect();
+    let mut links: Vec<(Key, Vec<UnknownName>)> = own
+        .into_iter()
+        .map(|(key, tied)| (Key::Owner(key), tied))
+        .collect();
     let children = expanded(cx, owner, &below).await;
     for ((at, reaching), child) in below.into_iter().zip(children) {
         let Some((step, child)) = child else {
             tie_each(
                 &mut links,
-                &Key::Below(at.clone()),
+                &Key::Owner(LevelKey::Below(at.clone())),
                 reaching.iter().map(|(u, _)| u),
             );
             continue;
@@ -129,7 +139,7 @@ pub async fn read(
                 .map(|(objective, presence)| ((at.clone(), objective), presence)),
         );
         for (key, tied) in inside {
-            tie_each(&mut links, &Key::Inside(at.clone(), Box::new(key)), &tied);
+            tie_each(&mut links, &Key::Inside(at.clone(), key), &tied);
         }
     }
     Ok(links
@@ -184,10 +194,10 @@ fn level(
     let mut below: Vec<(Vec<PathStep>, Reaching)> = Vec::new();
     for (unknown, reach) in reaching {
         for name in reach.counting(relation) {
-            tie(&mut links, Key::Constraint(name), unknown);
+            tie(&mut links, LevelKey::Constraint(name), unknown);
         }
         for (objective, term) in reach.uses(relation) {
-            tie(&mut links, Key::Term { objective, term }, unknown);
+            tie(&mut links, LevelKey::Term { objective, term }, unknown);
         }
         for (steps, there) in reach.below(relation) {
             match below.iter_mut().find(|(listed, _)| *listed == steps) {
@@ -207,7 +217,7 @@ fn inside(relation: &ProblemRelation, reaching: &Reaching) -> Links {
     for (steps, reaching) in below {
         tie_each(
             &mut links,
-            &Key::Below(steps),
+            &LevelKey::Below(steps),
             reaching.iter().map(|(u, _)| u),
         );
     }
@@ -235,12 +245,25 @@ async fn expanded(
         .flatten()
         .map(|step| before_trial::below_instance([step, &step_map::problem()]))
         .collect();
-    let mut read = if wanted.is_empty() {
+    let read = if wanted.is_empty() {
         Vec::new()
     } else {
         core_seam::read_each::<Problem>(cx, &wanted).await
-    }
-    .into_iter();
+    };
+    expansions(steps, read)
+}
+
+/// Each of `steps`, an instance's core step where it can be expanded, with
+/// its problem where `read`, the reads of the problems of those that can,
+/// in order, gives a value. A step that cannot be expanded wants no read
+/// and consumes none, so the reads stay aligned with the steps that wanted
+/// one; none where it cannot, or where its read gives no value, which
+/// leaves its instance to one coarse tie.
+fn expansions(
+    steps: Vec<Option<Step>>,
+    read: Vec<Read<Problem>>,
+) -> Vec<Option<(Step, Arc<Problem>)>> {
+    let mut read = read.into_iter();
     steps
         .into_iter()
         .map(|step| {
@@ -272,7 +295,7 @@ fn declared_once(owner: &Problem, at: &[PathStep], reaching: &Reaching) -> Optio
 fn used(links: &Links) -> Vec<usize> {
     let mut used: Vec<usize> = Vec::new();
     for (key, _) in links {
-        if let Key::Term { objective, .. } = key
+        if let LevelKey::Term { objective, .. } = key
             && !used.contains(objective)
         {
             used.push(*objective);
@@ -336,21 +359,26 @@ async fn objective_read(
 }
 
 /// The presence of the link `key`: a constraint of the owner's as
-/// `constraints` read it, a term as its objective's in `objectives`;
-/// present where neither lists it.
+/// `constraints` read it, a term, the owner's or an expanded instance's,
+/// as its objective's in `objectives`; present where neither lists it.
+/// An expanded instance's constraint and an instance below, one link
+/// whole, are never read for presence, so are present.
 fn presence_of(
     key: &Key,
     constraints: &[(ConstraintName, LinkPresence)],
     objectives: &[(ObjectiveAt, LinkPresence)],
 ) -> LinkPresence {
     match key {
-        Key::Constraint(name) => found(constraints, name),
-        Key::Term { objective, .. } => found(objectives, &(Vec::new(), *objective)),
-        Key::Inside(at, inner) => match inner.as_ref() {
-            Key::Term { objective, .. } => found(objectives, &(at.clone(), *objective)),
-            _ => LinkPresence::Present,
-        },
-        Key::Below(_) => LinkPresence::Present,
+        Key::Owner(LevelKey::Constraint(name)) => found(constraints, name),
+        Key::Owner(LevelKey::Term { objective, .. }) => {
+            found(objectives, &(Vec::new(), *objective))
+        }
+        Key::Inside(at, LevelKey::Term { objective, .. }) => {
+            found(objectives, &(at.clone(), *objective))
+        }
+        Key::Inside(_, LevelKey::Constraint(_))
+        | Key::Owner(LevelKey::Below(_))
+        | Key::Inside(_, LevelKey::Below(_)) => LinkPresence::Present,
     }
 }
 
@@ -362,14 +390,18 @@ fn found<L: PartialEq>(read: &[(L, LinkPresence)], link: &L) -> LinkPresence {
 }
 
 /// Ties each of `unknowns` to the link `key`.
-fn tie_each<'u>(links: &mut Links, key: &Key, unknowns: impl IntoIterator<Item = &'u UnknownName>) {
+fn tie_each<'u, K: PartialEq + Clone>(
+    links: &mut Vec<(K, Vec<UnknownName>)>,
+    key: &K,
+    unknowns: impl IntoIterator<Item = &'u UnknownName>,
+) {
     for unknown in unknowns {
         tie(links, key.clone(), unknown);
     }
 }
 
 /// Ties `unknown` to the link `key`, found once.
-fn tie(links: &mut Links, key: Key, unknown: &UnknownName) {
+fn tie<K: PartialEq>(links: &mut Vec<(K, Vec<UnknownName>)>, key: K, unknown: &UnknownName) {
     match links.iter_mut().find(|(listed, _)| *listed == key) {
         Some((_, tied)) => {
             if !tied.contains(unknown) {
@@ -379,3 +411,6 @@ fn tie(links: &mut Links, key: Key, unknown: &UnknownName) {
         None => links.push((key, vec![unknown.clone()])),
     }
 }
+
+#[cfg(test)]
+mod tests;

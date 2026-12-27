@@ -849,13 +849,20 @@ class TestStepEnvironment(unittest.TestCase):
         cls.runs = {}
         run_both(cls.SCENARIO, keep=lambda pair: cls.runs.update(shim=step_run(pair.shim), py=step_run(pair.py)))
 
-    def tool_step_programs(self) -> set[str]:
-        """The stub labels of the programs the plan's TOOL steps run."""
+    def programs_of(self, kinds) -> set[str]:
+        """The stub labels of the programs the plan's executed steps of `kinds` run."""
         return {
             program
-            for step in executed_steps(self.plan) if step["kind"] == "tool"
+            for step in executed_steps(self.plan) if step["kind"] in kinds
             for program in programs_run(step["command"])
         }
+
+    def tool_step_programs(self) -> set[str]:
+        """The stub labels of the programs only the plan's TOOL steps run. A stub records its label,
+        not its step, so a program a step of another kind runs too (the gui sidecar placeholder:
+        STATIC_GATES runs it, and so does the cargo gui-feature pass) cannot be attributed to
+        its TOOL step."""
+        return self.programs_of({"tool"}) - self.programs_of(set(STEP_KINDS) - {"tool"})
 
     def test_the_run_passes(self):
         for side, run in self.runs.items():

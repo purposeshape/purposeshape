@@ -10,10 +10,10 @@
 /// The parts of `unknowns`: the connected components of the links not
 /// `absent`, each a part's unknowns in `unknowns`' order, the parts in the
 /// order of their first unknowns. A link ties only those of its unknowns
-/// that `unknowns` lists.
-pub(crate) fn parts<U: PartialEq + Clone, L: PartialEq>(
+/// that `unknowns` lists; its unknowns are borrowed, never copied.
+pub(crate) fn parts<U: PartialEq + Clone, L: PartialEq, T: AsRef<[U]>>(
     unknowns: &[U],
-    links: &[(L, Vec<U>)],
+    links: &[(L, T)],
     absent: &[L],
 ) -> Vec<Vec<U>> {
     let mut part_of: Vec<usize> = (0..unknowns.len()).collect();
@@ -22,6 +22,7 @@ pub(crate) fn parts<U: PartialEq + Clone, L: PartialEq>(
             continue;
         }
         let mut at = tied
+            .as_ref()
             .iter()
             .filter_map(|unknown| unknowns.iter().position(|listed| listed == unknown));
         let Some(first) = at.next() else {

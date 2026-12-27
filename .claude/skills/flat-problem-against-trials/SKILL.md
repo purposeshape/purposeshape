@@ -99,7 +99,7 @@ The normative copy is the head comment of each module of `families/`. This is it
 | `unknowns` | three unknowns tied by one constraint; two in one constraint with different weights; separate groups; three with a constraint tying two; two value places in one constraint; one default formula run at two subs | 6 |
 | `not_plain` | a constraint left out beside plain ones, for each reason: an inner solve; a count; an instance made inline, behind a named function, and inside a named function's body whose result is a value; a presence read; a named function the engine does not build, a state test in its body; a guard the unknown moves, an entry the part reaches of a keyed collection under a guard, a link read present and one read absent; a forall block; another unknown | 14 |
 | `bounds` | two-sided, strict, pinned by `==`, through a product, through a sum of two unknowns, an integer both sides, a boolean, sides that meet at the one value that fits, constraints that contradict, a strict integer bound at a half, a disjunction, an implication, a negation, a branch the unknown chooses | 15 |
-| `shared` | the counts-pass check's seven families, as they are | 36 |
+| `shared` | the counts-pass check's seven families, as they are | 37 |
 | `root_in_a_branch` | a square root in a conditional's branch, not taken and taken at some points only | 2 |
 
 ## Shown to fail

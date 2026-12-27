@@ -218,6 +218,17 @@ pub struct Affectors {
     pub inputs: Vec<Input>,
 }
 
+impl Affectors {
+    /// Whether no unknown it names is among `unknowns`, so that nothing of
+    /// that group can affect what it is the affectors of.
+    pub(crate) fn names_none_of(&self, unknowns: &[UnknownName]) -> bool {
+        !self
+            .unknowns
+            .iter()
+            .any(|unknown| unknowns.contains(unknown))
+    }
+}
+
 /// A value the instance writes that another instance reads, and the
 /// unknowns it reads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -260,4 +271,43 @@ pub struct UnknownsBelow {
     /// read goes into; a reader follows them through that instance's own
     /// problem.
     pub through: Vec<PathName>,
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::PathName;
+
+    use super::{Affectors, Input};
+    use crate::constraint_name::UnknownName;
+    use crate::step_map;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn unknown(member: &str) -> UnknownName {
+        UnknownName::below_owner(vec![step_map::member(&name(member))])
+    }
+
+    /// Nothing of a group can affect what its affectors are the affectors
+    /// of unless they name one of its unknowns: an input never names one,
+    /// and an empty group has none to name.
+    #[test]
+    fn affectors_name_none_of_a_group_unless_they_name_one_of_its_unknowns() {
+        let [a, b, c] = ["a", "b", "c"].map(unknown);
+        assert!(Affectors::default().names_none_of(std::slice::from_ref(&a)));
+        let naming_b = Affectors {
+            unknowns: vec![b.clone()],
+            inputs: Vec::new(),
+        };
+        assert!(!naming_b.names_none_of(&[a.clone(), b.clone()]));
+        let naming_c_and_an_input = Affectors {
+            unknowns: vec![c],
+            inputs: vec![Input::Parameter(name("x"))],
+        };
+        assert!(naming_c_and_an_input.names_none_of(&[a, b]));
+        for affectors in [Affectors::default(), naming_b, naming_c_and_an_input] {
+            assert!(affectors.names_none_of(&[]), "{affectors:?}");
+        }
+    }
 }

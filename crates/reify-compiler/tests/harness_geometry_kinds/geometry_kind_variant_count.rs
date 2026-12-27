@@ -6,18 +6,21 @@
 //! This test compiles as a separate crate — it is a module of the `harness_geometry_kinds`
 //! integration-test binary (C1 layout contract,
 //! docs/contributor/harness-layout-contract.md) — exercising the public API surface exactly as
-//! `reify-eval`, `reify-test-support`, and other downstream
-//! crates do.  A unit test inside `types.rs` would pass even if a `VARIANT_COUNT` were
-//! narrowed to `pub(crate)` by accident; placing it here pins the *external* contract
-//! that `reify-eval`'s registry-completeness locks depend on.
+//! a downstream crate would.  A unit test inside `types.rs` would pass even if a
+//! `VARIANT_COUNT` were narrowed to `pub(crate)` by accident; placing it here pins the
+//! *external* visibility contract itself, whether or not a crate-external consumer reads a
+//! given family's const today.
 //!
-//! **Deliberately NOT pinned here: the numeric census.**  Each family's actual variant
-//! count is locked at the *consumer* sites, where a mismatch means something real (a
-//! registry array has fallen out of sync with the enum):
-//!   * `reify-eval/src/geometry_ops/tests.rs` — `compile_geometry_op_registry_completeness`
-//!   * `reify-eval/tests/compile_geometry_op_characterization.rs` — the file-level
-//!     `const ALL_*` tables and `coverage_all_variant_families_and_nested_kinds`
+//! **Deliberately NOT pinned here: the numeric census.**  A family's variant count is
+//! locked only where a mismatch means something real (a hand-written table has fallen
+//! out of step with its enum):
 //!   * `reify-compiler/src/geometry_modify.rs` — `CASES.len() == ModifyKind::VARIANT_COUNT`
+//!   * `harness_geometry_solver/geometry_traits_sweep_inference_tests.rs` — `ALL_SWEEP_KINDS`
+//!     is typed `[SweepKind; SweepKind::VARIANT_COUNT]`
+//!
+//! Code that needs every variant of a kind enum iterates it through
+//! `strum::IntoEnumIterator` (`SweepKind::iter()`, …) instead of keeping a copy of the
+//! enum that a count would have to guard.
 //!
 //! Hard-coding the values here would cause a spurious test failure whenever a new variant
 //! is legitimately added, without adding contract coverage not already present.  Do not
@@ -45,7 +48,7 @@ const _: usize = SurfaceKind::VARIANT_COUNT;
 fn variant_counts_are_publicly_accessible() {
     // Read each constant to exercise the public API at runtime.  We assert only that
     // each is non-zero (sanity), not the exact value — see the module header for why
-    // the numeric census is deliberately pinned at the consumer sites instead.
+    // this file asserts no numeric census.
     assert!(PrimitiveKind::VARIANT_COUNT > 0);
     assert!(BooleanOp::VARIANT_COUNT > 0);
     assert!(TransformKind::VARIANT_COUNT > 0);

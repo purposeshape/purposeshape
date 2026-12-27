@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# run-all-bucket: intra-run-serial
+# run-all-bucket: pool
+# pool: it writes nothing in the lane outside its mktemp dirs (a read-only
+# preflight-output gate, and apply_hermetic_env's per-run knobs).
 # Integration gate (PRD task ε): e2e test of the composed semaphore through verify.sh.
 # Proves α+β+γ+δ compose correctly end-to-end by driving the REAL scripts/verify.sh
 # in execute mode and asserting:
@@ -18,12 +20,14 @@
 #     expression expected" + "tree-sitter pre-generation failed". Two causes:
 #     (a) the OLD per-section REAL tree-sitter pre-gen inside make_stub_bin was
 #         load-fragile — an interrupted regen left partial/0-byte outputs that
-#         cascaded into the next section's nested-verify post-check. Fixed by a
-#         ONE-TIME suite-start readiness gate (ensure_tree_sitter_ready,
-#         below, which asks `scripts/tree-sitter-generate.sh --check`, the
-#         script's own up-to-date predicate, S18 λ #9109) so every nested
-#         verify deterministically hits the up-to-date fast-path (no regen ->
-#         no corruption -> no cascade).
+#         cascaded into the next section's nested-verify post-check. Now a
+#         ONE-TIME, read-only suite-start gate (require_lane_preflight_outputs,
+#         below) asks each lane preflight output's owning script for its
+#         `--check`, and the execute-mode sections run only when both are
+#         ready, so every nested verify hits the up-to-date fast-path. The
+#         suite never generates: every verify plan that runs an infra member
+#         makes both outputs first, in scripts/reify_verify/build.py
+#         STATIC_GATES.
 #     (b) an empty REIFY_SLOT_EVENT_LOG (both nested runs exiting before ever
 #         acquiring the slot) fed an empty operand into Section A's raw
 #         `test -ge` causal check, surfacing as "integer expression expected"
@@ -147,14 +151,13 @@ trap cleanup EXIT
 #                 (`npm ci && npm run typecheck && ../scripts/gui-vitest-run.sh`) without any
 #                 network/install/build activity.
 #   tree-sitter — satisfies tree-sitter-generate.sh's `command -v` guard.
-#                 The suite-start ensure_tree_sitter_ready call (task 5144 F1,
-#                 below Part D / before Section A) readies the REAL
-#                 tree-sitter-reify/src/ ONCE so the staleness fast-path exits
-#                 0 before calling tree-sitter in every hermetic subshell; the
+#                 The suite-start require_lane_preflight_outputs gate (below
+#                 Part D / before Section A) only READS the lane's
+#                 tree-sitter-reify/src/; execute-mode sections run only when
+#                 it is current, so the staleness fast-path exits 0 before
+#                 calling tree-sitter in every hermetic subshell. The
 #                 'generate' branch here redirects output to a hermetic tmpdir
-#                 (not tree-sitter-reify/src/) as a fail-fast fallback in case
-#                 readiness did not hold (execute-mode sections gate on
-#                 _TS_READY and skip driving entirely in that case).
+#                 (not tree-sitter-reify/src/) as a fail-fast fallback.
 # This neutralizes ONLY the heavy external build tools; the REAL semaphore
 # acquire/hold/release wiring in lib_test_semaphore.sh / verify.sh is left
 # completely intact.
@@ -274,64 +277,38 @@ assert_marker() {
 }
 
 # ===========================================================================
-# Tree-sitter readiness helpers (task 5144 F1; S18 λ #9109)
+# Lane preflight readiness gate
 # ===========================================================================
-# _ts_real_regenerate
-# Default regenerator for ensure_tree_sitter_ready's suite-start (no-args)
-# call: force-regenerates the REAL (gitignored) tree-sitter-reify/src/ via
-# the real scripts/tree-sitter-generate.sh --force. ~/.cargo/bin is prepended
-# to PATH so the real tree-sitter CLI resolves ahead of any stub later placed
-# on PATH by make_stub_bin/apply_hermetic_env. Wrapped in a
-# _load_scaled_deadline-scaled timeout so a hung/wedged generation cannot
-# wedge the whole suite under cpu_load_fixture load (BASE=180 covers
-# tree-sitter-generate.sh's own worst case: 120s lock wait + 60s generate).
-_ts_real_regenerate() {
-    PATH="$HOME/.cargo/bin:$PATH" timeout "$(_load_scaled_deadline 180 600)" \
-        bash "$REPO_ROOT/scripts/tree-sitter-generate.sh" --force
-}
-
-# ensure_tree_sitter_ready [<root> <regenerator...>]
-# Idempotently guarantees <root>/tree-sitter-reify/'s generated outputs are
-# ready. Readiness is `<root>/scripts/tree-sitter-generate.sh --check`, the
-# script's own predicate (_stamp_is_current; no lock, no writes, no CLI), so
-# this file keeps no copy of it; the script resolves its tree from its own
-# location, so <root> is checkout-shaped. If already ready, returns WITHOUT
-# invoking the regenerator. Otherwise invokes <regenerator...> once and asks
-# --check again. Sets the GLOBAL _TS_READY to "1" on success or "0" on failure
-# (with a diagnostic naming tree-sitter to stderr), returning 0/1 to match.
-# The regenerator's own exit code never escapes (`|| true`): its effect is
-# observed only via the re-check, so a failing/timed-out regenerator FAILS
-# this function cleanly instead of aborting the suite under set -euo pipefail.
-#
-# Test seam: with explicit <root>/<regenerator...> args, the unit tests below
-# exercise every branch against _make_ts_fixture_root roots and injected fake
-# regenerators, never touching the real (gitignored) tree-sitter-reify/src/ or
-# the real CLI. With NO args (the suite-start call, below Part D and before
-# Section A) it defaults to $REPO_ROOT and _ts_real_regenerate.
-ensure_tree_sitter_ready() {
-    local _root
-    if [ "$#" -eq 0 ]; then
-        _root="$REPO_ROOT"
-        set -- _ts_real_regenerate
-    else
-        _root="$1"
-        shift
+# require_lane_preflight_outputs <root>
+# The nested verify.sh runs below read two gitignored lane outputs: the
+# generated tree-sitter-reify/src/ (scripts/tree-sitter-generate.sh) and the
+# GUI sidecar placeholder (scripts/ensure-gui-sidecar-placeholder.sh). Every
+# verify plan that runs an infra member makes both first, in
+# scripts/reify_verify/build.py STATIC_GATES. This gate
+# asks each owning script's read-only `--check` and never makes either output,
+# because this suite shares the lane with other run_all members. Sets the
+# GLOBAL _LANE_READY to "1" (rc 0), or to "0" (rc 1) with one stderr line
+# naming each output that is not ready and the command that makes it.
+require_lane_preflight_outputs() {
+    if [ "$#" -ne 1 ]; then
+        echo "require_lane_preflight_outputs: usage: require_lane_preflight_outputs <root>" >&2
+        _LANE_READY=0
+        return 1
     fi
-
-    if bash "$_root/scripts/tree-sitter-generate.sh" --check >/dev/null; then
-        _TS_READY=1
+    local _root="$1"
+    local -a _missing=()
+    bash "$_root/scripts/tree-sitter-generate.sh" --check >/dev/null \
+        || _missing+=("tree-sitter-reify/src/ is stale or missing (run scripts/tree-sitter-generate.sh)")
+    bash "$_root/scripts/ensure-gui-sidecar-placeholder.sh" --check >/dev/null \
+        || _missing+=("the GUI sidecar placeholder is missing (run scripts/ensure-gui-sidecar-placeholder.sh)")
+    if [ "${#_missing[@]}" -eq 0 ]; then
+        _LANE_READY=1
         return 0
     fi
-
-    "$@" || true
-
-    if bash "$_root/scripts/tree-sitter-generate.sh" --check >/dev/null; then
-        _TS_READY=1
-        return 0
-    fi
-
-    _TS_READY=0
-    echo "ERROR: ensure_tree_sitter_ready: tree-sitter artifacts under '$_root/tree-sitter-reify' are not ready after a regeneration attempt (tree-sitter CLI/grammar generation failed, or still unhealthy/stale) — cannot run execute-mode e2e sections" >&2
+    _LANE_READY=0
+    local _list
+    _list="$(printf '%s; ' "${_missing[@]}")"
+    echo "require_lane_preflight_outputs: lane preflight outputs under '$_root' are not ready: ${_list%; }. Every verify plan that runs an infra member runs both scripts first, in scripts/reify_verify/build.py STATIC_GATES (pinned by tests/infra/test_verify_plan_cases.py TestInfraAfterPreflight); this suite never makes the outputs itself, because it shares the lane with other run_all members." >&2
     return 1
 }
 
@@ -532,15 +509,19 @@ STUB_NPM
     chmod +x "$dir/npm"
 
     # stub tree-sitter: satisfies `command -v` guard.
-    # The suite-start ensure_tree_sitter_ready call (task 5144 F1) readies the
-    # REAL tree-sitter-reify/src/ ONCE, before any execute-mode section calls
-    # make_stub_bin, so the staleness fast-path exits before this stub's
-    # 'generate' branch is reached. If it IS somehow reached, write to a
-    # hermetic tmpdir rather than $PWD/src/ (= tree-sitter-reify/src/) so we
-    # never contaminate the real source tree with 0-byte stubs.
-    # tree-sitter-generate.sh's post-check then fails (files not in expected
-    # src/), propagating as verify.sh non-zero → caught by the relevant
-    # section's exit-code assertion (fail-fast).
+    # Execute-mode sections run only when the suite-start
+    # require_lane_preflight_outputs gate read the lane's tree-sitter-reify/src/
+    # as current, so each nested run takes the generator's up-to-date fast path
+    # and never reaches this stub's 'generate' branch: that suite-start gate is
+    # what keeps the slow path unreachable. If it IS somehow reached, the stub
+    # writes to a hermetic tmpdir, never $PWD/src/ (= tree-sitter-reify/src/).
+    # That fallback is safe only when an output is MISSING:
+    # tree-sitter-generate.sh's post-check then fails, propagating as verify.sh
+    # non-zero → caught by the relevant section's exit-code assertion
+    # (fail-fast). When every output exists but reads stale (say grammar.js
+    # changed mid-suite), the post-check passes and the script's _write_stamps
+    # attests the lane's untouched, stale outputs as current: a lane write that
+    # falsifies `--check` for every other run_all member.
     local _ts_hermetic_out="$dir/ts-output"
     cat > "$dir/tree-sitter" <<STUB_TREESITTER
 #!/usr/bin/env bash
@@ -572,6 +553,9 @@ STUB_TREESITTER
 # tree-sitter freshness guard's ensure/check leaves are clean no-ops under a
 # stubbed cargo and never read or mutate the lane's real ./target (see the
 # rationale at the export below).
+#
+# REIFY_VERIFY_ATTEMPT_SIDECAR and PYTHONDONTWRITEBYTECODE=1 keep the nested
+# runs' attempt stamp and bytecode out of the lane.
 apply_hermetic_env() {
     local stubdir="$1"
     local lock_base="$2"
@@ -650,6 +634,15 @@ apply_hermetic_env() {
     done
     IFS="$_ifs"
     export PATH="$_kept"
+    # A merge-role run (Section B) writes its attempt stamp to verify's own
+    # knob (scripts/reify_verify/knobs.py ATTEMPT_SIDECAR); its default, the
+    # lane's target/reify-verify-attempt.json, is read by dark-factory's retry
+    # verify and by scripts/refresh-warm-base.sh, so a stubbed run must not
+    # write it. Per-run, like the freshness dir above.
+    export REIFY_VERIFY_ATTEMPT_SIDECAR="$stubdir.verify-attempt.json"
+    # A top-level run's ledger tool (journal.py's LedgerTool) is plain python3
+    # scripts/verify-ledger.py, which would write scripts/**/__pycache__ in the lane.
+    export PYTHONDONTWRITEBYTECODE=1
     export REIFY_TEST_SEMAPHORE_CONCURRENCY=1
     export REIFY_TEST_SEMAPHORE_LOCK="$lock_base"
     export REIFY_TEST_SEMAPHORE_WAIT="$wait"
@@ -811,6 +804,40 @@ _make_ts_fixture_root() {
     esac
 }
 
+# _make_lane_fixture_root <root> <ts_mode> <present|absent>
+# _make_ts_fixture_root <root> <ts_mode>, plus <root>/scripts/ holding a copy
+# of the real ensure-gui-sidecar-placeholder.sh. For `present` that copy runs
+# in its default mode, so the real script makes <root>'s sidecar; for `absent`
+# no gui/ exists. Returns 1 with a diagnostic on failure.
+_make_lane_fixture_root() {
+    local _root="$1" _ts_mode="$2" _sidecar="$3"
+    _make_ts_fixture_root "$_root" "$_ts_mode" || return 1
+    cp "$REPO_ROOT/scripts/ensure-gui-sidecar-placeholder.sh" "$_root/scripts/" || return 1
+    case "$_sidecar" in
+        present)
+            bash "$_root/scripts/ensure-gui-sidecar-placeholder.sh" 2>/dev/null || return 1
+            ;;
+        absent)
+            ;;
+        *)
+            echo "_make_lane_fixture_root: unknown sidecar mode '$_sidecar'" >&2
+            return 1
+            ;;
+    esac
+}
+
+# _tree_digest <dir>
+# A sorted `sha256sum` listing of every file under <dir> (paths relative to
+# it), or the fixed token __ABSENT__ when <dir> does not exist.
+_tree_digest() {
+    local _dir="$1"
+    if [ ! -d "$_dir" ]; then
+        echo "__ABSENT__"
+        return 0
+    fi
+    ( cd "$_dir" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum )
+}
+
 # _run_capturing <outfile> <cmd...>
 # Run <cmd...> with combined stdout+stderr redirected to <outfile>; returns
 # <cmd...>'s own exit code so callers can assert on BOTH the captured text
@@ -946,88 +973,110 @@ assert "T1e: helper BLOCKED until the marker existed (elapsed ${_CPF_ELAPSED_E}s
     test "$_CPF_ELAPSED_E" -ge 1
 
 # ===========================================================================
-# ensure_tree_sitter_ready unit tests (Part D helper, task 5144 F1; S18 λ #9109)
+# require_lane_preflight_outputs unit tests (Part D helper)
 # ===========================================================================
-# Exercises ensure_tree_sitter_ready's readiness/regenerate/re-check branches
-# via _make_ts_fixture_root roots (outputs generated by a copy of the REAL
-# tree-sitter-generate.sh through a stub CLI) + an injected fake regenerator
-# (test seam: `ensure_tree_sitter_ready <root> <regenerator...>`) so the unit
-# tests NEVER touch the real (gitignored) tree-sitter-reify/src/ or invoke the
-# real tree-sitter CLI. What makes src/ current is the generate script's own
-# member's subject (tests/infra/test_tree_sitter_generate_without_cli.py);
-# these cases pin only that the gate asks --check and acts on its answer. The
-# suite-start call (below Part D, before Section A) uses the real defaults
-# (no args).
+# The gate asks each lane preflight output's owning script for a read-only
+# `--check` and never makes an output itself. Each case builds a
+# _make_lane_fixture_root root and calls the gate with that root's working
+# stub tree-sitter CLI first on PATH, so a gate that regenerated WOULD heal
+# the root: "unchanged afterwards" is a real observation, not a vacuous one.
 echo ""
-echo "--- ensure_tree_sitter_ready unit tests (Part D helper, task 5144 F1) ---"
+echo "--- require_lane_preflight_outputs unit tests (Part D helper) ---"
 
-_ETSR_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_ETSR_DIR")
+_RLPO_DIR="$(mktemp -d)"
+_TMPDIRS+=("$_RLPO_DIR")
 
-# Case 1: already-healthy root -> must NOT invoke the regenerator.
-_ETSR_CALLED_1="$_ETSR_DIR/called-1"
-assert "ensure_tree_sitter_ready case1: healthy fixture built by the real tree-sitter-generate.sh" \
-    _make_ts_fixture_root "$_ETSR_DIR/case1" healthy
-_fake_regen_sentinel_1() { echo called >> "$_ETSR_CALLED_1"; return 0; }
-_TS_READY=""
-_ETSR_RC1=0
-ensure_tree_sitter_ready "$_ETSR_DIR/case1" _fake_regen_sentinel_1 2>/dev/null || _ETSR_RC1=$?
-_ETSR_READY1="$_TS_READY"
+# _rlpo_diag_names <errfile> <text>
+# 0 iff the gate's own diagnostic line (prefixed with its name) names <text>.
+_rlpo_diag_names() {
+    local _lines
+    _lines="$(grep -F 'require_lane_preflight_outputs:' "$1")" || return 1
+    grep -qF -- "$2" <<<"$_lines"
+}
 
-assert "ensure_tree_sitter_ready: already-healthy dir -> _TS_READY=1 (got '${_ETSR_READY1}')" \
-    test "$_ETSR_READY1" = "1"
-assert "ensure_tree_sitter_ready: already-healthy dir -> rc 0 (got ${_ETSR_RC1})" \
-    test "$_ETSR_RC1" -eq 0
-assert "ensure_tree_sitter_ready: already-healthy dir -> regenerator NOT invoked" \
-    bash -c '[ ! -s "$1" ]' _ "$_ETSR_CALLED_1"
+# c1: healthy tree-sitter outputs + present sidecar -> ready.
+_RLPO_ROOT1="$_RLPO_DIR/c1"
+assert "require_lane_preflight_outputs c1: healthy + present fixture built by the real scripts" \
+    _make_lane_fixture_root "$_RLPO_ROOT1" healthy present
+_LANE_READY=""
+_RLPO_RC1=0
+PATH="$_RLPO_ROOT1/stub-bin:$PATH" require_lane_preflight_outputs "$_RLPO_ROOT1" 2>/dev/null || _RLPO_RC1=$?
+_RLPO_READY1="${_LANE_READY:-}"
+assert "require_lane_preflight_outputs: healthy + present -> _LANE_READY=1 (got '${_RLPO_READY1}')" \
+    test "$_RLPO_READY1" = "1"
+assert "require_lane_preflight_outputs: healthy + present -> rc 0 (got ${_RLPO_RC1})" \
+    test "$_RLPO_RC1" -eq 0
 
-# Case 2: unhealthy root + a fake regenerator that HEALS it (the real script
-# regenerating through the stub CLI).
-assert "ensure_tree_sitter_ready case2: zero_byte_parser fixture built by the real tree-sitter-generate.sh" \
-    _make_ts_fixture_root "$_ETSR_DIR/case2" zero_byte_parser
-_fake_regen_heals() { _ts_fixture_generate "$_ETSR_DIR/case2"; }
-_TS_READY=""
-_ETSR_RC2=0
-ensure_tree_sitter_ready "$_ETSR_DIR/case2" _fake_regen_heals 2>/dev/null || _ETSR_RC2=$?
-_ETSR_READY2="$_TS_READY"
+# c2: zero-byte parser.c (a killed generate's corruption class) -> not ready,
+# and the gate leaves src/ exactly as it found it.
+_RLPO_ROOT2="$_RLPO_DIR/c2"
+assert "require_lane_preflight_outputs c2: zero_byte_parser + present fixture built by the real scripts" \
+    _make_lane_fixture_root "$_RLPO_ROOT2" zero_byte_parser present
+_RLPO_BEFORE2="$(_tree_digest "$_RLPO_ROOT2/tree-sitter-reify/src")"
+_LANE_READY=""
+_RLPO_ERR2="$_RLPO_DIR/err2.txt"
+_RLPO_RC2=0
+PATH="$_RLPO_ROOT2/stub-bin:$PATH" _run_capturing "$_RLPO_ERR2" require_lane_preflight_outputs "$_RLPO_ROOT2" || _RLPO_RC2=$?
+_RLPO_READY2="${_LANE_READY:-}"
+_RLPO_AFTER2="$(_tree_digest "$_RLPO_ROOT2/tree-sitter-reify/src")"
+assert "require_lane_preflight_outputs: zero-byte parser.c -> _LANE_READY=0 (got '${_RLPO_READY2}')" \
+    test "$_RLPO_READY2" = "0"
+assert "require_lane_preflight_outputs: zero-byte parser.c -> rc non-zero (got ${_RLPO_RC2})" \
+    test "$_RLPO_RC2" -ne 0
+assert "require_lane_preflight_outputs: zero-byte parser.c -> its diagnostic names tree-sitter-generate.sh" \
+    _rlpo_diag_names "$_RLPO_ERR2" "tree-sitter-generate.sh"
+assert "require_lane_preflight_outputs: zero-byte parser.c -> tree-sitter-reify/src/ unchanged (no regeneration)" \
+    test "$_RLPO_BEFORE2" = "$_RLPO_AFTER2"
 
-assert "ensure_tree_sitter_ready: unhealthy dir + healing regen -> _TS_READY=1 (got '${_ETSR_READY2}')" \
-    test "$_ETSR_READY2" = "1"
-assert "ensure_tree_sitter_ready: unhealthy dir + healing regen -> rc 0 (got ${_ETSR_RC2})" \
-    test "$_ETSR_RC2" -eq 0
+# c3: a missing output -> not ready, and the gate does not recreate it.
+_RLPO_ROOT3="$_RLPO_DIR/c3"
+assert "require_lane_preflight_outputs c3: missing_output + present fixture built by the real scripts" \
+    _make_lane_fixture_root "$_RLPO_ROOT3" missing_output present
+_LANE_READY=""
+_RLPO_RC3=0
+PATH="$_RLPO_ROOT3/stub-bin:$PATH" require_lane_preflight_outputs "$_RLPO_ROOT3" 2>/dev/null || _RLPO_RC3=$?
+_RLPO_READY3="${_LANE_READY:-}"
+assert "require_lane_preflight_outputs: missing node-types.json -> _LANE_READY=0 (got '${_RLPO_READY3}')" \
+    test "$_RLPO_READY3" = "0"
+assert "require_lane_preflight_outputs: missing node-types.json -> rc non-zero (got ${_RLPO_RC3})" \
+    test "$_RLPO_RC3" -ne 0
+assert "require_lane_preflight_outputs: missing node-types.json -> still absent afterwards (no regeneration)" \
+    test ! -e "$_RLPO_ROOT3/tree-sitter-reify/src/node-types.json"
 
-# Case 3: unhealthy root + a fake regenerator that FAILS to heal.
-assert "ensure_tree_sitter_ready case3: missing_output fixture built by the real tree-sitter-generate.sh" \
-    _make_ts_fixture_root "$_ETSR_DIR/case3" missing_output
-_fake_regen_noop() { return 0; }
-_TS_READY=""
-_ETSR_ERR3="$_ETSR_DIR/err3.txt"
-_ETSR_RC3=0
-_run_capturing "$_ETSR_ERR3" ensure_tree_sitter_ready "$_ETSR_DIR/case3" _fake_regen_noop || _ETSR_RC3=$?
-_ETSR_READY3="$_TS_READY"
-
-assert "ensure_tree_sitter_ready: unhealthy dir + non-healing regen -> _TS_READY=0 (got '${_ETSR_READY3}')" \
-    test "$_ETSR_READY3" = "0"
-assert "ensure_tree_sitter_ready: unhealthy dir + non-healing regen -> rc non-zero (got ${_ETSR_RC3})" \
-    test "$_ETSR_RC3" -ne 0
-assert "ensure_tree_sitter_ready: non-healing case emits a non-empty diagnostic naming tree-sitter" \
-    bash -c '[ -s "$1" ] && grep -qi "tree-sitter" "$1"' _ "$_ETSR_ERR3"
-
-# Case 4: the S18 λ signal. parser.c is non-empty and the grammar unchanged,
-# but parser.c carries bytes its attestation does not vouch for. The deleted
+# c4: the S18 λ signal. parser.c is non-empty and the grammar unchanged, but
+# parser.c carries bytes its attestation does not vouch for. The deleted
 # three-check copy of the predicate (outputs non-empty + grammar hash match)
-# read this root as READY; --check reads it stale, so the gate must too.
-assert "ensure_tree_sitter_ready case4: unattested_parser fixture built by the real tree-sitter-generate.sh" \
-    _make_ts_fixture_root "$_ETSR_DIR/case4" unattested_parser
-_TS_READY=""
-_ETSR_RC4=0
-ensure_tree_sitter_ready "$_ETSR_DIR/case4" _fake_regen_noop 2>/dev/null || _ETSR_RC4=$?
-_ETSR_READY4="$_TS_READY"
+# read this root as ready; --check reads it stale, so the gate must too.
+_RLPO_ROOT4="$_RLPO_DIR/c4"
+assert "require_lane_preflight_outputs c4: unattested_parser + present fixture built by the real scripts" \
+    _make_lane_fixture_root "$_RLPO_ROOT4" unattested_parser present
+_LANE_READY=""
+_RLPO_RC4=0
+PATH="$_RLPO_ROOT4/stub-bin:$PATH" require_lane_preflight_outputs "$_RLPO_ROOT4" 2>/dev/null || _RLPO_RC4=$?
+_RLPO_READY4="${_LANE_READY:-}"
+assert "require_lane_preflight_outputs: unattested parser.c (S18 λ signal, read ready by the old copy) -> _LANE_READY=0 (got '${_RLPO_READY4}')" \
+    test "$_RLPO_READY4" = "0"
+assert "require_lane_preflight_outputs: unattested parser.c -> rc non-zero (got ${_RLPO_RC4})" \
+    test "$_RLPO_RC4" -ne 0
 
-assert "ensure_tree_sitter_ready: unattested parser.c (S18 λ signal, read ready by the old copy) + non-healing regen -> _TS_READY=0 (got '${_ETSR_READY4}')" \
-    test "$_ETSR_READY4" = "0"
-assert "ensure_tree_sitter_ready: unattested parser.c + non-healing regen -> rc non-zero (got ${_ETSR_RC4})" \
-    test "$_ETSR_RC4" -ne 0
+# c5: healthy tree-sitter outputs but no GUI sidecar -> not ready, and the
+# gate does not create the sidecar.
+_RLPO_ROOT5="$_RLPO_DIR/c5"
+assert "require_lane_preflight_outputs c5: healthy + absent fixture built by the real scripts" \
+    _make_lane_fixture_root "$_RLPO_ROOT5" healthy absent
+_LANE_READY=""
+_RLPO_ERR5="$_RLPO_DIR/err5.txt"
+_RLPO_RC5=0
+PATH="$_RLPO_ROOT5/stub-bin:$PATH" _run_capturing "$_RLPO_ERR5" require_lane_preflight_outputs "$_RLPO_ROOT5" || _RLPO_RC5=$?
+_RLPO_READY5="${_LANE_READY:-}"
+assert "require_lane_preflight_outputs: absent sidecar -> _LANE_READY=0 (got '${_RLPO_READY5}')" \
+    test "$_RLPO_READY5" = "0"
+assert "require_lane_preflight_outputs: absent sidecar -> rc non-zero (got ${_RLPO_RC5})" \
+    test "$_RLPO_RC5" -ne 0
+assert "require_lane_preflight_outputs: absent sidecar -> its diagnostic names ensure-gui-sidecar-placeholder.sh" \
+    _rlpo_diag_names "$_RLPO_ERR5" "ensure-gui-sidecar-placeholder.sh"
+assert "require_lane_preflight_outputs: absent sidecar -> gui/ still absent afterwards (no placeholder made)" \
+    test ! -e "$_RLPO_ROOT5/gui"
 
 # ===========================================================================
 # _assert_serialized_events unit tests (Part E helper, task 5144 F2)
@@ -1141,43 +1190,64 @@ assert "_dump_captured_stderr: missing errfile -> output has a '(no stderr captu
     bash -c 'grep -qi "no stderr captured" "$1"' _ "$_DCS_OUT3"
 
 # ===========================================================================
-# Suite-start tree-sitter readiness gate (task 5144 F1)
+# apply_hermetic_env lane-isolation exports
 # ===========================================================================
-# ONE-TIME real regeneration/readiness check, before ANY execute-mode section
-# runs a nested verify.sh. This is the structural fix for the tree-sitter
-# prerequisite cascade (task 5144 cause 1): the OLD per-section real
-# pre-generation inside make_stub_bin was the load-fragile step — an
-# interrupted real-tree-sitter run under load left partial/corrupt outputs
-# (via tree-sitter-generate.sh's own _cleanup_partial_outputs), and the NEXT
-# section's nested verify then failed its own tree-sitter post-check,
-# cascading through B/C/F. Doing readiness ONCE here makes every nested
-# verify.sh deterministically hit the "up to date" fast-path (no regen -> no
-# corruption -> no cascade). Execute-mode sections (A/B/C/F1) below gate on
-# _TS_READY and fail loudly+cleanly instead of cascading cryptically when
-# tree-sitter could not be readied.
-#
-# Hard prerequisite (reviewer follow-up, task 5144): _ts_real_regenerate can
-# only ready tree-sitter-reify/src/ if the real tree-sitter CLI is on PATH
-# (or under ~/.cargo/bin — see its PATH prepend above). That CLI is installed
-# by scripts/setup-dev.sh ("---------- tree-sitter-cli ----------": `cargo
-# install tree-sitter-cli --locked`), which every dev/CI environment running
-# this suite is expected to have run — so its absence is an environment-
-# provisioning gap, not something this suite can route around. test_helpers.sh
-# (out of this task's scope) has only PASS/FAIL counters, no distinct SKIP
-# bucket, so a CLI-absent run necessarily reports as a FAIL — the
-# "Section X SKIPPED: tree-sitter artifacts not ready" wording in the asserts
-# below (and the WARNING line right here) is what distinguishes that failure
-# signature from a genuine semaphore regression: grep this file's own log
-# output for "ts-ready" or "SKIPPED: tree-sitter" before suspecting the
-# semaphore mechanism itself.
+# The nested verify.sh runs must not write the lane's merge-role attempt stamp
+# (target/reify-verify-attempt.json) or the ledger tool's
+# scripts/**/__pycache__. Only an EXPORTED value reaches a nested verify, so a
+# GRANDCHILD `bash -c` reads each knob after apply_hermetic_env ran in a
+# subshell that first dropped any ambient value. Spawns no verify.sh.
 echo ""
-echo "--- Tree-sitter readiness (suite start, task 5144 F1) ---"
-_TS_READY=0
-ensure_tree_sitter_ready || true
-if [ "$_TS_READY" = "1" ]; then
-    echo "  [ts-ready] tree-sitter artifacts ready — execute-mode sections will run" >&2
+echo "--- apply_hermetic_env lane-isolation exports ---"
+
+_HE_DIR="$(mktemp -d)"
+_TMPDIRS+=("$_HE_DIR")
+mkdir -p "$_HE_DIR/run/stubs"
+
+# _path_is_under <path> <dir/>: 0 iff <path> starts with <dir/>.
+_path_is_under() {
+    case "$1" in
+        "$2"*) return 0 ;;
+    esac
+    return 1
+}
+
+_HE_OUT="$(
+    unset REIFY_VERIFY_ATTEMPT_SIDECAR PYTHONDONTWRITEBYTECODE
+    apply_hermetic_env "$_HE_DIR/run/stubs" "$_HE_DIR/run/sem.lock" 1
+    bash -c 'printf "%s\n%s\n" "${REIFY_VERIFY_ATTEMPT_SIDECAR:-__UNSET__}" "${PYTHONDONTWRITEBYTECODE:-__UNSET__}"'
+)"
+_HE_SIDECAR="$(sed -n 1p <<<"$_HE_OUT")"
+_HE_NO_BYTECODE="$(sed -n 2p <<<"$_HE_OUT")"
+
+assert "apply_hermetic_env: exports REIFY_VERIFY_ATTEMPT_SIDECAR under the run's own dir (got '${_HE_SIDECAR}')" \
+    _path_is_under "$_HE_SIDECAR" "$_HE_DIR/run/"
+assert "apply_hermetic_env: the exported attempt sidecar is not under the lane's target/ (got '${_HE_SIDECAR}')" \
+    bash -c 'case "$1" in "$2"*) exit 1 ;; esac' _ "$_HE_SIDECAR" "$REPO_ROOT/target"
+assert "apply_hermetic_env: exports PYTHONDONTWRITEBYTECODE=1 (got '${_HE_NO_BYTECODE}')" \
+    test "$_HE_NO_BYTECODE" = "1"
+
+# ===========================================================================
+# Suite-start lane readiness gate
+# ===========================================================================
+# Checked ONCE, read-only, before ANY execute-mode section runs a nested
+# verify.sh: those runs read the lane's generated tree-sitter-reify/src/ (and
+# must hit tree-sitter-generate.sh's up-to-date fast path, which needs no
+# CLI) and the GUI sidecar placeholder the gui-feature pass builds against.
+# Inside the verify gate both already exist: every verify plan that runs an
+# infra member makes them first, in scripts/reify_verify/build.py
+# STATIC_GATES. Sections A/B/C/F1/H gate on _LANE_READY; on a lane
+# that is not ready each FAILs loudly through its SKIPPED assert instead of
+# cascading. Grep this suite's log for "lane-ready" or "SKIPPED: the lane's
+# preflight" before suspecting the semaphore mechanism itself.
+echo ""
+echo "--- Lane preflight outputs (suite start) ---"
+_LANE_READY=0
+require_lane_preflight_outputs "$REPO_ROOT" || true
+if [ "$_LANE_READY" = "1" ]; then
+    echo "  [lane-ready] lane preflight outputs ready — execute-mode sections will run" >&2
 else
-    echo "  [ts-ready] WARNING: tree-sitter artifacts NOT ready (environment-provisioning gap, e.g. missing tree-sitter CLI — see scripts/setup-dev.sh — not a semaphore regression) — execute-mode sections (A/B/C/F1) will FAIL loudly instead of cascading" >&2
+    echo "  [lane-ready] WARNING: lane preflight outputs NOT ready — run scripts/tree-sitter-generate.sh and scripts/ensure-gui-sidecar-placeholder.sh in this lane, then re-run; execute-mode sections (A/B/C/F1/H) will FAIL loudly instead of cascading (not a semaphore regression)" >&2
 fi
 
 # ===========================================================================
@@ -1199,7 +1269,7 @@ RC1=0
 RC2=0
 MS=0
 A_EVENTLOG=""
-if [ "$_TS_READY" = "1" ]; then
+if [ "$_LANE_READY" = "1" ]; then
     drive_two_concurrent_task_runs
     # Both runs must have exited 0: a run that errors mid-slot-hold could still
     # consume ~2s and satisfy the timing lower bound, producing a false green.
@@ -1234,7 +1304,7 @@ if [ "$_TS_READY" = "1" ]; then
     assert "Section A causal: events serialized (2 ACQUIRE + 2 RELEASE, max(ACQUIRE_ts) >= min(RELEASE_ts); acq=${A_ACQ_COUNT} rel=${A_REL_COUNT} max_acq=${A_MAX_ACQ} min_rel=${A_MIN_REL})" \
         _assert_serialized_events "$A_ACQ_COUNT" "$A_REL_COUNT" "$A_MAX_ACQ" "$A_MIN_REL"
 else
-    assert "Section A SKIPPED: tree-sitter artifacts not ready — cannot run execute-mode e2e sections (see readiness diagnostic above)" \
+    assert "Section A SKIPPED: the lane's preflight outputs are not ready — cannot run execute-mode e2e sections (see the [lane-ready] diagnostic above)" \
         false
 fi
 
@@ -1243,10 +1313,12 @@ fi
 # DF_VERIFY_ROLE=merge verify.sh run with REIFY_TEST_SEMAPHORE_WAIT=MERGE_WAIT (so a
 # non-exempt run would block, not exit-75 quickly).  Sets MERGE_RC, MERGE_S, MERGE_ERR.
 # Mirrors test_occt_flock_gate.sh Test 14: `( flock -x 9; sleep N ) 9>>"${LOCK}.slot-1" &`.
+# Also sets B_RUN_ROOT, the run's own mktemp root.
 run_merge_while_task_slot_held() {
     local _tmpdir _stubdir _lock
     _tmpdir="$(mktemp -d)"
     _TMPDIRS+=("$_tmpdir")
+    B_RUN_ROOT="$_tmpdir"  # global: Section B's lane-isolation assert searches it
     _stubdir="$_tmpdir/stubs"
     _lock="$_tmpdir/sem.lock"
     mkdir -p "$_stubdir"
@@ -1296,6 +1368,24 @@ run_merge_while_task_slot_held() {
     rm -f "${_lock}.slot-1"
 }
 
+# _count_attempt_stamps <root> <want>
+# 0 iff exactly <want> files under <root> have a name containing
+# `verify-attempt`, and each is non-empty and carries "tree_oid".
+_count_attempt_stamps() {
+    local _root="$1" _want="$2" _f _n=0
+    while IFS= read -r -d '' _f; do
+        _n=$((_n + 1))
+        if [ ! -s "$_f" ] || ! grep -qF '"tree_oid"' "$_f"; then
+            echo "attempt stamp '$_f' is empty or carries no \"tree_oid\"" >&2
+            return 1
+        fi
+    done < <(find "$_root" -type f -name '*verify-attempt*' -print0)
+    if [ "$_n" -ne "$_want" ]; then
+        echo "expected $_want attempt stamp(s) under '$_root', found $_n" >&2
+        return 1
+    fi
+}
+
 # ===========================================================================
 # Section B: merge exemption (execute mode)
 # ===========================================================================
@@ -1311,7 +1401,7 @@ MERGE_S=0
 MERGE_ERR=""
 HOLD_S=6         # fixed: long enough that a non-exempt run would block
 MERGE_WAIT=30    # fixed: WAIT > HOLD_S so a blocked run stays blocked, not exit-75
-if [ "$_TS_READY" = "1" ]; then
+if [ "$_LANE_READY" = "1" ]; then
     run_merge_while_task_slot_held
     assert "merge-role verify.sh test proceeds while task slot is held (exit 0, got ${MERGE_RC})" \
         test "$MERGE_RC" -eq 0
@@ -1327,8 +1417,18 @@ if [ "$_TS_READY" = "1" ]; then
     # RED when DF_VERIFY_ROLE=task (bypass marker absent → grep fails).
     assert "Section B structural: stderr contains merge-bypass marker (lib_test_semaphore.sh: bypass (role=merge))" \
         grep -qF 'lib_test_semaphore.sh: bypass (role=merge)' "$MERGE_ERR"
+    # --- Section B lane isolation: the merge-role attempt stamp stays in the run ---
+    # The planner writes the stamp only when the cwd has a target/ directory,
+    # so with no lane target/ none may exist at all.
+    if [ -d "$REPO_ROOT/target" ]; then
+        assert "Section B lane isolation: the merge-role run's attempt stamp landed under its own temp root" \
+            _count_attempt_stamps "$B_RUN_ROOT" 1
+    else
+        assert "Section B lane isolation: no lane target/, so the merge-role run wrote no attempt stamp" \
+            _count_attempt_stamps "$B_RUN_ROOT" 0
+    fi
 else
-    assert "Section B SKIPPED: tree-sitter artifacts not ready — cannot run execute-mode e2e sections (see readiness diagnostic above)" \
+    assert "Section B SKIPPED: the lane's preflight outputs are not ready — cannot run execute-mode e2e sections (see the [lane-ready] diagnostic above)" \
         false
 fi
 
@@ -1397,7 +1497,7 @@ echo "--- Section C: exit-75 propagation (execute mode) ---"
 C_RC=0
 C_S=0
 C_ERR=""
-if [ "$_TS_READY" = "1" ]; then
+if [ "$_LANE_READY" = "1" ]; then
     run_task_with_slot_held
     assert "verify.sh exits 75 (EX_TEMPFAIL) on acquisition deadline (got ${C_RC})" \
         test "$C_RC" -eq 75
@@ -1409,7 +1509,7 @@ if [ "$_TS_READY" = "1" ]; then
     assert "stderr shows exit-75 propagated THROUGH verify.sh (verify.sh: FAILED (exit 75): ...)" \
         grep -qE 'verify\.sh: FAILED \(exit 75\): test-run semaphore acquire' "$C_ERR"
 else
-    assert "Section C SKIPPED: tree-sitter artifacts not ready — cannot run execute-mode e2e sections (see readiness diagnostic above)" \
+    assert "Section C SKIPPED: the lane's preflight outputs are not ready — cannot run execute-mode e2e sections (see the [lane-ready] diagnostic above)" \
         false
 fi
 
@@ -1611,7 +1711,7 @@ run_unlimited_wait_with_slot_held() {
 
 F_RC=0
 F_ERR=""
-if [ "$_TS_READY" = "1" ]; then
+if [ "$_LANE_READY" = "1" ]; then
     run_unlimited_wait_with_slot_held
     assert "F1: unlimited-wait verify.sh exits 0 when slot eventually freed (got ${F_RC})" \
         test "$F_RC" -eq 0
@@ -1627,7 +1727,7 @@ if [ "$_TS_READY" = "1" ]; then
     assert_marker "F1: F_ERR captured the CLOCK_START marker (reason=test_slot_starvation)" \
         "$F_ERR" '@@REIFY_CLOCK_START@@ reason=test_slot_starvation'
 else
-    assert "Section F1 SKIPPED: tree-sitter artifacts not ready — cannot run execute-mode e2e sections (see readiness diagnostic above)" \
+    assert "Section F1 SKIPPED: the lane's preflight outputs are not ready — cannot run execute-mode e2e sections (see the [lane-ready] diagnostic above)" \
         false
 fi
 
@@ -2102,7 +2202,7 @@ H_RC=0
 H_ERR=""
 H_EVENTLOG=""
 H_LEDGER=""
-if [ "$_TS_READY" = "1" ]; then
+if [ "$_LANE_READY" = "1" ]; then
     run_background_verify_check_no_bypass
     assert "background-role verify.sh test succeeds with a free slot (exit 0, got ${H_RC})" \
         test "$H_RC" -eq 0
@@ -2124,7 +2224,7 @@ if [ "$_TS_READY" = "1" ]; then
     assert "Section H ledger isolation: background verdict went to the scratch ledger (records=${H_LEDGER_COUNT:-0}, want 1)" \
         test "${H_LEDGER_COUNT:-0}" -eq 1
 else
-    assert "Section H SKIPPED: tree-sitter artifacts not ready — cannot run execute-mode e2e sections (see readiness diagnostic above)" \
+    assert "Section H SKIPPED: the lane's preflight outputs are not ready — cannot run execute-mode e2e sections (see the [lane-ready] diagnostic above)" \
         false
 fi
 

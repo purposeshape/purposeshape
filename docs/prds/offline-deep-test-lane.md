@@ -535,7 +535,10 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   Each took 0.8 to 2.4 CPU-seconds and at most 9.4s of wall time (`through_an_argument_down_to_a_member`),
   11.5 CPU-seconds together, against 720s. A test's cost is one fresh host per combination of its
   designs' values, so it grows with the families and with `Design::widened`; if one comes near the
-  floor, narrow `widened` or split the family, and do not raise the ceiling. Per-test times:
+  floor, narrow `widened` or split the family, and do not raise the ceiling. Task 13060 added a
+  sixth design to the `ties` family, which `what_ties_unknowns` walks over six values of one `Int`;
+  the eight together then ran in 8.7s of wall time in the dev profile on 2026-12-26, as the test
+  harness counts it, and have no new release measurement. Per-test times:
   "Run it" in `.claude/skills/counts-pass-against-trials/SKILL.md`.
 
   The wider walk of the flat-problem check, `flat_problem`'s `wider::*` (the heavy filterset's
@@ -566,15 +569,20 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   105, so the nearest three are unchanged. Task 13048 added a tenth case to the `ranks` family;
   `ranks` alone then took 24.3 CPU-seconds and 49.2s of wall time in release on 2026-12-26,
   through cargo, the build not included, at a loadavg1 of about 98, so the nearest three are
-  still unchanged. A test walks its cases as written under every order of
+  still unchanged. Task 13060 added a sixth case to the `default` family's `bounds`, and a 37th
+  design to the counts-pass check's families, which `the_sibling_s_designs` walks;
+  `the_default_bounds` alone then took 14.3 CPU-seconds and 14.4s of wall time, and
+  `the_sibling_s_designs` alone 10.8 CPU-seconds and 10.9s, in release on 2026-12-26, through
+  cargo, the build not included, at a loadavg1 of about 25 and 23 (24.9 and 19.2 CPU-seconds in a
+  first run on a busier host), so the nearest three are still unchanged. A test walks its cases as written under every order of
   candidates and of requests (past a bound, the gate's orders of candidates), then with every list
   widened under the gate's orders, so its cost grows with the number of cases, of unknowns in a
   design and of values in a list; if one comes near the floor, walk its family in more groups of
   cases, as the nesting and default families are walked, or narrow the widening, and do not raise
-  the ceiling. The binary's six other ignored tests, `disputed::*`, are ignored for tasks 13047 and
-  13060 and for gate 11844, and are outside the atom, so the lane does not run them (task 13046
-  released an eighth into the gate's `shows_nothing` family, and task 13048 a seventh into the
-  gate's `ranks` family).
+  the ceiling. The binary's five other ignored tests, `disputed::*`, are ignored for task 13047 and
+  for gate 11844, and are outside the atom, so the lane does not run them (task 13046 released an
+  eighth into the gate's `shows_nothing` family, task 13048 a seventh into the gate's `ranks`
+  family, and task 13060 a sixth into the gate's `default` family).
   Per-test times: "Run it" in `.claude/skills/solve-answers-true/SKILL.md`.
 
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised

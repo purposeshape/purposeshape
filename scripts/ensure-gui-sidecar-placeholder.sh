@@ -4,6 +4,8 @@
 #
 # Usage:
 #   ./scripts/ensure-gui-sidecar-placeholder.sh [repo_root]
+#   ./scripts/ensure-gui-sidecar-placeholder.sh --check [repo_root]
+#       read-only: exit 0 iff the sidecar exists, else exit 1; writes nothing
 #
 #   repo_root  Optional path to the repository root.
 #              Default: two levels above this script's own location
@@ -35,14 +37,29 @@ set -euo pipefail
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [ $# -gt 1 ]; then
-    echo "Usage: $(basename "$0") [repo_root]" >&2
+_usage() {
+    echo "Usage: $(basename "$0") [--check] [repo_root]" >&2
+    echo "  --check    Read-only: exit 0 iff the sidecar exists, else exit 1" >&2
     echo "  repo_root  Optional path to the repository root (default: auto-detected)" >&2
-    exit 1
-fi
+    exit 2
+}
 
-if [ $# -eq 1 ]; then
-    ROOT="$(cd "$1" && pwd)"
+CHECK=false
+if [ "${1:-}" = "--check" ]; then
+    CHECK=true
+    shift
+fi
+_ROOT_ARG=""
+for _arg in "$@"; do
+    case "$_arg" in
+        -*) _usage ;;
+    esac
+    [ -z "$_ROOT_ARG" ] || _usage
+    _ROOT_ARG="$_arg"
+done
+
+if [ -n "$_ROOT_ARG" ]; then
+    ROOT="$(cd "$_ROOT_ARG" && pwd)"
 else
     # Default: parent of the scripts/ directory.
     ROOT="$(cd "$_SCRIPT_DIR/.." && pwd)"
@@ -70,6 +87,12 @@ fi
 
 SIDECAR_DIR="$ROOT/gui/src-tauri/sidecar"
 SIDECAR="$SIDECAR_DIR/reify-sidecar-$TRIPLE"
+
+if [ "$CHECK" = true ]; then
+    [ -e "$SIDECAR" ] && exit 0
+    echo "ensure-gui-sidecar-placeholder: sidecar missing at '$SIDECAR'; run scripts/ensure-gui-sidecar-placeholder.sh to create it" >&2
+    exit 1
+fi
 
 if [ -e "$SIDECAR" ]; then
     echo "ensure-gui-sidecar-placeholder: sidecar already exists at '$SIDECAR', skipping" >&2

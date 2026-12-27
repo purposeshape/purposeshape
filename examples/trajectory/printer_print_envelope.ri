@@ -24,9 +24,13 @@ import std.trajectory
 // "Runs end-to-end" at ρ means:
 //   (a) Compiles with ZERO Error diagnostics under the examples_smoke gate;
 //   (b) The e2e gate (printer_print_envelope_e2e.rs) registers compute fns,
-//       evaluates, reads peak_unshaped/peak_impulse/peak_tots/budget cells, and
-//       asserts they are finite and non-negative (so the budget comparison is
-//       computable).
+//       evaluates, and pins that simulate_trajectory and the TOTS arm of
+//       input_shape REFUSE this file's modal result with the coded
+//       ModalParticipationMismatch Error. A real ModalResult mode carries one
+//       Vector3 per FE node, while the simulator needs one joint-participation
+//       entry per mechanism DOF, and no node↔joint mapping exists yet. Until
+//       one does, the three tracks are refused and the peak_* cells carry no
+//       measured deviation.
 //
 // ── numeric posture ──────────────────────────────────────────────────────────────
 // NO magic numeric threshold is asserted at the .ri layer.  The budget decision
@@ -161,6 +165,9 @@ structure def PrinterPrintEnvelope {
     // ── (d) TOTS-optimal path (TOTSShaper, modes from real gantry modal) ──────────
     //
     // TOTSShaper.modes : List<Mode> is wired from modal.modes — exact type match.
+    // The TOTS arm of input_shape REFUSES these modes (ModalParticipationMismatch):
+    // each mode's shape is per FE node, not one entry per mechanism DOF, and no
+    // node↔joint participation mapping exists yet.
     // max_force is the dimensioned Scalar<Force> literal 1000N (task 5758 / PRD
     // docs/prds/v0_6/dimensioned-construction-strictness.md §11 β). `joint` stays
     // bare: `param joint : Real` is a dimensionless joint INDEX.
@@ -206,6 +213,9 @@ structure def PrinterPrintEnvelope {
     // print_path is a concrete PiecewisePolynomialProfile passed DIRECTLY to the
     //   p : Profile trait param; shaped_impulse / shaped_tots are already Profile
     //   (returned by input_shape), so all three feed simulate_trajectory directly.
+    // simulate_trajectory REFUSES this per-node ModalResult with
+    //   ModalParticipationMismatch until a node↔joint participation mapping
+    //   exists, so none of the three tracks is simulated yet.
 
     let track_unshaped = simulate_trajectory(print_path, 1.0, modal)
     let track_impulse  = simulate_trajectory(shaped_impulse, 1.0, modal)

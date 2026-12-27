@@ -179,8 +179,11 @@ fn ramp_profile() -> Value {
     pp_profile(vec![waypoint(0.0, &[0.0]), waypoint(1.0, &[1.0])])
 }
 
-/// A single-mode `Mode` Value (used by TOTSShaper).
-fn mode(freq_hz: f64, zeta: f64, shape: [f64; 3]) -> Value {
+/// A single-mode `Mode` Value (used by TOTSShaper) whose `shape` is the
+/// one-entry joint participation `[[participation]]`: the simulator requires
+/// one entry per mechanism DOF, and the profile's `mechanism` placeholder is
+/// one prismatic-X link.
+fn mode(freq_hz: f64, zeta: f64, participation: f64) -> Value {
     struct_instance(
         "Mode",
         vec![
@@ -188,9 +191,7 @@ fn mode(freq_hz: f64, zeta: f64, shape: [f64; 3]) -> Value {
             ("damping_ratio", Value::Real(zeta)),
             (
                 "shape",
-                Value::List(vec![Value::Vector(
-                    shape.iter().map(|&x| Value::Real(x)).collect(),
-                )]),
+                Value::List(vec![Value::Vector(vec![Value::Real(participation)])]),
             ),
         ],
     )
@@ -224,7 +225,7 @@ fn tots_shaper_of_kind(
             ("tol", Value::Real(1e-6)),
             (
                 "modes",
-                Value::List(vec![mode(10.0, 0.05, [1.0, 0.0, 0.0])]),
+                Value::List(vec![mode(10.0, 0.05, 1.0)]),
             ),
             ("actuator_limits", Value::List(vec![actuator_limit])),
         ],

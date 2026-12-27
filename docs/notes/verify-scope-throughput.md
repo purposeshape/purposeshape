@@ -34,10 +34,10 @@ reflect a real run on this host.
 
 | Shape | Changed file | Override | scope=all | scope=branch |
 |-------|-------------|---------|-----------|--------------|
-| (a) docs-only | `docs/note.md` | — | 28 | 0 |
-| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 28 | 25 |
-| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 28 | 25 |
-| (d) gui-only | `gui/src/editor/foo.ts` | — | 28 | 3 |
+| (a) docs-only | `docs/note.md` | — | 29 | 0 |
+| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 29 | 26 |
+| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 29 | 26 |
+| (d) gui-only | `gui/src/editor/foo.ts` | — | 29 | 3 |
 
 Machine-parseable sentinel block for `tests/infra/test_verify_throughput.sh`'s
 drift guard.  Update by re-running the regeneration commands in the section
@@ -46,10 +46,10 @@ below and replacing the counts; then re-run the test to confirm it passes.
 <!-- THROUGHPUT-COUNTS:BEGIN -->
 | shape | all | branch |
 |-------|-----|--------|
-| docs-only  | 28 |  0 |
-| reify-doc  | 28 | 26 |
-| reify-eval | 28 | 26 |
-| gui-only   | 28 |  3 |
+| docs-only  | 29 |  0 |
+| reify-doc  | 29 | 27 |
+| reify-eval | 29 | 27 |
+| gui-only   | 29 |  3 |
 <!-- THROUGHPUT-COUNTS:END -->
 
 _Counts bumped 2026-06-25 (task 4839): `add_test_passes()` emitted one
@@ -348,17 +348,34 @@ stays 3, because neither has a test region. Re-measured with
 `note(22) == live(28)` for the four `scope=all` cells and `note(22) == live(25)`
 for the two shape (b)/(c) `scope=branch` cells, and nothing else._
 
+_Counts bumped 2026-12-26 (task 12900): `STATIC_GATES` in
+`scripts/reify_verify/build.py` gains the GUI sidecar placeholder step,
+`./scripts/ensure-gui-sidecar-placeholder.sh` (`GUI_CRATE_GUARD.setup`), right
+after `./scripts/tree-sitter-generate.sh`. Every plan that runs an infra step
+then has the placeholder before it. Net change: +1 non-comment plan line in every
+`RUN_RUST=1` plan, which is every `scope=all` plan and the shape (b)/(c)
+`scope=branch` plans, so the four `scope=all` cells move 28 → 29 and the two
+shape (b)/(c) `scope=branch` cells move 25 → 26. docs-only branch stays 0 and
+gui-only branch stays 3, because neither runs the static gates. Re-measured
+with `tests/infra/test_verify_throughput.sh`: before task 12926's bump above
+landed beside it, its failing run reported exactly `note(22) == live(23)` for
+those six cells and nothing else; the two bumps are independent, so the cells
+sum, and on the combined tree it reports `note(29) == live(29)` and
+`note(26) == live(26)`, 54 passed, 0 failed._
+
 _Counts bumped 2026-12-27 (task 13055): `scripts/reify_verify/selection.py`
 selects `tests/infra/test_reify_audit_pdrop.sh` as a selective-infra leaf under
 `scope=branch` whenever the merge-base diff touches a PDROP input. One such input
 is a production `.rs` under `crates/<crate>/src/` outside reify-audit and the
 test paths (`declaration_scope.rs::in_scope`). Shapes (b) and (c) change
 `crates/<c>/src/lib.rs`, which is one, so their `scope=branch` cells move
-25 → 26. `scope=all` is unchanged (the selector is branch-only; run_all.sh owns
+26 → 27 on top of task 12900's bump below. `scope=all` is unchanged (the selector is branch-only; run_all.sh owns
 the file there), and so are docs-only (0) and gui-only (3), which touch no PDROP
 input. Re-measured with `tests/infra/test_verify_throughput.sh`, whose failing
 run reported exactly `note(25) == live(26)` for those two cells and nothing
-else._
+else before task 12900's bump landed beside it; the two bumps are independent,
+so the cells sum, and on the combined tree it reports `note(27) == live(27)`
+for those two cells, 54 passed, 0 failed._
 
 ## Heavy-Work Narrowed Markers
 
