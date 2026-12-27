@@ -32,9 +32,10 @@ from pathlib import Path
 from types import MappingProxyType
 
 from reify_verify import attestation, bashcall, childproc, knobs
-from reify_verify.bashcall import BashCall, SourcedFile
+from reify_verify.bashcall import SourcedFile
 from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import ERROR, WARNING
+from reify_verify.passfacts import LOADER_CLASS, LOADER_DIRS  # one home: the launch's loader_path fact reads it too
 from reify_verify.plan import (
     JOBSERVER_VAR,
     CargoEnvMissing,
@@ -47,8 +48,6 @@ from reify_verify.plan import (
 from reify_verify.policy import Role, RolePolicy, jobserver_fifo
 
 CARGO_ENV = SourcedFile(".cargo/env")
-LOADER_DIRS = BashCall("scripts/lib_native_ld_path.sh", "native_ld_path_dirs")
-LOADER_CLASS = "cargo-target"
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 PROC = Path("/proc")
 UNKNOWN_BOOT = "-"

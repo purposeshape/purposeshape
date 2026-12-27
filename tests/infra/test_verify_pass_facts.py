@@ -9,7 +9,8 @@ Each case builds a checkout in a tempdir: .cargo/config.toml naming one
 static library in a stub lib dir, .cargo/run-with-occt.sh, a copy of the real
 scripts/lib_native_ld_path.sh, and environment.linux-64.lock. Stub
 executables first on PATH stand in for rustc, c++, cc, ld and cargo-nextest;
-each prints a version and records its argv and cwd.
+each prints a version and records its argv and cwd, with shell builtins only,
+so a case can narrow PATH to the stub dir alone.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_pass_facts.sh.
@@ -41,7 +42,7 @@ STUB = """#!/bin/sh
 printf '%s\\n' "$PWD" >> "$STUB_LOG/{name}.cwd"
 printf '%s\\n' "$*" >> "$STUB_LOG/{name}.argv"
 [ -e "$STUB_LOG/{name}.fail" ] && exit 3
-cat "$STUB_LOG/{name}.version"
+while IFS= read -r line; do printf '%s\\n' "$line"; done < "$STUB_LOG/{name}.version"
 """
 
 
@@ -193,17 +194,24 @@ class TestPassFacts(PassFactsCase):
         self.assertTrue(all(isinstance(value, str) for value in facts.values()))
 
     def test_unstated_names_the_missing_piece(self):
+        def stubs_only():  # the host's own /usr/bin/c++ must not answer
+            return {"PATH": str(self.host.bin)}
+
         cases = {
-            "c++": lambda: (self.host.bin / "c++").unlink(),
-            "rustc": lambda: (self.host.log / "rustc.fail").touch(),
-            "libfoo.a": lambda: (self.host.libs / "libfoo.a").unlink(),
-            "environment.linux-64.lock": lambda: (self.host.root / "environment.linux-64.lock").unlink(),
+            "c++": (lambda: (self.host.bin / "c++").unlink(), stubs_only),
+            "rustc": (lambda: (self.host.log / "rustc.fail").touch(), dict),
+            "libfoo.a": (lambda: (self.host.libs / "libfoo.a").unlink(), dict),
+            "environment.linux-64.lock": (lambda: (self.host.root / "environment.linux-64.lock").unlink(), dict),
         }
-        for name, damage in cases.items():
+        for name, (damage, environ) in cases.items():
             with self.subTest(name):
                 self.setUp()
                 damage()
-                self.unstated(self.facts(), name)
+                self.unstated(self.facts({**self.host.environ, **environ()}), name)
+
+    def test_the_stubs_answer_on_the_stub_path_alone(self):
+        facts = self.stated(self.facts({**self.host.environ, "PATH": str(self.host.bin)}))
+        self.assertEqual(facts["cxx"], "c++ (Stub) 13.3.0")
 
 
 class TestPassLaunch(PassFactsCase):
