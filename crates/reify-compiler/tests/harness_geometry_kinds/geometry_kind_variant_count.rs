@@ -6,15 +6,17 @@
 //! This test compiles as a separate crate — it is a module of the `harness_geometry_kinds`
 //! integration-test binary (C1 layout contract,
 //! docs/contributor/harness-layout-contract.md) — exercising the public API surface exactly as
-//! `reify-eval`, `reify-test-support`, and other downstream
-//! crates do.  A unit test inside `types.rs` would pass even if a `VARIANT_COUNT` were
-//! narrowed to `pub(crate)` by accident; placing it here pins the *external* contract
-//! that crate-external consumers depend on.
+//! a downstream crate would.  A unit test inside `types.rs` would pass even if a
+//! `VARIANT_COUNT` were narrowed to `pub(crate)` by accident; placing it here pins the
+//! *external* visibility contract itself, whether or not a crate-external consumer reads a
+//! given family's const today.
 //!
 //! **Deliberately NOT pinned here: the numeric census.**  A family's variant count is
 //! locked only where a mismatch means something real (a hand-written table has fallen
 //! out of step with its enum):
 //!   * `reify-compiler/src/geometry_modify.rs` — `CASES.len() == ModifyKind::VARIANT_COUNT`
+//!   * `harness_geometry_solver/geometry_traits_sweep_inference_tests.rs` — `ALL_SWEEP_KINDS`
+//!     is typed `[SweepKind; SweepKind::VARIANT_COUNT]`
 //!
 //! Code that needs every variant of a kind enum iterates it through
 //! `strum::IntoEnumIterator` (`SweepKind::iter()`, …) instead of keeping a copy of the
@@ -46,7 +48,7 @@ const _: usize = SurfaceKind::VARIANT_COUNT;
 fn variant_counts_are_publicly_accessible() {
     // Read each constant to exercise the public API at runtime.  We assert only that
     // each is non-zero (sanity), not the exact value — see the module header for why
-    // the numeric census is deliberately pinned at the consumer sites instead.
+    // this file asserts no numeric census.
     assert!(PrimitiveKind::VARIANT_COUNT > 0);
     assert!(BooleanOp::VARIANT_COUNT > 0);
     assert!(TransformKind::VARIANT_COUNT > 0);

@@ -267,7 +267,7 @@ fn drift_report(blocks: &[String]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Primitive family (8 kinds): Box/Cylinder/Sphere/Tube/Cone/Wedge/Torus/HalfSpace
+// Primitive family
 // ---------------------------------------------------------------------------
 
 /// Build a representative `Primitive` op for `k`, supplying each arm's required
@@ -1364,7 +1364,7 @@ fn characterize_primitive_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Boolean family (3 ops): Union/Difference/Intersection
+// Boolean family
 // ---------------------------------------------------------------------------
 
 /// Step handles backing the Boolean `GeomRef::Step(0)`/`Step(1)` operands, so
@@ -1432,8 +1432,7 @@ fn characterize_boolean_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Transform family (7 kinds): Translate/Rotate/Scale/RotateAround/ApplyTransform/
-// AffineApply/ScaleNonUniform
+// Transform family
 // ---------------------------------------------------------------------------
 
 /// Single step handle backing the Transform `target = GeomRef::Step(0)`.
@@ -1617,8 +1616,7 @@ fn characterize_transform_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Modify family (11 kinds): Fillet/Chamfer/ChamferAsymmetric/Shell/Draft/
-// Thicken/ThickenAsymmetric/ZoneSlab/OffsetSolid/OffsetSurface/OffsetCurve
+// Modify family
 // ---------------------------------------------------------------------------
 
 /// Single step handle backing the Modify `target = GeomRef::Step(0)`.
@@ -2443,7 +2441,7 @@ fn characterize_modify_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Pattern family (5 kinds): Linear/Circular/Mirror/Linear2D/Arbitrary
+// Pattern family
 // ---------------------------------------------------------------------------
 
 /// Single step handle backing the Pattern `target = GeomRef::Step(0)`.
@@ -2640,8 +2638,7 @@ fn characterize_pattern_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Sweep family (8 kinds): Loft/Extrude/Revolve/Sweep/ExtrudeSymmetric/
-// SweepGuided/LoftGuided/Pipe
+// Sweep family
 // ---------------------------------------------------------------------------
 
 /// Step handles backing the Sweep profile/path/guide `GeomRef::Step(0..3)`.
@@ -2976,7 +2973,7 @@ fn characterize_sweep_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Curve family (6 kinds): LineSegment/Arc/Helix/InterpCurve/BezierCurve/NurbsCurve
+// Curve family
 // ---------------------------------------------------------------------------
 
 /// Build a representative `Curve` op for `k` (no target / no step handles).
@@ -3179,7 +3176,7 @@ fn characterize_curve_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Profile family (4 kinds): Rectangle/Circle/Polygon/Ellipse
+// Profile family
 // ---------------------------------------------------------------------------
 
 /// Build a representative `Profile` op for `k` (no target / no step handles).
@@ -3488,7 +3485,7 @@ fn characterize_profile_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Surface family (1 kind): NurbsSurface
+// Surface family
 // ---------------------------------------------------------------------------
 
 /// Build a representative `Surface` op for `k` (no kernel step needed).
@@ -3616,7 +3613,7 @@ fn characterize_surface_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Isosurface family (1 kind): marching-cubes extraction from a Voxel grid
+// Isosurface family: marching-cubes extraction from a Voxel grid
 // ---------------------------------------------------------------------------
 
 /// `Isosurface` (task #4999) has no nested "kind" enum — unlike `Surface`
@@ -3683,7 +3680,7 @@ fn characterize_isosurface_family() {
 }
 
 // ---------------------------------------------------------------------------
-// BatchDifference family (1 kind): the `difference` peephole product
+// BatchDifference family: the `difference` peephole product
 // ---------------------------------------------------------------------------
 
 /// `BatchDifference` (task 5317) has no nested "kind" enum, so — like
