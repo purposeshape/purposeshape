@@ -323,6 +323,7 @@ class NextestFlags:
 
 NAME_PROGRAMS = Script("scripts/name-test-programs.py", launcher=Launcher.PYTHON)
 BUILD_PROGRAMS = Script("scripts/build-test-programs.py", launcher=Launcher.PYTHON)
+DESCRIBE_PROGRAMS = Script("scripts/describe-test-programs.py", launcher=Launcher.PYTHON)
 
 
 @dataclass(frozen=True)
@@ -336,6 +337,41 @@ class NameTestPrograms:
     release: bool
     features: tuple[str, ...]
     script: Script = NAME_PROGRAMS
+
+
+@dataclass(frozen=True)
+class DescribeBegin:
+    """`python3 -I -B <script> begin --pass <pass> --programs <files.programs> --document <files.begin_document>
+    --config-file <path>[ --heavy "<heavy term>"][ --run-ignored] -- <selector>[ --release][ --features f]`: a
+    test pass's A8.4 begin document, written from its naming's programs before its build (task 12928). It holds
+    the run's heavy partition and --run-ignored, never its package() terms or retry ids, which the selection
+    hash leaves to the run, so a retry's begin is its first attempt's. The heavy term renders inside
+    DOUBLE_QUOTE, as the run's does. script is the repo script it runs, so the JSON plan shows it."""
+
+    files: PassFiles
+    selector: Selector
+    release: bool
+    features: tuple[str, ...]
+    heavy: HeavyPartition
+    heavy_filter: str
+    run_ignored: bool
+    config_file: str
+    script: Script = DESCRIBE_PROGRAMS
+
+    def __post_init__(self):
+        refuse_unscoped_run_ignored("DescribeBegin", self.heavy is HeavyPartition.ONLY, self.run_ignored)
+        _refuse_quote("DescribeBegin", "heavy_filter", self.heavy_filter, DOUBLE_QUOTE)
+
+
+@dataclass(frozen=True)
+class DescribeOpen:
+    """`python3 -I -B <script> open --begin <files.begin_document> --binaries-metadata <files.binaries>
+    --cargo-metadata <files.cargo_metadata> --tests <files.tests> --document <files.open_document>`: a test
+    pass's A8.4 open document, written from its begin document, its build and its listing before its run
+    (task 12928). It names files only."""
+
+    files: PassFiles
+    script: Script = DESCRIBE_PROGRAMS
 
 
 @dataclass(frozen=True)
@@ -485,6 +521,8 @@ Command = (
     | ArtifactAssertion
     | InfraLeafLoop
     | NameTestPrograms
+    | DescribeBegin
+    | DescribeOpen
     | NextestRun
     | NextestBuild
     | NextestList
@@ -499,7 +537,10 @@ Command = (
 KIND_COMMANDS = MappingProxyType(
     {
         StepKind.CARGO: (Cargo, Guarded, SlotFdClosed),
-        StepKind.TOOL: (Script, Guarded, NodeProject, VitestRecorded, InfraLeafLoop, NameTestPrograms),
+        StepKind.TOOL: (
+            Script, Guarded, NodeProject, VitestRecorded, InfraLeafLoop, NameTestPrograms, DescribeBegin,
+            DescribeOpen,
+        ),
         StepKind.BUILTIN: (ArtifactAssertion, Marker),
         StepKind.MAIN_SHELL: (NodeLaneStart, NodeLaneJoin),
         StepKind.SENTINEL: (SemaphoreAcquire, SemaphoreRelease),

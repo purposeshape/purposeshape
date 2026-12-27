@@ -416,9 +416,20 @@ expect_unscrubbed "$PLAN_DUMP"      'cargo build --release -p reify-cli'   'merg
 expect_unscrubbed "$PLAN_ALL" 'cargo clippy -p reify-gui --features gui' \
     'all+infra / MIXED shell+cargo gui-feature clippy pass, untouched by design'
 # Since task 12926 the gui-feature pass is a build, a listing and a run, each a CARGO line
-# reading its own files under target/reify-verify/debug+gui/; the needle names them all.
-expect_unscrubbed "$PLAN_ALL" 'gui/cargo-metadata.json' \
-    'all+infra / MIXED shell+cargo gui-feature test pass build, listing and run (tasks 5076, 12926), untouched by design'
+# reading its own files under target/reify-verify/debug+gui/. Since task 12928 the pass's
+# describe-open TOOL line names the same cargo-metadata.json, so each CARGO line has a needle
+# of its own that the describe lines cannot match.
+expect_unscrubbed "$PLAN_ALL" 'debug+gui/cargo-metadata.json -- -p reify-gui' \
+    'all+infra / MIXED shell+cargo gui-feature test pass build (tasks 5076, 12926), untouched by design'
+expect_unscrubbed "$PLAN_ALL" 'cargo nextest list --binaries-metadata target/reify-verify/debug+gui/' \
+    'all+infra / MIXED shell+cargo gui-feature test pass listing (tasks 5076, 12926), untouched by design'
+expect_unscrubbed "$PLAN_ALL" 'cargo nextest run --binaries-metadata target/reify-verify/debug+gui/' \
+    'all+infra / MIXED shell+cargo gui-feature test pass run (tasks 5076, 12926), untouched by design'
+# The describe steps around every pass's build (task 12928) are TOOL lines, the gui pass's included.
+expect_scrubbed "$PLAN_ALL" 'describe-test-programs.py begin' 'all+infra / describe begin'
+expect_scrubbed "$PLAN_ALL" 'describe-test-programs.py open'  'all+infra / describe open'
+expect_scrubbed "$PLAN_ALL" 'describe-test-programs.py open --begin target/reify-verify/debug+gui/' \
+    'all+infra / gui-feature describe open'
 
 # The needles above can only catch plan lines they know by name. The
 # exhaustive half is tests/infra/test_verify_plan_structure.py's

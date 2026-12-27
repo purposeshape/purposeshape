@@ -443,7 +443,8 @@ class TestDescribe(unittest.TestCase):
             (HeavyPartition.EXCLUDED, False, "not (H)"), (HeavyPartition.ONLY, True, "(H)"),
         ):
             with self.subTest(heavy=heavy.value):
-                steps = nextest.emit_steps(debug_spec(heavy=heavy, run_ignored=run_ignored), runner)
+                spec = debug_spec(selector=Workspace(), heavy=heavy, run_ignored=run_ignored)
+                steps = nextest.emit_steps(spec, runner)
                 self.assertIn(f'-E "{term}"', render.render_step(find(steps, ("run", "debug"))))
                 self.assertIn(f' --heavy "{term}"', render.render_step(find(steps, ("begin", "debug"))))
 

@@ -32,6 +32,8 @@ from reify_verify.plan import (
     Chain,
     Command,
     ConfirmRecorded,
+    DescribeBegin,
+    DescribeOpen,
     EnvLine,
     Exported,
     Guarded,
@@ -207,6 +209,10 @@ def render_command(command: Command) -> str:
             return _infra_leaf_loop(command)
         case NameTestPrograms():
             return _name_programs(command)
+        case DescribeBegin():
+            return _describe_begin(command)
+        case DescribeOpen():
+            return _describe_open(command)
         case NextestRun():
             return _nextest_run(command)
         case NextestBuild():
@@ -286,6 +292,29 @@ def _name_programs(name: NameTestPrograms) -> str:
     )
 
 
+def _describe_begin(begin: DescribeBegin) -> str:
+    """The describe script's begin: the pass's files and config, the run's heavy term and --run-ignored, then,
+    after `--`, the pass's selection words; never a package() term or a retry id."""
+    files = begin.files
+    heavy = _heavy_term(begin.heavy, begin.heavy_filter)
+    heavy_words = f' --heavy "{heavy}"' if heavy else ""
+    run_ignored = " --run-ignored" if begin.run_ignored else ""
+    return (
+        f"{_launch(begin.script)} begin --pass {files.pass_name.value} --programs {files.programs} "
+        f"--document {files.begin_document} --config-file {begin.config_file}{heavy_words}{run_ignored} "
+        f"-- {_test_target(begin.selector, begin.release, begin.features)}"
+    )
+
+
+def _describe_open(opened: DescribeOpen) -> str:
+    """The describe script's open: the files it reads and the document it writes, nothing else."""
+    files = opened.files
+    return (
+        f"{_launch(opened.script)} open --begin {files.begin_document} {_reuse(files)} --tests {files.tests} "
+        f"--document {files.open_document}"
+    )
+
+
 def _nextest_build(build: NextestBuild) -> str:
     """The build script names its files, then, after `--`, what cargo builds and the config nextest reads."""
     files = build.files
@@ -317,13 +346,19 @@ def _nextest_run(run: NextestRun) -> str:
     )
 
 
+def _heavy_term(heavy: HeavyPartition, heavy_filter: str) -> str | None:
+    """The heavy expression the partition applies, None when it applies none: the one source of the run's
+    heavy conjunct and of the describe begin's --heavy, so the two cannot diverge (task 12928)."""
+    return {
+        HeavyPartition.INCLUDED: None,
+        HeavyPartition.EXCLUDED: f"not ({heavy_filter})",
+        HeavyPartition.ONLY: f"({heavy_filter})",
+    }[heavy]
+
+
 def _filter_terms(flags: NextestFlags) -> tuple[str | None, str | None, str | None]:
     """(the package disjunction, the heavy expression, the retry ids' disjunction), each None when absent."""
-    heavy = {
-        HeavyPartition.INCLUDED: None,
-        HeavyPartition.EXCLUDED: f"not ({flags.heavy_filter})",
-        HeavyPartition.ONLY: f"({flags.heavy_filter})",
-    }[flags.heavy]
+    heavy = _heavy_term(flags.heavy, flags.heavy_filter)
     packages = " | ".join(f"package({name})" for name in flags.packages) or None
     ids = " | ".join(f"test(={test_id})" for test_id in flags.retry_ids) or None
     return packages, heavy, ids

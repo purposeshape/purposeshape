@@ -623,13 +623,16 @@ def _stub_body(label: str, key: str) -> str:
 
 
 _CARGO_PROBE = 'if [ "${1:-}" = nextest ] && [ "${2:-}" = --version ]; then exit 0; fi\n'
-# A Rust test pass is four steps (task 12926): naming (NAMING_SCRIPT), build (BUILD_SCRIPT, which
-# drives `cargo nextest list --list-type binaries-only` itself), listing (`cargo nextest list …`) and
-# run (`cargo nextest run …`). The two scripts run as overlay stubs, so a pass's build is driven by
-# tool_knob(BUILD_SCRIPT, …). The cargo stub keys a listing as NEXTEST_LIST, driven by its own
-# cargo_knob(NEXTEST_LIST, …) knobs, so a cargo_knob("nextest", …) setup (a planted JUnit report, an
-# exit status) drives the runs alone, and a listing exits 0 printing nothing by default.
+# A Rust test pass is six steps (task 12926; the describe steps task 12928): naming (NAMING_SCRIPT),
+# describe begin (DESCRIBE_SCRIPT begin), build (BUILD_SCRIPT, which drives `cargo nextest list
+# --list-type binaries-only` itself), listing (`cargo nextest list …`), describe open (DESCRIBE_SCRIPT
+# open) and run (`cargo nextest run …`). The three scripts run as overlay stubs, so a pass's build is
+# driven by tool_knob(BUILD_SCRIPT, …), and a describe stub logs its argv and exits 0. The cargo stub
+# keys a listing as NEXTEST_LIST, driven by its own cargo_knob(NEXTEST_LIST, …) knobs, so a
+# cargo_knob("nextest", …) setup (a planted JUnit report, an exit status) drives the runs alone, and a
+# listing exits 0 printing nothing by default.
 NAMING_SCRIPT = "scripts/name-test-programs.py"
+DESCRIBE_SCRIPT = "scripts/describe-test-programs.py"
 BUILD_SCRIPT = "scripts/build-test-programs.py"
 NEXTEST_LIST = "nextest-list"
 _NEXTEST_LIST_ARGV = "nextest list"
@@ -660,7 +663,7 @@ def nextest_test_runs(stub_log: Iterable[str]) -> tuple[str, ...]:
 
 
 def pass_of(line: str) -> str:
-    """The NEXTEST_PASSES name of the pass a naming, build, listing or run line (a stub log line or an
+    """The NEXTEST_PASSES name of the pass a naming, describe, build, listing or run line (a stub log line or an
     echo) belongs to, told by the target/reify-verify/<PassName>/ files it names; PASS_OF_ARGV is the
     stubs' copy. A line naming no pass's files is refused."""
     for directory, name in (("debug+gui", "gui_feature"), ("release", "release"), ("debug", "debug")):

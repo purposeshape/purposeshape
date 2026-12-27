@@ -460,6 +460,16 @@ assert "plan_is_narrowing_axis_line (g4): the release pass's build is OFF-axis" 
 assert "plan_is_narrowing_axis_line (g5): the gui-feature pass's naming is OFF-axis" \
     refute plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; if test -f gui/src-tauri/Cargo.toml; then python3 -I -B scripts/name-test-programs.py --programs target/reify-verify/debug+gui/programs.txt --left-out target/reify-verify/debug+gui/left-out.txt -- -p reify-gui --features gui; fi'
 
+# (g6)-(g9) Task 12928: a pass's describe-begin line carries its selector too; its describe-open line none.
+assert "plan_is_narrowing_axis_line (g6): the debug pass's describe begin over -p <affected> is ON-axis" \
+    plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; python3 -I -B scripts/describe-test-programs.py begin --pass debug --programs target/reify-verify/debug/programs.txt --document target/reify-verify/debug/begin.json --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> --heavy "not (H)" -- -p reify-doc -p reify-ir'
+assert "plan_is_narrowing_axis_line (g7): the release pass's describe begin is OFF-axis" \
+    refute plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; python3 -I -B scripts/describe-test-programs.py begin --pass release --programs target/reify-verify/release/programs.txt --document target/reify-verify/release/begin.json --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> --heavy "not (H)" -- -p reify-eval -p reify-ir --release'
+assert "plan_is_narrowing_axis_line (g8): the gui-feature pass's describe begin is OFF-axis" \
+    refute plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; if test -f gui/src-tauri/Cargo.toml; then python3 -I -B scripts/describe-test-programs.py begin --pass debug+gui --programs target/reify-verify/debug+gui/programs.txt --document target/reify-verify/debug+gui/begin.json --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> -- -p reify-gui --features gui; fi'
+assert "plan_is_narrowing_axis_line (g9): a describe open names files only and is OFF-axis" \
+    refute plan_is_narrowing_axis_line 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; python3 -I -B scripts/describe-test-programs.py open --begin target/reify-verify/debug/begin.json --binaries-metadata target/reify-verify/debug/binaries.json --cargo-metadata target/reify-verify/debug/cargo-metadata.json --tests target/reify-verify/debug/tests.json --document target/reify-verify/debug/open.json'
+
 # --- OFF-AXIS: one case per non-narrowed ` -p `-bearing axis ----------------
 
 # (h) THE load-bearing case. The release-sensitivity pass (add_test_passes's

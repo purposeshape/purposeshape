@@ -34,10 +34,10 @@ reflect a real run on this host.
 
 | Shape | Changed file | Override | scope=all | scope=branch |
 |-------|-------------|---------|-----------|--------------|
-| (a) docs-only | `docs/note.md` | — | 29 | 0 |
-| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 29 | 26 |
-| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 29 | 26 |
-| (d) gui-only | `gui/src/editor/foo.ts` | — | 29 | 3 |
+| (a) docs-only | `docs/note.md` | — | 33 | 0 |
+| (b) reify-doc (non-OCCT) | `crates/reify-doc/src/lib.rs` | `reify-doc` | 33 | 29 |
+| (c) reify-eval (OCCT) | `crates/reify-eval/src/lib.rs` | `reify-eval` | 33 | 29 |
+| (d) gui-only | `gui/src/editor/foo.ts` | — | 33 | 3 |
 
 Machine-parseable sentinel block for `tests/infra/test_verify_throughput.sh`'s
 drift guard.  Update by re-running the regeneration commands in the section
@@ -46,10 +46,10 @@ below and replacing the counts; then re-run the test to confirm it passes.
 <!-- THROUGHPUT-COUNTS:BEGIN -->
 | shape | all | branch |
 |-------|-----|--------|
-| docs-only  | 29 |  0 |
-| reify-doc  | 29 | 27 |
-| reify-eval | 29 | 27 |
-| gui-only   | 29 |  3 |
+| docs-only  | 33 |  0 |
+| reify-doc  | 33 | 29 |
+| reify-eval | 33 | 29 |
+| gui-only   | 33 |  3 |
 <!-- THROUGHPUT-COUNTS:END -->
 
 _Counts bumped 2026-06-25 (task 4839): `add_test_passes()` emitted one
@@ -376,6 +376,20 @@ run reported exactly `note(25) == live(26)` for those two cells and nothing
 else before task 12900's bump landed beside it; the two bumps are independent,
 so the cells sum, and on the combined tree it reports `note(27) == live(27)`
 for those two cells, 54 passed, 0 failed._
+
+_Counts bumped 2026-12-27 (task 12928): every Rust test pass also runs
+`scripts/describe-test-programs.py begin` between its naming and its build and
+`scripts/describe-test-programs.py open` between its listing and its run, both
+TOOL steps inside the held test slot. Net change: +2 non-comment plan lines per
+pass. A `scope=all` plan has the debug pass and the gui-feature pass, so +4
+(29 → 33); the shape (b)/(c) `scope=branch` plans have the debug pass alone,
+so +2 (27 → 29). docs-only branch stays 0 and gui-only branch stays 3, because
+neither has a test region. The first table's two shape (b)/(c) `scope=branch`
+cells still read 26 from before task 13055's bump and now read 29 with the
+sentinel block. Re-measured with `tests/infra/test_verify_throughput.sh`, whose
+failing run reported exactly `note(29) == live(33)` for the four `scope=all`
+cells and `note(27) == live(29)` for the two shape (b)/(c) `scope=branch`
+cells, and nothing else._
 
 ## Heavy-Work Narrowed Markers
 

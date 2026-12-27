@@ -104,8 +104,8 @@ def main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
     except NoDocument as reason:
-        what = args.pass_name if args.command == "begin" else "this"
-        print(f"{PROG}: {args.command}: no document for the {what} pass: {reason}", file=sys.stderr)
+        what = f"the {args.pass_name}" if args.command == "begin" else "this"
+        print(f"{PROG}: {args.command}: no document for {what} pass: {reason}", file=sys.stderr)
     return 0
 
 
