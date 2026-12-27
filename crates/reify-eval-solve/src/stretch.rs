@@ -17,10 +17,12 @@
 //! the stated tolerance; the end is the bracket's fitting side, so it fits.
 //! Then:
 //! - where every fitting listed value is left, the midpoint of the widest
-//!   stretch, tried once: where it does not fit, the stretch was not
-//!   unbroken and no value is claimed (C1). Two widest stretches whose
-//!   widths agree within twice the tolerance are not unique, since an end
-//!   is known only within it; each midpoint shown is tried too.
+//!   stretch, asked once as a check ([`Next::Check`]), which the solve's
+//!   body judges whole, since the finder gives it: where it does not fit,
+//!   the stretch was not unbroken and no value is claimed (C1). Two widest
+//!   stretches whose widths agree within twice the tolerance are not
+//!   unique, since an end is known only within it; each midpoint shown is
+//!   asked as a check too.
 //! - where only some are left, the one left whose smaller distance to its
 //!   stretch's ends is largest, "most room" (point 17); two whose rooms
 //!   agree within twice the tolerance are not unique. Each was tried.
@@ -35,9 +37,15 @@ use crate::stated_tolerance::stated_tolerance;
 /// What the finder needs next.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Next {
-    /// A trial of this value, the unknown's others held; answer it with
+    /// A halving trial of this value, the unknown's others held: the
+    /// finder needs only whether it fits. Answer it with
     /// [`StretchFinder::tell`].
     Try(Value),
+    /// A trial of a value the finder would give, the unknown's others
+    /// held: the midpoint, or each of two tied midpoints. Answer it with
+    /// [`StretchFinder::tell`]; the caller judges it whole, since what the
+    /// finder gives is put beside the values the comparisons left.
+    Check(Value),
     End(Box<StretchAnswer>),
 }
 
@@ -225,7 +233,7 @@ impl StretchFinder {
                 } => {
                     if let Some(&value) = values.get(*fit) {
                         self.asked = Some(value);
-                        return Next::Try(self.value(value));
+                        return Next::Check(self.value(value));
                     }
                     self.phase = Phase::Done(answer.clone());
                 }
@@ -556,7 +564,10 @@ mod tests {
             "the midpoint is checked last"
         );
         assert_eq!(
-            tried.iter().filter(|asked| asked.at() == si(&value)).count(),
+            tried
+                .iter()
+                .filter(|asked| asked.at() == si(&value))
+                .count(),
             1,
             "the midpoint is tried once"
         );
@@ -668,9 +679,17 @@ mod tests {
         let not_middle = |at: f64| plain(at) && (at - 7.5 * MM).abs() > UM;
         let listed = [2.0, 3.0, 5.25, 7.0, 7.5, 8.0, 9.75, 12.0, 13.0];
         let (_, tried) = found(&listed, None, not_middle);
-        let checks: Vec<Asked> = tried.iter().copied().filter(|asked| asked.is_check()).collect();
+        let checks: Vec<Asked> = tried
+            .iter()
+            .copied()
+            .filter(|asked| asked.is_check())
+            .collect();
         assert_eq!(checks.len(), 2, "two checks: {tried:?}");
-        assert_eq!(&tried[tried.len() - 2..], &checks[..], "the two last trials");
+        assert_eq!(
+            &tried[tried.len() - 2..],
+            &checks[..],
+            "the two last trials"
+        );
         let (first, second) = (Value::length(checks[0].at()), Value::length(checks[1].at()));
         assert!(near(&first, &mm(5.25)), "{first:?} is not 5.25 mm");
         assert!(near(&second, &mm(9.75)), "{second:?} is not 9.75 mm");
@@ -683,7 +702,10 @@ mod tests {
         let asm_k = |at: f64| (10.0 * MM..=100.0 * MM).contains(&at);
         let listed = [5.0, 10.0, 25.0, 40.0, 55.0, 100.0, 105.0];
         let (answer, tried) = found(&listed, Some(&[10.0, 25.0, 40.0]), asm_k);
-        assert!(matches!(answer, StretchAnswer::MostRoom { .. }), "{answer:?}");
+        assert!(
+            matches!(answer, StretchAnswer::MostRoom { .. }),
+            "{answer:?}"
+        );
         assert!(!tried.is_empty(), "the ends are halved");
         assert!(
             tried.iter().all(|asked| !asked.is_check()),
@@ -693,7 +715,10 @@ mod tests {
         let split_open = |at: f64| at >= 3.0 * MM && (at <= 5.0 * MM || at >= 9.0 * MM);
         let listed = [2.0, 3.0, 4.0, 5.0, 7.0, 9.0, 100.0];
         let (answer, tried) = found(&listed, None, split_open);
-        assert!(matches!(answer, StretchAnswer::NoneFound { .. }), "{answer:?}");
+        assert!(
+            matches!(answer, StretchAnswer::NoneFound { .. }),
+            "{answer:?}"
+        );
         assert!(
             tried.iter().all(|asked| !asked.is_check()),
             "a run to an edge asks no check: {tried:?}"

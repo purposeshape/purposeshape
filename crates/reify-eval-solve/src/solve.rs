@@ -409,7 +409,7 @@ async fn found_by_default(
     let mut tried = Vec::new();
     loop {
         match finder.next() {
-            Next::Try(value) => {
+            Next::Try(value) | Next::Check(value) => {
                 let candidate = ask.candidate(value.clone());
                 let trial = trials::trial(cx, problem, present, part, &candidate);
                 let JudgedTrial {
