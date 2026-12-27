@@ -5,7 +5,7 @@
 
 /// The live count of `Value`-typed `GeometryOp` fields. Equality, not `<=`: a
 /// baseline left above the live count would admit a new `Value` field silently.
-const VALUE_FIELD_BASELINE: usize = 13;
+const VALUE_FIELD_BASELINE: usize = 12;
 
 const OP_SOURCE: &str = include_str!("../src/geometry/op.rs");
 
