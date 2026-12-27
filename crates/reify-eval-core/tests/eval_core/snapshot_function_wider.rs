@@ -59,6 +59,7 @@ use crate::snapshot_function::gate_runs::{
     a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain, a_trial_that_makes_a_box_as_a_chain,
     twins_asked_reader_first_as_a_chain, two_instances_of_one_solve_as_a_chain,
     two_instances_of_one_solve_as_requests, two_shapes_of_one_side_as_a_chain,
+    two_shapes_of_one_side_with_budgets,
 };
 use crate::snapshot_function::merging;
 use crate::snapshot_function::moves::Ends;
@@ -432,6 +433,12 @@ fn a_ring_that_an_input_opens_walked_as_requests_opening_nothing() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_shapes_of_one_side_walked_as_a_chain() {
     two_shapes_of_one_side_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_shapes_of_one_side_walked_with_budgets() {
+    two_shapes_of_one_side_with_budgets().one_longer().walked();
 }
 
 #[test]
