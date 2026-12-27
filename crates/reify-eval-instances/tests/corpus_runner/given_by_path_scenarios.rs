@@ -187,12 +187,15 @@ fn a_length_given_by_path_under_a_braces_guard_through_a_guarded_hop() {
 }
 
 /// What a solve is given that depends on its own answer is a cycle (ruled
-/// 2026-12-08, "Reported Cycle"), by path as by name.
+/// 2026-12-08, "Reported Cycle"), by path as by name, and by path even where
+/// the sub it passes through is absent (`MidO`): what is given is what the
+/// constraints can read.
 #[test]
 fn a_value_that_reads_the_solve_s_own_answer_is_a_cycle_by_path_as_by_name() {
     for written in [
         "structure def Top { sub m : MidZ { leaf.t = self.m.x - 2mm } }",
         "structure def Top { sub m : MidQ { p = self.m.x - 2mm } }",
+        "structure def Top { sub m : MidO { leaf.t = self.m.x - 2mm } }",
     ] {
         assert_given(
             written,
