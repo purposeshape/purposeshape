@@ -202,3 +202,115 @@ fn a_claim_whose_own_guard_its_group_decides_is_not_built_yet() {
         );
     }
 }
+
+/// A claim is solved as the type its parameter is declared with, however
+/// each sub on its path is declared: plainly, in a `where` block, by a
+/// trait, or of a generic definition. With candidates it is the value the
+/// same `auto` is by name, the middle of the range; with none, the search
+/// that is not built yet is the real one.
+#[test]
+fn a_claim_is_solved_as_its_parameter_s_type_through_any_hop() {
+    const LEAVES: &str = "trait Stuff {}\n\
+                          structure def Graphite : Stuff {}\n\
+                          structure def Plain { param t : Length = auto  constraint t >= 3mm  \
+                          constraint t <= 9mm }\n\
+                          structure def Lead<M: Stuff> { param t : Length = auto  constraint t >= \
+                          3mm  constraint t <= 9mm }\n\
+                          structure def Least { param t : Length = auto  constraint t >= 3mm  \
+                          minimize t }\n\
+                          structure def LeadLeast<M: Stuff> { param t : Length = auto  constraint \
+                          t >= 3mm  minimize t }\n\
+                          trait HoldsPlain { sub leaf : Plain }\n\
+                          trait HoldsLeast { sub leaf : Least }\n";
+    let value = |top: &str, site: &str, tried: Option<&[reify_ir::Value]>| {
+        let lists = tried.map(|tried| candidates(&[(site, tried)]));
+        let answers = answers_on(
+            solve_host(),
+            &format!("{LEAVES}{top}\n"),
+            "Top",
+            &solve_kinds(),
+            lists.as_ref(),
+            &[site],
+        );
+        answers.into_iter().next().expect("one answer per path")
+    };
+    let tried = [mm(2.0), mm(4.0), mm(10.0)];
+    let by_name = value(
+        "structure def Top { sub leaf : Plain { t = auto } }",
+        "Top/auto[leaf.t]",
+        Some(&tried),
+    );
+    assert!(
+        matches!(&by_name, HostAnswer::Value(value) if *value != mm(4.0)),
+        "a length is decided between the candidates: {by_name:?}"
+    );
+    for (hop, least) in [
+        (
+            "structure def Mid { sub leaf : Plain }",
+            "structure def Mid { sub leaf : Least }",
+        ),
+        (
+            "structure def Mid { param on : Bool = true  where on { sub leaf : Plain } }",
+            "structure def Mid { param on : Bool = true  where on { sub leaf : Least } }",
+        ),
+        (
+            "structure def Mid : HoldsPlain {}",
+            "structure def Mid : HoldsLeast {}",
+        ),
+        (
+            "structure def Mid { sub leaf : Lead<Graphite> }",
+            "structure def Mid { sub leaf : LeadLeast<Graphite> }",
+        ),
+    ] {
+        let top = "structure def Top { sub m : Mid { leaf.t = auto } }";
+        let site = "Top/auto[m.leaf.t]";
+        assert_eq!(
+            value(&format!("{hop}\n{top}"), site, Some(&tried)),
+            by_name,
+            "{hop}"
+        );
+        assert_eq!(
+            value(&format!("{least}\n{top}"), site, None),
+            not_built_yet(UnbuiltSolve::RealSearch),
+            "{least}"
+        );
+    }
+}
+
+/// An `auto` written in a constructor call that is a sub's argument is no
+/// unknown where an argument from further out replaces the whole argument
+/// ("The outermost line holds", ruled 2026-12-15): no problem lists it and
+/// the summary counts nothing undecided. Written nothing, it is one.
+#[test]
+fn a_constructor_s_auto_in_a_replaced_argument_is_no_unknown() {
+    let source = |argument: &str| {
+        format!(
+            "structure def Dims {{ param w : Length = 1mm }}\n\
+             structure def Leaf {{ param d : Dims = Dims(w: 2mm)  constraint d.w <= 9mm }}\n\
+             structure def Mid {{ sub leaf = Leaf(d: Dims(w: auto)) }}\n\
+             structure def Top {{ sub m : Mid {{ {argument} }} }}\n"
+        )
+    };
+    let replaced = source("leaf.d = Dims(w: 4mm)");
+    assert_eq!(
+        listings(&replaced, "Top", &["Top", "Top.m", "Top.m.leaf"]),
+        [vec![], vec![], vec![]]
+    );
+    let answers = answers_on(
+        solve_host(),
+        &replaced,
+        "Top",
+        &solve_kinds(),
+        None,
+        &["Top/summary", "Top.m/auto[leaf.d#0.w]"],
+    );
+    let [HostAnswer::Summary(summary), HostAnswer::Absent] = answers.as_slice() else {
+        panic!("a summary, and no unknown at the site: {answers:?}");
+    };
+    assert_eq!(summary.undecided, vec![], "{summary:?}");
+    assert_eq!(
+        listings(&source(""), "Top", &["Top.m"]),
+        [vec![path("Top.m/auto[leaf.d#0.w]")]],
+        "nothing written further out replaces it"
+    );
+}

@@ -405,3 +405,67 @@ fn a_claim_the_solve_that_decides_its_hop_reads_is_a_cycle() {
         &[("Top.m.x", cycle())],
     );
 }
+
+/// A value given by path, and a claim, that only an objective of the inner
+/// instance reads beside its own unknown: written in the braces of the sub
+/// on the path, in those of another sub, in the instance's own body, or in
+/// the braces of a sub one level further down. Each is given to the inner
+/// solve, which nests in the trials of the writer's, as the same value given
+/// by name is: `u` is the most it may be, and `x` the most tried.
+#[test]
+fn a_value_only_an_objective_reads_is_given_by_path_as_by_name() {
+    const TWO: &str = "structure def LeafW { param t : Length = 1mm  param w : Length = 1mm }\n";
+    for (mid, hop) in [
+        (
+            "sub leaf : LeafW { w = self.x  maximize t * w }",
+            "leaf.t",
+        ),
+        (
+            "sub leaf : LeafD  sub other : LeafW { w = self.x  maximize self.leaf.t * w }",
+            "leaf.t",
+        ),
+        ("sub leaf : LeafD  maximize self.leaf.t * x", "leaf.t"),
+        ("sub h : Deep { w = self.x }", "h.leaf.t"),
+        (
+            "param p : Length = 1mm  sub leaf : LeafW { t = self.p  w = self.x  maximize t * w }",
+            "p",
+        ),
+        ("param p : Length = 1mm  maximize p * x", "p"),
+    ] {
+        let definitions = format!(
+            "{TWO}structure def Deep {{ param w : Length = 1mm  sub leaf : LeafW {{ w = self.w  \
+             maximize t * w }} }}\n\
+             structure def Mid {{ param x : Length = auto  {mid} }}\n"
+        );
+        let claim = format!("Top/auto[m.{hop}]");
+        let read = format!("Top.m.{hop}");
+        for (written, u) in [
+            (
+                format!(
+                    "structure def Top {{ param u : Length = auto  constraint u <= 6mm  \
+                     constraint self.m.x >= 8mm  sub m : Mid {{ {hop} = self.u }} }}"
+                ),
+                "Top.u",
+            ),
+            (
+                format!(
+                    "structure def Top {{ sub m : Mid {{ {hop} = auto }}  constraint self.m.{hop} \
+                     <= 6mm  constraint self.m.x >= 8mm }}"
+                ),
+                claim.as_str(),
+            ),
+        ] {
+            assert_given(
+                &format!("{definitions}{written}"),
+                "Top",
+                &[u, "Top.m.x"],
+                &[5.0, 6.0, 7.0, 8.0, 9.0],
+                &[
+                    (u, millimetres(6.0)),
+                    ("Top.m.x", millimetres(9.0)),
+                    (&read, millimetres(6.0)),
+                ],
+            );
+        }
+    }
+}

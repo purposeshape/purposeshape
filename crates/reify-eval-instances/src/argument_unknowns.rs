@@ -687,4 +687,30 @@ mod tests {
             "written nothing, `Mid2`'s one-name `auto` holds"
         );
     }
+
+    /// An `auto` in a constructor call that is the whole argument an outer
+    /// line, plain or a claim, replaces.
+    const OUTER_CONSTRUCTOR: &str = "structure def Dims { param w : Length = 1mm }\n\
+                                     structure def Leaf { param d : Dims = Dims(w: 2mm) }\n\
+                                     structure def Mid { sub leaf = Leaf(d: Dims(w: auto)) }\n\
+                                     structure def Top { sub m : Mid { leaf.d = Dims(w: 4mm) } }\n\
+                                     structure def TopC { sub m : Mid { leaf.d = auto } }\n";
+
+    #[test]
+    fn a_constructor_s_auto_in_an_argument_an_outer_line_replaces_is_no_unknown() {
+        let definitions = compiled(OUTER_CONSTRUCTOR);
+        assert_eq!(
+            only_claim(&definitions, "Mid").value_type,
+            Some(Type::length()),
+            "written nothing, the call's `w` is an unknown"
+        );
+        for writer in ["Top", "TopC"] {
+            let (arguments, _) = written_by(&definitions, writer, "m");
+            assert_eq!(
+                listed_in(&definitions, "Mid", Some(&arguments)),
+                vec![],
+                "{writer}'s line for `m` holds over the whole call"
+            );
+        }
+    }
 }
