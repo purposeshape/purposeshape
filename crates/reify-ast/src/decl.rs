@@ -806,9 +806,12 @@ pub struct MemberSpanInfo<'a> {
     pub doc: Option<&'a str>,
 }
 
-/// Maximum nesting depth for recursive member lookups. Prevents stack
-/// overflow on pathological input with deeply nested guarded groups or ports.
-/// 32 is generous for any realistic Reify source (typical nesting is 2-3 levels).
+/// Maximum member nesting depth. A declaration body's members sit at depth 0,
+/// and each child scope a member opens ([`MemberDecl::child_scopes`]) holds
+/// members one level deeper. The parser refuses a member deeper than this with
+/// a parse error, and the member walkers in this module assert it, so no walk
+/// recurses without bound. 32 is generous for any realistic Reify source
+/// (typical nesting is 2-3 levels).
 pub const MAX_MEMBER_NESTING_DEPTH: usize = 32;
 
 /// Recursively search a member list for a named param or let declaration.
@@ -817,8 +820,8 @@ pub const MAX_MEMBER_NESTING_DEPTH: usize = 32;
 /// `GuardedGroup.members`, `GuardedGroup.else_members`, `Port.members`,
 /// and each arm's `member` inside `MatchArmDeclGroup` so that declarations
 /// inside `where cond { ... } else { ... }` blocks, port bodies, and
-/// match-arm clusters are found. Recursion is bounded by
-/// [`MAX_MEMBER_NESTING_DEPTH`] to prevent stack overflow on pathological input.
+/// match-arm clusters are found. Panics on a member deeper than
+/// [`MAX_MEMBER_NESTING_DEPTH`], which the parser refuses.
 pub fn find_named_member_span<'a>(
     members: &'a [MemberDecl],
     name: &str,
@@ -840,10 +843,10 @@ pub fn find_named_member_span<'a>(
 /// helper only locates it.
 ///
 /// **Contract:** returns `Some(span)` if and only if EXACTLY ONE matching
-/// `Param` is reachable within [`MAX_MEMBER_NESTING_DEPTH`] AND that param's
-/// `default` is `Some`. `None` in every other case — the name is absent, the
-/// member found is not a `Param`, the `Param` has no `default`, or the name is
-/// declared more than once.
+/// `Param` is reachable AND that param's `default` is `Some`. `None` in every
+/// other case — the name is absent, the member found is not a `Param`, the
+/// `Param` has no `default`, or the name is declared more than once. Panics on
+/// a member deeper than [`MAX_MEMBER_NESTING_DEPTH`], which the parser refuses.
 ///
 /// **Matches [`MemberDecl::Param`] ONLY**, unlike the sibling
 /// [`find_named_member_span`], which matches both `Param` and `Let`. A `let`
@@ -969,9 +972,9 @@ fn sub_override_bodies(sub: &SubDecl) -> impl Iterator<Item = &[MemberDecl]> {
 ///
 /// The walker does NOT recurse into `PortDecl.members`; port bodies have
 /// their own grammar and are themselves forbidden inside a specialization
-/// scope (the rejection rule lives in task 2369). Recursion is bounded by
-/// [`MAX_MEMBER_NESTING_DEPTH`] to prevent stack overflow on pathological
-/// input — same convention as [`find_named_member_span`].
+/// scope (the rejection rule lives in task 2369). Panics on a member deeper
+/// than [`MAX_MEMBER_NESTING_DEPTH`], which the parser refuses — same
+/// convention as [`find_named_member_span`].
 ///
 /// **Asymmetry note:** [`find_named_member_span`] DOES recurse into
 /// `PortDecl.members` but does NOT recurse into a sub's overrides. These two
@@ -1008,7 +1011,8 @@ where
 
 /// Visit every member reachable under `members`, using the widest recursion
 /// set in the `MemberRecursionSet` table (module-private, so not linkable from
-/// here) and bounded by [`MAX_MEMBER_NESTING_DEPTH`].
+/// here). Panics on a member deeper than [`MAX_MEMBER_NESTING_DEPTH`], which
+/// the parser refuses.
 ///
 /// `visitor` sees each member parent-before-children, and the walk never exits
 /// early. Takes a `&[MemberDecl]` rather than the `&SubDecl` its sibling
@@ -1287,8 +1291,11 @@ impl MemberDecl {
 /// uninhabited `Infallible` break type to make "never exits early" a
 /// static property) and an early-exit caller (`Break` on a match); a `Break`
 /// unwinds out of every nesting level via `?`, not just the innermost loop.
-/// Recursion is bounded by [`MAX_MEMBER_NESTING_DEPTH`] to prevent stack
-/// overflow on pathological input.
+///
+/// Asserts that no member sits deeper than [`MAX_MEMBER_NESTING_DEPTH`]: the
+/// parser refuses such members, so meeting one means an AST built some other
+/// way broke the bound. The assert is per member, so an EMPTY list one level
+/// beyond the bound (what the parser leaves for a refused body) walks cleanly.
 fn walk_members<'a, B, F>(
     members: &'a [MemberDecl],
     set: MemberRecursionSet,
@@ -1298,10 +1305,12 @@ fn walk_members<'a, B, F>(
 where
     F: FnMut(&'a MemberDecl) -> ControlFlow<B>,
 {
-    if depth > MAX_MEMBER_NESTING_DEPTH {
-        return ControlFlow::Continue(());
-    }
     for member in members {
+        assert!(
+            depth <= MAX_MEMBER_NESTING_DEPTH,
+            "a member at depth {depth} is deeper than MAX_MEMBER_NESTING_DEPTH \
+             ({MAX_MEMBER_NESTING_DEPTH}); the parser refuses deeper nesting"
+        );
         visitor(member)?;
         // The `?` keeps a `Break` unwinding out of every scope AND every
         // nesting level.
@@ -1416,11 +1425,8 @@ fn collect_param_default_candidates<'a>(
     depth: usize,
     out: &mut ParamDefaultCandidates<'a>,
 ) {
-    // The depth bound lives in `walk_members`, which returns `Continue` at the
-    // bound: a subtree cut off there contributes ZERO candidates, so a param
-    // that is only reachable past the bound leaves `count == 0` and the caller
-    // returns `None` — same observable outcome as the pre-consolidation early
-    // `return`.
+    // The depth bound lives in `walk_members`, which asserts it: the parser
+    // refuses deeper nesting.
     //
     // The `if let` below is a name-matching predicate over `Param`, not a
     // recursion-set decision; only `MemberDecl::kinded_child_scopes`'s match is
