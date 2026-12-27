@@ -18,6 +18,7 @@ use std::cmp::Ordering;
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
+use crate::group::BranchCondition;
 use crate::located_term::Term;
 use crate::names::Names;
 
@@ -59,6 +60,10 @@ pub struct TableAffects {
     /// below an instance reached whole (leaf γ₂ #11837). A definition's
     /// table only.
     pub instances_below: Vec<Vec<PathStep>>,
+    /// Each `auto` the table writes by path (a claim, leaf ψ₄ #12087) whose
+    /// path resolves, in the order of its sources, with the guard tests of
+    /// each hop the path passes through. A definition's table only.
+    pub claims: Vec<ClaimHops>,
 }
 
 impl TableAffects {
@@ -77,6 +82,45 @@ impl TableAffects {
             .find(|guard| guard.index == index)
             .map(|guard| guard.sources.as_slice())
     }
+}
+
+/// An `auto` written by path in a sub's or a keyed entry's braces (`sub m
+/// : Mid { leaf.t = auto }`), a claim of its writer (leaf ψ₄ #12087): its
+/// site, and each hop the path passes through, so that the instance layer
+/// can tell whether the instance it claims exists from source alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClaimHops {
+    /// The claim's site: the sub or keyed entry the braces are written on,
+    /// then one argument segment per hop, then the parameter
+    /// (`auto[m.leaf.t]`).
+    pub site: AutoSite,
+    /// Each hop of the path, outermost first.
+    pub hops: Vec<HopGuards>,
+}
+
+/// One hop of a claim's path: a sub of the instance at `steps`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HopGuards {
+    /// The hop's name.
+    pub name: PathName,
+    /// The instance declaring it, by typed steps below the claimer's
+    /// instance: the sub or keyed entry the braces are written on, then the
+    /// hops before this one.
+    pub steps: Vec<PathStep>,
+    /// Each declaration of the name in that instance's definition, in table
+    /// order into branches, with the guard tests it is under: the enclosing
+    /// groups' guards read as each branch's condition, outermost first, then
+    /// its own guard holding. A declaration under no guard has none.
+    pub declarations: Vec<Vec<HopGuard>>,
+}
+
+/// One guard test a hop is declared under, in the hop's instance's terms.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HopGuard {
+    /// The guard's number in the hop's definition's sequence of guards.
+    pub index: u64,
+    /// What the guard is read as.
+    pub condition: BranchCondition,
 }
 
 /// A place where an undetermined verdict's cause can start, and the

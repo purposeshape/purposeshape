@@ -30,7 +30,9 @@
 use std::collections::BTreeSet;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
-use crate::affect_sources::{Sources, named_sources, numbers_holding, ordered, own_sources};
+use crate::affect_sources::{
+    Sources, claims, named_sources, numbers_holding, ordered, own_sources,
+};
 use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;
 use crate::gap_places::places;
@@ -136,6 +138,7 @@ fn recorded<'d>(
             }
             listed
         }),
+        claims: claims(definition, |name| closures.target(name)),
     };
     let braces = braces_tables(&definition.members)
         .into_iter()
@@ -183,6 +186,7 @@ fn recorded<'d>(
                 arguments: Vec::new(),
                 places: places(closures, frame, table, &sources),
                 instances_below: Vec::new(),
+                claims: Vec::new(),
             }
         })
         .collect();

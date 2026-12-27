@@ -1,8 +1,9 @@
 //! How the affect pass (leaf γ₁ #11836) names and lists the sources of a
 //! definition's table: its unknowns and parameters, the `auto`s anchored at
-//! its members and at what it writes one level below, and the instances its
-//! members write there. These are the names every layer above reads and
-//! records by; nothing here reads a closure.
+//! its members and at what it writes one level below, the `auto`s it writes
+//! by path (its claims, leaf ψ₄ #12087) with the guard tests of each hop,
+//! and the instances its members write there. These are the names every
+//! layer above reads and records by; nothing here reads a closure.
 
 use std::collections::HashSet;
 
@@ -12,12 +13,14 @@ use reify_core::{
 
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
-use crate::member_table::{DeclaredType, Member, MemberTable};
+use crate::group::BranchCondition;
+use crate::member_kind::MemberKind;
+use crate::member_table::{DeclaredType, Member, MemberTable, Visibility};
 use crate::reference_table::Reference;
 use crate::sub_placement::At;
-use crate::table_affects::Source;
+use crate::table_affects::{ClaimHops, HopGuard, HopGuards, Source};
 use crate::table_walk::{Holder, walk, written_instances};
-use crate::unit::{Argument, Unit};
+use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
 pub(crate) type Sources = HashSet<Source>;
@@ -63,6 +66,8 @@ pub(crate) struct WrittenBelow<'d> {
     pub(crate) key: BelowKey,
     pub(crate) target: Option<&'d DefinitionName>,
     pub(crate) arguments: &'d [Argument],
+    /// The arguments its braces write by path; none for a connector.
+    pub(crate) path_arguments: &'d [PathArgument],
     pub(crate) braces: Option<&'d MemberTable>,
 }
 
@@ -77,6 +82,7 @@ pub(crate) fn written_below(member: &Member) -> Vec<WrittenBelow<'_>> {
                 _ => None,
             },
             arguments: written.arguments,
+            path_arguments: written.path_arguments,
             braces: written.braces,
         })
         .collect();
@@ -87,6 +93,7 @@ pub(crate) fn written_below(member: &Member) -> Vec<WrittenBelow<'_>> {
             key: BelowKey::Connect(connection.index),
             target: Some(&connector.definition),
             arguments: &connector.arguments,
+            path_arguments: &[],
             braces: None,
         });
     }
@@ -118,7 +125,10 @@ pub(crate) fn written_entries(member: &Member, key: Option<&PathKey>) -> Vec<Bel
 /// them rule F anchors there.
 pub(crate) struct AutosAt<'a> {
     anchor: AutoAnchor,
-    argument: Option<PathName>,
+    /// The argument segments after the anchor: none for a member's own
+    /// expression, the parameter for an argument, the hops then the
+    /// parameter for an argument written by path.
+    argument: Vec<PathName>,
     listed: &'a [ConstructorAuto],
 }
 
@@ -130,7 +140,7 @@ impl<'a> AutosAt<'a> {
                 name: name.clone(),
                 key: None,
             },
-            argument: None,
+            argument: Vec::new(),
             listed,
         }
     }
@@ -139,8 +149,24 @@ impl<'a> AutosAt<'a> {
     pub(crate) fn argument(key: &BelowKey, argument: &'a Argument) -> Self {
         Self {
             anchor: key.anchor(),
-            argument: Some(argument.parameter.clone()),
+            argument: vec![argument.parameter.clone()],
             listed: &argument.constructor_autos,
+        }
+    }
+
+    /// Those of the argument `path` written by path in the braces of what
+    /// `key` names: its whole `auto` is a claim, sited at the anchor, then
+    /// one argument segment per hop, then the parameter (leaf ψ₄ #12087).
+    pub(crate) fn path(key: &BelowKey, path: &'a PathArgument) -> Self {
+        Self {
+            anchor: key.anchor(),
+            argument: path
+                .through
+                .iter()
+                .chain([&path.argument.parameter])
+                .cloned()
+                .collect(),
+            listed: &path.argument.constructor_autos,
         }
     }
 
@@ -202,7 +228,7 @@ pub(crate) fn placement_source(name: &PathName) -> Source {
 /// meets them: its named unknowns and parameters, the constructor `auto`s
 /// rule F anchors at its members, its subs' placements written `at auto`,
 /// and the `auto`s written as its subs', keyed entries' and connectors'
-/// arguments.
+/// arguments, by name then by path.
 pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
     let mut sources: Vec<Source> = Vec::new();
     let mut push = |source: Source| {
@@ -230,9 +256,124 @@ pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
                 }
                 autos.constructor_sources().for_each(&mut push);
             }
+            for path in below.path_arguments {
+                let autos = AutosAt::path(&below.key, path);
+                if path.argument.unknown {
+                    push(autos.whole());
+                }
+                autos.constructor_sources().for_each(&mut push);
+            }
         }
     });
     sources
+}
+
+/// Each `auto` `definition`'s own table writes by path whose path resolves,
+/// in the order of its sources, with each hop's guard tests; `target`
+/// answers a definition by its name. A path that does not resolve, a
+/// compile error of [`crate::path_arguments`], records no claim.
+pub(crate) fn claims<'d>(
+    definition: &'d Definition,
+    target: impl Fn(&DefinitionName) -> Option<&'d Definition>,
+) -> Vec<ClaimHops> {
+    let mut found = Vec::new();
+    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+        for below in written_below(member) {
+            for path in below
+                .path_arguments
+                .iter()
+                .filter(|path| path.argument.unknown)
+            {
+                let Source::Auto(site) = AutosAt::path(&below.key, path).whole() else {
+                    unreachable!("a whole argument's `auto` is sited");
+                };
+                if found.iter().any(|claim: &ClaimHops| claim.site == site) {
+                    continue;
+                }
+                let first = below.target.and_then(&target);
+                if let Some(hops) = path_hops(below.key.steps(), first, path, &target) {
+                    found.push(ClaimHops { site, hops });
+                }
+            }
+        }
+    });
+    found
+}
+
+/// The hops of `path`, written on the instance at `steps` of `definition`,
+/// each with where it is declared and its declarations' guard tests; `None`
+/// where a hop is no single sub, not `priv`, of a definition with a table,
+/// or the last name no parameter.
+fn path_hops<'d>(
+    mut steps: Vec<PathStep>,
+    mut definition: Option<&'d Definition>,
+    path: &PathArgument,
+    target: &impl Fn(&DefinitionName) -> Option<&'d Definition>,
+) -> Option<Vec<HopGuards>> {
+    let mut hops = Vec::new();
+    for hop in &path.through {
+        let declared = declarations(&definition?.members, hop);
+        let mut next = None;
+        for (member, _) in &declared {
+            let DeclaredType::Definition(name) = &member.declared_type else {
+                return None;
+            };
+            if member.kind != MemberKind::Sub || member.visibility == Visibility::Private {
+                return None;
+            }
+            next = next.or_else(|| target(name));
+        }
+        if declared.is_empty() {
+            return None;
+        }
+        hops.push(HopGuards {
+            name: hop.clone(),
+            steps: steps.clone(),
+            declarations: declared.into_iter().map(|(_, tests)| tests).collect(),
+        });
+        steps.push(PathStep::Member(hop.clone()));
+        definition = next;
+    }
+    definition?
+        .members
+        .declares_parameter(path.argument.parameter.as_str())
+        .then_some(hops)
+}
+
+/// Each member of `table` named `name`, in table order into branches, with
+/// the guard tests it is under: the enclosing groups' guards read as each
+/// branch's condition, outermost first, then its own guard holding.
+fn declarations<'t>(table: &'t MemberTable, name: &PathName) -> Vec<(&'t Member, Vec<HopGuard>)> {
+    fn visit<'t>(
+        table: &'t MemberTable,
+        name: &PathName,
+        under: &mut Vec<HopGuard>,
+        found: &mut Vec<(&'t Member, Vec<HopGuard>)>,
+    ) {
+        for member in table {
+            if member.name.as_ref() == Some(name) {
+                let own = member.guard.map(|guard| HopGuard {
+                    index: guard.index,
+                    condition: BranchCondition::GuardTrue,
+                });
+                found.push((member, under.iter().cloned().chain(own).collect()));
+            }
+            for (at, branch) in member.branches.iter().enumerate() {
+                let guard = member.guard.expect(
+                    "every group has a guard: a where block's condition or a match's discriminant",
+                );
+                under.push(HopGuard {
+                    index: guard.index,
+                    condition: member.branch_condition(at),
+                });
+                visit(branch, name, under, found);
+                under.pop();
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(table, name, &mut Vec::new(), &mut found);
+    found
 }
 
 /// The unknowns of `definition`'s instances, as sources of its own: its

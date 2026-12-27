@@ -59,10 +59,10 @@
 
 use std::sync::Arc;
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{AutoSiteSegment, DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{
-    CollectionMember, DeclaredType, Member, MemberKind, MemberTable, objective_text,
+    CollectionMember, DeclaredType, Member, MemberKind, MemberTable, Source, objective_text,
 };
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -168,6 +168,7 @@ pub(crate) fn problem_of(
         .chain(braces_table.into_iter().flat_map(|t| &t.reads().unlisted))
         .next()
         .is_some()
+        || writes_claim(table)
     {
         return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
     }
@@ -197,6 +198,27 @@ pub(crate) fn problem_of(
     listing.problem.formulas =
         problem_formulas::formulas_of(definition, table, arguments, braces, member_kinds);
     Ok(listing.problem)
+}
+
+/// Whether `table` writes an `auto` by path, a claim (reify-eval-source's
+/// `TableAffects::claims`), which no problem lists yet: a source of the
+/// table at a site of the claim's form, every segment an argument, two or
+/// more.
+fn writes_claim(table: &MemberTable) -> bool {
+    table
+        .affects()
+        .sources
+        .iter()
+        .any(|held| match &held.source {
+            Source::Auto(site) => {
+                site.segments().len() > 1
+                    && site
+                        .segments()
+                        .iter()
+                        .all(|segment| matches!(segment, AutoSiteSegment::Argument(_)))
+            }
+            Source::Member(_) | Source::Writer(_) => false,
+        })
 }
 
 /// Whether an argument written by path can bear on the relation of an

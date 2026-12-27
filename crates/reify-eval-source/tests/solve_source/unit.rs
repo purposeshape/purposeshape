@@ -193,7 +193,12 @@ fn claim<'o>(output: &'o SourceOutput, definition: &str, site: &AutoSite) -> &'o
         .claims
         .iter()
         .find(|claim| &claim.site == site)
-        .unwrap_or_else(|| panic!("`{definition}` records no claim {site:?}: {:#?}", affects.claims))
+        .unwrap_or_else(|| {
+            panic!(
+                "`{definition}` records no claim {site:?}: {:#?}",
+                affects.claims
+            )
+        })
 }
 
 const CLAIMS: &str = "structure def Leaf { param t : Length = auto   constraint t >= 3mm   \
@@ -233,7 +238,12 @@ fn an_auto_written_by_path_is_a_source_of_its_writer_at_its_site() {
             "`{definition}` lists its claim: {:#?}",
             top.reads().unlisted
         );
-        let sources: Vec<&Source> = top.affects().sources.iter().map(|held| &held.source).collect();
+        let sources: Vec<&Source> = top
+            .affects()
+            .sources
+            .iter()
+            .map(|held| &held.source)
+            .collect();
         assert!(
             sources.contains(&&Source::Auto(site.clone())),
             "`{definition}` holds its claim {site:?} as a source: {sources:#?}"
@@ -274,7 +284,11 @@ fn a_claim_records_the_guard_tests_of_each_hop() {
         "an unguarded hop is under no test: {plain:#?}"
     );
 
-    let keyed = claim(&output, "TopK", &claim_site("xs", Some("k"), &["leaf"], "t"));
+    let keyed = claim(
+        &output,
+        "TopK",
+        &claim_site("xs", Some("k"), &["leaf"], "t"),
+    );
     assert_eq!(
         keyed.hops[0].steps,
         [
@@ -305,7 +319,11 @@ fn a_claim_records_the_guard_tests_of_each_hop() {
         "a hop declared in both arms is recorded twice"
     );
 
-    let deep = claim(&output, "Root", &claim_site("top", None, &["m", "leaf"], "t"));
+    let deep = claim(
+        &output,
+        "Root",
+        &claim_site("top", None, &["m", "leaf"], "t"),
+    );
     let hops: Vec<(&str, &[PathStep])> = deep
         .hops
         .iter()
