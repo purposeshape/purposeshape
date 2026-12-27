@@ -28,6 +28,7 @@ mod gap_check;
 mod gap_relation;
 mod geometry_host;
 mod geometry_scenarios;
+mod given_by_path_scenarios;
 mod host_scenarios;
 mod identity_check;
 mod loader_refusal;
