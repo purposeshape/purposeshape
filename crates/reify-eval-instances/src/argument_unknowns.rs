@@ -179,15 +179,19 @@ pub(crate) fn of_member(
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
-    use reify_eval_source::BranchCondition;
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName, Type};
+    use reify_eval_source::{BranchCondition, DefinitionList};
 
-    use super::of_table;
+    use super::{ArgumentUnknown, of_table};
+    use crate::failure::{InstanceFailure, Unbuilt};
     use crate::guards::GuardTest;
+    use crate::member_kinds::MemberKinds;
+    use crate::problem::GuardAt;
+    use crate::problem_node::problem_of;
     use crate::step_map;
     use crate::table_site::TableSite;
-    use crate::test_support::{compiled, in_entry};
-    use crate::written_arguments::WrittenFor;
+    use crate::test_support::{compiled, in_entry, written_by};
+    use crate::written_arguments::{WrittenArguments, WrittenFor};
 
     fn site_of(sub: &PathName, key: Option<&PathKey>, parameter: &PathName) -> AutoSite {
         WrittenFor::member(sub.clone(), key.cloned()).unknown_site(parameter)
@@ -218,7 +222,7 @@ mod tests {
         let definitions = compiled(SOURCE);
         let asm = in_entry("Asm");
         let table = &definitions.get(&asm).expect("SOURCE defines Asm").members;
-        let unknowns = of_table(table, TableSite::Definition(&asm));
+        let unknowns = of_table(table, TableSite::Definition(&asm), None);
         let listed: Vec<_> = unknowns
             .iter()
             .map(|unknown| {
@@ -290,7 +294,7 @@ mod tests {
         let definitions = compiled(CONSTRUCTOR_AUTOS);
         let made = in_entry("Made");
         let table = &definitions.get(&made).expect("defines Made").members;
-        let listed: Vec<_> = of_table(table, TableSite::Definition(&made))
+        let listed: Vec<_> = of_table(table, TableSite::Definition(&made), None)
             .into_iter()
             .map(|unknown| (unknown.site, unknown.guards, unknown.written_under))
             .collect();
@@ -311,6 +315,203 @@ mod tests {
                 (constructor_site("y", None), vec![else_of(1)], None),
             ],
             "`y`, in an else branch, writes one under its guard false"
+        );
+    }
+
+    /// Claims, `auto`s written by path (leaf ψ₄ #12087): through a plain
+    /// sub, a guarded member, under an own braces guard, through a guarded
+    /// hop, through two hops the first guarded, a keyed entry's, and through
+    /// a hop declared in both arms of a `where` block.
+    const CLAIMS: &str = "structure def Leaf { param t : Length = auto  constraint t >= 3mm }\n\
+                          structure def Mid { sub leaf : Leaf }\n\
+                          structure def MidG { param has_leaf : Bool = true  sub leaf : Leaf \
+                          where has_leaf }\n\
+                          structure def Top { sub m : Mid { leaf.t = auto } }\n\
+                          structure def TopOwn { param on : Bool = true  where on { sub m : Mid \
+                          { leaf.t = auto } } }\n\
+                          structure def TopGuarded { sub m : MidG { has_leaf = false  leaf.t = \
+                          auto where has_leaf } }\n\
+                          structure def TopG1 { sub m : MidG { leaf.t = auto } }\n\
+                          structure def TopDG { param on : Bool = true  param w : Bool = true  \
+                          sub n : Mid where w  sub m : MidG where on }\n\
+                          structure def RootG { sub top : TopDG { m.leaf.t = auto } }\n\
+                          structure def TopK { sub xs : Keyed<Mid> { \"k\" => { leaf.t = auto } \
+                          } }\n\
+                          structure def MidTwice { param on : Bool = true  where on { sub leaf \
+                          : Leaf } else { sub leaf : Leaf } }\n\
+                          structure def TopTwice { sub m : MidTwice { leaf.t = auto } }\n";
+
+    /// The site `anchor`, then each of `path`'s names as an argument.
+    fn claim_site(anchor: &str, key: Option<&str>, path: &[&str]) -> AutoSite {
+        AutoSite::new(
+            AutoAnchor::Member {
+                name: name(anchor),
+                key: key.map(PathKey::new),
+            },
+            path.iter()
+                .map(|hop| AutoSiteSegment::Argument(name(hop)))
+                .collect(),
+        )
+        .expect("argument segments are a whole site")
+    }
+
+    /// The guard cell `k` of the instance at the members `at` below the
+    /// claimer, holding where it is true.
+    fn hop_guard(at: &[&str], k: u64) -> GuardAt {
+        GuardAt::holding(
+            at.iter()
+                .map(|member| step_map::member(&name(member)))
+                .chain([step_map::guard(k)])
+                .collect(),
+        )
+    }
+
+    /// What the definition `definition` of `definitions` lists, given
+    /// `arguments`.
+    fn listed_in(
+        definitions: &DefinitionList,
+        definition: &str,
+        arguments: Option<&WrittenArguments>,
+    ) -> Vec<ArgumentUnknown> {
+        let at = in_entry(definition);
+        let table = &definitions
+            .get(&at)
+            .unwrap_or_else(|| panic!("defines {definition}"))
+            .members;
+        of_table(table, TableSite::Definition(&at), arguments)
+    }
+
+    /// The one unknown `definition` lists, written nothing.
+    fn only_claim(definitions: &DefinitionList, definition: &str) -> ArgumentUnknown {
+        let listed = listed_in(definitions, definition, None);
+        let [claim] = listed.as_slice() else {
+            panic!("{definition} lists one unknown: {listed:#?}");
+        };
+        claim.clone()
+    }
+
+    #[test]
+    fn a_claim_is_listed_at_its_writer_s_site_of_the_parameter_s_type() {
+        let definitions = compiled(CLAIMS);
+        let claim = only_claim(&definitions, "Top");
+        assert_eq!(claim.site, claim_site("m", None, &["leaf", "t"]));
+        assert_eq!(claim.guards, vec![]);
+        assert_eq!(claim.written_under, None);
+        assert_eq!(claim.hop_guards, Ok(vec![]));
+        assert_eq!(claim.value_type, Some(Type::length()), "`Leaf`'s `t`");
+        let entry = only_claim(&definitions, "TopK");
+        assert_eq!(entry.site, claim_site("xs", Some("k"), &["leaf", "t"]));
+        assert_eq!(entry.hop_guards, Ok(vec![]));
+    }
+
+    #[test]
+    fn a_claim_is_present_under_its_member_s_guards_its_own_braces_guard_then_each_hop_s() {
+        let definitions = compiled(CLAIMS);
+        let own = only_claim(&definitions, "TopOwn");
+        assert_eq!(own.guards, vec![GuardTest::holding(step_map::guard(0))]);
+        assert_eq!(own.hop_guards, Ok(vec![]));
+
+        let guarded = only_claim(&definitions, "TopGuarded");
+        assert_eq!(
+            guarded.written_under,
+            Some(vec![step_map::member(&name("m")), step_map::braces_guard(0)])
+        );
+        assert_eq!(guarded.hop_guards, Ok(vec![hop_guard(&["m"], 0)]));
+
+        let through = only_claim(&definitions, "TopG1");
+        assert_eq!(through.written_under, None);
+        assert_eq!(
+            through.hop_guards,
+            Ok(vec![hop_guard(&["m"], 0)]),
+            "`MidG`'s `leaf` is declared under its guard 0"
+        );
+
+        let two = only_claim(&definitions, "RootG");
+        assert_eq!(two.site, claim_site("top", None, &["m", "leaf", "t"]));
+        assert_eq!(
+            two.hop_guards,
+            Ok(vec![hop_guard(&["top"], 1), hop_guard(&["top", "m"], 0)]),
+            "`TopDG`'s `m` under its guard 1, then `MidG`'s `leaf` under its guard 0"
+        );
+    }
+
+    #[test]
+    fn a_claim_through_a_hop_declared_twice_is_not_built() {
+        let definitions = compiled(CLAIMS);
+        let claim = only_claim(&definitions, "TopTwice");
+        assert_eq!(claim.hop_guards, Err(Unbuilt::SeveralDeclarations));
+        let at = in_entry("TopTwice");
+        let table = &definitions.get(&at).expect("defines TopTwice").members;
+        assert_eq!(
+            problem_of(&at, table, None, None, &MemberKinds::built()),
+            Err(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
+            "its writer's problem is refused, as for a name declared twice"
+        );
+    }
+
+    /// One body writing a target twice, `auto` second and then first, by
+    /// path and by name.
+    const TWICE: &str = "structure def Leaf { param t : Length = auto }\n\
+                         structure def Mid { sub leaf : Leaf }\n\
+                         structure def TwoAuto { sub m : Mid { leaf.t = 5mm  leaf.t = auto } }\n\
+                         structure def AutoFirst { sub m : Mid { leaf.t = auto  leaf.t = 5mm } \
+                         }\n\
+                         structure def ByName { sub p : Leaf { t = 5mm  t = auto } }\n";
+
+    #[test]
+    fn only_the_argument_that_holds_is_an_unknown() {
+        let definitions = compiled(TWICE);
+        assert_eq!(
+            listed_in(&definitions, "TwoAuto", None),
+            vec![],
+            "the first, `5mm`, holds (D19)"
+        );
+        assert_eq!(
+            only_claim(&definitions, "AutoFirst").site,
+            claim_site("m", None, &["leaf", "t"]),
+            "the first, the claim, holds"
+        );
+        assert_eq!(
+            listed_in(&definitions, "ByName", None),
+            vec![],
+            "by name alike: `t = 5mm` holds"
+        );
+    }
+
+    /// An outer claim, an outer plain value, and an outer plain value for an
+    /// inner one-name `auto`.
+    const OUTER: &str = "structure def Leaf { param t : Length = auto }\n\
+                         structure def Mid { sub leaf : Leaf }\n\
+                         structure def TopD { sub m : Mid { leaf.t = auto } }\n\
+                         structure def Root { sub top : TopD { m.leaf.t = auto } }\n\
+                         structure def RootPlain { sub top : TopD { m.leaf.t = 4mm } }\n\
+                         structure def Mid2 { sub leaf : Leaf { t = auto } }\n\
+                         structure def Top2 { sub m : Mid2 { leaf.t = 4mm } }\n";
+
+    #[test]
+    fn an_argument_an_outer_line_replaces_is_no_unknown() {
+        let definitions = compiled(OUTER);
+        assert_eq!(
+            only_claim(&definitions, "TopD").site,
+            claim_site("m", None, &["leaf", "t"]),
+            "written nothing, `TopD`'s claim holds"
+        );
+        for (writer, sub, inner) in [
+            ("Root", "top", "TopD"),
+            ("RootPlain", "top", "TopD"),
+            ("Top2", "m", "Mid2"),
+        ] {
+            let (arguments, _) = written_by(&definitions, writer, sub);
+            assert_eq!(
+                listed_in(&definitions, inner, Some(&arguments)),
+                vec![],
+                "{writer}'s line for `{sub}` holds over {inner}'s own `auto`"
+            );
+        }
+        assert_eq!(
+            only_claim(&definitions, "Mid2").site,
+            claim_site("leaf", None, &["t"]),
+            "written nothing, `Mid2`'s one-name `auto` holds"
         );
     }
 }

@@ -392,7 +392,7 @@ mod tests {
     use reify_eval_source::{Argument, DefinitionList};
 
     use super::{WrittenArgument, WrittenArguments, WrittenFor};
-    use crate::test_support::{arguments_changed, compiled, in_entry, member_of};
+    use crate::test_support::{arguments_changed, compiled, in_entry, member_of, written_by};
 
     /// Subs writing `len`: `auto` unguarded and guarded, then a length
     /// guarded and unguarded; then twice: two lengths, `auto` then a length,
@@ -548,6 +548,63 @@ mod tests {
         assert_eq!(
             changed_for_len(&definitions, "d", |argument| argument.unit = None),
             Some(WrittenArgument::NoUnit { guard: None })
+        );
+    }
+
+    /// Two claims by one writer, through `a` and `b` (leaf ψ₄ #12087).
+    const CLAIMS: &str = "structure def Leaf { param t : Length = auto }\n\
+                          structure def Mid { sub leaf : Leaf }\n\
+                          structure def TopAB { sub a : Mid { leaf.t = auto }  sub b : Mid { \
+                          leaf.t = auto } }\n";
+
+    /// The arguments of the leaf of `TopAB`'s sub `sub`: written nothing by
+    /// `Mid`, handed `TopAB`'s line.
+    fn leaf_of(definitions: &DefinitionList, sub: &str) -> WrittenArguments {
+        let (through, _) = written_by(definitions, "TopAB", sub);
+        let leaf = PathName::new("leaf").expect("an identifier");
+        let lines = through
+            .handed_to(&leaf)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        WrittenArguments::new(
+            in_entry("Mid"),
+            WrittenFor::member(leaf, None),
+            Vec::new(),
+            Vec::new(),
+        )
+        .handed(lines)
+    }
+
+    #[test]
+    fn a_handed_claim_names_its_line_and_its_writer_s_site() {
+        let definitions = compiled(CLAIMS);
+        let t = PathName::new("t").expect("an identifier");
+        let site = |sub: &str| {
+            AutoSite::new(
+                AutoAnchor::Member {
+                    name: PathName::new(sub).expect("an identifier"),
+                    key: None,
+                },
+                ["leaf", "t"]
+                    .into_iter()
+                    .map(|hop| AutoSiteSegment::Argument(PathName::new(hop).expect("a name")))
+                    .collect(),
+            )
+            .expect("argument segments are a whole site")
+        };
+        assert_eq!(
+            leaf_of(&definitions, "a").for_parameter(&t),
+            Some(WrittenArgument::HandedUnknown {
+                line: 0,
+                site: site("a"),
+                guard: None,
+            })
+        );
+        assert_ne!(
+            leaf_of(&definitions, "a").content(),
+            leaf_of(&definitions, "b").content(),
+            "the claimer's site is part of the line's content"
         );
     }
 }
