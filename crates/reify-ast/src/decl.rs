@@ -2461,6 +2461,7 @@ mod guarded_override_tests {
     use super::member_test_fixtures::{dummy_expr, sub_with_body, sub_with_keyed_members};
     use super::{SubDecl, SubParamOverride, WhereClause};
     use crate::AssignmentPath;
+    use crate::ast::Expr;
     use reify_core::{SourceSpan, SpannedIdent};
 
     fn name(name: &str) -> AssignmentPath {
@@ -2494,14 +2495,37 @@ mod guarded_override_tests {
         ]
     }
 
-    fn names_and_guards(overrides: &[SubParamOverride]) -> Vec<(&str, bool)> {
-        overrides
+    /// Assert that an accessor over [`t_guarded_w_not`] yields `t` guarded and
+    /// then `w` unguarded, and that each yielded name, value and guard is the
+    /// one stored on the override at the same position of `stored`.
+    fn assert_yields_each_override_with_its_own_guard<'a>(
+        yielded: impl Iterator<Item = (&'a AssignmentPath, &'a Expr, Option<&'a WhereClause>)>,
+        stored: &'a [SubParamOverride],
+    ) {
+        let yielded: Vec<_> = yielded.collect();
+        let names_and_guards: Vec<(&str, bool)> = yielded
             .iter()
-            .map(|o| {
-                let name = o.name.as_name().expect("a one-name override");
-                (name.name.as_str(), o.guard.is_some())
+            .map(|(name, _, guard)| {
+                let name = name.as_name().expect("a one-name override");
+                (name.name.as_str(), guard.is_some())
             })
-            .collect()
+            .collect();
+        assert_eq!(names_and_guards, [("t", true), ("w", false)]);
+        for (position, ((name, value, guard), stored)) in yielded.iter().zip(stored).enumerate() {
+            assert!(
+                std::ptr::eq(*name, &stored.name),
+                "override {position}: the yielded name is not the stored one"
+            );
+            assert!(
+                std::ptr::eq(*value, &stored.value),
+                "override {position}: the yielded value is not the stored one"
+            );
+            assert_eq!(
+                guard.map(std::ptr::from_ref),
+                stored.guard.as_ref().map(std::ptr::from_ref),
+                "override {position}: the yielded guard is not the stored one"
+            );
+        }
     }
 
     #[test]
@@ -2510,9 +2534,9 @@ mod guarded_override_tests {
             spec_param_overrides: t_guarded_w_not(),
             ..sub_with_body("p", None)
         };
-        assert_eq!(
-            names_and_guards(&sub.spec_param_overrides),
-            [("t", true), ("w", false)]
+        assert_yields_each_override_with_its_own_guard(
+            sub.guarded_spec_param_overrides(),
+            &sub.spec_param_overrides,
         );
     }
 
@@ -2520,9 +2544,10 @@ mod guarded_override_tests {
     fn a_keyed_entry_param_override_carries_its_own_guard() {
         let mut sub = sub_with_keyed_members("vents", vec![("a", Vec::new())]);
         sub.keyed_members[0].param_overrides = t_guarded_w_not();
-        assert_eq!(
-            names_and_guards(&sub.keyed_members[0].param_overrides),
-            [("t", true), ("w", false)]
+        let entry = &sub.keyed_members[0];
+        assert_yields_each_override_with_its_own_guard(
+            entry.guarded_param_overrides(),
+            &entry.param_overrides,
         );
     }
 }
