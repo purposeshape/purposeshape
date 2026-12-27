@@ -982,3 +982,81 @@ fn a_lookup_joined_to_a_run_is_released_at_the_run_s_section_request_and_follows
     core.end(request);
     core.drain();
 }
+
+/// Root scope `top`: `x` as given, `y = cell[x, b]`, with a = 1, b = 10,
+/// one = 1, and `u`, which nothing reads.
+fn x_and_a_cell_reading_it(x: Declaration) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("a", 1_i64),
+        toy::named("b", 10_i64),
+        toy::named("one", 1_i64),
+        toy::named("u", 0_i64),
+    ];
+    inputs.extend(toy::root_scope(
+        "top",
+        toy::members([
+            ("x", x),
+            ("y", toy::cell_over([toy::sibling(&["x"]), toy::input("b")])),
+        ]),
+    ));
+    inputs
+}
+
+/// The cell bodies a core starts for a host that asks for `y` on a
+/// snapshot of `x_and_a_cell_reading_it(x)` and for `x` and `y` on an
+/// edit of it that changes only `u`, which nothing reads, so that the two
+/// snapshots hold the same two computations: the second request opened
+/// before any turn (`Together`), or after the first has run to rest.
+fn cell_bodies_on_two_snapshots_alike(x: Declaration, asked: Asked) -> u64 {
+    let mut core = toy::with_scope().build();
+    let first = core.snapshot(x_and_a_cell_reading_it(x));
+    let (x, y) = (toy::below("top", &["x"]), toy::below("top", &["y"]));
+    let _earlier = core.evaluate(&first, toy::demand([&y]), Budget::unlimited());
+    if let Asked::OneAfterAnother = asked {
+        core.run();
+    }
+    let edited = toy::edited(&first, [toy::named("u", 1_i64)]);
+    let _later = core.evaluate(&edited, toy::demand([&x, &y]), Budget::unlimited());
+    core.run();
+    core.counters().body_runs(Cell::ID)
+}
+
+/// With `x = cell[a]`, `y`'s first read has the content of `x`'s first
+/// read, so `x`'s finished run files its requests at the keys `y`'s
+/// lookup passes first. Asked together, `y`'s run on the first snapshot
+/// stands at such a key, answered its first read and not yet polled
+/// again, when the lookup for `y` on the edit reaches it: the lookup
+/// waits for that run before following the request filed there, so `y`
+/// runs once (contract 10, fifth bullet: "The same computation is not
+/// run twice at once"; Leo's ruling of 2026-12-14 on esc-11607-1, "Change
+/// the core"). Two cell bodies either way: `x`'s and `y`'s.
+#[test]
+fn f3_two_snapshots_alike_asked_together_start_no_more_cell_bodies_than_one_after_the_other() {
+    let x = || toy::cell(&["a"]);
+    assert_eq!(
+        cell_bodies_on_two_snapshots_alike(x(), Asked::OneAfterAnother),
+        2,
+        "y on a snapshot, then x and y on an edit of it that changes nothing read, the first \
+         run to rest before the second is asked"
+    );
+    assert_eq!(
+        cell_bodies_on_two_snapshots_alike(x(), Asked::Together),
+        2,
+        "y on a snapshot and x and y on an edit of it that changes nothing read, both asked \
+         before any turn: y's lookup on the edit waits for y's run standing at its key"
+    );
+}
+
+/// The same with `x = cell[a, one]`, so that `x` answers 2 and `y`'s
+/// first read (of `x`) no longer has the content of `x`'s first read (of
+/// `a`): the two computations share no key past the cell's first
+/// request, and both orders start two cell bodies.
+#[test]
+fn f3_control_where_x_and_y_share_no_key_past_their_first_read() {
+    let x = || toy::cell(&["a", "one"]);
+    assert_eq!(
+        cell_bodies_on_two_snapshots_alike(x(), Asked::OneAfterAnother),
+        2
+    );
+    assert_eq!(cell_bodies_on_two_snapshots_alike(x(), Asked::Together), 2);
+}
