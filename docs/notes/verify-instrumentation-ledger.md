@@ -179,7 +179,9 @@ such a step, carries a cargo-bearing phase.
   listing step has its own wall, rc and sccache/concurrency pair, and no
   `nextest` split. The naming step before each build
   (`scripts/name-test-programs.py`) is a tool step under `bookkeeping`, and
-  the debug pass's `check-dep-info` stays under `postflight`.
+  so, since task 12928, are the two describe steps
+  (`scripts/describe-test-programs.py begin` before the build, `open` after
+  the listing); the debug pass's `check-dep-info` stays under `postflight`.
 - **Other phases:** `test_slot_acquire` and `test_slot_release` (the semaphore
   markers), `release_skip_marker`, `infra_pool`, `infra_selective`,
   `infra_static`, `psi_gate`, `compile_gate`, `gui_node_launch`,
