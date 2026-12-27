@@ -4,8 +4,9 @@
 //! time while a hop is left: `m.leaf.t = auto` hands `leaf.t` on. A
 //! definition is handed each candidate that resolves in it: its first hop
 //! names a single sub of the definition, the next a single sub of that
-//! sub's definition, and so on, the last name a parameter, through any
-//! declaration of each name, as [`crate::path_arguments`] resolves a path.
+//! sub's definition, and so on, the last name a parameter, through every
+//! declaration of each name, by the rule [`crate::path_arguments`] reports
+//! a path against ([`crate::hop_declarations`]).
 //! So which paths a definition holds is decided by its own body and the
 //! paths written in the program, never by which definition writes its
 //! instances: a definition copied under another name holds what the
@@ -22,10 +23,9 @@ use std::collections::{BTreeSet, HashMap};
 use reify_core::DefinitionName;
 
 use crate::definition_list::Definition;
-use crate::member_kind::MemberKind;
-use crate::member_table::DeclaredType;
+use crate::hop_declarations::next_definitions;
 use crate::table_affects::HandedPath;
-use crate::table_walk::{named, walk, written_instances};
+use crate::table_walk::{walk, written_instances};
 
 /// The paths each definition of `definitions` is handed, each ordered; a
 /// definition handed none is not listed.
@@ -67,23 +67,24 @@ fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<H
     found
 }
 
-/// Whether `path` resolves in `definition`: its first hop is a single sub
-/// whose definition the rest resolves in, through any declaration of the
-/// name, and its last name is a parameter.
+/// Whether `path` resolves in `definition`: a path may pass through its
+/// first hop there, by [`next_definitions`], and through every declaration
+/// of that name the rest resolves, its last name a parameter.
 fn resolves(
     definitions: &HashMap<&DefinitionName, &Definition>,
     definition: &Definition,
     path: &HandedPath,
 ) -> bool {
-    named(&definition.members, path.first())
-        .into_iter()
-        .filter(|member| member.kind == MemberKind::Sub)
-        .filter_map(|member| match &member.declared_type {
-            DeclaredType::Definition(next) => definitions.get(next).copied(),
-            _ => None,
+    next_definitions(definition, path.first(), |name| {
+        definitions.get(name).copied()
+    })
+    .is_some_and(|next| {
+        next.iter().all(|next| match path.below() {
+            Some(below) => resolves(definitions, next.definition, &below),
+            None => next
+                .definition
+                .members
+                .declares_parameter(path.parameter().as_str()),
         })
-        .any(|next| match path.below() {
-            Some(below) => resolves(definitions, next, &below),
-            None => next.members.declares_parameter(path.parameter().as_str()),
-        })
+    })
 }

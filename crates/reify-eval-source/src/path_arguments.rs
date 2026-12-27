@@ -128,7 +128,9 @@ impl PathArguments {
 
 /// What a definition's table declares under one name, as a path reads it:
 /// every member of that name at its top level, then in each branch, nested
-/// ones included; a sub's braces and a port's body are not looked in.
+/// ones included; a sub's braces and a port's body are not looked in. Which
+/// member is what is decided by `hop_declarations::declared`, the one rule
+/// every reader of a path follows it by.
 pub(crate) struct Declared<'t> {
     /// Whether a `param` declares the name, by `MemberTable::declares_parameter`.
     pub(crate) parameter: bool,

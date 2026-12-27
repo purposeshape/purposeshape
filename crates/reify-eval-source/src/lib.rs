@@ -44,6 +44,7 @@ mod gap_places;
 mod group;
 mod guard;
 mod handed_paths;
+mod hop_declarations;
 mod inherited_members;
 mod instance_making;
 pub mod let_frame;

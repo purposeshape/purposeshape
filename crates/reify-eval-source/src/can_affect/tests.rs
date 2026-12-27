@@ -816,6 +816,48 @@ fn a_value_handed_by_path_reaches_the_sub_it_passes_through() {
     assert_eq!(input_names(inputs_at(mid_c, &[step("leaf")])), vec!["t"]);
 }
 
+/// A definition is handed a path only where one written on an instance of it
+/// would be accepted: every declaration of the hop is a single sub, not
+/// `priv`, of a definition with the parameter. `Arms` is handed `leaf.t`
+/// through both arms of its `where`; `OneArm` is not, one arm's sub having
+/// no `t`.
+#[test]
+fn a_definition_is_handed_a_path_only_where_the_path_may_pass() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Thick { param t : Length = 2mm }\n\
+         structure def Plain { param w : Length = 1mm }\n\
+         structure def Mid { sub leaf : Leaf }\n\
+         structure def Top { sub m : Mid { leaf.t = 4mm } }\n\
+         structure def Arms { param on : Bool = true   where on { sub leaf : Leaf } else { sub \
+         leaf : Thick } }\n\
+         structure def OneArm { param on : Bool = true   where on { sub leaf : Leaf } else { sub \
+         leaf : Plain } }\n\
+         structure def Hidden { priv sub leaf : Leaf }\n\
+         structure def Listed { sub leaf : List<Leaf>   constraint leaf.count == 2 }\n\
+         structure def Held { pub let leaf = Leaf() }\n\
+         structure def Without { sub other : Leaf }\n",
+    );
+    let holds = |definition: &str| {
+        affects(&output, definition)
+            .sources
+            .iter()
+            .any(|held| matches!(held.source, Source::Handed(_)))
+    };
+    for (definition, handed) in [
+        ("Mid", true),
+        ("Arms", true),
+        ("OneArm", false),
+        ("Hidden", false),
+        ("Listed", false),
+        ("Held", false),
+        ("Without", false),
+        ("Top", false),
+    ] {
+        assert_eq!(holds(definition), handed, "`{definition}`");
+    }
+}
+
 /// A claim reaches the sub its braces are written on through the handed
 /// input its path continues as there, and nothing deeper is named in the
 /// claimer's own table; the claimer's objective reads it through that

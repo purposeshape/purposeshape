@@ -14,12 +14,11 @@ use reify_core::{
 
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
-use crate::group::BranchCondition;
-use crate::member_kind::MemberKind;
-use crate::member_table::{DeclaredType, Member, MemberTable, Visibility};
+use crate::hop_declarations::next_definitions;
+use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::reference_table::Reference;
 use crate::sub_placement::At;
-use crate::table_affects::{ClaimHops, HopGuard, HopGuards, Source};
+use crate::table_affects::{ClaimHops, HopGuards, Source};
 use crate::table_walk::{Holder, walk, written_instances};
 use crate::unit::{Argument, PathArgument, Unit};
 
@@ -312,8 +311,11 @@ pub(crate) fn claims<'d>(
                 if found.iter().any(|claim| claim.record.site == site) {
                     continue;
                 }
-                let first = below.target.and_then(&target);
-                if let Some(resolved) = path_hops(below.key.steps(), first, path, &target) {
+                let resolved = below
+                    .target
+                    .and_then(&target)
+                    .and_then(|first| path_hops(below.key.steps(), first, path, &target));
+                if let Some(resolved) = resolved {
                     found.push(Claim {
                         record: ClaimHops {
                             site,
@@ -341,43 +343,32 @@ struct ResolvedPath<'d> {
     value_type: Option<Type>,
 }
 
-/// Where `path`, written on the instance at `steps` of `definition`, leads;
-/// `None` where a hop is no single sub, not `priv`, of a definition with a
-/// table, or the last name no parameter.
+/// Where `path`, written on the instance at `steps` of `definition`, leads:
+/// each hop by [`next_definitions`], the path going on through the first
+/// declaration of its name; `None` where it does not resolve so. The claim
+/// of a path through a name several members declare is not built, so its
+/// record is read for that alone, and one that does not resolve through
+/// another of them is a compile error of [`crate::path_arguments`].
 fn path_hops<'d>(
     mut steps: Vec<PathStep>,
-    mut definition: Option<&'d Definition>,
+    mut definition: &'d Definition,
     path: &PathArgument,
     target: &impl Fn(&DefinitionName) -> Option<&'d Definition>,
 ) -> Option<ResolvedPath<'d>> {
     let mut hops = Vec::new();
     let mut declaring = Vec::new();
     for hop in &path.through {
-        let declarer = definition?;
-        declaring.push(declarer);
-        let declared = declarations(&declarer.members, hop);
-        let mut next = None;
-        for (member, _) in &declared {
-            let DeclaredType::Definition(name) = &member.declared_type else {
-                return None;
-            };
-            if member.kind != MemberKind::Sub || member.visibility == Visibility::Private {
-                return None;
-            }
-            next = next.or_else(|| target(name));
-        }
-        if declared.is_empty() {
-            return None;
-        }
+        declaring.push(definition);
+        let next = next_definitions(definition, hop, target)?;
+        definition = next.first()?.definition;
         hops.push(HopGuards {
             name: hop.clone(),
             steps: steps.clone(),
-            declarations: declared.into_iter().map(|(_, tests)| tests).collect(),
+            declarations: next.into_iter().map(|next| next.guards).collect(),
         });
         steps.push(PathStep::Member(hop.clone()));
-        definition = next;
     }
-    let parameter = definition?
+    let parameter = definition
         .members
         .parameter(path.argument.parameter.as_str())?;
     let value_type = match &parameter.declared_type {
@@ -389,44 +380,6 @@ fn path_hops<'d>(
         declaring,
         value_type,
     })
-}
-
-/// Each member of `table` named `name`, in table order into branches, with
-/// the guard tests it is under: the enclosing groups' guards read as each
-/// branch's condition, outermost first, then its own guard holding.
-fn declarations<'t>(table: &'t MemberTable, name: &PathName) -> Vec<(&'t Member, Vec<HopGuard>)> {
-    fn visit<'t>(
-        table: &'t MemberTable,
-        name: &PathName,
-        under: &mut Vec<HopGuard>,
-        found: &mut Vec<(&'t Member, Vec<HopGuard>)>,
-    ) {
-        for member in table {
-            if member.name.as_ref() == Some(name) {
-                let own = member.guard.map(|guard| HopGuard {
-                    index: guard.index,
-                    condition: BranchCondition::GuardTrue,
-                    sources: Vec::new(),
-                });
-                found.push((member, under.iter().cloned().chain(own).collect()));
-            }
-            for (at, branch) in member.branches.iter().enumerate() {
-                let guard = member.guard.expect(
-                    "every group has a guard: a where block's condition or a match's discriminant",
-                );
-                under.push(HopGuard {
-                    index: guard.index,
-                    condition: member.branch_condition(at),
-                    sources: Vec::new(),
-                });
-                visit(branch, name, under, found);
-                under.pop();
-            }
-        }
-    }
-    let mut found = Vec::new();
-    visit(table, name, &mut Vec::new(), &mut found);
-    found
 }
 
 /// The unknowns of `definition`'s instances, as sources of its own: its
