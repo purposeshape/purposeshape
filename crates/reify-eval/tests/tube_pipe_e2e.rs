@@ -6,7 +6,7 @@
 
 use reify_compiler::{CompiledGeometryOp, CurveKind, GeomRef, PrimitiveKind, SweepKind};
 use reify_core::{ModulePath, Severity, Type};
-use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
+use reify_ir::{ExportFormat, GeometryOp, GeometryQuery};
 use reify_test_support::*;
 use reify_test_support::quantities::metres;
 
@@ -423,7 +423,7 @@ fn pipe_volume_through_full_pipeline_matches_formula() {
     let pipe_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.002),
+            radius: metres(0.002),
         })
         .expect("Pipe execute should succeed");
     let vol = kernel
@@ -549,7 +549,7 @@ fn pipe_horizontal_volume_through_full_pipeline() {
     let pipe_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.002),
+            radius: metres(0.002),
         })
         .expect("Pipe execute should succeed");
     let vol = kernel

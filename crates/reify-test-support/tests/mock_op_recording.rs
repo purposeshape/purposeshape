@@ -4,7 +4,7 @@ use reify_ir::{BRepKind, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQ
 use reify_test_support::assert_value_approx;
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::values::{meters, mm3, point3};
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 #[test]
 fn mock_geometry_kernel_tracks_ops() {
@@ -528,7 +528,7 @@ fn mock_execute_extrude_records_op() {
     let handle = kernel
         .execute(&GeometryOp::Extrude {
             profile: profile.id,
-            distance: Value::length(0.05),
+            distance: metres(0.05),
         })
         .unwrap();
 
@@ -667,7 +667,7 @@ fn mock_execute_draft_records_op() {
         .execute(&GeometryOp::Draft {
             target: target.id,
             faces: vec![],
-            angle: Value::angle(0.05),
+            angle: radians(0.05),
             plane_origin: [0.0, 0.0, -0.025],
             plane_normal: [0.0, 0.0, 1.0],
         })
@@ -712,7 +712,7 @@ fn mock_execute_thicken_records_op() {
     let handle = kernel
         .execute(&GeometryOp::Thicken {
             target: target.id,
-            offset: Value::length(0.002),
+            offset: metres(0.002),
         })
         .unwrap();
 
@@ -740,7 +740,7 @@ fn mock_execute_shell_records_op() {
     let handle = kernel
         .execute(&GeometryOp::Shell {
             target: target.id,
-            thickness: Value::length(0.003),
+            thickness: metres(0.003),
             faces_to_remove: vec![0, 3],
             open_face_handles: vec![],
         })
@@ -974,7 +974,7 @@ fn mock_execute_fillet_records_op() {
         .execute(&GeometryOp::Fillet {
             target: target.id,
             edges: vec![],
-            radius: Value::length(0.005),
+            radius: metres(0.005),
         })
         .unwrap();
 
@@ -1003,7 +1003,7 @@ fn mock_execute_chamfer_records_op() {
         .execute(&GeometryOp::Chamfer {
             target: target.id,
             edges: vec![],
-            distance: Value::length(0.003),
+            distance: metres(0.003),
         })
         .unwrap();
 

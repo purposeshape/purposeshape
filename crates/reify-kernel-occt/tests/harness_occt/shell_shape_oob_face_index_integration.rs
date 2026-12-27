@@ -5,7 +5,7 @@
 //! silently discarding the bad index and producing a "successful" result.
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp};
 use reify_test_support::quantities::metres;
 
 /// Build a kernel that contains a 10×10×10 box (6 faces) and return its handle.
@@ -28,7 +28,7 @@ fn shell_shape_out_of_bounds_face_index_returns_error() {
     // Face index 99 is out of range for a 6-face box; index 0 is valid.
     let result = kernel.execute(&GeometryOp::Shell {
         target: box_id,
-        thickness: Value::Real(1.0),
+        thickness: metres(1.0),
         faces_to_remove: vec![0, 99],
         open_face_handles: vec![],
     });
@@ -69,7 +69,7 @@ fn shell_shape_boundary_face_index_returns_error() {
     // Index 6 is exactly == face_count (6), so it is out of range.
     let result = kernel.execute(&GeometryOp::Shell {
         target: box_id,
-        thickness: Value::Real(1.0),
+        thickness: metres(1.0),
         faces_to_remove: vec![6],
         open_face_handles: vec![],
     });

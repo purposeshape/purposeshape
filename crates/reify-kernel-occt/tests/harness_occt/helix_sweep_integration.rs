@@ -31,8 +31,9 @@
 //! `.expect` panics before the volume assertion is ever reached. (Each test's
 //! own doc comment records its individual RED condition.)
 
-use reify_ir::{BRepKind, GeometryOp, GeometryQuery, Value};
+use reify_ir::{BRepKind, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Sweep a centred circular profile (r = 3mm), posed perpendicular-ish to the
 /// helix start tangent, along a `helix(R = 24mm, pitch = 7mm, height = 63mm)`
@@ -51,7 +52,7 @@ fn helix_wire_sweeps_to_positive_volume_solid() {
     // (a) Circle-face profile, r = 3mm, +Z normal, centred at origin.
     let profile = kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(0.003),
+            radius: metres(0.003),
         })
         .expect("CircleProfile (3mm) should build");
 
@@ -192,7 +193,7 @@ fn helix_wire_pipes_to_positive_volume_solid() {
     let piped = kernel
         .execute(&GeometryOp::Pipe {
             path: helix.id,
-            radius: Value::Real(0.003),
+            radius: metres(0.003),
         })
         .expect("pipe along a helix should succeed now that the +Z start-tangent guard is gone");
 

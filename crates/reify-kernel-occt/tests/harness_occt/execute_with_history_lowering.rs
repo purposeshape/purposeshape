@@ -36,8 +36,8 @@ fn square_10mm(kernel: &mut OcctKernel) -> GeometryHandleId {
     make(
         kernel,
         GeometryOp::RectangleProfile {
-            width: Value::length(10.0 * MM),
-            height: Value::length(10.0 * MM),
+            width: metres(10.0 * MM),
+            height: metres(10.0 * MM),
         },
     )
 }
@@ -86,7 +86,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
         (
             GeometryOp::Extrude {
                 profile,
-                distance: Value::length(5.0 * MM),
+                distance: metres(5.0 * MM),
             },
             |h| matches!(h, AttributeHistory::Extrude(_)),
         ),
@@ -121,7 +121,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Fillet {
                 target: a,
                 edges: vec![],
-                radius: Value::length(MM),
+                radius: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -129,7 +129,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Fillet {
                 target: a,
                 edges: vec![edge],
-                radius: Value::length(MM),
+                radius: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -137,7 +137,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Chamfer {
                 target: a,
                 edges: vec![],
-                distance: Value::length(MM),
+                distance: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -145,7 +145,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Chamfer {
                 target: a,
                 edges: vec![edge],
-                distance: Value::length(MM),
+                distance: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -153,8 +153,8 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::ChamferAsymmetric {
                 target: a,
                 edges: vec![],
-                d1: Value::length(MM),
-                d2: Value::length(2.0 * MM),
+                d1: metres(MM),
+                d2: metres(2.0 * MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -162,8 +162,8 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::ChamferAsymmetric {
                 target: a,
                 edges: vec![edge],
-                d1: Value::length(MM),
-                d2: Value::length(2.0 * MM),
+                d1: metres(MM),
+                d2: metres(2.0 * MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -215,7 +215,7 @@ fn length_field_cases(value: Value) -> [(GeometryOp, &'static str); 5] {
                 target: UNISSUED,
                 edges: vec![],
                 d1: value.clone(),
-                d2: Value::length(MM),
+                d2: metres(MM),
             },
             "d1",
         ),
@@ -223,7 +223,7 @@ fn length_field_cases(value: Value) -> [(GeometryOp, &'static str); 5] {
             GeometryOp::ChamferAsymmetric {
                 target: UNISSUED,
                 edges: vec![],
-                d1: Value::length(MM),
+                d1: metres(MM),
                 d2: value,
             },
             "d2",

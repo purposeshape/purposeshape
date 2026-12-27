@@ -13,6 +13,7 @@
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 use reify_solver_elastic::{Mesh2d, sweep_2d_mesh_to_3d};
+use reify_test_support::quantities::metres;
 
 /// Extrude distance shared by both cases, in metres.
 const DISTANCE_M: f64 = 0.02;
@@ -99,14 +100,14 @@ fn swept_mesh_fills_realized_extrude_body() {
             name: "Extrude",
             extrude_of: |profile| GeometryOp::Extrude {
                 profile,
-                distance: Value::length(DISTANCE_M),
+                distance: metres(DISTANCE_M),
             },
         },
         Case {
             name: "ExtrudeSymmetric",
             extrude_of: |profile| GeometryOp::ExtrudeSymmetric {
                 profile,
-                distance: Value::length(DISTANCE_M),
+                distance: metres(DISTANCE_M),
             },
         },
     ];
@@ -118,8 +119,8 @@ fn swept_mesh_fills_realized_extrude_body() {
     {
         let mut kernel = OcctKernel::new();
         let rect_op = GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         };
         let rect = kernel
             .execute(&rect_op)

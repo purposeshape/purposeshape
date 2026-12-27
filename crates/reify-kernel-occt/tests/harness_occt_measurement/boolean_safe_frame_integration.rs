@@ -14,7 +14,7 @@
 use std::f64::consts::PI;
 
 use crate::common::{self, BBox};
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, HistoryRecord, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, HistoryRecord};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
@@ -31,7 +31,7 @@ const OBLIQUE_REL_TOL: f64 = 1.0e-5;
 fn disk(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(RADIUS_M),
+            radius: metres(RADIUS_M),
         })
         .expect("CircleProfile")
         .id

@@ -15,6 +15,7 @@ use reify_ir::{
     Value,
 };
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 const PROFILE: GeometryHandleId = GeometryHandleId(3);
 const TARGET: GeometryHandleId = GeometryHandleId(5);
@@ -198,8 +199,8 @@ fn handle_typed_wrappers_and_execute_with_history_build_the_same_result() {
         other => panic!("{case}: volume of {id:?} gave {other:?}"),
     };
     let square = || GeometryOp::RectangleProfile {
-        width: Value::length(10.0 * MM),
-        height: Value::length(10.0 * MM),
+        width: metres(10.0 * MM),
+        height: metres(10.0 * MM),
     };
     let profile = build(square());
     let path = build(GeometryOp::LineSegment {
@@ -235,7 +236,7 @@ fn handle_typed_wrappers_and_execute_with_history_build_the_same_result() {
             AttributeHistory::Extrude(extrude_records),
             GeometryOp::Extrude {
                 profile,
-                distance: Value::length(distance),
+                distance: metres(distance),
             },
         ),
         (

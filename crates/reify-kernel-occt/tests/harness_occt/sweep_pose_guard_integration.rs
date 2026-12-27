@@ -28,8 +28,8 @@ const POSE_REFUSAL: &str = "edge-on to the path";
 fn pose_test_rect_profile(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.020),
+            width: metres(0.020),
+            height: metres(0.020),
         })
         .expect("RectangleProfile should build")
         .id
@@ -165,7 +165,7 @@ fn an_in_plane_circle_profile_is_still_refused() {
     let mut kernel = OcctKernel::new();
     let profile_id = kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(0.003),
+            radius: metres(0.003),
         })
         .expect("CircleProfile should build")
         .id;
@@ -414,7 +414,7 @@ fn filleting_a_shell_swept_result_is_rejected_by_the_local_feature_gate() {
     match kernel.execute(&GeometryOp::Fillet {
         target: swept.id,
         edges: vec![first_edge],
-        radius: Value::Real(0.002),
+        radius: metres(0.002),
     }) {
         Err(GeometryError::OperationFailed(msg)) => assert!(
             msg.contains("requires a BRepKind::Solid input shape"),
@@ -466,7 +466,7 @@ fn a_correctly_posed_sweep_is_still_a_solid_and_still_fillets() {
         .execute(&GeometryOp::Fillet {
             target: swept.id,
             edges: vec![first_edge],
-            radius: Value::Real(0.002),
+            radius: metres(0.002),
         })
         .expect("a genuine Solid must still pass the local-feature gate");
 }

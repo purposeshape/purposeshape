@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use reify_ir::{
     EdgeKind, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, Mesh, TessellatedBody,
-    TopologyBuildError, TopologyInvariant, Value,
+    TopologyBuildError, TopologyInvariant,
 };
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle, Transform3};
 use reify_test_support::quantities::metres;
@@ -40,7 +40,7 @@ fn filleted_block(execute: &mut Execute) -> GeometryHandleId {
     execute(&GeometryOp::Fillet {
         target: block,
         edges: vec![],
-        radius: Value::Real(0.002),
+        radius: metres(0.002),
     })
 }
 
@@ -84,8 +84,8 @@ fn sphere(execute: &mut Execute) -> GeometryHandleId {
 /// One planar face, no solid: every edge is a free edge.
 fn rectangle_face(execute: &mut Execute) -> GeometryHandleId {
     execute(&GeometryOp::RectangleProfile {
-        width: Value::Real(0.02),
-        height: Value::Real(0.01),
+        width: metres(0.02),
+        height: metres(0.01),
     })
 }
 

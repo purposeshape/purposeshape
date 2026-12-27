@@ -22,7 +22,7 @@ fn extrude_zero_distance_returns_error() {
     // Extrude with zero distance should fail
     let result = kernel.execute(&GeometryOp::Extrude {
         profile: box_h.id,
-        distance: Value::Real(0.0),
+        distance: metres(0.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -306,7 +306,7 @@ fn kernel_pipe_straight_path_volume_matches_pi_r2_l() {
     let pipe_handle = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_handle.id,
-            radius: Value::Real(0.002),
+            radius: metres(0.002),
         })
         .expect("Pipe execute should succeed");
 
@@ -345,7 +345,7 @@ fn kernel_pipe_non_positive_radius_returns_error() {
             .expect("LineSegment execute should succeed");
         let result = kernel.execute(&GeometryOp::Pipe {
             path: wire_handle.id,
-            radius: Value::Real(r),
+            radius: metres(r),
         });
         match result {
             Err(GeometryError::OperationFailed(msg)) => {
@@ -399,7 +399,7 @@ fn kernel_pipe_arbitrary_orientation_volume_matches_pi_r2_l() {
         let pipe_handle = kernel
             .execute(&GeometryOp::Pipe {
                 path: wire_handle.id,
-                radius: Value::Real(r),
+                radius: metres(r),
             })
             .unwrap_or_else(|e| panic!("{label}: Pipe execute should succeed, got {e:?}"));
         let vol = kernel
@@ -443,7 +443,7 @@ fn kernel_pipe_xy_arc_quarter_torus_volume() {
     let pipe_handle = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_handle.id,
-            radius: Value::Real(r),
+            radius: metres(r),
         })
         .expect("Pipe execute should succeed for XY arc");
     let vol = kernel
@@ -635,7 +635,7 @@ fn extrude_circle_face_through_kernel() {
     let result = kernel
         .execute(&GeometryOp::Extrude {
             profile: face_id,
-            distance: Value::Real(10.0),
+            distance: metres(10.0),
         })
         .expect("Extrude through kernel should succeed");
 
@@ -663,7 +663,7 @@ fn extrude_negative_distance_through_kernel() {
     let result_pos = kernel
         .execute(&GeometryOp::Extrude {
             profile: face_pos_id,
-            distance: Value::Real(10.0),
+            distance: metres(10.0),
         })
         .expect("Extrude +Z through kernel should succeed");
     let vol_pos = kernel
@@ -676,7 +676,7 @@ fn extrude_negative_distance_through_kernel() {
     let result_neg = kernel
         .execute(&GeometryOp::Extrude {
             profile: face_neg_id,
-            distance: Value::Real(-10.0),
+            distance: metres(-10.0),
         })
         .expect("Extrude -Z through kernel should succeed");
     let vol_neg = kernel

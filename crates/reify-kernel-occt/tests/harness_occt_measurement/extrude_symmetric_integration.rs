@@ -17,6 +17,7 @@
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_test_support::quantities::metres;
 
 /// Helper: create a kernel with a horizontal line-segment wire at z=0 as
 /// profile. Extruding this along Z produces a vertical rectangular shell
@@ -66,7 +67,7 @@ fn extrude_symmetric_centroid_at_z_zero() {
     let result = kernel
         .execute(&GeometryOp::ExtrudeSymmetric {
             profile: profile_id,
-            distance: Value::Real(distance),
+            distance: metres(distance),
         })
         .expect("ExtrudeSymmetric should succeed");
 
@@ -105,7 +106,7 @@ fn extrude_symmetric_zero_distance_returns_error() {
 
     let result = kernel.execute(&GeometryOp::ExtrudeSymmetric {
         profile: profile_id,
-        distance: Value::Real(0.0),
+        distance: metres(0.0),
     });
 
     match result {

@@ -2,7 +2,7 @@
 //! wedge and compound, and the rectangle, circle, polygon and ellipse profiles.
 
 use crate::support::{assert_operation_fails_with, assert_volume_near};
-use reify_ir::{BRepKind, ExportFormat, GeometryError, GeometryOp, GeometryQuery, Value};
+use reify_ir::{BRepKind, ExportFormat, GeometryError, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
@@ -474,14 +474,14 @@ fn rectangle_profile_executes_and_extrude_volume() {
     let mut kernel = OcctKernel::new();
     let profile_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         })
         .expect("RectangleProfile execute should succeed");
     let solid_h = kernel
         .execute(&GeometryOp::Extrude {
             profile: profile_h.id,
-            distance: Value::Real(0.003),
+            distance: metres(0.003),
         })
         .expect("Extrude of RectangleProfile should succeed");
     let vol = kernel
@@ -507,7 +507,7 @@ fn circle_profile_executes_surface_area() {
     let mut kernel = OcctKernel::new();
     let profile_h = kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(0.008),
+            radius: metres(0.008),
         })
         .expect("CircleProfile execute should succeed");
     let area = kernel
@@ -530,8 +530,8 @@ fn circle_profile_executes_surface_area() {
 fn rectangle_profile_zero_width_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::RectangleProfile {
-        width: Value::Real(0.0),
-        height: Value::Real(0.010),
+        width: metres(0.0),
+        height: metres(0.010),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -545,7 +545,7 @@ fn rectangle_profile_zero_width_returns_error() {
 fn circle_profile_negative_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::CircleProfile {
-        radius: Value::Real(-0.008),
+        radius: metres(-0.008),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -574,7 +574,7 @@ fn polygon_profile_executes_and_extrude_volume() {
     let solid_h = kernel
         .execute(&GeometryOp::Extrude {
             profile: profile_h.id,
-            distance: Value::Real(0.005),
+            distance: metres(0.005),
         })
         .expect("Extrude of PolygonProfile should succeed");
     let vol = kernel
@@ -598,8 +598,8 @@ fn ellipse_profile_executes_surface_area() {
     let mut kernel = OcctKernel::new();
     let profile_h = kernel
         .execute(&GeometryOp::EllipseProfile {
-            semi_major: Value::Real(0.010),
-            semi_minor: Value::Real(0.005),
+            semi_major: metres(0.010),
+            semi_minor: metres(0.005),
         })
         .expect("EllipseProfile execute should succeed");
     let area = kernel
@@ -638,8 +638,8 @@ fn polygon_profile_too_few_points_returns_error() {
 fn ellipse_profile_nonpositive_axis_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::EllipseProfile {
-        semi_major: Value::Real(0.0),
-        semi_minor: Value::Real(0.005),
+        semi_major: metres(0.0),
+        semi_minor: metres(0.005),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}

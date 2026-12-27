@@ -862,13 +862,13 @@ mod tests {
             profile_op,
             GeometryOp::Extrude {
                 profile: FIXTURE_PROFILE_HANDLE,
-                distance: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+                distance: metres(FIXTURE_EXTRUDE_DISTANCE),
             },
         ];
         let handles = vec![FIXTURE_PROFILE_HANDLE, FIXTURE_EXTRUDE_HANDLE];
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            length: metres(FIXTURE_EXTRUDE_DISTANCE),
             span: ExtrudeSpan::OneSided,
             profile: FIXTURE_PROFILE_HANDLE,
         };
@@ -908,14 +908,14 @@ mod tests {
     fn classify_swept_body_single_extrude_classifies_as_extrude() {
         let ops = vec![GeometryOp::Extrude {
             profile: GeometryHandleId(0),
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         }];
         let handles = vec![GeometryHandleId(1)];
         assert_eq!(
             classify_swept_body(&ops, &handles),
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.01),
+                length: metres(0.01),
                 span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(0),
             }),
@@ -927,14 +927,14 @@ mod tests {
     fn classify_swept_body_extrude_symmetric_classifies_as_symmetric_span() {
         let ops = vec![GeometryOp::ExtrudeSymmetric {
             profile: GeometryHandleId(0),
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         }];
         let handles = vec![GeometryHandleId(1)];
         assert_eq!(
             classify_swept_body(&ops, &handles),
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.01),
+                length: metres(0.01),
                 span: ExtrudeSpan::Symmetric,
                 profile: GeometryHandleId(0),
             }),
@@ -953,14 +953,14 @@ mod tests {
     fn classify_swept_body_extrude_captures_profile_handle() {
         let ops = vec![GeometryOp::Extrude {
             profile: GeometryHandleId(7),
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         }];
         let handles = vec![GeometryHandleId(8)];
         assert_eq!(
             classify_swept_body(&ops, &handles),
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.01),
+                length: metres(0.01),
                 span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(7),
             }),
@@ -1460,7 +1460,7 @@ mod tests {
     fn classify_swept_body_pipe_returns_none() {
         let ops = vec![GeometryOp::Pipe {
             path: GeometryHandleId(0),
-            radius: Value::length(0.005),
+            radius: metres(0.005),
         }];
         let handles = vec![GeometryHandleId(1)];
         assert_eq!(
@@ -1510,7 +1510,7 @@ mod tests {
         let ops = vec![
             GeometryOp::Extrude {
                 profile: GeometryHandleId(0),
-                distance: Value::length(0.01),
+                distance: metres(0.01),
             },
             GeometryOp::Translate {
                 target: GeometryHandleId(1),
@@ -1532,12 +1532,12 @@ mod tests {
         let ops = vec![
             GeometryOp::Extrude {
                 profile: GeometryHandleId(0),
-                distance: Value::length(0.01),
+                distance: metres(0.01),
             },
             GeometryOp::Fillet {
                 target: GeometryHandleId(1),
                 edges: vec![],
-                radius: Value::length(0.001),
+                radius: metres(0.001),
             },
         ];
         let handles = vec![GeometryHandleId(1), GeometryHandleId(2)];
@@ -1576,7 +1576,7 @@ mod tests {
     fn swept_kind_to_sweep_params_one_sided_extrude_starts_at_profile_plane() {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
@@ -1605,7 +1605,7 @@ mod tests {
     fn swept_kind_to_sweep_params_symmetric_extrude_starts_half_length_below_profile_plane() {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: ExtrudeSpan::Symmetric,
             profile: GeometryHandleId(0),
         };
@@ -1817,7 +1817,7 @@ mod tests {
         let mut table = SweptKindTable::default();
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
@@ -1853,7 +1853,7 @@ mod tests {
             GeometryHandleId(1),
             SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.005),
+                length: metres(0.005),
                 span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(0),
             },
@@ -1871,7 +1871,7 @@ mod tests {
         let id = GeometryHandleId(3);
         let first = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.005),
+            length: metres(0.005),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
@@ -1909,8 +1909,8 @@ mod tests {
         let w = 0.04;
         let h = 0.02;
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(w),
-            height: Value::length(h),
+            width: metres(w),
+            height: metres(h),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a RectangleProfile-backed extrude must produce a ProfileBoundary");
@@ -1956,13 +1956,13 @@ mod tests {
         // The SweptKind's profile handle (99) is absent from `handles`, so the
         // producer cannot resolve a source op at all.
         let (ops, handles, _) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         });
         // The one varied field: a profile handle absent from `handles`.
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            length: metres(FIXTURE_EXTRUDE_DISTANCE),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(99),
         };
@@ -2004,7 +2004,7 @@ mod tests {
     fn swept_kind_to_profile_boundary_circle_samples_on_radius() {
         let r = 0.03;
         let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: Value::length(r),
+            radius: metres(r),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a CircleProfile-backed extrude must produce a ProfileBoundary");
@@ -2045,8 +2045,8 @@ mod tests {
         let a = 0.05;
         let b = 0.02;
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(a),
-            semi_minor: Value::length(b),
+            semi_major: metres(a),
+            semi_minor: metres(b),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("an EllipseProfile-backed extrude must produce a ProfileBoundary");
@@ -2086,8 +2086,8 @@ mod tests {
         let profile_handle = GeometryHandleId(10);
         let ops = vec![
             GeometryOp::RectangleProfile {
-                width: Value::length(w),
-                height: Value::length(h),
+                width: metres(w),
+                height: metres(h),
             },
             GeometryOp::Revolve {
                 profile: profile_handle,
@@ -2129,8 +2129,8 @@ mod tests {
         let path_handle = GeometryHandleId(11);
         let ops = vec![
             GeometryOp::RectangleProfile {
-                width: Value::length(w),
-                height: Value::length(h),
+                width: metres(w),
+                height: metres(h),
             },
             GeometryOp::LineSegment {
                 x1: 0.0,
@@ -2238,8 +2238,8 @@ mod tests {
         // traverses clockwise. Normalisation must be total over the sampler
         // arms, not polygon-only.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(-0.03),
-            height: Value::length(0.05),
+            width: metres(-0.03),
+            height: metres(0.05),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a RectangleProfile-backed extrude must produce a ProfileBoundary");
@@ -2260,8 +2260,8 @@ mod tests {
         // normalisation is total over ALL FOUR sampler arms, not just the two
         // (polygon, rectangle) that were previously covered.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(0.05),
-            semi_minor: Value::length(-0.02),
+            semi_major: metres(0.05),
+            semi_minor: metres(-0.02),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("an EllipseProfile-backed extrude must produce a ProfileBoundary");
@@ -2306,8 +2306,8 @@ mod tests {
         // min 3.119e-3 / max 3.126e-3 — ratio 1.0024.
         let (a, b) = (0.05, 0.0005);
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(a),
-            semi_minor: Value::length(b),
+            semi_major: metres(a),
+            semi_minor: metres(b),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("an EllipseProfile-backed extrude must produce a ProfileBoundary");
@@ -2338,7 +2338,7 @@ mod tests {
         // length when a == b); this pins that the arc-length rework did not
         // perturb it.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: Value::length(0.03),
+            radius: metres(0.03),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a CircleProfile-backed extrude must produce a ProfileBoundary");
@@ -2369,8 +2369,8 @@ mod tests {
         // false at 0.0, so the ring is not reversed; `|0.0| < DEGENERATE_RING_AREA_TOLERANCE`
         // is true, so the consumer rejects it as degenerate.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.0),
-            height: Value::length(0.05),
+            width: metres(0.0),
+            height: metres(0.05),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2429,13 +2429,13 @@ mod tests {
         // Err(UnresolvableHandle) → Err(ProfileUnresolvable), before any Gmsh
         // call.
         let (ops, handles, _) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         });
         // The one varied field: a profile handle absent from `handles`.
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            length: metres(FIXTURE_EXTRUDE_DISTANCE),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(99),
         };
@@ -2481,8 +2481,8 @@ mod tests {
         // ProfileUnresolvable (the producer DID resolve and sample a profile),
         // EmptyBoundary/DegenerateBoundary, or GmshFailed.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2505,7 +2505,7 @@ mod tests {
     fn swept_kind_to_profile_boundary_nan_rectangle_width_is_rejected() {
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(f64::NAN),
-            height: Value::length(0.02),
+            height: metres(0.02),
         });
         assert_eq!(
             swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
@@ -2517,7 +2517,7 @@ mod tests {
     #[test]
     fn swept_kind_to_profile_boundary_infinite_rectangle_height_is_rejected() {
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
+            width: metres(0.04),
             height: Value::length(f64::INFINITY),
         });
         assert_eq!(
@@ -2542,7 +2542,7 @@ mod tests {
     #[test]
     fn swept_kind_to_profile_boundary_nan_ellipse_semi_minor_is_rejected() {
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(0.05),
+            semi_major: metres(0.05),
             semi_minor: Value::length(f64::NAN),
         });
         assert_eq!(
@@ -2584,7 +2584,7 @@ mod tests {
         // call.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
             width: Value::length(f64::NAN),
-            height: Value::length(0.02),
+            height: metres(0.02),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(

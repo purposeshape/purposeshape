@@ -144,7 +144,7 @@ fn execute_fillet_zero_radius_returns_error() {
     let result = kernel.execute(&GeometryOp::Fillet {
         target: box_h.id,
         edges: vec![],
-        radius: Value::Real(0.0),
+        radius: metres(0.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -214,7 +214,7 @@ fn execute_chamfer_zero_distance_returns_error() {
     let result = kernel.execute(&GeometryOp::Chamfer {
         target: box_h.id,
         edges: vec![],
-        distance: Value::Real(0.0),
+        distance: metres(0.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -236,7 +236,7 @@ fn execute_chamfer_negative_distance_returns_error() {
     let result = kernel.execute(&GeometryOp::Chamfer {
         target: box_h.id,
         edges: vec![],
-        distance: Value::Real(-1.0),
+        distance: metres(-1.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -594,7 +594,7 @@ fn execute_fillet_radius_too_large_returns_error() {
     let result = kernel.execute(&GeometryOp::Fillet {
         target: box_h.id,
         edges: vec![],
-        radius: Value::Real(100.0),
+        radius: metres(100.0),
     });
     match result {
         Err(GeometryError::KernelFailure { .. }) => {}

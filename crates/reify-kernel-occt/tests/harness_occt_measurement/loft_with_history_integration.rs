@@ -18,7 +18,7 @@
 
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernelHandle;
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_test_support::quantities::metres;
 
 /// Build a closed circular wire profile of the given radius at the given
@@ -175,7 +175,7 @@ fn loft_with_history_rejects_single_profile() {
 fn circle_face_at(kernel: &mut OcctKernelHandle, radius: f64, z: f64) -> GeometryHandleId {
     let face = kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("CircleProfile should build")
         .id;

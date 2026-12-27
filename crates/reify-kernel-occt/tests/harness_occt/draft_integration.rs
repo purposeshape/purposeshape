@@ -9,7 +9,7 @@
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 const CUBE_SIDE: f64 = 20.0;
 const DRAFT_ANGLE: f64 = 0.1;
@@ -70,7 +70,7 @@ fn draft_wall(
         .execute(&GeometryOp::Draft {
             target: cube,
             faces: vec![wall],
-            angle: Value::angle(DRAFT_ANGLE),
+            angle: radians(DRAFT_ANGLE),
             plane_origin,
             plane_normal,
         })

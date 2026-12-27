@@ -13,7 +13,7 @@
 //! RED for a method-existence + behavior pin, exactly as
 //! `fillet_with_history_integration.rs` does for `fillet_with_history`).
 
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernelHandle;
 use reify_test_support::quantities::metres;
 
@@ -91,7 +91,7 @@ fn fillet_edges_with_history_curated_subset_volume_ordering_and_seam() {
         .execute(&GeometryOp::Fillet {
             target: box_id,
             edges: vec![],
-            radius: Value::Real(FILLET_RADIUS_M),
+            radius: metres(FILLET_RADIUS_M),
         })
         .expect("all-edges (empty selection) fillet should succeed")
         .id;
@@ -140,7 +140,7 @@ fn fillet_empty_edges_matches_all_edges_back_compat() {
         .execute(&GeometryOp::Fillet {
             target: box_id,
             edges: vec![],
-            radius: Value::Real(FILLET_RADIUS_M),
+            radius: metres(FILLET_RADIUS_M),
         })
         .expect("empty-edges fillet should succeed")
         .id;

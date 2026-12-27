@@ -97,8 +97,8 @@ fn revolved_rectangle_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let profile = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.02),
-            height: Value::Real(0.01),
+            width: metres(0.02),
+            height: metres(0.01),
         })
         .expect("rectangle profile creation should succeed");
     let body = kernel
@@ -119,8 +119,8 @@ fn revolved_ellipse_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let profile = kernel
         .execute(&GeometryOp::EllipseProfile {
-            semi_major: Value::Real(0.005),
-            semi_minor: Value::Real(0.003),
+            semi_major: metres(0.005),
+            semi_minor: metres(0.003),
         })
         .expect("ellipse profile creation should succeed");
     let body = kernel

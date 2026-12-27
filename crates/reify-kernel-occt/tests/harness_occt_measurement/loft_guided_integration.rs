@@ -88,7 +88,7 @@ fn bbox_spans(kernel: &OcctKernel, id: GeometryHandleId) -> (f64, f64, f64) {
 fn make_circle_face(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("CircleProfile should build")
         .id

@@ -1179,7 +1179,7 @@ mod tests {
         // table untouched.
         assert_seeds_nothing(&GeometryOp::Extrude {
             profile: fake_target(),
-            distance: Value::Real(1.0),
+            distance: metres(1.0),
         });
     }
 
@@ -1187,7 +1187,7 @@ mod tests {
     fn seed_returns_ok_for_sweep_kind_pipe() {
         assert_seeds_nothing(&GeometryOp::Pipe {
             path: fake_target(),
-            radius: Value::Real(1.0),
+            radius: metres(1.0),
         });
     }
 
@@ -1215,7 +1215,7 @@ mod tests {
         assert_seeds_nothing(&GeometryOp::Fillet {
             target: fake_target(),
             edges: vec![],
-            radius: Value::Real(0.001),
+            radius: metres(0.001),
         });
     }
 
@@ -1224,7 +1224,7 @@ mod tests {
         assert_seeds_nothing(&GeometryOp::Chamfer {
             target: fake_target(),
             edges: vec![],
-            distance: Value::Real(0.001),
+            distance: metres(0.001),
         });
     }
 

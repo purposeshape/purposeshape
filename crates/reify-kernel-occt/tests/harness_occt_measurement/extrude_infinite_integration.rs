@@ -11,7 +11,7 @@
 
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_test_support::quantities::metres;
 
 /// Helper: create a kernel with a 5mm-radius `CircleProfile` (disk at z=0)
@@ -20,7 +20,7 @@ fn kernel_with_circle_profile() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let profile = kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(5.0e-3),
+            radius: metres(5.0e-3),
         })
         .expect("CircleProfile creation should succeed");
     (kernel, profile.id)

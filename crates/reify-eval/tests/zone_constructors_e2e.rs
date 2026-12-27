@@ -17,6 +17,7 @@ use reify_compiler::{
 use reify_core::{DimensionVector, ModulePath, Severity, ValueCellId};
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_test_support::mesh_fixtures::assert_rel;
+use reify_test_support::quantities::metres;
 use reify_test_support::*;
 
 // ─── zone_cylinder (step 1 RED / step 2 GREEN) ───────────────────────────────
@@ -211,7 +212,7 @@ fn zone_cylinder_volume_matches_formula() {
     let pipe_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.004), // width/2 = 8mm/2 = 4mm = 0.004m
+            radius: metres(0.004), // width/2 = 8mm/2 = 4mm = 0.004m
         })
         .expect("Pipe execute should succeed");
     let vol = kernel
@@ -479,13 +480,13 @@ fn zone_annulus_volume_matches_formula() {
     let outer_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.022), // R + w/2 = 0.020 + 0.002
+            radius: metres(0.022), // R + w/2 = 0.020 + 0.002
         })
         .expect("outer Pipe execute should succeed");
     let inner_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.018), // R - w/2 = 0.020 - 0.002
+            radius: metres(0.018), // R - w/2 = 0.020 - 0.002
         })
         .expect("inner Pipe execute should succeed");
     let annulus_h = kernel

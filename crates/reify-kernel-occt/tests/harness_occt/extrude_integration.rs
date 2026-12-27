@@ -26,7 +26,7 @@ fn extrude_zero_distance_returns_error() {
 
     let result = kernel.execute(&GeometryOp::Extrude {
         profile: profile_id,
-        distance: Value::Real(0.0),
+        distance: metres(0.0),
     });
 
     match result {

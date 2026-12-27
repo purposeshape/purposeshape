@@ -1,5 +1,5 @@
 use super::*;
-use crate::quantity::metres;
+use crate::quantity::{metres, radians};
 
 #[test]
 fn geometry_op_revolve_variant_exists() {
@@ -157,7 +157,7 @@ fn geometry_op_bezier_curve_variant_exists() {
 fn geometry_op_extrude_symmetric_variant_exists() {
     let op = GeometryOp::ExtrudeSymmetric {
         profile: GeometryHandleId(1),
-        distance: Value::Real(0.01),
+        distance: metres(0.01),
     };
     let cloned = op.clone();
     let debug_str = format!("{:?}", op);
@@ -244,7 +244,7 @@ fn geometry_op_tube_variant_exists() {
 fn geometry_op_pipe_variant_exists() {
     let op = GeometryOp::Pipe {
         path: GeometryHandleId(1),
-        radius: Value::Real(0.002),
+        radius: metres(0.002),
     };
     let cloned = op.clone();
     let debug_str = format!("{:?}", op);
@@ -469,7 +469,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             GeometryOp::Fillet {
                 target: GeometryHandleId(1),
                 edges: vec![],
-                radius: Value::Real(0.001),
+                radius: metres(0.001),
             },
         ),
         (
@@ -477,7 +477,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             GeometryOp::Chamfer {
                 target: GeometryHandleId(1),
                 edges: vec![],
-                distance: Value::Real(0.001),
+                distance: metres(0.001),
             },
         ),
         (
@@ -485,8 +485,8 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             GeometryOp::ChamferAsymmetric {
                 target: GeometryHandleId(1),
                 edges: vec![],
-                d1: Value::Real(0.001),
-                d2: Value::Real(0.002),
+                d1: metres(0.001),
+                d2: metres(0.002),
             },
         ),
         (
@@ -603,7 +603,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             "Extrude",
             GeometryOp::Extrude {
                 profile: GeometryHandleId(1),
-                distance: Value::Real(0.01),
+                distance: metres(0.01),
             },
         ),
         (
@@ -626,14 +626,14 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             "Pipe",
             GeometryOp::Pipe {
                 path: GeometryHandleId(2),
-                radius: Value::Real(0.002),
+                radius: metres(0.002),
             },
         ),
         (
             "ExtrudeSymmetric",
             GeometryOp::ExtrudeSymmetric {
                 profile: GeometryHandleId(1),
-                distance: Value::Real(0.01),
+                distance: metres(0.01),
             },
         ),
         (
@@ -714,7 +714,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             GeometryOp::Draft {
                 target: GeometryHandleId(1),
                 faces: vec![],
-                angle: Value::angle(0.1),
+                angle: radians(0.1),
                 plane_origin: [0.0, 0.0, 0.0],
                 plane_normal: [0.0, 0.0, 1.0],
             },
@@ -723,22 +723,22 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             "Thicken",
             GeometryOp::Thicken {
                 target: GeometryHandleId(1),
-                offset: Value::Real(0.001),
+                offset: metres(0.001),
             },
         ),
         (
             "ThickenAsymmetric",
             GeometryOp::ThickenAsymmetric {
                 target: GeometryHandleId(1),
-                above: Value::Real(0.001),
-                below: Value::Real(0.002),
+                above: metres(0.001),
+                below: metres(0.002),
             },
         ),
         (
             "OffsetCurve",
             GeometryOp::OffsetCurve {
                 target: GeometryHandleId(1),
-                distance: Value::Real(0.002),
+                distance: metres(0.002),
                 reference: None,
                 direction: None,
             },
@@ -747,28 +747,28 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             "ZoneSlab",
             GeometryOp::ZoneSlab {
                 target: GeometryHandleId(1),
-                width: Value::Real(0.002),
+                width: metres(0.002),
             },
         ),
         (
             "OffsetSolid",
             GeometryOp::OffsetSolid {
                 target: GeometryHandleId(1),
-                distance: Value::Real(0.002),
+                distance: metres(0.002),
             },
         ),
         (
             "OffsetSurface",
             GeometryOp::OffsetSurface {
                 target: GeometryHandleId(1),
-                distance: Value::Real(0.002),
+                distance: metres(0.002),
             },
         ),
         (
             "Shell",
             GeometryOp::Shell {
                 target: GeometryHandleId(1),
-                thickness: Value::Real(0.001),
+                thickness: metres(0.001),
                 faces_to_remove: vec![0],
                 open_face_handles: vec![],
             },
@@ -777,14 +777,14 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "RectangleProfile",
             GeometryOp::RectangleProfile {
-                width: Value::Real(0.02),
-                height: Value::Real(0.01),
+                width: metres(0.02),
+                height: metres(0.01),
             },
         ),
         (
             "CircleProfile",
             GeometryOp::CircleProfile {
-                radius: Value::Real(0.008),
+                radius: metres(0.008),
             },
         ),
         (
@@ -796,8 +796,8 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "EllipseProfile",
             GeometryOp::EllipseProfile {
-                semi_major: Value::Real(0.010),
-                semi_minor: Value::Real(0.005),
+                semi_major: metres(0.010),
+                semi_minor: metres(0.005),
             },
         ),
         (
@@ -1020,18 +1020,18 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
         GeometryOp::Fillet {
             target: h(1),
             edges: vec![h(10), h(11)],
-            radius: Value::Real(0.001),
+            radius: metres(0.001),
         },
         GeometryOp::Chamfer {
             target: h(1),
             edges: vec![h(10), h(11)],
-            distance: Value::Real(0.001),
+            distance: metres(0.001),
         },
         GeometryOp::ChamferAsymmetric {
             target: h(1),
             edges: vec![h(10), h(11)],
-            d1: Value::Real(0.001),
-            d2: Value::Real(0.002),
+            d1: metres(0.001),
+            d2: metres(0.002),
         },
     ];
     for op in edge_selecting_ops {
@@ -1055,7 +1055,7 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
     } = with_parents_rewritten(GeometryOp::Draft {
         target: h(1),
         faces: vec![h(10)],
-        angle: Value::angle(0.1),
+        angle: radians(0.1),
         plane_origin: [0.0, 0.0, -0.01],
         plane_normal: [0.0, 0.0, 1.0],
     })
@@ -1076,7 +1076,7 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
         target, reference, ..
     } = with_parents_rewritten(GeometryOp::OffsetCurve {
         target: h(1),
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
         reference: Some(h(10)),
         direction: None,
     })
@@ -1091,7 +1091,7 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
         ..
     } = with_parents_rewritten(GeometryOp::Shell {
         target: h(1),
-        thickness: Value::Real(0.001),
+        thickness: metres(0.001),
         faces_to_remove: vec![],
         open_face_handles: vec![h(10)],
     })
@@ -1134,7 +1134,7 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
 
     let GeometryOp::Pipe { path, .. } = with_parents_rewritten(GeometryOp::Pipe {
         path: h(10),
-        radius: Value::Real(0.002),
+        radius: metres(0.002),
     }) else {
         panic!("expected Pipe");
     };
@@ -1237,21 +1237,21 @@ fn offset_curve_variant_constructs_and_kind_name_is_offset_curve() {
     // Overload 1 — planar 2-D offset (no reference, no direction).
     let plain = GeometryOp::OffsetCurve {
         target: GeometryHandleId(1),
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
         reference: None,
         direction: None,
     };
     // Overload 2 — offset on a reference Surface (a faces() sub-handle).
     let on_surface = GeometryOp::OffsetCurve {
         target: GeometryHandleId(1),
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
         reference: Some(GeometryHandleId(2)),
         direction: None,
     };
     // Overload 3 — offset in a given direction Vector3.
     let directional = GeometryOp::OffsetCurve {
         target: GeometryHandleId(1),
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
         reference: None,
         direction: Some([0.0, 0.0, 1.0]),
     };
@@ -1294,7 +1294,7 @@ fn fillet_records_curated_edges_selection() {
             GeometryHandleId(4),
             GeometryHandleId(5),
         ],
-        radius: Value::Real(0.002),
+        radius: metres(0.002),
     };
     match curated {
         GeometryOp::Fillet { edges, .. } => {
@@ -1307,7 +1307,7 @@ fn fillet_records_curated_edges_selection() {
     let all_edges = GeometryOp::Fillet {
         target: GeometryHandleId(1),
         edges: vec![],
-        radius: Value::Real(0.002),
+        radius: metres(0.002),
     };
     match all_edges {
         GeometryOp::Fillet { edges, .. } => {
@@ -1335,7 +1335,7 @@ fn chamfer_records_curated_edges_selection() {
             GeometryHandleId(4),
             GeometryHandleId(5),
         ],
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
     };
     match curated {
         GeometryOp::Chamfer { edges, .. } => {
@@ -1348,7 +1348,7 @@ fn chamfer_records_curated_edges_selection() {
     let all_edges = GeometryOp::Chamfer {
         target: GeometryHandleId(1),
         edges: vec![],
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
     };
     match all_edges {
         GeometryOp::Chamfer { edges, .. } => {
@@ -1376,8 +1376,8 @@ fn chamfer_asymmetric_records_fields() {
             GeometryHandleId(4),
             GeometryHandleId(5),
         ],
-        d1: Value::Real(0.001),
-        d2: Value::Real(0.002),
+        d1: metres(0.001),
+        d2: metres(0.002),
     };
     match op {
         GeometryOp::ChamferAsymmetric {
@@ -1388,8 +1388,8 @@ fn chamfer_asymmetric_records_fields() {
         } => {
             assert_eq!(target, GeometryHandleId(1), "target must round-trip");
             assert_eq!(edges.len(), 4, "asymmetric chamfer must record all 4 edges");
-            assert_eq!(d1, Value::Real(0.001), "d1 setback must round-trip");
-            assert_eq!(d2, Value::Real(0.002), "d2 setback must round-trip");
+            assert_eq!(d1, metres(0.001), "d1 setback must round-trip");
+            assert_eq!(d2, metres(0.002), "d2 setback must round-trip");
         }
         _ => panic!("expected GeometryOp::ChamferAsymmetric"),
     }
@@ -1401,8 +1401,8 @@ fn chamfer_asymmetric_records_fields() {
 fn thicken_asymmetric_records_fields() {
     let op = GeometryOp::ThickenAsymmetric {
         target: GeometryHandleId(1),
-        above: Value::Real(0.001),
-        below: Value::Real(0.002),
+        above: metres(0.001),
+        below: metres(0.002),
     };
     assert_eq!(
         op.kind_name(),
@@ -1416,8 +1416,8 @@ fn thicken_asymmetric_records_fields() {
             below,
         } => {
             assert_eq!(target, GeometryHandleId(1), "target must round-trip");
-            assert_eq!(above, Value::Real(0.001), "above setback must round-trip");
-            assert_eq!(below, Value::Real(0.002), "below setback must round-trip");
+            assert_eq!(above, metres(0.001), "above setback must round-trip");
+            assert_eq!(below, metres(0.002), "below setback must round-trip");
         }
         _ => panic!("expected GeometryOp::ThickenAsymmetric"),
     }
@@ -1435,7 +1435,7 @@ fn draft_records_curated_faces_selection() {
     let curated = GeometryOp::Draft {
         target: GeometryHandleId(1),
         faces: vec![GeometryHandleId(2)],
-        angle: Value::angle(0.05),
+        angle: radians(0.05),
         plane_origin: [0.0, 0.0, 0.0],
         plane_normal: [0.0, 0.0, 1.0],
     };
@@ -1454,7 +1454,7 @@ fn draft_records_curated_faces_selection() {
     let all_faces = GeometryOp::Draft {
         target: GeometryHandleId(1),
         faces: vec![],
-        angle: Value::angle(0.05),
+        angle: radians(0.05),
         plane_origin: [0.0, 0.0, 0.0],
         plane_normal: [0.0, 0.0, 1.0],
     };

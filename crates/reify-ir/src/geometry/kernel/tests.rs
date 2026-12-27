@@ -279,7 +279,7 @@ fn geometry_kernel_execute_with_history_default_returns_none_history() {
     // (OcctKernelHandle, step-8/10) supply the Extrude/Revolve variant.
     let op = GeometryOp::Extrude {
         profile: GeometryHandleId(99),
-        distance: Value::Real(5.0),
+        distance: metres(5.0),
     };
     let (handle, history) = kernel
         .execute_with_history(&op)

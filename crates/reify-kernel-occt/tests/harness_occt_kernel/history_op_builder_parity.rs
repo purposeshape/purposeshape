@@ -4,7 +4,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use reify_ir::{GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryOp};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
@@ -64,7 +64,7 @@ fn circle_profile(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId {
     build(
         kernel,
         GeometryOp::CircleProfile {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         },
     )
 }
@@ -73,8 +73,8 @@ fn rectangle_profile(kernel: &mut OcctKernel, side: f64) -> GeometryHandleId {
     build(
         kernel,
         GeometryOp::RectangleProfile {
-            width: Value::Real(side),
-            height: Value::Real(side),
+            width: metres(side),
+            height: metres(side),
         },
     )
 }
@@ -107,7 +107,7 @@ fn a_builder_refusal_fails_alike_from_execute_and_execute_with_history() {
             "extrude a solid",
             GeometryOp::Extrude {
                 profile: solid,
-                distance: Value::Real(10.0 * MM),
+                distance: metres(10.0 * MM),
             },
         ),
         (
@@ -194,7 +194,7 @@ fn a_valid_input_builds_the_same_shape_through_both_entry_points() {
             "extrude",
             GeometryOp::Extrude {
                 profile: square,
-                distance: Value::Real(10.0 * MM),
+                distance: metres(10.0 * MM),
             },
         ),
         (
