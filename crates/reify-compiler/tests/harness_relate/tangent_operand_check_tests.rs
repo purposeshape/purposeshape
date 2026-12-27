@@ -386,10 +386,14 @@ fn second_radius_slot_dimension_is_policed_too() {
 // form stays as the explicit override.
 
 /// Datum-trait features, a plane, and bare datums that carry no radius.
-const FEATURES: &str = "    let cf : CylindricalFeature = cylinder(5mm, 40mm)\n    \
-     let cf2 : CylindricalFeature = cylinder(7mm, 40mm)\n    \
-     let sf : SphericalFeature = sphere(4mm)\n    \
-     let sf2 : SphericalFeature = sphere(6mm)\n    \
+const FEATURES: &str = "    let cyl5 = cylinder(5mm, 40mm)\n    \
+     let cyl7 = cylinder(7mm, 40mm)\n    \
+     let ball4 = sphere(4mm)\n    \
+     let ball6 = sphere(6mm)\n    \
+     let cf : CylindricalFeature = cyl5\n    \
+     let cf2 : CylindricalFeature = cyl7\n    \
+     let sf : SphericalFeature = ball4\n    \
+     let sf2 : SphericalFeature = ball6\n    \
      param pl : Plane\n    param ax : Axis\n    param pt : Point3<Length>\n";
 
 fn compile_with_features(relation: &str) -> reify_compiler::CompiledModule {

@@ -109,10 +109,29 @@ fn a_spherical_feature_has_a_radius_but_no_axis() {
     );
 }
 
+/// Every way a member can stand for geometry, and one datum-trait let over RHS.
+const LET_SOURCE: &str = r#"
+fn mk(r : Length) -> Solid = cylinder(r, 40mm)
+
+structure Inner {
+    let body = cylinder(5mm, 40mm)
+}
+
+structure S {
+    param solid : Solid = cylinder(5mm, 40mm)
+    param k : Bool = true
+    sub inner : Inner
+    let body = cylinder(5mm, 40mm)
+    let alias = body
+    let bodies = [cylinder(5mm, 40mm), cylinder(6mm, 40mm)]
+    let element = bodies[0]
+    let lifted = self.inner.body
+    let r : CylindricalFeature = RHS
+}
+"#;
+
 fn check_let(rhs: &str) -> FaithfulCheck {
-    faithful(&format!(
-        "structure S {{\n    let body = cylinder(5mm, 40mm)\n    let r : CylindricalFeature = {rhs}\n}}\n"
-    ))
+    faithful(&LET_SOURCE.replace("RHS", rhs))
 }
 
 /// (c) A datum-trait let must be initialised by a geometry feature.
@@ -138,11 +157,38 @@ fn a_datum_trait_let_over_a_selector_is_refused() {
     assert!(errors[0].message.contains("'r'"), "{}", errors[0].message);
 }
 
-/// (c) A geometry let, or the geometry call itself, is a feature.
+/// (c) A member that names geometry is a feature, however it came by it.
 #[test]
-fn a_datum_trait_let_over_a_feature_is_accepted() {
-    for rhs in ["body", "cylinder(5mm, 40mm)"] {
+fn a_datum_trait_let_that_names_a_feature_is_accepted() {
+    for rhs in ["body", "self.body", "alias", "solid", "element", "lifted"] {
         let check = check_let(rhs);
         assert!(check.errors().is_empty(), "`= {rhs}`: {:?}", check.errors());
+    }
+}
+
+/// (c) A datum-trait let realizes nothing itself, so an initializer that builds
+/// geometry in place or reaches into a sub or a list is refused, not lost.
+/// Reproduces defect `review:5588:c4077907a202`.
+#[test]
+fn a_datum_trait_let_that_does_not_name_a_feature_is_refused() {
+    for rhs in [
+        "cylinder(5mm, 40mm)",
+        "rotate(cylinder(5mm, 40mm), dir(0.0, 1.0, 0.0), 90deg)",
+        "union(body, solid)",
+        "mk(5mm)",
+        "if k then body else cylinder(6mm, 40mm)",
+        "self.inner.body",
+        "bodies[0]",
+    ] {
+        let check = check_let(rhs);
+        let errors = conformance_errors(&check);
+        assert_eq!(errors.len(), 1, "`= {rhs}`: {:?}", check.diagnostics);
+        for needle in ["'r'", "CylindricalFeature", "geometry let or param"] {
+            assert!(
+                errors[0].message.contains(needle),
+                "`= {rhs}`: `{needle}` missing from: {}",
+                errors[0].message
+            );
+        }
     }
 }

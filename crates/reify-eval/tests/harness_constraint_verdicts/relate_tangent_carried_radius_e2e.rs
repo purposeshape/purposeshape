@@ -353,3 +353,89 @@ fn a_box_bound_as_a_cylindrical_feature_is_refused() {
         "neither tangency over the box is consumed or spends a DOF"
     );
 }
+
+/// One roller whose 5 mm cylinder is reached through every initializer a
+/// datum-trait let accepts, each binding tangent to the plate.
+const EVERY_BINDING: &str = r#"
+import std.geometry.traits
+
+structure Core {
+    let body = cylinder(5mm, 40mm)
+}
+
+structure Roller {
+    param solid : Solid = cylinder(5mm, 40mm)
+    sub core : Core
+    let body = cylinder(5mm, 40mm)
+    let alias = body
+    let bodies = [cylinder(5mm, 40mm), cylinder(6mm, 40mm)]
+    let element = bodies[0]
+    let lifted = self.core.body
+    let by_let : CylindricalFeature = body
+    let by_self : CylindricalFeature = self.body
+    let by_alias : CylindricalFeature = alias
+    let by_param : CylindricalFeature = solid
+    let by_element : CylindricalFeature = element
+    let by_lifted : CylindricalFeature = lifted
+}
+
+structure Base {
+    let top = rectangle(60mm, 60mm)
+    let top_plane : Plane = top.plane
+}
+
+structure RollerRig {
+    sub roller : Roller at auto
+    sub base : Base
+
+    relate {
+        tangent(roller.by_let, base.top_plane)
+        tangent(roller.by_self, base.top_plane)
+        tangent(roller.by_alias, base.top_plane)
+        tangent(roller.by_param, base.top_plane)
+        tangent(roller.by_element, base.top_plane)
+        tangent(roller.by_lifted, base.top_plane)
+    }
+}
+"#;
+
+/// (iv) Whatever binding the compiler accepts, the realization binds: each
+/// names the 5 mm cylinder and reads its axis and radius off the kernel. The
+/// scope is realized only, because the six tangencies repeat one constraint.
+#[test]
+fn every_accepted_binding_reads_its_radius_off_the_kernel() {
+    if skip_without_occt("every_accepted_binding_reads_its_radius_off_the_kernel") {
+        return;
+    }
+    let check = checked(EVERY_BINDING);
+    let module = check.entry();
+    let template = module
+        .templates
+        .iter()
+        .find(|t| t.name == RIG)
+        .expect("the rig template");
+    let scope = collect_relate_scope(template);
+    let realized = realize_operand_datums(&scope, module, &mut occt_engine(), &Default::default());
+
+    let tol = RelateTolerance::kernel_default().assertion();
+    for member in [
+        "by_let",
+        "by_self",
+        "by_alias",
+        "by_param",
+        "by_element",
+        "by_lifted",
+    ] {
+        assert_eq!(realized.refusal("roller", member), None, "{member}");
+        let datum = realized.get("roller", member);
+        assert!(
+            matches!(datum, Some(Value::Axis { .. })),
+            "{member}: {datum:?}"
+        );
+        let radius = realized
+            .attrs("roller", member)
+            .and_then(|attrs| attrs.radius)
+            .unwrap_or_else(|| panic!("{member} must carry a radius"));
+        assert!((radius - 0.005).abs() <= tol, "{member}: radius {radius} m");
+    }
+}
