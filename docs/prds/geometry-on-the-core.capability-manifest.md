@@ -2,7 +2,7 @@
 
 **Status:** AS-AUTHORED at decompose, 2026-12-16. Task ids are stamped by the filing tool into the twin `geometry-on-the-core.capability-manifest.yaml`; this file's headings carry the PRD's Greek labels until then.
 
-**PRD:** `docs/prds/geometry-on-the-core.md`. **Date:** 2026-12-16. **Checked against main:** `608c2e53f8`. This file is generated from its twin, `docs/prds/geometry-on-the-core.capability-manifest.yaml`, which the scheduler reads; change the twin and generate this file again, never this file alone. The leaf whose completion delivers the PRD's goal is ν, the end-to-end leaf.
+**PRD:** `docs/prds/geometry-on-the-core.md`. **Date:** 2026-12-16. **Checked against main:** `608c2e53f8`. Rows old-engine-tests-unedited, old-lowering-today and family-dispatch-match-today (renamed from dispatch-uniqueness-test-today) were re-pathed at main `ca664d8474` (task #13096). This file is generated from its twin, `docs/prds/geometry-on-the-core.capability-manifest.yaml`, which the scheduler reads; change the twin and generate this file again, never this file alone. The leaf whose completion delivers the PRD's goal is ν, the end-to-end leaf.
 
 ## What this manifest is
 
