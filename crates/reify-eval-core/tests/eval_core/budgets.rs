@@ -356,10 +356,11 @@ fn volume_at(events: &[Event], request: &Request, name: &str) -> i64 {
 /// request, its walk is paused, and nothing more is done for the snapshot
 /// (contract 4.1: "Nothing is evaluated that is not demanded or read by
 /// something demanded"; section 10: "Work for a snapshot nobody wants any
-/// more is dropped"). In the turn s1's path is resolved and charged, its
-/// lookup misses and its body starts its section, which makes the box of
-/// side 2; s2's path is resolved and its charge ends the request, and s1's
-/// body is dropped. s2's path is not then worked out: no lookup, no body.
+/// more is dropped"). In the turn s1's path is charged and resolved, its
+/// lookup misses at two keys and its body starts its section, which makes
+/// the box of side 2; the charge for s2's path ends the request, and s1's
+/// body is dropped. s2's path is not then worked out: it is not counted
+/// as resolved, and no lookup and no body is made for it.
 /// Since #11941 `Executor::unwanted` rests on the turn test of the rule
 /// "One cheap look", which leaves out the entry of a paused walk.
 #[test]
@@ -380,9 +381,9 @@ fn a_paths_budget_that_ends_the_last_request_while_its_snapshot_is_confirmed_lea
     );
     assert_eq!(
         (work.resolved, work.lookups),
-        (2, 2),
-        "(paths resolved, store lookups): s1's path and its lookup at its two keys, then s2's \
-         path, whose charge ends the request, and nothing after: {work:?}"
+        (1, 2),
+        "(paths resolved, store lookups): s1's path and its lookup at its two keys, and \
+         nothing after the charge for s2's path ends the request: {work:?}"
     );
     let after_the_turn = Work::of(&resized.core, &[Shape::ID]);
     resized.core.run();
@@ -400,7 +401,9 @@ fn a_paths_budget_that_ends_the_last_request_while_its_snapshot_is_confirmed_lea
     );
     resized.core.end(resized.earlier);
     resized.core.drain();
-    assert_eq!(resized.watch.live_boxes(), 0);
+    let watch = resized.watch.clone();
+    drop(resized);
+    assert_eq!(watch.live_boxes(), 0, "the kernel holds no box once the core is gone");
 }
 
 /// The control: under a paths budget of 3 the request is answered, s2's

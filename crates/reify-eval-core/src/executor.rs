@@ -988,15 +988,19 @@ impl Executor {
         }
     }
 
-    /// Whether no live request wants `key`, nothing awaits it and no
-    /// confirmation is working on it: a path its parent's answer released
-    /// after the reader that awaited it was dropped, a reader whose last
-    /// waiter was a path it has just taken over by declaring it, or a run
-    /// whose last waiters were the lookups released at its request.
+    /// Whether no live request wants `key`, nothing awaits it and it is not
+    /// the node whose turn it is (`is_turn`): a path its parent's answer
+    /// released after the reader that awaited it was dropped, a reader
+    /// whose last waiter was a path it has just taken over by declaring it,
+    /// a run whose last waiters were the lookups released at its request,
+    /// or the entry of a walk that has paused, its snapshot's last request
+    /// having ended. The entry of a paused walk is unwanted, as `is_turn`
+    /// says: nothing is done for it until a request comes on its snapshot
+    /// again, and the walk then takes it up (`walk_on_snapshot`).
     fn unwanted(&self, key: NodeKey) -> bool {
         self.requests.wanting(&key).next().is_none()
             && !self.waits.is_awaited(key)
-            && !self.confirming.is_current(key)
+            && !self.is_turn(key)
     }
 
     /// Works out what the path at `key` is: a root from its snapshot input,
@@ -1861,12 +1865,10 @@ impl Executor {
         self.confirming.has_walk(key.state.snapshot) && !self.waits.is_demanded(key)
     }
 
-    /// Whether `key` is the entry a walk that is not paused is working on.
+    /// Whether `key` is the entry a walk that is not paused is working on
+    /// (`Confirming::is_turn`).
     fn is_turn(&self, key: NodeKey) -> bool {
-        self.confirming.is_current(key)
-            && !self
-                .confirming
-                .is_paused(key.state.snapshot, &self.requests)
+        self.confirming.is_turn(key, &self.requests)
     }
 
     /// Re-checks the entry at `key`, inherited and not yet confirmed, for a
