@@ -416,7 +416,7 @@ pub enum Type {
     /// fn-call args. Two sites are exempt: a bare trait-typed param of a
     /// structure constructor in expression position (#7957), and a `let`
     /// annotation, except the datum traits (`reify_ir::DatumTrait`), whose let
-    /// must bind a geometry feature.
+    /// must name a geometry let or param.
     TraitObject(String),
     /// Field type: a mapping from domain to codomain (e.g., Field<Point3, Scalar>).
     Field {

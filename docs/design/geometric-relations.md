@@ -285,8 +285,14 @@ tangent(roller.roll, base.top_plane)      // the roller's radius, from the kerne
 tangent(roller.roll, idler.post)          // both radii, from the kernel
 ```
 
-They are not named `Cylindrical` / `Spherical`, because the joint structures of those names
-in `kinematic.ri` win name resolution over a trait. At resolve time the realization projects
+The let NAMES a feature that already has its own geometry let or param (here `body`); it
+realizes nothing itself. An initializer that builds geometry in place (`= cylinder(…)`, a
+user-fn call, a conditional) or reaches directly into a sub (`= self.<sub>.<member>`) is
+therefore a compile error coded `TypeNotConformingToTrait`. The remedy is to bind that
+geometry to a let first, then name the let.
+
+The traits are not named `Cylindrical` / `Spherical`, because the joint structures of those
+names in `kinematic.ri` win name resolution over a trait. At resolve time the realization projects
 the binding to its feature's unique axis (or centre) and reads the radius off that datum's
 kernel attributes (#6668). A feature that does not conform (no unique datum of that kind, a
 source surface that is not a cylinder or sphere, or no radius) is a coded error

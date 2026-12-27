@@ -88,7 +88,8 @@ trait Watertight : Closed + Manifold {}
 // ── Datum-bearing feature traits (task #5588) ───────────────────────────────
 //
 // A feature bound by one of these projects a single datum whose source surface
-// carries a radius: `let roll : CylindricalFeature = body`. Conformance is
+// carries a radius: `let roll : CylindricalFeature = body`. The annotated let
+// names a geometry let or param and does not build one. Conformance is
 // verified on the feature's kernel datum bundle at resolve time, and a
 // non-conforming feature is a coded error. Usage as a `tangent` operand:
 // docs/design/geometric-relations.md §7. The names avoid the `Cylindrical` /
