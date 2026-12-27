@@ -64,6 +64,51 @@ def unnested_batches(paths):
     return batches
 
 
+class TestPolarityCorpusReader(unittest.TestCase):
+    """reify_audit_inputs's corpus reader, over synthetic test modules: what it records, and that
+    its read count falls short of the call count when it cannot attach an assert to a path list."""
+
+    @staticmethod
+    def read(text):
+        return reify_audit_inputs._polarity_corpus(text.splitlines(), "pred")
+
+    def test_a_one_line_array_closes_on_its_own_line(self):
+        corpus = self.read(
+            "mod tests {\n"
+            "    fn one_line() {\n"
+            '        for path in ["a.py", "b.toml"] {\n'
+            "            other(path);\n"
+            "        }\n"
+            '        assert!(pred("lit"), "{path} is");\n'
+            "    }\n"
+            "    fn several_lines() {\n"
+            "        for path in [\n"
+            '            "x",\n'
+            "        ] {\n"
+            '            assert!(!pred(path), "{path} is not");\n'
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual((corpus.accepted, corpus.refused), (("lit",), ("x",)), corpus)
+        self.assertEqual((corpus.read_calls, corpus.test_calls), (2, 2), corpus)
+
+    def test_an_assert_inside_an_unclosed_array_is_not_counted_read(self):
+        corpus = self.read(
+            "mod tests {\n"
+            "    fn unclosed() {\n"
+            "        for path in [\n"
+            '            "a",\n'
+            "        ]\n"
+            "        .into_iter() {\n"
+            "            assert!(pred(path));\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual((corpus.read_calls, corpus.test_calls), (0, 1), corpus)
+
+
 class TestSelectorCopiesMatchReifyAudit(InClone):
     """selection.py's copies of reify-audit's predicates select what the Rust source reads.
 

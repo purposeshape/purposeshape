@@ -79,44 +79,52 @@ class PolarityCorpus:
 
 
 def _polarity_corpus(lines: list[str], predicate: str) -> PolarityCorpus:
-    """A `for path in [...]` array takes the polarity of the `assert!(<predicate>(path)` or
-    `assert!(!<predicate>(path)` after it; a literal assert, its own. Only live lines count: a
-    `//` comment line is never read. test_calls counts the test module's `<predicate>(` lines,
-    read_calls those in an assert form read here, so a reshaped test cannot drop out unseen."""
+    """A `for path in [...]` array, closed on its own line or a later one, takes the polarity of
+    the `assert!(<predicate>(path)` or `assert!(!<predicate>(path)` after it; a literal assert, its
+    own. Only the test module (`mod tests {` onward) is read, and only its live lines: a `//`
+    comment line never is. test_calls counts the module's `<predicate>(` lines; read_calls the
+    asserts this reader recorded, an array assert only when a path list was pending. An assert
+    the reader swallowed, or could not attach to a path list, counts in the first and not the
+    second, so a reshaped test cannot drop out unseen."""
     lines = [line for line in lines if not line.lstrip().startswith("//")]
+    starts = [n for n, line in enumerate(lines) if line.startswith("mod tests {")]
+    tests = lines[starts[0]:] if starts else []
     name = re.escape(predicate)
     literal_assert = re.compile(rf'assert!\((!?){name}\("([^"]*)"')
-    any_assert = re.compile(rf"assert!\(!?{name}\(")
     any_call = re.compile(rf"\b{name}\(")
     accepted: list[str] = []
     refused: list[str] = []
     pending: list[str] = []
     in_array = False
-    for line in lines:
+    read_calls = 0
+    for line in tests:
         if _TEST_FN.match(line):
             pending = []
-        if _ARRAY_START.search(line):
-            in_array = True
+        if start := _ARRAY_START.search(line):
+            body, closed, _ = line[start.end() :].partition("] {")
+            pending = _QUOTED.findall(body)
+            in_array = not closed
         elif in_array:
             if _ARRAY_END.match(line):
                 in_array = False
-            elif quoted := _QUOTED.search(line):
-                pending.append(quoted[1])
-        elif f"assert!({predicate}(path)" in line:
+            else:
+                pending.extend(_QUOTED.findall(line))
+        elif pending and f"assert!({predicate}(path)" in line:
             accepted.extend(pending)
             pending = []
-        elif f"assert!(!{predicate}(path)" in line:
+            read_calls += 1
+        elif pending and f"assert!(!{predicate}(path)" in line:
             refused.extend(pending)
             pending = []
+            read_calls += 1
         elif literal := literal_assert.search(line):
             (refused if literal[1] else accepted).append(literal[2])
-    starts = [n for n, line in enumerate(lines) if line.startswith("mod tests {")]
-    tests = lines[starts[0]:] if starts else []
+            read_calls += 1
     return PolarityCorpus(
         accepted=tuple(accepted),
         refused=tuple(refused),
         test_calls=sum(bool(any_call.search(line)) for line in tests),
-        read_calls=sum(bool(any_assert.search(line)) for line in tests),
+        read_calls=read_calls,
     )
 
 
