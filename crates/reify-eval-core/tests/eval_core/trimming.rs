@@ -962,3 +962,72 @@ fn q_c8_a_snapshot_made_again_after_a_trim_answers_a_remade_nondeterministic_res
     );
     assert_eq!(core.counters().body_runs(Serial::ID), 2);
 }
+
+/// Root scope R with the members c_0 … c_{n-1}, each a cell over an input
+/// of its own a_k = k, and the paths of those members.
+fn n_cells(n: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
+    let names: Vec<String> = (0..n).map(|k| format!("c{k}")).collect();
+    let cells: Vec<(String, Declaration)> = names
+        .iter()
+        .enumerate()
+        .map(|(k, name)| (name.clone(), toy::cell(&[&format!("a{k}")])))
+        .collect();
+    let members = toy::members(
+        cells
+            .iter()
+            .map(|(name, cell)| (name.as_str(), cell.clone())),
+    );
+    let mut inputs: Vec<(InputKey, Input)> = (0..n)
+        .map(|k| toy::named(&format!("a{k}"), i64::try_from(k).expect("small")))
+        .collect();
+    inputs.extend(toy::root_scope("R", members));
+    let paths = names.iter().map(|name| toy::below("R", &[name])).collect();
+    (inputs, paths)
+}
+
+/// n cells in root scope R (`n_cells`), each demanded by one live request
+/// run to rest, whose answers are a fresh core's. A trim then removes
+/// nothing: the open index holds every result. To decide so it looks at
+/// each of the n + 1 entries of that index, R's and each cell's, for the
+/// failures and absent outcomes they keep (`Indexes::failure_and_absent_keys`),
+/// and, in its one pass, at each of the n + 1 stored results twice, once
+/// for what holds its value and once to decide whether it is kept
+/// (`trim::unkept`). Leo's ruling of 2026-12-23 (esc-11515-13, item 53)
+/// makes this task count the entries and stored results a trim reads,
+/// each look a bookkeeping step: 3n + 3 for the trim, where it took none.
+#[test]
+fn a_trim_counts_a_bookkeeping_step_for_each_entry_and_stored_result_it_looks_at() {
+    let sizes = [10_u64, 100, 1000];
+    for n in sizes {
+        let (inputs, paths) = n_cells(n);
+        let demanded: Vec<&Path> = paths.iter().collect();
+        let mut core = toy::with_scope().build();
+        let snapshot = core.snapshot(inputs.clone());
+        let (request, events) = toy::evaluate_to_rest(&mut core, &snapshot, &demanded);
+        let told = toy::told_i64(&events, &request, &paths);
+        let mut fresh = toy::with_scope().build();
+        let fresh_snapshot = fresh.snapshot(inputs);
+        let (fresh_request, fresh_events) =
+            toy::evaluate_to_rest(&mut fresh, &fresh_snapshot, &demanded);
+        let expected = toy::told_i64(&fresh_events, &fresh_request, &paths);
+        assert_eq!(told, expected, "every answer is a fresh core's, at n = {n}");
+        let trimmed = core.counters().results_trimmed();
+        let before = core.counters().bookkeeping_steps();
+        core.trim();
+        assert_eq!(
+            core.counters().results_trimmed(),
+            trimmed,
+            "the trim removes nothing a live request's index holds, at n = {n}"
+        );
+        let entries = n + 1;
+        let results = n + 1;
+        assert_eq!(
+            core.counters().bookkeeping_steps() - before,
+            entries + 2 * results,
+            "the trim's bookkeeping steps at n = {n}: the {entries} entries of the index, and \
+             the {results} stored results looked at twice"
+        );
+        core.end(request);
+        fresh.end(fresh_request);
+    }
+}

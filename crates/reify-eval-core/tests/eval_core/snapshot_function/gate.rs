@@ -19,13 +19,14 @@ use super::families::{
     a_cell_past_a_depth_setting, a_grandchild_under_a_call_declaring_its_child_only_when_on,
     a_measure_over_a_shape, a_member_reading_through_its_scope_s_binding,
     a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
-    a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
+    a_picker_leaving_an_arm_over_a_shape, a_picker_leaving_an_arm_three_reads_over_a_shape,
+    a_picker_leaving_an_arm_two_reads_over_a_shape, a_reader_deferred_behind_an_earlier_read,
     a_ring_that_an_input_opens, a_slow_node_read_by_a_cell, a_solve_its_solved_part_and_a_probe,
     a_solve_whose_trials_read_a_member_past_a_depth_setting, two_cells_apart,
     two_cells_one_reading_the_other, two_cells_one_reading_the_other_with_two_unread_edits,
     two_solves_on_a_ring_while_g_is_present,
 };
-use super::family::Rule;
+use super::family::{Family, Rule};
 use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, open};
 use super::moves::{Alphabet, Move, On};
 use super::reached::Count;
@@ -227,10 +228,26 @@ pub(crate) fn a_picker_leaving_a_costly_arm_as_a_chain() -> GateWalk {
 }
 
 /// Edits in a row from the latest snapshot, each request for [r]. The box
-/// two reads below r is rebuilt where r leaves it: the walk counts the
-/// boxes no demand needed, judges no work, and must see R4 and R6 fail.
+/// one read below the arm r leaves is not made with its new side where r
+/// leaves it: P7, P8 and every run rule judge the walk.
 pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
-    let family = a_picker_leaving_an_arm_over_a_shape();
+    a_picker_leaving_an_arm_over_a_box_as_a_chain(a_picker_leaving_an_arm_over_a_shape())
+}
+
+/// The same walk of the box two reads below the arm r leaves.
+pub(crate) fn a_picker_leaving_an_arm_two_reads_over_a_shape_as_a_chain() -> GateWalk {
+    a_picker_leaving_an_arm_over_a_box_as_a_chain(a_picker_leaving_an_arm_two_reads_over_a_shape())
+}
+
+/// The same walk of the box three reads below the arm r leaves.
+pub(crate) fn a_picker_leaving_an_arm_three_reads_over_a_shape_as_a_chain() -> GateWalk {
+    let family = a_picker_leaving_an_arm_three_reads_over_a_shape();
+    a_picker_leaving_an_arm_over_a_box_as_a_chain(family)
+}
+
+/// `family`, a picker leaving an arm with a box below it, walked as a
+/// chain: edits in a row from the latest snapshot, each request for [r].
+fn a_picker_leaving_an_arm_over_a_box_as_a_chain(family: Family) -> GateWalk {
     let walk = Walk {
         alphabet: Alphabet::chain(&family),
         family,
@@ -245,7 +262,6 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::SourceWithSectionInFlight,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
-        Count::BoxesNoDemandNeeded,
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
@@ -253,11 +269,10 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
         Count::QuietTurnWithSectionsRunning,
-        Count::BoxMadeTwiceInOneNeed,
         Count::TickFromAnInheritingSource,
         Count::ReadersChecked,
     ];
-    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R4, Rule::R6])
+    GateWalk::of_the_gate(walk, &required)
 }
 
 /// After a request for [r, s] run to rest, a request for [r, s] on the edit
@@ -1099,6 +1114,10 @@ macro_rules! gate_walks {
                 => a_picker_leaving_a_costly_arm_as_a_chain;
             a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain
                 => a_picker_leaving_an_arm_over_a_shape_as_a_chain;
+            a_picker_leaving_an_arm_two_reads_over_a_shape_walked_as_a_chain
+                => a_picker_leaving_an_arm_two_reads_over_a_shape_as_a_chain;
+            a_picker_leaving_an_arm_three_reads_over_a_shape_walked_as_a_chain
+                => a_picker_leaving_an_arm_three_reads_over_a_shape_as_a_chain;
             a_picker_beside_a_held_shape_walked_after_a_held_edit
                 => a_picker_beside_a_held_shape_after_a_held_edit;
             two_cells_one_reading_the_other_walked_as_branches

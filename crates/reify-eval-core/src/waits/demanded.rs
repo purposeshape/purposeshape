@@ -4,8 +4,9 @@
 //! The property kept: a node is demanded exactly when it is a root, or a
 //! demanded node awaits it. That is, the demanded nodes are the reach from
 //! the roots along the waits. A node is a root while any mark is on it
-//! (`Mark`): a live request wants it, a walk that is not paused is working
-//! on it, or ring-breaking started it again.
+//! (`Mark`): a live request wants it, or ring-breaking started it again.
+//! The entry a walk is working on is no root: a demanded path waits on it
+//! only where one does on any other node (contract 4.4).
 //!
 //! How it is kept. Each demanded node records one support: being a root,
 //! or one demanded waiter it hangs from. A support is only ever a node
@@ -56,8 +57,6 @@ pub(super) type Awaits = BTreeMap<NodeKey, BTreeSet<NodeKey>>;
 pub(crate) enum Mark {
     /// A live request wants it.
     Wanted,
-    /// A walk that is not paused is working on it: its current entry.
-    Turn,
     /// Ring-breaking started it again. By O2 it waits again on what it
     /// waited on before, though nothing may wait on it yet.
     ///
@@ -78,7 +77,7 @@ pub(crate) enum Mark {
 }
 
 impl Mark {
-    const ALL: [Mark; 3] = [Mark::Wanted, Mark::Turn, Mark::Restarted];
+    const ALL: [Mark; 2] = [Mark::Wanted, Mark::Restarted];
 
     fn at(self) -> usize {
         self as usize
@@ -136,7 +135,7 @@ enum Support {
 /// The demanded nodes, kept as a forest of supports.
 pub(super) struct Demanded {
     /// The nodes each kind of mark is on, by `Mark::at`.
-    marked: [BTreeSet<NodeKey>; 3],
+    marked: [BTreeSet<NodeKey>; 2],
     /// Each demanded node, with what it hangs from. A node hangs from
     /// being a root exactly while a mark is on it.
     support: BTreeMap<NodeKey, Support>,
@@ -362,7 +361,7 @@ impl Demanded {
 }
 
 /// The marks, each node's support and its demanded waiters. The roots a
-/// request or a walk sets follow from those, but a node ring-breaking
+/// request sets follow from those, but a node ring-breaking
 /// started again is marked only here; and which node hangs from which,
 /// which history decides, decides how many bookkeeping steps a later cut
 /// takes. The count on each snapshot follows from the supports, and the

@@ -3,7 +3,16 @@
 //! or for a reader. A walk covers its snapshot's own state, never a view
 //! opened in it. It pauses while no live request is on its snapshot, and
 //! leaves only at its end or with that snapshot's index: an index is
-//! confirming exactly while its snapshot has a walk.
+//! confirming exactly while its snapshot has a walk. The entry a walk works
+//! on is re-checked whether or not a demanded path waits on it; where its
+//! work needs a costly step that none waits on, the executor drops that
+//! work and the walk defers the entry (`dropped`), which is how a node
+//! waits, and takes its next (contract 4.4). Each walk keeps a record of
+//! the bodies it started for its entry while no demanded path waited on
+//! it, and settles each as a cheap part run twice or one nobody came for
+//! (`cheap_parts`, contract 2.4).
+
+mod cheap_parts;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,6 +28,7 @@ use crate::limit_check;
 use crate::path_table::{PathId, PathTable};
 use crate::requests::Requests;
 use crate::snapshot::{Snapshot, SnapshotId};
+use cheap_parts::CheapParts;
 
 pub(crate) struct Confirming {
     /// The confirmation of each new snapshot's inherited entries, while it
@@ -26,6 +36,9 @@ pub(crate) struct Confirming {
     walks: BTreeMap<SnapshotId, Walk>,
     /// The inherited entries being re-checked.
     confirmers: BTreeMap<NodeKey, Confirmer>,
+    /// The bodies each walk started for its entry while no demanded path
+    /// waited on it, kept as long as the walk is.
+    cheap: BTreeMap<SnapshotId, CheapParts>,
     /// Where each entry and recorded read examined to decide what a walk
     /// does next is counted, beyond the index entries touched.
     bookkeeping: Bookkeeping,
@@ -68,6 +81,7 @@ impl Confirming {
         Confirming {
             walks: BTreeMap::new(),
             confirmers: BTreeMap::new(),
+            cheap: BTreeMap::new(),
             bookkeeping,
         }
     }
@@ -84,8 +98,9 @@ impl Confirming {
     /// bookkeeping steps it took are counted once, from what it returns.
     /// Where the source's own walk has not ended, the new walk takes over
     /// what it still had to check (`Walk::start`), a bookkeeping step for
-    /// each entry that walk had still to check and each altered node it
-    /// copied.
+    /// each entry that walk had still to check and each altered node and
+    /// changed input it copied; so is each step of a value's children
+    /// `changed_by_settings` counts.
     ///
     /// # Panics
     ///
@@ -108,7 +123,7 @@ impl Confirming {
         self.assert_walk_matches_index(edited.from, indexes);
         let outstanding = self.walks.get(&edited.from);
         let from = *indexes.of(StateId::of(edited.from)).limits();
-        let (changed_checks, looked) =
+        let (changed_checks, looked, steps) =
             limit_check::changed_by_settings(indexes.of(state), &from, paths, kinds);
         counters.count_index_entries_touched(looked);
         let taken = kept::take_over(indexes, state, edited, demand, changed_checks, paths);
@@ -121,8 +136,9 @@ impl Confirming {
             outstanding,
             indexes.of(state),
         );
-        self.bookkeeping.count(taken_over);
+        self.bookkeeping.count(taken_over + steps);
         self.walks.insert(state.snapshot, walk);
+        self.cheap.insert(state.snapshot, CheapParts::default());
         self.assert_walk_matches_index(state.snapshot, indexes);
     }
 
@@ -151,15 +167,81 @@ impl Confirming {
 
     /// Drops the walk of each snapshot in `dropped`, whose index was
     /// dropped, so that no walk outlives the index it confirms: a paused
-    /// walk goes with its index.
-    pub fn forget(&mut self, dropped: &BTreeSet<SnapshotId>) {
+    /// walk goes with its index. Each body it started for its entry while
+    /// no demanded path waited on it, and whose matter was not settled, is
+    /// a cheap part nobody came for (`CheapParts::let_go`).
+    pub fn forget(&mut self, dropped: &BTreeSet<SnapshotId>, counters: &mut Counters) {
         self.walks.retain(|snapshot, _| !dropped.contains(snapshot));
+        for snapshot in dropped {
+            if let Some(cheap) = self.cheap.remove(snapshot) {
+                cheap.let_go(counters);
+            }
+        }
+    }
+
+    /// Notes that a body of the node at `key` starts: for the entry its
+    /// snapshot's walk works on while no demanded path waits on it, where
+    /// `cheap` (`CheapParts::started`).
+    pub fn body_started(&mut self, key: NodeKey, cheap: bool, counters: &mut Counters) {
+        if let Some(parts) = self.cheap_parts(key) {
+            parts.started(key.path, cheap, counters);
+        }
+    }
+
+    /// Notes that the body of the node at `key` was set aside at a costly
+    /// step (`CheapParts::dropped`).
+    pub fn body_set_aside(&mut self, key: NodeKey) {
+        if let Some(parts) = self.cheap_parts(key) {
+            parts.dropped(key.path);
+        }
+    }
+
+    /// Notes that the body of the node at `key` ran to its end, a demanded
+    /// path waiting on it where `demanded` (`CheapParts::ran_to_end`).
+    pub fn body_ran_to_end(&mut self, key: NodeKey, demanded: bool) {
+        if let Some(parts) = self.cheap_parts(key) {
+            parts.ran_to_end(key.path, demanded);
+        }
+    }
+
+    /// Notes that a demanded path came for the node at `key`
+    /// (`CheapParts::came_for`).
+    pub fn came_for(&mut self, key: NodeKey) {
+        if let Some(parts) = self.cheap_parts(key) {
+            parts.came_for(key.path);
+        }
+    }
+
+    /// Notes that the host took a demand away from `snapshot`.
+    pub fn demand_taken(&mut self, snapshot: SnapshotId) {
+        if let Some(parts) = self.cheap.get_mut(&snapshot) {
+            parts.demand_taken();
+        }
+    }
+
+    /// The bodies the walk covering `key` started while no demanded path
+    /// waited on its entry, if a walk covers it.
+    fn cheap_parts(&mut self, key: NodeKey) -> Option<&mut CheapParts> {
+        self.cheap.get_mut(&covering(key)?)
     }
 
     /// Whether the node at `key` is an inherited entry its snapshot's walk,
     /// going on or paused, has not reached.
     pub fn is_unconfirmed(&self, key: NodeKey, indexes: &Indexes) -> bool {
         self.walk(key).is_some() && indexes.of(key.state).unconfirmed(key.path).is_some()
+    }
+
+    /// Whether `snapshot` has a walk, going on or paused: it is being
+    /// confirmed.
+    pub fn has_walk(&self, snapshot: SnapshotId) -> bool {
+        self.walks.contains_key(&snapshot)
+    }
+
+    /// Whether the node at `key` is an inherited entry its snapshot's walk
+    /// has deferred: it waits for a reader to re-check it.
+    pub fn is_deferred(&self, key: NodeKey) -> bool {
+        self.walk(key)
+            .is_some_and(|walk| walk.is_deferred(key.path))
     }
 
     /// Whether the node at `key` is the dirty entry its snapshot's walk is
@@ -395,7 +477,11 @@ impl Confirming {
 
     /// Ends the walk of `snapshot`: each deferred entry no reader
     /// re-checked is passed over and removed, and every other entry it did
-    /// not reach counts as answered, nothing it read having changed.
+    /// not reach counts as answered, nothing it read having changed. Each
+    /// body it started for its entry while no demanded path waited on it,
+    /// and whose matter was not settled, is a cheap part nobody came for,
+    /// unless it ran to its end and the kept entries still keep its answer
+    /// (`CheapParts::ended`).
     fn end(
         &mut self,
         snapshot: SnapshotId,
@@ -410,7 +496,12 @@ impl Confirming {
             .expect("a confirmation going on");
         for path in walk.passed_over(indexes.of(state)) {
             let removed = indexes.remove_unconfirmed(NodeKey { state, path }, paths);
-            counters.count_index_entries_touched(removed);
+            counters.count_index_entries_touched(removed.touched);
+            self.bookkeeping.count(removed.bookkeeping);
+        }
+        if let Some(cheap) = self.cheap.remove(&snapshot) {
+            let index = indexes.of(state);
+            cheap.ended(|path| index.is_kept(path), counters);
         }
         indexes.end_confirming(state);
     }
@@ -436,9 +527,11 @@ impl Fingerprinted for Confirming {
         let Confirming {
             walks,
             confirmers,
+            cheap,
             bookkeeping: _,
         } = self;
         canon.item(walks)?;
-        canon.item(confirmers)
+        canon.item(confirmers)?;
+        canon.item(cheap)
     }
 }

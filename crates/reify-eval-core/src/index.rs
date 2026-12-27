@@ -167,14 +167,39 @@ fn own_told_read<'a>(
     child.unwrap_or(Told::Made(read))
 }
 
-/// What filing an answer cost beyond the answer itself: the other index
-/// entries it touched, and the bookkeeping steps it took comparing what
-/// the answer read with what the kept answer it replaced read.
+/// What a call into the indexes cost beyond its own work, which its
+/// caller counts once: the other index entries it touched, and the
+/// bookkeeping steps it took (`Counters::bookkeeping_steps`). Filing an
+/// answer compares what it read with what the kept answer it replaced
+/// read; keeping and letting go of kept entries adds and takes keepers,
+/// makes and forgets reader links, and lets entries go.
 #[derive(Debug, Clone, Copy, Default)]
-#[must_use = "what filing cost is counted by the caller"]
-pub(crate) struct Filed {
+#[must_use = "what a call into the indexes cost is counted by the caller"]
+pub(crate) struct Cost {
     pub touched: u64,
     pub bookkeeping: u64,
+}
+
+impl Cost {
+    /// Bookkeeping steps alone, touching no entry.
+    fn steps(bookkeeping: u64) -> Self {
+        Cost {
+            touched: 0,
+            bookkeeping,
+        }
+    }
+}
+
+impl std::ops::AddAssign for Cost {
+    fn add_assign(&mut self, other: Cost) {
+        self.touched += other.touched;
+        self.bookkeeping += other.bookkeeping;
+    }
+}
+
+/// `n`, a count of things the core holds, as a count of steps.
+fn counted(n: usize) -> u64 {
+    u64::try_from(n).expect("a count of steps fits u64")
 }
 
 pub(crate) struct Index {
@@ -287,6 +312,12 @@ impl Index {
         self.settled.is_some()
     }
 
+    /// Whether the entry at `path` is kept: a live demand on it, or a kept
+    /// entry's read, keeps it.
+    pub fn is_kept(&self, path: PathId) -> bool {
+        self.kept.is_kept(path)
+    }
+
     /// The state's own level.
     pub fn level(&self) -> Dependence {
         self.level
@@ -380,9 +411,11 @@ impl Index {
     }
 
     /// Takes the kept set it inherited over whole, for its first request's
-    /// `demand`, which covers its roots.
-    fn keep_whole(&mut self, demand: &BTreeSet<PathId>) {
+    /// `demand`, which covers its roots: a bookkeeping step for each
+    /// demand it adds (`Kept::with_demand`).
+    fn keep_whole(&mut self, demand: &BTreeSet<PathId>) -> Cost {
         self.kept = Kept::with_demand(self.kept.inherited().clone(), demand);
+        Cost::steps(counted(demand.len()))
     }
 
     /// Takes over what its first request's `demand`, which drops `dropped`
@@ -423,92 +456,132 @@ impl Index {
     }
 
     /// Adds a live demand to `path`, keeping its entry, and what that read,
-    /// if it was kept by none. Nothing is kept in a view.
-    fn add_demand(&mut self, path: PathId, paths: &PathTable) {
-        if self.opened.is_some() || !self.kept.add_demand(path) {
-            return;
+    /// if it was kept by none. Nothing is kept in a view. The demand added
+    /// is a bookkeeping step, and so is what keeping its entry takes
+    /// (`keep`, `add_read_keepers`).
+    fn add_demand(&mut self, path: PathId, paths: &PathTable) -> u64 {
+        if self.opened.is_some() {
+            return 0;
+        }
+        if !self.kept.add_demand(path) {
+            return 1;
         }
         let mut newly = Vec::new();
-        self.keep(path, paths, &mut newly);
-        self.add_read_keepers(newly, paths);
+        let linked = self.keep(path, paths, &mut newly);
+        1 + linked + self.add_read_keepers(newly, paths)
     }
 
     /// Adds a read keeper to each of `newly`, keeping the entry of each kept
     /// by none, and so on to what that read. Nothing is kept in a view.
-    fn add_read_keepers(&mut self, mut newly: Vec<PathId>, paths: &PathTable) {
+    /// How many bookkeeping steps it took: each read keeper added, and
+    /// each reader link made.
+    fn add_read_keepers(&mut self, mut newly: Vec<PathId>, paths: &PathTable) -> u64 {
         if self.opened.is_some() {
-            return;
+            return 0;
         }
+        let mut steps = 0;
         while let Some(path) = newly.pop() {
+            steps += 1;
             if self.kept.add_read_keeper(path) {
-                self.keep(path, paths, &mut newly);
+                steps += self.keep(path, paths, &mut newly);
             }
         }
+        steps
     }
 
     /// Takes a live demand from `path`, letting its entry go, with what only
-    /// that kept, if it was its last keeper. How many inherited entries not
-    /// yet confirmed left the index so.
-    fn remove_demand(&mut self, path: PathId, paths: &PathTable) -> u64 {
-        if self.opened.is_some() || !self.kept.remove_demand(path) {
-            return 0;
+    /// that kept, if it was its last keeper. What that cost: the inherited
+    /// entries not yet confirmed that left the index so, and, as steps,
+    /// the demand taken and what letting go took (`remove_read_keepers`).
+    fn remove_demand(&mut self, path: PathId, paths: &PathTable) -> Cost {
+        if self.opened.is_some() {
+            return Cost::default();
         }
-        let (unkept, left) = self.unkeep(path, paths);
-        u64::from(left) + self.remove_read_keepers(unkept, paths)
+        if !self.kept.remove_demand(path) {
+            return Cost::steps(1);
+        }
+        let (unkept, mut cost) = self.unkeep(path, paths);
+        cost.bookkeeping += 1;
+        cost += self.remove_read_keepers(unkept, paths);
+        cost
     }
 
     /// Takes a read keeper from each of `released`, letting the entry of
-    /// each go, with what only that kept, where it was its last keeper. How
-    /// many inherited entries not yet confirmed left the index so.
-    fn remove_read_keepers(&mut self, mut released: Vec<PathId>, paths: &PathTable) -> u64 {
+    /// each go, with what only that kept, where it was its last keeper.
+    /// What that cost: the inherited entries not yet confirmed that left
+    /// the index so, and, as steps, each read keeper taken and what letting
+    /// go took (`unkeep`).
+    fn remove_read_keepers(&mut self, mut released: Vec<PathId>, paths: &PathTable) -> Cost {
         if self.opened.is_some() {
-            return 0;
+            return Cost::default();
         }
-        let mut removed = 0;
+        let mut cost = Cost::default();
         while let Some(path) = released.pop() {
+            cost.bookkeeping += 1;
             if !self.kept.remove_read_keeper(path) {
                 continue;
             }
-            let (unkept, left) = self.unkeep(path, paths);
-            removed += u64::from(left);
+            let (unkept, unkeeping) = self.unkeep(path, paths);
+            cost += unkeeping;
             released.extend(unkept);
         }
-        removed
+        cost
     }
 
     /// Lets the entry at `path` go from the kept entries, forgetting it as
     /// a reader. An inherited entry not yet confirmed leaves the index with
     /// it, since it was never given as an answer, and is noted for the walk
     /// if some kept entry back-reads it. Gives the paths its reads kept,
-    /// each to lose a keeper, and whether it left the index.
-    fn unkeep(&mut self, path: PathId, paths: &PathTable) -> (Vec<PathId>, bool) {
+    /// each to lose a keeper, and what it cost: an entry that left the
+    /// index is an index entry touched; each reader link forgotten is a
+    /// bookkeeping step, and so is the kept entry let go where it stays in
+    /// the index.
+    fn unkeep(&mut self, path: PathId, paths: &PathTable) -> (Vec<PathId>, Cost) {
         let left = !self.is_settled(path) && self.entries.remove(&path).is_some();
         if left && self.kept.is_back_read(path) {
             self.left_unconfirmed.push(path);
         }
-        (self.kept.unkeep(path, paths), left)
+        let touched = u64::from(left);
+        let Some((released, forgotten)) = self.kept.unkeep(path, paths) else {
+            return (
+                Vec::new(),
+                Cost {
+                    touched,
+                    bookkeeping: 0,
+                },
+            );
+        };
+        let bookkeeping = forgotten + u64::from(!left);
+        (
+            released,
+            Cost {
+                touched,
+                bookkeeping,
+            },
+        )
     }
 
     /// Removes the inherited entry at `path`, not yet confirmed and never
     /// to be: left out of what a new snapshot inherits, or passed over. The
-    /// paths its reads kept lose a keeper each. How many inherited entries
-    /// not yet confirmed left the index: it, and those only it kept.
-    fn remove_unconfirmed(&mut self, path: PathId, paths: &PathTable) -> u64 {
-        let (released, left) = self.unkeep(path, paths);
-        let mut removed = u64::from(left);
+    /// paths its reads kept lose a keeper each. What that cost: the
+    /// inherited entries not yet confirmed that left the index, it and
+    /// those only it kept, and the steps letting them go took.
+    fn remove_unconfirmed(&mut self, path: PathId, paths: &PathTable) -> Cost {
+        let (released, mut cost) = self.unkeep(path, paths);
         for released in released {
-            removed += self.remove_read_keepers(vec![released], paths);
+            cost += self.remove_read_keepers(vec![released], paths);
         }
-        removed
+        cost
     }
 
     /// Keeps the entry filed at `path`, if any, and links it as a reader of
     /// each place it read, listing in `newly` each path those reads keep.
-    fn keep(&mut self, path: PathId, paths: &PathTable, newly: &mut Vec<PathId>) {
+    /// How many reader links it made, each a bookkeeping step.
+    fn keep(&mut self, path: PathId, paths: &PathTable, newly: &mut Vec<PathId>) -> u64 {
         let Some(entry) = self.entries.get(&path).cloned() else {
-            return;
+            return 0;
         };
-        self.kept.keep(path, entry, paths, newly);
+        self.kept.keep(path, entry, paths, newly)
     }
 
     /// The height of `entry`, the answer at `path`: one past the greatest
@@ -528,10 +601,11 @@ impl Index {
     /// what it read. One a new snapshot does not inherit has no place in
     /// the order a confirmation takes entries in, and is passed by. Back
     /// reads are no links, so the readers it follows meet no ring: only a
-    /// read back from a run's declared children could close one. How many
-    /// entries it raised.
-    fn raise_readers(&mut self, path: PathId) -> u64 {
-        let mut raised = 0;
+    /// read back from a run's declared children could close one. What that
+    /// cost: each entry it raised is an index entry touched, and each other
+    /// reader it looked at is a bookkeeping step.
+    fn raise_readers(&mut self, path: PathId) -> Cost {
+        let mut cost = Cost::default();
         let mut risen = vec![path];
         while let Some(read) = risen.pop() {
             let height = self.entries.get(&read).map_or(0, |entry| entry.height);
@@ -545,14 +619,15 @@ impl Index {
                     .get(&reader)
                     .is_some_and(|entry| entry.height <= height && entry.is_inheritable());
                 if !rises {
+                    cost.bookkeeping += 1;
                     continue;
                 }
                 self.amend(reader, |entry| entry.height = height + 1);
-                raised += 1;
+                cost.touched += 1;
                 risen.push(reader);
             }
         }
-        raised
+        cost
     }
 
     /// Files `entry` at `path` in place of what was filed there, in the
@@ -582,10 +657,12 @@ impl Index {
     /// Each kept entry that read it and is not above it is raised, as
     /// `raise_readers` says. What filing it cost: the other entries it
     /// touched, those raised and the inherited entries not yet confirmed
-    /// that only what the kept one read kept, which leave; and one
-    /// bookkeeping step for each read of the kept entry and of the new one
-    /// compared.
-    fn file(&mut self, path: PathId, mut entry: Entry, paths: &PathTable) -> Filed {
+    /// that only what the kept one read kept, which leave; and as
+    /// bookkeeping steps, each read of the kept entry and of the new one
+    /// compared, each reader `raise_readers` looked at and did not raise,
+    /// each reader link made or forgotten, and what adding and taking read
+    /// keepers took (`add_read_keepers`, `remove_read_keepers`).
+    fn file(&mut self, path: PathId, mut entry: Entry, paths: &PathTable) -> Cost {
         if let Some(settled) = &mut self.settled {
             settled.insert(path);
         }
@@ -596,14 +673,11 @@ impl Index {
         let inheritable = entry.is_inheritable();
         let old = self.put(path, entry);
         if self.opened.is_some() {
-            return Filed::default();
+            return Cost::default();
         }
-        let mut touched = self.raise_readers(path);
+        let mut cost = self.raise_readers(path);
         if !kept {
-            return Filed {
-                touched,
-                bookkeeping: 0,
-            };
+            return cost;
         }
         self.kept.refiled(path, inheritable);
         let (old_reads, old_back_reads): (Vec<_>, Vec<_>) = match &old {
@@ -613,41 +687,41 @@ impl Index {
             ),
             None => (Vec::new(), Vec::new()),
         };
-        let compared = match old {
-            Some(_) => [&old_reads, &old_back_reads, &new_reads, &new_back_reads]
+        if old.is_some() {
+            cost.bookkeeping += [&old_reads, &old_back_reads, &new_reads, &new_back_reads]
                 .iter()
-                .map(|reads| u64::try_from(reads.len()).expect("a count of reads fits"))
-                .sum(),
-            None => 0,
-        };
+                .map(|reads| counted(reads.len()))
+                .sum::<u64>();
+        }
         let linked = Compared::of(&old_reads, &new_reads);
         let back = Compared::of(&old_back_reads, &new_back_reads);
         for read in back.gained(&new_back_reads) {
             self.kept.add_back_reader(read.clone(), path);
+            cost.bookkeeping += 1;
         }
         for read in linked.gained(&new_reads) {
             self.kept.add_reader(read.clone(), path);
+            cost.bookkeeping += 1;
             if let Some(kept) = kept_path(read) {
-                self.add_read_keepers(vec![kept], paths);
+                cost.bookkeeping += self.add_read_keepers(vec![kept], paths);
             }
         }
         for read in back.lost(&old_back_reads) {
             if back.gone(read) {
                 self.kept.forget_back_reader(read, path);
+                cost.bookkeeping += 1;
             }
         }
         for read in linked.lost(&old_reads) {
             if linked.gone(read) {
                 self.kept.forget_reader(read, path);
+                cost.bookkeeping += 1;
             }
             if let Some(kept) = kept_path(read) {
-                touched += self.remove_read_keepers(vec![kept], paths);
+                cost += self.remove_read_keepers(vec![kept], paths);
             }
         }
-        Filed {
-            touched,
-            bookkeeping: compared,
-        }
+        cost
     }
 }
 
@@ -920,10 +994,11 @@ impl Indexes {
     }
 
     /// Files the final answer at `path` in the index of `state`, next in
-    /// the order answers are filed, one above what it read. How many other
-    /// entries filing it touched: kept entries that read it, raised above
-    /// it, and inherited entries not yet confirmed that leave the index
-    /// with what the answer it replaced read.
+    /// the order answers are filed, one above what it read. What filing it
+    /// cost (`Index::file`): the other entries it touched, kept entries
+    /// that read it, raised above it, and inherited entries not yet
+    /// confirmed that leave the index with what the answer it replaced
+    /// read; and the bookkeeping steps it took.
     ///
     /// # Panics
     ///
@@ -936,7 +1011,7 @@ impl Indexes {
         path: PathId,
         mut entry: Entry,
         paths: &PathTable,
-    ) -> Filed {
+    ) -> Cost {
         let Some(index) = self.by_state.get_mut(&state) else {
             lost(state)
         };
@@ -984,35 +1059,38 @@ impl Indexes {
     }
 
     /// Adds a live demand to the path at `key`, a node a live request on
-    /// its snapshot demands (contract 4.4).
+    /// its snapshot demands (contract 4.4). How many bookkeeping steps that
+    /// took (`Index::add_demand`).
     ///
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
-    pub fn keep_demand(&mut self, key: NodeKey, paths: &PathTable) {
-        self.of_mut(key.state).add_demand(key.path, paths);
+    #[must_use = "the bookkeeping steps are counted by the caller"]
+    pub fn keep_demand(&mut self, key: NodeKey, paths: &PathTable) -> u64 {
+        self.of_mut(key.state).add_demand(key.path, paths)
     }
 
     /// Takes a live demand from the path at `key`, the demand of a request
     /// that has ended or no longer demands it. With what only it kept, an
-    /// inherited entry not yet confirmed leaves the index. How many left.
+    /// inherited entry not yet confirmed leaves the index. What that cost
+    /// (`Index::remove_demand`): those that left, and the bookkeeping steps.
     ///
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
-    pub fn release_keeper(&mut self, key: NodeKey, paths: &PathTable) -> u64 {
+    pub fn release_keeper(&mut self, key: NodeKey, paths: &PathTable) -> Cost {
         self.of_mut(key.state).remove_demand(key.path, paths)
     }
 
     /// Makes the inherited entry at `key`, whose reads were all found as
     /// they were, count as answered: `entry`, as it was inherited. One that
-    /// left the index meanwhile is filed again. How many other entries that
-    /// touched, as filing says.
+    /// left the index meanwhile is filed again. What that cost, as filing
+    /// says.
     ///
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
-    pub fn confirm(&mut self, key: NodeKey, entry: Entry, paths: &PathTable) -> Filed {
+    pub fn confirm(&mut self, key: NodeKey, entry: Entry, paths: &PathTable) -> Cost {
         let index = self.of_mut(key.state);
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
@@ -1020,21 +1098,22 @@ impl Indexes {
                 if outside_views(key.state) {
                     self.last.insert(key.path, Last::of(&entry));
                 }
-                Filed::default()
+                Cost::default()
             }
             _ => self.file(key.state, key.path, entry, paths),
         }
     }
 
     /// Removes the inherited entry at `key`, never confirmed: one left out
-    /// of what a new snapshot inherits, or passed over. How many inherited
-    /// entries not yet confirmed left the index: it, and those only it
-    /// kept.
+    /// of what a new snapshot inherits, or passed over. What that cost
+    /// (`Index::remove_unconfirmed`): the inherited entries not yet
+    /// confirmed that left the index, it and those only it kept, and the
+    /// bookkeeping steps.
     ///
     /// # Panics
     ///
     /// If the index of `key`'s state was never opened or has been dropped.
-    pub fn remove_unconfirmed(&mut self, key: NodeKey, paths: &PathTable) -> u64 {
+    pub fn remove_unconfirmed(&mut self, key: NodeKey, paths: &PathTable) -> Cost {
         self.of_mut(key.state).remove_unconfirmed(key.path, paths)
     }
 
@@ -1090,13 +1169,14 @@ impl Indexes {
     }
 
     /// The index of `state` takes the kept set it inherited over whole for
-    /// its first request's `demand` (`Index::keep_whole`).
+    /// its first request's `demand` (`Index::keep_whole`). What that cost:
+    /// a bookkeeping step for each demand added.
     ///
     /// # Panics
     ///
     /// If the index of `state` was never opened or has been dropped.
-    pub fn keep_whole(&mut self, state: StateId, demand: &BTreeSet<PathId>) {
-        self.of_mut(state).keep_whole(demand);
+    pub fn keep_whole(&mut self, state: StateId, demand: &BTreeSet<PathId>) -> Cost {
+        self.of_mut(state).keep_whole(demand)
     }
 
     /// The index of `state` takes over what its first request's `demand`,
@@ -1104,8 +1184,11 @@ impl Indexes {
     /// keeps of the kept set it inherited from the index of the snapshot
     /// `from`, by the race (`Index::take_by_race`); the race's result is
     /// remembered on the index of `from` in place of what was (and so
-    /// frees that), keyed by clones of the maps it was raced over. The
-    /// index entries touched and the bookkeeping steps taken.
+    /// frees that), keyed by clones of the maps it was raced over. What
+    /// that cost: the index entries the race touched and the steps it took
+    /// (`kept_race::Raced`), and, outside the race's steps, a bookkeeping
+    /// step for each demand its removing loop's copy of the inherited set
+    /// is given before it starts (`Kept::with_demand`).
     ///
     /// # Panics
     ///
@@ -1117,13 +1200,17 @@ impl Indexes {
         demand: BTreeSet<PathId>,
         dropped: OrdSet<PathId>,
         paths: &PathTable,
-    ) -> (u64, u64) {
+    ) -> Cost {
         let raced_over = self.of(StateId::of(from)).kept.inherited().clone();
         let raced = self.of_mut(state).take_by_race(&demand, dropped, paths);
+        let cost = Cost {
+            touched: raced.touched,
+            bookkeeping: raced.bookkeeping + counted(demand.len()),
+        };
         let left = Arc::from(raced.left);
         let remembered = Remembered::new(raced_over, demand, raced.kept, left);
         self.of_mut(StateId::of(from)).remembered = Some(remembered);
-        (raced.touched, raced.bookkeeping)
+        cost
     }
 
     /// Whether the index of the snapshot `from` holds a remembered result
@@ -1138,19 +1225,26 @@ impl Indexes {
 
     /// The index of `state` takes over, for its first request's `demand`,
     /// the result remembered on the index of the snapshot `from`, which
-    /// still holds for it (`has_remembered`): it touches no index entry.
+    /// still holds for it (`has_remembered`): it touches no index entry,
+    /// and each demand of `demand` it so takes is a bookkeeping step.
     ///
     /// # Panics
     ///
     /// If either index was never opened or has been dropped, or if no
     /// such result holds.
-    pub fn take_remembered(&mut self, state: StateId, from: SnapshotId, demand: &BTreeSet<PathId>) {
+    pub fn take_remembered(
+        &mut self,
+        state: StateId,
+        from: SnapshotId,
+        demand: &BTreeSet<PathId>,
+    ) -> Cost {
         let source = self.of(StateId::of(from));
         let taken = source
             .remembered_for(demand)
             .expect("a remembered result taken still holds")
             .taken();
         self.of_mut(state).take_remembered(taken);
+        Cost::steps(counted(demand.len()))
     }
 
     /// Takes the inherited entries of the index of `state` some kept entry
@@ -1250,6 +1344,13 @@ impl Indexes {
     pub fn clear(&mut self) {
         self.by_state.clear();
         self.last.clear();
+    }
+
+    /// How many entries the open indexes hold, confirmed or not: the
+    /// entries `failure_and_absent_keys` looks at.
+    pub fn entries_held(&self) -> u64 {
+        let held = self.by_state.values().map(|index| index.entries.len());
+        counted(held.sum())
     }
 
     /// What a trim or a store budget's check keeps (contract 5.5), worked

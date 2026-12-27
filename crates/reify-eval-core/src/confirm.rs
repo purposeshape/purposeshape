@@ -1,13 +1,21 @@
 //! Confirming what a new snapshot inherited (contract 4.4), outward from
 //! the places that changed. The kept readers of a changed place are dirty.
 //! Dirty entries are taken one at a time, in the order of their keys
-//! (`entry::Order`), in which every entry lies after what it read: each is
-//! re-checked if a live request demands it, or if some kept reader of it
-//! read nothing before it that is not as it was; otherwise it is deferred,
-//! and its readers become dirty, each to re-check it on its own behalf if
-//! it still reads it (PRD 13.1 point 1). An inherited entry not reached yet
-//! counts as it was only below the frontier, the least key of the entry
-//! decided on and of those being worked on: one above it may yet change.
+//! (`entry::Order`), in which every entry lies after what it read, and the
+//! entry whose turn it is is re-checked, whether or not a demanded path
+//! waits on it, so that work follows the change (contract 4.4). What it may
+//! do there is its cheap part: a costly step for it waits for a demanded
+//! path, and where it needs one it is deferred, which is how a node waits.
+//! A deferred entry's readers become dirty, each to re-check it on its own
+//! behalf if it still reads it, and are then deferred in turn where no
+//! demanded path waits on them. One case keeps the walk's older test
+//! (decision D4 of docs/prds/evaluation-core-one-cheap-look.md): a child
+//! that its parent's run declared is re-checked if a live request demands
+//! it, or if its declarer read nothing before it that is not as it was;
+//! otherwise it is deferred to its declarer. For that test an inherited
+//! entry not reached yet counts as it was only below the frontier, the
+//! least key of the entry decided on and of those being worked on: one
+//! above it may yet change.
 //! A re-check reads the entry's recorded reads again, in order: all as they
 //! were confirms it, and the first that differs answers it again. A child's
 //! read of its own declaration also differs where it is now declared
@@ -157,9 +165,9 @@ impl Walk {
     /// its changed inputs and altered nodes, and, dirty again, each entry
     /// it had dirty, deferred or being worked on that `index` inherited.
     /// With the walk, the bookkeeping steps of taking that walk over: each
-    /// altered node it copied, and each entry the walk had dirty, deferred
-    /// or being worked on, which it looks at whether or not `index`
-    /// inherited it.
+    /// altered node and each changed input it copied, and each entry the
+    /// walk had dirty, deferred or being worked on, which it looks at
+    /// whether or not `index` inherited it.
     pub fn start(
         changed_inputs: Arc<BTreeSet<InputKey>>,
         changed_sites: &[Site],
@@ -169,7 +177,7 @@ impl Walk {
     ) -> (Self, u64) {
         let taken_over = outstanding.map_or(0, |source| {
             let behind = source.dirty.len() + source.deferred.len() + source.working.len();
-            (source.altered.len() + behind) as u64
+            (source.altered.len() + source.changed.len() + behind) as u64
         });
         let (changed, altered) = match outstanding {
             Some(source) => {
@@ -298,13 +306,15 @@ impl Walk {
         }
     }
 
-    /// Decides on the dirty entry at `path` (PRD 13.1 point 1): it is
-    /// re-checked if a live request on the snapshot demands it
-    /// (`demanded`), or if some kept reader of it read nothing before it
-    /// that is not as it was below the frontier; otherwise it is deferred.
-    /// A reader deferred needs nothing, and is passed by. The frontier is
-    /// the least key of the entry at `path` and of those being worked on.
-    /// With the decision, what it looked at.
+    /// Decides on the dirty entry at `path`, the walk's turn: it is
+    /// re-checked (contract 4.4), unless it is a child its parent's run
+    /// declared (decision D4). Such a child is re-checked if a live request
+    /// on the snapshot demands it (`demanded`), or if some kept reader of
+    /// it read nothing before it that is not as it was below the frontier;
+    /// otherwise it is deferred. A reader deferred needs nothing, and is
+    /// passed by. The frontier is the least key of the entry at `path` and
+    /// of those being worked on. With the decision, what it looked at:
+    /// nothing, for an entry that is not such a child.
     pub fn decide(
         &self,
         path: PathId,
@@ -322,6 +332,9 @@ impl Walk {
         let decided = index
             .unconfirmed(path)
             .expect("an entry decided on is inherited and not yet confirmed");
+        if !declared_by_its_parent(path, index, paths) {
+            return (Decision::Recheck, looked);
+        }
         looked.examined += self.working.len() as u64;
         let frontier = self
             .working
@@ -408,6 +421,12 @@ impl Walk {
         }
     }
 
+    /// Whether the entry at `path` is deferred: it waits for a reader to
+    /// re-check it, or to be passed over at the walk's end.
+    pub fn is_deferred(&self, path: PathId) -> bool {
+        self.deferred.contains(&path)
+    }
+
     /// Defers the entry at `path`: no reader is known to need it as it is,
     /// so each kept reader becomes dirty and re-checks it, if it still
     /// reads it, on its own behalf, and each back reader becomes dirty,
@@ -462,6 +481,17 @@ impl Walk {
         let unconfirmed = |path: &&PathId| index.unconfirmed(**path).is_some();
         self.deferred.iter().filter(unconfirmed).copied().collect()
     }
+}
+
+/// Whether the entry at `path` is a child its parent's run declared: its
+/// parent's entry, inherited or answered in `index`, records it among the
+/// children its run declared. The one case in which the walk does not
+/// re-check its turn outright (decision D4).
+fn declared_by_its_parent(path: PathId, index: &Index, paths: &PathTable) -> bool {
+    paths.parent(path).is_some_and(|(parent, _)| {
+        let entry = index.unconfirmed(parent).or_else(|| index.entry(parent));
+        entry.is_some_and(|entry| entry.declared_child(parent, path, paths).is_some())
+    })
 }
 
 /// A re-check of an inherited entry: its recorded reads read again, in

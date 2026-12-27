@@ -90,9 +90,6 @@ pub enum Count {
     /// demand of the session needs: a box a careless core would make, P7
     /// refutes.
     CarelessBoxPossible,
-    /// Boxes made of a side no demand the session's requests held needs,
-    /// counted where the work checks do not judge them.
-    BoxesNoDemandNeeded,
     /// Steps P8 judged whose bound is below the number of paths the new
     /// demand reaches downstream of an input the edit changed.
     BoundBelowDownstream,
@@ -184,7 +181,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 56] = [
+    pub const ALL: [Count; 55] = [
         Count::Sessions,
         Count::StatesMerged,
         Count::Moves,
@@ -209,7 +206,6 @@ impl Count {
         Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
-        Count::BoxesNoDemandNeeded,
         Count::BoundBelowDownstream,
         Count::BoundOfNothing,
         Count::LogWithReadsThatDependedAndDidNot,
@@ -281,7 +277,6 @@ impl fmt::Display for Count {
             }
             Count::RunInFlightJoined => "a run in flight joined",
             Count::CarelessBoxPossible => "for P7, a box a careless core would make",
-            Count::BoxesNoDemandNeeded => "boxes no demand of the session needed",
             Count::BoundBelowDownstream => {
                 "for P8, a bound below the paths downstream of a changed input"
             }

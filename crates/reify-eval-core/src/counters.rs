@@ -20,6 +20,9 @@ pub struct Counters {
     tolerance_reruns: u64,
     tolerance_reruns_not_judged: u64,
     results_trimmed: u64,
+    cheap_parts_nobody_came_for: u64,
+    cheap_parts_run_twice: u64,
+    bodies_dropped_for_want_of_a_demanded_path: BTreeMap<KindId, u64>,
     bookkeeping: Bookkeeping,
 }
 
@@ -148,13 +151,61 @@ impl Counters {
     /// handling one path, one entry or one recorded read, beyond the
     /// entries that index entries touched already counts; each entry a
     /// remembered result names as having left while an entry that stays
-    /// still reads from it, as the confirmation takes it up; and each
-    /// recorded read of a kept answer, and of the answer filed in its
-    /// place, compared to find which reads changed. Looking at each path a
+    /// still reads from it, as the confirmation takes it up; each recorded
+    /// read of a kept answer, and of the answer filed in its place,
+    /// compared to find which reads changed; and, outside those two ways,
+    /// each keeper added to or taken from a path (a live demand on it, or a
+    /// kept entry's read that keeps it), each link made or forgotten
+    /// between a kept entry and what it read, and each kept entry let go
+    /// that index entries touched does not count. Looking at each path a
     /// first request demands is not a step, and neither is emptying a kept
     /// set at once when its snapshot's last request ends.
+    ///
+    /// It counts too each kept reader looked at and not raised as an answer
+    /// it read is filed, one raised being an index entry touched; each
+    /// changed input the confirmation of a new snapshot takes over from an
+    /// unfinished one; each step of an inherited value's children counted
+    /// to decide whether a changed children setting comes out otherwise for
+    /// it; and each entry of an open index and each stored result looked at
+    /// to decide what a trim removes.
+    // A ruled text, word for word. The first paragraph is the joint
+    // definition Leo approved on 2026-12-23 (esc-12070-7 with
+    // esc-11515-13), landed whole by task #11515 as the second of #12070
+    // and #11515 to land; the second is the clause Leo approved as
+    // written on 2026-12-24 (esc-11515-17). The tracked record is the
+    // amendment-log row of contract 2.4 for these words.
     pub fn bookkeeping_steps(&self) -> u64 {
         self.bookkeeping.steps()
+    }
+
+    /// How many bodies a confirmation started for a node that, in the end,
+    /// no demanded path waited on and nothing a demand keeps rested on. A
+    /// body dropped before a costly step and a body that ran to its end
+    /// both count. Counted once the matter is settled, once each.
+    pub fn cheap_parts_nobody_came_for(&self) -> u64 {
+        self.cheap_parts_nobody_came_for
+    }
+
+    /// How many bodies were started for a node whose body had been dropped
+    /// earlier in the confirmation of the same snapshot because no demanded
+    /// path waited on its node, the host having taken no demand away.
+    pub fn cheap_parts_run_twice(&self) -> u64 {
+        self.cheap_parts_run_twice
+    }
+
+    /// How many bodies of `kind` have been dropped for want of a demanded
+    /// path (contract 4.4): withdrawn at a costly step that no demanded
+    /// path waited on, with the node and everything waiting on it. A test
+    /// instrument, readable at any instant, which the run checks of the
+    /// snapshot-function check read to excuse such a body and no other;
+    /// like `answers_rederived` it is not among the counters of contract
+    /// 2.4, and `cheap_parts_nobody_came_for` and `cheap_parts_run_twice`,
+    /// counted once the matter is settled, say what became of each.
+    pub fn bodies_dropped_for_want_of_a_demanded_path(&self, kind: KindId) -> u64 {
+        self.bodies_dropped_for_want_of_a_demanded_path
+            .get(&kind)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The tally `bookkeeping_steps` reads, for a reader that takes such
@@ -221,6 +272,21 @@ impl Counters {
 
     pub(crate) fn count_results_trimmed(&mut self, count: u64) {
         self.results_trimmed += count;
+    }
+
+    pub(crate) fn count_cheap_part_nobody_came_for(&mut self) {
+        self.cheap_parts_nobody_came_for += 1;
+    }
+
+    pub(crate) fn count_cheap_part_run_twice(&mut self) {
+        self.cheap_parts_run_twice += 1;
+    }
+
+    pub(crate) fn count_body_dropped_for_want_of_a_demanded_path(&mut self, kind: KindId) {
+        *self
+            .bodies_dropped_for_want_of_a_demanded_path
+            .entry(kind)
+            .or_default() += 1;
     }
 }
 

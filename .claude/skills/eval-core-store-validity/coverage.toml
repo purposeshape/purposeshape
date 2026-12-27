@@ -104,7 +104,7 @@ core's lookups and records are judged against (since #12077)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
+blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
 what = '''
 `Task::answer_read`: the dependence flags of a read through a view, hashed into
 the chain; `Task::filed_at`; since #12077 `Task::ran_section` (the step its
@@ -188,7 +188,7 @@ run's sections (`Chain::engines`), which `filed` puts in the answer'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
-blob = '52e27bf625560a10d8719589859146a43414922d'
+blob = '95e8483a85d1f033cae22442c88e13858ed64156'
 what = '''
 `inherits`; `take_over` (since #12070 by the roots test, a remembered result or
 the race, checked under debug assertions against an independent rebuild), with
@@ -215,7 +215,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'a8a170e055bf791136050ce1b0ff3c0384869f85'
+blob = 'f8f2f7fad46be9ba0bf7a98d95426eec971bf6e9'
 what = '''
 `Walk` (which inherited entries are dirty, re-checked, deferred or re-checked
 as declared): the entries at the steps where two records of declared children
@@ -224,7 +224,9 @@ declarer's record of children (`Site::Children`); back readers made dirty on
 `defer`, in `settled` for a changed declaration, and in `left_index` for each
 entry that left the index not yet confirmed; the orphans in `start`;
 `Decision::RecheckDeclaredBy` from `decide`, for a kept reader that declared
-the entry (`Entry::declared_child`). `Confirmer::check`, with `declares_again`
+the entry (`Entry::declared_child`), asked since #11515 only of a child its
+parent's run declared (`declared_by_its_parent`; every other dirty entry is
+re-checked in its turn). `Confirmer::check`, with `declares_again`
 (`Check::Declares`; whether the node is a child the entry's run declared, by
 `Entry::declared_child`) and `reread_own_declaration` (the run declarers that
 come with a child's own declaration), reading after the entry's own reads what
@@ -232,12 +234,13 @@ its views read outside them (`Confirmer::recorded`), a record of children as
 the node's answer holds it; since #11524 `decide` also returns what it looked
 at (`Looked`: the readers, each an index entry touched, and the entries and
 recorded reads examined, each a bookkeeping step), and `start` the bookkeeping
-steps of taking over an unfinished walk (each altered node it copied and, since
-#12070, each entry that walk had still to check), which change no decision'''
+steps of taking over an unfinished walk (each altered node it copied, since
+#11515 each changed input, and, since #12070, each entry that walk had still to
+check), which change no decision'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '0e592690c3aa0d399e0989468ed5c57d5cd1c680'
+blob = '386310324be382702c5b2242d2113fd177590439'
 what = '''
 `Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
 entries that left the index, `Indexes::take_left_unconfirmed`, before each
@@ -246,11 +249,15 @@ steps to paths), `dropped`; since #11524 built with the shared bookkeeping
 tally (`Confirming::new`), which counts what a walk examined, copied and
 filtered as stalled, and changes no step; since #12070 `start` takes over for
 the first request's demand (`kept::take_over`), and `walk_on` takes a
-remembered result's list with the entries noted since'''
+remembered result's list with the entries noted since; since #11515
+`is_deferred` and `has_walk`, which `Executor::withheld` and `pull_unconfirmed`
+read to set a node aside in place of a costly step (its entries deferred by
+`dropped`), and the cheap-part records (`confirming/cheap_parts.rs`), which
+only count'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
+blob = '122dd9b55b90671f4083d1ac5b503e34349c2576'
 what = '''
 what is kept and inherited: `Indexes::inherit` (since #12070 the part of the
 source's kept set a new snapshot inherits, never its demands); since #12070 the
@@ -268,7 +275,9 @@ snapshot-function walks judge them, P9); `Indexes::trim_keepers` and
 from (since #11996), after letting go each remembered result that no longer
 holds (since #12070): no walk of this check trims (SKILL.md, "Not covered"). An
 entry and what it read moved to `entry.rs`, and the kept set to `kept_set.rs`,
-with #12070'''
+with #12070 Since #11515 `unkeep`, `remove_demand`, `remove_read_keepers`,
+`keep_whole` and `file` return what their keeping cost (`Cost`), which changes
+nothing kept, filed or inherited'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
@@ -294,21 +303,22 @@ produced an entry asked for or the lookup that found it passed, which
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept_set.rs'
-blob = '8bd02938d814cd822b7074a73eeb228cfa50135d'
+blob = '7be6b05de2991717b810f1ca93c7fe32fa628b28'
 what = '''
 since #12070, what is kept: `Kept`, live demands apart from the part a new
 snapshot inherits (`Inherited`), a path kept while a demand or a read keeper is
-on it, and the roots; `keep` and `unkeep`, built on `take_in` and `let_go`,
-the single steps the race shares with them (an entry let go while a kept entry
+on it, and the roots; `keep` and `unkeep`, built on `take_in` and `let_go`, the
+single steps the race shares with them (an entry let go while a kept entry
 back-reads it an unkept target), beside the race's `drop_root`,
 `is_unkept_target` and `Inherited::entry`; `put`, `amend`, `refiled`,
 `add_back_reader` (an unkept target only at a node or a declaration site, as
 `is_back_read` and `orphans` read them), `forget_back_reader`, `orphans`,
 `left_out`; `Inherited::dropped_by`, the roots test (the roots a demand drops,
-none where it covers them), and `same_maps`, by which
-`Remembered::holds` decides; the exactness check (`differences`,
-`entries_beside`, `Rebuilt`), asserted by `kept::take_over` under debug
-assertions'''
+none where it covers them), and `same_maps`, by which `Remembered::holds`
+decides; the exactness check (`differences`, `entries_beside`, `Rebuilt`),
+asserted by `kept::take_over` under debug assertions; since #11515 `keep` and
+`unkeep` return the reader links they made or forgot, which changes nothing
+kept'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept_race.rs'
@@ -339,7 +349,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
+blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -385,9 +395,17 @@ miss where it states none), `noted_request_dropped_the_run` (the in-progress
 note of a read or a section request, which releases the joiners there and drops
 the run where nothing else waits on it), the `Ask::Exclusive` arm of `advance`
 (the run's section step, `Task::ran_section`, where its core states an engine
-for the resource), `engines_so_far`, which `withdraw` hands
-`recorder::dropped`, and `open_check` and `finish` with the core's engines
-(`Resources::engines`)'''
+for the resource), `engines_so_far`, which `withdraw` hands `recorder::dropped`,
+and `open_check` and `finish` with the core's engines (`Resources::engines`);
+since #11515 `miss` (a body withheld where its snapshot is being confirmed and
+no demanded path waits on its node, `set_aside`, unless it is the turn's own;
+`start_missed` starts it as `miss` did), the
+`Ask::Exclusive` arm of `advance` (withholding asked before #12077's noting of
+the section request, so a body set aside takes no section step),
+`pull_unconfirmed` and `set_aside`, which withdraws a node and its waiters
+through `withdraw` (so `recorder::dropped` notes each) and defers each inherited
+entry among them in its walk, and `drop_unawaited_bodies`: what is withdrawn so
+is never what is kept, filed or found'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor/openers.rs'

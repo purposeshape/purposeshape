@@ -438,6 +438,11 @@ const GROUPS: [usize; 3] = [10, 100, 300];
 /// one demanded and S1's request live, the lower bound of the first, g0,
 /// is raised to 1. Only g0's solve and the planner, which read that bound,
 /// run, and the answers are a fresh core's: g0 is 1 and every other is 0.
+/// g0's solve runs to its end once, so its trials run once each. Its body
+/// may start a second time (G1c): taken as the walk's turn before a
+/// demanded path waits on it, it is dropped at its first costly step and
+/// started again once one does (contract 4.4). A second start is allowed
+/// only for a body the core dropped so, and at most once.
 fn one_group_edited(count: usize) -> Work {
     let groups: Vec<(String, [i64; 2])> =
         (0..count).map(|at| (format!("g{at}"), [0, 10])).collect();
@@ -458,10 +463,15 @@ fn one_group_edited(count: usize) -> Work {
     core.end(kept);
     core.end(request);
 
+    let dropped = work.set_aside_of(Solve::ID);
+    assert!(
+        dropped <= 1,
+        "at N = {count}, g0's solve dropped for want of a demanded path at most once: {work:?}"
+    );
     assert_eq!(
-        (work.runs_of(Solve::ID), work.runs_of(Planner::ID)),
+        (work.runs_of(Solve::ID) - dropped, work.runs_of(Planner::ID)),
         (1, 1),
-        "at N = {count}, only g0's solve and the planner run: {work:?}"
+        "at N = {count}, only g0's solve and the planner run to their end: {work:?}"
     );
     let fresh = toy::fresh_i64(builder(), toy::with_changed(&inputs, &changed), &paths);
     assert_eq!(told, fresh, "at N = {count}");

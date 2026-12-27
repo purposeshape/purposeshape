@@ -200,6 +200,9 @@ pub enum Fault {
         resolved: u64,
         unreached: Vec<String>,
         changed: Vec<String>,
+        /// The paths the rule's stated exception may resolve
+        /// (`meaning::Excusable::paths`).
+        excused: u64,
     },
     WorkWhereNothingChanged {
         request: RequestNo,
@@ -217,6 +220,9 @@ pub enum Fault {
         kind: KindId,
         on_the_session_s_store: u64,
         on_an_empty_store: u64,
+        /// The results of the kind cheap parts may file for nobody
+        /// (`meaning::Excusable::filed_of`).
+        excusable: u64,
     },
     CompletedWithoutFiling {
         kind: KindId,
@@ -240,6 +246,21 @@ pub enum Fault {
         completed: u64,
         alive: u64,
         dropped: u64,
+        /// Of the bodies dropped, those the core counts dropped for want
+        /// of a demanded path.
+        set_aside: u64,
+        /// The most of those the reference allows
+        /// (`meaning::Excusable::bodies_of`).
+        excusable: u64,
+    },
+    /// R3's books, once every walk has ended with no demand taken away:
+    /// the bodies of every kind counted that the core counts dropped for
+    /// want of a demanded path, against the cheap parts it counts run twice
+    /// and those it counts nobody came for.
+    BooksOpen {
+        set_aside: u64,
+        run_twice: u64,
+        nobody_came_for: u64,
     },
     NotTheBodiesNeeded {
         kind: KindId,
@@ -247,6 +268,15 @@ pub enum Fault {
         completed: u64,
         filed: u64,
         fresh: u64,
+        /// The bodies started that the core counts dropped for want of a
+        /// demanded path, left out of those started.
+        set_aside: u64,
+        /// The most of those the reference allows
+        /// (`meaning::Excusable::bodies_of`).
+        bodies: u64,
+        /// The results cheap parts may file for nobody
+        /// (`meaning::Excusable::filed_of`).
+        excusable: u64,
     },
     WorkWhileQuiet(QuietWork),
     BoxMadeAgainInOneNeed {
@@ -258,6 +288,9 @@ pub enum Fault {
         edit: &'static str,
         said: u64,
         started: u64,
+        /// Of the solve bodies started, those the core counts dropped for
+        /// want of a demanded path.
+        set_aside: u64,
     },
     Reads {
         request: RequestNo,
@@ -331,6 +364,7 @@ impl Fault {
             Fault::CompletedWithoutFiling { .. } => Check::Runs(Rule::R2),
             Fault::CompletionsPastTheLog { .. } => Check::Runs(Rule::R2),
             Fault::RunLost { .. } => Check::Runs(Rule::R3),
+            Fault::BooksOpen { .. } => Check::Runs(Rule::R3),
             Fault::NotTheBodiesNeeded { .. } => Check::Runs(Rule::R4),
             Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
             Fault::BoxMadeAgainInOneNeed { .. } => Check::Runs(Rule::R6),
@@ -439,11 +473,13 @@ impl fmt::Display for Fault {
                 resolved,
                 unreached,
                 changed,
+                excused,
             } => write!(
                 f,
                 "from the opening of {request} to rest the core resolved {resolved} paths, \
                  where the change accounts for {}: those its demand needs that the source kept \
-                 none of on its way, [{}], and those it reaches whose reads changed, [{}]",
+                 none of on its way, [{}], and those it reaches whose reads changed, [{}]; and \
+                 the rule's stated exception for {excused} more",
                 unreached.len() + changed.len(),
                 unreached.join(", "),
                 changed.join(", ")
@@ -475,11 +511,12 @@ impl fmt::Display for Fault {
                 kind,
                 on_the_session_s_store,
                 on_an_empty_store,
+                excusable,
             } => write!(
                 f,
                 "R1: fresh evaluations of the held demands on a copy of the session's store \
                  leave {on_the_session_s_store} {} results filed, where on an empty store they \
-                 file {on_an_empty_store}",
+                 file {on_an_empty_store} and cheap parts may have filed {excusable} for nobody",
                 kind.0
             ),
             Fault::CompletedWithoutFiling {
@@ -509,11 +546,25 @@ impl fmt::Display for Fault {
                 completed,
                 alive,
                 dropped,
+                set_aside,
+                excusable,
             } => write!(
                 f,
                 "R3: with no demand taken away, {dropped} {} bodies were dropped: {started} \
-                 started, {completed} completed, {alive} alive",
+                 started, {completed} completed, {alive} alive; the core counts {set_aside} \
+                 dropped for want of a demanded path, of which the reference allows {excusable}",
                 kind.0
+            ),
+            Fault::BooksOpen {
+                set_aside,
+                run_twice,
+                nobody_came_for,
+            } => write!(
+                f,
+                "R3: with no demand taken away and every walk ended, the core counts \
+                 {set_aside} bodies dropped for want of a demanded path, {run_twice} cheap parts \
+                 run twice and {nobody_came_for} that nobody came for: each body so dropped is \
+                 run twice or one nobody came for, and none runs twice that was not so dropped"
             ),
             Fault::NotTheBodiesNeeded {
                 kind,
@@ -521,11 +572,16 @@ impl fmt::Display for Fault {
                 completed,
                 filed,
                 fresh,
+                set_aside,
+                bodies,
+                excusable,
             } => write!(
                 f,
-                "R4: with no demand taken away, {started} {} bodies started, {completed} \
-                 completed and {filed} results are filed, where fresh evaluations of the held \
-                 demands file {fresh}",
+                "R4: with no demand taken away, {started} {} bodies started, {set_aside} of \
+                 them dropped for want of a demanded path (the reference allows {bodies}), \
+                 {completed} completed and {filed} \
+                 results are filed, where fresh evaluations of the held demands file {fresh} \
+                 and cheap parts may file {excusable} for nobody",
                 kind.0
             ),
             Fault::WorkWhileQuiet(QuietWork::Alive { kind, alive }) => write!(
@@ -560,10 +616,12 @@ impl fmt::Display for Fault {
                 edit,
                 said,
                 started,
+                set_aside,
             } => write!(
                 f,
                 "R7: asked again on a snapshot the edit {edit} made, from rest, {started} solve \
-                 bodies started, where the family says {said}"
+                 bodies started, {set_aside} of them dropped for want of a demanded path, where \
+                 the family says {said}"
             ),
             Fault::Reads {
                 request,

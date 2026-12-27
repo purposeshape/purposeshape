@@ -51,7 +51,7 @@ pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
     let Some(limit) = limits.children_per_node() else {
         return entry;
     };
-    let failure = match declares_more_than(&entry, limit, kinds) {
+    let failure = match declares_more_than(&entry, limit, kinds, &mut 0) {
         Ok(false) => return entry,
         Ok(true) => Failure::TooManyChildren { limit },
         Err(panicked) => Failure::from(panicked),
@@ -67,27 +67,29 @@ pub(crate) fn children(entry: Entry, limits: &Limits, kinds: &Kinds) -> Entry {
 /// The entries `inherited`, a new snapshot's index, took over from the
 /// snapshot it was edited from, whose settings were `from`, that may come
 /// out otherwise under its own settings (`comes_out_otherwise`), by path;
-/// and how many entries it looked at. With equal settings it looks at
-/// none: every check comes out as it did.
+/// how many entries it looked at; and how many steps of their values'
+/// children it counted (`declares_more_than`). With equal settings it
+/// looks at none: every check comes out as it did.
 pub(crate) fn changed_by_settings(
     inherited: &Index,
     from: &Limits,
     paths: &PathTable,
     kinds: &Kinds,
-) -> (Vec<PathId>, u64) {
+) -> (Vec<PathId>, u64, u64) {
     let to = inherited.limits();
     if from == to {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     }
     let mut looked = 0;
+    let mut steps = 0;
     let mut changed = Vec::new();
     for (path, entry) in inherited.unconfirmed_entries() {
         looked += 1;
-        if comes_out_otherwise(paths.depth(path), entry, from, to, kinds) {
+        if comes_out_otherwise(paths.depth(path), entry, from, to, kinds, &mut steps) {
             changed.push(path);
         }
     }
-    (changed, looked)
+    (changed, looked, steps)
 }
 
 /// Whether `entry`, a node's answer `depth` steps below its root under the
@@ -104,13 +106,15 @@ pub(crate) fn changed_by_settings(
 /// setting, as a limit failure is, so a node that answered it, or one
 /// passed down from a parent, is answered afresh; a count that meets the
 /// panic under the new setting may come out otherwise, and is answered
-/// afresh too (contract 9).
+/// afresh too (contract 9). Each step of the value's children counted is
+/// tallied in `steps`.
 fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,
     from: &Limits,
     to: &Limits,
     kinds: &Kinds,
+    steps: &mut u64,
 ) -> bool {
     let depth_changed = from.depth() != to.depth();
     let children_changed = from.children_per_node() != to.children_per_node();
@@ -128,9 +132,9 @@ fn comes_out_otherwise(
             )
         )
     };
-    let many_now = || {
+    let mut many_now = || {
         to.children_per_node()
-            .is_some_and(|limit| declares_more_than(entry, limit, kinds).unwrap_or(true))
+            .is_some_and(|limit| declares_more_than(entry, limit, kinds, steps).unwrap_or(true))
     };
     (depth_changed && (too_deep() || deep_now()))
         || (children_changed && (count_failed() || many_now()))
@@ -143,8 +147,14 @@ fn comes_out_otherwise(
 /// the run declared it too. A supposed value not of the kind's `Out`
 /// declares none. The panic, where the kind's `steps`, the iterator it
 /// gave, or that iterator's drop panicked, before the count was done or as
-/// it stopped: it is never counted as a step.
-fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> Result<bool, Panicked> {
+/// it stopped: it is never counted as a step. Each step the value gives
+/// is tallied in `steps`, counted or not.
+fn declares_more_than(
+    entry: &Entry,
+    limit: u64,
+    kinds: &Kinds,
+    steps: &mut u64,
+) -> Result<bool, Panicked> {
     let (Outcome::Value(value), Some(declaration)) = (&entry.outcome, &entry.declaration) else {
         return Ok(false);
     };
@@ -163,6 +173,7 @@ fn declares_more_than(entry: &Entry, limit: u64, kinds: &Kinds) -> Result<bool, 
     };
     let mut counted = 0;
     let flow = kind.for_each_step(&**value, &mut |step| {
+        *steps += 1;
         if by_run.contains(&step) {
             return ControlFlow::Continue(());
         }

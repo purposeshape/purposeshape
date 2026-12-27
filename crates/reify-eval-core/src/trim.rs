@@ -35,11 +35,12 @@ impl Keepers {
 /// Within a pass, which are kept is decided before any is removed; passes
 /// repeat until one removes nothing, so a result held only by another that
 /// a pass removes goes in a later pass. It never reads what the store
-/// costs, so a result that costs 0 bytes goes like any other.
-pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
+/// costs, so a result that costs 0 bytes goes like any other. Each result
+/// a pass looks at is tallied in `looked`, as `unkept_in_order` says.
+pub(crate) fn unkept(store: &mut Store, keepers: &Keepers, looked: &mut u64) -> u64 {
     let mut removed = 0;
     loop {
-        let not_kept: Vec<Key> = unkept_in_order(store, keepers)
+        let not_kept: Vec<Key> = unkept_in_order(store, keepers, looked)
             .into_iter()
             .map(|(key, _)| key)
             .collect();
@@ -63,11 +64,12 @@ pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
 /// ties by key. Within a pass, which are kept is decided before any is
 /// removed, and so is what each removal frees: an allocation two results
 /// share is freed only with the second. A result that only another
-/// removed in a pass held is not kept in the next.
-pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
+/// removed in a pass held is not kept in the next. Each result a pass
+/// looks at is tallied in `looked`, as `unkept_in_order` says.
+pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64, looked: &mut u64) -> u64 {
     let mut removed = 0;
     while store.size() > budget {
-        let gone = pass(store, keepers, budget);
+        let gone = pass(store, keepers, budget, looked);
         if gone == 0 {
             break;
         }
@@ -79,10 +81,11 @@ pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
 /// What one pass of the results `store` does not keep would free, in
 /// bytes: what may be trimmed, as far as the store can tell before it
 /// drops anything. A result that only another of them holds is kept until
-/// that one is dropped, so it is not counted.
-pub(crate) fn droppable(store: &Store, keepers: &Keepers) -> u64 {
+/// that one is dropped, so it is not counted. Each result it looks at is
+/// tallied in `looked`, as `unkept_in_order` says.
+pub(crate) fn droppable(store: &Store, keepers: &Keepers, looked: &mut u64) -> u64 {
     let mut freeing = store.freeing();
-    unkept_in_order(store, keepers)
+    unkept_in_order(store, keepers, looked)
         .iter()
         .map(|(_, cost)| freeing.remove(cost))
         .sum()
@@ -90,11 +93,11 @@ pub(crate) fn droppable(store: &Store, keepers: &Keepers) -> u64 {
 
 /// One pass of `within`: removes results that are not kept, in trim
 /// order, until `store` costs at most `budget` bytes or none is left.
-fn pass(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
+fn pass(store: &mut Store, keepers: &Keepers, budget: u64, looked: &mut u64) -> u64 {
     let mut over = store.size().saturating_sub(budget);
     let mut freeing = store.freeing();
     let mut gone = Vec::new();
-    for (key, cost) in unkept_in_order(store, keepers) {
+    for (key, cost) in unkept_in_order(store, keepers, looked) {
         if over == 0 {
             break;
         }
@@ -105,11 +108,14 @@ fn pass(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
 }
 
 /// The results of `store` that are not kept, in trim order, each by its
-/// key with its cost.
-fn unkept_in_order(store: &Store, keepers: &Keepers) -> Vec<(Key, Cost)> {
-    let holders = store_holders(store);
+/// key with its cost. It looks at every result twice, once to find what
+/// holds each value (`store_holders`) and once to decide whether it is
+/// kept: each look is tallied in `looked`.
+fn unkept_in_order(store: &Store, keepers: &Keepers, looked: &mut u64) -> Vec<(Key, Cost)> {
+    let holders = store_holders(store, looked);
     let mut unkept: Vec<_> = store
         .results()
+        .inspect(|_| *looked += 1)
         .filter(|(key, result, _)| !is_kept(*key, result, &holders, keepers))
         .map(|(key, result, reach)| (reach, key, result.cost()))
         .collect();
@@ -140,10 +146,11 @@ fn is_kept(
 
 /// How many of the store's entries hold each value's allocation: a result
 /// returned again is filed at a second key with the allocation of the
-/// first (contract 5.6).
-fn store_holders(store: &Store) -> BTreeMap<*const (), usize> {
+/// first (contract 5.6). Each result looked at is tallied in `looked`.
+fn store_holders(store: &Store, looked: &mut u64) -> BTreeMap<*const (), usize> {
     let mut holders = BTreeMap::new();
     for (_, result, _) in store.results() {
+        *looked += 1;
         if let Outcome::Value(value) = &result.outcome {
             *holders.entry(allocation(value)).or_default() += 1;
         }

@@ -266,13 +266,51 @@ pub fn on_bench(points: &[Point], design: impl Fn(Point) -> Design) -> Measured 
 /// One costly run.
 pub const ONCE: Growth = growth("1", |_| 1);
 
-/// What γ brings a costly count to where no later column of the designs
-/// file gives a figure for it: it re-pins what main shows.
-pub const GAMMA_REPINS: &str = "as main shows; γ re-pins";
+/// One for each of the size's N.
+pub const EACH: Growth = growth("N", |at| at.n);
+
+/// Two, at every size.
+pub const TWO: Growth = growth("2", |_| 2);
+
+/// What became of the bodies S2's confirmation started for a node no
+/// demanded path waited on (contract 2.4, in the wide reading Leo chose as
+/// Q7 of docs/prds/evaluation-core-one-cheap-look.md): the cheap parts run
+/// twice are exactly `run_twice` and those nobody came for exactly
+/// `nobody_came_for`, read once S2's walk has ended, which settles them;
+/// and the bodies dropped for want of a demanded path, counted at the
+/// instant, are exactly `set_aside`, the bodies run twice and those cut
+/// short that nobody came for (the PRD's section 8).
+pub fn cheap_parts(
+    measured: &Measured,
+    run_twice: Growth,
+    nobody_came_for: Growth,
+    set_aside: Growth,
+) {
+    let twice = |cost: &Cost| cost.work.run_twice;
+    measured.expect(
+        "cheap parts run twice",
+        twice,
+        Expect::Meets(Figure::Is(run_twice)),
+    );
+    let nobody = |cost: &Cost| cost.work.nobody_came_for;
+    let nobody_came_for = Expect::Meets(Figure::Is(nobody_came_for));
+    measured.expect("cheap parts nobody came for", nobody, nobody_came_for);
+    let dropped = |cost: &Cost| cost.work.set_aside();
+    measured.expect(
+        "bodies set aside",
+        dropped,
+        Expect::Meets(Figure::Is(set_aside)),
+    );
+}
+
+/// What a costly count is held to where no column of the designs file
+/// after γ gives a figure for it: γ's own figure, pinned to the leaf that
+/// owns the design's other figures.
+pub const AS_GAMMA_SHOWS: &str = "as γ shows it; no later column gives a figure for it";
 
 /// The sections started, and the sections on the tally of `kind`, the
-/// costly kind, where main runs the costly part `runs` times: both pinned
-/// as main shows them to `owner`, which brings them to `then`.
+/// costly kind, where the tree runs the costly part `runs` times: both
+/// pinned as the tree shows them to `owner`, which brings them to `then`.
 pub fn costly_runs(
     measured: &Measured,
     kind: KindId,
@@ -446,8 +484,6 @@ fn assert_linear_per_axis(points: &[Point], counts: &[u64], what: &str, pinned: 
 /// The task that owns a pinned figure: the leaf that flips it.
 #[derive(Debug, Clone, Copy)]
 pub enum Owner {
-    /// Leaf γ, a costly step waits for a demanded path.
-    Gamma,
     /// Leaf δ, the second look.
     Delta,
     /// Leaf ε, the repair of task #10926.
@@ -460,7 +496,6 @@ impl Owner {
     /// The number of the owning task.
     pub fn task(self) -> u32 {
         match self {
-            Owner::Gamma => 11515,
             Owner::Delta => 12118,
             Owner::Epsilon => 10926,
             Owner::DeclarerTest => 11140,
@@ -478,7 +513,6 @@ pub fn owned_by(owner: Owner, what: &str) {
 impl fmt::Display for Owner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            Owner::Gamma => "leaf γ",
             Owner::Delta => "leaf δ",
             Owner::Epsilon => "leaf ε",
             Owner::DeclarerTest => "the declarer test",

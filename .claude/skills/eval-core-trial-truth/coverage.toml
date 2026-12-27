@@ -73,7 +73,7 @@ parent's failure down; no family's kind panics)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
+blob = '122dd9b55b90671f4083d1ac5b503e34349c2576'
 what = '''
 `Indexes::open_view` (a view's index, its level, what it supposes),
 `Index::supposed`, `level`, `parent`, `opener`, `Indexes::opener_runs_in`,
@@ -91,7 +91,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
+blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -105,11 +105,15 @@ defers or misses and a stored opener is found again; since #11524 `ensure`,
 decides only which work a drop withdraws and gives no answer a level; since
 #12077 `follow`'s section arm, a step past which a lookup under a view goes on
 as at a read request (a miss where its core states no engine), and the
-`Ask::Exclusive` arm of `advance`, whose step changes no level'''
+`Ask::Exclusive` arm of `advance`, whose step changes no level; since #11515
+`ensure` pulls an unconfirmed entry through `pull_unconfirmed`, and
+`break_rings` judges every ring before it acts (a ring no demanded path waits on
+waits whole, its nodes set aside), the level of a ring answered "cycle" given as
+before'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
+blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
 `finish`; since #12077 `Task::ran_section` (its chain's step, or past its first
@@ -141,9 +145,11 @@ reads it)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/cycle.rs'
-blob = '87065539fe596cab856c838fa730ffedd56e8a51'
+blob = '06403474466da40d345cfa90d6a818e1bdf44697'
 what = '''
-`cycle::entry`'''
+`cycle::entry`; since #11515 `cycle::rings_at_rest` (`broken` until #11515's
+amendments) hands back each ring alone
+(`Ring`), which gives no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
@@ -200,14 +206,16 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '71db0623e8169cd8e428bcf169a43f8c14a19075'
+blob = '28eab8f05d2a8cd7caf4439b249d7e49fa0229aa'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
 and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
 `unassigned()`, `Part::outcome` and `supposing`, which supposes absent or that
 failure at an unknown, and `part_as`, which answers them before any type check;
 since #12077 the toy kernel's make, which returns the kernel with the outside
-engine `toy.kernel` at version 1'''
+engine `toy.kernel` at version 1; since #11515 the counts of bodies set aside
+per kind and of cheap parts (`Work::set_aside`, `run_twice`, `nobody_came_for`),
+which no trial reads'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'

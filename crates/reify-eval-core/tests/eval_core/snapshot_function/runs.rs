@@ -3,6 +3,18 @@
 //! not do, and none twice. Each is asserted on the families that say so
 //! and counted on the others. What they are and why:
 //! .claude/skills/eval-core-no-extra-work/SKILL.md.
+//!
+//! Under the rule that a costly step waits for a demanded path (contract
+//! 4.4; docs/prds/evaluation-core-one-cheap-look.md, section 8) the
+//! checks excuse its stated exception and nothing more: a body started and
+//! dropped for want of a demanded path, which the core counts at the
+//! instant (`Counters::bodies_dropped_for_want_of_a_demanded_path`); a
+//! result a cheap part files for a kept node nobody came for; and the
+//! second start of a node that waited and was then wanted. Each is bounded
+//! from the reference (`meaning::Excusable`), never by the core's count
+//! alone, so a body dropped while a demanded path waited and run again is
+//! still caught once it passes what the kept nodes that read something
+//! changed account for. No section is excused: R6 and P7 are as they were.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,9 +25,10 @@ use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_count
 use super::family::{Asks, EditId, Family, Rule, SnapshotNo, Sort};
 use super::fresh::{Answered, Fresh, HeldPair, held_by, pair_of};
 use super::judge::{Fault, QuietWork};
-use super::meaning::Meaning;
+use super::meaning::{Excusable, Meaning};
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
+use super::work::{InheritingOpen, excusable, inheriting_open};
 use crate::logged::RunCounts;
 use crate::sequences::design::ModelPath;
 use crate::toy::{self, Cell, Shape, Solve};
@@ -47,14 +60,22 @@ struct KindRuns {
     failed_outside: u64,
     alive: u64,
     dropped: u64,
+    /// Of the bodies started, those the core counts dropped for want of a
+    /// demanded path.
+    set_aside: u64,
 }
 
 impl KindRuns {
-    /// As `logged`, from `counts`.
+    /// As `logged`, from `counts`, with the bodies of the kind the core
+    /// counts dropped for want of a demanded path.
     fn of(counts: &Counts, kind: KindId) -> Result<Self, Fault> {
         let runs = counts.runs.as_ref().expect("a judged session is logged");
         let displays = counts.displays.get(&kind).copied().unwrap_or_default();
-        Self::logged(kind, counts.work.runs_of(kind), runs.of(kind), displays)
+        let logged = Self::logged(kind, counts.work.runs_of(kind), runs.of(kind), displays)?;
+        Ok(Self {
+            set_aside: counts.work.set_aside_of(kind),
+            ..logged
+        })
     }
 
     /// The body runs of `kind`, `started` of them, from what the log
@@ -97,6 +118,7 @@ impl KindRuns {
             failed_outside,
             alive,
             dropped,
+            set_aside: 0,
         })
     }
 
@@ -147,6 +169,9 @@ pub struct RunsCheck {
     two_demands: BTreeSet<[HeldDemand; 2]>,
     /// `Open`s that inherited from a source that itself inherited.
     ticks_from_an_inheriting_source: u64,
+    /// The session's `Open`s that inherited, over which the reference
+    /// bounds what the rule's stated exception may excuse (`allowance`).
+    opens: Vec<InheritingOpen>,
     /// R2's fault at the first step after which a kind's log could not
     /// give its body counts (`KindRuns::logged`), reported at the rest: a
     /// later completion can lift the log's completions back over what it
@@ -168,6 +193,7 @@ impl Default for RunsCheck {
             need: Need::default(),
             two_demands: BTreeSet::new(),
             ticks_from_an_inheriting_source: 0,
+            opens: Vec::new(),
             past_the_log: None,
         }
     }
@@ -210,6 +236,9 @@ pub struct RunsAccount {
     tallies: Vec<TallyAccount>,
     /// Whether the core has trimmed a result, which R1 reads.
     trimmed: bool,
+    /// The `Open`s that inherited, named, over which the reference bounds
+    /// what the stated exception may excuse, which R1, R3 and R4 read.
+    opens: Vec<(SnapshotName, SnapshotName, Asks, BTreeSet<ModelPath>)>,
     /// Whether R2's fault past the log was found: R2 reports it at the
     /// rest whatever follows, and only its printing reads its numbers.
     past_the_log: bool,
@@ -226,13 +255,16 @@ struct SolveAskedAccount {
 /// One kind's runs (`KindRuns`) against the results of it ever filed, as
 /// an account holds them: of a kind not exempt, completed less filed ever
 /// and those of the completed that failed outside the inputs, which R2 and
-/// R4 read; and, until demand is taken away, started less completed, which
-/// R3 and R4 read. The bodies alive are the core's, and so are the results
-/// its store holds; those trimmed away are the driver's account's.
+/// R4 read; and, until demand is taken away, started less completed and
+/// less those dropped for want of a demanded path, which R3 and R4 read,
+/// and those so dropped, which R3 and R4 bound by what the reference
+/// allows. The bodies alive are the core's, and so are the results its
+/// store holds; those trimmed away are the driver's account's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TallyAccount {
     completed_less_filed: Option<(i64, u64)>,
     started_less_completed: Option<i64>,
+    set_aside: Option<u64>,
 }
 
 /// The stretches of need as an account holds them (R6): each live
@@ -288,14 +320,19 @@ impl RunsCheck {
         if !driver.logs_runs() {
             return Ok(());
         }
+        if let Some(open) = inheriting_open(played, driver) {
+            self.opens.push(open);
+        }
         let mut judging = Judging::new(driver, meaning, reached, steps);
         self.note_the_log(|| past_the_log(&judging.kinds, &played.after));
         self.told_on_each(played, driver);
         let cause = is_cause(played);
         self.caused |= cause;
         judging.dropped_for(cause, played);
-        judging.lost(played, self.caused)?;
+        judging.lost(played, self.caused, &self.opens)?;
         self.confirmations(played, driver);
+        let walks_ended = self.walks_ended(driver);
+        judging.books_close(played, self.caused, walks_ended)?;
         let entered_quiet = self.quiet;
         self.quiet = self.is_quiet(driver);
         judging.quiet(played, entered_quiet, self.quiet)?;
@@ -334,6 +371,7 @@ impl RunsCheck {
             need,
             two_demands: _,
             ticks_from_an_inheriting_source: _,
+            opens,
             past_the_log,
         } = self;
         let family = driver.family();
@@ -347,7 +385,9 @@ impl RunsCheck {
             let completed_less_filed = (less(runs.completed, filed.of(kind)), runs.failed_outside);
             Some(TallyAccount {
                 completed_less_filed: (!family.exempts(kind)).then_some(completed_less_filed),
-                started_less_completed: (!caused).then(|| less(runs.started, runs.completed)),
+                started_less_completed: (!caused)
+                    .then(|| less(runs.started, runs.completed + runs.set_aside)),
+                set_aside: (!caused).then_some(runs.set_aside),
             })
         });
         let tallies: Option<Vec<TallyAccount>> = tallies.collect();
@@ -369,6 +409,13 @@ impl RunsCheck {
                 .then(|| need.account(driver, names)),
             tallies: tallies?,
             trimmed: counts.trimmed > 0,
+            opens: opens
+                .iter()
+                .map(|open| {
+                    let (on, from) = (names.snapshot(open.on), names.snapshot(open.from));
+                    (on, from, open.asks, open.kept_by.clone())
+                })
+                .collect(),
             past_the_log: past_the_log.is_some(),
         })
     }
@@ -401,9 +448,10 @@ impl RunsCheck {
             fresh: oracle.fresh.cold(&pairs).clone(),
         };
         judging.each_completion_files(&at_rest, self.past_the_log.as_ref())?;
-        judging.nothing_past_fresh(&at_rest, &oracle.fresh, &pairs, self.caused)?;
+        let opens = &self.opens;
+        judging.nothing_past_fresh(&at_rest, &oracle.fresh, &pairs, self.caused, opens)?;
         if !self.caused {
-            judging.exactly_the_bodies_needed(&at_rest)?;
+            judging.exactly_the_bodies_needed(&at_rest, opens)?;
             self.exact_session(&at_rest, &mut judging, oracle);
         }
         judging.ran_together(&at_rest);
@@ -446,6 +494,18 @@ impl RunsCheck {
         if played.leaves_idle() {
             self.confirmed.extend(driver.live().map(|live| live.on));
         }
+    }
+
+    /// Whether every walk has ended: each open index that inherited has
+    /// reached an idle rest with a request live on it since it was made.
+    /// A walk paused, its snapshot's requests all ended, has not.
+    fn walks_ended(&self, driver: &Driver) -> bool {
+        let mut indexed = driver.indexed();
+        indexed.all(|snapshot| {
+            driver.index(snapshot) != Index::Open
+                || driver.inherited(snapshot).is_none()
+                || self.confirmed.contains(&snapshot)
+        })
     }
 
     /// Whether the core is quiet (R5): every live request told all it
@@ -758,26 +818,30 @@ fn unlike_the_reference(
 }
 
 /// R1: fresh evaluations of the held demands file as many results of
-/// `kind` on the session's store as on an empty one; shapes are left out.
-/// Where the session `trimmed` its store, only more is a fault: trimming
-/// only removes results, and a fresh evaluation may need fewer of them
-/// again (a solve found by its record does not refile the trials' results
-/// that record vouches for).
+/// `kind` on the session's store as on an empty one, but for the
+/// `excusable` results cheap parts may have filed for nobody, as the
+/// reference bounds them; shapes are left out. Where the session `trimmed`
+/// its store, only more is a fault: trimming only removes results, and a
+/// fresh evaluation may need fewer of them again (a solve found by its
+/// record does not refile the trials' results that record vouches for).
 fn filed_past_fresh(
     kind: KindId,
     on_the_session_s_store: u64,
     on_an_empty_store: u64,
     trimmed: bool,
+    excusable: u64,
 ) -> Option<Fault> {
+    let most = on_an_empty_store + excusable;
     let past = match trimmed {
-        true => on_the_session_s_store > on_an_empty_store,
-        false => on_the_session_s_store != on_an_empty_store,
+        true => on_the_session_s_store > most,
+        false => on_the_session_s_store < on_an_empty_store || on_the_session_s_store > most,
     };
     let excess = kind != Shape::ID && past;
     excess.then_some(Fault::FiledPastFresh {
         kind,
         on_the_session_s_store,
         on_an_empty_store,
+        excusable,
     })
 }
 
@@ -794,28 +858,75 @@ fn completed_without_filing(at_rest: KindAtRest, exempt: bool) -> Option<Fault> 
     })
 }
 
-/// R3: no body of the kind was dropped.
-fn run_lost(runs: KindRuns) -> Option<Fault> {
-    (runs.dropped > 0).then_some(Fault::RunLost {
+/// R3's books, from `work` once every walk has ended with no demand taken
+/// away (PRD docs/prds/evaluation-core-one-cheap-look.md, section 8, the
+/// row of R3): each body the core counts dropped for want of a demanded
+/// path, the instant count, is a cheap part run twice or one nobody came
+/// for, and no cheap part runs twice that was not so dropped. In the wide
+/// reading Leo chose (Q7) the cheap parts nobody came for hold too each
+/// body that ran to its end for nobody, which the counters do not tell
+/// apart from the bodies cut short: so the bodies set aside are at least
+/// those run twice, and at most those run twice and those nobody came for.
+/// Known gap: a body a request started and then dropped under Leo's Q2 is
+/// in the instant count and in neither counter (scenario 15 reads set
+/// aside 2, run twice 1, nobody came for 0), so a walk that reaches such a
+/// drop would fault here on a correct session. No gate walk reaches one
+/// yet; #13043 adds the Q2 term Leo ruled: a test-instrument count of such
+/// drops on the right-hand side.
+fn books_open(work: &toy::Work) -> Option<Fault> {
+    let (set_aside, run_twice, nobody_came_for) =
+        (work.set_aside(), work.run_twice, work.nobody_came_for);
+    let open = run_twice > set_aside || set_aside > run_twice + nobody_came_for;
+    open.then_some(Fault::BooksOpen {
+        set_aside,
+        run_twice,
+        nobody_came_for,
+    })
+}
+
+/// R3: no body of the kind was dropped but those the core counts dropped
+/// for want of a demanded path, and of those no more than the reference
+/// allows, `excusable` (`meaning::Excusable::bodies_of`).
+fn run_lost(runs: KindRuns, excusable: u64) -> Option<Fault> {
+    let lost = runs.dropped != runs.set_aside || runs.set_aside > excusable;
+    lost.then_some(Fault::RunLost {
         kind: runs.kind,
         started: runs.started,
         completed: runs.completed,
         alive: runs.alive,
         dropped: runs.dropped,
+        set_aside: runs.set_aside,
+        excusable,
     })
 }
 
-/// R4: a kind not exempt started, completed and filed alike, and every
-/// kind filed what fresh evaluations of the held demands file.
-fn not_the_bodies_needed(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
+/// R4: a kind not exempt started, completed and filed alike, the bodies
+/// dropped for want of a demanded path left out of those started, and of
+/// those no more than the reference allows, `bodies`
+/// (`meaning::Excusable::bodies_of`); and every kind filed what fresh
+/// evaluations of the held demands file, and at most the `excusable`
+/// results more that cheap parts may file for nobody, as the reference
+/// bounds them (`meaning::Excusable::filed_of`).
+fn not_the_bodies_needed(
+    at_rest: KindAtRest,
+    exempt: bool,
+    bodies: u64,
+    excusable: u64,
+) -> Option<Fault> {
     let KindAtRest { runs, filed, fresh } = at_rest;
-    let each_once = exempt || (runs.started == runs.completed && runs.completed == filed);
-    (!each_once || filed != fresh).then_some(Fault::NotTheBodiesNeeded {
+    let started = runs.started.checked_sub(runs.set_aside);
+    let each_once = exempt || (started == Some(runs.completed) && runs.completed == filed);
+    let as_fresh = filed >= fresh && filed - fresh <= excusable;
+    let within = runs.set_aside <= bodies;
+    (!each_once || !as_fresh || !within).then_some(Fault::NotTheBodiesNeeded {
         kind: runs.kind,
         started: runs.started,
         completed: runs.completed,
         filed,
         fresh,
+        set_aside: runs.set_aside,
+        bodies,
+        excusable,
     })
 }
 
@@ -847,12 +958,22 @@ fn spent_while_quiet(spent: &Counts) -> Option<Fault> {
 }
 
 /// R7: as many solve bodies started after the edit `edit` as its family
-/// says.
-fn solve_runs_unlike_said(edit: &'static str, said: u64, started: u64) -> Option<Fault> {
-    (started != said).then_some(Fault::SolveRunsUnlikeSaid {
+/// says, `said`, and as many more as the core counts dropped for want of a
+/// demanded path, `set_aside`: an edited solve's body may start a second
+/// time where its first was so dropped (contract 11, G1c), at most once
+/// for each body the family says.
+fn solve_runs_unlike_said(
+    edit: &'static str,
+    said: u64,
+    started: u64,
+    set_aside: u64,
+) -> Option<Fault> {
+    let unlike = started != said + set_aside || set_aside > said;
+    unlike.then_some(Fault::SolveRunsUnlikeSaid {
         edit,
         said,
         started,
+        set_aside,
     })
 }
 
@@ -1050,6 +1171,29 @@ impl<'a, 'f> Judging<'a, 'f> {
         self.kinds.iter().find_map(found)
     }
 
+    /// What `judge` finds with what the rule's stated exception may excuse
+    /// over `opens`, as the reference bounds it (`Meaning::excusable`).
+    /// Each check that reads it is monotone in it: more excused only lifts
+    /// a fault. So `judge` is asked first with nothing excused, and the
+    /// reference is worked out only where that finds a fault (`faults`):
+    /// on a walk where nothing needs excusing it costs nothing.
+    fn with_allowance<T>(
+        &mut self,
+        opens: &[InheritingOpen],
+        judge: impl Fn(&Excusable) -> T,
+        faults: impl Fn(&T) -> bool,
+    ) -> T {
+        let judged = judge(&Excusable::default());
+        if opens.is_empty() || !faults(&judged) {
+            return judged;
+        }
+        let mut allowed = Excusable::default();
+        for open in opens {
+            allowed.add(&excusable(self.driver, self.meaning, open));
+        }
+        judge(&allowed)
+    }
+
     /// The volumes of the boxes a fresh reference makes answering `asks`
     /// on `on`.
     fn volumes_needed(&mut self, on: SnapshotNo, asks: Asks) -> BTreeSet<i64> {
@@ -1101,6 +1245,7 @@ impl<'a, 'f> Judging<'a, 'f> {
         fresh: &Fresh,
         pairs: &[HeldPair],
         caused: bool,
+        opens: &[InheritingOpen],
     ) -> Result<(), Fault> {
         let differs = |kind: &KindId| at_rest.filed.of(*kind) != at_rest.fresh.filed.of(*kind);
         let trimmed = at_rest.counts.trimmed > 0;
@@ -1108,11 +1253,22 @@ impl<'a, 'f> Judging<'a, 'f> {
             false => None,
             true => {
                 let on_the_store = fresh.on_store(self.driver.store_without_shapes(), pairs);
-                self.first_fault(|kind| {
-                    let on_the_session_s_store = on_the_store.filed.of(*kind);
-                    let on_an_empty_store = at_rest.fresh.filed.of(*kind);
-                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store, trimmed)
-                })
+                let kinds = self.kinds.clone();
+                let judge = |excusable: &Excusable| {
+                    kinds.iter().find_map(|kind| {
+                        let on_the_session_s_store = on_the_store.filed.of(*kind);
+                        let on_an_empty_store = at_rest.fresh.filed.of(*kind);
+                        let excusable = excusable.filed_of(*kind);
+                        filed_past_fresh(
+                            *kind,
+                            on_the_session_s_store,
+                            on_an_empty_store,
+                            trimmed,
+                            excusable,
+                        )
+                    })
+                };
+                self.with_allowance(opens, judge, Option::is_some)
             }
         };
         self.reached.add_if(Count::ExcessCounted, fault.is_some());
@@ -1145,12 +1301,26 @@ impl<'a, 'f> Judging<'a, 'f> {
     /// evaluations of the held demands file. A kind whose log cannot give
     /// its body counts is R2's to judge; where no other kind fails, R4 is
     /// not counted judged.
-    fn exactly_the_bodies_needed(&mut self, at_rest: &Rest) -> Result<(), Fault> {
+    fn exactly_the_bodies_needed(
+        &mut self,
+        at_rest: &Rest,
+        opens: &[InheritingOpen],
+    ) -> Result<(), Fault> {
         let family = self.family;
-        let judged = each_kind(&self.kinds, |kind| {
-            let kind_at_rest = at_rest.of(kind)?;
-            Ok(not_the_bodies_needed(kind_at_rest, family.exempts(kind)))
-        });
+        let kinds = self.kinds.clone();
+        let judge = |excusable: &Excusable| {
+            each_kind(&kinds, |kind| {
+                let kind_at_rest = at_rest.of(kind)?;
+                let (bodies, filed) = (excusable.bodies_of(kind), excusable.filed_of(kind));
+                Ok(not_the_bodies_needed(
+                    kind_at_rest,
+                    family.exempts(kind),
+                    bodies,
+                    filed,
+                ))
+            })
+        };
+        let judged = self.with_allowance(opens, judge, |judged| matches!(judged, Ok(Some(_))));
         let Ok(fault) = judged else {
             return Ok(());
         };
@@ -1193,17 +1363,43 @@ impl<'a, 'f> Judging<'a, 'f> {
     /// R3, while no cause has occurred: no body was dropped. A kind whose
     /// log cannot give its body counts is R2's to judge at the rest; where
     /// no other kind fails, the step is not counted judged.
-    fn lost(&mut self, played: &Played, caused: bool) -> Result<(), Fault> {
+    fn lost(
+        &mut self,
+        played: &Played,
+        caused: bool,
+        opens: &[InheritingOpen],
+    ) -> Result<(), Fault> {
         if caused {
             return Ok(());
         }
-        let judged = each_kind(&self.kinds, |kind| {
-            Ok(run_lost(KindRuns::of(&played.after, kind)?))
-        });
+        let kinds = self.kinds.clone();
+        let judge = |excusable: &Excusable| {
+            each_kind(&kinds, |kind| {
+                let runs = KindRuns::of(&played.after, kind)?;
+                Ok(run_lost(runs, excusable.bodies_of(kind)))
+            })
+        };
+        let judged = self.with_allowance(opens, judge, |judged| matches!(judged, Ok(Some(_))));
         let Ok(fault) = judged else {
             return Ok(());
         };
         self.verdict(Rule::R3, fault)
+    }
+
+    /// R3's books (`books_open`), after a step that leaves the core idle
+    /// with every walk ended (`walks_ended`), while no cause has occurred:
+    /// the cheap-part counters settle what each walk recorded only as it
+    /// ends, so they are read only once none goes on or waits paused.
+    fn books_close(
+        &mut self,
+        played: &Played,
+        caused: bool,
+        walks_ended: bool,
+    ) -> Result<(), Fault> {
+        if caused || !walks_ended || !played.leaves_idle() {
+            return Ok(());
+        }
+        self.verdict(Rule::R3, books_open(&played.after.work))
     }
 
     /// R5: a turn, wait or run entered quiet does nothing, and a step that
@@ -1243,11 +1439,12 @@ impl<'a, 'f> Judging<'a, 'f> {
         };
         let spent = played.after.work.since(&asked.before);
         let started = spent.runs_of(Solve::ID);
+        let set_aside = spent.set_aside_of(Solve::ID);
         let cells = spent.runs_of(Cell::ID);
         self.reached
             .add_if(Count::SolveNotRunAgain, asked.said == 0 && cells > 0);
         let edit = self.family.edit(asked.edit).label;
-        let fault = solve_runs_unlike_said(edit, asked.said, started);
+        let fault = solve_runs_unlike_said(edit, asked.said, started, set_aside);
         self.verdict(Rule::R7, fault)
     }
 }
@@ -1258,10 +1455,10 @@ mod tests {
     use reify_eval_core::{DisplayRuns, Kind, KindId};
 
     use super::{
-        ColdKind, KindAtRest, KindRuns, PastNeed, RunsCheck, alive_while_quiet, box_made_again,
-        completed_without_filing, each_kind, filed_past_fresh, most_past_need, moved_work_away,
-        not_the_bodies_needed, run_lost, solve_runs_unlike_said, spent_while_quiet,
-        unlike_the_reference,
+        ColdKind, KindAtRest, KindRuns, PastNeed, RunsCheck, alive_while_quiet, books_open,
+        box_made_again, completed_without_filing, each_kind, filed_past_fresh, most_past_need,
+        moved_work_away, not_the_bodies_needed, run_lost, solve_runs_unlike_said,
+        spent_while_quiet, unlike_the_reference,
     };
     use crate::logged::RunCounts;
     use crate::slow::Slow;
@@ -1285,6 +1482,7 @@ mod tests {
             failed_outside: 0,
             alive,
             dropped: started - completed - alive,
+            set_aside: 0,
         }
     }
 
@@ -1328,10 +1526,15 @@ mod tests {
             kind: Cell::ID,
             on_the_session_s_store: 3,
             on_an_empty_store: 2,
+            excusable: 0,
         };
-        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2, false), expected);
+        assert_breaks(
+            Rule::R1,
+            filed_past_fresh(Cell::ID, 3, 2, false, 0),
+            expected,
+        );
         assert_eq!(
-            filed_past_fresh(Shape::ID, 3, 2, false),
+            filed_past_fresh(Shape::ID, 3, 2, false, 0),
             None,
             "shapes are left out"
         );
@@ -1343,10 +1546,15 @@ mod tests {
             kind: Cell::ID,
             on_the_session_s_store: 3,
             on_an_empty_store: 2,
+            excusable: 0,
         };
-        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2, true), expected);
-        assert_eq!(filed_past_fresh(Cell::ID, 1, 3, true), None);
-        let untrimmed = filed_past_fresh(Cell::ID, 1, 3, false);
+        assert_breaks(
+            Rule::R1,
+            filed_past_fresh(Cell::ID, 3, 2, true, 0),
+            expected,
+        );
+        assert_eq!(filed_past_fresh(Cell::ID, 1, 3, true, 0), None);
+        let untrimmed = filed_past_fresh(Cell::ID, 1, 3, false, 0);
         assert!(untrimmed.is_some(), "with no trim, fewer is still a fault");
     }
 
@@ -1384,9 +1592,11 @@ mod tests {
             completed: 1,
             alive: 0,
             dropped: 1,
+            set_aside: 0,
+            excusable: 0,
         };
-        assert_breaks(Rule::R3, run_lost(runs(Shape::ID, 2, 1, 0)), expected);
-        assert_eq!(run_lost(runs(Shape::ID, 2, 1, 1)), None);
+        assert_breaks(Rule::R3, run_lost(runs(Shape::ID, 2, 1, 0), 0), expected);
+        assert_eq!(run_lost(runs(Shape::ID, 2, 1, 1), 0), None);
     }
 
     #[test]
@@ -1402,18 +1612,25 @@ mod tests {
             completed: 2,
             filed: 2,
             fresh: 1,
+            set_aside: 0,
+            bodies: 0,
+            excusable: 0,
         };
         assert_breaks(
             Rule::R4,
-            not_the_bodies_needed(at_rest, false),
+            not_the_bodies_needed(at_rest, false, 0, 0),
             expected.clone(),
         );
-        assert_breaks(Rule::R4, not_the_bodies_needed(at_rest, true), expected);
+        assert_breaks(
+            Rule::R4,
+            not_the_bodies_needed(at_rest, true, 0, 0),
+            expected,
+        );
         let exact = KindAtRest {
             fresh: 2,
             ..at_rest
         };
-        assert_eq!(not_the_bodies_needed(exact, false), None);
+        assert_eq!(not_the_bodies_needed(exact, false, 0, 0), None);
     }
 
     #[test]
@@ -1475,8 +1692,8 @@ mod tests {
         };
         let clean = KindRuns::logged(Cell::ID, 2, logged, displays).expect("the log is clean");
         assert_eq!(completed_without_filing(at_rest(clean), false), None);
-        assert_eq!(run_lost(clean), None);
-        assert_eq!(not_the_bodies_needed(at_rest(clean), false), None);
+        assert_eq!(run_lost(clean, 0), None);
+        assert_eq!(not_the_bodies_needed(at_rest(clean), false, 0, 0), None);
         assert_eq!(alive_while_quiet(clean), None);
 
         let unreported = KindRuns::logged(Cell::ID, 2, logged, DisplayRuns::default())
@@ -1627,7 +1844,7 @@ mod tests {
                     kind if kind == Cell::ID => logged(kind, 0, past)?,
                     kind => logged(kind, shape_started, DisplayRuns::default())?,
                 };
-                Ok(run_lost(runs))
+                Ok(run_lost(runs, 0))
             }
         };
         let kinds = [Cell::ID, Shape::ID];
@@ -1645,11 +1862,13 @@ mod tests {
             completed: 0,
             alive: 0,
             dropped: 1,
+            set_aside: 0,
+            excusable: 0,
         };
         assert_eq!(each_kind(&kinds, shape_dropped(1)), Ok(Some(lost)));
 
         let clean = |kind: KindId| -> Result<Option<Fault>, Fault> {
-            Ok(run_lost(logged(kind, 0, DisplayRuns::default())?))
+            Ok(run_lost(logged(kind, 0, DisplayRuns::default())?, 0))
         };
         assert_eq!(each_kind(&kinds, clean), Ok(None));
     }
@@ -1707,8 +1926,135 @@ mod tests {
             edit: "a := 2",
             said: 0,
             started: 1,
+            set_aside: 0,
         };
-        assert_breaks(Rule::R7, solve_runs_unlike_said("a := 2", 0, 1), expected);
-        assert_eq!(solve_runs_unlike_said("k := -2", 1, 1), None);
+        assert_breaks(
+            Rule::R7,
+            solve_runs_unlike_said("a := 2", 0, 1, 0),
+            expected,
+        );
+        assert_eq!(solve_runs_unlike_said("k := -2", 1, 1, 0), None);
+    }
+
+    /// A body the core counts dropped for want of a demanded path is
+    /// excused only up to what the reference allows (PRD
+    /// docs/prds/evaluation-core-one-cheap-look.md, section 8, item 3): one
+    /// past it, or a drop the count does not account for, breaks R3.
+    #[test]
+    fn a_shape_body_dropped_for_want_of_a_demanded_path_is_excused_only_within_the_reference() {
+        let set_aside = KindRuns {
+            set_aside: 1,
+            ..runs(Shape::ID, 2, 1, 0)
+        };
+        assert_eq!(run_lost(set_aside, 1), None);
+        let past = Fault::RunLost {
+            kind: Shape::ID,
+            started: 2,
+            completed: 1,
+            alive: 0,
+            dropped: 1,
+            set_aside: 1,
+            excusable: 0,
+        };
+        assert_breaks(Rule::R3, run_lost(set_aside, 0), past);
+        let unaccounted = KindRuns {
+            set_aside: 1,
+            ..runs(Shape::ID, 3, 1, 0)
+        };
+        assert!(
+            run_lost(unaccounted, 2).is_some(),
+            "a drop the count does not name"
+        );
+        let overcounted = KindRuns {
+            set_aside: 1,
+            ..runs(Shape::ID, 1, 1, 0)
+        };
+        assert!(
+            run_lost(overcounted, 1).is_some(),
+            "a count no drop accounts for"
+        );
+    }
+
+    /// R3's books: a body set aside that is neither run twice nor one
+    /// nobody came for leaves them open, and so does a cheap part run twice
+    /// that no body set aside accounts for; a body run to its end for
+    /// nobody, counted only among those nobody came for, does not.
+    #[test]
+    fn a_body_set_aside_that_the_cheap_part_counters_do_not_account_for_breaks_r3() {
+        let work = |set_aside: u64, run_twice: u64, nobody_came_for: u64| {
+            let mut work = crate::toy::Work::set_aside_alone(Shape::ID, set_aside);
+            (work.run_twice, work.nobody_came_for) = (run_twice, nobody_came_for);
+            work
+        };
+        assert_eq!(books_open(&work(0, 0, 0)), None);
+        assert_eq!(
+            books_open(&work(2, 1, 1)),
+            None,
+            "one twice, one for nobody"
+        );
+        assert_eq!(books_open(&work(1, 0, 2)), None, "and one run to its end");
+        let unaccounted = Fault::BooksOpen {
+            set_aside: 2,
+            run_twice: 1,
+            nobody_came_for: 0,
+        };
+        assert_breaks(Rule::R3, books_open(&work(2, 1, 0)), unaccounted);
+        let twice = Fault::BooksOpen {
+            set_aside: 0,
+            run_twice: 1,
+            nobody_came_for: 0,
+        };
+        assert_breaks(Rule::R3, books_open(&work(0, 1, 0)), twice);
+    }
+
+    /// R4 leaves the bodies dropped for want of a demanded path out of
+    /// those started, and allows a result filed by a cheap part for nobody
+    /// only up to what the reference allows.
+    #[test]
+    fn r4_excuses_the_bodies_set_aside_and_the_results_cheap_parts_file_within_the_reference() {
+        let at_rest = KindAtRest {
+            runs: KindRuns {
+                set_aside: 1,
+                ..runs(Cell::ID, 3, 2, 0)
+            },
+            filed: 2,
+            fresh: 1,
+        };
+        assert_eq!(not_the_bodies_needed(at_rest, false, 1, 1), None);
+        assert!(
+            not_the_bodies_needed(at_rest, false, 1, 0).is_some(),
+            "a result filed past what the reference allows"
+        );
+        assert!(
+            not_the_bodies_needed(at_rest, false, 0, 1).is_some(),
+            "a body set aside past what the reference allows"
+        );
+        let fewer = KindAtRest {
+            fresh: 3,
+            ..at_rest
+        };
+        assert!(
+            not_the_bodies_needed(fewer, false, 1, 1).is_some(),
+            "fewer results than fresh evaluations file are never excused"
+        );
+    }
+
+    #[test]
+    fn r1_excuses_the_results_cheap_parts_file_within_the_reference() {
+        assert_eq!(filed_past_fresh(Cell::ID, 3, 2, false, 1), None);
+        assert!(filed_past_fresh(Cell::ID, 4, 2, false, 1).is_some());
+        assert!(filed_past_fresh(Cell::ID, 1, 2, false, 1).is_some());
+        assert_eq!(filed_past_fresh(Cell::ID, 3, 2, true, 1), None);
+    }
+
+    /// An edited solve's body may start a second time where its first was
+    /// dropped for want of a demanded path (G1c), once for each body the
+    /// family says, and no more.
+    #[test]
+    fn an_edited_solve_s_body_may_start_again_only_where_its_first_was_set_aside() {
+        assert_eq!(solve_runs_unlike_said("k := -2", 1, 2, 1), None);
+        assert!(solve_runs_unlike_said("k := -2", 1, 2, 0).is_some());
+        assert!(solve_runs_unlike_said("k := -2", 1, 3, 2).is_some());
+        assert!(solve_runs_unlike_said("k := -2", 0, 1, 1).is_some());
     }
 }

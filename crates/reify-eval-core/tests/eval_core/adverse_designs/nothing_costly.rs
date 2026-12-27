@@ -12,7 +12,7 @@
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Path};
 
 use super::bench::{
-    self, Design, Expect, Figure, Growth, Kinds, NONE, Owner, Point, SIZES, at, chain, g_and_parts,
+    self, Design, Expect, Figure, Kinds, NONE, Owner, Point, SIZES, at, chain, g_and_parts,
     g_edited, growth, h, hundredth, inputs_each, int, r, r_each, r_inputs, sib, two_hundredth,
 };
 use super::narrowed_designs::s3;
@@ -33,7 +33,9 @@ const DEPTHS: [Point; 3] = [at(10), at(100), at(1000)];
 const UNDER_THIRTY: [Point; 3] = [at(2), at(20), at(200)];
 
 /// `design` at each of `points` on a core of cells and scopes: the entries
-/// touched hold `touched`, and no section starts. What was measured, for a
+/// touched hold `touched`, and no section starts. No body is set aside, so
+/// no cheap part runs twice, and nobody came for none: every body S2's walk
+/// starts is for a node its demand comes for. What was measured, for a
 /// test to hold to more.
 fn nothing_costly(
     points: &[Point],
@@ -43,6 +45,7 @@ fn nothing_costly(
     let measured = bench::measured(&Kinds::CELLS, points, design);
     measured.expect("index entries touched", bench::touched, touched);
     measured.expect("sections started", bench::sections, Meets(Is(NONE)));
+    bench::cheap_parts(&measured, NONE, NONE, NONE);
     measured
 }
 
@@ -221,13 +224,9 @@ fn s5(d: u64, own: bool, all: bool) -> Design {
     }
 }
 
-/// The two forms of S5 with only the top demanded: main was measured at
-/// 3d there.
-const S5_TOP: Expect = Pinned {
-    shown: Grows(growth("3d", |at| 3 * at.n)),
-    owner: Owner::Gamma,
-    then: "2d + 1, by a constant factor on the two forms with only the top demanded",
-};
+/// The two forms of S5 with only the top demanded: 2d + 1, the designs
+/// file's figure after γ (main was measured at 3d there).
+const S5_TOP: Expect = Meets(Grows(growth("2d", |at| 2 * at.n)));
 
 /// The two forms of S5 with every cell demanded: 2d + 1.
 const S5_ALL: Expect = Meets(Grows(growth("2d", |at| 2 * at.n)));
@@ -331,15 +330,12 @@ fn s7(n: u64, q_first: bool) -> Design {
     }
 }
 
-/// S7, q read first, at N parts: the defect Leo ruled on 2026-12-15.
+/// S7, q read first, at N parts: the defect Leo ruled on 2026-12-15,
+/// which γ brings to 3, the designs file's figure (main was measured at
+/// 2N + 6 on this order).
 #[test]
 fn s7_parts_read_an_untouched_higher_value_first() {
-    let pinned = Pinned {
-        shown: Grows(growth("2N", |at| 2 * at.n)),
-        owner: Owner::Gamma,
-        then: "3: main was measured at 2N + 6 on the first order",
-    };
-    nothing_waits(&nothing_costly(&SIZES, |at| s7(at.n, true), pinned));
+    nothing_waits(&nothing_costly(&SIZES, |at| s7(at.n, true), FLAT));
 }
 
 /// S7, h read first, at N parts (main was measured at 4).
@@ -471,17 +467,13 @@ fn width_xk_a_wide_aggregate_one_chain_over_a_changed_value() {
     nothing_waits(&nothing_costly(&SIZES, |at| width(at.n, Width::Xk), FLAT));
 }
 
-/// WIDTH-chg, at N nodes. The designs file expects main at 8N + 8 (its
-/// "Plain" and "After γ" columns); main shows 10N + 10, a different
-/// growth, so it is pinned to γ, which must meet its column.
+/// WIDTH-chg, at N nodes: 8N + 8, the designs file's "Plain" and "After
+/// γ" columns (main showed 10N + 10); ε (#10926) brings it to 4N + 8.
 #[test]
 fn width_chg_a_wide_aggregate_with_contents_changing() {
-    let pinned = Pinned {
-        shown: Grows(growth("10N", |at| 10 * at.n)),
-        owner: Owner::Gamma,
-        then: "8N + 8 after γ, 4N + 8 after ε (#10926)",
-    };
-    nothing_costly(&SIZES, |at| width(at.n, Width::Changing), pinned);
+    let after_gamma = Meets(Grows(growth("8N", |at| 8 * at.n)));
+    nothing_costly(&SIZES, |at| width(at.n, Width::Changing), after_gamma);
+    bench::owned_by(Owner::Epsilon, "touched, 4N + 8 after ε (#10926)");
 }
 
 /// DEPTH: z = g / 200; a chain a_1 … a_M over h and a chain b_1 … b_M
@@ -534,17 +526,13 @@ fn depth_two_chains_crossed_below_the_top_under_one_top() {
     nothing_costly(&DEPTHS, |at| depth(at.n, false, Some(at.n - 1)), FLAT);
 }
 
-/// DEPTH-chg, at M cells a chain. The designs file expects main at 3M + 7
-/// (its "Plain" and "After γ" columns); main shows 4M + 9, a different
-/// growth, so it is pinned to γ, which must meet its column.
+/// DEPTH-chg, at M cells a chain: 3M + 7, the designs file's "Plain" and
+/// "After γ" columns (main showed 4M + 9); ε (#10926) brings it to 2M + 8.
 #[test]
 fn depth_chg_two_chains_with_content_changing() {
-    let pinned = Pinned {
-        shown: Grows(growth("4M", |at| 4 * at.n)),
-        owner: Owner::Gamma,
-        then: "3M + 7 after γ, 2M + 8 after ε (#10926)",
-    };
-    nothing_costly(&DEPTHS, |at| depth(at.n, true, None), pinned);
+    let after_gamma = Meets(Grows(growth("3M", |at| 3 * at.n)));
+    nothing_costly(&DEPTHS, |at| depth(at.n, true, None), after_gamma);
+    bench::owned_by(Owner::Epsilon, "touched, 2M + 8 after ε (#10926)");
 }
 
 /// Where the second edited value k, over g2 (50, edited to 51), is read.
@@ -630,35 +618,25 @@ fn s1_with(n: u64, k: Second) -> Design {
     }
 }
 
-/// Where main shows a growth on a row of four forms the designs file
-/// expects at 5 in every column: pinned to γ, which must meet its column.
-const fn second_pinned(shown: Growth) -> Expect {
-    Pinned {
-        shown: Grows(shown),
-        owner: Owner::Gamma,
-        then: "5, the figure of every column",
-    }
-}
-
-/// s7q, the second value low, at N parts: main shows 3N + 8.
+/// s7q, the second value low, at N parts: 5, the figure of every column
+/// of the designs file (main showed 3N + 8).
 #[test]
 fn s7q_a_second_changed_value_read_low() {
-    let pinned = second_pinned(growth("3N", |at| 3 * at.n));
-    nothing_costly(&SIZES, |at| s7q(at.n, Second::Low), pinned);
+    nothing_costly(&SIZES, |at| s7q(at.n, Second::Low), FLAT);
 }
 
-/// s7q, the second value high, at N parts: main shows 2N + 13.
+/// s7q, the second value high, at N parts: 5, the figure of every column
+/// (main showed 2N + 13).
 #[test]
 fn s7q_a_second_changed_value_read_high() {
-    let pinned = second_pinned(growth("2N", |at| 2 * at.n));
-    nothing_costly(&SIZES, |at| s7q(at.n, Second::High), pinned);
+    nothing_costly(&SIZES, |at| s7q(at.n, Second::High), FLAT);
 }
 
-/// s1_with, the second value low, at N parts: main shows N + 8.
+/// s1_with, the second value low, at N parts: 5, the figure of every
+/// column (main showed N + 8).
 #[test]
 fn s1_with_a_second_changed_value_read_low() {
-    let pinned = second_pinned(growth("N", |at| at.n));
-    nothing_costly(&SIZES, |at| s1_with(at.n, Second::Low), pinned);
+    nothing_costly(&SIZES, |at| s1_with(at.n, Second::Low), FLAT);
 }
 
 /// s1_with, the second value high, at N parts.
@@ -704,13 +682,9 @@ fn many(k: u64, d: u64, changes: bool) -> Design {
     }
 }
 
-/// MANY on main: 3K + 1 at both depths, where the designs file expects
-/// 2K + 1 in every column; pinned to γ, which must meet its column.
-const MANY: Expect = Pinned {
-    shown: Grows(growth("3K", |at| 3 * at.n)),
-    owner: Owner::Gamma,
-    then: "2K + 1, the figure of every column",
-};
+/// MANY at both depths: 2K + 1, the figure of every column of the designs
+/// file (main showed 3K + 1).
+const MANY: Expect = Meets(Grows(growth("2K", |at| 2 * at.n)));
 
 /// MANY at d = 3, at K chains.
 #[test]
@@ -724,28 +698,18 @@ fn many_k_changed_values_under_chains_of_thirty() {
     nothing_costly(&UNDER_THIRTY, |at| many(at.n, 30, false), MANY);
 }
 
-/// MANY-chg at d = 3, at K chains. The designs file expects 6K + 3 in
-/// every column; main shows 9K + 3, a different growth, so it is pinned
-/// to γ, which must meet its column.
+/// MANY-chg at d = 3, at K chains: 6K + 3, the figure of every column of
+/// the designs file (main showed 9K + 3).
 #[test]
 fn many_chg_k_changing_contents_under_chains_of_three() {
-    let pinned = Pinned {
-        shown: Grows(growth("9K", |at| 9 * at.n)),
-        owner: Owner::Gamma,
-        then: "6K + 3, the figure of every column",
-    };
-    nothing_costly(&SIZES, |at| many(at.n, 3, true), pinned);
+    let every_column = Meets(Grows(growth("6K", |at| 6 * at.n)));
+    nothing_costly(&SIZES, |at| many(at.n, 3, true), every_column);
 }
 
-/// MANY-chg at d = 30, at K chains. The designs file expects 60K + 3 in
-/// every column; main shows 90K + 3, a different growth, so it is pinned
-/// to γ, which must meet its column.
+/// MANY-chg at d = 30, at K chains: 60K + 3, the figure of every column
+/// (main showed 90K + 3).
 #[test]
 fn many_chg_k_changing_contents_under_chains_of_thirty() {
-    let pinned = Pinned {
-        shown: Grows(growth("90K", |at| 90 * at.n)),
-        owner: Owner::Gamma,
-        then: "60K + 3, the figure of every column",
-    };
-    nothing_costly(&UNDER_THIRTY, |at| many(at.n, 30, true), pinned);
+    let every_column = Meets(Grows(growth("60K", |at| 60 * at.n)));
+    nothing_costly(&UNDER_THIRTY, |at| many(at.n, 30, true), every_column);
 }

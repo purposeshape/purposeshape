@@ -1,15 +1,21 @@
 //! The work checks over one session of a family whose design is plain
 //! (`family::Design`; contract 4.4, 11 G1):
 //!
-//! - P7, no box for a reader that left, as the core applies reader-first,
-//!   one read deep: at the rest that opens the closing probe, before the
+//! - P7, no box for a reader that left, at every depth below it: at the
+//!   rest that opens the closing probe, before the
 //!   probe asks anything, every box the kernel made has the side of a box
 //!   the reference makes for a demand some request of the session held on
 //!   its snapshot during a turn, a wait or a run.
 //! - P8, work follows the change, for a finished parent: an `Open` that
 //!   inherits from a source while the core is known idle and every live
 //!   request has been told all it demands, followed at once by a run,
-//!   resolves no more paths than `meaning::Rework::bound`. A path the
+//!   resolves no more paths than `meaning::Rework::bound`, and those the
+//!   rule's stated exception may resolve as the reference bounds them
+//!   (`meaning::Excusable::paths`: the cheap part of each kept node that
+//!   read something changed, or its second resolution once a demanded
+//!   reader comes for it, with what it reads outside what is kept; none
+//!   for a node the new demand does not keep, which `kept::take_over`
+//!   lets go before the walk starts). A path the
 //!   source's request was told pending at is not kept there, and a step
 //!   that met a transient fault is not judged: the run that met it, and
 //!   each reader waiting on it, run again where asked (contract 9).
@@ -24,9 +30,7 @@
 //! another node: an entry the walk deferred and passed over while such a
 //! reader waits on a section across the walk's end is removed, and the
 //! reader resolves it afresh, as the contract allows. No family whose walks
-//! are judged has such a node. Where a plain design has a node more than
-//! one read below a reader that can leave it, the boxes no demand needed
-//! are counted instead.
+//! are judged has such a node.
 
 use std::collections::BTreeSet;
 
@@ -34,7 +38,7 @@ use super::account::{Names, RequestName, SnapshotName, Spent};
 use super::driver::{Driver, HeldDemand, Played};
 use super::family::{Asks, Design, SnapshotNo, shown};
 use super::judge::Fault;
-use super::meaning::Meaning;
+use super::meaning::{Excusable, Meaning};
 use super::moves::{Move, RequestNo, Step, in_words};
 use super::reached::{Count, Measure, Reached};
 use crate::sequences::design::ModelPath;
@@ -124,8 +128,7 @@ impl WorkCheck {
     }
 
     /// At the rest that opens the closing probe, on `driver`: P7 where the
-    /// family's walks are judged, and the boxes no demand needed counted
-    /// where they are not.
+    /// family's design is plain.
     pub fn at_rest_before_the_probe(
         &self,
         driver: &Driver,
@@ -150,11 +153,6 @@ impl WorkCheck {
         let unneeded: Vec<i64> = sides
             .filter(|side| !needed.contains(&side.pow(3)))
             .collect();
-        if family.design == Design::PlainWithADeepBranch {
-            let count = u64::try_from(unneeded.len()).expect("a count fits u64");
-            judging.reached.add(Count::BoxesNoDemandNeeded, count);
-            return Ok(());
-        }
         match unneeded.first() {
             Some(side) => Err(Fault::UnneededBox {
                 side: *side,
@@ -211,8 +209,19 @@ struct InheritedAccount {
     fault_spent_since: bool,
 }
 
-/// The `Open` `played` made, if it inherited.
-fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
+/// An `Open` that inherited, as the reference reads it: the snapshot it
+/// is on, the one it was edited from, what it asked, and what the live
+/// requests there demanded and were not told pending.
+#[derive(Debug, Clone)]
+pub struct InheritingOpen {
+    pub on: SnapshotNo,
+    pub from: SnapshotNo,
+    pub asks: Asks,
+    pub kept_by: BTreeSet<ModelPath>,
+}
+
+/// The `Open` `played` made, if it inherited, as the reference reads it.
+pub fn inheriting_open(played: &Played, driver: &Driver) -> Option<InheritingOpen> {
     let Step::Move(Move::Open { .. }) = played.step else {
         return None;
     };
@@ -224,12 +233,39 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
         let demanded = family.paths(live.asks).iter();
         demanded.filter(|path| !live.pending.contains(*path))
     });
-    Some(Inherited {
-        request: opened.request,
-        asks: driver.request(opened.request).asks,
+    Some(InheritingOpen {
         on: opened.on,
         from,
+        asks: driver.request(opened.request).asks,
         kept_by: kept_by.cloned().collect(),
+    })
+}
+
+/// What the rule's stated exception may excuse after a demand that asks
+/// `asks` on `on`, edited from `from`, where the live requests on `from`
+/// demand `kept_by` (`Meaning::excusable`): `from` and each snapshot it was
+/// edited from, in turn, are its sources.
+pub fn excusable(driver: &Driver, meaning: &mut Meaning, open: &InheritingOpen) -> Excusable {
+    let mut sources = vec![driver.inputs(open.from)];
+    let mut at = open.from;
+    while let Some(earlier) = driver.inherited(at) {
+        sources.push(driver.inputs(earlier));
+        at = earlier;
+    }
+    let demand = driver.family().paths(open.asks);
+    meaning.excusable(&sources, &open.kept_by, driver.inputs(open.on), demand)
+}
+
+/// The `Open` `played` made, if it inherited.
+fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
+    let open = inheriting_open(played, driver)?;
+    let opened = played.opened?;
+    Some(Inherited {
+        request: opened.request,
+        asks: open.asks,
+        on: open.on,
+        from: open.from,
+        kept_by: open.kept_by,
         before: played.before.work.clone(),
         faults_spent: played.before.faults_spent,
     })
@@ -276,12 +312,27 @@ impl Judging<'_, '_> {
             self.reached.measured(measure, measured, bound, session);
         }
         let request = opened.request;
-        if spent.resolved > bound {
+        // The stated exception is worked out only past the bound: it can
+        // only lift a fault (`RunsCheck`'s allowance is judged alike).
+        let excused = match spent.resolved > bound {
+            false => 0,
+            true => {
+                let open = InheritingOpen {
+                    on: opened.on,
+                    from: opened.from,
+                    asks: opened.asks,
+                    kept_by: opened.kept_by.clone(),
+                };
+                excusable(self.driver, self.meaning, &open).paths()
+            }
+        };
+        if spent.resolved > bound + excused {
             return Err(Fault::PastTheBound {
                 request,
                 resolved: spent.resolved,
                 unreached: rework.unreached.iter().map(shown).collect(),
                 changed: rework.changed.iter().map(shown).collect(),
+                excused,
             });
         }
         let nothing_done = spent.resolved == 0 && spent.runs() == 0 && spent.lookups == 0;
@@ -406,6 +457,7 @@ mod tests {
             resolved: 1,
             unreached: Vec::new(),
             changed: Vec::new(),
+            excused: 0,
         };
         assert_eq!(judged, Err(expected));
     }

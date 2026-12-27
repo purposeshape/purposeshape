@@ -82,7 +82,8 @@ impl Kept {
     /// `inherited`, with a demand on each path of `demand`: the kept set a
     /// first request whose demand covers the roots of `inherited` takes
     /// over whole. A path demanded that `inherited` does not keep is a
-    /// root with no entry.
+    /// root with no entry. It adds one demand for each path of `demand`,
+    /// each a bookkeeping step its caller counts.
     pub fn with_demand(inherited: Inherited, demand: &BTreeSet<PathId>) -> Kept {
         let mut kept = Kept {
             demands: OrdMap::new(),
@@ -264,33 +265,46 @@ impl Kept {
 
     /// Keeps `entry`, the entry filed at `path`, and links it as a reader
     /// of each place it read, listing in `newly` each path those reads
-    /// keep.
-    pub fn keep(&mut self, path: PathId, entry: Entry, paths: &PathTable, newly: &mut Vec<PathId>) {
+    /// keep. How many reader links it made, back reads included.
+    pub fn keep(
+        &mut self,
+        path: PathId,
+        entry: Entry,
+        paths: &PathTable,
+        newly: &mut Vec<PathId>,
+    ) -> u64 {
         self.take_in(path, &entry);
+        let mut linked = 0;
         for read in linked_reads(path, &entry, paths) {
             newly.extend(kept_path(&read));
             self.inherited.readers.entry(read).or_default().insert(path);
+            linked += 1;
         }
         for read in back_reads(path, &entry, paths) {
             self.add_back_reader(read, path);
+            linked += 1;
         }
+        linked
     }
 
     /// Lets the kept entry at `path`, if any, go, forgetting it as a
-    /// reader. Gives the paths its reads kept, each to lose a keeper.
-    pub fn unkeep(&mut self, path: PathId, paths: &PathTable) -> Vec<PathId> {
-        let Some(entry) = self.let_go(path) else {
-            return Vec::new();
-        };
+    /// reader. Where there was one, gives the paths its reads kept, each
+    /// to lose a keeper, and how many reader links it forgot, back reads
+    /// included.
+    pub fn unkeep(&mut self, path: PathId, paths: &PathTable) -> Option<(Vec<PathId>, u64)> {
+        let entry = self.let_go(path)?;
         let mut released = Vec::new();
+        let mut forgotten = 0;
         for read in linked_reads(path, &entry, paths) {
             self.forget_reader(&read, path);
             released.extend(kept_path(&read));
+            forgotten += 1;
         }
         for read in back_reads(path, &entry, paths) {
             self.forget_back_reader(&read, path);
+            forgotten += 1;
         }
-        released
+        Some((released, forgotten))
     }
 
     /// Notes the kept entry at `reader` as a reader of `read`, back reads
