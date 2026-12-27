@@ -24,7 +24,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use reify_core::{DefinitionName, InstancePath, PathElement, PathStep};
-use reify_eval_instances::affect::{ProblemRelation, Reached};
+use reify_eval_instances::affect::{Input, ProblemRelation, Reached};
 use reify_eval_instances::{
     AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
     ProblemAnswer, Settings, Unbuilt,
@@ -430,7 +430,7 @@ type Steps = Vec<PathStep>;
 struct UnknownShape {
     unknown: Steps,
     counts: Vec<Steps>,
-    below: Vec<(Steps, Option<Vec<String>>)>,
+    below: Vec<(Steps, Option<Vec<Input>>)>,
     read_directly: bool,
 }
 
@@ -459,12 +459,7 @@ fn shape(relation: &ProblemRelation) -> Shape {
                 .map(|below| {
                     let inputs = match &below.reached {
                         Reached::Whole => None,
-                        Reached::Inputs(inputs) => Some(
-                            inputs
-                                .iter()
-                                .map(|input| input.as_str().to_string())
-                                .collect(),
-                        ),
+                        Reached::Inputs(inputs) => Some(inputs.clone()),
                     };
                     (unmade(&below.steps), inputs)
                 })

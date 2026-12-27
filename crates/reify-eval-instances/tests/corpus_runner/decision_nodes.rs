@@ -163,7 +163,10 @@ fn passed_through(
     let mut from = problem.relation.inputs.iter().filter_map(|input| {
         let reaches = input.reach.below.iter().any(|below| {
             below.steps == [child.clone()]
-                && matches!(&below.reached, Reached::Inputs(inputs) if inputs.contains(parameter))
+                && matches!(
+                    &below.reached,
+                    Reached::Inputs(inputs) if inputs.contains(&Input::Parameter(parameter.clone()))
+                )
         });
         match &input.input {
             Input::Parameter(name) if reaches => Some(name.clone()),

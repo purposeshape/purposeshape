@@ -18,8 +18,10 @@
 //! An unknown is marked where a guard it is listed under, or the guard it
 //! is given under, can be affected by another unknown of its own group:
 //! the sources the second output records for that guard
-//! (`TableAffects::guard`, from `can_affect::guards_record`), named as the
-//! problem names them.
+//! (`TableAffects::guard`, from `can_affect::guards_record`; for a claim's
+//! hop guard, a cell of an instance on its path, the claim record's
+//! `TableAffects::claims`, leaf ψ₄ #12087), named as the problem names
+//! them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,7 +30,7 @@ use reify_eval_source::{
     BelowTies, CollectionMember, MemberTable, Source, TableAffects, link_groups,
 };
 
-use crate::affect::{ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup};
+use crate::affect::{Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
 use crate::step_map;
@@ -142,7 +144,11 @@ fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
                     .filter(|&at| {
                         inputs_at(reaches[at], &below.steps)
                             .iter()
-                            .any(|input| class.inputs.contains(input.as_str()))
+                            .any(|input| match input {
+                                Input::Parameter(name) => class.inputs.contains(name.as_str()),
+                                Input::Handed(path) => class.handed.contains(path),
+                                Input::Writer(_) => false,
+                            })
                     })
                     .collect(),
             );
@@ -165,7 +171,7 @@ fn reaches_inside(reach: &Reach, steps: &[PathStep]) -> bool {
 }
 
 /// The inputs of the instance below at `steps` that `reach` reaches.
-fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<PathName> {
+fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<Input> {
     reach
         .below
         .iter()
@@ -198,9 +204,11 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
 
 /// The sources, in the problem's own terms, that can affect `guard`: an
 /// own guard cell's; a guard of the braces the declarer wrote, where it
-/// reads the instance's own members; or a guard of braces the instance
-/// writes for a sub or a keyed entry, where it reads the instance's names.
-/// None for a guard the second output records nothing of.
+/// reads the instance's own members; a guard of braces the instance
+/// writes for a sub or a keyed entry, where it reads the instance's names;
+/// or a guard test of a hop of a claim the instance writes, a guard cell of
+/// an instance on the claim's path, by the claim record. None for a guard
+/// the second output records nothing of.
 fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
     recorded_sources(listed.table, listed.own, listed.braced, guard).unwrap_or_default()
 }
@@ -231,6 +239,9 @@ pub(super) fn recorded_sources(
             }
         }
         [sub, rest @ .., last] => {
+            if let Some(k) = step_map::guard_index(last) {
+                return hop_guard_sources(own, &guard.steps[..guard.steps.len() - 1], k, guard);
+            }
             let (Some(sub), Some(k)) = (
                 step_map::member_name(sub),
                 step_map::braces_guard_index(last),
@@ -259,6 +270,26 @@ pub(super) fn recorded_sources(
         }
         [] => None,
     }
+}
+
+/// The sources the claim record of `own` holds for the guard numbered `k`
+/// of the instance at `at` below, read as `guard` reads it: a hop guard
+/// test of a claim whose hop is declared in that instance. The sources are
+/// in the claimer's terms already, lifted through each instance on the
+/// path. None where no claim records it.
+fn hop_guard_sources(
+    own: &TableAffects,
+    at: &[reify_eval_core::Step],
+    k: u64,
+    guard: &GuardAt,
+) -> Option<Vec<Source>> {
+    own.claims
+        .iter()
+        .flat_map(|claim| &claim.hops)
+        .filter(|hop| step_map::core_steps(&hop.steps).is_ok_and(|steps| steps == at))
+        .flat_map(|hop| hop.declarations.iter().flatten())
+        .find(|test| test.index == k && test.condition == guard.condition)
+        .map(|test| test.sources.clone())
 }
 
 /// The braces `table` writes for its sub `sub`, or for its keyed entry

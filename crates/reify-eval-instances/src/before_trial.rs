@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use reify_core::{PathName, PathStep};
 use reify_eval_core::{Cx, Ref, Step};
+use reify_eval_source::HandedPath;
 
 use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
@@ -342,16 +343,31 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 // G-allow: the solve seam's read of what a trial is given; its tests read it through the test-only walk probe (solve_probe), and reify-eval-solve reads `given_to`
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
-    read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
+    let arguments = outside
+        .arguments
+        .iter()
+        .map(|name| vec![step_map::member(name)]);
+    read_given(cx, problem, arguments, outside.writer.iter()).await
 }
 
-/// Reads, in one request, the cells of `arguments` at the instance, but
-/// those of the problem's own unknowns, and the names `writer` at the
-/// writer. Failed where the first of them failed.
+/// The cell below an instance that a value handed into it by `path` is
+/// given to: each sub the path passes through, then the parameter it ends
+/// at (leaf ψ₄ #12087).
+pub(crate) fn handed_steps(path: &HandedPath) -> Vec<Step> {
+    path.through()
+        .iter()
+        .chain([path.parameter()])
+        .map(step_map::member)
+        .collect()
+}
+
+/// Reads, in one request, the cells at `arguments`, each by its steps below
+/// the instance, but those of the problem's own unknowns, and the names
+/// `writer` at the writer. Failed where the first of them failed.
 async fn read_given<'n>(
     cx: &Cx,
     problem: &OwnProblem,
-    arguments: impl Iterator<Item = &'n PathName>,
+    arguments: impl Iterator<Item = Vec<Step>>,
     writer: impl Iterator<Item = &'n PathName>,
 ) -> Result<(), ReadFailed> {
     let unknowns: Vec<Step> = problem
@@ -361,9 +377,8 @@ async fn read_given<'n>(
         .map(ProblemUnknown::step)
         .collect();
     let arguments = arguments
-        .map(step_map::member)
-        .filter(|step| !unknowns.contains(step))
-        .map(|step| ReadFailed::below(&[step]));
+        .filter(|steps| !matches!(steps.as_slice(), [step] if unknowns.contains(step)))
+        .map(|steps| ReadFailed::below(&steps));
     let writer =
         writer.map(|name| ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name))));
     let read: Vec<ReadFailed> = arguments.chain(writer).collect();
@@ -382,8 +397,9 @@ async fn read_given<'n>(
 /// Reads, in one request, what the group of `unknowns` is given
 /// (`OwnProblem::inputs_given_to`), as [`given`] reads what the whole
 /// instance is: an argument's cell at the instance, but that of an unknown
-/// of the problem, and a writer's name at the writer. Failed where the
-/// first of them failed.
+/// of the problem; a handed path's at the parameter it ends at below the
+/// instance ([`handed_steps`]); and a writer's name at the writer. Failed
+/// where the first of them failed.
 // G-allow: reify-eval-solve's before_first_trial reads what a group is given through it
 pub async fn given_to(
     cx: &Cx,
@@ -392,12 +408,13 @@ pub async fn given_to(
 ) -> Result<(), ReadFailed> {
     let inputs = problem.inputs_given_to(unknowns);
     let arguments = inputs.iter().filter_map(|input| match input {
-        Input::Parameter(name) => Some(name),
+        Input::Parameter(name) => Some(vec![step_map::member(name)]),
+        Input::Handed(path) => Some(handed_steps(path)),
         Input::Writer(_) => None,
     });
     let writer = inputs.iter().filter_map(|input| match input {
         Input::Writer(name) => Some(name),
-        Input::Parameter(_) => None,
+        Input::Parameter(_) | Input::Handed(_) => None,
     });
     read_given(cx, problem, arguments, writer).await
 }

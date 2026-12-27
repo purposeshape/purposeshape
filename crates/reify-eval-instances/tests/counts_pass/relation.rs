@@ -342,12 +342,11 @@ fn below(reach: &Reach, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, Reach
     for listed in reaches.flat_map(|reach| &reach.below) {
         let next = match &listed.reached {
             Reached::Whole => Reach::Whole,
-            Reached::Inputs(names) => Reach::Moving {
+            Reached::Inputs(inputs) => Reach::Moving {
                 unknowns: Vec::new(),
-                inputs: names
+                inputs: inputs
                     .iter()
                     .cloned()
-                    .map(Input::Parameter)
                     .chain(writer.iter().cloned())
                     .collect(),
             },

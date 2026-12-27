@@ -14,17 +14,20 @@
 //! `no-kind-supplied`; and an unknown, an `auto` or a child written for a
 //! name whose several declarations the instance does not build
 //! ([`crate::name_declarations::unbuilt_names`]) answers
-//! `Unbuilt::SeveralDeclarations`, as the instance answers that name. An
-//! `auto` written by path is an unlisted unknown of its writer, so the
-//! writer's problem answers `Unbuilt::Unknown` too. A problem listing an
-//! unknown of its instance's own that a path argument can bear on answers
-//! `Unbuilt::PathArgumentRelation` (leaf ψ₃ #12085), since the relation is
-//! computed per definition and does not follow a path (#12087): where its
-//! table or braces reach a path argument, written in them or in a
-//! definition they use, or where its instance is given one, by its declarer
-//! or on a handed line, that continues below it. The instance a handed
-//! value reaches is given its parameter, as by an argument written by name,
-//! and is not refused for it. An
+//! `Unbuilt::SeveralDeclarations`, as the instance answers that name.
+//!
+//! An `auto` written by path, a claim (leaf ψ₄, introduced by #12087), is
+//! an unknown of its writer, listed at its site (`auto[m.leaf.t]`) under
+//! the guards of the member it is written for, its own braces guard and
+//! each hop's guard tests, wherever it holds; the instance a handed value
+//! reaches is given its parameter, as by an argument written by name, and
+//! the instances in between are handed the path as an input, so the
+//! relation follows a path one level at a time and no problem is refused
+//! for one. The one case left refused is a parameter whose own default is
+//! `auto`, handed an argument by path under a guard: while the guard is
+//! false it keeps its own unknown, given under a guard cell of an instance
+//! above it, which no problem can name
+//! (`Unbuilt::GuardedHandedArgumentToAutoParameter`, owned by #13092). An
 //! unknown, constraint, objective or child written in an else branch or a
 //! match arm is listed under its guard tests as any guarded one is, and a
 //! sub name built from several declarations is listed once per
@@ -59,7 +62,7 @@
 
 use std::sync::Arc;
 
-use reify_core::{AutoSiteSegment, DefinitionName, PathName};
+use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{
     CollectionMember, DeclaredType, Member, MemberKind, MemberTable, objective_text,
@@ -95,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 21;
+    const VERSION: u32 = 22;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -184,12 +187,6 @@ pub(crate) fn problem_of(
             },
         )?;
     }
-    if lists_claim(&listing.problem) {
-        return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
-    }
-    if !listing.problem.unknowns.is_empty() && path_bears_on(table, arguments, braces_table) {
-        return Err(InstanceFailure::NotBuilt(Unbuilt::PathArgumentRelation));
-    }
     listing.problem.outside = outside(table, arguments, braces);
     listing.problem.read_at_writer = read_at_writer(arguments);
     listing.problem.read_handed = read_handed(arguments);
@@ -200,41 +197,6 @@ pub(crate) fn problem_of(
     listing.problem.formulas =
         problem_formulas::formulas_of(definition, table, arguments, braces, member_kinds);
     Ok(listing.problem)
-}
-
-/// Whether `problem` lists a claim, an `auto` written by path, whose
-/// relation the instance layer does not follow yet: an unknown at a site
-/// of the claim's form, every segment an argument, two or more.
-fn lists_claim(problem: &Problem) -> bool {
-    problem.unknowns.iter().any(|unknown| match &unknown.at {
-        UnknownAt::Argument(site) => {
-            site.segments().len() > 1
-                && site
-                    .segments()
-                    .iter()
-                    .all(|segment| matches!(segment, AutoSiteSegment::Argument(_)))
-        }
-        UnknownAt::Member(_) => false,
-    })
-}
-
-/// Whether an argument written by path can bear on the relation of an
-/// instance whose member table is `table`, given `arguments`, with the
-/// braces table `braces`: one is written in its table or its braces, or in
-/// a definition either reaches (reify-eval-source's
-/// `TableReads::reaches_path_argument`), or one its declarer wrote or a line
-/// handed to it continues below it. The final receiver of a handed value is
-/// not borne on: its parameter is given, as by an argument written by name.
-fn path_bears_on(
-    table: &MemberTable,
-    arguments: Option<GivenArguments<'_>>,
-    braces: Option<&MemberTable>,
-) -> bool {
-    table.reads().reaches_path_argument
-        || braces.is_some_and(|braces| braces.reads().reaches_path_argument)
-        || arguments
-            .and_then(GivenArguments::written)
-            .is_some_and(WrittenArguments::path_continues_below)
 }
 
 /// The content of what the instance's declarer wrote for it, `arguments`

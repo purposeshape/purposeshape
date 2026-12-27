@@ -13,8 +13,11 @@
 //! finite. Places below the owner are named as every answer of a solve
 //! names them: a constraint by [`ConstraintName`], an unknown by
 //! [`UnknownName`]; an instance below, which no such type names, by typed
-//! steps, several of them, so that a claim followed down a path (leaf ψ₄,
-//! #12087) can name a deeper one.
+//! steps. A claim, an `auto` written by path (leaf ψ₄, #12087), is followed
+//! the same way, one level at a time: its writer's relation reaches the sub
+//! its braces are written on through a handed input ([`Input::Handed`]),
+//! and each instance on the path names that input one hop shorter, until
+//! the parameter it ends at, an input as any given parameter is.
 //!
 //! One value, read by the planning node and the solve through
 //! [`crate::before_trial::OwnProblem`] and answered by the host by path in
@@ -24,6 +27,7 @@
 //! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
 use reify_core::{AutoSite, PathName, PathStep};
+use reify_eval_source::HandedPath;
 
 use crate::constraint_name::{ConstraintName, UnknownName};
 
@@ -33,8 +37,9 @@ pub struct ProblemRelation {
     /// Each unknown the problem lists, in the problem's order.
     pub unknowns: Vec<UnknownAffects>,
     /// Each input the instance is given: each parameter its declarer wrote
-    /// an argument for or it was made with, in written order, then each
-    /// name of its braces' writer that the braces read.
+    /// an argument for or it was made with, in written order, or a handed
+    /// line ends at; then each path handed into it that continues below it;
+    /// then each name of its braces' writer that the braces read.
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
@@ -153,6 +158,12 @@ pub enum Input {
     /// with. One given under a guard is an unknown of the problem too,
     /// while the guard is false.
     Parameter(PathName),
+    /// A value handed into the instance by path that continues below it,
+    /// through the subs it names, to the parameter it is for: written by
+    /// path in the instance's own braces (`sub m : Mid { leaf.t = auto }`
+    /// hands `m` the path `leaf.t`), or on a line handed down from further
+    /// out (leaf ψ₄ #12087).
+    Handed(HandedPath),
     /// A name of the scope that wrote its braces, which they read.
     Writer(PathName),
 }
@@ -188,9 +199,12 @@ pub enum Reached {
     /// Through whether it exists, or in a way the source does not show:
     /// every constraint inside it counts.
     Whole,
-    /// Through the arguments of these of its parameters; a reader follows
-    /// them through that instance's own problem.
-    Inputs(Vec<PathName>),
+    /// Through these of its inputs, each a parameter it is given an
+    /// argument for ([`Input::Parameter`]) or a path handed into it
+    /// ([`Input::Handed`]), never a writer's name: parameters first, then
+    /// handed paths. A reader follows them through that instance's own
+    /// problem, which lists each as an input.
+    Inputs(Vec<Input>),
 }
 
 /// One objective of the problem.

@@ -10,10 +10,13 @@
 //!
 //! A source of a table is named as the problem names it: a member that the
 //! problem lists as an unknown, or a constructor's or an argument's `auto`
-//! at its site, is that unknown; a parameter its declarer gives, or a name
-//! of its braces' writer, is an input; a parameter given under a guard is
-//! both. Any other source is fixed for this instance: a parameter that
-//! keeps its default, at a root or where no argument is written.
+//! at its site (a claim's included, written by path), is that unknown; a
+//! parameter its declarer gives, a path handed into the instance that
+//! continues below it (leaf ψ₄ #12087), or a name of its braces' writer, is
+//! an input; a parameter given under a guard is both. Any other source is
+//! fixed for this instance: a parameter that keeps its default, at a root
+//! or where no argument is written, and a path the definition can be
+//! handed that this instance is not.
 //!
 //! The second output's relation keeps what a parameter's default reads
 //! where the parameter is given an argument, so a given parameter's default
@@ -23,8 +26,8 @@
 use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{
-    ArgumentReads, GapPlace, MemberTable, ObjectiveAffects, PlaceAffects, Reach as SourceReach,
-    Reached as SourceReached, Source, TableAffects, WrittenValue,
+    ArgumentReads, GapPlace, InputsReached, MemberTable, ObjectiveAffects, PlaceAffects,
+    Reach as SourceReach, Reached as SourceReached, Source, TableAffects, WrittenValue,
 };
 
 use crate::affect::{
@@ -36,6 +39,7 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
 use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
 use crate::step_map;
+use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
 
 mod groups;
@@ -201,6 +205,12 @@ impl Names {
                     Input::Parameter(parameter),
                 )
             });
+        let handed = arguments
+            .and_then(GivenArguments::written)
+            .map(WrittenArguments::handed_paths)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| (Source::Handed(path.clone()), Input::Handed(path)));
         let writer = braced
             .into_iter()
             .flat_map(|braced| &braced.sources)
@@ -210,7 +220,7 @@ impl Names {
             });
         Self {
             unknowns,
-            inputs: parameters.chain(writer).collect(),
+            inputs: parameters.chain(handed).chain(writer).collect(),
         }
     }
 
@@ -273,7 +283,7 @@ impl Names {
                             .iter()
                             .map(|&k| below_at(step_map::braces_constraint(k))),
                     );
-                    Reached::Inputs(inputs.inputs.iter().cloned().collect())
+                    Reached::Inputs(below_inputs(inputs))
                 }
             };
             below.push(BelowReach {
@@ -365,6 +375,14 @@ impl Names {
                 .collect(),
         }
     }
+}
+
+/// The inputs `reached` names of an instance below, typed: each parameter,
+/// then each path handed into it.
+fn below_inputs(reached: &InputsReached) -> Vec<Input> {
+    let parameters = reached.inputs.iter().cloned().map(Input::Parameter);
+    let handed = reached.handed.iter().cloned().map(Input::Handed);
+    parameters.chain(handed).collect()
 }
 
 /// The core steps of an instance below that the second output names by

@@ -192,22 +192,6 @@ pub enum Unbuilt {
     /// in one braces body or across several, an argument handed down by path
     /// among them: no rule yet says which is given (#10885).
     SeveralGuardedArguments,
-    /// A problem a path argument can bear on (leaf ψ₃ #12085,
-    /// [`crate::handed_arguments`]). The γ₁ relations (can-read, can-affect,
-    /// what an argument reads) are computed per definition and do not follow
-    /// a path, so a path argument written in or below an instance with an
-    /// unknown of its own, or one passing through it, could make them
-    /// over- or under-count; and an `auto` parameter handed a guarded
-    /// argument by path would list its unknown under a guard of an instance
-    /// above its own, which a problem cannot name. Rather than an
-    /// approximation, the problem is refused: one listing an unknown of its
-    /// instance's own whose table or braces reach a path argument
-    /// (reify-eval-source's `TableReads::reaches_path_argument`), or whose
-    /// instance is given a path continuing below it, and one whose `auto`
-    /// parameter is handed a guarded argument. The final receiver of an
-    /// unguarded handed value is not refused: its parameter is given.
-    /// Teaching the relations to follow a path is #12087's.
-    PathArgumentRelation,
     /// A parameter whose own default is `auto`, handed an argument by path
     /// under a braces guard, plain or `auto`. While the guard is false the
     /// parameter keeps its own unknown, which its instance's problem would

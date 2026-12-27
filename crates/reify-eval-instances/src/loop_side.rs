@@ -14,7 +14,8 @@
 //! 1. Each input the group is given (`OwnProblem::inputs_given_to`), but
 //!    the cells of the problem's own unknowns, is read again, one per
 //!    request, and kept where it answers the cycle: an argument's cell at
-//!    the instance, a writer's name at the writer.
+//!    the instance, a handed path's at the parameter it ends at below the
+//!    instance, a writer's name at the writer.
 //! 2. The writer's problem is read. Where there is none (a root, an
 //!    instance made or opened), the side has no place of its own and no
 //!    reads.
@@ -37,7 +38,7 @@ use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
 use crate::affect::{ArgumentRead, ArgumentRelation, Input};
-use crate::before_trial::{OwnProblem, ReadFailed, WRITER, below_instance};
+use crate::before_trial::{OwnProblem, ReadFailed, WRITER, below_instance, handed_steps};
 use crate::constraint_name::UnknownName;
 use crate::core_seam::{self, Read};
 use crate::problem::{Problem, ProblemUnknown};
@@ -144,7 +145,8 @@ pub async fn loop_side(
 /// Each input given to the group of `unknowns` whose read answers the
 /// cycle, read one per request: an argument's cell at the instance, but
 /// that of an unknown of the problem, whose cell reads the solve itself; a
-/// writer's name at the writer.
+/// path handed into the instance at the parameter it ends at below it,
+/// which reads the instance's handed line; a writer's name at the writer.
 async fn cycling_inputs(
     cx: &Cx,
     problem: &OwnProblem,
@@ -167,6 +169,7 @@ async fn cycling_inputs(
                 }
                 below_instance([&step])
             }
+            Input::Handed(path) => below_instance(&handed_steps(path)),
             Input::Writer(name) => Ref::binding(WRITER).step(step_map::member(name)),
         };
         if probe.cycles_at(cx, &at).await {

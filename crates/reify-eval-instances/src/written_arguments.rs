@@ -26,7 +26,7 @@ use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
-use reify_eval_source::{Argument, ArgumentScope, Guard, PathArgument, UnitId};
+use reify_eval_source::{Argument, ArgumentScope, Guard, HandedPath, PathArgument, UnitId};
 
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
@@ -431,16 +431,32 @@ impl WrittenArguments {
         &self.paths
     }
 
-    /// Whether an argument given by path continues below the instance given
-    /// these: one its declarer wrote by path, or a handed one with a sub
-    /// still to pass through.
-    pub(crate) fn path_continues_below(&self) -> bool {
-        !self.paths.is_empty()
-            || self.handed.iter().any(|line| {
-                line.arguments()
-                    .iter()
-                    .any(|argument| !argument.below.is_empty())
-            })
+    /// Each path handed into the instance given these that continues below
+    /// it, once: those its declarer wrote by path in its braces, in written
+    /// order, then each a handed line holds with a sub still to pass
+    /// through, outermost line first. The instance's problem lists each as
+    /// an input (leaf ψ₄ #12087), as [`WrittenArguments::parameters`] lists
+    /// the parameters given.
+    pub(crate) fn handed_paths(&self) -> Vec<HandedPath> {
+        let own = self
+            .paths
+            .iter()
+            .map(|path| (path.through.as_slice(), &path.argument.parameter));
+        let handed = self
+            .handed
+            .iter()
+            .flat_map(HandedLine::arguments)
+            .map(|argument| (argument.below.as_slice(), &argument.argument.parameter));
+        let mut paths: Vec<HandedPath> = Vec::new();
+        for (through, parameter) in own.chain(handed) {
+            let Ok(path) = HandedPath::new(through.to_vec(), parameter.clone()) else {
+                continue;
+            };
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths
     }
 
     /// Each parameter the declarer wrote an argument for by name, once, in
