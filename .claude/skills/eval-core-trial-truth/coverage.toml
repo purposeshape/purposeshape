@@ -91,7 +91,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'e4c0742bab2125204c567e345a0fb7dfad156c1c'
+blob = '4d811f810ae46db12d9fe316d0592460500160d4'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -111,7 +111,8 @@ as at a read request (a miss where its core states no engine), and the
 waits whole, its nodes set aside), the level of a ring answered "cycle" given as
 before; since #11941 `follow`'s join before following, only past a filed or
 asked request, so a lookup under a view that reaches a record still defers or
-misses as before, and a join gives no answer a level'''
+misses as before, and a join gives no answer a level, and `close` passes on the
+`Cause` its view closes for, which only a counter reads'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'

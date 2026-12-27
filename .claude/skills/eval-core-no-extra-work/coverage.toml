@@ -17,7 +17,7 @@ join before following in `follow` only one owed a poll with no section running''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'e4c0742bab2125204c567e345a0fb7dfad156c1c'
+blob = '4d811f810ae46db12d9fe316d0592460500160d4'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run; since #11941 a standing run owed a poll with no
@@ -76,9 +76,10 @@ the one join `join_or_miss` calls too; `unwanted` asks `is_turn`
 (`Confirming::is_turn`), so the entry of a paused walk is unwanted and nothing
 is done for it, in `work`'s `Work::Resolve` skip, `drop_work_if_unwanted` and
 `charge_resolution`; and the `Cause` of a drop (`drop_unawaited_work`,
-`drop_loose_work`): a body withdrawn with its section running where a request's
-end made the drop (`end`, `replace_demand`, `end_exhausted`) is remembered in
-`dropped_sections`, and a section started at a remembered key in the
+`drop_loose_work`, and through `withdraw` and `remove_reader` to `close`): a
+body `withdraw` takes out with its section running where a request's end made
+the drop (`end`, `replace_demand`, `end_exhausted`), one under a view that end
+closes among them, is remembered in `dropped_sections`, and a section started at a remembered key in the
 `Ask::Exclusive` arm of `advance` is counted as started again, which no rule of
 this check reads'''
 
@@ -203,7 +204,7 @@ below an answer, at a step its run declared, is a child it declared;
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = 'acf1005aa17116e6123970d01c0af8c8aa854079'
+blob = '240c106da66e7a482932aaeb6b7e6eeff20fc684'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,

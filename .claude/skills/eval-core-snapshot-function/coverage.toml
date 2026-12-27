@@ -31,7 +31,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'e4c0742bab2125204c567e345a0fb7dfad156c1c'
+blob = '4d811f810ae46db12d9fe316d0592460500160d4'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -137,7 +137,8 @@ with no section running, through `join`, which `join_or_miss` calls too: a join
 changes no answer), `unwanted` by `is_turn` (`Confirming::is_turn`: a paused
 walk's entry is unwanted, and `walk_on_snapshot` takes it up when a request
 comes on its snapshot again), the `Cause` of `drop_unawaited_work` and
-`drop_loose_work`, the counting of a section started again in the
+`drop_loose_work`, which `withdraw`, `remove_reader` and `close` pass on and
+`withdraw` remembers a running section by, the counting of a section started again in the
 `Ask::Exclusive` arm of `advance`, and `state_fingerprint`, which describes
 `dropped_sections` (judged by
 `fingerprint::where_a_run_was_dropped_at_a_request_s_end_while_its_section_ran_is_in_the_fingerprint`)'''
@@ -487,7 +488,7 @@ takes the executor's `admit`, which changes nothing described'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = 'acf1005aa17116e6123970d01c0af8c8aa854079'
+blob = '240c106da66e7a482932aaeb6b7e6eeff20fc684'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
 `results_trimmed`, which the work checks and counts read; `bookkeeping_steps`

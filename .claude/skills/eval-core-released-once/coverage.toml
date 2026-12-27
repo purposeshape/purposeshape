@@ -51,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'e4c0742bab2125204c567e345a0fb7dfad156c1c'
+blob = '4d811f810ae46db12d9fe316d0592460500160d4'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -77,9 +77,10 @@ demanded path waits on aside so; since #11941 `follow` joins a run standing at
 its key before it follows a filed or asked request there, by `join` (a wait
 added, no holder let go); `unwanted` asks `is_turn`, so the work of a paused
 walk's entry can be dropped by `drop_unawaited_work`, releasing what it holds as
-any drop does; and `drop_loose_work` remembers, before `Task::abandon`, the key
-a withdrawn body's running section was asked at (`dropped_sections`), which lets
-no holder go'''
+any drop does; and `withdraw` remembers, where a request's end is the
+`Cause`, the key the withdrawn body's running section was asked at
+(`dropped_sections`), under a view `close` closes too, which lets no holder
+go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
