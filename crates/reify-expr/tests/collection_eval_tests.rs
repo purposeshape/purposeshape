@@ -4,11 +4,90 @@
 // SampledField (AtomicBool) trips clippy::mutable_key_type, but Ord/Hash on Value are by-design.
 #![allow(clippy::mutable_key_type)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_expr::{EvalContext, eval_expr};
-use reify_core::{Type, ValueCellId};
-use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
+use reify_core::{DiagnosticCode, Type, ValueCellId};
+use reify_ir::{BinOp, CompiledExpr, UndefCause, Value, ValueMap};
+
+/// Evaluate `expr` with an undef-cause sink attached, the way
+/// `op_contract_cause_tests.rs`'s `eval_with_cause_sink` does.
+fn eval_with_cause_sink(expr: &CompiledExpr) -> (Value, Vec<UndefCause>) {
+    let values = ValueMap::new();
+    let sink: RefCell<Vec<UndefCause>> = RefCell::new(Vec::new());
+    let ctx = EvalContext::simple(&values).with_undef_cause_sink(&sink);
+    let value = eval_expr(expr, &ctx);
+    (value, sink.into_inner())
+}
+
+/// A read of something not in the collection gives Undef with exactly one
+/// `IndexOutOfRange` contract-failure cause.
+fn assert_index_out_of_range(label: &str, value: &Value, causes: &[UndefCause]) {
+    assert!(value.is_undef(), "{label}: expected Undef, got {value:?}");
+    assert_eq!(
+        causes.len(),
+        1,
+        "{label}: expected exactly one undef cause, got {causes:?}"
+    );
+    assert!(
+        matches!(
+            causes[0],
+            UndefCause::OpContractFailed {
+                code: DiagnosticCode::IndexOutOfRange,
+                ..
+            }
+        ),
+        "{label}: expected OpContractFailed(IndexOutOfRange), got {:?}",
+        causes[0]
+    );
+}
+
+/// A determined read leaves the sink empty.
+fn assert_determined_without_cause(label: &str, value: &Value, causes: &[UndefCause]) {
+    assert!(!value.is_undef(), "{label}: expected a determined value, got Undef");
+    assert!(
+        causes.is_empty(),
+        "{label}: expected an empty sink, got {causes:?}"
+    );
+}
+
+fn int_list(items: &[i64]) -> CompiledExpr {
+    CompiledExpr::list_literal(
+        items
+            .iter()
+            .map(|&i| CompiledExpr::literal(Value::Int(i), Type::Int))
+            .collect(),
+        Type::List(Box::new(Type::Int)),
+    )
+}
+
+fn string_int_map(entries: &[(&str, i64)]) -> CompiledExpr {
+    CompiledExpr::map_literal(
+        entries
+            .iter()
+            .map(|&(k, v)| {
+                (
+                    CompiledExpr::literal(Value::String(k.to_string()), Type::String),
+                    CompiledExpr::literal(Value::Int(v), Type::Int),
+                )
+            })
+            .collect(),
+        Type::Map(Box::new(Type::String), Box::new(Type::Int)),
+    )
+}
+
+/// `.method` on a tensor literal with `n` Real components.
+fn tensor_component(n: usize, method: &str) -> CompiledExpr {
+    let tensor = Value::Tensor((0..n).map(|i| Value::Real(i as f64 + 1.0)).collect());
+    let object = CompiledExpr::literal(tensor, Type::dimensionless_scalar());
+    CompiledExpr::method_call(
+        object,
+        method.to_string(),
+        vec![],
+        Type::dimensionless_scalar(),
+    )
+}
 
 // ─── step-1: List literal evaluation ───
 
@@ -150,6 +229,10 @@ fn eval_index_access_list_out_of_bounds() {
     let values = ValueMap::new();
     let result = eval_expr(&expr, &EvalContext::simple(&values));
     assert!(result.is_undef(), "out of bounds should be Undef");
+
+    // The read of a position the list does not have says why it is undef.
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_index_out_of_range("[1][5]", &value, &causes);
 }
 
 #[test]
@@ -168,6 +251,9 @@ fn eval_index_access_negative_index() {
     let values = ValueMap::new();
     let result = eval_expr(&expr, &EvalContext::simple(&values));
     assert!(result.is_undef(), "negative index should be Undef");
+
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_index_out_of_range("[10, 20, 30][-1]", &value, &causes);
 }
 
 #[test]
@@ -207,6 +293,58 @@ fn eval_index_access_map_missing_key() {
     let values = ValueMap::new();
     let result = eval_expr(&expr, &EvalContext::simple(&values));
     assert!(result.is_undef(), "missing key should be Undef");
+
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_index_out_of_range("map{\"a\" => 1}[\"z\"]", &value, &causes);
+}
+
+#[test]
+fn index_reads_inside_the_collection_record_no_cause() {
+    let in_range = CompiledExpr::index_access(
+        int_list(&[10, 20, 30]),
+        CompiledExpr::literal(Value::Int(2), Type::Int),
+        Type::Int,
+    );
+    let (value, causes) = eval_with_cause_sink(&in_range);
+    assert_eq!(value, Value::Int(30));
+    assert_determined_without_cause("[10, 20, 30][2]", &value, &causes);
+
+    let present_key = CompiledExpr::index_access(
+        string_int_map(&[("a", 1), ("b", 2)]),
+        CompiledExpr::literal(Value::String("a".to_string()), Type::String),
+        Type::Int,
+    );
+    let (value, causes) = eval_with_cause_sink(&present_key);
+    assert_eq!(value, Value::Int(1));
+    assert_determined_without_cause("map{..}[\"a\"]", &value, &causes);
+}
+
+#[test]
+fn an_undef_index_propagates_without_a_cause() {
+    let expr = CompiledExpr::index_access(
+        int_list(&[1, 2, 3]),
+        CompiledExpr::value_ref(ValueCellId::new("S", "missing"), Type::Int),
+        Type::Int,
+    );
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert!(value.is_undef(), "[1, 2, 3][undef]: expected Undef, got {value:?}");
+    assert!(
+        causes.is_empty(),
+        "[1, 2, 3][undef]: propagated undef records no cause, got {causes:?}"
+    );
+}
+
+#[test]
+fn a_missing_tensor_component_records_index_out_of_range() {
+    let (value, causes) = eval_with_cause_sink(&tensor_component(2, "z"));
+    assert_index_out_of_range("<2-component tensor>.z", &value, &causes);
+}
+
+#[test]
+fn a_present_tensor_component_records_no_cause() {
+    let (value, causes) = eval_with_cause_sink(&tensor_component(3, "x"));
+    assert_eq!(value, Value::Real(1.0));
+    assert_determined_without_cause("<3-component tensor>.x", &value, &causes);
 }
 
 #[test]
