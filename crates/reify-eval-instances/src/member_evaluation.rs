@@ -279,7 +279,7 @@ impl Evaluation {
             Evaluation::Geometry { source, kernel } => {
                 declarations::geometry_member(source, *kernel, place)
             }
-            Evaluation::Unknown => declarations::unknown(place, None),
+            Evaluation::Unknown => declarations::unknown(place, &[]),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
     }
@@ -642,9 +642,21 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
-        Some(WrittenArgument::HandedUnknown { .. }) => {
-            Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::Unknown))
-        }
+        Some(WrittenArgument::HandedUnknown {
+            line,
+            site,
+            guard: None,
+        }) => Evaluation::Cell(CellSource::HandedUnknown { line, site }),
+        Some(WrittenArgument::HandedUnknown {
+            line,
+            site,
+            guard: Some(guard),
+        }) => guarded(
+            declared,
+            scope,
+            guard.index,
+            GuardedArgument::HandedUnknown { line, site },
+        ),
         Some(WrittenArgument::Handed {
             line,
             writer,
@@ -838,7 +850,7 @@ mod tests {
                     subjects: SubjectNames::NONE,
                     by_an_instance: true,
                 },
-                None
+                &[]
             )
         );
     }

@@ -95,7 +95,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 20;
+    const VERSION: u32 = 21;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -423,13 +423,16 @@ impl Listing<'_> {
                 WrittenArgument::Unit { .. }
                 | WrittenArgument::Unknown { guard: None }
                 | WrittenArgument::NoUnit { guard: None }
-                | WrittenArgument::Handed { guard: None, .. },
+                | WrittenArgument::Handed { guard: None, .. }
+                | WrittenArgument::HandedUnknown { guard: None, .. },
             ) => return Ok(()),
-            Some(WrittenArgument::HandedUnknown { .. }) => {
-                return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
-            }
-            Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
-                return Err(InstanceFailure::NotBuilt(Unbuilt::PathArgumentRelation));
+            Some(
+                WrittenArgument::Handed { guard: Some(_), .. }
+                | WrittenArgument::HandedUnknown { guard: Some(_), .. },
+            ) => {
+                return Err(InstanceFailure::NotBuilt(
+                    Unbuilt::GuardedHandedArgumentToAutoParameter,
+                ));
             }
             Some(WrittenArgument::NoUnit { guard: Some(_) }) => {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
@@ -498,8 +501,6 @@ impl Listing<'_> {
 /// written in or for, its own braces guard, and, for a claim, each hop's
 /// guard tests, cells of the instances below that declare the hops.
 fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
-    let own_guard = written.written_under.clone().map(GuardAt::holding);
-    let hop_guards = written.hop_guards.iter().flatten().cloned();
     ProblemUnknown {
         at: UnknownAt::Argument(written.site.clone()),
         guards: written
@@ -507,8 +508,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .iter()
             .cloned()
             .map(GuardAt::tested)
-            .chain(own_guard)
-            .chain(hop_guards)
+            .chain(written.written_under_tests())
             .collect(),
         given_under: None,
         placement: written.placement.clone(),
@@ -544,7 +544,8 @@ fn read_handed(arguments: Option<GivenArguments<'_>>) -> Vec<HandedRead> {
         .parameters()
         .into_iter()
         .filter_map(|parameter| match written.for_parameter(&parameter)? {
-            WrittenArgument::Handed { line, guard, .. } => Some(HandedRead {
+            WrittenArgument::Handed { line, guard, .. }
+            | WrittenArgument::HandedUnknown { line, guard, .. } => Some(HandedRead {
                 up: written.line_up(line),
                 guarded: guard.is_some(),
                 parameter,

@@ -452,9 +452,9 @@ fn a_table_reaching_a_path_argument_refuses_a_problem_with_an_unknown() {
     );
 }
 
-/// An `auto` written by path is an unknown no instance lists yet: its
-/// writer's problem is refused, and the parameter it is written for
-/// answers that failure.
+/// An `auto` written by path is an unknown no problem lists yet: its
+/// writer's problem is refused. The parameter it is written for reads the
+/// writer's cell, so it answers what that cell answers.
 #[test]
 fn an_auto_written_by_path_refuses_its_writer_s_problem() {
     const SOURCE: &str = "structure def LeafT { param t : Length = 3mm   constraint t >= 1mm }\n\
@@ -465,10 +465,9 @@ fn an_auto_written_by_path_refuses_its_writer_s_problem() {
         ask(&mut host, &loaded, "TopAuto/problem"),
         not_built(Unbuilt::Unknown)
     );
-    assert_eq!(
-        ask(&mut host, &loaded, "TopAuto.m.leaf.t"),
-        not_built(Unbuilt::Unknown)
-    );
+    let claim = ask(&mut host, &loaded, "TopAuto/auto[m.leaf.t]");
+    assert_ne!(claim, HostAnswer::Absent);
+    assert_eq!(ask(&mut host, &loaded, "TopAuto.m.leaf.t"), claim);
 }
 
 /// The catalogue's path entries have no unknown in a writer or an instance

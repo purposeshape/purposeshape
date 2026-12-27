@@ -586,13 +586,22 @@ impl Declared {
 
     /// The unknown written as an argument at `site`, at `place`: a cell of
     /// the unknown kind at `/auto[site]`, declared under the guards of the
-    /// member it is written for and its own braces guard
-    /// ([`crate::argument_unknowns`]). The parameter it is written for reads
-    /// it there, and the summary counts it where it fails.
+    /// member it is written for, then its own braces guard and, for a
+    /// claim, each hop's guard tests ([`crate::argument_unknowns`]); for a
+    /// claim not built, a cell answering that failure. The parameter it is
+    /// written for reads it there, and the summary counts it where it
+    /// fails.
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
         let declaration = match &auto.hop_guards {
-            Ok(_) => declarations::unknown(place, auto.written_under.as_deref()),
+            Ok(_) => {
+                let written_under: Vec<_> = auto
+                    .written_under_tests()
+                    .into_iter()
+                    .map(|guard| (guard.steps, guard.condition))
+                    .collect();
+                declarations::unknown(place, &written_under)
+            }
             Err(unbuilt) => declarations::unsupplied(&InstanceFailure::NotBuilt(unbuilt.clone())),
         };
         Some(declarations::under_choice(

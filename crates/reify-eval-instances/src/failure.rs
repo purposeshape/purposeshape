@@ -161,10 +161,10 @@ pub enum Unbuilt {
     /// "The anchored forms"), so a constructor's `auto` anywhere else stays
     /// refused, and a per-element unknown in a quantifier's predicate would
     /// be new language. A purpose application's `auto` value argument waits
-    /// on a ruling (#11509). So is an `auto` written by path in a sub's
-    /// braces (`m.leaf.t = auto`, leaf ψ₃ #12085): its writer's problem is
-    /// refused, and the parameter it is handed to answers this, until #12087
-    /// declares its cell at its writer.
+    /// on a ruling (#11509). An `auto` written by path, a claim, is listed
+    /// and declared at its writer (leaf ψ₄, introduced by #12087); one whose
+    /// path the second output resolves to no parameter, a compile error,
+    /// answers this.
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
     /// kinds is empty: the solve crate supplies its kind (its solve
@@ -208,6 +208,15 @@ pub enum Unbuilt {
     /// unguarded handed value is not refused: its parameter is given.
     /// Teaching the relations to follow a path is #12087's.
     PathArgumentRelation,
+    /// A parameter whose own default is `auto`, handed an argument by path
+    /// under a braces guard, plain or `auto`. While the guard is false the
+    /// parameter keeps its own unknown, which its instance's problem would
+    /// list given under that guard; but the guard is a cell of the instance
+    /// the line's braces are written on, above the parameter's instance,
+    /// and a problem names guards only by steps down from its instance. So
+    /// the problem is refused rather than listing the unknown under no
+    /// guard. Naming such a guard is #13092's.
+    GuardedHandedArgumentToAutoParameter,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed

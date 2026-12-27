@@ -73,6 +73,21 @@ pub(crate) struct ArgumentUnknown {
     pub(crate) value_type: Option<Type>,
 }
 
+impl ArgumentUnknown {
+    /// The guard tests it is present under beyond its member's, outermost
+    /// first, each by its steps below the instance that wrote it: its own
+    /// braces guard holding, then each hop's guard tests, where it has
+    /// them. The one list its cell reads and its writer's problem lists.
+    pub(crate) fn written_under_tests(&self) -> Vec<GuardAt> {
+        self.written_under
+            .iter()
+            .cloned()
+            .map(GuardAt::holding)
+            .chain(self.hop_guards.iter().flatten().cloned())
+            .collect()
+    }
+}
+
 /// What the unknowns the members of one table write are listed against:
 /// the claims the second output records for the table (reify-eval-source's
 /// `TableAffects::claims`), and the arguments its instance is given, whose
