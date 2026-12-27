@@ -56,7 +56,12 @@
 //!   yet (#12086), a failure that covers the solve;
 //! - and one is the default's ([`Compared::Default`], [`DefaultAsk`]): the
 //!   solve drives the stretch finder's trials, and
-//!   [`DefaultAsk::answered`] gives the part its decisions.
+//!   [`DefaultAsk::answered`] gives the part its decisions. Each value the
+//!   finder checked, a midpoint it would give, judged whole, is put beside
+//!   the candidates the first two comparisons left, and given only where
+//!   the `==` comparison and the ranks keep every such value with no rank
+//!   stopping (#13047); otherwise the values left stand, one decided as
+//!   listed, several not unique.
 //!
 //! A part answered before the ranks (C4, the stop, no fit) records each
 //! rank its fitting candidates' terms show as not reached, so a report can
@@ -193,7 +198,7 @@ impl<U> PartOutcome<U> {
 /// A fitting candidate: its values in the part's order, how close it meets
 /// its `==`s, each term the part uses as its trial read it, and every
 /// verdict its trial read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fitting<U> {
     pub(crate) values: Vec<Value>,
     pub(crate) closeness: Closeness,
@@ -408,6 +413,23 @@ pub(crate) struct DefaultAsk<U> {
     fitting_trials: Vec<(Value, Vec<TrialVerdict>)>,
     /// Its values among the candidates the comparisons before it left.
     pub(crate) left: Vec<Value>,
+    /// The candidates the comparisons before it left, as acceptance judged
+    /// them: what a value the finder checked is put beside.
+    beside: Vec<Fitting<U>>,
+}
+
+/// What the stretch finder found for a [`DefaultAsk`], through the trials
+/// it asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FinderRun<U> {
+    /// Its answer.
+    pub(crate) answer: StretchAnswer,
+    /// Each value of the default's unknown it tried, with every verdict its
+    /// trial read, in the order tried.
+    pub(crate) tried: Vec<(Value, Vec<TrialVerdict>)>,
+    /// Each value it checked (a value it would give) that fit, judged
+    /// whole: its candidate, closeness and the terms the part uses.
+    pub(crate) checked: Vec<Fitting<U>>,
 }
 
 impl<U: PartUnknown> DefaultAsk<U> {
@@ -448,17 +470,17 @@ impl<U: PartUnknown> DefaultAsk<U> {
         ))
     }
 
-    /// The part's decisions, the default having found `found`, through the
-    /// trials `tried` it asked for, each value of its unknown with the
-    /// verdicts its trial read. A run reaching a range edge carries the
-    /// fitting listed value at that edge as its point, and a midpoint that
-    /// did not fit its own trial.
-    pub(crate) fn answered(
-        self,
-        found: StretchAnswer,
-        tried: &[(Value, Vec<TrialVerdict>)],
-    ) -> Vec<(U, Decision)> {
-        let defaulted = match found {
+    /// The part's decisions, the default having found `run`. Where a value
+    /// it checked is not kept beside the candidates left
+    /// ([`DefaultAsk::standing`]), the values left stand. A run reaching a
+    /// range edge carries the fitting listed value at that edge as its
+    /// point, and a midpoint that did not fit its own trial.
+    pub(crate) fn answered(self, run: FinderRun<U>) -> Vec<(U, Decision)> {
+        if let Some(standing) = self.standing(&run) {
+            return self.with_default(standing);
+        }
+        let tried = &run.tried;
+        let defaulted = match run.answer {
             StretchAnswer::Midpoint { value, stretch }
             | StretchAnswer::MostRoom { value, stretch } => Decision::decided(
                 value,
@@ -487,6 +509,76 @@ impl<U: PartUnknown> DefaultAsk<U> {
                 self.point_at(&midpoint, tried),
             ),
         };
+        self.with_default(defaulted)
+    }
+
+    /// The value the default takes for its unknown from `run`, under this
+    /// ask's holding of the others: the value it gives where the values it
+    /// checked are kept, the one value left where they stand with one;
+    /// none where several stand or the finder claims no value.
+    pub(crate) fn taken(&self, run: &FinderRun<U>) -> Option<Value> {
+        if let Some(standing) = self.standing(run) {
+            return match standing {
+                Decision::Decided(decided) => Some(decided.value().clone()),
+                Decision::NotDecided(_) => None,
+            };
+        }
+        match &run.answer {
+            StretchAnswer::Midpoint { value, .. } | StretchAnswer::MostRoom { value, .. } => {
+                Some(value.clone())
+            }
+            StretchAnswer::NotUnique(_)
+            | StretchAnswer::NoneFound { .. }
+            | StretchAnswer::MidpointDoesNotFit { .. } => None,
+        }
+    }
+
+    /// The decision the values left give the default's unknown as they
+    /// stand, where `run` claims values it checked (the midpoint, or two
+    /// tied midpoints) and, put beside the candidates left, the `==`
+    /// comparison and the ranks do not keep every one of them, or a rank
+    /// stops (specification 2.2: the default chooses only among the values
+    /// the comparisons before it leave equally good). One value left is
+    /// decided as listed, pinned; several are not unique, the first two
+    /// shown. None where the run claims nothing it checked: a midpoint that
+    /// does not fit is "none found" whatever was checked before it.
+    fn standing(&self, run: &FinderRun<U>) -> Option<Decision> {
+        let claims_checked = matches!(
+            run.answer,
+            StretchAnswer::Midpoint { .. } | StretchAnswer::NotUnique(_)
+        );
+        if !claims_checked || run.checked.is_empty() || self.keeps(&run.checked) {
+            return None;
+        }
+        Some(match &self.left[..] {
+            [value] => Decision::decided(value.clone(), SettledBy::Pinned),
+            [first, other, ..] => Decision::NotDecided(Reason::NotUnique {
+                shown: Box::new([first.clone(), other.clone()]),
+            }),
+            [] => unreachable!("the default is asked only with values left"),
+        })
+    }
+
+    /// Whether the first two comparisons of 2.2, over the candidates left
+    /// with `checked` beside them, leave every one of `checked` with no rank
+    /// stopping: a checked value as good as those left is kept, as is one
+    /// strictly better.
+    fn keeps(&self, checked: &[Fitting<U>]) -> bool {
+        let together: Vec<Fitting<U>> = self.beside.iter().chain(checked).cloned().collect();
+        let Some(FirstTwo { best, ranked, .. }) = first_two(&together) else {
+            unreachable!("the candidates checked are some")
+        };
+        ranked.stop.is_none()
+            && checked.iter().all(|fit| {
+                ranked
+                    .left
+                    .iter()
+                    .any(|&at| same(&best[at].values, &fit.values))
+            })
+    }
+
+    /// The part's decisions, the default's unknown given `defaulted`.
+    fn with_default(self, defaulted: Decision) -> Vec<(U, Decision)> {
         let mut defaulted = Some(defaulted);
         self.decisions
             .into_iter()
@@ -565,25 +657,54 @@ pub(crate) fn answer<U: PartUnknown>(outcome: PartOutcome<U>) -> Answered<U> {
         };
         return before_the_ranks(&fitting, every(&unknowns, &reason));
     }
-    let Some(closest) = fitting.iter().map(|fit| &fit.closeness).min() else {
+    let Some(FirstTwo {
+        closest,
+        best,
+        ranked,
+    }) = first_two(&fitting)
+    else {
         let reason = Reason::NoValueFits {
             turned_down: best.named(),
             inner,
         };
         return before_the_ranks(&fitting, every(&unknowns, &reason));
     };
-    let best: Vec<Candidate<U>> = fitting
-        .iter()
-        .filter(|fit| fit.closeness == *closest)
-        .map(Fitting::candidate)
-        .collect();
-    let ranked = ranks::rank(&best);
     let left: Vec<&Candidate<U>> = ranked.left.iter().map(|&at| &best[at]).collect();
     let answer = compared(&unknowns, &listed, &fitting, closest, &left, &ranked);
     Answered {
         answer,
         ranks: ranked.ranks,
     }
+}
+
+/// What the first two comparisons of 2.2 make of fitting candidates.
+struct FirstTwo<'f, U> {
+    /// The closest closeness among them.
+    closest: &'f Closeness,
+    /// The candidates no fitting one is closer than (the `==` comparison),
+    /// in their order.
+    best: Vec<Candidate<U>>,
+    /// What the written objectives, rank by rank, make of `best`.
+    ranked: Ranked,
+}
+
+/// The first two comparisons of 2.2 over `fitting`: the `==` comparison,
+/// then the ranks; none where nothing fits. The one home of both, for a
+/// part's candidates ([`answer`]) and for the values the default checked
+/// beside the candidates left ([`DefaultAsk::keeps`]).
+fn first_two<U: Clone>(fitting: &[Fitting<U>]) -> Option<FirstTwo<'_, U>> {
+    let closest = fitting.iter().map(|fit| &fit.closeness).min()?;
+    let best: Vec<Candidate<U>> = fitting
+        .iter()
+        .filter(|fit| fit.closeness == *closest)
+        .map(Fitting::candidate)
+        .collect();
+    let ranked = ranks::rank(&best);
+    Some(FirstTwo {
+        closest,
+        best,
+        ranked,
+    })
 }
 
 /// `answer`, given before any rank was reached, with each rank the terms
@@ -704,9 +825,9 @@ fn compared<U: Clone + PartialEq>(
 /// candidates `left` leave open, every unknown with its decision in
 /// `decisions` (none for that one): every other unknown held at the first
 /// candidate left's value, each listed value with whether the candidate
-/// holding the others fits there (one of `fitting`), and the unknown's
-/// values among `left`, each once.
-fn default_ask<U>(
+/// holding the others fits there (one of `fitting`), the unknown's values
+/// among `left`, each once, and each of `left` as acceptance judged it.
+fn default_ask<U: Clone>(
     decisions: Vec<(U, Option<Decision>)>,
     listed: &[Value],
     fitting: &[Fitting<U>],
@@ -737,6 +858,16 @@ fn default_ask<U>(
             values.push(value.clone());
         }
     }
+    let beside = left
+        .iter()
+        .map(|candidate| {
+            fitting
+                .iter()
+                .find(|fit| same(&fit.values, &candidate.values))
+                .cloned()
+                .expect("a candidate left fits")
+        })
+        .collect();
     DefaultAsk {
         decisions,
         at,
@@ -744,6 +875,7 @@ fn default_ask<U>(
         listed,
         fitting_trials,
         left: values,
+        beside,
     }
 }
 

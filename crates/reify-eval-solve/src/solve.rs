@@ -39,18 +39,19 @@ use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Pr
 use reify_eval_instances::before_trial::{
     self, INSTANCE, LinkPresence, OwnProblem, OwnUnknown, WRITER,
 };
-use reify_eval_instances::{Decision, Group, PartRanks, SolveResult, TrialVerdict, UnknownName};
+use reify_eval_instances::{Decision, Group, PartRanks, SolveResult, UnknownName};
 use reify_ir::Value;
 
 use crate::acceptance::{self, JudgedTrial, Judgement, Terms};
 use crate::answers::{
-    self, Answered, Compared, DefaultAsk, Fitting, NothingShown, PartAnswer, PartOutcome, ShownAsk,
+    self, Answered, Compared, DefaultAsk, FinderRun, Fitting, NothingShown, PartAnswer,
+    PartOutcome, ShownAsk,
 };
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::{Proposals, Search};
 use crate::setting_inputs::{self, ReadSettings};
-use crate::stretch::{Next, StretchAnswer, StretchFinder};
+use crate::stretch::{Next, StretchFinder};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -318,7 +319,7 @@ async fn defaulted(
 ) -> Result<PartAnswer<UnknownName>, Produced<SolveResult>> {
     Ok(
         match found_by_default(cx, problem, present, part, &ask).await? {
-            ByDefault::Found(found, tried) => PartAnswer::Decisions(ask.answered(*found, &tried)),
+            ByDefault::Found(run) => PartAnswer::Decisions(ask.answered(*run)),
             ByDefault::ShowsNothing(shown) => ask.shown_nothing(*shown),
         },
     )
@@ -349,18 +350,11 @@ async fn shown_by_defaults(
         let mut taken = Vec::with_capacity(asks.len());
         for ask in asks {
             match found_by_default(cx, problem, present, part, ask).await? {
-                // Each answer listed, so that a new one decides here what
-                // it takes: only a value the default claims is taken. The
-                // others claim none, and where fewer than two values are
+                // Only a value the default takes is taken
+                // (`DefaultAsk::taken`); where fewer than two values are
                 // taken `ShownAsk::answered` shows the unknown by the
                 // candidates left.
-                ByDefault::Found(answer, _) => taken.push(match *answer {
-                    StretchAnswer::Midpoint { value, .. }
-                    | StretchAnswer::MostRoom { value, .. } => Some(value),
-                    StretchAnswer::NotUnique(_)
-                    | StretchAnswer::NoneFound { .. }
-                    | StretchAnswer::MidpointDoesNotFit { .. } => None,
-                }),
+                ByDefault::Found(run) => taken.push(ask.taken(&run)),
                 ByDefault::ShowsNothing(nothing) => {
                     kept = Some(match kept {
                         Some(kept) => kept.stronger(*nothing),
@@ -379,10 +373,10 @@ async fn shown_by_defaults(
 }
 
 /// What the default found for `ask`'s unknown, with each value it tried
-/// and the verdicts its trial read; or the trial that showed nothing, its
-/// values the whole candidate.
+/// and the verdicts its trial read, and each value it checked; or the
+/// trial that showed nothing, its values the whole candidate.
 enum ByDefault {
-    Found(Box<StretchAnswer>, Vec<(Value, Vec<TrialVerdict>)>),
+    Found(Box<FinderRun<UnknownName>>),
     ShowsNothing(Box<NothingShown>),
 }
 
@@ -432,7 +426,13 @@ async fn found_by_default(
                 tried.push((value, verdicts));
                 finder.tell(fits);
             }
-            Next::End(found) => return Ok(ByDefault::Found(found, tried)),
+            Next::End(answer) => {
+                return Ok(ByDefault::Found(Box::new(FinderRun {
+                    answer: *answer,
+                    tried,
+                    checked: Vec::new(),
+                })));
+            }
         }
     }
 }
