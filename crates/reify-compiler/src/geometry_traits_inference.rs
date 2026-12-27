@@ -1092,10 +1092,8 @@ fn fold_geometry_args_in_env(
 /// builtin call as a `Type::dimensionless_scalar()` PLACEHOLDER, and the
 /// `ListLiteral` arm derives its element type from the FIRST compiled element,
 /// so `[box(…), half_space(…)]` compiles to `List<Real>`. The arm therefore
-/// keys on the KIND (`ListLiteral`) plus a per-element geometry-operand test
-/// that accepts that placeholder — the same `extract_function_call_name(..)
-/// .map(is_geometry_function)` fallback `conformance/mod.rs` already applies to
-/// a scalar-placeholder arg.
+/// keys on the KIND (`ListLiteral`) plus a per-element [`is_geometry_operand`]
+/// test, which accepts that placeholder.
 ///
 /// The INLINE `generate` fold form is handled by its own arm (review
 /// esc-5385-7). `resolve_geometry_list_arg` accepts `generate(<literal>, |i|
@@ -1169,7 +1167,7 @@ fn geometry_operand_traits_in_env(
 
 /// Is this compiled expression a geometry OPERAND?
 ///
-/// Two accepted shapes, mirroring `conformance/mod.rs`'s `is_geometry_arg`:
+/// Two accepted shapes:
 ///   1. `result_type == Type::Geometry` — a `ValueRef` to a `let g = box(…)`,
 ///      which `entity.rs` registers with the real geometry type; and
 ///   2. a `FunctionCall` whose callee is in [`crate::builtin_families::is_geometry_function`]
@@ -1178,7 +1176,7 @@ fn geometry_operand_traits_in_env(
 ///
 /// Shape 2 is the one that actually occurs inside a geometry list literal;
 /// omitting it is what made the previous `List<Geometry>` gate dead code.
-fn is_geometry_operand(expr: &CompiledExpr) -> bool {
+pub(crate) fn is_geometry_operand(expr: &CompiledExpr) -> bool {
     expr.result_type == reify_core::Type::Geometry
         || matches!(
             &expr.kind,

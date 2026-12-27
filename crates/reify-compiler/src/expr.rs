@@ -206,7 +206,7 @@ fn zero_adopting_sibling(zero: CompiledExpr, sibling: &CompiledExpr) -> Compiled
 /// Deliberately conservative: only numeric `Literal`s and `Add`/`Sub`/`Mul`/`Div`
 /// / unary `Neg` over them fold.  Any value-cell reference, function call, or
 /// other node yields `None` (not a compile-time constant).
-fn const_numeric_value(expr: &CompiledExpr) -> Option<f64> {
+pub(crate) fn const_numeric_value(expr: &CompiledExpr) -> Option<f64> {
     use reify_ir::{BinOp, CompiledExprKind, UnOp};
     match &expr.kind {
         CompiledExprKind::Literal(value) => match value {

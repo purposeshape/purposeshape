@@ -44,16 +44,34 @@ pub(crate) enum ParamFamily {
     /// `Direction`, `Axis`, `Plane` and `Frame`, accepted only by the identical type
     /// (direction-typing D2/D8).
     Datum,
+    /// `Geometry`, the type `Solid` and `DatumRef` also resolve to.
+    Geometry,
+}
+
+/// What the caller's compiled expression shows that the arg's type cannot. A geometry
+/// builtin call is typed `Real` until #8898, so only the Geometry arm reads this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArgEvidence {
+    /// The expression is a geometry value.
+    GeometryValue,
+    /// The expression folds to a constant number.
+    ConstantNumber,
+    /// The arg's type is only a guess: a call the compiler could not type was given its
+    /// first argument's type (spec §4.9 Known limitation, #6014).
+    GuessedType,
+    /// No expression is at hand, or it shows none of these.
+    Opaque,
 }
 
 /// Judges the leaf pair `arg` against `param`; `enum_defs` tells an applied enum from an
-/// applied structure.
+/// applied structure, and `evidence` is what the arg's expression shows beyond its type.
 ///
 /// Precondition: the caller has already recursed into every [`is_wrapper_pair`]. A wrapper
 /// param therefore arrives only with an arg of another shape, and is rejected.
 pub(crate) fn conformance_accepts<'t>(
     param: &'t Type,
     arg: &'t Type,
+    evidence: ArgEvidence,
     enum_defs: &[EnumDef],
 ) -> ArgVerdict<'t> {
     debug_assert!(
@@ -87,8 +105,7 @@ pub(crate) fn conformance_accepts<'t>(
         Type::Field { domain, codomain } => field_verdict(domain, codomain, arg, enum_defs),
         // docs/prds/v0_6/direction-typing.md C7/D8: exact identity; D2 forbids any coercion.
         Type::Direction | Type::Axis | Type::Plane | Type::Frame(_) => datum_verdict(param, arg),
-        // Spec §4.9 Known limitation (#8101): a Geometry field accepts any argument.
-        Type::Geometry => ArgVerdict::Unverifiable,
+        Type::Geometry => geometry_verdict(arg, evidence),
         _ => match base_enum_name(param, enum_defs) {
             Some(_) => enum_verdict(param, arg, enum_defs),
             None => scalar_family_or_unexamined(param, arg),
@@ -275,7 +292,7 @@ fn field_slot_verdict(
     if is_wrapper_pair(param_slot, arg_slot) {
         return ArgVerdict::Unverifiable;
     }
-    match conformance_accepts(param_slot, arg_slot, enum_defs) {
+    match conformance_accepts(param_slot, arg_slot, ArgEvidence::Opaque, enum_defs) {
         ArgVerdict::Accept => ArgVerdict::Accept,
         ArgVerdict::Reject(_) | ArgVerdict::QuantityConflict { .. } => {
             ArgVerdict::Reject(ParamFamily::Field)
@@ -291,6 +308,29 @@ fn datum_verdict(param: &Type, arg: &Type) -> ArgVerdict<'static> {
         ArgVerdict::Accept
     } else {
         ArgVerdict::Reject(ParamFamily::Datum)
+    }
+}
+
+/// Spec §4.9 Geometry rows. A `Geometry`-typed arg never arrives: [`arg_type_is_unverifiable`]
+/// skips it first.
+fn geometry_verdict(arg: &Type, evidence: ArgEvidence) -> ArgVerdict<'static> {
+    match (evidence, arg) {
+        (ArgEvidence::GuessedType, _) => ArgVerdict::Unverifiable,
+        // `DatumRef` resolves to `Type::Geometry`, so this slot may be one that accepts
+        // datums (spec §4.9 Known limitation, #11653).
+        (
+            _,
+            Type::Direction | Type::Axis | Type::Plane | Type::Frame(_) | Type::Point { n: 3, .. },
+        ) => ArgVerdict::Unverifiable,
+        (ArgEvidence::GeometryValue, Type::Scalar { dimension })
+            if dimension.is_dimensionless() =>
+        {
+            ArgVerdict::Accept
+        }
+        (ArgEvidence::Opaque, Type::Scalar { dimension }) if dimension.is_dimensionless() => {
+            ArgVerdict::Unverifiable
+        }
+        _ => ArgVerdict::Reject(ParamFamily::Geometry),
     }
 }
 
@@ -466,12 +506,16 @@ mod tests {
     type Row<'t> = (&'static str, Type, Type, ArgVerdict<'t>);
 
     fn assert_rows(rows: &[Row<'_>]) {
+        assert_rows_with_evidence(ArgEvidence::Opaque, rows);
+    }
+
+    fn assert_rows_with_evidence(evidence: ArgEvidence, rows: &[Row<'_>]) {
         let enum_defs = enum_defs();
         for (label, param, arg, expected) in rows {
             assert_eq!(
-                conformance_accepts(param, arg, &enum_defs),
+                conformance_accepts(param, arg, evidence, &enum_defs),
                 *expected,
-                "{label}: param '{param}' <- arg '{arg}'"
+                "{label}: param '{param}' <- arg '{arg}' ({evidence:?})"
             );
         }
     }
@@ -545,14 +589,24 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "judges leaf pairs")]
     fn an_option_param_is_the_callers_to_recurse_into() {
-        conformance_accepts(&Type::Option(Box::new(Type::Int)), &Type::Int, &enum_defs());
+        conformance_accepts(
+            &Type::Option(Box::new(Type::Int)),
+            &Type::Int,
+            ArgEvidence::Opaque,
+            &enum_defs(),
+        );
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "judges leaf pairs")]
     fn a_same_constructor_collection_pair_is_the_callers_to_recurse_into() {
-        conformance_accepts(&list(Type::Int), &list(Type::String), &enum_defs());
+        conformance_accepts(
+            &list(Type::Int),
+            &list(Type::String),
+            ArgEvidence::Opaque,
+            &enum_defs(),
+        );
     }
 
     #[test]
@@ -567,6 +621,7 @@ mod tests {
             Type::Int,
             Type::Direction,
             Type::Frame(3),
+            Type::Geometry,
         ];
         let args = [
             Type::TypeParam("T".to_string()),
@@ -1115,13 +1170,84 @@ mod tests {
     }
 
     #[test]
-    fn geometry_param_is_not_judged() {
-        assert_rows(&[(
-            "int arg",
-            Type::Geometry,
+    fn geometry_rejects_an_arg_of_another_type() {
+        let rows: Vec<Row<'_>> = [
+            ("int", Type::Int),
+            ("string", Type::String),
+            ("bool", Type::Bool),
+            ("quantity", length()),
+            ("scalar param", Type::ScalarParam("Q".to_string())),
+            ("enum", Type::Enum("Hue".to_string())),
+            ("structure", Type::StructureRef("A".to_string())),
+            ("selector", Type::Selector(SelectorKind::Face)),
+            ("vector", Type::vec3(length())),
+            ("2D point", Type::point2(length())),
+            ("list", list(Type::Int)),
+        ]
+        .into_iter()
+        .map(|(label, arg)| {
+            let reject = ArgVerdict::Reject(ParamFamily::Geometry);
+            (label, Type::Geometry, arg, reject)
+        })
+        .collect();
+        assert_rows(&rows);
+    }
+
+    #[test]
+    fn geometry_leaves_the_datums_a_datum_ref_accepts_unjudged() {
+        let rows: Vec<Row<'_>> = [
+            Type::Direction,
+            Type::Axis,
+            Type::Plane,
+            Type::Frame(3),
+            Type::point3(length()),
+        ]
+        .into_iter()
+        .map(|datum| ("datum", Type::Geometry, datum, ArgVerdict::Unverifiable))
+        .collect();
+        assert_rows(&rows);
+    }
+
+    #[test]
+    fn geometry_judges_a_real_arg_by_its_evidence() {
+        for (evidence, expected) in [
+            (ArgEvidence::GeometryValue, ArgVerdict::Accept),
+            (
+                ArgEvidence::ConstantNumber,
+                ArgVerdict::Reject(ParamFamily::Geometry),
+            ),
+            (ArgEvidence::Opaque, ArgVerdict::Unverifiable),
+        ] {
+            assert_rows_with_evidence(evidence, &[("real arg", Type::Geometry, real(), expected)]);
+        }
+    }
+
+    #[test]
+    fn geometry_leaves_a_guessed_type_unjudged() {
+        for guess in [
             Type::Int,
-            ArgVerdict::Unverifiable,
-        )]);
+            Type::String,
+            length(),
+            Type::StructureRef("Prismatic".to_string()),
+        ] {
+            assert_rows_with_evidence(
+                ArgEvidence::GuessedType,
+                &[("guessed", Type::Geometry, guess, ArgVerdict::Unverifiable)],
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_geometry_arm_reads_the_evidence() {
+        assert_rows_with_evidence(
+            ArgEvidence::GeometryValue,
+            &[(
+                "string <- real",
+                Type::String,
+                real(),
+                ArgVerdict::Reject(ParamFamily::ScalarFamily),
+            )],
+        );
     }
 
     #[test]
