@@ -5,7 +5,7 @@ use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, Pat
 
 use crate::affects_test_support::{accepted, affects, braces_affects, name, table};
 use crate::table_affects::{
-    ArgumentReads, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
+    ArgumentReads, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
 };
 
 fn member(text: &str) -> Source {
@@ -734,4 +734,180 @@ fn every_instance_one_level_below_is_listed_whether_or_not_a_source_reaches_it()
             .is_empty(),
         "a braces table lists no instance below"
     );
+}
+
+/// The path handed into a definition: through `through`, for `parameter`.
+fn handed(through: &[&str], parameter: &str) -> HandedPath {
+    HandedPath::new(
+        through.iter().map(|hop| name(hop)).collect(),
+        name(parameter),
+    )
+    .expect("a handed path passes through a sub")
+}
+
+/// The claim `auto[anchor.hops.parameter]` written on the sub `anchor`.
+fn claim(anchor: &str, hops: &[&str], parameter: &str) -> Source {
+    auto(
+        anchored_at(anchor),
+        hops.iter()
+            .chain([&parameter])
+            .map(|hop| AutoSiteSegment::Argument(name(hop)))
+            .collect(),
+    )
+}
+
+/// Definitions that claim, or hand on, a value by path (leaf ψ₄ #12087).
+const CLAIMED: &str = "structure def Leaf { param t : Length = auto   constraint t >= 3mm   \
+                       constraint t <= 9mm   pub let mass = t * 2 }\n\
+                       structure def Mid { sub leaf : Leaf }\n\
+                       structure def Top { sub m : Mid { leaf.t = auto }   minimize \
+                       self.m.leaf.mass }\n\
+                       structure def MidC { sub leaf : Leaf   constraint self.leaf.t <= 8mm }\n\
+                       structure def TopC { sub m : MidC { leaf.t = auto } }\n\
+                       structure def TopV { let u : Length = auto   sub m : Mid { leaf.t = \
+                       self.u } }\n\
+                       structure def TopD { sub m : Mid { leaf.t = auto } }\n\
+                       structure def Root { sub top : TopD { m.leaf.t = auto }   constraint \
+                       self.top.m.leaf.t >= 7mm }\n\
+                       structure def MidWide { param wide : Bool   sub leaf : Leaf where wide }\n\
+                       structure def TopG3 { let u : Length = auto   constraint u >= 3mm   \
+                       constraint u <= 9mm   sub m : MidWide { wide = self.u > 5mm   leaf.t = \
+                       auto }   constraint self.m.leaf.t <= self.u }\n\
+                       structure def MidT { param p : Length = 1mm   sub leaf : Leaf   \
+                       constraint self.leaf.t + p <= 20mm }\n\
+                       structure def TopT { sub mt : MidT { leaf.t = auto } }\n";
+
+/// A definition handed a value by path holds it as a source of its own,
+/// which reaches the sub the path passes through as the input it is handed
+/// for there: `Mid`'s handed `leaf.t` reaches `leaf`'s `t`, and through it
+/// `Leaf`'s two constraints; `MidC`'s also counts its own constraint.
+#[test]
+fn a_value_handed_by_path_reaches_the_sub_it_passes_through() {
+    let output = accepted(CLAIMED);
+    let mid = reach(
+        affects(&output, "Mid"),
+        &Source::Handed(handed(&["leaf"], "t")),
+    );
+    assert!(mid.constraints.is_empty(), "{mid:#?}");
+    let at_leaf = inputs_at(mid, &[step("leaf")]);
+    assert_eq!(input_names(at_leaf), vec!["t"]);
+    assert!(at_leaf.handed.is_empty(), "{at_leaf:#?}");
+    assert_eq!(at_leaf.constraints, vec![0, 1]);
+    let mid_c = reach(
+        affects(&output, "MidC"),
+        &Source::Handed(handed(&["leaf"], "t")),
+    );
+    assert_eq!(mid_c.constraints, vec![0]);
+    assert_eq!(input_names(inputs_at(mid_c, &[step("leaf")])), vec!["t"]);
+}
+
+/// A claim reaches the sub its braces are written on through the handed
+/// input its path continues as there, and nothing deeper is named in the
+/// claimer's own table; the claimer's objective reads it through that
+/// input, by any route and directly.
+#[test]
+fn a_claim_reaches_its_sub_through_a_handed_input() {
+    let output = accepted(CLAIMED);
+    let top = affects(&output, "Top");
+    let claimed = reach(top, &claim("m", &["leaf"], "t"));
+    assert_eq!(claimed.below.len(), 1, "{claimed:#?}");
+    let at_m = inputs_at(claimed, &[step("m")]);
+    assert!(at_m.inputs.is_empty(), "{at_m:#?}");
+    assert_eq!(at_m.handed, vec![handed(&["leaf"], "t")]);
+    assert!(
+        at_m.constraints.is_empty(),
+        "`Mid` has no constraint: {at_m:#?}"
+    );
+    let objective = &top.objectives[0];
+    assert!(
+        objective.terms[0]
+            .sources
+            .contains(&claim("m", &["leaf"], "t")),
+        "the term `self.m.leaf.mass` holds the claim: {objective:#?}"
+    );
+    assert!(
+        objective
+            .reads_directly
+            .contains(&claim("m", &["leaf"], "t")),
+        "the objective reads the claim directly: {objective:#?}"
+    );
+}
+
+/// A plain value written by path reaches the sub as the claim does.
+#[test]
+fn a_value_written_by_path_reaches_its_sub_as_a_claim_does() {
+    let output = accepted(CLAIMED);
+    let u = inputs_at(reach(affects(&output, "TopV"), &member("u")), &[step("m")]);
+    let claimed = inputs_at(
+        reach(affects(&output, "Top"), &claim("m", &["leaf"], "t")),
+        &[step("m")],
+    );
+    assert_eq!(u, claimed);
+}
+
+/// A claim two levels deep reaches its sub with the handed path one level
+/// shorter, and the claimer's constraint on the leaf counts it; the
+/// definition in between holds the value it is handed beside its own
+/// claim, both reaching its sub as `leaf.t`.
+#[test]
+fn a_claim_is_followed_one_level_at_a_time() {
+    let output = accepted(CLAIMED);
+    let root = reach(affects(&output, "Root"), &claim("top", &["m", "leaf"], "t"));
+    assert_eq!(root.constraints, vec![0]);
+    assert_eq!(
+        inputs_at(root, &[step("top")]).handed,
+        vec![handed(&["m", "leaf"], "t")]
+    );
+    let top_d = affects(&output, "TopD");
+    for source in [
+        Source::Handed(handed(&["m", "leaf"], "t")),
+        claim("m", &["leaf"], "t"),
+    ] {
+        assert_eq!(
+            inputs_at(reach(top_d, &source), &[step("m")]).handed,
+            vec![handed(&["leaf"], "t")],
+            "{source:?}"
+        );
+    }
+}
+
+/// The claim record carries, for each hop's guard test, what can affect
+/// that guard in the claimer's terms: `MidWide`'s `wide`, written
+/// `self.u > 5mm` by `TopG3`.
+#[test]
+fn a_claim_s_hop_guard_is_affected_in_the_claimer_s_terms() {
+    let output = accepted(CLAIMED);
+    let top = affects(&output, "TopG3");
+    let site = match claim("m", &["leaf"], "t") {
+        Source::Auto(site) => site,
+        _ => unreachable!(),
+    };
+    let record = top
+        .claims
+        .iter()
+        .find(|held| held.site == site)
+        .unwrap_or_else(|| panic!("`TopG3` records its claim: {:#?}", top.claims));
+    let tests = &record.hops[0].declarations[0];
+    assert_eq!(tests.len(), 1, "{record:#?}");
+    assert_eq!(tests[0].index, 0);
+    assert_eq!(tests[0].sources, vec![member("u")]);
+}
+
+/// A handed input and a parameter that a link inside reads together share
+/// a tie class: `MidT`'s constraint reads `self.leaf.t + p`.
+#[test]
+fn a_handed_input_is_tied_as_a_parameter_is() {
+    let output = accepted(CLAIMED);
+    let owner = affects(&output, "TopT");
+    let ties = owner
+        .below_ties
+        .iter()
+        .find(|below| below.steps == [step("mt")])
+        .unwrap_or_else(|| panic!("`TopT` records `mt`'s classes: {owner:#?}"));
+    let tied = ties
+        .classes
+        .iter()
+        .find(|class| class.inputs.contains("p"))
+        .unwrap_or_else(|| panic!("a class holds `p`: {ties:#?}"));
+    assert_eq!(tied.handed, vec![handed(&["leaf"], "t")], "{ties:#?}");
 }
