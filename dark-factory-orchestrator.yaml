@@ -443,13 +443,13 @@ verify_env:
   # NEVER skips (its ROLE_TABLE row has release_delta_skip_eligible false).
   # Leo ruled on 2026-12-26 (esc-13097-1, PRD §5.4) that the knob stays at 1. Coverage
   # is conditional on the accepted backstops: (1) the next merge whose delta meets the
-  # release-sensitive list, which runs the pass in full; (2) dark-factory's review
-  # checkpoint Phase 1 (role=background, due every 5 landings by default), which plans the
-  # release-sensitive set after the infra pool and the debug pass, so it runs only when
-  # both are green, and reports failures in a review report, not a red-main alarm; (3) the
-  # narrow merge gate's list (esc-11729-3, docs/notes/narrow-merge-gate.md "Backstops"):
-  # later code merges' full gates, dark-factory's reactive main-health probe, the weekly
-  # warm-verify shadow cold leg, the task-role verify.
+  # release-sensitive list, which runs the pass in full; (2) dark-factory's periodic
+  # review checkpoint (Phase 1, role=background), which plans the release-sensitive set
+  # after the infra pool and the debug pass, so it runs only when both are green, and
+  # reports failures in a review report, not a red-main alarm; (3) the narrow merge
+  # gate's list (esc-11729-3, docs/notes/narrow-merge-gate.md "Backstops"): later code
+  # merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify
+  # shadow cold leg, the task-role verify.
   # History: approved 2026-07-19 and activated by task 5280 (evidence: esc-5280-7) with the
   # main-tip sweep as the backstop. Leo ruled that sweep off on 2026-11-29 (esc-10458-1
   # ruling 4), and dark-factory 12492 removed it on 2026-12-26.
