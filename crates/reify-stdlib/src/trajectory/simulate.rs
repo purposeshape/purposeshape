@@ -138,7 +138,11 @@ pub(crate) struct ModeDesc {
 /// crate can name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParticipationMismatch {
-    /// Index of the offending mode in [`ModalModel::modes`].
+    /// Index of the offending mode in [`ModalModel::modes`]. That list holds
+    /// the modes the `Value` marshal read, so the index counts `Mode`
+    /// instances only: it differs from the position in the user's `modes`
+    /// list only when an earlier entry there is not a `Mode` instance, which
+    /// the marshal skips ([`value_to_modal_model`](super::marshal::value_to_modal_model)).
     pub(crate) mode: usize,
     /// The mode's joint-participation entry count.
     pub(crate) entries: usize,
@@ -146,14 +150,40 @@ pub struct ParticipationMismatch {
     pub(crate) dofs: usize,
 }
 
+/// `n` followed by `singular` when `n == 1`, else by `plural`.
+fn count_of(n: usize, singular: &str, plural: &str) -> String {
+    format!("{n} {}", if n == 1 { singular } else { plural })
+}
+
 impl std::fmt::Display for ParticipationMismatch {
+    /// The cause clause follows the entry count. No entries means the shape
+    /// was absent or unreadable (an `Undef` shape, a node that is not a
+    /// vector, a non-numeric component); any other count is a size mismatch,
+    /// usually a per-node `modal_analysis` shape (three entries per FE node).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "mode {} supplies {} joint-participation entries but the mechanism has {} \
-             degrees of freedom; a per-node mode shape cannot be projected onto joint forces",
-            self.mode, self.entries, self.dofs
-        )
+        let dofs = count_of(self.dofs, "degree of freedom", "degrees of freedom");
+        if self.entries == 0 {
+            write!(
+                f,
+                "mode {}'s shape is absent or unreadable, so it supplies no \
+                 joint-participation entries, but the mechanism has {dofs}; the shape \
+                 must give one numeric entry per mechanism degree of freedom",
+                self.mode
+            )
+        } else {
+            write!(
+                f,
+                "mode {} supplies {} but the mechanism has {dofs}; the counts must \
+                 match (the usual cause is a per-node modal_analysis shape, three \
+                 entries per FE node, which cannot be projected onto joint forces)",
+                self.mode,
+                count_of(
+                    self.entries,
+                    "joint-participation entry",
+                    "joint-participation entries"
+                ),
+            )
+        }
     }
 }
 
@@ -1243,6 +1273,65 @@ mod tests {
                 entries: 2,
                 dofs: 1
             }
+        );
+    }
+
+    /// A mismatch with no entries reports the shape as absent or unreadable
+    /// (an `Undef` or malformed shape), not as a per-node shape, and counts
+    /// one DOF in the singular.
+    #[test]
+    fn participation_mismatch_with_no_entries_reports_an_unreadable_shape() {
+        let msg = ParticipationMismatch {
+            mode: 0,
+            entries: 0,
+            dofs: 1,
+        }
+        .to_string();
+        assert!(
+            msg.contains("absent or unreadable") && msg.contains("supplies no"),
+            "no entries is an absent or unreadable shape, got {msg:?}"
+        );
+        assert!(
+            !msg.contains("per-node"),
+            "an unreadable shape is not a per-node shape, got {msg:?}"
+        );
+        assert!(
+            msg.contains("1 degree of freedom") && !msg.contains("1 degrees"),
+            "one DOF reads in the singular, got {msg:?}"
+        );
+    }
+
+    /// A non-zero mismatch reports both counts, pluralised by value, and
+    /// names a per-node `modal_analysis` shape as the usual cause.
+    #[test]
+    fn participation_mismatch_with_entries_reports_the_counts() {
+        let per_node = ParticipationMismatch {
+            mode: 2,
+            entries: 3,
+            dofs: 1,
+        }
+        .to_string();
+        assert!(
+            per_node.starts_with("mode 2 supplies 3 joint-participation entries")
+                && per_node.contains("1 degree of freedom")
+                && !per_node.contains("1 degrees"),
+            "got {per_node:?}"
+        );
+        assert!(
+            per_node.contains("per-node modal_analysis shape"),
+            "a count mismatch names the usual cause, got {per_node:?}"
+        );
+
+        let short = ParticipationMismatch {
+            mode: 0,
+            entries: 1,
+            dofs: 2,
+        }
+        .to_string();
+        assert!(
+            short.contains("supplies 1 joint-participation entry but")
+                && short.contains("2 degrees of freedom"),
+            "got {short:?}"
         );
     }
 

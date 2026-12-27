@@ -321,7 +321,10 @@ fn flatten_shape(shape: &Value) -> Vec<f64> {
 ///
 /// Degenerate inputs yield an EMPTY [`ModalModel`] (never panics): a
 /// non-`StructureInstance`, a missing / non-`List` `modes` field, or an empty
-/// `modes` list. Individual non-`StructureInstance` mode entries are skipped.
+/// `modes` list. Individual non-`StructureInstance` mode entries are skipped,
+/// so a mode's index in the result (the one a
+/// [`ParticipationMismatch`](super::simulate::ParticipationMismatch) names)
+/// counts the `Mode` instances read, not every entry of the input list.
 /// The θ core handles an empty modal model gracefully (zero vibration), so an
 /// empty result is the right "no modal data" signal rather than a hard error.
 pub(super) fn value_to_modal_model(modal: &Value) -> ModalModel {
