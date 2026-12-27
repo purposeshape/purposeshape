@@ -5,14 +5,15 @@
 
 use reify_ir::Value;
 
+mod fault;
 mod gcode_import;
 // `pub` so `reify-eval/src/trajectory_ops.rs` can reach the impulse-shaper API
 // (ImpulseTrain + residual_vibration) for the engine-side band-sweep robustness
 // metric — re-exported at the crate root in `lib.rs` (task ζ, prereq-1).
 pub mod impulse_shaper;
-// `pub(crate)` (not private) so the crate-root re-export
-// `pub use trajectory::input_shape::build_train_for_shaper;` in `lib.rs` can
-// name the `input_shape` path segment (task ζ, prereq-1).
+// `pub(crate)` (not private) so the crate-root re-exports in `lib.rs` can name
+// the `input_shape` path segment for the `input_shape` composer and the
+// shaper readers `reify-eval/src/trajectory_ops.rs` consumes.
 pub(crate) mod input_shape;
 mod marshal;
 mod sampling;
@@ -22,7 +23,7 @@ mod spline;
 mod test_support;
 mod tots;
 // `pub(crate)` so the crate-root re-exports in `lib.rs` can name the
-// `trampoline` path segment for the cache keys + `*_value` composers that
+// `trampoline` path segment for the cache keys + `simulate_trajectory_value` that
 // `reify-eval/src/trajectory_ops.rs` consumes (task π, prereq-1). Mirrors the
 // `input_shape` visibility above and `dynamics::trampoline`.
 pub(crate) mod trampoline;
