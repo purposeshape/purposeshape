@@ -279,8 +279,12 @@ pub(crate) fn execute(
             height,
             top_width,
         } => {
-            let (w, d, h, ltx) =
-                (width.metres(), depth.metres(), height.metres(), top_width.metres());
+            let (w, d, h, ltx) = (
+                width.metres(),
+                depth.metres(),
+                height.metres(),
+                top_width.metres(),
+            );
             validate_positive_finite(w, "wedge width")?;
             validate_positive_finite(d, "wedge depth")?;
             validate_positive_finite(h, "wedge height")?;
