@@ -363,6 +363,12 @@ impl Task {
         !mem::replace(&mut self.owed_poll, true)
     }
 
+    /// Whether the body is owed a poll, leaving it so: it is queued, and
+    /// awaits nothing.
+    pub fn is_owed_poll(&self) -> bool {
+        self.owed_poll
+    }
+
     /// Whether the body is owed a poll, which from then on it is not.
     pub fn take_poll(&mut self) -> bool {
         mem::take(&mut self.owed_poll)

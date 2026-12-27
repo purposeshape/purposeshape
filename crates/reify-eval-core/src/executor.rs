@@ -2281,10 +2281,10 @@ impl Executor {
     /// are one run's, and that run met no conflict among them. Where nothing
     /// is filed, a request a run in flight made there is followed as if it
     /// were filed. A run in flight that stands at a key the lookup reaches,
-    /// and that it may join, is joined before a request filed or made there
-    /// is followed, and where nothing is filed or made (`follow`,
-    /// `join_or_miss`, contract 10); only with no request and no such run
-    /// does the lookup miss. At records of what a view-opener's trials rested on it checks
+    /// and that it may join, is joined where nothing is filed or made
+    /// (`join_or_miss`), and, if it is owed a poll with no section running,
+    /// before a request filed or made there is followed (`follow`; contract
+    /// 10); only with no request and no such run does the lookup miss. At records of what a view-opener's trials rested on it checks
     /// them (`step_check`). A lookup in a view decides there what its body
     /// would on opening its first view, which the filing run opened at that
     /// key (`serve::view_read::opens`, contract 6): where nothing it took in
@@ -2324,14 +2324,33 @@ impl Executor {
 
     /// Follows the store for the lookup at `key` from where it stands. At
     /// each key where a request is filed, or a run in flight made one, it
-    /// first joins a run in flight that stands at that key and that it may
-    /// join (`InProgress::joinable`), and resumes from its own key when that
-    /// run makes its request there or ends; only with none does it follow
-    /// the request (contract 10, fifth bullet: a lookup that finds a run in
-    /// progress whose reads so far have the same contents as its own waits
-    /// for that run). At a section step it moves on with the outside engine
-    /// this core's resource of that type states, and misses where this core
-    /// states none for it (contract 5.1).
+    /// first joins a run in flight that stands at that key, that it may
+    /// join (`InProgress::joinable`) and that is owed a poll with no section
+    /// running (`waited_for_before_following`), and resumes from its own key
+    /// when that run makes its request there or ends; only with none does
+    /// it follow the request (contract 10, fifth bullet: a lookup that finds
+    /// a run in progress whose reads so far have the same contents as its
+    /// own waits for that run). It does not wait there for a run that has a
+    /// section running, but follows the request the store or the other run
+    /// gives it (contract 10, the first known limit).
+    ///
+    /// Three facts that join rests on. A run owed a poll is polled in the
+    /// same turn: a lookup is followed only from a turn's ready queue, which
+    /// the turn empties before it returns. Such a run awaits nothing, since
+    /// a body is queued only once every node it awaited has answered
+    /// (`Waits::release`), so `joinable`'s check for a ring cannot refuse it
+    /// here; a ring formed later through the join is broken as for any join
+    /// (`break_rings`), and a lookup released from the run that then misses
+    /// starts a body only where `miss` allows (4.4). And a run started where
+    /// its lookup missed stands at that key while its body repeats its
+    /// earlier reads, and releases a joiner only at its request there
+    /// (`InProgress`). The join is a wait, not a costly step: a lookup joined
+    /// to a run is one of the waits through which a demanded path waits on
+    /// that run (4.1), and it starts nothing.
+    ///
+    /// At a section step it moves on with the outside engine this core's
+    /// resource of that type states, and misses where this core states none
+    /// for it (contract 5.1).
     fn follow(&mut self, key: NodeKey) {
         loop {
             let index = self.indexes.of(key.state);
@@ -2363,7 +2382,9 @@ impl Executor {
                     None => return self.join_or_miss(key),
                 },
             };
-            if let Some(run) = self.in_progress.joinable(at, key, &self.waits) {
+            let tasks = &self.tasks;
+            let admit = |run| tasks.get(&run).is_some_and(waited_for_before_following);
+            if let Some(run) = self.in_progress.joinable(at, key, &self.waits, admit) {
                 return self.join(key, run);
             }
             let wanted = match next {
@@ -2400,11 +2421,11 @@ impl Executor {
 
     /// Makes the lookup at `key`, at a key where nothing it can follow or
     /// apply is filed, join a run in flight that stands there and that it
-    /// may join (`InProgress::joinable`; `join`). With no such run, it
-    /// misses.
+    /// may join (`InProgress::joinable`; `join`), a run with a section
+    /// running too. With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
-        let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
+        let Some(run) = self.in_progress.joinable(at, key, &self.waits, |_| true) else {
             return self.miss(key);
         };
         self.join(key, run);
@@ -2980,6 +3001,17 @@ impl Executor {
             Report::Released => self.resources.acknowledge_release(),
         }
     }
+}
+
+/// Whether a lookup that reaches a key where a request is filed, or a run
+/// in flight made one, waits for `run`, a run standing at that key that it
+/// may join, before it follows that request (`Executor::follow`): only a
+/// run owed a poll, and never one with a section running (contract 10,
+/// fifth bullet). A run with a section running is not owed a poll, so the
+/// second test restates the first; it keeps the rule as stated should a
+/// body ever be queued in the middle of a section.
+fn waited_for_before_following(run: &Task) -> bool {
+    run.is_owed_poll() && !run.in_section()
 }
 
 /// The declaration of the node at `node`, in progress: its run's, or that
