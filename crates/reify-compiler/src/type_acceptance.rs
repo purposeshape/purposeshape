@@ -466,12 +466,16 @@ mod tests {
     type Row<'t> = (&'static str, Type, Type, ArgVerdict<'t>);
 
     fn assert_rows(rows: &[Row<'_>]) {
+        assert_rows_with_evidence(ArgEvidence::Opaque, rows);
+    }
+
+    fn assert_rows_with_evidence(evidence: ArgEvidence, rows: &[Row<'_>]) {
         let enum_defs = enum_defs();
         for (label, param, arg, expected) in rows {
             assert_eq!(
-                conformance_accepts(param, arg, &enum_defs),
+                conformance_accepts(param, arg, evidence, &enum_defs),
                 *expected,
-                "{label}: param '{param}' <- arg '{arg}'"
+                "{label}: param '{param}' <- arg '{arg}' ({evidence:?})"
             );
         }
     }
@@ -545,14 +549,24 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "judges leaf pairs")]
     fn an_option_param_is_the_callers_to_recurse_into() {
-        conformance_accepts(&Type::Option(Box::new(Type::Int)), &Type::Int, &enum_defs());
+        conformance_accepts(
+            &Type::Option(Box::new(Type::Int)),
+            &Type::Int,
+            ArgEvidence::Opaque,
+            &enum_defs(),
+        );
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "judges leaf pairs")]
     fn a_same_constructor_collection_pair_is_the_callers_to_recurse_into() {
-        conformance_accepts(&list(Type::Int), &list(Type::String), &enum_defs());
+        conformance_accepts(
+            &list(Type::Int),
+            &list(Type::String),
+            ArgEvidence::Opaque,
+            &enum_defs(),
+        );
     }
 
     #[test]
@@ -567,6 +581,7 @@ mod tests {
             Type::Int,
             Type::Direction,
             Type::Frame(3),
+            Type::Geometry,
         ];
         let args = [
             Type::TypeParam("T".to_string()),
@@ -1115,13 +1130,69 @@ mod tests {
     }
 
     #[test]
-    fn geometry_param_is_not_judged() {
-        assert_rows(&[(
-            "int arg",
-            Type::Geometry,
-            Type::Int,
-            ArgVerdict::Unverifiable,
-        )]);
+    fn geometry_rejects_an_arg_of_another_type() {
+        let rows: Vec<Row<'_>> = [
+            ("int", Type::Int),
+            ("string", Type::String),
+            ("bool", Type::Bool),
+            ("quantity", length()),
+            ("scalar param", Type::ScalarParam("Q".to_string())),
+            ("enum", Type::Enum("Hue".to_string())),
+            ("structure", Type::StructureRef("A".to_string())),
+            ("selector", Type::Selector(SelectorKind::Face)),
+            ("vector", Type::vec3(length())),
+            ("2D point", Type::point2(length())),
+            ("list", list(Type::Int)),
+        ]
+        .into_iter()
+        .map(|(label, arg)| {
+            let reject = ArgVerdict::Reject(ParamFamily::Geometry);
+            (label, Type::Geometry, arg, reject)
+        })
+        .collect();
+        assert_rows(&rows);
+    }
+
+    #[test]
+    fn geometry_leaves_the_datums_a_datum_ref_accepts_unjudged() {
+        let rows: Vec<Row<'_>> = [
+            Type::Direction,
+            Type::Axis,
+            Type::Plane,
+            Type::Frame(3),
+            Type::point3(length()),
+        ]
+        .into_iter()
+        .map(|datum| ("datum", Type::Geometry, datum, ArgVerdict::Unverifiable))
+        .collect();
+        assert_rows(&rows);
+    }
+
+    #[test]
+    fn geometry_judges_a_real_arg_by_its_evidence() {
+        for (evidence, expected) in [
+            (ArgEvidence::GeometryValue, ArgVerdict::Accept),
+            (
+                ArgEvidence::ConstantNumber,
+                ArgVerdict::Reject(ParamFamily::Geometry),
+            ),
+            (ArgEvidence::Opaque, ArgVerdict::Unverifiable),
+        ] {
+            assert_rows_with_evidence(evidence, &[("real arg", Type::Geometry, real(), expected)]);
+        }
+    }
+
+    #[test]
+    fn only_the_geometry_arm_reads_the_evidence() {
+        assert_rows_with_evidence(
+            ArgEvidence::GeometryValue,
+            &[(
+                "string <- real",
+                Type::String,
+                real(),
+                ArgVerdict::Reject(ParamFamily::ScalarFamily),
+            )],
+        );
     }
 
     #[test]
