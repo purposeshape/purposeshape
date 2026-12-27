@@ -29,10 +29,10 @@
 //!
 //! ## Release gate
 //!
-//! The main eval test (`printer_print_envelope_eval_e2e`) is release-gated:
-//! it drives a full modal solve (heavy FEA eigenproblem) followed by
-//! three simulate_trajectory calls, which refuse its per-node mode shapes.
-//! The registration pin and fixture sub-test run always.
+//! The main eval test (`printer_print_envelope_eval_e2e`) is release-gated
+//! for its P2 modal solve alone: the trajectory and TOTS solves are refused
+//! before they run (see the comment above the test). The registration pin
+//! and fixture sub-test run always.
 //!
 //! ## Fixture sub-test
 //!
@@ -148,8 +148,15 @@ fn register_compute_fns_installs_trajectory_trampolines() {
 //
 // Drives the full printer print-envelope dogfood through eval and asserts the
 // refusal of its per-node modal result, the budget / imported_count cells and
-// ComputeNode presence. Release-gated because it drives a full modal solve
-// (heavy FEA eigenproblem) — too slow in debug mode.
+// ComputeNode presence.
+//
+// Release-gated for its P2 modal solve (a 7-mode FEA eigenproblem on the
+// gantry), the one heavy step left: the three simulate_trajectory calls and
+// the TOTS arm refuse the per-node mode shapes before they integrate or solve
+// anything. The same refusal is pinned in debug, on a P1 cantilever, by
+// crates/reify-eval-fea-tests/tests/simulate_trajectory_real_modal_refusal.rs.
+// A node↔joint participation mapping would bring the trajectory and TOTS
+// solve costs back.
 
 /// Full eval of `printer_print_envelope.ri`: the per-node modal result is
 /// refused with `ModalParticipationMismatch`, positive budget, gcode imported,
@@ -164,10 +171,7 @@ fn register_compute_fns_installs_trajectory_trampolines() {
 ///   - track_unshaped / track_impulse / track_tots are not EndEffectorTracks
 ///   - budget is finite and > 0 (0.5 mm tolerance)
 ///   - ComputeNode "trajectory::simulate" and "trajectory::input_shape" are present
-#[cfg_attr(
-    debug_assertions,
-    ignore = "heavy modal + trajectory solve; release-only"
-)]
+#[cfg_attr(debug_assertions, ignore = "heavy P2 modal solve; release-only")]
 #[test]
 fn printer_print_envelope_eval_e2e() {
     let source = std::fs::read_to_string(example_path())
