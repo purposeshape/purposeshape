@@ -26,8 +26,8 @@
 //! in from further out replaces: what it reads still counts for the
 //! parameter, though the replaced argument decides nothing there. That is
 //! a known defect: a constraint that fails on the value written further out
-//! then leaves an unknown the replaced argument reads undecided (filed as
-//! ticket tkt_0RYMFG37JTNB5CAY85TSEVDM4W).
+//! then leaves an unknown the replaced argument reads undecided (the fix is
+//! owned by #13149).
 
 use reify_core::PathStep;
 use reify_eval_core::Step;
