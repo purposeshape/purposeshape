@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use reify_core::{DimensionVector, Type, ValueCellId};
-use reify_ir::Value;
+use reify_ir::{CompiledFunction, Value};
 
 use crate::source_unit::{ExprMode, SourceUnitRecorder};
 use crate::source_unit_tables::LOCAL_REFERENCE_ENTITY;
+use crate::type_resolution::EnumTable;
 use crate::types::{CompiledAssocFnSig, EntityKind, GuardedDeclGroup, TopologyTemplate};
 use crate::units::UnitRegistry;
 
@@ -448,6 +449,12 @@ pub struct CompilationScope<'u> {
     structures: HashMap<String, StructureFacts>,
 }
 
+/// An overlay of a scope's own env with other enum and function tables,
+/// made by [`CompilationScope::tables_overlay`] and taken by
+/// [`CompilationScope::with_tables`]. Its field is private to this module, so
+/// no other position can wrap an overlay of some other env in one.
+pub(crate) struct TablesOverlay<'v>(EnvWithTables<'v>);
+
 impl<'u> CompilationScope<'u> {
     /// A scope for the text of `entity_name`, compiled in the module `module`
     /// is the environment of, with `provider` the modules it can look a
@@ -501,23 +508,38 @@ impl<'u> CompilationScope<'u> {
         CompilationScope::new(entity_name, &UNBOUND_ENV, &module_env_view::NoModules)
     }
 
-    /// This scope over `env`, an overlay of its own env: every binding is
-    /// kept, and its expressions resolve against `env`'s enum and function
-    /// tables. How a position installs tables other than its scope's own: an
-    /// imported trait default's revealing enum table
-    /// (`conformance::checker`) and a source unit's text-module tables
-    /// (`source_unit::compile_source_unit`).
+    /// This scope's own env answering `enums` and `functions` for its
+    /// tables, for [`Self::with_tables`]. The only way to build a
+    /// [`TablesOverlay`] outside this module, so an overlay is over a scope's
+    /// env by construction.
+    pub(crate) fn tables_overlay<'v>(
+        &self,
+        enums: &'v EnumTable<'v>,
+        functions: &'v [CompiledFunction],
+    ) -> TablesOverlay<'v>
+    where
+        'u: 'v,
+    {
+        TablesOverlay(EnvWithTables::over(self.module, enums, functions))
+    }
+
+    /// This scope over `tables`, an overlay of its own env
+    /// ([`Self::tables_overlay`]): every binding is kept, and its expressions
+    /// resolve against `tables`' enum and function tables. How a position
+    /// installs tables other than its scope's own: an imported trait
+    /// default's revealing enum table (`conformance::checker`) and a source
+    /// unit's text-module tables (`source_unit::compile_source_unit`).
     ///
-    /// `env` must be over [`Self::module`], which debug builds assert: an
-    /// overlay of another env would change the derived scope's constructor
-    /// role and path.
-    pub(crate) fn with_tables<'v>(&self, env: &'v EnvWithTables<'v>) -> CompilationScope<'v>
+    /// `tables` must be over [`Self::module`], which debug builds assert: an
+    /// overlay made by another scope, over another env, would change the
+    /// derived scope's constructor role and path.
+    pub(crate) fn with_tables<'v>(&self, tables: &'v TablesOverlay<'v>) -> CompilationScope<'v>
     where
         'u: 'v,
     {
         debug_assert!(
             std::ptr::addr_eq(
-                env.env() as *const dyn ModuleEnvView,
+                tables.0.env() as *const dyn ModuleEnvView,
                 self.module as *const dyn ModuleEnvView,
             ),
             "with_tables: the overlay must be over the scope's own env, or the derived scope \
@@ -525,7 +547,7 @@ impl<'u> CompilationScope<'u> {
             self.entity_name,
         );
         let mut scope: CompilationScope<'v> = self.clone();
-        scope.module = env;
+        scope.module = &tables.0;
         scope
     }
 

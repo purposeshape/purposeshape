@@ -161,7 +161,6 @@ pub(crate) fn check_trait_conformance(
     );
     ctx.defaults.extend(ambient_param_defaults);
 
-    let functions = calls.functions;
     let pre = check_phase_pre_register_default_types(
         &ctx,
         &structure_all_members,
@@ -169,7 +168,6 @@ pub(crate) fn check_trait_conformance(
         scope,
         trait_home_enums,
         enum_defs,
-        functions,
         diagnostics,
     );
 
@@ -250,7 +248,6 @@ pub(crate) fn check_trait_conformance(
         constraint_index,
         trait_home_enums,
         enum_defs,
-        functions,
         diagnostics,
     );
 }

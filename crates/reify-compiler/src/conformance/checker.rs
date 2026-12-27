@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type,
     ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledFunction};
+use reify_ir::CompiledExpr;
 
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity_def_ref::EntityDefRef;
@@ -12,7 +12,6 @@ use crate::expr::compile_expr;
 use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
 use crate::member_cell_decls::retype_none_to_declared_option;
 use crate::scope::CompilationScope;
-use crate::scope::module_env_view::EnvWithTables;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
@@ -467,7 +466,6 @@ impl PreRegisterOutput {
 /// Pass 2 would remove the limitation. Poisoning has the same order dependence: in
 /// `let c = a  let a = b` with `b` undefined, `c` compiles first and reports `a` unresolved
 /// before `a` fails.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn check_phase_pre_register_default_types(
     ctx: &MergeContext,
     structure_members: &HashMap<String, Type>,
@@ -475,7 +473,6 @@ pub(super) fn check_phase_pre_register_default_types(
     scope: &mut CompilationScope,
     trait_home_enums: &HashMap<String, HashSet<String>>,
     enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> PreRegisterOutput {
     let mut pre = PreRegisterOutput::default();
@@ -534,13 +531,11 @@ pub(super) fn check_phase_pre_register_default_types(
         if structure_members.contains_key(name) {
             continue;
         }
-        let inferred = {
-            let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
-            let origin_env = origin_tables(scope, origin.as_ref(), functions);
-            let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
-            let scope = origin_scope.as_ref().unwrap_or(scope);
-            compile_inferred_let(&let_decl.value, scope, diagnostics)
-        };
+        let inferred = in_origin_scope(
+            scope,
+            trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+            |scope| compile_inferred_let(&let_decl.value, scope, diagnostics),
+        );
         let Some(compiled_expr) = inferred else {
             // Poison the slot with the Type::Error anti-cascade sentinel, so a sibling
             // expression referencing this name compiles silently against it instead of
@@ -1678,7 +1673,6 @@ pub(super) fn check_phase_inject_defaults(
     constraint_index: &mut u32,
     trait_home_enums: &HashMap<String, HashSet<String>>,
     enum_defs: &EnumTable,
-    functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for (idx, default) in ctx.defaults.iter().enumerate() {
@@ -1706,13 +1700,15 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let default_expr = default_decl.default.as_ref().map(|expr| {
-                    let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
-                    let origin_env = origin_tables(scope, origin.as_ref(), functions);
-                    let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
-                    let scope = origin_scope.as_ref().unwrap_or(scope);
-                    let mut compiled = compile_expr(expr, scope, diagnostics);
-                    retype_none_to_declared_option(&mut compiled, cell_type);
-                    compiled
+                    in_origin_scope(
+                        scope,
+                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+                        |scope| {
+                            let mut compiled = compile_expr(expr, scope, diagnostics);
+                            retype_none_to_declared_option(&mut compiled, cell_type);
+                            compiled
+                        },
+                    )
                 });
 
                 value_cells.push(ValueCellDecl {
@@ -1749,17 +1745,17 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let compiled_expr = match cell_type {
-                    Some(annotation_ty) => {
-                        let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
-                        let origin_env = origin_tables(scope, origin.as_ref(), functions);
-                        let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
-                        let scope = origin_scope.as_ref().unwrap_or(scope);
-                        let mut compiled = compile_expr(&let_decl.value, scope, diagnostics);
-                        // Before the annotation check below: a `none` takes the
-                        // annotated Option type, as it does on a structure let.
-                        retype_none_to_declared_option(&mut compiled, annotation_ty);
-                        compiled
-                    }
+                    Some(annotation_ty) => in_origin_scope(
+                        scope,
+                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+                        |scope| {
+                            let mut compiled = compile_expr(&let_decl.value, scope, diagnostics);
+                            // Before the annotation check below: a `none` takes the
+                            // annotated Option type, as it does on a structure let.
+                            retype_none_to_declared_option(&mut compiled, annotation_ty);
+                            compiled
+                        },
+                    ),
                     None => match pre.take_inferred_let(name) {
                         Some(compiled_expr) => compiled_expr,
                         None => {
@@ -1825,13 +1821,11 @@ pub(super) fn check_phase_inject_defaults(
                 let label = constraint_decl.label.as_deref();
                 let already_has = label.is_some_and(|l| structure_constraint_labels.contains(l));
                 if !already_has {
-                    let compiled_expr = {
-                        let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
-                        let origin_env = origin_tables(scope, origin.as_ref(), functions);
-                        let origin_scope = origin_env.as_ref().map(|env| scope.with_tables(env));
-                        let scope = origin_scope.as_ref().unwrap_or(scope);
-                        compile_expr(&constraint_decl.expr, scope, diagnostics)
-                    };
+                    let compiled_expr = in_origin_scope(
+                        scope,
+                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+                        |scope| compile_expr(&constraint_decl.expr, scope, diagnostics),
+                    );
 
                     let constraint_id = ConstraintNodeId {
                         entity: structure.name.to_string(),
@@ -1879,15 +1873,20 @@ fn trait_origin_enum_table<'t>(
     Some(enum_defs.revealing(home))
 }
 
-/// The env a trait-origin default's code compiles in when it has a narrowed table
-/// ([`trait_origin_enum_table`]): `scope`'s own env reading `origin` and `functions`, for
-/// [`CompilationScope::with_tables`]. `None` keeps `scope`.
-fn origin_tables<'v>(
-    scope: &CompilationScope<'v>,
-    origin: Option<&'v EnumTable<'v>>,
-    functions: &'v [CompiledFunction],
-) -> Option<EnvWithTables<'v>> {
-    origin.map(|origin| EnvWithTables::over(scope.module, origin, functions))
+/// `compile` run on the scope a trait default's code compiles in: `scope` itself, or, when
+/// the default has a narrowed table ([`trait_origin_enum_table`]), `scope` reading `origin`
+/// for its enum table. Only the enum table changes: the derived scope keeps `scope`'s
+/// bindings and its function table.
+fn in_origin_scope<R>(
+    scope: &CompilationScope<'_>,
+    origin: Option<EnumTable<'_>>,
+    compile: impl FnOnce(&CompilationScope<'_>) -> R,
+) -> R {
+    let Some(origin) = origin else {
+        return compile(scope);
+    };
+    let tables = scope.tables_overlay(&origin, scope.module.function_table());
+    compile(&scope.with_tables(&tables))
 }
 
 /// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin

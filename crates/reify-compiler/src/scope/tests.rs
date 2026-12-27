@@ -792,7 +792,7 @@ fn a_scope_with_tables_keeps_its_bindings_and_answers_the_overlays_tables() {
     scope.set_template_registry(&registry);
 
     let table = EnumTable::all_nameable_borrowed(&m.enum_defs);
-    let overlay = EnvWithTables::over(scope.module, &table, &m.functions);
+    let overlay = scope.tables_overlay(&table, &m.functions);
     let derived = scope.with_tables(&overlay);
 
     assert!(
@@ -813,7 +813,8 @@ fn a_scope_with_tables_keeps_its_bindings_and_answers_the_overlays_tables() {
 }
 
 /// An overlay of another env would change the derived scope's bindings, so
-/// debug builds refuse it.
+/// debug builds refuse it. Outside `scope` only another scope's
+/// `tables_overlay` can make one; this test wraps it directly.
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "with_tables: the overlay must be over the scope's own env")]
@@ -821,6 +822,6 @@ fn a_scope_with_tables_over_another_envs_overlay_panics_in_debug_builds() {
     let scope = CompilationScope::unbound("TestEntity");
     let other_path = reify_core::ModulePath::single("other");
     let other = EmptyModuleEnv::at(&other_path);
-    let overlay = EnvWithTables::over(&other, EnumTable::empty(), &[]);
+    let overlay = super::TablesOverlay(EnvWithTables::over(&other, EnumTable::empty(), &[]));
     let _ = scope.with_tables(&overlay);
 }

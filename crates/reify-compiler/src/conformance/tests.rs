@@ -43,8 +43,7 @@ fn conform(
     // The conformer's scope reads the fixture's enums and functions over its env,
     // as `compile_entity`'s does.
     let unbound = CompilationScope::unbound(&structure_def.name);
-    let tables =
-        crate::scope::module_env_view::EnvWithTables::over(unbound.module, enum_defs, functions);
+    let tables = unbound.tables_overlay(enum_defs, functions);
     let mut scope = unbound.with_tables(&tables);
     let mut value_cells: Vec<ValueCellDecl> = vec![];
     let mut constraints: Vec<CompiledConstraint> = vec![];
