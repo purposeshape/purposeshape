@@ -29,9 +29,9 @@ pub fn millimetres<Q: From<Length>>(mm: f64) -> Q {
 
 #[cfg(test)]
 mod tests {
-    use reify_ir::{Length, Value};
+    use reify_ir::{Angle, Length, Value};
 
-    use super::{metres, millimetres};
+    use super::{metres, millimetres, radians};
     use crate::values::mm;
 
     #[test]
@@ -63,5 +63,21 @@ mod tests {
     #[should_panic(expected = "NaN")]
     fn a_fixture_cannot_build_a_non_finite_length() {
         let _: Length = metres(f64::NAN);
+    }
+
+    #[test]
+    fn radians_mints_an_angle_of_those_radians() {
+        assert_eq!(radians::<Angle>(0.1).radians(), 0.1);
+    }
+
+    #[test]
+    fn radians_as_value_is_an_angle_scalar() {
+        assert_eq!(radians::<Value>(0.1), Value::angle(0.1));
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN")]
+    fn a_fixture_cannot_build_a_non_finite_angle() {
+        let _: Angle = radians(f64::NAN);
     }
 }
