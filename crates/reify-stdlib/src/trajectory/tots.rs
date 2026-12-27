@@ -29,7 +29,7 @@ use faer::Mat;
 use super::spline::{BoundaryCondition, CubicSpline, MultiJointSpline};
 use super::simulate::{
     build_rnea_links_for_sample, simulate_trajectory_core,
-    EffectorLocation, EndEffectorTrackData, MechanismModel, ModalModel,
+    EffectorLocation, EndEffectorTrackData, MechanismModel, ModalModel, ParticipationMismatch,
 };
 use crate::dynamics::rnea::inverse_dynamics_open_chain;
 
@@ -405,11 +405,34 @@ pub(crate) struct TotsParams {
 }
 
 /// Aggregated model for TOTS evaluation.
+///
+/// Invariant: every mode of `modal` has one joint-participation entry per DOF
+/// of `mechanism` ([`ModalModel::check_participation`]). The fields are
+/// private, so outside this module [`TotsModel::new`], the validating
+/// constructor, is the only way to build one; `evaluate` treats a violation
+/// as a broken invariant.
 #[derive(Clone)]
 pub(crate) struct TotsModel {
-    pub(crate) mechanism: MechanismModel,
-    pub(crate) modal: ModalModel,
-    pub(crate) effector_locations: Vec<EffectorLocation>,
+    mechanism: MechanismModel,
+    modal: ModalModel,
+    effector_locations: Vec<EffectorLocation>,
+}
+
+impl TotsModel {
+    /// Build a model, refusing a `modal` whose joint participation is not one
+    /// entry per DOF of `mechanism`.
+    pub(crate) fn new(
+        mechanism: MechanismModel,
+        modal: ModalModel,
+        effector_locations: Vec<EffectorLocation>,
+    ) -> Result<Self, ParticipationMismatch> {
+        modal.check_participation(&mechanism)?;
+        Ok(TotsModel {
+            mechanism,
+            modal,
+            effector_locations,
+        })
+    }
 }
 
 // ── Variable vector packing ───────────────────────────────────────────────────
@@ -520,18 +543,31 @@ struct Evaluation {
 /// Evaluate objective and constraint peaks for `params` given `model`.
 ///
 /// Returns `None` if the spline cannot be built.
+///
+/// # Panics
+/// If `model` breaks the [`TotsModel`] joint-participation invariant, which
+/// [`TotsModel::new`], the only constructor outside this module, rules out.
 fn evaluate(params: &TotsParams, model: &TotsModel) -> Option<Evaluation> {
     let spline = build_spline(params)?;
     let n_joints = params.joints.len();
     let t = spline.duration();
 
     // ── Simulate for vibration ────────────────────────────────────────────────
+    // An Err is a broken TotsModel invariant (TotsModel::new checks it), not
+    // an infeasible profile: mapping it to None would read as
+    // ConstraintInfeasible and silently misreport it.
     let track = simulate_trajectory_core(
         &spline,
         &model.mechanism,
         &model.modal,
         &model.effector_locations,
-    );
+    )
+    .unwrap_or_else(|mismatch| {
+        panic!(
+            "TotsModel invariant broken (one joint-participation entry per \
+             mechanism DOF, checked by TotsModel::new): {mismatch}"
+        )
+    });
 
     // ── Vibration peak ────────────────────────────────────────────────────────
     let vib_peak = vibration_peak(&track);
@@ -1186,7 +1222,7 @@ mod tests {
 
     fn unit_modal(freq_hz: f64, zeta: f64) -> ModalModel {
         ModalModel {
-            modes: vec![ModeDesc { freq_hz, zeta, force_projection: vec![1.0] }],
+            modes: vec![ModeDesc { freq_hz, zeta, joint_participation: vec![1.0] }],
         }
     }
 
@@ -1200,6 +1236,44 @@ mod tests {
             modal: unit_modal(freq_hz, zeta),
             effector_locations: unit_effector(),
         }
+    }
+
+    // ── task 12411: the participation invariant is enforced at construction ──
+
+    /// `TotsModel::new` refuses a mode whose participation is not one entry
+    /// per mechanism DOF (the flattened one-node shape `[1, 0, 0]` against the
+    /// one-DOF gantry), naming the mode, its entry count and the DOF count.
+    #[test]
+    fn tots_model_new_refuses_a_participation_not_sized_to_the_dofs() {
+        let modal = ModalModel {
+            modes: vec![ModeDesc {
+                freq_hz: 5.0,
+                zeta: 0.05,
+                joint_participation: vec![1.0, 0.0, 0.0],
+            }],
+        };
+        let err = TotsModel::new(gantry_mechanism(1.0), modal, unit_effector())
+            .err()
+            .expect("a 3-entry participation against 1 DOF must be refused");
+        assert_eq!(
+            err,
+            ParticipationMismatch {
+                mode: 0,
+                entries: 3,
+                dofs: 1
+            }
+        );
+    }
+
+    /// `TotsModel::new` accepts the canonical one-entry participation.
+    #[test]
+    fn tots_model_new_accepts_a_participation_sized_to_the_dofs() {
+        let model = TotsModel::new(
+            gantry_mechanism(1.0),
+            unit_modal(5.0, 0.05),
+            unit_effector(),
+        );
+        assert!(model.is_ok(), "one entry per DOF must be accepted");
     }
 
     fn simple_params(t: f64) -> TotsParams {

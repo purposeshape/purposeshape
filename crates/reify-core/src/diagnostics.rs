@@ -890,6 +890,8 @@ pub enum DiagnosticCode {
     MeshBudgetExceeded,
     /// Error: a user-function call's callee is not in the evaluated function table.
     UnboundCallee,
+    /// Error: a trajectory mode's joint participation does not have one entry per mechanism DOF.
+    ModalParticipationMismatch,
 }
 
 impl DiagnosticCode {

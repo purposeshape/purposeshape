@@ -281,32 +281,50 @@ pub(super) fn profile_duration_value(profile: &Value) -> Value {
     }
 }
 
-/// Flatten a `Mode.shape` (`List<Vector3<Dimensionless>>`) into a flat
-/// `Vec<f64>` of length `3·n_nodes` — each per-node `Value::Vector` / `List`'s
-/// three components read via [`read_scalar_si`]. A non-`List` / malformed shape
-/// yields an empty vector; non-numeric components are skipped.
+/// Flatten a `Mode.shape` (a `List` of per-node `Value::Vector` / `List`s) into
+/// its components in order, each read via [`read_scalar_si`]: the entries of
+/// [`ModeDesc::joint_participation`]. A `modal_analysis` shape has three per
+/// FE node, which no mechanism's DOF count matches until a node↔joint mapping
+/// exists.
+///
+/// An unreadable shape supplies NO participation entries, so the simulator
+/// refuses the mode: a non-`List` shape (`Undef` included), a node that is not
+/// a `Vector` / `List`, or any non-numeric component. Skipping the bad part
+/// instead would shift every later component onto the wrong DOF.
 fn flatten_shape(shape: &Value) -> Vec<f64> {
     let Value::List(nodes) = shape else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(nodes.len() * 3);
     for node in nodes {
-        let comps = match node {
-            Value::Vector(c) | Value::List(c) => c,
-            _ => continue,
+        let (Value::Vector(comps) | Value::List(comps)) = node else {
+            return Vec::new();
         };
-        out.extend(comps.iter().filter_map(read_scalar_si));
+        for comp in comps {
+            let Some(x) = read_scalar_si(comp) else {
+                return Vec::new();
+            };
+            out.push(x);
+        }
     }
     out
 }
 
 /// Marshal a `ModalResult` `Value` into a [`ModalModel`] (PRD §6.2): map each
 /// `Mode` (`frequency` → `freq_hz` (Hz), `damping_ratio` → `zeta`, flattened
-/// `shape` → `force_projection`) to a [`ModeDesc`].
+/// `shape` → `joint_participation`) to a [`ModeDesc`].
+///
+/// The marshal does not check the participation entry count: the simulator
+/// does ([`ModalModel::check_participation`]), against the mechanism it is
+/// given. An absent or unreadable `shape` supplies no entries
+/// ([`flatten_shape`]), so the simulator refuses that mode.
 ///
 /// Degenerate inputs yield an EMPTY [`ModalModel`] (never panics): a
 /// non-`StructureInstance`, a missing / non-`List` `modes` field, or an empty
-/// `modes` list. Individual non-`StructureInstance` mode entries are skipped.
+/// `modes` list. Individual non-`StructureInstance` mode entries are skipped,
+/// so a mode's index in the result (the one a
+/// [`ParticipationMismatch`](super::simulate::ParticipationMismatch) names)
+/// counts the `Mode` instances read, not every entry of the input list.
 /// The θ core handles an empty modal model gracefully (zero vibration), so an
 /// empty result is the right "no modal data" signal rather than a hard error.
 pub(super) fn value_to_modal_model(modal: &Value) -> ModalModel {
@@ -331,7 +349,7 @@ pub(super) fn value_to_modal_model(modal: &Value) -> ModalModel {
             .get(&"damping_ratio".to_string())
             .and_then(read_scalar_si)
             .unwrap_or(0.0);
-        let force_projection = mode
+        let joint_participation = mode
             .fields
             .get(&"shape".to_string())
             .map(flatten_shape)
@@ -339,7 +357,7 @@ pub(super) fn value_to_modal_model(modal: &Value) -> ModalModel {
         out.push(ModeDesc {
             freq_hz,
             zeta,
-            force_projection,
+            joint_participation,
         });
     }
     ModalModel { modes: out }

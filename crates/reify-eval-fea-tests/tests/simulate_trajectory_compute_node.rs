@@ -135,14 +135,12 @@ fn ramp_profile(q0: f64, q1: f64, t_end: f64) -> Value {
     )
 }
 
-/// A per-node shape vector `Value::Vector([Real, Real, Real])` — the modal
-/// `Mode.shape` element shape as the modal eval path emits it.
-fn vec3(c: [f64; 3]) -> Value {
-    Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
-}
-
-/// A `Mode` StructureInstance (frequency Hz; damping_ratio ζ; shape List<Vector3>).
-fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
+/// A `Mode` StructureInstance (frequency Hz; damping_ratio ζ) whose `shape`
+/// is the one-entry joint participation `[[participation]]` — one entry per
+/// DOF of the one-DOF `mech : Real` placeholder. No modal producer emits this
+/// shape: `modal_analysis` emits one `Vector3` per FE node, which the
+/// simulator refuses.
+fn mode(freq_hz: f64, zeta: f64, participation: f64) -> Value {
     struct_instance(
         "Mode",
         vec![
@@ -150,7 +148,7 @@ fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
             ("damping_ratio".to_string(), Value::Real(zeta)),
             (
                 "shape".to_string(),
-                Value::List(shape.iter().map(|&c| vec3(c)).collect()),
+                Value::List(vec![Value::Vector(vec![Value::Real(participation)])]),
             ),
         ],
     )
@@ -171,18 +169,17 @@ fn modal_result(modes: Vec<Value>) -> Value {
 /// - `mech`: a `Real` placeholder (value_to_mechanism_model falls back to a
 ///   single-link unit-mass prismatic-X model — the path θ tests use). Its lone
 ///   DOF is the linear-X axis, so the modal forcing reads τ's X component.
-/// - `modal`: a `ModalResult` with one 10 Hz, ζ=0 mode whose `shape` projects
-///   onto that prismatic-X DOF (`[1, 0, 0]`). `forces_to_forcing_history` dots
-///   the per-DOF τ vector with the flattened shape over their common length
-///   (1 DOF here), so a Z-only shape (`[0, 0, 1]`) would project to zero and
-///   excite NO vibration; aligning the shape with the actuated X axis (mirroring
-///   θ's `force_projection: [1.0]` step-response fixture) yields a plausible
-///   non-zero, `q1`-scaling vibration_offset.
+/// - `modal`: a `ModalResult` with one 10 Hz, ζ=0 mode whose `shape` is a
+///   unit joint participation `[[1.0]]`. The simulator requires one
+///   participation entry per mechanism DOF (one here) and refuses any other
+///   count; the unit entry lets the X-axis joint force drive the mode
+///   (mirroring θ's `joint_participation: [1.0]` step-response fixture), so
+///   the vibration_offset is non-zero and scales with `q1`.
 fn simulate_value_inputs(q1: f64) -> Vec<Value> {
     vec![
         ramp_profile(0.0, q1, 1.0),
         Value::Real(1.0),
-        modal_result(vec![mode(10.0, 0.0, &[[1.0, 0.0, 0.0]])]),
+        modal_result(vec![mode(10.0, 0.0, 1.0)]),
     ]
 }
 
