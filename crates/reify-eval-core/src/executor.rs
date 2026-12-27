@@ -26,13 +26,13 @@ use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::display;
+use crate::dropped_sections::DroppedSections;
 use crate::engine::{EngineUse, OutsideEngine};
 use crate::entry::{self, Entry};
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
 use crate::fingerprint::{self, Fingerprint};
-use crate::dropped_sections::DroppedSections;
 use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
@@ -2323,8 +2323,9 @@ impl Executor {
     /// and that it may join, is joined where nothing is filed or made
     /// (`join_or_miss`), and, if it is owed a poll with no section running,
     /// before a request filed or made there is followed (`follow`; contract
-    /// 10); only with no request and no such run does the lookup miss. At records of what a view-opener's trials rested on it checks
-    /// them (`step_check`). A lookup in a view decides there what its body
+    /// 10); only with no request and no such run does the lookup miss. At
+    /// records of what a view-opener's trials rested on it checks them
+    /// (`step_check`). A lookup in a view decides there what its body
     /// would on opening its first view, which the filing run opened at that
     /// key (`serve::view_read::opens`, contract 6): where nothing it took in
     /// depended on that view's own substitution it defers to its node in

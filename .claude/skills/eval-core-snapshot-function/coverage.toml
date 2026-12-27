@@ -31,7 +31,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
+blob = '74f68165ae3580a7ba11d3b15b3a3b4094b9d2c0'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -130,7 +130,17 @@ charged to no request), `start` (the cheap part noted,
 `unawaited_bodies`; and the counting of the joint definition of bookkeeping
 steps: `evaluate` and `release` count the keeping steps `keep_demand` and
 `release_keeper` return, and `trim` and `keep_store_within_budgets` each entry
-and stored result they look at'''
+and stored result they look at; since #11941 `follow` (before it follows a filed
+or asked request at a key, it joins a run standing there that
+`InProgress::joinable` admits under `waited_for_before_following`, owed a poll
+with no section running, through `join`, which `join_or_miss` calls too: a join
+changes no answer), `unwanted` by `is_turn` (`Confirming::is_turn`: a paused
+walk's entry is unwanted, and `walk_on_snapshot` takes it up when a request
+comes on its snapshot again), the `Cause` of `drop_unawaited_work` and
+`drop_loose_work`, the counting of a section started again in the
+`Ask::Exclusive` arm of `advance`, and `state_fingerprint`, which describes
+`dropped_sections` (judged by
+`fingerprint::where_a_run_was_dropped_at_a_request_s_end_while_its_section_ran_is_in_the_fingerprint`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -168,7 +178,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '386310324be382702c5b2242d2113fd177590439'
+blob = '04e6ffa837c840aaac7a4ac736e8b2e5aa7ef7eb'
 what = '''
 `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
@@ -186,7 +196,9 @@ returns, `has_walk` and `is_deferred` answer `Executor::withheld` and
 demanded path waited on it are kept per snapshot (`confirming/cheap_parts.rs`)
 through `body_started`, `body_set_aside`, `body_ran_to_end`, `came_for` and
 `demand_taken`, `forget` settling a dropped snapshot's, described in the
-fingerprint'''
+fingerprint; since #11941 `is_turn`, the one test of the node whose turn it is,
+from which `current` is derived and which `Executor::is_turn` and
+`Executor::unwanted` ask'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming/cheap_parts.rs'
@@ -460,7 +472,7 @@ the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
+blob = 'bb60eb89c77c90975909f82105d1e7eee93095be'
 what = '''
 `InProgress`: the runs in flight a lookup at a key where nothing is filed
 follows (the request a run made there) or joins (a run standing there), on
@@ -470,11 +482,12 @@ what each describes of itself and what it leaves out by name, judged by the
 soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
 merge ("The fingerprint"); since #12077 the request a run made at a key is a
 read or a section (`key::Next`), described through `Next`, so a lookup follows
-a run's section request and a joiner is released at it'''
+a run's section request and a joiner is released at it; since #11941 `joinable`
+takes the executor's `admit`, which changes nothing described'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '66f97f0504bbc7cf1efd3cfc631c9edb2b10063f'
+blob = '86d0969e5ff8c92a355451993529dd4bf1d93ce1'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
 `results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
@@ -501,7 +514,19 @@ which is an index entry touched), and three counters are new:
 `bodies_dropped_for_want_of_a_demanded_path`, the instant count by kind that R3
 and R4 read (`toy::Work::set_aside`), and `cheap_parts_run_twice` and
 `cheap_parts_nobody_came_for`, which R3's books read once every walk on the
-snapshot has ended (`runs.rs::books_open`)'''
+snapshot has ended (`runs.rs::books_open`); since #11941
+`sections_started_again_after_a_request_ended`, which no walk reads'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/dropped_sections.rs'
+blob = '0687359c497e780adc6fd6560d90b578acb5e60e'
+what = '''
+`impl Fingerprinted for DroppedSections` (since #11941): both its maps
+described, judged by
+`fingerprint::where_a_run_was_dropped_at_a_request_s_end_while_its_section_ran_is_in_the_fingerprint`
+and the soundness test; with the part left out of `Executor::state_fingerprint`
+that test fails ("Shown to fail"); `remember` and `started_again`, which only
+`drop_loose_work` and the `Ask::Exclusive` arm of `advance` call'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/fingerprint.rs'
@@ -702,7 +727,7 @@ fails ("Shown to fail")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
+blob = '758a450545f677fc66b46962518452649fc87dc3'
 what = '''
 `impl Fingerprinted for Task`: what it describes of itself and what it leaves
 out by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`,
@@ -710,7 +735,10 @@ and by the walks, which merge ("The fingerprint"); and
 `task::describe_partials`, read-only, which the fingerprint needs; since #12077
 `Task::ran_section` and `Task::engines`, which change its chain and recording,
 each described where it lives; since #11515 `Task::in_section`, read by
-`Executor::spared_turns`, which changes nothing described'''
+`Executor::spared_turns`, which changes nothing described; since #11941
+`section_asked_at`, described and redundant with `section` and the chain's key
+("The fingerprint"), and `is_owed_poll`, read by `Executor::follow`, which
+changes nothing described'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/unrepeatable.rs'
@@ -739,13 +767,14 @@ merging may skip; since #11515 it also holds the bodies set aside per kind
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/merging.rs'
-blob = '3b16b1b4246f87c19bfe5ddfced56559a2531879'
+blob = '6efbe46f7b4d14b63ddfb2cd55616e8231b0c3cf'
 what = '''
 the test bed: the soundness check, which its dev tests and their release twins
 in `snapshot_function_wider.rs` share; the walks it holds, those of every gate
 test (`gate::WALKS`, `gate_runs::WALKS`), each to its length in `LONGEST`,
 which fails where a walk has no length or a length names no walk; and its
-narrowed walks; a change to it changes what merging may skip'''
+narrowed walks; a change to it changes what merging may skip; since #11941
+`LONGEST` holds the two-shapes budgets walk to 1 move'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/session.rs'

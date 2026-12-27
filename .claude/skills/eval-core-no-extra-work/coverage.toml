@@ -5,20 +5,24 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
+blob = 'bb60eb89c77c90975909f82105d1e7eee93095be'
 what = '''
 `InProgress`: `stands`, `asks`, `ended`, `asked`, `joinable`, `join`, `left`:
 where a run stands, which lookups follow or join it, and when they are
 released; since #12077 a run's section request too (`key::Next`), noted by
 `asks` as a read request is, so a lookup follows it and a joiner is released at
-it'''
+it; since #11941 `joinable` takes an `admit` predicate from the executor and
+finds the least standing run it admits: `join_or_miss` admits every run, the
+join before following in `follow` only one owed a poll with no section running'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
+blob = '74f68165ae3580a7ba11d3b15b3a3b4094b9d2c0'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
-made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
+made, then a standing run; since #11941 a standing run owed a poll with no
+section running is joined before a filed or made request is followed),
+`join_or_miss`, `miss`, `start` (where bodies are
 counted; since #11889 it also says whether the run is recorded for a debug-mode
 re-run, which no walk of this check sets and no counter counts), `found`,
 `step_check`, `reply_to_body`, `release_joined`, `remove_reader`, the
@@ -65,7 +69,18 @@ the cheap part of a walk's entry while it takes no costly step),
 was listed is left running), `start`'s debug assertion that only the entry a
 walk works on starts as a cheap part, `break_rings` (a ring no demanded path
 waits on waits whole, its nodes set aside), and `sync_roots`, which marks no
-turn root'''
+turn root; since #11941 `follow` joins, before it follows a filed or asked
+request at a key, a run standing there that `InProgress::joinable` admits under
+`waited_for_before_following` (owed a poll, no section running), through `join`,
+the one join `join_or_miss` calls too; `unwanted` asks `is_turn`
+(`Confirming::is_turn`), so the entry of a paused walk is unwanted and nothing
+is done for it, in `work`'s `Work::Resolve` skip, `drop_work_if_unwanted` and
+`charge_resolution`; and the `Cause` of a drop (`drop_unawaited_work`,
+`drop_loose_work`): a body withdrawn with its section running where a request's
+end made the drop (`end`, `replace_demand`, `end_exhausted`) is remembered in
+`dropped_sections`, and a section started at a remembered key in the
+`Ask::Exclusive` arm of `advance` is counted as started again, which no rule of
+this check reads'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
@@ -188,7 +203,7 @@ below an answer, at a step its run declared, is a child it declared;
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '66f97f0504bbc7cf1efd3cfc631c9edb2b10063f'
+blob = '86d0969e5ff8c92a355451993529dd4bf1d93ce1'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,
@@ -205,7 +220,21 @@ amendment log); since #11515 `bodies_dropped_for_want_of_a_demanded_path` (the
 instant count by kind R3 and R4 read, `toy::Work::set_aside`),
 `cheap_parts_run_twice` and `cheap_parts_nobody_came_for` (R3's books once
 every walk on a snapshot has ended, `runs.rs::books_open`), and
-`bookkeeping_steps` under the joint definition'''
+`bookkeeping_steps` under the joint definition; since #11941
+`sections_started_again_after_a_request_ended` (`count_section_started_again`),
+which the pins of findings F4, F5 and Q3 read
+(`snapshot_function/started_again.rs`, `sections_started_again.rs`,
+`budgets.rs`) and no rule does'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/dropped_sections.rs'
+blob = '0687359c497e780adc6fd6560d90b578acb5e60e'
+what = '''
+`DroppedSections` (since #11941): for each path, the key the section of the last
+run dropped there at a request's end, while its section ran, was asked at,
+consumed by a section started at that key; what
+`Counters::sections_started_again_after_a_request_ended` counts from, which the
+pins of findings F4, F5 and Q3 read and no rule does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming/cheap_parts.rs'

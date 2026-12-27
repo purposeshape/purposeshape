@@ -91,7 +91,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
+blob = '74f68165ae3580a7ba11d3b15b3a3b4094b9d2c0'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -109,15 +109,18 @@ as at a read request (a miss where its core states no engine), and the
 `ensure` pulls an unconfirmed entry through `pull_unconfirmed`, and
 `break_rings` judges every ring before it acts (a ring no demanded path waits on
 waits whole, its nodes set aside), the level of a ring answered "cycle" given as
-before'''
+before; since #11941 `follow`'s join before following, only past a filed or
+asked request, so a lookup under a view that reaches a record still defers or
+misses as before, and a join gives no answer a level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
+blob = '758a450545f677fc66b46962518452649fc87dc3'
 what = '''
 `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`,
 `finish`; since #12077 `Task::ran_section` (its chain's step, or past its first
-read through a view the engine in its recording), which changes no level'''
+read through a view the engine in its recording), which changes no level; since
+#11941 `begin_section`'s key and `is_owed_poll`, which change no level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
@@ -206,7 +209,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '28eab8f05d2a8cd7caf4439b249d7e49fa0229aa'
+blob = '7bcaf1a76dfe0fa3d6f03e47cd2b3c08888befec'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
 and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
@@ -215,7 +218,8 @@ failure at an unknown, and `part_as`, which answers them before any type check;
 since #12077 the toy kernel's make, which returns the kernel with the outside
 engine `toy.kernel` at version 1; since #11515 the counts of bodies set aside
 per kind and of cheap parts (`Work::set_aside`, `run_twice`, `nobody_came_for`),
-which no trial reads'''
+which no trial reads; since #11941 `two_shapes_of_one_side`, which no trial
+reads'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'

@@ -389,7 +389,12 @@ fn a_paths_budget_that_ends_the_last_request_while_its_snapshot_is_confirmed_lea
     resized.core.run();
     let run = Work::of(&resized.core, &[Shape::ID]).since(&after_the_turn);
     assert_eq!(
-        (run.runs_of(Shape::ID), run.sections, run.resolved, run.lookups),
+        (
+            run.runs_of(Shape::ID),
+            run.sections,
+            run.resolved,
+            run.lookups
+        ),
         (0, 0, 0, 0),
         "(shape bodies, sections, paths resolved, store lookups) in the run to rest after \
          the turn: {run:?}"

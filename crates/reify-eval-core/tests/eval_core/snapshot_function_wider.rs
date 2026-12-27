@@ -226,6 +226,11 @@ fn a_picker_leaving_an_arm_three_reads_over_a_shape_walked_as_a_chain() {
         .walked();
 }
 
+/// Its runs are judged one move short of its longest sessions because
+/// finding F5 fails R6 at its last move: a box dropped at the end of the
+/// request that started it is made again, a known limit of contract 10 by
+/// Leo's ruling of 2026-12-14 on esc-11668-1. The session is pinned and
+/// counted in `snapshot_function::started_again`.
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
@@ -304,6 +309,11 @@ fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
         .walked();
 }
 
+/// Its runs are judged one move short of its longest sessions because
+/// finding F4 fails R2 at its seventh move: one measure asked on two
+/// snapshots alike runs twice, a known limit of contract 10 by Leo's
+/// ruling of 2026-12-14 on esc-11667-1. The session is pinned in
+/// `snapshot_function::started_again`.
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_measure_over_a_shape_walked_as_a_chain() {

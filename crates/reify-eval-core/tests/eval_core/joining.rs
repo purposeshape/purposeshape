@@ -1217,7 +1217,11 @@ fn a_lookup_where_a_request_is_filed_does_not_wait_for_a_run_whose_section_is_ru
         "s's lookup follows the read filed past the section step and finds q's result, \
          without waiting for r's run, whose section is running there"
     );
-    assert_eq!(core.counters().body_runs(ReadSectionRead::ID), 2, "none for s");
+    assert_eq!(
+        core.counters().body_runs(ReadSectionRead::ID),
+        2,
+        "none for s"
+    );
     assert_eq!(core.counters().sections(), 3, "c's, q's and r's");
 
     keeper.open();
