@@ -1,8 +1,8 @@
-//! What `constrained`, `partially_determined` and `undetermined` answer
+//! What `constrained`, `partially_determined`, `undetermined` and `present` answer
 //! (PRD D3, leaf ρ) where no corpus entry says it: `Host` driven over small
 //! sources, each asking `A.k` or the paths it names.
 
-use reify_eval_instances::{AnswerFailure, Host, HostAnswer, MemberKinds, Settings};
+use reify_eval_instances::{AnswerFailure, Host, HostAnswer, MemberKinds, Settings, VerdictAnswer};
 use reify_ir::Value;
 
 use crate::debug_mode::assert_quiet;
@@ -250,5 +250,28 @@ fn partially_determined_and_undetermined_combine_constrained_and_determined() {
             boolean(false),
             boolean(false)
         ]
+    );
+}
+
+/// A `let` bound to `present(...)` is a `Bool`, so a constraint reading it
+/// under `and` has a verdict: satisfied where its other operand holds,
+/// violated where it does not.
+#[test]
+fn a_let_bound_to_present_stands_under_and() {
+    let source = |u: &str| {
+        format!(
+            "structure def Fan {{ param w : Length = 3mm }}\n\
+             structure def A {{ param on : Bool = true  param u : Length = {u}  \
+             sub fan : Fan where on  let pf = present(self.fan)  \
+             constraint u >= 2mm  constraint pf and u <= 9mm }}\n"
+        )
+    };
+    assert_eq!(
+        answers(&source("5mm"), &["A/constraint[1]"]),
+        [HostAnswer::Verdict(VerdictAnswer::Satisfied)]
+    );
+    assert_eq!(
+        answers(&source("10mm"), &["A/constraint[1]"]),
+        [HostAnswer::Verdict(VerdictAnswer::Violated)]
     );
 }
