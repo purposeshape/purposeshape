@@ -1,6 +1,7 @@
 # PRD: Merge-gate riders — lint-phase ordering, run_all content-addressed skip, sweep-gated delta-conditional release pass
 
 **Status:** active (author 2026-07-19). Program: merge-verify-cpu-reduction; release-gate milestone task **5254**.
+**[Amended 2026-12-27, #13132]** The main-tip sweep that rider 3 names as its backstop is gone; §5.4 names the accepted backstops (esc-13097-1).
 **Evidence base:** `docs/notes/merge-verify-cpu-survey-2026-07.md` (12-agent survey, 2026-07-19; all savings figures below are quoted from it, not re-derived). All file:line anchors re-verified against main `fc47d707b3` at author time.
 **Shape:** B + H (verify.sh is the highest-blast-radius script in the repo; every behavior change lands with its contract/doc/drift-guard updates in the SAME diff).
 
@@ -10,7 +11,7 @@ Three ratified riders on the merge gate (operator-approved 2026-07-19; the third
 
 1. **Lint phase ordered before the test phase in the DF merge pipeline** — failure-attribution: lint p/c=60 vs release nextest p/c=21 (survey §Failure attribution); today a lint-only-red merge burns the full ~50-min test phase before the ~4-min lint phase runs.
 2. **run_all content-addressed member skip (merge tier)** — ~117 infra tests (~5–8 min) run on every merge; most are drift guards over verify-pipeline artifacts that did not change since the last green main run.
-3. **Delta-conditional release-pass skip** — the ~17-min release nextest pass (at ~27 gates/day) is skipped when the merge delta's reverse compile closure ∩ release-sensitive set = ∅, **activated only once the background main-tip sweep is demonstrably healthy** (green on cadence + alerting on failure). The coverage claim of this rider is **conditional on the sweep backstop — never absolute**.
+3. **Delta-conditional release-pass skip** — the ~17-min release nextest pass (at ~27 gates/day) is skipped when the merge delta's reverse compile closure ∩ release-sensitive set = ∅, **activated only once the background main-tip sweep is demonstrably healthy** (green on cadence + alerting on failure). The coverage claim of this rider is **conditional on the sweep backstop — never absolute**. **[Amended 2026-12-27, #13132]** The sweep is gone; §5.4 names the accepted backstops (esc-13097-1).
 
 ## 2. Consumers (G1)
 
@@ -65,7 +66,7 @@ State (per-member `{member, green_sha, last_executed_at, merges_since}`) lives a
 
 The **opt-in flag** `REIFY_RUN_ALL_CONTENT_SKIP=1` is set **narrowly on verify.sh's merge-tier run_all plan line** (the `REIFY_AUDIT_NO_COLD_BUILD=1` idiom at `verify.sh:~1575-1605`), **never** ambient `verify_env` — so nested/fixture run_all invocations (`test_run_all.sh`, `test_run_all_ambient_isolation.sh` hostile loop) can never inherit skipping. Both new env vars get rows in `tests/infra/run-all-ambient-vars.manifest` (set-equality guard, task 5152) in the same diff.
 
-`hooks/pre-merge-commit` (manual `land.sh` path) passes no flag ⇒ always full pool. Role=background (main-tip sweep) never skips ⇒ the sweep re-runs the full universe on cadence, a second backstop on top of §4.2(5).
+`hooks/pre-merge-commit` (manual `land.sh` path) passes no flag ⇒ always full pool. Role=background (main-tip sweep) never skips ⇒ the sweep re-runs the full universe on cadence, a second backstop on top of §4.2(5). **[Amended 2026-12-27, #13132]** The sweep is gone (dark-factory task 12492). `role=background`'s remaining caller is dark-factory's review checkpoint, and that role still never content-skips: `tests/infra/run_all_content_skip_lib.sh` skips only for an inbound role of merge.
 
 ### 4.4 INV-5 restated (INV-5′)
 
@@ -87,22 +88,46 @@ When `REIFY_RELEASE_DELTA_SKIP=1` **and** `DF_VERIFY_ROLE=merge`:
 2. Map delta files → crates via the `affected-crates-lib.sh` conventions: any C4 global file (root `Cargo.toml`/`Cargo.lock`, `.cargo/**`, `tree-sitter-reify/**`, toolchain) ⇒ ALL ⇒ run. Any file not attributable to a crate and not classed non-crate (docs/gui-frontend/tests-infra per `_is_noncrate`) ⇒ run (fail-wide, C5).
 3. Reverse compile closure of the changed crates ∩ `release_declared_set` (dynamic read of `scripts/release-sensitive-crates.txt` — membership owned by PRD `merge-gate-compile-cost`, see §8): empty ⇒ **omit the release nextest pass emission** and emit the plan marker **`RELEASE-PASS: skipped (delta-clean)`**; non-empty ⇒ emit as today.
 4. The release **lib prebuild stays unconditionally** (`cargo build --release -p reify-cli`, `verify.sh:1575` — run_all's audit/CLI gate tests consume `target/release/reify`). Only release test-binary build+exec is skipped.
-5. Role=background **never** skips (the sweep IS the backstop); role=task unchanged (release pass only runs under `--profile both` anyway); knob default **off**.
+5. Role=background **never** skips (the sweep IS the backstop; **[Amended 2026-12-27, #13132]** the sweep is gone, background still never skips, and §5.4 names the accepted backstops, esc-13097-1); role=task unchanged (release pass only runs under `--profile both` anyway); knob default **off**.
 6. **Pool containment (ζ activation ruling, esc-5280-6).** The knob is consulted **exactly once** — by the top-level merge verify at plan-build time (`verify.sh:1160-1178`), whose decision is frozen into the PLAN before any plan line executes. When ζ activates the knob via `verify_env` it becomes ambient across the whole merge-gate verify.sh process tree, including the `run_all.sh` infra pool launched as a plan line (`verify.sh:2079`). Pool members that re-assert `DF_VERIFY_ROLE=merge` inline to drive their own hermetic `verify.sh --print-plan` fixtures (e.g. `test_verify_scope.sh` MG-B5, `test_verify_role_prio.sh` C1, and the occt/release/semaphore plan-shape meta-tests) would otherwise inherit the ambient knob and see the release pass wrongly suppressed on a delta-clean fixture — turning the merge gate RED on *every* delta-clean merge. The ruling (chokepoint strip over per-test hardening) is realized by `tests/infra/run_all.sh` exporting `REIFY_RELEASE_DELTA_SKIP=0` for all members at the same seam that already normalizes `DF_VERIFY_ROLE=task` — extending K4's "never ambient in the pool" invariant to this knob. This is the direct counterpart of the identical-shape `DF_VERIFY_ROLE` leak that seam was written for; per-test env-pinning was rejected because it would edit `test_verify_scope.sh` (owned by in-flight task 5166, §8) and leave an open-ended "every future merge-role capture must remember to pin" obligation.
 
 ### 5.2 C2 carve-out (same diff as the verify.sh change)
 
-`docs/prds/verify-scope-contract.md` C2 ("the merge gate never narrows", enforced at `verify.sh:608-616`, guarded by `test_verify_scope.sh:740-870`) gains a **profile-axis carve-out**: on a delta-clean merge, release-profile re-execution is deferred from merge-time to the **main-tip background sweep** (role=background, `--profile both`, running the full release-sensitive set on cadence — landed with task 5210). The carve-out text must state the conditionality explicitly: *a release-only breakage introduced by a delta-clean merge is caught by the sweep at main-tip cadence (hours), not at the gate, and only while the sweep is green-on-cadence and alerting on failure*. The crate-set axis (C1/C2 branch-diff narrowing) is untouched. The in-code comment block at `verify.sh:~1226-1236` ("do not fix this by narrowing the release pass") is amended in the same diff to name this carve-out and its precondition.
+`docs/prds/verify-scope-contract.md` C2 ("the merge gate never narrows", enforced at `verify.sh:608-616`, guarded by `test_verify_scope.sh:740-870`) gains a **profile-axis carve-out**: on a delta-clean merge, release-profile re-execution is deferred from merge-time to the **main-tip background sweep** (role=background, `--profile both`, running the full release-sensitive set on cadence — landed with task 5210). The carve-out text must state the conditionality explicitly: *a release-only breakage introduced by a delta-clean merge is caught by the sweep at main-tip cadence (hours), not at the gate, and only while the sweep is green-on-cadence and alerting on failure*. The crate-set axis (C1/C2 branch-diff narrowing) is untouched. The in-code comment block at `verify.sh:~1226-1236` ("do not fix this by narrowing the release pass") is amended in the same diff to name this carve-out and its precondition. **[Amended 2026-12-27, #13132]** The sweep is gone, so the carve-out text quoted here is superseded; §5.4 names the accepted backstops (esc-13097-1).
 
 New drift guard (new file `tests/infra/test_verify_release_delta_skip.sh` + `run-all-classification.manifest` row, same diff — deliberately NOT edits to `test_verify_scope.sh`, whose MG-B5 region is owned by in-flight task 5166): fixture-injected delta (env override, hermetic — the REIFY_AFFECTED_CRATES_OVERRIDE idiom) asserting: (i) knob off ⇒ pass present (Tests 17/17b preserved); (ii) knob on + delta-clean fixture ⇒ marker present, release nextest line absent, reify-cli release prebuild still present; (iii) knob on + release-sensitive-touching fixture ⇒ pass present, no marker; (iv) knob on + role=background ⇒ pass present; (v) knob on + underivable delta ⇒ pass present. The test manages the knob env explicitly (never inherits ambient).
 
 ### 5.3 Activation precondition (HARD, dependency-edged)
+
+**[Amended 2026-12-27, #13132]** This precondition was met when task 5280 activated the skip, and is now history; the sweep is gone and §5.4 names the accepted backstops (esc-13097-1).
 
 The skip may only activate (yaml `REIFY_RELEASE_DELTA_SKIP=1`) once the background sweep is:
 (a) demonstrably **green on cadence over a trailing window** (runs.db: background-role verifies over ≥7 days at the configured cadence, green), and
 (b) **alerting on failure instead of silently retrying** — today the sweep is wedged retrying `env_transient` forever (DF categorizer bug; survey §DF categorizer). The fix is DF-side and owned by PRD `merge-gate-health.md` W2: **DF 2821** (positive-anchor classifier) + **DF 2831** (ENV_TRANSIENT collateral-shape extension). The activation leaf carries **real `add_dependency` edges** on both — never prose.
 
 The activation leaf's verification protocol re-checks (a)+(b) live before flipping, and observes both G2 signals post-flip (a real delta-clean merge landing with the marker; a release-sensitive-touching merge with the pass present). If (b) turns out not to be fully delivered by 2821+2831 (alerting is downstream of honest classification), the leaf **escalates back to the merge-gate-health seam** rather than activating.
+
+### 5.4 Backstop ruling (esc-13097-1, 2026-12-26)
+
+This section replaces the main-tip sweep wherever §§1–9 name it as rider 3's backstop. Those sentences stay as the design approved on 2026-07-19.
+
+**What changed.**
+
+- 2026-07-19: rider 3 approved as "Include, sweep-gated".
+- 2026-07-24: task 5280 landed the activation, after its §5.3 pre-flight.
+- 2026-09-23: Leo kept the knob at 1 (esc-7423-8), because the sweep was proven live.
+- 2026-11-29: Leo ruled the sweep off for every project (esc-10458-1 ruling 4). dark-factory task 12492 removed its code on 2026-12-26.
+- 2026-12-26: Leo ruled on esc-13097-1 (task #13097) that `REIFY_RELEASE_DELTA_SKIP` stays at `"1"`, with the backstops below in the sweep's place.
+
+**The accepted backstops.**
+
+1. **The next release-sensitive merge.** Every merge whose delta meets `scripts/release-sensitive-crates.txt` (§5.1 item 3) runs the release pass in full, so a wrong list or a wrong skip surfaces at the next such merge.
+2. **dark-factory's periodic review checkpoint** (`review_checkpoint.py::_run_phase1`, `role=background`). Its plan always includes the release-sensitive set: the background row of `scripts/reify_verify/policy.py::ROLE_TABLE` has `release_delta_skip_eligible=False` and `release_selector=RELEASE_SENSITIVE`. The release pass comes after the infra pool and the debug pass, and a run stops at its first failing step, so the set runs only when both are green. Failures land in a review report, not a red-main alarm. The ruling's text gives the cadence as every 5 landings. That is only the `ReviewConfig` class default: dark-factory's `defaults.yaml` sets `review.interval: 40`, and reify's config does not override it. A full review is also due once a day has passed since the last full one and 20 landings have landed since it.
+3. **The sweep-less list Leo accepted for the narrow merge gate** on 2026-12-13 (esc-11729-3; `docs/notes/narrow-merge-gate.md` "Backstops"): later code merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify shadow cold leg and the task-role verify.
+
+**What still holds.** The coverage claim is conditional, never absolute. A release-only breakage from a delta-clean merge is not caught at the gate. §5.3's precondition was met at activation and is now history.
+
+**Measured 2026-12-27**, from the main checkout's `data/verify-logs/verify-runs.jsonl`. From 2026-12-03 to 2026-12-27, 92 `role=merge` test runs on that host ran the release pass green, and they were not all merge gates. 35 gated a merge that was not yet on main (backstop 1), and 32 were main-health probes (backstop 3). The other 25 re-verified a commit already on main: at least 22 of them were dark-factory's drift check, which is not an accepted backstop. The eight review-checkpoint test runs recorded there from 2026-12-10 to 2026-12-26 all failed before the release pass, so backstop 2 did not run the release-sensitive set in that time. Its last run that did was on 2026-12-01. One known cause is a merge landing in the main checkout during the run (dark_factory:11085).
 
 ## 6. Contract section (H)
 
@@ -114,8 +139,8 @@ The activation leaf's verification protocol re-checks (a)+(b) live before flippi
 | K4 | Skip opt-in flag is plan-line-narrow (never ambient verify_env); state path env is ambient-data-only; both rows in `run-all-ambient-vars.manifest` | ambient-isolation set-equality guard (task 5152's test) + task γ diff |
 | K5 | Release skip: role=merge only ∧ knob on ∧ derivable delta ∧ empty closure∩sensitive-set; marker string `RELEASE-PASS: skipped (delta-clean)` is a frozen machine-greppable constant; reify-cli release prebuild unconditional; background never skips | `test_verify_release_delta_skip.sh` (task ε, same diff) |
 | K5′ | Pool containment (§5.1.6, esc-5280-6): the activated `verify_env` knob is stripped for all `run_all.sh` pool members (`export REIFY_RELEASE_DELTA_SKIP=0` beside the `DF_VERIFY_ROLE=task` normalization), so a member that re-asserts role=merge inline never inherits it — K4's "never ambient in the pool" extended to this knob | `test_verify_release_delta_skip.sh` CONTAINMENT block (task ζ) |
-| K6 | C2 profile-axis carve-out documented with explicit sweep-conditionality; crate-set axis untouched | `verify-scope-contract.md` amendment (same diff, task ε) |
-| K7 | Release-skip activation gated on sweep green-on-cadence + alert-on-failure | dependency edges ζ→{ε, dark_factory:2821, dark_factory:2831} + ζ's verification protocol |
+| K6 | C2 profile-axis carve-out documented with explicit sweep-conditionality; crate-set axis untouched (amended: §5.4) | `verify-scope-contract.md` amendment (same diff, task ε) |
+| K7 | Release-skip activation gated on sweep green-on-cadence + alert-on-failure (amended: §5.4) | dependency edges ζ→{ε, dark_factory:2821, dark_factory:2831} + ζ's verification protocol |
 | K8 | Closure reuse: reverse-closure via `_reify_compile_closure` only (no lock-step duplicate) | code review anchor in ε; drift caught by `test_affected_crates_lib.sh` family |
 
 ## 7. Boundary-test sketch (two-way)
