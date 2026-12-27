@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-test_test_programs_build.py — scripts/name-test-programs.py and
-scripts/build-test-programs.py against a real cargo and nextest (task 12926,
-skip-unchanged-tests α1; PRD docs/prds/v0_6/skip-unchanged-tests.md).
+test_test_programs_build.py — scripts/name-test-programs.py,
+scripts/build-test-programs.py and scripts/describe-test-programs.py against a
+real cargo and nextest (tasks 12926 and 12928, skip-unchanged-tests α1 and β1;
+PRD docs/prds/v0_6/skip-unchanged-tests.md).
 
 The gate splits each Rust test pass into naming its programs, building them
 (`cargo nextest list --list-type binaries-only` over the programs' target
@@ -11,16 +12,22 @@ member is the gate-resident proof that the split names, builds and lists
 exactly what one default `cargo nextest list <selection>` does, over a tiny
 offline workspace written to a tempdir:
 
-- alpha: a lib with a test, bin `alpha-bin` with a test, and integration
-  tests `common` and `only_alpha`;
-- beta: a lib, an integration test `common` (alpha's name too), and bin
-  `beta-extra`, which requires the feature `extra`;
+- alpha: a lib with a test that depends on beta, bin `alpha-bin` with a test,
+  integration tests `common` (which embeds beta/data/shared.txt) and
+  `only_alpha`, and the harness unit `harness_topic` with a `mod part;` member;
+- beta: a lib that embeds src/extra.txt under the feature `extra`, an
+  integration test `common` (alpha's name too), bin `beta-extra`, which
+  requires `extra`, and a build script declaring build.rs, data/ and BETA_KNOB;
 - gamma: a lib only, with a dependency on alpha that only Windows builds take.
+
+After a pass is named, built and listed, describe-test-programs.py writes its
+begin and open documents (A8.4); the fixture carries stand-ins for reify's
+launch files, so the documents describe a checkout laid out like reify.
 
 No package has a dependency outside the fixture or one this host's platform
 takes, so it builds offline in seconds in its own CARGO_TARGET_DIR and
-CARGO_HOME. It skips when `cargo nextest` is not on
-PATH. No assertion bounds wall-clock time.
+CARGO_HOME, its target dir inside the workspace as reify's is. It skips when
+`cargo nextest` is not on PATH. No assertion bounds wall-clock time.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_test_programs_build.sh.
@@ -30,6 +37,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,6 +46,12 @@ INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
 NAME_SCRIPT = REPO_ROOT / "scripts" / "name-test-programs.py"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-test-programs.py"
+DESCRIBE_SCRIPT = REPO_ROOT / "scripts" / "describe-test-programs.py"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import harness_layout  # noqa: E402
+
+LAUNCH_FILES = [".cargo/config.toml", ".cargo/run-with-occt.sh", "scripts/lib_native_ld_path.sh"]
+OPEN_ONLY_KEYS = {"path", "tests", "inputs", "input_dirs", "input_env"}
 
 FIXTURE = {
     # No debuginfo and an unoptimised release keep the fixture's compiles cheap; which targets and
@@ -48,18 +62,40 @@ FIXTURE = {
     ),
     "alpha/Cargo.toml": (
         '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        '[dependencies]\nbeta = { path = "../beta" }\n\n'
         '[[bin]]\nname = "alpha-bin"\npath = "src/main.rs"\n'
     ),
-    "alpha/src/lib.rs": "#[test]\nfn alpha_lib() {}\n",
+    "alpha/src/lib.rs": "pub use beta::BETA;\n\n#[test]\nfn alpha_lib() {}\n",
     "alpha/src/main.rs": "fn main() {}\n\n#[test]\nfn alpha_bin() {}\n",
-    "alpha/tests/common.rs": "#[test]\nfn alpha_common() {}\n",
+    # An input embedded from another package: only dep-info names it (A8.4 inputs).
+    "alpha/tests/common.rs": (
+        'const SHARED: &str = include_str!("../../beta/data/shared.txt");\n\n'
+        "#[test]\nfn alpha_common() {\n    assert!(!SHARED.is_empty());\n}\n"
+    ),
     "alpha/tests/only_alpha.rs": "#[test]\nfn only_alpha() {}\n",
+    "alpha/tests/harness_topic/main.rs": "mod part;\n",
+    "alpha/tests/harness_topic/part.rs": "#[test]\nfn harness_part() {}\n",
     "beta/Cargo.toml": (
         '[package]\nname = "beta"\nversion = "0.1.0"\nedition = "2021"\n\n'
         "[features]\nextra = []\n\n"
         '[[bin]]\nname = "beta-extra"\npath = "src/bin/beta-extra.rs"\nrequired-features = ["extra"]\n'
     ),
-    "beta/src/lib.rs": "#[test]\nfn beta_lib() {}\n",
+    "beta/build.rs": (
+        "fn main() {\n"
+        '    println!("cargo:rerun-if-changed=build.rs");\n'
+        '    println!("cargo:rerun-if-changed=data");\n'
+        '    println!("cargo:rerun-if-env-changed=BETA_KNOB");\n'
+        "}\n"
+    ),
+    "beta/data/shared.txt": "shared\n",
+    "beta/data/more/note.txt": "note\n",
+    # Built only with `extra`: one crate, two builds side by side, and only one names this file.
+    "beta/src/extra.txt": "extra\n",
+    "beta/src/lib.rs": (
+        'pub const BETA: &str = "beta";\n\n'
+        '#[cfg(feature = "extra")]\npub const EXTRA: &str = include_str!("extra.txt");\n\n'
+        "#[test]\nfn beta_lib() {}\n"
+    ),
     "beta/src/bin/beta-extra.rs": "fn main() {}\n\n#[test]\nfn beta_extra() {}\n",
     "beta/tests/common.rs": "#[test]\nfn beta_common() {}\n",
     # A dependency only another platform takes: nextest's own cargo metadata, filtered to the build's
@@ -80,14 +116,25 @@ SELECTIONS = {
 
 PACKAGE_FILTERS = {"alpha": "package(alpha)", "beta-extra": "package(beta)"}
 
+# Stand-ins for reify's launch files and native lock, so a document describes a checkout laid out
+# like reify. The config names no static library and sets no runner, so no build or listing changes.
+STAND_INS = {
+    ".cargo/config.toml": "# fixture stand-in for reify's .cargo/config.toml: no static library, no runner\n",
+    ".cargo/run-with-occt.sh": (REPO_ROOT / ".cargo" / "run-with-occt.sh"),
+    "scripts/lib_native_ld_path.sh": (REPO_ROOT / "scripts" / "lib_native_ld_path.sh"),
+    "environment.linux-64.lock": "",
+}
+NEXTEST_CONFIG = '[profile.default]\ndefault-filter = "all()"\n'
+
 
 def fixture_env(root: Path) -> dict[str, str]:
     env = dict(os.environ)
     for name in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_TARGET_DIR", "CARGO_TARGET_DIR"):
         env.pop(name, None)
+    env.pop("BETA_KNOB", None)
     env.update(
         CARGO_HOME=str(root / "cargo-home"),
-        CARGO_TARGET_DIR=str(root / "target"),
+        CARGO_TARGET_DIR=str(root / "ws" / "target"),
         CARGO_NET_OFFLINE="true",
         CARGO_TERM_COLOR="never",
         NEXTEST_HIDE_PROGRESS_BAR="1",
@@ -133,6 +180,14 @@ def setUpModule():
         path = Fixture.workspace / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+    for relative, source in STAND_INS.items():
+        path = Fixture.workspace / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(source, Path):
+            shutil.copy(source, path)
+        else:
+            path.write_text(source, encoding="utf-8")
+    (Fixture.root / "nextest-config.toml").write_text(NEXTEST_CONFIG, encoding="utf-8")
     FixtureWorkspace.cargo(["generate-lockfile", "--offline"])
 
 
@@ -168,6 +223,9 @@ class FixtureWorkspace(unittest.TestCase):
                 ("left_out", "left-out.txt"),
                 ("binaries", "binaries.json"),
                 ("cargo_metadata", "cargo-metadata.json"),
+                ("tests", "tests.json"),
+                ("begin", "begin.json"),
+                ("open", "open.json"),
             )
         }
 
@@ -236,6 +294,34 @@ class FixtureWorkspace(unittest.TestCase):
         self.assertEqual(listing.returncode, 0, listing.stderr)
         return json.loads(listing.stdout)
 
+    def describe_begin(self, files: dict[str, Path], selection: tuple[str, ...], config: Path,
+                       *options: str) -> subprocess.CompletedProcess:
+        return self.run_in_fixture(
+            ["python3", "-I", "-B", str(DESCRIBE_SCRIPT), "begin", "--pass", "debug",
+             "--programs", str(files["programs"]), "--document", str(files["begin"]),
+             "--config-file", str(config), *options, "--", *selection]
+        )
+
+    def describe_open(self, files: dict[str, Path]) -> subprocess.CompletedProcess:
+        return self.run_in_fixture(
+            ["python3", "-I", "-B", str(DESCRIBE_SCRIPT), "open", "--begin", str(files["begin"]),
+             "--binaries-metadata", str(files["binaries"]), "--cargo-metadata", str(files["cargo_metadata"]),
+             "--tests", str(files["tests"]), "--document", str(files["open"])]
+        )
+
+    def described(self, tag: str, selection: tuple[str, ...]) -> tuple[dict[str, Path], dict, dict]:
+        """Name, build and list `selection`'s pass (once), then describe it: (files, begin, open)."""
+        files = self.split(tag, selection)
+        files["tests"].write_text(json.dumps(self.split_listing(files)), encoding="utf-8")
+        began = self.describe_begin(files, selection, self.root / "nextest-config.toml")
+        self.assertEqual(began.returncode, 0, began.stdout + began.stderr)
+        self.assertTrue(files["begin"].is_file(), began.stdout + began.stderr)
+        opened = self.describe_open(files)
+        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+        self.assertTrue(files["open"].is_file(), opened.stdout + opened.stderr)
+        return (files, json.loads(files["begin"].read_text(encoding="utf-8")),
+                json.loads(files["open"].read_text(encoding="utf-8")))
+
     def old_listing(self, selection: tuple[str, ...]) -> dict:
         key = " ".join(selection)
         if key not in Fixture.old_listings:
@@ -289,7 +375,7 @@ class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
         )
         self.assertEqual(
             files["programs"].read_text(encoding="utf-8").splitlines(),
-            ["alpha", "alpha::bin/alpha-bin", "alpha::common", "alpha::only_alpha"],
+            ["alpha", "alpha::bin/alpha-bin", "alpha::common", "alpha::harness_topic", "alpha::only_alpha"],
         )
 
     def test_a_run_whose_filter_matches_nothing_exits_4(self):
@@ -366,6 +452,138 @@ class TestBuildRefusals(FixtureWorkspace):
         outcome = self.name(files, ("--workspace", "--bogus"))
         self.assertEqual(outcome.returncode, 2, outcome.stderr)
         self.assertIn("--bogus", outcome.stderr)
+
+
+def binary_paths(binaries: Path) -> dict[str, str]:
+    """Each binary id's path in a build's binaries metadata."""
+    built = json.loads(binaries.read_text(encoding="utf-8"))["rust-binaries"]
+    return {entry["binary-id"]: entry["binary-path"] for entry in built.values()}
+
+
+def entries(document: dict) -> dict[str, dict]:
+    return {entry["program"]: entry for entry in document["programs"]}
+
+
+class TestDescribeDocuments(FixtureWorkspace):
+    """describe-test-programs.py writes a pass's A8.4 begin and open documents (task 12928)."""
+
+    def test_begin_names_every_program_with_one_selection_and_one_set_of_facts(self):
+        for tag, packages in (("workspace", "workspace"), ("alpha", "alpha")):
+            with self.subTest(selection=tag):
+                files, begin, _ = self.described(tag, SELECTIONS[tag])
+                ids = files["programs"].read_text(encoding="utf-8").splitlines()
+                self.assertEqual((begin["schema"], begin["class"]), ("df.verify-programs/1", "rust"))
+                self.assertEqual(begin["launch"]["files"], LAUNCH_FILES)
+                self.assertEqual([entry["program"] for entry in begin["programs"]], [f"{i}@debug" for i in ids])
+                self.assertEqual(len({entry["selection"] for entry in begin["programs"]}), 1)
+                self.assertEqual(len({json.dumps(entry["facts"], sort_keys=True) for entry in begin["programs"]}), 1)
+                self.assertEqual(begin["programs"][0]["facts"]["packages"], packages)
+                for entry in begin["programs"]:
+                    self.assertFalse(OPEN_ONLY_KEYS & set(entry), entry["program"])
+
+    def test_open_gives_every_built_program_its_path_and_tests(self):
+        files, begin, opened = self.described("workspace", SELECTIONS["workspace"])
+        matched, _ = listed(json.loads(files["tests"].read_text(encoding="utf-8")))
+        self.assertEqual(set(entries(opened)), set(entries(begin)))
+        for name, entry in entries(opened).items():
+            with self.subTest(program=name):
+                binary_id = name.removesuffix("@debug")
+                self.assertFalse(entry["path"].startswith("/"), entry["path"])
+                self.assertTrue((self.workspace / entry["path"]).is_file(), entry["path"])
+                self.assertEqual(set(entry["tests"]), matched[binary_id])
+                self.assertEqual(entry["selection"], entries(begin)[name]["selection"])
+
+    def test_an_embedded_file_of_another_package_is_an_input(self):
+        _, _, opened = self.described("workspace", SELECTIONS["workspace"])
+        common = entries(opened)["alpha::common@debug"]
+        self.assertTrue(
+            {"beta/data/shared.txt", "alpha/tests/common.rs", "alpha/src/lib.rs", "beta/src/lib.rs"}
+            <= set(common["inputs"]),
+            common.get("inputs"),
+        )
+        self.assertTrue({"alpha", "beta"} <= set(common["input_dirs"]), common["input_dirs"])
+
+    def test_a_build_scripts_declarations_are_inputs(self):
+        _, _, opened = self.described("workspace", SELECTIONS["workspace"])
+        for name in ("beta@debug", "beta::common@debug"):
+            with self.subTest(program=name):
+                entry = entries(opened)[name]
+                self.assertTrue(
+                    {"beta/build.rs", "beta/data/shared.txt", "beta/data/more/note.txt"} <= set(entry["inputs"]),
+                    entry.get("inputs"),
+                )
+                self.assertIn("beta/data", entry["input_dirs"])
+                self.assertIn("BETA_KNOB", entry["input_env"])
+                self.assertIsNone(entry["input_env"]["BETA_KNOB"])
+
+    def test_a_harness_unit_carries_the_check_inputs(self):
+        _, _, opened = self.described("workspace", SELECTIONS["workspace"])
+        harness = entries(opened)["alpha::harness_topic@debug"]
+        flat = entries(opened)["alpha::only_alpha@debug"]
+        self.assertIn("alpha/tests/harness_topic/part.rs", harness["inputs"])
+        self.assertTrue(set(harness_layout.DEP_INFO_CHECK_INPUTS) <= set(harness["inputs"]))
+        self.assertFalse(set(harness_layout.DEP_INFO_CHECK_INPUTS) & set(flat["inputs"]))
+
+    def test_each_pass_reads_the_build_of_a_crate_it_linked(self):
+        """The `extra` pass builds beta again, later: a newest-dep-info rule would give its file to both."""
+        workspace, _, _ = self.described("workspace", SELECTIONS["workspace"])
+        _, _, extra = self.described("beta-extra", SELECTIONS["beta-extra"])
+        again = self.describe_open(workspace)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        reread = entries(json.loads(workspace["open"].read_text(encoding="utf-8")))
+        for name in ("beta@debug", "beta::common@debug"):
+            with self.subTest(program=name):
+                self.assertNotIn("beta/src/extra.txt", reread[name]["inputs"])
+                self.assertIn("beta/src/extra.txt", entries(extra)[name]["inputs"])
+
+    def test_a_build_without_any_library_program_builds_every_other_at_the_same_path(self):
+        """PRD open question 1: every library program can be left out together."""
+        full = binary_paths(self.split("workspace", SELECTIONS["workspace"])["binaries"])
+        files = self.files("no-libraries")
+        named = self.name(files, SELECTIONS["workspace"])
+        self.assertEqual(named.returncode, 0, named.stderr)
+        kept = [line for line in files["programs"].read_text(encoding="utf-8").splitlines() if "::" in line]
+        self.assertTrue(kept and len(kept) < len(full), kept)
+        files["programs"].write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        built = self.build(files, SELECTIONS["workspace"])
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        narrowed = binary_paths(files["binaries"])
+        self.assertEqual(set(narrowed), set(kept))
+        self.assertEqual({binary: narrowed[binary] for binary in kept}, {binary: full[binary] for binary in kept})
+
+    def test_a_failed_build_writes_no_open_document(self):
+        source, _, _ = self.described("workspace", SELECTIONS["workspace"])
+        files = self.files("failed-build")
+        for key in ("programs", "begin", "tests", "cargo_metadata"):
+            shutil.copy(source[key], files[key])
+        files["open"].write_text("{}", encoding="utf-8")
+        files["binaries"].unlink(missing_ok=True)
+        outcome = self.describe_open(files)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertFalse(files["open"].exists())
+        lines = (outcome.stdout + outcome.stderr).splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(str(files["binaries"]), lines[0])
+
+    def test_an_unreadable_config_writes_no_begin_document(self):
+        source = self.split("workspace", SELECTIONS["workspace"])
+        files = self.files("no-config")
+        shutil.copy(source["programs"], files["programs"])
+        files["begin"].write_text("{}", encoding="utf-8")
+        missing = self.root / "no-such-nextest-config.toml"
+        outcome = self.describe_begin(files, SELECTIONS["workspace"], missing)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertFalse(files["begin"].exists())
+        lines = (outcome.stdout + outcome.stderr).splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(str(missing), lines[0])
+
+    def test_an_unknown_option_is_a_usage_error(self):
+        files = self.files("usage")
+        outcome = self.run_in_fixture(["python3", "-I", "-B", str(DESCRIBE_SCRIPT), "open", "--bogus", "x"])
+        self.assertEqual(outcome.returncode, 2, outcome.stderr)
+        self.assertIn("--bogus", outcome.stderr)
+        self.assertFalse(files["open"].exists())
 
 
 if __name__ == "__main__":
