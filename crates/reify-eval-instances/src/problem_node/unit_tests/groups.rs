@@ -4,7 +4,7 @@
 //! "present if", fall into one group; an unknown whose presence another
 //! unknown of its own group can affect is marked.
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathStep};
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathStep};
 
 use super::models::{frames, name, root_problem};
 use crate::affect::ProblemRelation;
@@ -260,4 +260,73 @@ fn a_claim_whose_hop_guard_its_group_can_affect_is_marked() {
     let g1 = root_problem(SOURCE, "TopG1").relation;
     assert_eq!(groups(&g1), [vec![claimed]]);
     assert!(g1.groups[0].marked.is_empty(), "{:#?}", g1.groups);
+}
+
+/// A claim's own guard, written on it in the braces, marks it as the guard
+/// of an `auto` written there by name does, on a sub and on a keyed entry:
+/// `u` can affect the guard and shares a constraint with the claim. A guard
+/// that only what is fixed can affect marks neither (leaf ψ₄ #12087).
+#[test]
+fn a_claim_whose_own_guard_its_group_can_affect_is_marked() {
+    let relation = |sub: &str, read: &str, guard: &str| {
+        let source = format!(
+            "structure def LeafD {{ param t : Length = 1mm }}\n\
+             structure def Mid {{ sub leaf : LeafD }}\n\
+             structure def Top {{ param on : Bool = true   let u : Length = auto   \
+             constraint u >= 6mm   {} \
+             constraint {read}.t <= self.u }}\n",
+            sub.replace("GUARD", guard),
+        );
+        root_problem(&source, "Top").relation
+    };
+    let keyed = |hops: &[&str]| {
+        let site = AutoSite::new(
+            AutoAnchor::Member {
+                name: name("ms"),
+                key: Some(PathKey::new("a")),
+            },
+            hops.iter()
+                .map(|hop| AutoSiteSegment::Argument(name(hop)))
+                .collect(),
+        )
+        .expect("a claim's site has a segment per hop and its parameter");
+        UnknownName::below_owner(vec![step_map::auto(&site)])
+    };
+    for (sub, read, claimed) in [
+        (
+            "sub m : LeafD { t = auto where GUARD }",
+            "self.m",
+            argument_auto("m", "t"),
+        ),
+        (
+            "sub m : Mid { leaf.t = auto where GUARD }",
+            "self.m.leaf",
+            claim("m", &["leaf"], "t"),
+        ),
+        (
+            "sub ms : Keyed<LeafD> { \"a\" => { t = auto where GUARD } }",
+            "ms[\"a\"]",
+            keyed(&["t"]),
+        ),
+        (
+            "sub ms : Keyed<Mid> { \"a\" => { leaf.t = auto where GUARD } }",
+            "ms[\"a\"].leaf",
+            keyed(&["leaf", "t"]),
+        ),
+    ] {
+        let decided = relation(sub, read, "self.u > 5mm");
+        assert_eq!(decided.groups.len(), 1, "`{sub}`: {:#?}", decided.groups);
+        assert_eq!(
+            decided.groups[0].marked,
+            std::slice::from_ref(&claimed),
+            "`{sub}`"
+        );
+        let fixed = relation(sub, read, "self.on");
+        assert_eq!(fixed.groups.len(), 1, "`{sub}`: {:#?}", fixed.groups);
+        assert!(
+            fixed.groups[0].marked.is_empty(),
+            "`{sub}`: {:#?}",
+            fixed.groups
+        );
+    }
 }

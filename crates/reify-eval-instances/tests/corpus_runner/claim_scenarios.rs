@@ -3,13 +3,15 @@
 //! auto }`) is the container's unknown, so its writer's `problem` lists it
 //! at its site and no problem below lists an unknown for the parameter it
 //! claims (scenario P2). A claim written on a sub that is declared several
-//! times is not built, as a one-name `auto` there is not.
+//! times is not built, as a one-name `auto` there is not. A claim whose own
+//! guard its group can affect is not built yet, as that `auto` is not.
 
 use reify_core::InstancePath;
-use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt};
+use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt, UnbuiltSolve};
 
 use crate::answer_check::listed_unknowns;
 use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm};
+use crate::planning_scenarios::not_built_yet;
 use crate::scenario_builders::path;
 use crate::solving::{solve_host, solve_kinds};
 
@@ -137,4 +139,69 @@ fn a_plain_value_by_path_on_a_sub_declared_several_times_is_the_chosen_one_s() {
         None,
         &[("TopP.m.leaf.t", HostAnswer::Value(mm(5.0)))],
     );
+}
+
+/// A claim whose own guard an unknown of its group can affect is not built
+/// yet, naming the task that is to build it, as an `auto` written by name
+/// under that guard is, on a sub and on a keyed entry: the solve never
+/// waits on a guard its own answer decides. The same claim under a guard
+/// that is false is no unknown, and `u` is decided without it.
+#[test]
+fn a_claim_whose_own_guard_its_group_decides_is_not_built_yet() {
+    let refused = || not_built_yet(UnbuiltSolve::StructureControlledBySameSolve);
+    // The claim's own cell reads its guard first, which reads `u`.
+    let blocked = || HostAnswer::Failed(AnswerFailure::Blocked);
+    for (sub, read, site) in [
+        (
+            "sub m : LeafD { t = auto where GUARD }",
+            "self.m.t",
+            "Top/auto[m.t]",
+        ),
+        (
+            "sub m : Mid { leaf.t = auto where GUARD }",
+            "self.m.leaf.t",
+            "Top/auto[m.leaf.t]",
+        ),
+        (
+            "sub ms : Keyed<LeafD> { \"a\" => { t = auto where GUARD } }",
+            "ms[\"a\"].t",
+            "Top/auto[ms[\"a\"].t]",
+        ),
+        (
+            "sub ms : Keyed<Mid> { \"a\" => { leaf.t = auto where GUARD } }",
+            "ms[\"a\"].leaf.t",
+            "Top/auto[ms[\"a\"].leaf.t]",
+        ),
+    ] {
+        let source = |guard: &str| {
+            format!(
+                "structure def LeafD {{ param t : Length = 1mm }}\n\
+                 structure def Mid {{ sub leaf : LeafD }}\n\
+                 structure def Top {{ param on : Bool = false  let u : Length = auto  \
+                 constraint u >= 6mm  constraint u <= 9mm  {}  constraint {read} <= self.u }}\n",
+                sub.replace("GUARD", guard),
+            )
+        };
+        let tried = candidates(&[
+            ("Top.u", &[mm(4.0), mm(7.0)]),
+            (site, &[mm(4.0), mm(7.0)]),
+        ]);
+        assert_in_both_orders(
+            &source("self.u > 5mm"),
+            "Top",
+            &solve_kinds(),
+            Some(&tried),
+            &[("Top.u", refused()), (site, blocked())],
+        );
+        assert_in_both_orders(
+            &source("self.on"),
+            "Top",
+            &solve_kinds(),
+            Some(&tried),
+            &[
+                ("Top.u", HostAnswer::Value(mm(7.0))),
+                (site, HostAnswer::Absent),
+            ],
+        );
+    }
 }
