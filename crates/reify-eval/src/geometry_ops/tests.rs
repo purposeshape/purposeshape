@@ -2633,16 +2633,12 @@
     /// `GeometryOp`. Keeps the slot table above the single source of truth for
     /// which names exist, instead of repeating a destructuring `let else` per
     /// primitive.
-    fn beta_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn beta_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
-        // `Sphere.radius` is a typed `Length`; `Value::from` is the one
-        // Length -> Value bridge and yields the same LENGTH Scalar.
-        if let (G::Sphere { radius }, "radius") = (op, slot) {
-            return reify_ir::Value::from(*radius);
-        }
         let found = match (op, slot) {
             (G::Cylinder { radius, .. }, "radius") => Some(radius),
             (G::Cylinder { height, .. }, "height") => Some(height),
+            (G::Sphere { radius }, "radius") => Some(radius),
             (G::Tube { outer_r, .. }, "outer_r") => Some(outer_r),
             (G::Tube { inner_r, .. }, "inner_r") => Some(inner_r),
             (G::Tube { height, .. }, "height") => Some(height),
@@ -2657,9 +2653,7 @@
             (G::Torus { minor_radius, .. }, "minor_radius") => Some(minor_radius),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the 15 remaining primitive LENGTH
@@ -2700,13 +2694,9 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    beta_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value"
+                    beta_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored `Length` must carry the byte-identical SI value"
                 );
                 assert!(
                     diagnostics.is_empty(),

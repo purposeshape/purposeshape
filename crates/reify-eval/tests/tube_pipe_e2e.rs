@@ -59,9 +59,9 @@ fn tube_through_mock_kernel_emits_geometry_op_tube() {
             inner_r,
             height,
         } => {
-            let outer_si = outer_r.as_f64().expect("outer_r should be numeric");
-            let inner_si = inner_r.as_f64().expect("inner_r should be numeric");
-            let height_si = height.as_f64().expect("height should be numeric");
+            let outer_si = outer_r.metres();
+            let inner_si = inner_r.metres();
+            let height_si = height.metres();
             assert!(
                 (outer_si - 0.010).abs() < 1e-9,
                 "Tube outer_r should be 0.010 m (10 mm SI), got {}",

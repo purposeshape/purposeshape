@@ -269,132 +269,6 @@ fn occt_every_length_field_is_gated() {
 
     let cases: Vec<(GeometryOp, &str, &str)> = vec![
         (
-            GeometryOp::Cylinder {
-                    radius: Value::Real(1.0),
-                    height: Value::length(2.0),
-            },
-            "Cylinder",
-            "radius",
-        ),
-        (
-            GeometryOp::Cylinder {
-                    radius: Value::length(1.0),
-                    height: Value::Real(2.0),
-            },
-            "Cylinder",
-            "height",
-        ),
-        (
-            GeometryOp::Tube {
-                    outer_r: Value::Real(2.0),
-                    inner_r: Value::length(1.0),
-                    height: Value::length(3.0),
-            },
-            "Tube",
-            "outer_r",
-        ),
-        (
-            GeometryOp::Tube {
-                    outer_r: Value::length(2.0),
-                    inner_r: Value::Real(1.0),
-                    height: Value::length(3.0),
-            },
-            "Tube",
-            "inner_r",
-        ),
-        (
-            GeometryOp::Tube {
-                    outer_r: Value::length(2.0),
-                    inner_r: Value::length(1.0),
-                    height: Value::Real(3.0),
-            },
-            "Tube",
-            "height",
-        ),
-        (
-            GeometryOp::Cone {
-                    bottom_radius: Value::Real(2.0),
-                    top_radius: Value::length(1.0),
-                    height: Value::length(3.0),
-            },
-            "Cone",
-            "bottom_radius",
-        ),
-        (
-            GeometryOp::Cone {
-                    bottom_radius: Value::length(2.0),
-                    top_radius: Value::Real(1.0),
-                    height: Value::length(3.0),
-            },
-            "Cone",
-            "top_radius",
-        ),
-        (
-            GeometryOp::Cone {
-                    bottom_radius: Value::length(2.0),
-                    top_radius: Value::length(1.0),
-                    height: Value::Real(3.0),
-            },
-            "Cone",
-            "height",
-        ),
-        (
-            GeometryOp::Wedge {
-                    width: Value::Real(2.0),
-                    depth: Value::length(3.0),
-                    height: Value::length(4.0),
-                    top_width: Value::length(1.0),
-            },
-            "Wedge",
-            "width",
-        ),
-        (
-            GeometryOp::Wedge {
-                    width: Value::length(2.0),
-                    depth: Value::Real(3.0),
-                    height: Value::length(4.0),
-                    top_width: Value::length(1.0),
-            },
-            "Wedge",
-            "depth",
-        ),
-        (
-            GeometryOp::Wedge {
-                    width: Value::length(2.0),
-                    depth: Value::length(3.0),
-                    height: Value::Real(4.0),
-                    top_width: Value::length(1.0),
-            },
-            "Wedge",
-            "height",
-        ),
-        (
-            GeometryOp::Wedge {
-                    width: Value::length(2.0),
-                    depth: Value::length(3.0),
-                    height: Value::length(4.0),
-                    top_width: Value::Real(1.0),
-            },
-            "Wedge",
-            "top_width",
-        ),
-        (
-            GeometryOp::Torus {
-                    major_radius: Value::Real(3.0),
-                    minor_radius: Value::length(1.0),
-            },
-            "Torus",
-            "major_radius",
-        ),
-        (
-            GeometryOp::Torus {
-                    major_radius: Value::length(3.0),
-                    minor_radius: Value::Real(1.0),
-            },
-            "Torus",
-            "minor_radius",
-        ),
-        (
             GeometryOp::HalfSpace {
                     nx: Value::Real(0.0),
                     ny: Value::Real(0.0),
@@ -640,9 +514,10 @@ fn occt_every_length_field_is_gated() {
     ];
     assert_eq!(
         cases.len(),
-        40,
+        26,
         "execute()'s LENGTH-semantic (op, field) pairs still read from a `Value`: \
-         the PRD's 44, less Box's three and Sphere's one, which θ₁ types as `Length`"
+         the PRD's 44, less the 18 primitive fields of Box, Sphere, Cylinder, Tube, \
+         Cone, Wedge and Torus, which θ₁ types as `Length`"
     );
 
     for (op, op_kind, field) in cases {

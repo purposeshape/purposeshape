@@ -6,8 +6,7 @@ use reify_core::Diagnostic;
 
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::named::{
-    required_direction_arg, required_length_arg, required_length_point3_arg,
-    required_length_values, required_lengths,
+    required_direction_arg, required_length_arg, required_length_point3_arg, required_lengths,
 };
 
 fn prim_box(
@@ -39,7 +38,7 @@ fn prim_cylinder(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [radius, height] = required_length_values(
+    let [radius, height] = required_lengths(
         ["radius", "height"],
         kind,
         args,
@@ -70,7 +69,7 @@ fn prim_tube(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [outer_r, inner_r, height] = required_length_values(
+    let [outer_r, inner_r, height] = required_lengths(
         ["outer_r", "inner_r", "height"],
         kind,
         args,
@@ -90,7 +89,7 @@ fn prim_cone(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [bottom_radius, top_radius, height] = required_length_values(
+    let [bottom_radius, top_radius, height] = required_lengths(
         ["bottom_radius", "top_radius", "height"],
         kind,
         args,
@@ -110,7 +109,7 @@ fn prim_wedge(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [width, depth, height, top_width] = required_length_values(
+    let [width, depth, height, top_width] = required_lengths(
         ["width", "depth", "height", "top_width"],
         kind,
         args,
@@ -131,7 +130,7 @@ fn prim_torus(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [major_radius, minor_radius] = required_length_values(
+    let [major_radius, minor_radius] = required_lengths(
         ["major_radius", "minor_radius"],
         kind,
         args,

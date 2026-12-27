@@ -156,34 +156,6 @@ fn execute_fillet_zero_radius_returns_error() {
 // --- NaN / Infinity parameter rejection tests (step-9) ---
 
 #[test]
-fn execute_cylinder_nan_radius_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Cylinder {
-        radius: Value::Real(f64::NAN),
-        height: metres(10.0),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for NaN-radius cylinder"),
-    }
-}
-
-#[test]
-fn execute_cylinder_infinity_height_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Cylinder {
-        radius: metres(5.0),
-        height: Value::Real(f64::INFINITY),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for infinity-height cylinder"),
-    }
-}
-
-#[test]
 fn execute_fillet_nan_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel

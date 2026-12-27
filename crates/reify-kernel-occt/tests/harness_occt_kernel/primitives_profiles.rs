@@ -109,25 +109,22 @@ fn torus_minor_ge_major_returns_error() {
 }
 
 #[test]
-fn torus_nonfinite_or_zero_radius_returns_error() {
-    // Zero, negative, NaN, and +Inf radii are each rejected by
-    // validate_positive_finite (which requires `is_finite() && > 0.0`),
-    // before the FFI is reached — for both the major and minor radius.
+fn torus_zero_or_negative_radius_returns_error() {
+    // Zero and negative radii are each rejected by validate_positive_finite
+    // (which requires `is_finite() && > 0.0`), before the FFI is reached —
+    // for both the major and minor radius. A non-finite radius is
+    // unrepresentable as a `Length`, so it has no case here.
     let cases: &[(f64, f64, &str)] = &[
         (0.0, 5.0, "major=0"),
         (20.0, 0.0, "minor=0"),
         (-1.0, 5.0, "major<0"),
         (20.0, -1.0, "minor<0"),
-        (f64::NAN, 5.0, "major=NaN"),
-        (20.0, f64::NAN, "minor=NaN"),
-        (f64::INFINITY, 5.0, "major=+Inf"),
-        (20.0, f64::INFINITY, "minor=+Inf"),
     ];
     for (major, minor, label) in cases {
         let mut kernel = OcctKernel::new();
         let result = kernel.execute(&GeometryOp::Torus {
-            major_radius: Value::Real(*major),
-            minor_radius: Value::Real(*minor),
+            major_radius: metres(*major),
+            minor_radius: metres(*minor),
         });
         match result {
             Err(GeometryError::OperationFailed(_)) => {}
@@ -441,23 +438,6 @@ fn kernel_wedge_zero_depth_returns_error() {
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
         Ok(_) => panic!("expected error for zero depth"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
-}
-
-/// Non-finite height must be rejected.
-#[test]
-fn kernel_wedge_infinite_height_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Wedge {
-        width: metres(0.020),
-        depth: metres(0.010),
-        height: Value::Real(f64::INFINITY),
-        top_width: metres(0.005),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Ok(_) => panic!("expected error for infinite height"),
         Err(other) => panic!("expected OperationFailed, got {:?}", other),
     }
 }

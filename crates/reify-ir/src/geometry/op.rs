@@ -24,7 +24,7 @@ pub enum GeometryOp {
         size_z: Length,
     },
     /// Create a cylinder primitive along Z axis.
-    Cylinder { radius: Value, height: Value },
+    Cylinder { radius: Length, height: Length },
     /// Create a sphere primitive.
     Sphere { radius: Length },
     /// Create a tube (hollow cylinder) along Z axis.
@@ -32,9 +32,9 @@ pub enum GeometryOp {
     /// Composed at the kernel layer as `boolean_cut(make_cylinder(outer_r, h),
     /// make_cylinder(inner_r, h))`. Requires `inner_r < outer_r`.
     Tube {
-        outer_r: Value,
-        inner_r: Value,
-        height: Value,
+        outer_r: Length,
+        inner_r: Length,
+        height: Length,
     },
     /// Create a cone or frustum primitive along Z axis.
     ///
@@ -42,9 +42,9 @@ pub enum GeometryOp {
     /// Setting `top_radius == 0` yields a pointed cone (apex at top).
     /// Requires at least one radius > 0 (both-zero is a degenerate line).
     Cone {
-        bottom_radius: Value,
-        top_radius: Value,
-        height: Value,
+        bottom_radius: Length,
+        top_radius: Length,
+        height: Length,
     },
     /// Create a wedge (trapezoidal prism) with bbox corner at origin.
     ///
@@ -53,10 +53,10 @@ pub enum GeometryOp {
     /// `top_width == 0` is valid (degenerate triangular-prism wedge).
     /// Volume = depth * height * (width + top_width) / 2.
     Wedge {
-        width: Value,
-        depth: Value,
-        height: Value,
-        top_width: Value,
+        width: Length,
+        depth: Length,
+        height: Length,
+        top_width: Length,
     },
     /// Create a torus primitive centered at origin about the Z axis.
     ///
@@ -64,8 +64,8 @@ pub enum GeometryOp {
     /// minor_radius)`. Requires `minor_radius < major_radius` (a
     /// self-intersecting torus is rejected at the kernel boundary).
     Torus {
-        major_radius: Value,
-        minor_radius: Value,
+        major_radius: Length,
+        minor_radius: Length,
     },
     /// Half-space primitive (unbounded solid on one side of a plane).
     ///
