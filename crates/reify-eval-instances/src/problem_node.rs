@@ -62,10 +62,10 @@ use std::sync::Arc;
 use reify_core::{AutoSiteSegment, DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::{
-    CollectionMember, DeclaredType, Member, MemberKind, MemberTable, Source, objective_text,
+    CollectionMember, DeclaredType, Member, MemberKind, MemberTable, objective_text,
 };
 
-use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::argument_unknowns::{self, ArgumentUnknown, WrittenIn};
 use crate::constraint_form::ConstraintForm;
 use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, MEMBER_KINDS, TABLE};
@@ -168,7 +168,6 @@ pub(crate) fn problem_of(
         .chain(braces_table.into_iter().flat_map(|t| &t.reads().unlisted))
         .next()
         .is_some()
-        || writes_claim(table)
     {
         return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
     }
@@ -185,6 +184,9 @@ pub(crate) fn problem_of(
             },
         )?;
     }
+    if lists_claim(&listing.problem) {
+        return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
+    }
     if !listing.problem.unknowns.is_empty() && path_bears_on(table, arguments, braces_table) {
         return Err(InstanceFailure::NotBuilt(Unbuilt::PathArgumentRelation));
     }
@@ -200,25 +202,20 @@ pub(crate) fn problem_of(
     Ok(listing.problem)
 }
 
-/// Whether `table` writes an `auto` by path, a claim (reify-eval-source's
-/// `TableAffects::claims`), which no problem lists yet: a source of the
-/// table at a site of the claim's form, every segment an argument, two or
-/// more.
-fn writes_claim(table: &MemberTable) -> bool {
-    table
-        .affects()
-        .sources
-        .iter()
-        .any(|held| match &held.source {
-            Source::Auto(site) => {
-                site.segments().len() > 1
-                    && site
-                        .segments()
-                        .iter()
-                        .all(|segment| matches!(segment, AutoSiteSegment::Argument(_)))
-            }
-            Source::Member(_) | Source::Handed(_) | Source::Writer(_) => false,
-        })
+/// Whether `problem` lists a claim, an `auto` written by path, whose
+/// relation the instance layer does not follow yet: an unknown at a site
+/// of the claim's form, every segment an argument, two or more.
+fn lists_claim(problem: &Problem) -> bool {
+    problem.unknowns.iter().any(|unknown| match &unknown.at {
+        UnknownAt::Argument(site) => {
+            site.segments().len() > 1
+                && site
+                    .segments()
+                    .iter()
+                    .all(|segment| matches!(segment, AutoSiteSegment::Argument(_)))
+        }
+        UnknownAt::Member(_) => false,
+    })
 }
 
 /// Whether an argument written by path can bear on the relation of an
@@ -275,6 +272,11 @@ impl Listing<'_> {
     /// numbered among the table's own.
     fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
         let unbuilt = name_declarations::unbuilt_names(table, site);
+        let handed = self
+            .arguments
+            .and_then(GivenArguments::written)
+            .filter(|_| !site.in_braces());
+        let written_in = WrittenIn::of(table, handed);
         let mut constraints = 0;
         let mut failure = None;
         each_member(
@@ -283,8 +285,13 @@ impl Listing<'_> {
             &Placement::default(),
             &mut |member, placement| {
                 if failure.is_none()
-                    && let Err(found) =
-                        self.member(member, placement, site, &unbuilt, &mut constraints)
+                    && let Err(found) = self.member(
+                        member,
+                        placement,
+                        (site, &written_in),
+                        &unbuilt,
+                        &mut constraints,
+                    )
                 {
                     failure = Some(found);
                 }
@@ -293,22 +300,30 @@ impl Listing<'_> {
         failure.map_or(Ok(()), Err)
     }
 
-    /// Lists what `member`, written at `site` and `placement`, holds.
-    /// Where it is listed and declares a name of `unbuilt`, whose
-    /// declarations the instance does not build, the problem is refused,
-    /// as the instance answers that name.
+    /// Lists what `member`, written at `site` and `placement` in the table
+    /// `written_in` describes, holds. Where it is listed and declares a
+    /// name of `unbuilt`, whose declarations the instance does not build,
+    /// or writes a claim the instance answers not built, the problem is
+    /// refused, as the instance answers that name or claim.
     fn member(
         &mut self,
         member: &Member,
         placement: &Placement,
-        site: TableSite<'_>,
+        (site, written_in): (TableSite<'_>, &WrittenIn<'_>),
         unbuilt: &[PathName],
         constraints: &mut u64,
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
         let connection = member.connection.as_ref();
         let connector = connection.and_then(|connection| connection.connector.as_ref());
-        let written = argument_unknowns::of_member(member, placement, site);
+        let written = argument_unknowns::of_member(member, placement, site, written_in);
+        if let Some(Err(unbuilt)) = written
+            .iter()
+            .map(|written| &written.hop_guards)
+            .find(|hop_guards| hop_guards.is_err())
+        {
+            return Err(InstanceFailure::NotBuilt(unbuilt.clone()));
+        }
         if let Some(failure) = member
             .port
             .as_ref()
@@ -410,7 +425,7 @@ impl Listing<'_> {
                 | WrittenArgument::NoUnit { guard: None }
                 | WrittenArgument::Handed { guard: None, .. },
             ) => return Ok(()),
-            Some(WrittenArgument::HandedUnknown) => {
+            Some(WrittenArgument::HandedUnknown { .. }) => {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
             }
             Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
@@ -480,9 +495,11 @@ impl Listing<'_> {
 }
 
 /// The unknown `written` is, present under the guards of the member it is
-/// written in or for and its own braces guard.
+/// written in or for, its own braces guard, and, for a claim, each hop's
+/// guard tests, cells of the instances below that declare the hops.
 fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
     let own_guard = written.written_under.clone().map(GuardAt::holding);
+    let hop_guards = written.hop_guards.iter().flatten().cloned();
     ProblemUnknown {
         at: UnknownAt::Argument(written.site.clone()),
         guards: written
@@ -491,6 +508,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .cloned()
             .map(GuardAt::tested)
             .chain(own_guard)
+            .chain(hop_guards)
             .collect(),
         given_under: None,
         placement: written.placement.clone(),

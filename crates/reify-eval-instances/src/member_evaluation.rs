@@ -642,7 +642,7 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
-        Some(WrittenArgument::HandedUnknown) => {
+        Some(WrittenArgument::HandedUnknown { .. }) => {
             Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::Unknown))
         }
         Some(WrittenArgument::Handed {

@@ -10,7 +10,13 @@
 //! present under the guard tests of the member it is written in or for, an
 //! else branch's or a match arm's included, and an argument written in
 //! braces under its own braces guard too, a cell of the instance it is
-//! written for.
+//! written for. An `auto` written by path in a sub's or keyed entry's
+//! braces, a claim (leaf ψ₄, introduced by #12087), is one too, at
+//! `/auto[m.leaf.t]`, present under the guard tests of each hop of its
+//! path as well, which the second output records for the writer's table.
+//! Of several arguments for one target only the one that holds is an
+//! unknown ([`crate::written_arguments::holding`]): the first in one
+//! braces body, and none an argument from further out replaces.
 //!
 //! This is the one enumeration of them: the instance declares a cell for
 //! each, and its problem lists each, so the two agree by construction, as
@@ -19,20 +25,22 @@
 //! ([`crate::name_declarations::unbuilt_names`]) are left out: the instance
 //! answers the name not built, and its problem is refused.
 
-use reify_core::{AutoSite, PathElement, Type};
+use reify_core::{AutoSite, PathElement, PathName, Type};
 use reify_eval_core::Step;
 use reify_eval_source::{
-    Argument, At, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable,
+    Argument, At, ClaimHops, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable,
+    PathArgument,
 };
 
 use crate::auto_sites::AutosAt;
+use crate::failure::Unbuilt;
 use crate::guards::GuardTest;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
-use crate::problem::PlacementAuto;
+use crate::problem::{GuardAt, PlacementAuto};
 use crate::step_map;
 use crate::table_site::TableSite;
-use crate::written_arguments::WrittenFor;
+use crate::written_arguments::{WrittenArguments, WrittenFor, own_argument_holds};
 
 /// An `auto` written as an argument, or as a constructor call's argument.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,6 +53,16 @@ pub(crate) struct ArgumentUnknown {
     /// cell it is written under, a cell of the instance it is written for,
     /// where it has one.
     pub(crate) written_under: Option<Vec<Step>>,
+    /// For a claim, an `auto` written by path (leaf ψ₄, introduced by
+    /// #12087), the guard tests of each hop of its path, outermost hop
+    /// first, each a guard cell of the instance declaring the hop, by its
+    /// steps below the instance that wrote the claim: it is present only
+    /// where each holds, read after `written_under`. None for every other
+    /// unknown. Not built where a hop's name has several declarations
+    /// ([`Unbuilt::SeveralDeclarations`]), or where the second output
+    /// records no claim, its path resolving to no parameter, a compile
+    /// error ([`Unbuilt::Unknown`]).
+    pub(crate) hop_guards: Result<Vec<GuardAt>, Unbuilt>,
     /// For a single sub's placement written `at auto`, how that `auto` is
     /// written; `None` for every other site.
     pub(crate) placement: Option<PlacementAuto>,
@@ -55,12 +73,76 @@ pub(crate) struct ArgumentUnknown {
     pub(crate) value_type: Option<Type>,
 }
 
-/// Each `auto` the members of `table`, written at `site`, write as
-/// arguments, in table order, but those of a name of
-/// [`name_declarations::unbuilt_names`], which the instance answers are not
-/// built, and whose problem it refuses.
-pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<ArgumentUnknown> {
+/// What the unknowns the members of one table write are listed against:
+/// the claims the second output records for the table (reify-eval-source's
+/// `TableAffects::claims`), and the arguments its instance is given, whose
+/// lines say which of its own arguments an argument from further out
+/// replaces; none for a braces table, whose subs are handed no line.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WrittenIn<'a> {
+    claims: &'a [ClaimHops],
+    arguments: Option<&'a WrittenArguments>,
+}
+
+impl<'a> WrittenIn<'a> {
+    /// For `table`, whose instance is given `arguments`.
+    pub(crate) fn of(table: &'a MemberTable, arguments: Option<&'a WrittenArguments>) -> Self {
+        Self {
+            claims: &table.affects().claims,
+            arguments,
+        }
+    }
+
+    /// For each writer of the parameter `parameter` below the subs `below`
+    /// of the sub `sub` from further out than the table, outermost first,
+    /// whether it is guarded.
+    fn outer(&self, sub: &PathName, below: &[PathName], parameter: &PathName) -> Vec<bool> {
+        self.arguments
+            .map(|arguments| arguments.handed_guards(sub, below, parameter))
+            .unwrap_or_default()
+    }
+
+    /// The guard tests of each hop of the claim at `site`, as
+    /// [`ArgumentUnknown::hop_guards`] holds them.
+    fn hop_guards(&self, site: &AutoSite) -> Result<Vec<GuardAt>, Unbuilt> {
+        let claim = self
+            .claims
+            .iter()
+            .find(|claim| claim.site == *site)
+            .ok_or(Unbuilt::Unknown)?;
+        let mut guards = Vec::new();
+        for hop in &claim.hops {
+            let [tests] = hop.declarations.as_slice() else {
+                return Err(Unbuilt::SeveralDeclarations);
+            };
+            let steps = step_map::core_steps(&hop.steps)
+                .expect("a hop's instance is reached by members and keyed elements");
+            guards.extend(tests.iter().map(|test| {
+                GuardAt {
+                    steps: steps
+                        .iter()
+                        .cloned()
+                        .chain([step_map::guard(test.index)])
+                        .collect(),
+                    condition: test.condition.clone(),
+                }
+            }));
+        }
+        Ok(guards)
+    }
+}
+
+/// Each `auto` the members of `table`, written at `site` for an instance
+/// given `arguments`, write as arguments, in table order, but those of a
+/// name of [`name_declarations::unbuilt_names`], which the instance answers
+/// are not built, and whose problem it refuses.
+pub(crate) fn of_table(
+    table: &MemberTable,
+    site: TableSite<'_>,
+    arguments: Option<&WrittenArguments>,
+) -> Vec<ArgumentUnknown> {
     let unbuilt = name_declarations::unbuilt_names(table, site);
+    let written_in = WrittenIn::of(table, arguments);
     let mut unknowns = Vec::new();
     each_member(
         table,
@@ -72,27 +154,33 @@ pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<Argument
                 .as_ref()
                 .is_none_or(|name| !unbuilt.contains(name))
             {
-                unknowns.extend(of_member(member, placement, site));
+                unknowns.extend(of_member(member, placement, site, &written_in));
             }
         },
     );
     unknowns
 }
 
-/// Each `auto` `member`, written at `site` and `placement`, writes as an
-/// argument, as an anchored constructor call's argument, or as a placement:
-/// its own expression's, then a sub's placement and arguments', each of a
-/// keyed collection's entries', or a connector's, in written order.
+/// Each `auto` `member`, written at `site` and `placement` in the table
+/// `written_in` describes, writes as an argument, as an anchored
+/// constructor call's argument, or as a placement: its own expression's,
+/// then a sub's placement and arguments', by name then by path, each of a
+/// keyed collection's entries', or a connector's, in written order. An
+/// argument written `auto` is listed only where it holds for its target
+/// ([`own_argument_holds`]): the cell of what it is written for reads by
+/// that rule, so no unknown is listed that no cell reads.
 pub(crate) fn of_member(
     member: &Member,
     placement: &Placement,
     site: TableSite<'_>,
+    written_in: &WrittenIn<'_>,
 ) -> Vec<ArgumentUnknown> {
     let guards = placement.under(site, member.guard);
     let unknown = |site: AutoSite, written_under: Option<Vec<Step>>| ArgumentUnknown {
         site,
         guards: guards.clone(),
         written_under,
+        hop_guards: Ok(Vec::new()),
         placement: None,
         value_type: None,
     };
@@ -100,18 +188,33 @@ pub(crate) fn of_member(
         value_type: auto.parameter_type.clone(),
         ..unknown(site, None)
     };
-    let written = |written_for: WrittenFor, at: Vec<Step>, arguments: &[Argument]| {
+    let under = |at: &[Step], argument: &Argument| {
+        argument.guard.map(|guard| {
+            let braces_guard = step_map::braces_guard(guard.index);
+            at.iter().cloned().chain([braces_guard]).collect()
+        })
+    };
+    // The arguments written for one member: `outer` gives, for an
+    // argument's path below the member and its parameter, whether each
+    // writer of that target from further out is guarded.
+    let written = |written_for: WrittenFor,
+                   at: Vec<Step>,
+                   arguments: &[Argument],
+                   paths: &[PathArgument],
+                   outer: &dyn Fn(&[PathName], &PathName) -> Vec<bool>| {
         let mut found = Vec::new();
         for argument in arguments {
             let autos_at = written_for.autos_at(&argument.parameter);
-            if argument.unknown {
-                let under = argument.guard.map(|guard| {
-                    let braces_guard = step_map::braces_guard(guard.index);
-                    at.iter().cloned().chain([braces_guard]).collect()
-                });
+            let own: Vec<&Argument> = arguments
+                .iter()
+                .filter(|written| written.parameter == argument.parameter)
+                .collect();
+            if argument.unknown
+                && own_argument_holds(&outer(&[], &argument.parameter), &own, argument)
+            {
                 found.extend(autos_at.whole_argument().map(|whole| ArgumentUnknown {
                     value_type: argument.parameter_type.clone(),
-                    ..unknown(whole, under)
+                    ..unknown(whole, under(&at, argument))
                 }));
             }
             found.extend(
@@ -121,8 +224,28 @@ pub(crate) fn of_member(
                     .map(|auto| constructor_auto(autos_at.site(auto), auto)),
             );
         }
+        for path in paths.iter().filter(|path| path.argument.unknown) {
+            let argument = &path.argument;
+            let own: Vec<&Argument> = paths
+                .iter()
+                .filter(|written| {
+                    written.through == path.through
+                        && written.argument.parameter == argument.parameter
+                })
+                .map(|written| &written.argument)
+                .collect();
+            if own_argument_holds(&outer(&path.through, &argument.parameter), &own, argument) {
+                let claim = written_for.path_site(&path.through, &argument.parameter);
+                found.push(ArgumentUnknown {
+                    hop_guards: written_in.hop_guards(&claim),
+                    value_type: argument.parameter_type.clone(),
+                    ..unknown(claim, under(&at, argument))
+                });
+            }
+        }
         found
     };
+    let handed_none = |_: &[PathName], _: &PathName| Vec::new();
     if let Some(connection) = &member.connection {
         return connection
             .connector
@@ -132,6 +255,8 @@ pub(crate) fn of_member(
                     WrittenFor::connector(connection.index),
                     vec![site.connect_step(connection.index)],
                     &connector.arguments,
+                    &[],
+                    &handed_none,
                 )
             })
             .collect();
@@ -161,6 +286,8 @@ pub(crate) fn of_member(
             WrittenFor::member(name.clone(), None),
             vec![at],
             &member.arguments,
+            &member.path_arguments,
+            &|below, parameter| written_in.outer(name, below, parameter),
         )),
         (MemberKind::Collection, Some(CollectionMember::Keyed(entries))) => {
             for entry in entries {
@@ -169,6 +296,8 @@ pub(crate) fn of_member(
                     WrittenFor::member(name.clone(), Some(entry.key.clone())),
                     vec![at.clone(), element],
                     &entry.arguments,
+                    &entry.path_arguments,
+                    &handed_none,
                 ));
             }
         }
@@ -414,7 +543,10 @@ mod tests {
         let guarded = only_claim(&definitions, "TopGuarded");
         assert_eq!(
             guarded.written_under,
-            Some(vec![step_map::member(&name("m")), step_map::braces_guard(0)])
+            Some(vec![
+                step_map::member(&name("m")),
+                step_map::braces_guard(0)
+            ])
         );
         assert_eq!(guarded.hop_guards, Ok(vec![hop_guard(&["m"], 0)]));
 

@@ -561,7 +561,11 @@ impl Declared {
     /// What `table`, written where `scope` says, declares.
     fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
         let members = declared_members(table, member_kinds, scope);
-        let autos = argument_unknowns::of_table(table, scope.site);
+        let autos = argument_unknowns::of_table(
+            table,
+            scope.site,
+            scope.arguments.and_then(GivenArguments::written),
+        );
         Declared {
             writes_unknown_or_objective: writes_unknown_or_objective(
                 table,
@@ -587,7 +591,10 @@ impl Declared {
     /// it there, and the summary counts it where it fails.
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
-        let declaration = declarations::unknown(place, auto.written_under.as_deref());
+        let declaration = match &auto.hop_guards {
+            Ok(_) => declarations::unknown(place, auto.written_under.as_deref()),
+            Err(unbuilt) => declarations::unsupplied(&InstanceFailure::NotBuilt(unbuilt.clone())),
+        };
         Some(declarations::under_choice(
             declaration,
             std::slice::from_ref(&auto.guards),

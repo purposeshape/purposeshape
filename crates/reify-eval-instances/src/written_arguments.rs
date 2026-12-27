@@ -15,6 +15,12 @@
 //! ([`crate::handed_arguments`], leaf ψ₃ #12085). A parameter reads the
 //! argument written furthest out: a handed line's, outermost first, before
 //! its declarer's own ([`WrittenArguments::for_parameter`]).
+//!
+//! One rule says which argument holds for a target, a parameter written by
+//! name or by path ([`holding`]): the cell reads by it, and the enumeration
+//! of the unknowns arguments write lists only an `auto` that holds
+//! ([`own_argument_holds`]; leaf ψ₄, introduced by #12087), so no unknown
+//! is listed that no cell reads.
 
 use std::hash::{Hash, Hasher};
 
@@ -66,9 +72,21 @@ impl WrittenFor {
 
     /// The site of the unknown an `auto` written here for `parameter` is.
     pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
-        self.autos_at(parameter)
+        self.path_site(&[], parameter)
+    }
+
+    /// The site of the unknown an `auto` written here by the path
+    /// `through` for `parameter` is, a claim: the anchor, one argument per
+    /// hop, then the parameter (`auto[m.leaf.t]`).
+    pub(crate) fn path_site(&self, through: &[PathName], parameter: &PathName) -> AutoSite {
+        AutosAt::of_path(&self.anchor, through, parameter)
             .whole_argument()
             .expect("an argument's own site")
+    }
+
+    /// What is written for: the anchor of the unknowns written here.
+    pub(crate) fn anchor(&self) -> &AutoAnchor {
+        &self.anchor
     }
 
     /// Where the unknowns the argument for `parameter` written here writes
@@ -114,17 +132,70 @@ pub(crate) enum WrittenArgument {
         unit: UnitId,
         guard: Option<Guard>,
     },
-    /// An argument written `auto` handed down by path: an unknown of its
-    /// writer that no instance declares a cell for yet
-    /// ([`crate::failure::Unbuilt::Unknown`], #12087).
-    HandedUnknown,
+    /// An argument written `auto` handed down by path on the line `line` of
+    /// the instance, a claim: an unknown of the line's writer at `site`
+    /// (leaf ψ₄, introduced by #12087); under the braces guard `guard` of
+    /// the instance the line's braces are written on, where it has one,
+    /// which has a unit.
+    HandedUnknown {
+        line: usize,
+        site: AutoSite,
+        guard: Option<Guard>,
+    },
 }
 
 /// One writer of a parameter: an argument handed down on the line at its
-/// index, or written by the declarer.
+/// index, with its claim's site where it is written `auto`, or written by
+/// the declarer.
 struct Writing<'a> {
     line: Option<usize>,
     argument: &'a Argument,
+    site: Option<&'a AutoSite>,
+}
+
+/// What holds among the writers of one target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// The first, outermost first, then in written order.
+    First,
+    /// None: there are several, and one or more is guarded, which no rule
+    /// yet chooses among ([`crate::failure::Unbuilt::SeveralGuardedArguments`]).
+    SeveralGuarded,
+}
+
+/// What holds among the writers of one target, a parameter by name or by
+/// path, `guarded` saying for each, outermost first and then in written
+/// order, whether it is written under a braces guard: the first ("the
+/// outermost line holds", ruled 2026-12-15; of two unguarded arguments in
+/// one braces body the first, decision D19 of docs/prds/solve-on-the-core.md,
+/// specification 4.9), unless there are several and any is guarded; none
+/// where nothing is written.
+pub(crate) fn holding(guarded: &[bool]) -> Option<Holding> {
+    match guarded {
+        [] => None,
+        [_] => Some(Holding::First),
+        several if several.iter().any(|guarded| *guarded) => Some(Holding::SeveralGuarded),
+        _ => Some(Holding::First),
+    }
+}
+
+/// Whether `argument`, one of `own`, the arguments a declarer wrote for
+/// one target in one braces body or call in written order, holds for that
+/// target ([`holding`]), `outer` saying for each writer of it from further
+/// out, outermost first, whether it is guarded
+/// ([`WrittenArguments::handed_guards`]): only where none is, it is the
+/// first of `own`, and that holds.
+pub(crate) fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
+    let guarded: Vec<bool> = outer
+        .iter()
+        .copied()
+        .chain(own.iter().map(|written| written.guard.is_some()))
+        .collect();
+    outer.is_empty()
+        && own
+            .first()
+            .is_some_and(|first| std::ptr::eq(*first, argument))
+        && holding(&guarded) == Some(Holding::First)
 }
 
 impl WrittenArguments {
@@ -136,12 +207,14 @@ impl WrittenArguments {
         arguments: Vec<Argument>,
         paths: Vec<PathArgument>,
     ) -> Self {
+        let path_auto = paths.iter().any(|path| path.argument.unknown);
         Self {
             writer,
-            written_for: arguments
-                .iter()
-                .any(|argument| argument.unknown || !argument.constructor_autos.is_empty())
-                .then_some(written_for),
+            written_for: (path_auto
+                || arguments
+                    .iter()
+                    .any(|argument| argument.unknown || !argument.constructor_autos.is_empty()))
+            .then_some(written_for),
             arguments,
             paths,
             handed: Vec::new(),
@@ -166,7 +239,31 @@ impl WrittenArguments {
     /// receives, outermost first, each with where its bindings come from
     /// ([`handed_arguments::handed_to`]).
     pub(crate) fn handed_to(&self, sub: &PathName) -> Vec<(HandedLine, LineFrom)> {
-        handed_arguments::handed_to(sub, &self.handed, &self.writer, &self.paths)
+        handed_arguments::handed_to(
+            sub,
+            &self.handed,
+            &self.writer,
+            self.written_for.as_ref().map(WrittenFor::anchor),
+            &self.paths,
+        )
+    }
+
+    /// For each argument the lines the sub `sub` of the instance given these
+    /// receives write for `parameter` below its subs `below` (by name where
+    /// `below` is empty), outermost first, whether it is guarded: the
+    /// writers of that target from further out than `sub`'s declarer.
+    pub(crate) fn handed_guards(
+        &self,
+        sub: &PathName,
+        below: &[PathName],
+        parameter: &PathName,
+    ) -> Vec<bool> {
+        self.handed_to(sub)
+            .iter()
+            .flat_map(|(line, _)| line.arguments())
+            .filter(|handed| handed.below == below && handed.argument.parameter == *parameter)
+            .map(|handed| handed.argument.guard.is_some())
+            .collect()
     }
 
     /// The site of the unknown an `auto` written for `parameter` is: of
@@ -227,6 +324,7 @@ impl WrittenArguments {
                     .map(move |argument| Writing {
                         line: Some(line),
                         argument: &argument.argument,
+                        site: argument.site.as_ref(),
                     })
             })
             .collect()
@@ -240,6 +338,7 @@ impl WrittenArguments {
             .map(|argument| Writing {
                 line: None,
                 argument,
+                site: None,
             })
     }
 
@@ -267,24 +366,28 @@ impl WrittenArguments {
     /// What `written`, the writers of one parameter outermost first, give
     /// it ([`WrittenArguments::for_parameter`]).
     fn chosen(&self, written: Vec<Writing<'_>>) -> Option<WrittenArgument> {
+        let guarded: Vec<bool> = written
+            .iter()
+            .map(|writing| writing.argument.guard.is_some())
+            .collect();
+        if holding(&guarded)? == Holding::SeveralGuarded {
+            return Some(WrittenArgument::SeveralGuarded);
+        }
         let Writing {
             line,
             argument: first,
+            site,
         } = written.first()?;
-        if written.len() > 1
-            && written
-                .iter()
-                .any(|writing| writing.argument.guard.is_some())
-        {
-            return Some(WrittenArgument::SeveralGuarded);
-        }
         let guard = first.guard;
         if guard.is_some_and(|guard| guard.unit.is_none()) {
             return Some(WrittenArgument::NoUnit { guard });
         }
         if let Some(line) = *line {
             if first.unknown {
-                return Some(WrittenArgument::HandedUnknown);
+                let site = (*site)
+                    .expect("a line keeps the site of an argument written `auto`")
+                    .clone();
+                return Some(WrittenArgument::HandedUnknown { line, site, guard });
             }
             return Some(match first.unit {
                 Some(unit) => WrittenArgument::Handed {
