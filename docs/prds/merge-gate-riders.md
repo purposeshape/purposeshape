@@ -127,7 +127,7 @@ This section replaces the main-tip sweep wherever §§1–9 name it as rider 3's
 
 **What still holds.** The coverage claim is conditional, never absolute. A release-only breakage from a delta-clean merge is not caught at the gate. §5.3's precondition was met at activation and is now history.
 
-**Measured 2026-12-27**, from the main checkout's `data/verify-logs/verify-runs.jsonl`. From 2026-12-03 to 2026-12-27, 92 merge test runs on that host ran the release pass green (backstop 1). The eight review-checkpoint test runs recorded there from 2026-12-10 to 2026-12-26 all failed before the release pass, so backstop 2 did not run the release-sensitive set in that time. Its last run that did was on 2026-12-01. One known cause is a merge landing in the main checkout during the run (dark_factory:11085).
+**Measured 2026-12-27**, from the main checkout's `data/verify-logs/verify-runs.jsonl`. From 2026-12-03 to 2026-12-27, 92 `role=merge` test runs on that host ran the release pass green, and they were not all merge gates. 35 gated a merge that was not yet on main (backstop 1), and 32 were main-health probes (backstop 3). The other 25 re-verified a commit already on main: at least 22 of them were dark-factory's drift check, which is not an accepted backstop. The eight review-checkpoint test runs recorded there from 2026-12-10 to 2026-12-26 all failed before the release pass, so backstop 2 did not run the release-sensitive set in that time. Its last run that did was on 2026-12-01. One known cause is a merge landing in the main checkout during the run (dark_factory:11085).
 
 ## 6. Contract section (H)
 
