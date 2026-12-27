@@ -273,7 +273,7 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
         OwnDefinitions::none(&ctx.module).with_enums(&ctx.enum_defs),
         prelude,
     );
-    ctx.resolution_enums = env.resolution_enums().clone();
+    ctx.resolution_enums = env.into_resolution_enums();
 }
 
 /// The enum shadow of this module's compile. It holds two sets drawn from ONE

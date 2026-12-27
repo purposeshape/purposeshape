@@ -876,6 +876,34 @@ fn module_env_view_enum_table_is_the_compiles_resolution_enums() {
     assert_eq!(shade.module, f.parts.path, "parts' Shade shadows std.lo's");
 }
 
+/// Moving the enum table out of an env gives the table the env answers,
+/// whether the env memoised it first or not.
+#[test]
+fn into_resolution_enums_moves_out_the_envs_table() {
+    let f = Fixture::new();
+    let read_first = f.main_env();
+    let all = enum_names(read_first.resolution_enums().all_including_hidden());
+    let nameable = nameable_names(read_first.resolution_enums());
+    assert!(
+        all.contains(&"Secret".to_owned()) && !nameable.contains(&"Secret".to_owned()),
+        "NON-VACUITY: the table hides parts' non-pub Secret"
+    );
+
+    for (env, memoised) in [(read_first, true), (f.main_env(), false)] {
+        let table = env.into_resolution_enums();
+        assert_eq!(
+            enum_names(table.all_including_hidden()),
+            all,
+            "memoised first: {memoised}"
+        );
+        assert_eq!(
+            nameable_names(&table),
+            nameable,
+            "memoised first: {memoised}"
+        );
+    }
+}
+
 /// A function's resolution key and the module that defines it.
 fn function_keys(
     functions: &[CompiledFunction],

@@ -589,15 +589,29 @@ impl<'a> ModuleEnv<'a> {
     /// bound names the module may not name hidden. It is the table
     /// `enums_phase::bind_resolution_enums` installs for the module's compile,
     /// and the scope seam's [`ModuleEnvView::enum_table`]; it owns its enums,
-    /// so a compile can keep a copy past this env.
+    /// so a compile can keep it past this env ([`Self::into_resolution_enums`]).
     pub(crate) fn resolution_enums(&self) -> &EnumTable<'static> {
-        self.enum_table.get_or_init(|| {
-            let enums = self.enums();
-            EnumTable::new(
-                enums.bound().winners().cloned().collect(),
-                enums.hidden().clone(),
-            )
-        })
+        self.enum_table
+            .get_or_init(|| self.build_resolution_enums())
+    }
+
+    /// [`Self::resolution_enums`], moved out of the env rather than copied,
+    /// for a compile that keeps the table past the env
+    /// (`enums_phase::bind_resolution_enums`).
+    pub(crate) fn into_resolution_enums(mut self) -> EnumTable<'static> {
+        match self.enum_table.take() {
+            Some(table) => table,
+            None => self.build_resolution_enums(),
+        }
+    }
+
+    /// The table [`Self::resolution_enums`] memoises.
+    fn build_resolution_enums(&self) -> EnumTable<'static> {
+        let enums = self.enums();
+        EnumTable::new(
+            enums.bound().winners().cloned().collect(),
+            enums.hidden().clone(),
+        )
     }
 
     /// What each type name of the module binds.
