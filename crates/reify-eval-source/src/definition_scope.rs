@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reify_compiler::{
     CompilationScope, CompiledField, CompiledFunction, CompiledModule, CompiledPort, EnumTable,
     GuardedDeclGroup, ModuleEnvView, ModuleEnvs, ModuleProvider, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, source_unit_cell_type,
 };
 use reify_core::{DefinitionName, ModulePath, SourceSpan, Type};
 
@@ -510,7 +510,7 @@ pub(crate) fn template_cell_type<'t>(
         .chain(template.ports.iter().flat_map(|port| &port.members));
     cells
         .filter(|cell| cell.id.member == name)
-        .map(|cell| &cell.cell_type)
+        .map(source_unit_cell_type)
         .next()
         .or_else(|| {
             template
@@ -566,9 +566,11 @@ fn scope_over<'u>(
     scope.set_unit_registry(names.units);
     for member in registered(own) {
         match member {
-            Registered::Cell(cell) => scope.register(&cell.id.member, cell.cell_type.clone()),
+            Registered::Cell(cell) => {
+                scope.register(&cell.id.member, source_unit_cell_type(cell).clone());
+            }
             Registered::GuardedCell(cell) => {
-                scope.register_if_absent(&cell.id.member, cell.cell_type.clone());
+                scope.register_if_absent(&cell.id.member, source_unit_cell_type(cell).clone());
             }
             Registered::Sub(sub) => {
                 let key = sub_keys.get(&(sub.span, sub.name.clone()));
@@ -640,7 +642,7 @@ fn member_types(child: &TopologyTemplate) -> BTreeMap<String, Type> {
         .value_cells
         .iter()
         .filter(|c| !c.id.member.starts_with("__"))
-        .map(|c| (c.id.member.clone(), c.cell_type.clone()))
+        .map(|c| (c.id.member.clone(), source_unit_cell_type(c).clone()))
         .collect()
 }
 

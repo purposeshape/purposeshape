@@ -28,7 +28,9 @@ use std::collections::HashSet;
 use reify_core::{
     Diagnostic, DiagnosticCode, DiagnosticLabel, FIELD_ENTITY_PREFIX, SourceSpan, Type,
 };
-use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, ReflectiveQueryKind, Value};
+use reify_ir::{
+    CompiledExpr, CompiledExprKind, CompiledFunction, MemberKey, ReflectiveQueryKind, Value,
+};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
 use crate::expr::is_declared_param;
@@ -41,7 +43,7 @@ use crate::source_unit::{ElementBinder, ElementStanding, SourceUnitNames, Source
 use crate::source_unit_tables::{
     MissingMember, ReferenceRead, ReferenceRoot, SourceStep, StructuralQuery,
 };
-use crate::types::{GuardedDeclGroup, TopologyTemplate};
+use crate::types::{GuardedDeclGroup, TopologyTemplate, ValueCellDecl, ValueCellKind};
 
 /// Why the source-unit mode does not compile an expression as a path.
 pub(crate) enum NotAPath {
@@ -120,6 +122,32 @@ pub(crate) fn compile_member_path(
     }
 }
 
+/// The name of the presence test, `present(<path>)`.
+pub(crate) const PRESENCE_TEST: &str = "present";
+
+/// The type of a `let` bound to the presence test.
+static PRESENCE_TEST_TYPE: Type = Type::Bool;
+
+/// The type a source unit reads for the existing compile's cell `cell`: its
+/// `cell_type`, except that a `let` whose value is the presence test is a
+/// `Bool` (spec 9.4). The existing compile does not know the test and types
+/// it as its argument, which instances-on-the-core D5 keeps until the switch.
+pub fn source_unit_cell_type(cell: &ValueCellDecl) -> &Type {
+    let is_presence_test = cell.kind == ValueCellKind::Let
+        && cell.default_expr.as_ref().is_some_and(|value| {
+            matches!(
+                &value.kind,
+                CompiledExprKind::FunctionCall { function, args }
+                    if function.name == PRESENCE_TEST && args.len() == 1
+            )
+        });
+    if is_presence_test {
+        &PRESENCE_TEST_TYPE
+    } else {
+        &cell.cell_type
+    }
+}
+
 /// `present(<path>)` in the source-unit mode: a read of whether the thing the
 /// path reaches is present, which the evaluator's caller tests. `None` leaves
 /// the call to the existing compile: a user's function named `present`
@@ -131,7 +159,10 @@ pub(crate) fn compile_presence(
     recorder: &SourceUnitRecorder,
     functions: &[CompiledFunction],
 ) -> Option<CompiledExpr> {
-    if functions.iter().any(|function| function.name == "present") {
+    if functions
+        .iter()
+        .any(|function| function.name == PRESENCE_TEST)
+    {
         return None;
     }
     let ([argument], [None]) = (args, arg_names) else {
@@ -930,7 +961,7 @@ fn template_member_of_kind<'s>(
         MemberKind::Cell => template
             .all_value_cells()
             .find(|cell| cell.id.member == member && !member.starts_with("__"))
-            .map(|cell| Target::Cell(cell.cell_type.clone())),
+            .map(|cell| Target::Cell(source_unit_cell_type(cell).clone())),
         MemberKind::Cluster => template
             .match_arm_groups
             .iter()
@@ -1045,7 +1076,7 @@ fn port_member_type(
             .members
             .iter()
             .find(|declared| declared.id.member == cell)
-            .map(|declared| declared.cell_type.clone()),
+            .map(|declared| source_unit_cell_type(declared).clone()),
     }
 }
 

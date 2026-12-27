@@ -1711,7 +1711,7 @@ fn compile_expr_guarded_with_expected_inner(
             if let Some(diagnostic) = later_declared_structure_error(scope, name, expr.span) {
                 return make_poison_literal(diagnostics, diagnostic);
             }
-            if name == "present"
+            if name == source_unit_paths::PRESENCE_TEST
                 && let Some(unit) = scope.source_unit()
                 && let Some(read) =
                     source_unit_paths::compile_presence(args, arg_names, scope, unit, functions)

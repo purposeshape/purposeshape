@@ -154,6 +154,8 @@ pub use source_unit::{
     ElementBinder, ElementStanding, SourceUnitNames, SourceUnitSpec, compile_source_unit,
 };
 #[doc(hidden)]
+pub use source_unit_paths::source_unit_cell_type;
+#[doc(hidden)]
 pub use source_unit_tables::{
     CompiledSourceUnit, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, MissingMember,
     ReferenceRead, ReferenceRoot, RequestArgument, SourceStep, StructuralQuery,
