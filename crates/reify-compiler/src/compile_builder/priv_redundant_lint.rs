@@ -413,11 +413,8 @@ structure S {
         format!("structure S {{ param flag : Real = 1  {inner} }}")
     }
 
-    /// Depth of the actual `where`-nesting chain in `members`.
-    ///
-    /// NON-VACUITY guard for the test below: a fixture the parser silently
-    /// truncated would report 0 diagnostics and be indistinguishable from a
-    /// genuine depth cutoff.
+    /// Depth of the actual `where`-nesting chain in `members`, so the at-limit
+    /// fixture below is known to nest as deep as it claims.
     fn guarded_nesting_depth(members: &[reify_ast::MemberDecl]) -> usize {
         members
             .iter()
@@ -432,30 +429,20 @@ structure S {
     }
 
     /// A `priv let` at exactly [`MAX_MEMBER_NESTING_DEPTH`] levels of nesting
-    /// is reported; one level deeper is cut off.
+    /// parses cleanly and is reported once; one level deeper is a parse error
+    /// naming the bound, never a member the lint silently skips.
     ///
-    /// The bound belongs to reify-ast's walker; what this pins is that the lint
-    /// inherits it end-to-end, from `.ri` source through the parser to the
-    /// emitted diagnostic.
+    /// The bound is enforced by the parser and asserted by reify-ast's walker;
+    /// what this pins is the end-to-end behaviour from `.ri` source to the lint.
     #[test]
-    fn nesting_beyond_max_depth_is_cut_off() {
+    fn nesting_beyond_max_depth_is_a_parse_error() {
         let at_limit =
             parse_first_structure_members(&nested_where_source(MAX_MEMBER_NESTING_DEPTH));
-        let beyond_limit =
-            parse_first_structure_members(&nested_where_source(MAX_MEMBER_NESTING_DEPTH + 1));
         assert_eq!(
             guarded_nesting_depth(&at_limit),
             MAX_MEMBER_NESTING_DEPTH,
             "the at-limit fixture must really nest {MAX_MEMBER_NESTING_DEPTH} deep"
         );
-        assert_eq!(
-            guarded_nesting_depth(&beyond_limit),
-            MAX_MEMBER_NESTING_DEPTH + 1,
-            "the beyond-limit fixture must really nest one deeper than \
-             {MAX_MEMBER_NESTING_DEPTH} — a truncated parse would make the \
-             cutoff assertion below vacuous"
-        );
-
         let redundant = priv_redundant_diags(&at_limit);
         assert_eq!(
             redundant.len(),
@@ -466,14 +453,21 @@ structure S {
             messages(&redundant)
         );
 
-        let redundant = priv_redundant_diags(&beyond_limit);
+        let beyond_limit = reify_syntax::parse(
+            &nested_where_source(MAX_MEMBER_NESTING_DEPTH + 1),
+            ModulePath::single("test"),
+        );
+        let errors: Vec<&String> = beyond_limit.errors.iter().map(|e| &e.message).collect();
         assert_eq!(
-            redundant.len(),
-            0,
-            "a `priv let` one level beyond {MAX_MEMBER_NESTING_DEPTH} must be cut off, \
-             got {}: {:?}",
-            redundant.len(),
-            messages(&redundant)
+            errors.len(),
+            1,
+            "a `priv let` one level beyond {MAX_MEMBER_NESTING_DEPTH} must be exactly one \
+             parse error, got {errors:?}"
+        );
+        assert!(
+            errors[0].contains(&MAX_MEMBER_NESTING_DEPTH.to_string()),
+            "the parse error must name the bound {MAX_MEMBER_NESTING_DEPTH}, got {:?}",
+            errors[0]
         );
     }
 
