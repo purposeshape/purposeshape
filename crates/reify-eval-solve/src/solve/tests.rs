@@ -2,7 +2,7 @@
 //! (docs/prds/solve-on-the-core.md sections 5.5 and 5.6): each model's
 //! answers asked in both orders on fresh debug hosts.
 
-use reify_core::{InstancePath, PathName, PathStep};
+use reify_core::{PathName, PathStep};
 use reify_eval_core::{Hash128, Input};
 use reify_eval_instances::{
     AnswerFailure, BestPointAnswer, Class, DecisionAnswer, Edge, HostAnswer, ObjectiveLine,
@@ -13,7 +13,9 @@ use reify_eval_instances::{
 use reify_eval_source::Sense;
 use reify_ir::Value;
 
-use super::test_answers::{blocked_by, decided, ints, member, mms, solve_of};
+use super::test_answers::{
+    assert_default, blocked_by, decided, decision_at, ints, member, mms, not_decided, solve_of,
+};
 use crate::search::{Proposals, Search};
 use crate::setting_inputs::{ReadSettings, input_key};
 use crate::setting_value::SettingValue;
@@ -22,10 +24,6 @@ use crate::test_host::{
     answers, answers_beside, answers_geometry_row_emptied, answers_registered,
     answers_with_settings, at_places_in_order, mm, solves,
 };
-
-fn not_decided(reason: ReasonAnswer) -> HostAnswer {
-    HostAnswer::Decision(DecisionAnswer::NotDecided(reason))
-}
 
 fn not_built_yet(kind: UnbuiltSolve) -> HostAnswer {
     HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet { kind }))
@@ -1236,60 +1234,6 @@ fn ranks_of(answer: &HostAnswer) -> Vec<Vec<RankRecord>> {
         .iter()
         .map(|part| part.ranks.clone())
         .collect()
-}
-
-/// The decision node of the unknown at `unknown`: its owner's `solves`,
-/// then the unknown's own step.
-fn decision_at(unknown: &str) -> String {
-    let path: InstancePath = unknown.parse().expect("a path");
-    let (last, owner) = path.steps().split_last().expect("an unknown's path");
-    let steps = owner
-        .iter()
-        .cloned()
-        .chain([PathStep::Solves, last.clone()])
-        .collect();
-    InstancePath::from_steps(path.root().clone(), steps)
-        .expect("a decision node's path")
-        .to_string()
-}
-
-/// Whether `value` is a value of `expected`'s kind and dimension, within
-/// `expected`'s stated tolerance of it.
-fn near(value: &Value, expected: &Value) -> bool {
-    let tolerance = crate::stated_tolerance(expected).expect("a real value");
-    std::mem::discriminant(value) == std::mem::discriminant(expected)
-        && value.dimension() == expected.dimension()
-        && value
-            .as_f64()
-            .zip(expected.as_f64())
-            .is_some_and(|(value, expected)| (value - expected).abs() <= tolerance)
-}
-
-/// `answer` decides near `value`, settled by the default with a stretch
-/// whose ends are near `stretch`'s.
-fn assert_default(answer: &HostAnswer, value: Value, stretch: (Value, Value)) {
-    let HostAnswer::Decision(DecisionAnswer::Decided {
-        value: decided,
-        notes,
-        settled_by: SettledBy::Default { stretch: found },
-    }) = answer
-    else {
-        panic!("decided by the default, not {answer:?}");
-    };
-    assert!(near(decided, &value), "{decided:?} is not {value:?}");
-    assert!(notes.is_empty(), "no note: {notes:?}");
-    assert!(
-        near(&found.low, &stretch.0),
-        "{:?} is not {:?}",
-        found.low,
-        stretch.0
-    );
-    assert!(
-        near(&found.high, &stretch.1),
-        "{:?} is not {:?}",
-        found.high,
-        stretch.1
-    );
 }
 
 // Reproduces followup:11840:esc-11840-2-deferred-suggestions (spec 2.2 "Third", shared rule 6).

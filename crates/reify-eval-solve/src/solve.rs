@@ -21,7 +21,10 @@
 //!    ([`answers`]); for a part whose one real unknown is the default's,
 //!    the reference's stretch finder (`stretch`), each trial it asks for
 //!    made by the same builder and judged by the same module, never a
-//!    proposal of the search, so no setting counts it; then the last trial
+//!    proposal of the search, so no setting counts it: its halving trials
+//!    for fit alone, and each value it would give, which it asks as a
+//!    check, judged whole, so the part's answer can put it beside the
+//!    candidates the comparisons left (#13047); then the last trial
 //!    ([`last_trial`]), and the result, every present unknown's decision in
 //!    its group's order, and each part's ranks in the order the parts were
 //!    split. A trial that blocks the solve or reads a cycle ends it at
@@ -39,18 +42,19 @@ use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Pr
 use reify_eval_instances::before_trial::{
     self, INSTANCE, LinkPresence, OwnProblem, OwnUnknown, WRITER,
 };
-use reify_eval_instances::{Decision, Group, PartRanks, SolveResult, TrialVerdict, UnknownName};
+use reify_eval_instances::{Decision, Group, PartRanks, SolveResult, UnknownName};
 use reify_ir::Value;
 
 use crate::acceptance::{self, JudgedTrial, Judgement, Terms};
 use crate::answers::{
-    self, Answered, Compared, DefaultAsk, Fitting, NothingShown, PartAnswer, PartOutcome, ShownAsk,
+    self, Answered, Compared, DefaultAsk, FinderRun, Fitting, NothingShown, PartAnswer,
+    PartOutcome, ShownAsk,
 };
 use crate::before_first_trial::Before;
 use crate::reference_candidates::{self, ReferenceCandidates};
 use crate::search::{Proposals, Search};
 use crate::setting_inputs::{self, ReadSettings};
-use crate::stretch::{Next, StretchAnswer, StretchFinder};
+use crate::stretch::{Next, StretchFinder};
 use crate::unbuilt_kinds::{self, GroupMember, PartMember};
 use crate::{before_first_trial, core_seam, kind_ids, last_trial, parts, trials};
 
@@ -84,7 +88,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {
@@ -302,8 +306,9 @@ async fn tried<S: Search>(
 }
 
 /// The answer of `part`, whose one real unknown `ask` leaves to the
-/// default: the stretch finder driven through trials ([`found_by_default`]).
-/// A trial that shows nothing gives the part what it showed (C4), at that
+/// default: the stretch finder driven through trials ([`found_by_default`]),
+/// each value it checked put beside the candidates the comparisons left
+/// ([`DefaultAsk::answered`]). A trial that shows nothing gives the part what it showed (C4), at that
 /// trial's point: the finder's first such, which no candidate order
 /// enters, since the finder's sequence is fixed by the sorted listed values
 /// and the fit of each trial. One that blocks the solve or reads a cycle
@@ -318,7 +323,7 @@ async fn defaulted(
 ) -> Result<PartAnswer<UnknownName>, Produced<SolveResult>> {
     Ok(
         match found_by_default(cx, problem, present, part, &ask).await? {
-            ByDefault::Found(found, tried) => PartAnswer::Decisions(ask.answered(*found, &tried)),
+            ByDefault::Found(run) => PartAnswer::Decisions(ask.answered(*run)),
             ByDefault::ShowsNothing(shown) => ask.shown_nothing(*shown),
         },
     )
@@ -326,7 +331,8 @@ async fn defaulted(
 
 /// The answer of `part`, whose open unknowns `shown` leaves not unique:
 /// each real one the default would choose shown by the values the default
-/// takes with each holding of the others (entries
+/// takes with each holding of the others ([`DefaultAsk::taken`], each
+/// value it checked put beside that holding's candidates left; entries
 /// `default-never-ranks-candidates-that-differ-in-an-integer` and
 /// `default-never-ranks-across-a-real-unknown-an-objective-leaves-tied`).
 /// Every holding's ask runs, though one shows nothing: the asks come in
@@ -349,18 +355,11 @@ async fn shown_by_defaults(
         let mut taken = Vec::with_capacity(asks.len());
         for ask in asks {
             match found_by_default(cx, problem, present, part, ask).await? {
-                // Each answer listed, so that a new one decides here what
-                // it takes: only a value the default claims is taken. The
-                // others claim none, and where fewer than two values are
+                // Only a value the default takes is taken
+                // (`DefaultAsk::taken`); where fewer than two values are
                 // taken `ShownAsk::answered` shows the unknown by the
                 // candidates left.
-                ByDefault::Found(answer, _) => taken.push(match *answer {
-                    StretchAnswer::Midpoint { value, .. }
-                    | StretchAnswer::MostRoom { value, .. } => Some(value),
-                    StretchAnswer::NotUnique(_)
-                    | StretchAnswer::NoneFound { .. }
-                    | StretchAnswer::MidpointDoesNotFit { .. } => None,
-                }),
+                ByDefault::Found(run) => taken.push(ask.taken(&run)),
                 ByDefault::ShowsNothing(nothing) => {
                     kept = Some(match kept {
                         Some(kept) => kept.stronger(*nothing),
@@ -379,21 +378,25 @@ async fn shown_by_defaults(
 }
 
 /// What the default found for `ask`'s unknown, with each value it tried
-/// and the verdicts its trial read; or the trial that showed nothing, its
-/// values the whole candidate.
+/// and the verdicts its trial read, and each value it checked; or the
+/// trial that showed nothing, its values the whole candidate.
 enum ByDefault {
-    Found(Box<StretchAnswer>, Vec<(Value, Vec<TrialVerdict>)>),
+    Found(Box<FinderRun<UnknownName>>),
     ShowsNothing(Box<NothingShown>),
 }
 
 /// The stretch finder for `ask`'s unknown driven through trials, each made
 /// by the one trial builder and judged by acceptance alone, as any proposal
-/// is, but never one of the search's, so no setting counts it. A trial
-/// that blocks the solve or reads a cycle ends it. The first trial that
-/// shows nothing ends the run too, for the finder cannot go on without a
-/// fit verdict: it is returned whole, the candidate's values in the part's
-/// order, so a caller folding several runs compares it by the part's value
-/// order ([`NothingShown::stronger`]).
+/// is, but never one of the search's, so no setting counts it. A halving
+/// trial ([`Next::Try`]) is judged for fit alone, reading no term; a check
+/// of a value the finder would give ([`Next::Check`]) is judged whole, its
+/// closeness and the terms the part uses, as a proposal is, and kept where
+/// it fits, so the part's answer puts it beside the candidates left. A
+/// trial that blocks the solve or reads a cycle ends it. The first trial
+/// that shows nothing ends the run too, for the finder cannot go on
+/// without a fit verdict: it is returned whole, the candidate's values in
+/// the part's order, so a caller folding several runs compares it by the
+/// part's value order ([`NothingShown::stronger`]).
 async fn found_by_default(
     cx: &Cx,
     problem: &OwnProblem,
@@ -406,34 +409,54 @@ async fn found_by_default(
         .map(|name| before_first_trial::own_unknown(problem, name))
         .collect();
     let mut finder = StretchFinder::new(ask.listed.clone(), &ask.left);
-    let mut tried = Vec::new();
+    let (mut tried, mut checked) = (Vec::new(), Vec::new());
     loop {
-        match finder.next() {
-            Next::Try(value) => {
-                let candidate = ask.candidate(value.clone());
-                let trial = trials::trial(cx, problem, present, part, &candidate);
-                let JudgedTrial {
-                    judgement,
-                    verdicts,
-                } = acceptance::judge(&trial, problem, &own, Terms::Skipped).await;
-                let fits = match judgement {
-                    Judgement::Fits { .. } => true,
-                    Judgement::TurnedDown { .. } => false,
-                    Judgement::ShowsNothing(nothing) => {
-                        return Ok(ByDefault::ShowsNothing(Box::new(NothingShown {
-                            values: ask.candidate(value),
-                            nothing,
-                            verdicts,
-                        })));
-                    }
-                    Judgement::Blocked { by, constraints } => return Err(blocked(by, constraints)),
-                    Judgement::Cycle => return Err(core_seam::cycle()),
-                };
-                tried.push((value, verdicts));
-                finder.tell(fits);
+        // Whether the trial checks a value the finder would give, which the
+        // part's answer puts beside the candidates left, so is judged whole;
+        // a halving trial needs only whether its value fits.
+        let (value, check) = match finder.next() {
+            Next::Try(value) => (value, false),
+            Next::Check(value) => (value, true),
+            Next::End(answer) => {
+                return Ok(ByDefault::Found(Box::new(FinderRun {
+                    answer: *answer,
+                    tried,
+                    checked,
+                })));
             }
-            Next::End(found) => return Ok(ByDefault::Found(found, tried)),
-        }
+        };
+        let reading = if check { Terms::Read } else { Terms::Skipped };
+        let candidate = ask.candidate(value.clone());
+        let trial = trials::trial(cx, problem, present, part, &candidate);
+        let JudgedTrial {
+            judgement,
+            verdicts,
+        } = acceptance::judge(&trial, problem, &own, reading).await;
+        let fits = match judgement {
+            Judgement::Fits { closeness, terms } => {
+                if check {
+                    checked.push(Fitting {
+                        values: candidate,
+                        closeness,
+                        terms,
+                        verdicts: verdicts.clone(),
+                    });
+                }
+                true
+            }
+            Judgement::TurnedDown { .. } => false,
+            Judgement::ShowsNothing(nothing) => {
+                return Ok(ByDefault::ShowsNothing(Box::new(NothingShown {
+                    values: candidate,
+                    nothing,
+                    verdicts,
+                })));
+            }
+            Judgement::Blocked { by, constraints } => return Err(blocked(by, constraints)),
+            Judgement::Cycle => return Err(core_seam::cycle()),
+        };
+        tried.push((value, verdicts));
+        finder.tell(fits);
     }
 }
 
@@ -484,6 +507,8 @@ fn members(group: &Group, problem: &OwnProblem) -> Vec<GroupMember> {
         .collect()
 }
 
+#[cfg(test)]
+mod default_tests;
 #[cfg(test)]
 mod parts_tests;
 #[cfg(test)]

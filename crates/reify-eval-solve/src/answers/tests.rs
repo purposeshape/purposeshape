@@ -9,8 +9,8 @@ use reify_eval_instances::{Edge, ObjectiveLine, Side, Stretch, Writer};
 use reify_eval_source::Sense;
 
 use super::{
-    Answered, Compared, Fitting, NothingShown, PartAnswer, PartOutcome, PartUnknown, ShowsNothing,
-    answer,
+    Answered, Compared, DefaultAsk, FinderRun, Fitting, NothingShown, PartAnswer, PartOutcome,
+    PartUnknown, ShowsNothing, answer,
 };
 use crate::closeness::Closeness;
 use crate::ranks::{TermRead, TermReading, UsedTerm};
@@ -267,8 +267,11 @@ fn a_real_unknown_differing_across_the_best_is_the_defaults() {
         value: Value::length(0.005),
         stretch: stretch.clone(),
     };
+    // The midpoint's check, judged whole: it meets no `==`, as the values
+    // left do, so it is kept.
+    let check = fits(vec![Value::Int(1), Value::length(0.005)], &[]);
     assert_eq!(
-        ask.clone().answered(found, &[]),
+        ask.clone().answered(run(found, vec![check])),
         vec![
             ("n", pinned(Value::Int(1))),
             (
@@ -289,7 +292,7 @@ fn a_real_unknown_differing_across_the_best_is_the_defaults() {
         edge: Value::length(0.006),
     };
     assert_eq!(
-        ask.clone().answered(above, &[])[1].1,
+        ask.clone().answered(run(above, Vec::new()))[1].1,
         Decision::NotDecided(Reason::NoneFound {
             stopped_by: StoppedBy::RangeEdge {
                 edge: Edge::Upper,
@@ -304,9 +307,12 @@ fn a_real_unknown_differing_across_the_best_is_the_defaults() {
     let broken = || StretchAnswer::MidpointDoesNotFit {
         midpoint: Value::length(0.005),
     };
-    let midpoint_trial = [(Value::length(0.005), Vec::new())];
+    let midpoint_trial = FinderRun {
+        tried: vec![(Value::length(0.005), Vec::new())],
+        ..run(broken(), Vec::new())
+    };
     assert_eq!(
-        ask.clone().answered(broken(), &midpoint_trial)[1].1,
+        ask.clone().answered(midpoint_trial)[1].1,
         Decision::NotDecided(Reason::NoneFound {
             stopped_by: StoppedBy::MidpointDoesNotFit,
             tie: Vec::new(),
@@ -314,7 +320,7 @@ fn a_real_unknown_differing_across_the_best_is_the_defaults() {
         })
     );
     assert_eq!(
-        ask.answered(broken(), &[])[1].1,
+        ask.answered(run(broken(), Vec::new()))[1].1,
         Decision::NotDecided(Reason::NoneFound {
             stopped_by: StoppedBy::MidpointDoesNotFit,
             tie: Vec::new(),
@@ -417,6 +423,12 @@ fn objective(text: &str) -> ObjectiveLine {
 /// A term with the same value under every candidate, read directly by
 /// `readers`.
 fn flat_term(readers: &[&'static str]) -> TermReading<&'static str> {
+    term_read(TermRead::Value(Value::Real(1.0)), readers)
+}
+
+/// The term of `minimize k`, read as `read` under a candidate, read
+/// directly by `readers`.
+fn term_read(read: TermRead, readers: &[&'static str]) -> TermReading<&'static str> {
     TermReading {
         used: UsedTerm {
             objective: objective("minimize k"),
@@ -424,7 +436,7 @@ fn flat_term(readers: &[&'static str]) -> TermReading<&'static str> {
             term: 0,
             text: None,
         },
-        read: TermRead::Value(Value::Real(1.0)),
+        read,
         read_directly_by: readers.to_vec(),
     }
 }
@@ -957,4 +969,348 @@ fn a_stopped_part_carries_the_best_point_it_reached() {
         decisions(answer(part)),
         vec![("n", none_found(test_point()))]
     );
+}
+
+fn mm(millimetres: f64) -> Value {
+    Value::length(millimetres * 1e-3)
+}
+
+/// What the stretch finder found, `answer`, having checked `checked` (each
+/// value it would give that fit, judged whole), its halving trials read
+/// no verdict.
+fn run(answer: StretchAnswer, checked: Vec<Fitting<&'static str>>) -> FinderRun<&'static str> {
+    FinderRun {
+        answer,
+        tried: Vec::new(),
+        checked,
+    }
+}
+
+/// The candidate `x` at `millimetres`, reading no `==` and the term of
+/// `minimize k`, not directly, as `read`.
+fn reads(millimetres: f64, read: TermRead) -> Fitting<&'static str> {
+    Fitting {
+        values: vec![mm(millimetres)],
+        closeness: Closeness::missing(&[]),
+        terms: vec![term_read(read, &[])],
+        verdicts: Vec::new(),
+    }
+}
+
+/// The default's ask for the one real unknown `x`, listed `listed`
+/// (millimetres), of which `fitting` fit.
+fn ask_for_x(listed_mm: &[f64], fitting: Vec<Fitting<&'static str>>) -> DefaultAsk<&'static str> {
+    let mut part = listed(
+        &[("x", R)],
+        vec![listed_mm.iter().map(|&at| mm(at)).collect()],
+    );
+    fit_all(&mut part, fitting);
+    match answer(part).answer {
+        Compared::Default(ask) => ask,
+        other => panic!("the default's to choose, not {other:?}"),
+    }
+}
+
+/// The task's counterexample, as acceptance judged it: `x` listed -1, 0,
+/// 2 and 3 mm, 0 and 2 mm fitting and meeting the `==` exactly.
+fn exact_at_0_and_2() -> DefaultAsk<&'static str> {
+    ask_for_x(
+        &[-1.0, 0.0, 2.0, 3.0],
+        vec![fits(vec![mm(0.0)], &[0.0]), fits(vec![mm(2.0)], &[0.0])],
+    )
+}
+
+/// The stretch 0 to 2 mm, and its midpoint 1 mm, the finder's answer.
+fn midpoint_of_0_to_2() -> (StretchAnswer, Decision) {
+    let stretch = Stretch {
+        low: mm(0.0),
+        high: mm(2.0),
+    };
+    let decided = Decision::decided(
+        mm(1.0),
+        SettledBy::Default {
+            stretch: Box::new(stretch.clone()),
+        },
+    );
+    (
+        StretchAnswer::Midpoint {
+            value: mm(1.0),
+            stretch,
+        },
+        decided,
+    )
+}
+
+// Reproduces #13047 (specification 2.2, "First"; fix point 1).
+/// The default's midpoint is given only where, put beside the candidates
+/// the first two comparisons left, the `==` comparison keeps it: a
+/// midpoint less close than 0 and 2 mm leaves them, not unique. One as
+/// close, or reading no `==` at all (which compares as exact), is given.
+#[test]
+fn a_midpoint_less_close_than_the_values_left_leaves_them_not_unique() {
+    let ask = exact_at_0_and_2();
+    let (midpoint, decided) = midpoint_of_0_to_2();
+    assert_eq!(
+        ask.clone()
+            .answered(run(midpoint.clone(), vec![fits(vec![mm(1.0)], &[0.5])])),
+        vec![("x", not_unique([mm(0.0), mm(2.0)]))]
+    );
+    assert_eq!(
+        ask.clone()
+            .answered(run(midpoint.clone(), vec![fits(vec![mm(1.0)], &[0.0])])),
+        vec![("x", decided.clone())]
+    );
+    assert_eq!(
+        ask.answered(run(midpoint, vec![fits(vec![mm(1.0)], &[])])),
+        vec![("x", decided)]
+    );
+}
+
+// Reproduces #13047 (specification 2.2, "Second"; fix point 1).
+/// The ranks judge the checked midpoint too: one a used term puts below
+/// the values left leaves them, one it puts strictly above them is given,
+/// and one under which the term is undetermined stops the rank, so the
+/// values left stand.
+#[test]
+fn a_midpoint_a_used_term_puts_below_the_values_left_leaves_them() {
+    let ask = ask_for_x(
+        &[-1.0, 0.0, 2.0, 3.0],
+        vec![
+            reads(0.0, TermRead::Value(Value::Real(0.0))),
+            reads(2.0, TermRead::Value(Value::Real(0.0))),
+        ],
+    );
+    let (midpoint, decided) = midpoint_of_0_to_2();
+    let checked = |read| run(midpoint.clone(), vec![reads(1.0, read)]);
+    let left = vec![("x", not_unique([mm(0.0), mm(2.0)]))];
+    assert_eq!(
+        ask.clone()
+            .answered(checked(TermRead::Value(Value::Real(1.0)))),
+        left
+    );
+    assert_eq!(
+        ask.clone()
+            .answered(checked(TermRead::Value(Value::Real(-1.0)))),
+        vec![("x", decided)]
+    );
+    assert_eq!(
+        ask.answered(checked(TermRead::Undetermined { cause: vec![] })),
+        left
+    );
+}
+
+// Reproduces #13047 (fix point 1).
+/// Two tied midpoints, each checked: where one is less close than the
+/// values left, the values left stand; where both are as close, they are
+/// not unique, both shown, as before.
+#[test]
+fn of_two_tied_midpoints_one_less_close_leaves_the_values_left() {
+    let ask = exact_at_0_and_2();
+    let tied = || StretchAnswer::TiedMidpoints([mm(0.5), mm(1.5)]);
+    assert_eq!(
+        ask.clone().answered(run(
+            tied(),
+            vec![fits(vec![mm(0.5)], &[0.0]), fits(vec![mm(1.5)], &[0.5])]
+        )),
+        vec![("x", not_unique([mm(0.0), mm(2.0)]))]
+    );
+    assert_eq!(
+        ask.answered(run(
+            tied(),
+            vec![fits(vec![mm(0.5)], &[0.0]), fits(vec![mm(1.5)], &[0.0])]
+        )),
+        vec![("x", not_unique([mm(0.5), mm(1.5)]))]
+    );
+}
+
+/// The ask of a part where only 0 mm of `x`'s listed -1, 0 and 3 mm fits,
+/// no `==` read, a used term read not directly: the lone value bracketed
+/// by values that do not fit goes to the default.
+fn lone_at_0() -> DefaultAsk<&'static str> {
+    ask_for_x(
+        &[-1.0, 0.0, 3.0],
+        vec![reads(0.0, TermRead::Value(Value::Real(0.0)))],
+    )
+}
+
+/// A midpoint of the stretch around 0 mm, the term reading it 1.
+fn worse_midpoint_beside_0() -> FinderRun<&'static str> {
+    run(
+        StretchAnswer::Midpoint {
+            value: mm(0.25),
+            stretch: Stretch {
+                low: mm(-0.5),
+                high: mm(1.0),
+            },
+        },
+        vec![reads(0.25, TermRead::Value(Value::Real(1.0)))],
+    )
+}
+
+// Reproduces #13047 (fix point 1).
+/// Where the default was asked for a lone value bracketed by values that
+/// do not fit, and its midpoint loses to that value, the value stands as
+/// listed: decided, pinned, as the ranks gave it.
+#[test]
+fn a_lone_value_left_stands_as_listed_where_its_midpoint_loses() {
+    let ask = lone_at_0();
+    assert_eq!(
+        ask.answered(worse_midpoint_beside_0()),
+        vec![("x", pinned(mm(0.0)))]
+    );
+}
+
+// Fix point 2 of #13047.
+/// A midpoint whose own trial did not fit is "none found", whatever the
+/// finder checked before it (the first of two tied midpoints, here less
+/// close than the values left); most room and a run to an edge check
+/// nothing and answer as before.
+#[test]
+fn a_midpoint_that_does_not_fit_is_none_found_whatever_was_checked() {
+    let ask = exact_at_0_and_2();
+    let broken = FinderRun {
+        tried: vec![(mm(0.5), Vec::new()), (mm(1.5), Vec::new())],
+        ..run(
+            StretchAnswer::MidpointDoesNotFit { midpoint: mm(1.5) },
+            vec![fits(vec![mm(0.5)], &[0.5])],
+        )
+    };
+    assert_eq!(
+        ask.clone().answered(broken),
+        vec![(
+            "x",
+            Decision::NotDecided(Reason::NoneFound {
+                stopped_by: StoppedBy::MidpointDoesNotFit,
+                tie: Vec::new(),
+                best: test_point(),
+            })
+        )]
+    );
+    let stretch = Stretch {
+        low: mm(0.0),
+        high: mm(2.0),
+    };
+    let most_room = StretchAnswer::MostRoom {
+        value: mm(2.0),
+        stretch: stretch.clone(),
+    };
+    assert_eq!(
+        ask.clone().answered(run(most_room, Vec::new())),
+        vec![(
+            "x",
+            Decision::decided(
+                mm(2.0),
+                SettledBy::Default {
+                    stretch: Box::new(stretch)
+                }
+            )
+        )]
+    );
+    let above = StretchAnswer::NoneFound {
+        missing_bound: Side::Above,
+        edge: mm(2.0),
+    };
+    assert_eq!(
+        ask.answered(run(above, Vec::new())),
+        vec![(
+            "x",
+            Decision::NotDecided(Reason::NoneFound {
+                stopped_by: StoppedBy::RangeEdge {
+                    edge: Edge::Upper,
+                    missing_bound: Side::Above,
+                },
+                tie: Vec::new(),
+                best: test_point(),
+            })
+        )]
+    );
+}
+
+/// What the default takes under a holding of the other unknowns: the
+/// midpoint where the comparisons keep it, the lone value left where that
+/// stands, and nothing where several values stand or the finder claims no
+/// value.
+#[test]
+fn what_the_default_takes_under_a_holding() {
+    let ask = exact_at_0_and_2();
+    let (midpoint, _) = midpoint_of_0_to_2();
+    let kept = run(midpoint.clone(), vec![fits(vec![mm(1.0)], &[0.0])]);
+    assert_eq!(ask.taken(&kept), Some(mm(1.0)));
+    let loses = run(midpoint, vec![fits(vec![mm(1.0)], &[0.5])]);
+    assert_eq!(ask.taken(&loses), None);
+    assert_eq!(lone_at_0().taken(&worse_midpoint_beside_0()), Some(mm(0.0)));
+    let most_room = StretchAnswer::MostRoom {
+        value: mm(2.0),
+        stretch: Stretch {
+            low: mm(0.0),
+            high: mm(2.0),
+        },
+    };
+    assert_eq!(ask.taken(&run(most_room, Vec::new())), Some(mm(2.0)));
+    let claims_none = [
+        run(
+            StretchAnswer::TiedMidpoints([mm(0.5), mm(1.5)]),
+            vec![fits(vec![mm(0.5)], &[0.0]), fits(vec![mm(1.5)], &[0.0])],
+        ),
+        run(StretchAnswer::NotUnique([mm(0.0), mm(2.0)]), Vec::new()),
+        run(
+            StretchAnswer::NoneFound {
+                missing_bound: Side::Below,
+                edge: mm(0.0),
+            },
+            Vec::new(),
+        ),
+        run(
+            StretchAnswer::MidpointDoesNotFit { midpoint: mm(1.0) },
+            Vec::new(),
+        ),
+    ];
+    for found in &claims_none {
+        assert_eq!(ask.taken(found), None, "{:?}", found.answer);
+    }
+}
+
+/// Two values left with equal room are listed values already tried: the
+/// finder checked neither, so nothing is put beside the candidates left,
+/// and they are not unique as the finder found them.
+#[test]
+fn two_values_left_with_equal_room_are_not_unique_unchecked() {
+    let ask = exact_at_0_and_2();
+    assert_eq!(
+        ask.answered(run(
+            StretchAnswer::NotUnique([mm(0.0), mm(2.0)]),
+            Vec::new()
+        )),
+        vec![("x", not_unique([mm(0.0), mm(2.0)]))]
+    );
+}
+
+/// The checks a run carries are the values its answer gives that the
+/// finder checked, one each, in the order asked: a midpoint the solve
+/// gave no check for is a fault, never a value given unjudged.
+#[test]
+#[should_panic(expected = "gives 1 value(s) it checked, and the run carries 0 check(s)")]
+fn a_midpoint_whose_check_the_run_does_not_carry_is_refused() {
+    let (midpoint, _) = midpoint_of_0_to_2();
+    exact_at_0_and_2().answered(run(midpoint, Vec::new()));
+}
+
+/// As above, for tied midpoints, of which the run carries one check only.
+#[test]
+#[should_panic(expected = "gives 2 value(s) it checked, and the run carries 1 check(s)")]
+fn tied_midpoints_whose_second_check_the_run_does_not_carry_are_refused() {
+    let tied = run(
+        StretchAnswer::TiedMidpoints([mm(0.5), mm(1.5)]),
+        vec![fits(vec![mm(0.5)], &[0.0])],
+    );
+    exact_at_0_and_2().taken(&tied);
+}
+
+/// As above, where the run carries a check of another value than the one
+/// its answer gives.
+#[test]
+#[should_panic(expected = "gives 1 value(s) it checked, and the run carries 1 check(s)")]
+fn a_midpoint_whose_check_is_of_another_value_is_refused() {
+    let (midpoint, _) = midpoint_of_0_to_2();
+    exact_at_0_and_2().answered(run(midpoint, vec![fits(vec![mm(0.5)], &[0.0])]));
 }

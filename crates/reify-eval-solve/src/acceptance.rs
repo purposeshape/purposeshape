@@ -63,9 +63,10 @@ use crate::closeness::Closeness;
 use crate::ranks::{TermRead, TermReading, UsedTerm};
 
 /// Whether a judgement reads the terms the part uses. A search's proposal
-/// needs them, for the ranks; the stretch finder's trials and the last
-/// trial need only whether the candidate fits, so the walk reads no term
-/// cell and follows no term's gap for them.
+/// needs them, for the ranks, and so does a value the stretch finder
+/// checks, which is put beside the candidates left; the stretch finder's
+/// halving trials and the last trial need only whether the candidate fits,
+/// so the walk reads no term cell and follows no term's gap for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Terms {
     Read,

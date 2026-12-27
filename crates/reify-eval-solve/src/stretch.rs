@@ -17,10 +17,14 @@
 //! the stated tolerance; the end is the bracket's fitting side, so it fits.
 //! Then:
 //! - where every fitting listed value is left, the midpoint of the widest
-//!   stretch, tried once: where it does not fit, the stretch was not
-//!   unbroken and no value is claimed (C1). Two widest stretches whose
-//!   widths agree within twice the tolerance are not unique, since an end
-//!   is known only within it; each midpoint shown is tried too.
+//!   stretch, asked once as a check ([`Next::Check`]), which the solve's
+//!   body judges whole, since the finder gives it: where it does not fit,
+//!   the stretch was not unbroken and no value is claimed (C1). Two widest
+//!   stretches whose widths agree within twice the tolerance are not
+//!   unique, since an end is known only within it
+//!   ([`StretchAnswer::TiedMidpoints`]); each midpoint shown is asked as a
+//!   check too. [`StretchAnswer::checked`] names the values an answer gives
+//!   that were checked.
 //! - where only some are left, the one left whose smaller distance to its
 //!   stretch's ends is largest, "most room" (point 17); two whose rooms
 //!   agree within twice the tolerance are not unique. Each was tried.
@@ -35,20 +39,32 @@ use crate::stated_tolerance::stated_tolerance;
 /// What the finder needs next.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Next {
-    /// A trial of this value, the unknown's others held; answer it with
+    /// A halving trial of this value, the unknown's others held: the
+    /// finder needs only whether it fits. Answer it with
     /// [`StretchFinder::tell`].
     Try(Value),
+    /// A trial of a value the finder would give, the unknown's others
+    /// held: the midpoint, or each of two tied midpoints. Answer it with
+    /// [`StretchFinder::tell`]; the caller judges it whole, since what the
+    /// finder gives is put beside the values the comparisons left.
+    Check(Value),
     End(Box<StretchAnswer>),
 }
 
 /// The default the finder found.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StretchAnswer {
-    /// The midpoint of the widest stretch, which fits.
+    /// The midpoint of the widest stretch, which fits: asked as a check.
     Midpoint { value: Value, stretch: Stretch },
-    /// The value left with most room in its stretch.
+    /// The value left with most room in its stretch, a listed value
+    /// already tried.
     MostRoom { value: Value, stretch: Stretch },
-    /// Two values, each fitting, equally good to the default.
+    /// The midpoints of two widest stretches whose widths agree within
+    /// twice the tolerance, each fitting, equally good to the default,
+    /// lower first: each asked as a check.
+    TiedMidpoints([Value; 2]),
+    /// Two values left whose rooms agree within twice the tolerance, each
+    /// a fitting listed value already tried, equally good to the default.
     NotUnique([Value; 2]),
     /// A run of fitting values reaches the first or last listed value,
     /// `edge`, whose trial showed it: no constraint the list shows bounds
@@ -57,6 +73,23 @@ pub(crate) enum StretchAnswer {
     /// The midpoint's own trial did not fit, so its stretch was not
     /// unbroken: no value is claimed.
     MidpointDoesNotFit { midpoint: Value },
+}
+
+impl StretchAnswer {
+    /// The values this answer gives that the finder asked as checks
+    /// ([`Next::Check`]), in the order asked: the midpoint, or both tied
+    /// midpoints. None for an answer that gives listed values already
+    /// tried (most room) or no value at all.
+    pub(crate) fn checked(&self) -> &[Value] {
+        match self {
+            StretchAnswer::Midpoint { value, .. } => std::slice::from_ref(value),
+            StretchAnswer::TiedMidpoints(shown) => shown,
+            StretchAnswer::MostRoom { .. }
+            | StretchAnswer::NotUnique(_)
+            | StretchAnswer::NoneFound { .. }
+            | StretchAnswer::MidpointDoesNotFit { .. } => &[],
+        }
+    }
 }
 
 /// The finder's state.
@@ -225,7 +258,7 @@ impl StretchFinder {
                 } => {
                     if let Some(&value) = values.get(*fit) {
                         self.asked = Some(value);
-                        return Next::Try(self.value(value));
+                        return Next::Check(self.value(value));
                     }
                     self.phase = Phase::Done(answer.clone());
                 }
@@ -312,7 +345,7 @@ impl StretchFinder {
             return Phase::Checking {
                 values: shown.to_vec(),
                 fit: 0,
-                answer: StretchAnswer::NotUnique(shown.map(|at| self.value(at))),
+                answer: StretchAnswer::TiedMidpoints(shown.map(|at| self.value(at))),
             };
         }
         let (low, high) = ends[widest];
@@ -409,13 +442,13 @@ mod tests {
 
     /// What the finder answers for `listed` (millimetres), each with the
     /// verdict `fits` gives, `left` the values the earlier comparisons left
-    /// (every fitting listed value where none are named), and each value it
-    /// asked to try, in SI.
+    /// (every fitting listed value where none are named), and each trial it
+    /// asked for, in SI.
     fn found(
         listed: &[f64],
         left: Option<&[f64]>,
         fits: impl Fn(f64) -> bool,
-    ) -> (StretchAnswer, Vec<f64>) {
+    ) -> (StretchAnswer, Vec<Asked>) {
         let listed: Vec<(Value, bool)> = listed
             .iter()
             .map(|&value| (mm(value), fits(value * MM)))
@@ -431,23 +464,43 @@ mod tests {
         drive(StretchFinder::new(listed, &left), si, fits)
     }
 
+    /// A trial the finder asked for, by its number: a value it halves
+    /// with, or a check of a value it would give.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Asked {
+        Try(f64),
+        Check(f64),
+    }
+
+    impl Asked {
+        fn at(self) -> f64 {
+            match self {
+                Asked::Try(at) | Asked::Check(at) => at,
+            }
+        }
+
+        fn is_check(self) -> bool {
+            matches!(self, Asked::Check(_))
+        }
+    }
+
     /// What `finder` answers, each trial it asks for read by `read` and
-    /// told the verdict `fits` gives, and each number it asked to try.
+    /// told the verdict `fits` gives, whichever kind it is, and each trial
+    /// it asked for.
     fn drive(
         mut finder: StretchFinder,
         read: impl Fn(&Value) -> f64,
         fits: impl Fn(f64) -> bool,
-    ) -> (StretchAnswer, Vec<f64>) {
+    ) -> (StretchAnswer, Vec<Asked>) {
         let mut tried = Vec::new();
         loop {
-            match finder.next() {
-                Next::Try(value) => {
-                    let at = read(&value);
-                    tried.push(at);
-                    finder.tell(fits(at));
-                }
+            let asked = match finder.next() {
+                Next::Try(value) => Asked::Try(read(&value)),
+                Next::Check(value) => Asked::Check(read(&value)),
                 Next::End(answer) => return (*answer, tried),
-            }
+            };
+            tried.push(asked);
+            finder.tell(fits(asked.at()));
             assert!(
                 tried.len() < 1000,
                 "the finder asks for finitely many trials"
@@ -532,13 +585,44 @@ mod tests {
         assert_stretch(&stretch, mm(3.0), mm(12.0), plain);
         assert_eq!(
             tried.last(),
-            Some(&si(&value)),
-            "the midpoint is tried last"
+            Some(&Asked::Check(si(&value))),
+            "the midpoint is checked last"
         );
         assert_eq!(
-            tried.iter().filter(|at| **at == si(&value)).count(),
+            tried
+                .iter()
+                .filter(|asked| asked.at() == si(&value))
+                .count(),
             1,
             "the midpoint is tried once"
+        );
+    }
+
+    /// The finder asks to check the value it would give, the midpoint, and
+    /// only it: every trial before it is a halving trial, which needs only
+    /// whether the value fits.
+    #[test]
+    fn the_midpoint_is_asked_as_a_check_and_every_halving_value_as_a_try() {
+        let (answer, tried) = found(&[2.0, 3.0, 7.5, 12.0, 13.0], None, plain);
+        let claimed: Vec<f64> = answer.checked().iter().map(si).collect();
+        let (value, _) = midpoint(answer);
+        assert_eq!(claimed, vec![si(&value)], "the answer claims its check");
+        let checks: Vec<f64> = tried
+            .iter()
+            .filter(|asked| asked.is_check())
+            .map(|asked| asked.at())
+            .collect();
+        assert_eq!(checks, vec![si(&value)], "exactly one check, the midpoint");
+        assert_eq!(
+            tried.last(),
+            Some(&Asked::Check(si(&value))),
+            "the check is the last trial"
+        );
+        assert!(
+            tried[..tried.len() - 1]
+                .iter()
+                .all(|asked| matches!(asked, Asked::Try(_))),
+            "every other trial halves: {tried:?}"
         );
     }
 
@@ -608,11 +692,70 @@ mod tests {
         let not_middle = |at: f64| plain(at) && (at - 7.5 * MM).abs() > UM;
         let listed = [2.0, 3.0, 5.25, 7.0, 7.5, 8.0, 9.75, 12.0, 13.0];
         let (answer, _) = found(&listed, None, not_middle);
-        let StretchAnswer::NotUnique([first, second]) = answer else {
-            panic!("not unique, not {answer:?}");
+        let StretchAnswer::TiedMidpoints([first, second]) = answer else {
+            panic!("tied midpoints, not {answer:?}");
         };
         assert!(near(&first, &mm(5.25)), "{first:?} is not 5.25 mm");
         assert!(near(&second, &mm(9.75)), "{second:?} is not 9.75 mm");
+    }
+
+    /// Each of two tied midpoints is a value the finder would show, so each
+    /// is asked as a check, the two last trials, lower first.
+    #[test]
+    fn each_of_two_tied_midpoints_is_asked_as_a_check() {
+        let not_middle = |at: f64| plain(at) && (at - 7.5 * MM).abs() > UM;
+        let listed = [2.0, 3.0, 5.25, 7.0, 7.5, 8.0, 9.75, 12.0, 13.0];
+        let (answer, tried) = found(&listed, None, not_middle);
+        let checks: Vec<Asked> = tried
+            .iter()
+            .copied()
+            .filter(|asked| asked.is_check())
+            .collect();
+        assert_eq!(checks.len(), 2, "two checks: {tried:?}");
+        assert_eq!(
+            &tried[tried.len() - 2..],
+            &checks[..],
+            "the two last trials"
+        );
+        let (first, second) = (Value::length(checks[0].at()), Value::length(checks[1].at()));
+        assert!(near(&first, &mm(5.25)), "{first:?} is not 5.25 mm");
+        assert!(near(&second, &mm(9.75)), "{second:?} is not 9.75 mm");
+        assert_eq!(
+            answer.checked().iter().map(si).collect::<Vec<f64>>(),
+            checks.iter().map(|asked| asked.at()).collect::<Vec<f64>>(),
+            "the answer claims both checks, in the order asked"
+        );
+    }
+
+    /// Most room gives a listed value already tried, and a run reaching an
+    /// edge of the list gives no value: neither asks for a check.
+    #[test]
+    fn most_room_and_a_run_to_an_edge_ask_no_check() {
+        let asm_k = |at: f64| (10.0 * MM..=100.0 * MM).contains(&at);
+        let listed = [5.0, 10.0, 25.0, 40.0, 55.0, 100.0, 105.0];
+        let (answer, tried) = found(&listed, Some(&[10.0, 25.0, 40.0]), asm_k);
+        assert!(
+            matches!(answer, StretchAnswer::MostRoom { .. }),
+            "{answer:?}"
+        );
+        assert!(answer.checked().is_empty(), "most room claims no check");
+        assert!(!tried.is_empty(), "the ends are halved");
+        assert!(
+            tried.iter().all(|asked| !asked.is_check()),
+            "most room asks no check: {tried:?}"
+        );
+
+        let split_open = |at: f64| at >= 3.0 * MM && (at <= 5.0 * MM || at >= 9.0 * MM);
+        let listed = [2.0, 3.0, 4.0, 5.0, 7.0, 9.0, 100.0];
+        let (answer, tried) = found(&listed, None, split_open);
+        assert!(
+            matches!(answer, StretchAnswer::NoneFound { .. }),
+            "{answer:?}"
+        );
+        assert!(
+            tried.iter().all(|asked| !asked.is_check()),
+            "a run to an edge asks no check: {tried:?}"
+        );
     }
 
     /// `SplitOpen`: a run of fitting values reaching the last listed value
@@ -658,7 +801,7 @@ mod tests {
             panic!("the midpoint does not fit, not {answer:?}");
         };
         assert!(near(&midpoint, &mm(7.5)), "{midpoint:?} is not 7.5 mm");
-        assert_eq!(tried.last(), Some(&si(&midpoint)));
+        assert_eq!(tried.last(), Some(&Asked::Check(si(&midpoint))));
     }
 
     /// `AsmK` (PROPOSED, Part 5 point 17): where the earlier comparisons
@@ -682,8 +825,13 @@ mod tests {
     fn two_values_left_with_equal_room_are_not_unique() {
         let asm_k = |at: f64| (10.0 * MM..=100.0 * MM).contains(&at);
         let listed = [5.0, 10.0, 25.0, 85.0, 100.0, 105.0];
-        let (answer, _) = found(&listed, Some(&[25.0, 85.0]), asm_k);
+        let (answer, tried) = found(&listed, Some(&[25.0, 85.0]), asm_k);
         assert_eq!(answer, StretchAnswer::NotUnique([mm(25.0), mm(85.0)]));
+        assert!(answer.checked().is_empty(), "listed values claim no check");
+        assert!(
+            tried.iter().all(|asked| !asked.is_check()),
+            "two values left with equal room ask no check: {tried:?}"
+        );
     }
 
     // Reproduces followup:11846:stretch177-default-panic.

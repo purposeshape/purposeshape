@@ -1,13 +1,14 @@
 //! The third comparison of 2.2, the default, over length unknowns and the
 //! shapes where it may not choose (specification 2.2, "Third, the
 //! default"; 2.3, "No bound on that side"). Every stretch in this family
-//! has a listed value that does not fit beyond each of its ends, no `==`
-//! tells apart values inside a stretch, and an objective does only where it
-//! leaves part of one (2.2, PROPOSED, the candidate left with the most
-//! room): the shapes where the reference is known to read 2.2 otherwise are
-//! in `disputed.rs`. The family varies how the bounds are written, what
-//! ends a stretch, how many stretches there are, and what else is in the
-//! part. The answers are the ones shown to Leo with the rules where one is
+//! has a listed value that does not fit beyond each of its ends. An `==`
+//! tells apart values inside a stretch in one case alone, where it puts the
+//! default's midpoint below the listed values left, which then stand; an
+//! objective does only where it leaves part of one (2.2, PROPOSED, the
+//! candidate left with the most room): the shapes where the reference is
+//! known to read 2.2 otherwise are in `disputed.rs`. The family varies how
+//! the bounds are written, what ends a stretch, how many stretches there
+//! are, and what else is in the part. The answers are the ones shown to Leo with the rules where one is
 //! (2.2, "Shown to Leo with these rules: 7.5 mm, 8 mm, ... 8.5 mm"; entry
 //! `default-is-the-middle-of-the-widest-stretch-that-fits`).
 //!
@@ -58,6 +59,17 @@
 //!   leaves with two or more separate values is not unique" (ruled
 //!   2026-12-14, "Change to: remove it": `side * side == 1`), with a listed
 //!   value between the roots.
+//! - "a middle that fits but misses the `==` by half its tolerance": 2.2,
+//!   "First" (ruled "As close as possible"), the same sentence, "An
+//!   unknown that the `==` comparison leaves with two or more separate
+//!   values is not unique", and PROPOSED for the default, "Each chooses
+//!   only among the candidates that the ones before it leave equally
+//!   good": 0 and 2 mm meet the `==` exactly and fit, and the midpoint 1 mm
+//!   of the stretch they bracket fits but misses it by half its tolerance.
+//!   Put beside 0 and 2 mm, the `==` comparison drops the midpoint, so they
+//!   stand: not unique, 0 and 2 mm (readings 13 and 18). The harm duty,
+//!   which does not use the expected answer, also refutes 1 mm by the
+//!   listed 0 mm (Part 4). Released from `disputed.rs` by #13047.
 //! - "two real unknowns left to the default": 2.2, "For two or more such
 //!   unknowns of one part ... Until the search for it is built such a part
 //!   answers the failure 'not built yet'" (ruled 2026-12-14, "Rooms,
@@ -212,6 +224,14 @@ pub fn where_it_does_not_choose() -> Vec<Case> {
             &[Mm(-2.0), Mm(-1.0), Mm(0.0), Mm(1.0), Mm(2.0)],
         )
         .equality("Asm/constraint[0]"),
+        Case::new(
+            "a middle that fits but misses the `==` by half its tolerance",
+            "Asm",
+            "structure def Asm { let x : Length = {x}   constraint x >= 0mm   constraint x <= 2mm   \
+             constraint x * (2mm - x) * 0.0005 / 1mm == 0mm }",
+        )
+        .unknown("Asm", "x", "Asm.x", &[Mm(-1.0), Mm(0.0), Mm(2.0), Mm(3.0)])
+        .equality("Asm/constraint[2]"),
         Case::new(
             "two real unknowns left to the default",
             "Asm",
