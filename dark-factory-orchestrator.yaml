@@ -161,8 +161,7 @@ module_overrides:
 # `verify_budget.resolve_verify_timeout` (`merge_cold` false): `is_merge_verify`
 # is passed True only alongside role='merge', so merge_verify_cold_command_timeout_secs
 # below never applies to a role=background run. A warm run is bounded by this key
-# and a cold one by verify_cold_command_timeout_secs below. The two are equal, so
-# the whole `--profile both --scope all` run is bounded at 7200s either way.
+# and a cold one by verify_cold_command_timeout_secs below.
 #
 # WHAT THAT BOUNDS, AND WHAT IT DOES NOT MODEL. Like the merge wall below, this
 # is an expected-duration bound, not a sum of inner per-step GNU-`timeout`

@@ -359,7 +359,8 @@ class TestMergeOuterWall(unittest.TestCase):
 
 class TestTaskColdWall(unittest.TestCase):
     """A cold non-merge verify gets at least the warm wall. The key must be present:
-    dark-factory's defaults.yaml supplies a value when this file leaves it out."""
+    dark-factory's defaults.yaml supplies a value when dark-factory-orchestrator.yaml
+    leaves it out."""
 
     def test_a_cold_verify_gets_at_least_the_warm_wall(self):
         warm = outer_wall_seconds(ORCH_YAML, "verify_command_timeout_secs")

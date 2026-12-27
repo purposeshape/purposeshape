@@ -19,7 +19,7 @@ Sources, tagged inline:
   figures in (d); (g) defines each one.
 - **[ledger-13155]** the same file, read 2026-12-27 (6,386 records, 1 malformed
   line skipped) with the probe in appendix (g) and window end
-  2026-12-27T14:50:00. Task 13155's cold-leg figures in (d).
+  2026-12-27T14:50:00. Task 13155's task-leg figures in (d).
 - **[seed]** `lane_seed` blocks of those records, and `/home/leo/src/warm-lanes/base/`.
 - **[obs]** `data/verify-logs/build-cache-observations.jsonl`.
 - **[git]** this repository's history.
@@ -237,6 +237,11 @@ record.
     the outer wall leaves no ledger record. The killed test legs of task/12928
     are absent from it; the orchestrator journal's failure line for one of them
     reads "wall-clock budget (5400s), wall time 6736.2s".
+    It has a third: the ledger does not record whether a leg was cold, so the
+    378 mix warm and cold legs. The three over 5,400 s ran warm: a cold leg was
+    killed at 5,400 s, and the orchestrator journal has no "Cold-cache verify"
+    line at the start of any of the three. How long a cold leg runs past 5,400 s
+    is therefore unmeasured.
     A leg dispatched to a remote host is always cold, but
     `verify_cold_command_timeout_secs` in reify's yaml does not reach it. It
     takes its wall from that host's own config, rendered from `host_config` in
