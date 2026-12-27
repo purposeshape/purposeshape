@@ -251,14 +251,14 @@ pub(crate) fn resolve_fn_signature(
     }
 }
 
-/// What a free fn's param defaults and body compile against.
-///
-/// One bundle, so the default scope and the body scope are configured from the
-/// same fields and cannot drift (task 5494). Built by [`Self::new`] only, which
-/// overlays `enum_defs` and `calls`' functions on `module_env` once, so the
-/// tables its scopes read are its own fields (C-E2).
-pub(crate) struct FnCompileEnv<'a> {
+/// What [`FnCompileEnv::new`] builds a free fn's compile env from, each input
+/// named at the call.
+pub(crate) struct FnCompileInputs<'a> {
+    /// The enum table the fn's scopes resolve enum names, variants and matches
+    /// against.
     pub(crate) enum_defs: &'a crate::type_resolution::EnumTable<'a>,
+    /// The call table the fn's scopes resolve calls against, pending stubs
+    /// included.
     pub(crate) calls: CallTable<'a>,
     /// See [`CompilationScope::unavailable_local_template_names`].
     pub(crate) unavailable_local_template_names: Option<&'a HashSet<String>>,
@@ -271,34 +271,43 @@ pub(crate) struct FnCompileEnv<'a> {
     /// omission.
     pub(crate) unit_registry: &'a UnitRegistry,
     /// The environment of the module whose compile builds these functions,
-    /// which each scope this env makes carries; every function compiled
-    /// against this env records its path (C-I4). A trait static fn's env
+    /// which each scope the env makes carries; every function compiled
+    /// against the env records its path (C-I4). A trait static fn's env
     /// names the trait's module. Its ctor view is the scopes' constructor
     /// role, so a structure-def constructor call — e.g. `Widget()` — lowers
     /// to `CompiledExprKind::StructureInstanceCtor` rather than a generic
     /// `FunctionCall` (esc-3851-32), and its template registry their member
     /// walk.
     pub(crate) module_env: &'a dyn ModuleEnvView,
-    /// The module-environment provider each scope this env makes carries.
+    /// The module-environment provider each scope the env makes carries.
     pub(crate) provider: &'a dyn ModuleProvider,
-    /// `module_env` answering `enum_defs` and `calls`' functions: the env of
-    /// every scope this env makes.
+}
+
+/// What a free fn's param defaults and body compile against.
+///
+/// One bundle, so the default scope and the body scope are configured from the
+/// same fields and cannot drift (task 5494). Built by [`Self::new`] only, which
+/// overlays the inputs' enum table and call table on their module env once
+/// (C-E2). Every scope this env makes is over that overlay, and the env's own
+/// enum table and module path are read from it, so each is held once and its
+/// fields are private.
+pub(crate) struct FnCompileEnv<'a> {
+    /// The inputs' call table, whose pending stubs each scope marks; its
+    /// functions are `tables`' function table.
+    calls: CallTable<'a>,
+    unavailable_local_template_names: Option<&'a HashSet<String>>,
+    declared_callable_names: &'a HashSet<String>,
+    unit_registry: &'a UnitRegistry,
+    provider: &'a dyn ModuleProvider,
+    /// The inputs' module env answering their enum table and `calls`'
+    /// functions: the env of every scope this env makes.
     tables: EnvWithTables<'a>,
 }
 
 impl<'a> FnCompileEnv<'a> {
-    /// The env free fns compile against in `module_env`, resolving enums
-    /// against `enum_defs` and calls against `calls`.
-    pub(crate) fn new(
-        enum_defs: &'a crate::type_resolution::EnumTable<'a>,
-        calls: CallTable<'a>,
-        module_env: &'a dyn ModuleEnvView,
-        provider: &'a dyn ModuleProvider,
-        unit_registry: &'a UnitRegistry,
-        declared_callable_names: &'a HashSet<String>,
-        unavailable_local_template_names: Option<&'a HashSet<String>>,
-    ) -> Self {
-        Self {
+    /// The env free fns compile against, from `inputs`.
+    pub(crate) fn new(inputs: FnCompileInputs<'a>) -> Self {
+        let FnCompileInputs {
             enum_defs,
             calls,
             unavailable_local_template_names,
@@ -306,8 +315,25 @@ impl<'a> FnCompileEnv<'a> {
             unit_registry,
             module_env,
             provider,
+        } = inputs;
+        Self {
+            calls,
+            unavailable_local_template_names,
+            declared_callable_names,
+            unit_registry,
+            provider,
             tables: EnvWithTables::over(module_env, enum_defs, calls.functions),
         }
+    }
+
+    /// The enum table the fn's signature and scopes resolve against.
+    fn enum_table(&self) -> &crate::type_resolution::EnumTable<'_> {
+        self.tables.enum_table()
+    }
+
+    /// The module every function compiled against this env records (C-I4).
+    fn module_path(&self) -> &reify_core::ModulePath {
+        self.tables.path()
     }
 
     /// A scope carrying this env's registries and no value bindings.
@@ -491,7 +517,7 @@ pub(crate) fn compile_fn_body(
 
     let compiled = CompiledFunction {
         name: sig.name.clone(),
-        module: env.module_env.path().clone(),
+        module: env.module_path().clone(),
         doc: sig.doc.clone(),
         is_pub: sig.is_pub,
         params: sig.params.clone(),
@@ -524,7 +550,7 @@ pub(crate) fn compile_function(
     env: &FnCompileEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
-    let sig = resolve_fn_signature(fn_def, env.enum_defs, rctx, diagnostics);
+    let sig = resolve_fn_signature(fn_def, env.enum_table(), rctx, diagnostics);
     let param_defaults = compile_fn_param_defaults(fn_def, &sig, env, diagnostics);
     compile_fn_body(fn_def, &sig, param_defaults, env, diagnostics)
 }
