@@ -1,8 +1,8 @@
 //! What this crate's unit tests share: a source compiled by the second
 //! output, the sources the tests of more than one module compile, the
-//! problem of an instance as its declarer writes it, and the kind
-//! contract's rule for `steps`, that a result's steps are exactly those
-//! `declares` gives a declaration for, each once.
+//! problem of a root, or of an instance as its declarer writes it, and the
+//! kind contract's rule for `steps`, that a result's steps are exactly
+//! those `declares` gives a declaration for, each once.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -104,6 +104,29 @@ pub(crate) fn written_by(
     )
 }
 
+/// The problem of an instance of the entry definition `definition` of
+/// `definitions`, given `given` and the braces `braces`, with every member
+/// kind built.
+pub(crate) fn problem_in(
+    definitions: &DefinitionList,
+    definition: &str,
+    given: Option<GivenArguments<'_>>,
+    braces: Option<&WrittenBraces>,
+) -> Problem {
+    let table = &definitions
+        .get(&in_entry(definition))
+        .unwrap_or_else(|| panic!("{definition} is defined"))
+        .members;
+    problem_of(
+        &in_entry(definition),
+        table,
+        given,
+        braces,
+        &MemberKinds::built(),
+    )
+    .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"))
+}
+
 /// The problem of the instance of `definition` the sub `sub` of
 /// `declarer` declares, with what `declarer` writes for it.
 pub(crate) fn written_problem(
@@ -112,36 +135,18 @@ pub(crate) fn written_problem(
     declarer: &str,
     sub: &str,
 ) -> Problem {
-    let table = &definitions
-        .get(&in_entry(definition))
-        .unwrap_or_else(|| panic!("{definition} is defined"))
-        .members;
     let (arguments, braces) = written_by(definitions, declarer, sub);
-    problem_of(
-        &in_entry(definition),
-        table,
+    problem_in(
+        definitions,
+        definition,
         Some(GivenArguments::Written(&arguments)),
         braces.as_ref(),
-        &MemberKinds::built(),
     )
-    .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"))
 }
 
 /// The problem of a root of `definition`, written in `source`.
 pub(crate) fn root_problem(source: &str, definition: &str) -> Problem {
-    let definitions = compiled(source);
-    let table = &definitions
-        .get(&in_entry(definition))
-        .unwrap_or_else(|| panic!("{definition} is defined"))
-        .members;
-    problem_of(
-        &in_entry(definition),
-        table,
-        None,
-        None,
-        &MemberKinds::built(),
-    )
-    .unwrap_or_else(|failure| panic!("{definition} lists its problem: {failure:?}"))
+    problem_in(&compiled(source), definition, None, None)
 }
 
 /// The arguments the sub `sub` of the entry definition `definition` writes,

@@ -554,12 +554,10 @@ mod tests {
     use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
-    use crate::member_kinds::MemberKinds;
     use crate::problem::{GuardedLink, UnknownSort};
-    use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::{self, compiled, in_entry, member_step};
+    use crate::test_support::{self, compiled, member_step};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -612,11 +610,12 @@ mod tests {
             "structure def Pin { param d : Length = 2mm }\n\
              structure def Holder { sub pin : Pin at auto(seed = 3mm)  let x : Length = auto }\n",
         );
-        let holder = in_entry("Holder");
-        let table = &definitions.get(&holder).expect("Holder is defined").members;
-        let problem = problem_of(&holder, table, None, None, &MemberKinds::built())
-            .expect("Holder lists its problem");
-        let own = OwnProblem(Arc::new(problem));
+        let own = OwnProblem(Arc::new(test_support::problem_in(
+            &definitions,
+            "Holder",
+            None,
+            None,
+        )));
         let forms: Vec<Option<(bool, Vec<&str>)>> = own
             .unknowns()
             .map(|unknown| {
@@ -647,11 +646,12 @@ mod tests {
              auto  param b : Bool = auto  param m : Mode = auto  param s : String = auto  sub \
              c : Child { len = auto } }\n",
         );
-        let s = in_entry("S");
-        let table = &definitions.get(&s).expect("S is defined").members;
-        let problem =
-            problem_of(&s, table, None, None, &MemberKinds::built()).expect("S lists its problem");
-        let own = OwnProblem(Arc::new(problem));
+        let own = OwnProblem(Arc::new(test_support::problem_in(
+            &definitions,
+            "S",
+            None,
+            None,
+        )));
         let names = ["a", "r", "n", "b", "m", "s"].map(member_step);
         let sorts: Vec<(Step, UnknownSort)> = own
             .unknowns()
@@ -688,11 +688,12 @@ mod tests {
             "structure def Plate { param t : Length   param n : Int }\n\
              structure def S { let d = Plate(t: auto, n: auto) }\n",
         );
-        let s = in_entry("S");
-        let table = &definitions.get(&s).expect("S is defined").members;
-        let problem =
-            problem_of(&s, table, None, None, &MemberKinds::built()).expect("S lists its problem");
-        let own = OwnProblem(Arc::new(problem));
+        let own = OwnProblem(Arc::new(test_support::problem_in(
+            &definitions,
+            "S",
+            None,
+            None,
+        )));
         let sorts: Vec<UnknownSort> = own.unknowns().map(|unknown| unknown.sort()).collect();
         assert_eq!(sorts, [UnknownSort::Real, UnknownSort::Discrete]);
     }
