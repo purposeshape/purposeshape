@@ -17,25 +17,23 @@ use reify_kernel_occt::OcctKernel;
 // arm.
 
 /// End-to-end wiring proof through `OcctKernel::execute`: one diagnostic
-/// per bare Box dimension, naming the op kind and that field.
+/// per bare RectangleProfile dimension, naming the op kind and that field.
 #[test]
-fn occt_execute_box_bare_dimensions_emits_tripwire_diagnostics() {
+fn occt_execute_rectangle_profile_bare_dimensions_emits_tripwire_diagnostics() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
     let result = tracing::subscriber::with_default(subscriber, || {
-        kernel.execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(5.0),
+        kernel.execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(20.0),
+            height: Value::Real(10.0),
         })
     });
 
-    capture.assert_count_and_any_message_contains(3, "Box");
-    capture.assert_any_event_field_contains("field", "size_x");
-    capture.assert_any_event_field_contains("field", "size_y");
-    capture.assert_any_event_field_contains("field", "size_z");
+    capture.assert_count_and_any_message_contains(2, "RectangleProfile");
+    capture.assert_any_event_field_contains("field", "width");
+    capture.assert_any_event_field_contains("field", "height");
     assert!(
         result.is_ok(),
         "the tripwire is a detector, not a gate: {result:?}"
@@ -44,16 +42,15 @@ fn occt_execute_box_bare_dimensions_emits_tripwire_diagnostics() {
 
 /// Negative control: dimensioned LENGTH inputs emit ZERO diagnostics.
 #[test]
-fn occt_execute_dimensioned_box_emits_no_tripwire_diagnostic() {
+fn occt_execute_dimensioned_rectangle_profile_emits_no_tripwire_diagnostic() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
     let result = tracing::subscriber::with_default(subscriber, || {
-        kernel.execute(&GeometryOp::Box {
-            size_x: Value::length(0.020),
-            size_y: Value::length(0.010),
-            size_z: Value::length(0.005),
+        kernel.execute(&GeometryOp::RectangleProfile {
+            width: Value::length(0.020),
+            height: Value::length(0.010),
         })
     });
 
@@ -69,28 +66,26 @@ fn occt_execute_dimensioned_box_emits_no_tripwire_diagnostic() {
 /// `"must be a parent_handle key"` tests).
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "Box")]
+#[should_panic(expected = "RectangleProfile")]
 fn occt_armed_bare_length_panics_naming_the_op_kind() {
     let _g = reify_ir::arm_length_tripwire_assert();
     let mut kernel = OcctKernel::new();
-    let _ = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(20.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(5.0),
+    let _ = kernel.execute(&GeometryOp::RectangleProfile {
+        width: Value::Real(20.0),
+        height: Value::Real(10.0),
     });
 }
 
 /// Boundary row 13 through the real OCCT path, half 2 (field name).
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "size_x")]
+#[should_panic(expected = "width")]
 fn occt_armed_bare_length_panics_naming_the_field() {
     let _g = reify_ir::arm_length_tripwire_assert();
     let mut kernel = OcctKernel::new();
-    let _ = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(20.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(5.0),
+    let _ = kernel.execute(&GeometryOp::RectangleProfile {
+        width: Value::Real(20.0),
+        height: Value::Real(10.0),
     });
 }
 
@@ -151,7 +146,7 @@ fn ungated_fixture_guard_reds_on_a_dimensioned_half_space_normal() {
 #[test]
 #[should_panic(expected = "no deliberately-ungated field")]
 fn ungated_fixture_guard_reds_on_an_op_with_no_ungated_field() {
-    assert_ungated_fields_are_bare(&GeometryOp::Sphere {
+    assert_ungated_fields_are_bare(&GeometryOp::CircleProfile {
         radius: Value::Real(1.0),
     });
 }
@@ -245,11 +240,11 @@ fn occt_non_length_fields_stay_ungated() {
     assert_no_warn_for_field(&capture, "angle");
 }
 
-/// **Full 44-field enumeration (step-9B).**
+/// **Full enumeration of the `Value`-typed LENGTH fields (step-9B).**
 ///
-/// The completeness check for the PRD's 49 = 44 + 3 + 2 split, proved by
-/// OBSERVATION rather than by asserting a table against itself: every one of
-/// the 44 LENGTH-semantic `(op, field)` pairs is driven through
+/// The completeness check for the LENGTH sites of `execute()` that still read
+/// a `Value`, proved by OBSERVATION rather than by asserting a table against
+/// itself: every one of those LENGTH-semantic `(op, field)` pairs is driven through
 /// `OcctKernel::execute` with a bare `Value::Real` in the field under test
 /// and a properly dimensioned value in every other length field of the same
 /// op, so exactly ONE diagnostic is expected and it must name that exact op
@@ -274,33 +269,6 @@ fn occt_every_length_field_is_gated() {
 
     let cases: Vec<(GeometryOp, &str, &str)> = vec![
         (
-            GeometryOp::Box {
-                    size_x: Value::Real(2.0),
-                    size_y: Value::length(3.0),
-                    size_z: Value::length(4.0),
-            },
-            "Box",
-            "size_x",
-        ),
-        (
-            GeometryOp::Box {
-                    size_x: Value::length(2.0),
-                    size_y: Value::Real(3.0),
-                    size_z: Value::length(4.0),
-            },
-            "Box",
-            "size_y",
-        ),
-        (
-            GeometryOp::Box {
-                    size_x: Value::length(2.0),
-                    size_y: Value::length(3.0),
-                    size_z: Value::Real(4.0),
-            },
-            "Box",
-            "size_z",
-        ),
-        (
             GeometryOp::Cylinder {
                     radius: Value::Real(1.0),
                     height: Value::length(2.0),
@@ -315,13 +283,6 @@ fn occt_every_length_field_is_gated() {
             },
             "Cylinder",
             "height",
-        ),
-        (
-            GeometryOp::Sphere {
-                    radius: Value::Real(1.0),
-            },
-            "Sphere",
-            "radius",
         ),
         (
             GeometryOp::Tube {
@@ -679,8 +640,9 @@ fn occt_every_length_field_is_gated() {
     ];
     assert_eq!(
         cases.len(),
-        44,
-        "the PRD's 49 = 44 + 3 + 2 split: 44 LENGTH-semantic (op, field) pairs"
+        40,
+        "execute()'s LENGTH-semantic (op, field) pairs still read from a `Value`: \
+         the PRD's 44, less Box's three and Sphere's one, which θ₁ types as `Length`"
     );
 
     for (op, op_kind, field) in cases {
@@ -723,21 +685,19 @@ fn occt_release_armed_bare_length_reports_without_panicking() {
     let mut kernel = OcctKernel::new();
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
     let bare = tracing::subscriber::with_default(subscriber, || {
-        kernel.execute(&GeometryOp::Box {
-            size_x: Value::Real(0.020),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.005),
+        kernel.execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
         })
     });
 
-    capture.assert_count_and_any_message_contains(3, "Box");
-    capture.assert_any_event_field_contains("field", "size_x");
+    capture.assert_count_and_any_message_contains(2, "RectangleProfile");
+    capture.assert_any_event_field_contains("field", "width");
 
     // Same SI magnitudes, properly dimensioned: the disposition must match.
-    let control = kernel.execute(&GeometryOp::Box {
-        size_x: Value::length(0.020),
-        size_y: Value::length(0.010),
-        size_z: Value::length(0.005),
+    let control = kernel.execute(&GeometryOp::RectangleProfile {
+        width: Value::length(0.020),
+        height: Value::length(0.010),
     });
     assert_eq!(
         bare.is_ok(),

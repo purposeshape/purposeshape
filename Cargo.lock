@@ -4784,7 +4784,6 @@ dependencies = [
  "reify-eval",
  "reify-ir",
  "reify-test-support",
- "tracing",
  "workspace-feature-union",
 ]
 

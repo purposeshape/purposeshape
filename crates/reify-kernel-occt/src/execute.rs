@@ -205,9 +205,7 @@ pub(crate) fn execute(
             size_y,
             size_z,
         } => {
-            let x = extract_length_f64(size_x, op, "size_x")?;
-            let y = extract_length_f64(size_y, op, "size_y")?;
-            let z = extract_length_f64(size_z, op, "size_z")?;
+            let (x, y, z) = (size_x.metres(), size_y.metres(), size_z.metres());
             validate_all_positive_finite(&[x, y, z], BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE)?;
             let built = ffi::ffi::make_box(x, y, z)
                 .map_err(FfiFault::from)?;
@@ -223,7 +221,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
         GeometryOp::Sphere { radius } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             validate_all_positive_finite(&[r], SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE)?;
             let built = ffi::ffi::make_sphere(r)
                 .map_err(FfiFault::from)?;

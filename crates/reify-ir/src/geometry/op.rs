@@ -4,6 +4,7 @@ use super::capability::Operation;
 use super::error::GeometryError;
 use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
+use crate::quantity::Length;
 use crate::value::Value;
 
 /// Operations that can be sent to a geometry kernel.
@@ -18,14 +19,14 @@ use crate::value::Value;
 pub enum GeometryOp {
     /// Create a box primitive centered at origin; the slots are its full X/Y/Z extents.
     Box {
-        size_x: Value,
-        size_y: Value,
-        size_z: Value,
+        size_x: Length,
+        size_y: Length,
+        size_z: Length,
     },
     /// Create a cylinder primitive along Z axis.
     Cylinder { radius: Value, height: Value },
     /// Create a sphere primitive.
-    Sphere { radius: Value },
+    Sphere { radius: Length },
     /// Create a tube (hollow cylinder) along Z axis.
     ///
     /// Composed at the kernel layer as `boolean_cut(make_cylinder(outer_r, h),

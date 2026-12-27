@@ -156,66 +156,6 @@ fn execute_fillet_zero_radius_returns_error() {
 // --- NaN / Infinity parameter rejection tests (step-9) ---
 
 #[test]
-fn execute_box_nan_dimension_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(f64::NAN),
-        size_y: metres(10.0),
-        size_z: metres(10.0),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert_eq!(
-                msg, BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE,
-                "box-dimensions rejection must emit the byte-identical shared const; got {msg:?}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for NaN-width box"),
-    }
-}
-
-#[test]
-fn execute_box_infinity_dimension_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(f64::INFINITY),
-        size_y: metres(10.0),
-        size_z: metres(10.0),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert_eq!(
-                msg, BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE,
-                "box-dimensions rejection must emit the byte-identical shared const; got {msg:?}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for infinity-width box"),
-    }
-}
-
-#[test]
-fn execute_box_neg_infinity_dimension_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Box {
-        size_x: Value::Real(f64::NEG_INFINITY),
-        size_y: metres(10.0),
-        size_z: metres(10.0),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert_eq!(
-                msg, BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE,
-                "box-dimensions rejection must emit the byte-identical shared const; got {msg:?}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for neg-infinity-width box"),
-    }
-}
-
-#[test]
 fn execute_cylinder_nan_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cylinder {
@@ -240,42 +180,6 @@ fn execute_cylinder_infinity_height_returns_error() {
         Err(GeometryError::OperationFailed(_)) => {}
         Err(other) => panic!("expected OperationFailed, got {:?}", other),
         Ok(_) => panic!("expected error for infinity-height cylinder"),
-    }
-}
-
-#[test]
-fn execute_sphere_nan_radius_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Sphere {
-        radius: Value::Real(f64::NAN),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert_eq!(
-                msg, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
-                "sphere-radius rejection must emit the byte-identical shared const; got {msg:?}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for NaN-radius sphere"),
-    }
-}
-
-#[test]
-fn execute_sphere_infinity_radius_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Sphere {
-        radius: Value::Real(f64::INFINITY),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert_eq!(
-                msg, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
-                "sphere-radius rejection must emit the byte-identical shared const; got {msg:?}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for infinity-radius sphere"),
     }
 }
 

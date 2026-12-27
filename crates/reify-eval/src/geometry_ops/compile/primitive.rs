@@ -6,8 +6,8 @@ use reify_core::Diagnostic;
 
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::named::{
-    required_direction_arg, required_length_point3_arg, required_length_value,
-    required_length_values,
+    required_direction_arg, required_length_arg, required_length_point3_arg,
+    required_length_values, required_lengths,
 };
 
 fn prim_box(
@@ -18,8 +18,8 @@ fn prim_box(
 ) -> Result<reify_ir::GeometryOp, String> {
     // ONE grouped read, not three `?`-chained ones: a bare `box(20, 20, 10)`
     // is bare in every dimension, so every failing slot must be diagnosed in a
-    // single build (see `required_length_values`).
-    let [size_x, size_y, size_z] = required_length_values(
+    // single build (see `required_lengths`).
+    let [size_x, size_y, size_z] = required_lengths(
         ["size_x", "size_y", "size_z"],
         kind,
         args,
@@ -58,7 +58,7 @@ fn prim_sphere(
     // One gated slot, so the singular form is the whole set — nothing to
     // short-circuit past.
     Ok(reify_ir::GeometryOp::Sphere {
-        radius: required_length_value(
+        radius: required_length_arg(
             "radius", kind, args, env, diagnostics,
         )?,
     })
