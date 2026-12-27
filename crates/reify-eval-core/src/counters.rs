@@ -198,20 +198,22 @@ impl Counters {
     /// an earlier run was dropped while its own section was running, where
     /// that drop was made because a request ended: by the host
     /// (`Core::end`), by its paths or store budget, or by a change of its
-    /// demand (`Core::replace_demand`). Each counts the costly part thrown
-    /// away and made again: what the second known limit of contract 10
-    /// costs.
+    /// demand (`Core::replace_demand`). A run under a view that closed
+    /// because the request's end dropped the view's opener is among them.
+    /// Each counts the section that was running at a drop and is made
+    /// again, as the second known limit of contract 10 makes it: not the
+    /// sections that run had already finished, which are made again too.
     ///
     /// A drop for any other cause is not counted: a call dropped as it
     /// declares the child its last waiter waited through; a run dropped when
     /// the lookups joined to it are released at its request; a run withdrawn
-    /// because its view closed; a failure outside the inputs; work dropped
-    /// at a costly step it might not take (contract 4.4), which has no
-    /// section running; and a body dropped because no demanded path waits
-    /// on it any more for another reason, such as its reader having been
-    /// answered again and gone another way (contract 10). Nor is a dropped
-    /// run that had no section running, nor a section asked after a read
-    /// through a view. Each drop accounts for one section started again at
+    /// because its view closed for a reason other than a request's end; a
+    /// failure outside the inputs; work dropped at a costly step it might
+    /// not take (contract 4.4), which has no section running; and a body
+    /// dropped because no demanded path waits on it any more for another
+    /// reason, such as its reader having been answered again and gone
+    /// another way (contract 10). Nor is a dropped run that had no section
+    /// running, nor a section asked after a read through a view. Each drop accounts for one section started again at
     /// most, and what is remembered of the drops is bounded: the last
     /// 65,536 of them, over every path and key, so a section started again
     /// after that many later drops is not counted (`DroppedSections`). It

@@ -103,12 +103,13 @@ impl Work {
     }
 }
 
-/// Why a drop pass runs (`Executor::drop_loose_work`): a request ended, by
-/// the host (`Executor::end`), by its paths or store budget
+/// Why a node is withdrawn (`Executor::withdraw`): a request ended, by the
+/// host (`Executor::end`), by its paths or store budget
 /// (`Executor::end_exhausted`) or by a change of its demand
-/// (`Executor::replace_demand`); or anything else. Only a drop a request's
-/// end made is remembered for the counter of sections started again after
-/// a request ended (contract 2.4).
+/// (`Executor::replace_demand`); or anything else. What a request's end
+/// withdraws under the views of a node it withdraws is by that end too.
+/// Only a drop a request's end made is remembered for the counter of
+/// sections started again after a request ended (contract 2.4).
 #[derive(Clone, Copy)]
 enum Cause {
     RequestEnded,
@@ -1435,21 +1436,22 @@ impl Executor {
     /// any, returning the body. The view a lookup checks a record in, and
     /// the views the body's run opened and still holds, close. A body's run
     /// has ended, however it ended: each lookup joined to it is released
-    /// (`release_joined`).
-    fn remove_reader(&mut self, key: NodeKey) -> Option<Task> {
+    /// (`release_joined`). `cause` is why the reader goes, and so why what is
+    /// under those views does (`close`).
+    fn remove_reader(&mut self, key: NodeKey, cause: Cause) -> Option<Task> {
         self.readings.remove(&key);
         self.confirming.end_recheck(key);
         if let Some(view) = self
             .remove_lookup(key)
             .and_then(|lookup| lookup.check_view())
         {
-            self.close(view);
+            self.close(view, cause);
         }
         let task = self.tasks.remove(&key)?;
         let joiners = self.in_progress.ended(key);
         self.release_joined(joiners);
         for view in task.views() {
-            self.close(view);
+            self.close(view, cause);
         }
         Some(task)
     }
@@ -1477,11 +1479,11 @@ impl Executor {
     }
 
     /// Closes `view`, whose opener's run has ended or dropped its handle:
-    /// every node in progress on it is withdrawn, each body abandoned, and
-    /// its index dropped.
-    fn close(&mut self, view: StateId) {
+    /// every node in progress on it is withdrawn, for the `cause` the view
+    /// closes, each body abandoned, and its index dropped.
+    fn close(&mut self, view: StateId, cause: Cause) {
         for key in self.nodes_on(view) {
-            if let Some(task) = self.withdraw(key) {
+            if let Some(task) = self.withdraw(key, cause) {
                 task.abandon();
             }
         }
@@ -1515,8 +1517,11 @@ impl Executor {
     /// parent, or the node deferring; and ends every wait of its own. What
     /// it read under a view is noted in its opener's record as a drop
     /// (contract 6). Returns the body, for the caller to discard or
-    /// abandon.
-    fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
+    /// abandon. Where `cause` is a request's end, a body withdrawn while its
+    /// section runs is remembered at the key that section was asked at
+    /// (`DroppedSections`), so that a section started there again is counted
+    /// (contract 2.4).
+    fn withdraw(&mut self, key: NodeKey, cause: Cause) -> Option<Task> {
         let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
         let engines = self.engines_so_far(key);
         let (indexes, paths) = (&self.indexes, &self.paths);
@@ -1527,8 +1532,14 @@ impl Executor {
         let loosened = self.waits.forget(key);
         self.hand_in(loosened);
         self.intermediates.forget(key);
-        let task = self.remove_reader(key);
+        let task = self.remove_reader(key, cause);
         self.confirming.dropped(key, &self.indexes);
+        if let (Cause::RequestEnded, Some(task)) = (cause, &task)
+            && task.in_section()
+            && let Some(at) = task.section_asked_at()
+        {
+            self.dropped_sections.remember(at);
+        }
         task
     }
 
@@ -1576,7 +1587,7 @@ impl Executor {
             .remove_lookup(key)
             .expect("a lookup that misses is in progress");
         if let Some(view) = lookup.check_view() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
         let reached = lookup.key();
         self.start(key, lookup.miss(), reached);
@@ -1800,7 +1811,7 @@ impl Executor {
     /// joined to it are released at its request. The nodes `break_rings`
     /// last started again are kept no longer unless something waits on
     /// them: their marks go first. `cause` says whether a request's end
-    /// made the drop (`drop_loose_work`).
+    /// made the drop (`withdraw`).
     fn drop_unawaited_work(&mut self, cause: Cause) {
         let loosened = self.waits.set_marks(Mark::Restarted, []);
         self.hand_in(loosened);
@@ -1816,10 +1827,8 @@ impl Executor {
     /// A dropped body is abandoned, so a running section it started is
     /// told through `cancelled`. The cheap part of each walk's entry is
     /// spared (`spared_turns`) and stays in `loose`, to be taken at a later
-    /// drop once it has taken a costly step. Where `cause` is a request's
-    /// end, a body withdrawn while its section runs is remembered at the key
-    /// that section was asked at (`DroppedSections`), so that a section
-    /// started there again is counted (contract 2.4).
+    /// drop once it has taken a costly step. `cause` is why each is
+    /// withdrawn (`withdraw`).
     fn drop_loose_work(&mut self, cause: Cause) {
         self.sync_roots();
         self.check_loose();
@@ -1836,14 +1845,8 @@ impl Executor {
             }
             if self.in_progress(key)
                 && !self.waits.is_demanded(key)
-                && let Some(task) = self.withdraw(key)
+                && let Some(task) = self.withdraw(key, cause)
             {
-                if let Cause::RequestEnded = cause
-                    && task.in_section()
-                    && let Some(at) = task.section_asked_at()
-                {
-                    self.dropped_sections.remember(at);
-                }
                 task.abandon();
             }
         }
@@ -1926,7 +1929,7 @@ impl Executor {
     /// and so is each wait followed.
     fn set_aside(&mut self, key: NodeKey) {
         for node in self.waits.reach_waiters(key) {
-            if let Some(task) = self.withdraw(node) {
+            if let Some(task) = self.withdraw(node, Cause::Otherwise) {
                 let kind = task.declaration().kind();
                 self.counters
                     .count_body_dropped_for_want_of_a_demanded_path(kind);
@@ -2002,7 +2005,7 @@ impl Executor {
             }
         }
         for (key, _) in &cycles {
-            if let Some(task) = self.withdraw(*key) {
+            if let Some(task) = self.withdraw(*key, Cause::Otherwise) {
                 task.discard();
             }
         }
@@ -2089,7 +2092,7 @@ impl Executor {
             .get_mut(&key)
             .expect("publishing a partial that does not end the run leaves the body");
         for view in task.take_dropped_views() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
         let task = self
             .tasks
@@ -2287,7 +2290,7 @@ impl Executor {
             "a node defers only from its lookup or its body, and neither is held at {key:?}"
         );
         let reached = self.dependence_so_far(key);
-        if let Some(task) = self.remove_reader(key) {
+        if let Some(task) = self.remove_reader(key, Cause::Otherwise) {
             task.discard();
         }
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
@@ -2501,7 +2504,7 @@ impl Executor {
             .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
         let entry = lookup.found(result, stored_at, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
@@ -2635,7 +2638,7 @@ impl Executor {
             .get_mut(&key)
             .expect("a lookup checked is held");
         if let Some(view) = lookup.next_record() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
     }
 
@@ -2740,7 +2743,7 @@ impl Executor {
         };
         let demanded = self.waits.is_demanded(key);
         self.confirming.body_ran_to_end(key, demanded);
-        let Some(mut task) = self.remove_reader(key) else {
+        let Some(mut task) = self.remove_reader(key, Cause::Otherwise) else {
             return;
         };
         let transcript = task.take_transcript();
@@ -2809,7 +2812,7 @@ impl Executor {
         let mut released_a_wait = self.waits.awaits(key).next().is_some();
         let mut queue = VecDeque::from([key]);
         while let Some(key) = queue.pop_front() {
-            if let Some(task) = self.withdraw(key) {
+            if let Some(task) = self.withdraw(key, Cause::Otherwise) {
                 task.discard();
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
