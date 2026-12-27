@@ -314,6 +314,11 @@ pub(crate) const AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET: HonoredSetDeclaration 
 /// every override in place of its computed constant. The
 /// transverse-isotropic law has one in-plane modulus, so there `ey` stands
 /// in for an absent `ex`; the orthotropic law reads both.
+///
+/// Known limit (a declaration has no value-conditional axis): on the
+/// transverse-isotropic law a coupon that sets both `ex` and `ey` drops
+/// `ey` with no diagnostic. Refusing or warning on that case is owned by
+/// #13110.
 #[rustfmt::skip]
 pub(crate) const AS_PRINTED_MATERIAL_COUPON_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
     trampoline: "fdm::as_printed_material",
@@ -915,8 +920,11 @@ mod tests {
     }
 
     /// The stdlib's own `FDMProcess()` and `AsPrintedOptions()` are silent,
-    /// and so is a fully overridden orthotropic coupon: every coupon param
-    /// is honored.
+    /// and so is a fully overridden orthotropic coupon, because every coupon
+    /// param is declared honored. The coupon half pins that classification:
+    /// it reds if a coupon param moves to `ignored` or `not_applicable`. That
+    /// the correlations read each override is `reify_fdm::correlation`'s
+    /// tests' job.
     #[test]
     fn the_declared_as_printed_defaults_and_a_full_coupon_are_silent() {
         let process = stdlib_default_instance("FDMProcess");

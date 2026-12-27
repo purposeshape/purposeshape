@@ -157,8 +157,11 @@ mod tests {
         tensegrity(nodes, &[[0, 2]], &[[0, 1]], Some(&[[0, 1, 2]]))
     }
 
-    /// Every param is honored on all five, so neither the stdlib's own
-    /// `Tensegrity()` nor a full net draws an error or a warning.
+    /// Every param is declared honored on all five, so neither the stdlib's
+    /// own `Tensegrity()` nor a full net draws an INV-PD-1 error or warning.
+    /// What this pins is the classification: it reds if any param moves to
+    /// `ignored` or `not_applicable`. Whether each trampoline really acts on
+    /// `surfaces` (by use or by refusal) is outside what this test shows.
     #[test]
     fn every_tensegrity_declaration_is_silent_on_a_default_and_on_a_full_net() {
         let inputs = [stdlib_default_instance("Tensegrity"), net_with_a_surface()];

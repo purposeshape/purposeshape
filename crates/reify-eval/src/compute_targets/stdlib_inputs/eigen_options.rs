@@ -1045,8 +1045,12 @@ mod tests {
     }
 
     /// PRD C1 invariant 3's free-vibration half (#7084 lands mechanism_modal's):
-    /// the FEA eigensolve honors `element_order` and `shift_frequency`, so a
-    /// P2, shifted solve is silent here.
+    /// `element_order` and `shift_frequency` are declared honored, so setting
+    /// them (a P2, shifted solve) draws no INV-PD-1 diagnostic. What this
+    /// pins is the classification: it reds if either param moves to `ignored`
+    /// or `not_applicable`. That the eigensolve honors them is pinned by
+    /// modal_ops' solve tests (`trampoline_honors_element_order_p2`,
+    /// `every_modal_eigensolve_route_reports_the_requested_shift`).
     #[test]
     fn a_p2_shifted_free_vibration_draws_no_warning() {
         let options = with_fields(
