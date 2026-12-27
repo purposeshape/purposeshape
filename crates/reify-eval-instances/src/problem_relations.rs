@@ -25,9 +25,19 @@
 //! So does an argument the definition writes for a sub that a path handed
 //! in from further out replaces: what it reads still counts for the
 //! parameter, though the replaced argument decides nothing there. That is
-//! a known defect: a constraint that fails on the value written further out
-//! then leaves an unknown the replaced argument reads undecided (the fix is
-//! owned by #13149).
+//! a known defect (the fix is owned by #13149), and answers wrongly in three
+//! ways:
+//!
+//! - a constraint that fails on the value written further out leaves an
+//!   unknown the replaced argument reads undecided;
+//! - the solve of that unknown reads the value written further out before
+//!   its first trial (`OwnProblem::inputs_given_to`), so where the value
+//!   depends on the unknown through another instance, both solves answer a
+//!   `cycle` in a model with no loop, as they do where an argument by name
+//!   replaces a default that reads the unknown;
+//! - unknowns that only replaced arguments tie are one group, so several
+//!   with no objective answer `UnbuiltSolve::SeveralTiedRealUnknowns`, not
+//!   built yet, though each would be solved apart.
 
 use reify_core::PathStep;
 use reify_eval_core::Step;
