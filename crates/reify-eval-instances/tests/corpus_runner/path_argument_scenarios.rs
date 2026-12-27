@@ -521,3 +521,98 @@ fn entries_with_no_unknown_on_the_way_refuse_nothing() {
         assert_quiet(&mut host);
     }
 }
+
+/// The claim entry's source (leaf ψ₄ #12087), with `TopOne` added, which
+/// writes the one-name `auto` a claim is compared with.
+const CLAIM_BY_PATH: &str = concat!(
+    include_str!("../corpus/solve-claims/claim-by-path-lets-a-container-decide-at-any-depth.ri"),
+    "\nstructure def TopOne { sub p : Leaf { t = auto } }\n"
+);
+
+/// A claim is a cell of its writer at `/auto[m.leaf.t]`, an unknown as a
+/// one-name `auto` is: on a host with no solve kinds it answers what
+/// `TopOne/auto[p.t]` answers. The leaf's parameter reads it there, never a
+/// decision of its own, and the leaf's problem lists no unknown; the
+/// instance in between declares no cell for it.
+#[test]
+fn a_claim_is_a_cell_of_its_writer_that_the_leaf_reads() {
+    let (mut host, loaded) = load(CLAIM_BY_PATH, "TopOne");
+    let one_name = ask(&mut host, &loaded, "TopOne/auto[p.t]");
+    assert_ne!(one_name, HostAnswer::Absent, "a one-name `auto` is a cell");
+
+    let (mut host, loaded) = load(CLAIM_BY_PATH, "Top");
+    assert_eq!(ask(&mut host, &loaded, "Top/auto[m.leaf.t]"), one_name);
+    assert_eq!(
+        ask(&mut host, &loaded, "Top.m.leaf.t"),
+        one_name,
+        "the leaf's `t` reads the claimer's cell"
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "Top.m/auto[leaf.t]"),
+        HostAnswer::Absent,
+        "`Mid` declares no cell for a claim passing through it"
+    );
+    let HostAnswer::Problem(leaf) = ask(&mut host, &loaded, "Top.m.leaf/problem") else {
+        panic!("`Top.m.leaf`'s problem is listed");
+    };
+    assert!(
+        leaf.unknowns.is_empty(),
+        "the leaf decides nothing for a claimed parameter: {:?}",
+        leaf.unknowns
+    );
+}
+
+/// A claim is present only where each hop of its path is and its own
+/// braces guard holds: `TopG1off`'s hop `leaf` is absent, and
+/// `TopG1guarded`'s claim is written under `has_leaf`, which is false.
+#[test]
+fn a_claim_is_present_where_its_hops_and_its_own_guard_hold() {
+    const SOURCE: &str = include_str!("../corpus/solve-claims/claim-through-a-guarded-sub.ri");
+    for (root, present) in [
+        ("TopG1", true),
+        ("TopG1off", false),
+        ("TopG1guarded", false),
+    ] {
+        let (mut host, loaded) = load(SOURCE, root);
+        let at = format!("{root}/auto[m.leaf.t]");
+        let answer = ask(&mut host, &loaded, &at);
+        assert_eq!(answer != HostAnswer::Absent, present, "`{at}`: {answer:?}");
+    }
+}
+
+/// Of `leaf.t = 5mm   leaf.t = auto` in one braces body the first holds:
+/// the leaf reads 5 mm, and the `auto`, which holds for nothing, is no
+/// cell.
+#[test]
+fn a_claim_that_does_not_hold_is_no_cell() {
+    const SOURCE: &str = include_str!(
+        "../corpus/solve-claims/two-assignments-in-one-braces-body-warn-and-the-first-wins-auto.ri"
+    );
+    let (mut host, loaded) = load(SOURCE, "TwoAuto");
+    assert_value(
+        "TwoAuto.m.leaf.t",
+        &ask(&mut host, &loaded, "TwoAuto.m.leaf.t"),
+        "5 mm",
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "TwoAuto/auto[m.leaf.t]"),
+        HostAnswer::Absent
+    );
+}
+
+/// The one case left refused (#13092): a parameter whose own default is
+/// `auto`, handed an argument by path under a guard. While the guard is
+/// false the leaf keeps its own unknown, given under a guard cell of an
+/// instance above it, which no problem can name.
+#[test]
+fn an_auto_parameter_handed_a_guarded_argument_refuses_its_problem() {
+    const SOURCE: &str = "structure def Leaf { param t : Length = auto  constraint t >= 3mm }\n\
+                          structure def Mid { sub leaf : Leaf }\n\
+                          structure def TopF { param flag : Bool = false  sub m : Mid { leaf.t \
+                          = 5mm where flag } }\n";
+    let (mut host, loaded) = load(SOURCE, "TopF");
+    assert_eq!(
+        ask(&mut host, &loaded, "TopF.m.leaf/problem"),
+        not_built(Unbuilt::GuardedHandedArgumentToAutoParameter)
+    );
+}
