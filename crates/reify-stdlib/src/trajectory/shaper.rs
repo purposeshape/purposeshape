@@ -201,24 +201,20 @@ fn cascade_children(data: &StructureInstanceData) -> Result<Vec<ImpulseShaper>, 
             });
         }
     };
-    let read = |(index, child): (usize, &Value)| match child {
-        Value::Undef => Err(ShaperError::Unresolved {
-            path: format!("{path}[{index}]"),
-        }),
-        child => {
-            let Shaper::Impulse(child) = Shaper::from_value(child)?;
-            Ok(child)
-        }
-    };
-    children.iter().enumerate().map(read).fold(
-        Ok(Vec::with_capacity(children.len())),
-        |read, child| {
-            both(read, child).map(|(mut children, child)| {
-                children.push(child);
-                children
-            })
-        },
-    )
+    let mut read = Ok(Vec::with_capacity(children.len()));
+    for (index, child) in children.iter().enumerate() {
+        let child = match child {
+            Value::Undef => Err(ShaperError::Unresolved {
+                path: format!("{path}[{index}]"),
+            }),
+            child => Shaper::from_value(child).map(|Shaper::Impulse(child)| child),
+        };
+        read = both(read, child).map(|(mut children, child)| {
+            children.push(child);
+            children
+        });
+    }
+    read
 }
 
 /// Read a declared field against its dimension.
