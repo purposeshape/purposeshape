@@ -406,6 +406,26 @@ class TestNoInputs(BuildInputsCase):
         own = self.own(deps=[first])
         self.no_inputs(self.tree.inputs_of(own, "common"), struct.pack("<Q", 0xABCDEF).hex())
 
+    def test_a_hash_shared_by_registry_units_only_walks_them_all(self):
+        # Measured in a lane's debug target: crc32fast, generic-array and two icu
+        # *_data crates each left two run-build-script units with one fingerprint.
+        # They contribute no inputs, so walking every one of them is a superset.
+        gamma = self.tree.compile("gamma", "lib-gamma", [(PACKAGE_ROOT, "src/lib.rs", None)])
+        first = self.tree.run("crc32fast", [], local=[{"Precalculated": "1.4.2"}])
+        self.tree.unit("crc32fast", RUN_HASHFILE, local=[{"Precalculated": "1.4.2"}], deps=[gamma],
+                       fingerprint=first.fingerprint)
+        own = self.own(deps=[first])
+
+        found = self.inputs(self.tree.inputs_of(own, "common"))
+
+        self.assertIn("crates/gamma/src/lib.rs", found.inputs)
+
+    def test_a_hash_shared_with_a_workspace_unit_is_still_no_inputs(self):
+        first = self.tree.run("crc32fast", [], local=[{"Precalculated": "1.4.2"}])
+        self.tree.compile("gamma", "lib-gamma", [(PACKAGE_ROOT, "src/lib.rs", None)], fingerprint=first.fingerprint)
+        own = self.own(deps=[first])
+        self.no_inputs(self.tree.inputs_of(own, "common"), struct.pack("<Q", first.fingerprint).hex())
+
     def test_a_checksum_judged_unit(self):
         own = self.own(checksum=True)
         self.no_inputs(self.tree.inputs_of(own, "common"), "checksum")
