@@ -20,17 +20,9 @@
 # A target missing from this file with no declaration is a High
 # `trampoline-undeclared` from `reify-audit --pattern PDROP`.
 dynamics::inverse_dynamics
-fdm::as_printed_material
-fdm::slice
 modal::displacement_at
-modal::free_vibration
 modal::mechanism_modal
 modal::transient_response
 solver::buckling
-solver::form_find
-solver::form_find_free
-solver::membrane_load
-solver::prestress_stability
-solver::tensegrity_load
 trajectory::input_shape
 trajectory::simulate

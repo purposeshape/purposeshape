@@ -1,20 +1,29 @@
 //! The FDM structure family's decoders: `FDMProcess`, `AsPrintedOptions`,
 //! `FDMSliceOptions` and `FDMCouponOverride`.
 //!
+//! It also holds the two FDM trampolines' INV-PD-1 C1 declarations of what
+//! each does with each param of those structures, and the helpers that check
+//! a call's inputs against them: [`check_fdm_slice_inputs`] for `fdm::slice`
+//! and [`check_as_printed_inputs`] for `fdm::as_printed_material`. They live
+//! here because `tests/infra/test_trampoline_decode_ratchet.py` allows the
+//! param names only inside `stdlib_inputs`.
+//!
 //! Undef policy (ruling R5 B1; PRD `dimension-checked-readers.md` decision 2
 //! / row B6): every position is `Unresolved` on `Undef`, so a trampoline fails
 //! quietly through `into_failed`.
 
 use std::sync::LazyLock;
 
+use reify_core::Diagnostic;
 use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 use reify_solver_elastic::IsotropicElastic;
 
 use super::{
-    DecodeStdlibInput, InputDecodeError, optional_field, required_bool, required_count,
-    required_direction, required_enum, required_field, required_finite_field, required_structure,
-    required_value, spellings_of, unexpected_value,
+    DecodeStdlibInput, InputDecodeError, check_honored_set, optional_field, required_bool,
+    required_count, required_direction, required_enum, required_field, required_finite_field,
+    required_structure, required_value, spellings_of, structure_fields, unexpected_value,
 };
 use crate::arg_acceptance::{density_spec, dimensionless_spec, length_spec, pressure_spec};
 
@@ -186,6 +195,168 @@ impl DecodeStdlibInput for FdmSliceOptions {
     }
 }
 
+/// INV-PD-1's C1 declaration of what `fdm::slice` does with each
+/// `FDMProcess` param. The five `SliceSettings` fields reach PrusaSlicer.
+/// `build_direction` is decoded but never applied: the body is exported to
+/// the STL in its own frame and PrusaSlicer slices along +Z, so honoring it
+/// (orienting the body before the export) is owned by #13007. The material's
+/// elastic constants shape no toolpath, and each `*_provenance` param is a
+/// citation record. The reason literal is repeated per entry because PDROP
+/// reads `reason:` as a string literal only.
+#[rustfmt::skip]
+pub(crate) const FDM_SLICE_FDM_PROCESS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::slice",
+    structure: "FDMProcess",
+    honored: &[
+        "layer_height",
+        "walls",
+        "top_bottom_layers",
+        "infill_density",
+        "infill_pattern",
+    ],
+    ignored: &[
+        IgnoredParam { param: "build_direction", owner: 13007 },
+    ],
+    not_applicable: &[
+        InapplicableParam { param: "material", reason: "it is an ElasticMaterial, whose elastic constants shape no toolpath: the slicer reads the geometry and the process settings only" },
+        InapplicableParam { param: "build_direction_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "layer_height_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "walls_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "top_bottom_layers_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_density_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_pattern_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "material_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+    ],
+};
+
+/// INV-PD-1's C1 declaration of what `fdm::slice` does with each
+/// `FDMSliceOptions` param: `target_fidelity` is validated (it must name a
+/// [`Rung`]) and otherwise unused.
+#[rustfmt::skip]
+pub(crate) const FDM_SLICE_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::slice",
+    structure: "FDMSliceOptions",
+    honored: &[],
+    ignored: &[],
+    not_applicable: &[
+        InapplicableParam { param: "target_fidelity", reason: "the slice is the same whatever the rung" },
+    ],
+};
+
+/// C2/C3 of `fdm::slice`'s two declarations on its decoded `process` and
+/// `options`: the first ignored param off its default is the error;
+/// otherwise the not-applicable warnings, the process's then the options'.
+pub(crate) fn check_fdm_slice_inputs(
+    process: &Value,
+    options: &Value,
+) -> Result<Vec<Diagnostic>, InputDecodeError> {
+    let mut warnings = check_honored_set(process, &FDM_SLICE_FDM_PROCESS_HONORED_SET)?;
+    warnings.extend(check_honored_set(options, &FDM_SLICE_OPTIONS_HONORED_SET)?);
+    Ok(warnings)
+}
+
+/// INV-PD-1's C1 declaration of what the `fdm::as_printed_material` ladder
+/// does with each `FDMProcess` param. The R-fast rung reads all seven
+/// mechanical params: `build_direction` frames the law, `material` is the
+/// base the knockdowns scale, and the rest shape the zones and the
+/// correlations. Each `*_provenance` param is a citation record.
+#[rustfmt::skip]
+pub(crate) const AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::as_printed_material",
+    structure: "FDMProcess",
+    honored: &[
+        "build_direction",
+        "layer_height",
+        "walls",
+        "top_bottom_layers",
+        "infill_density",
+        "infill_pattern",
+        "material",
+    ],
+    ignored: &[],
+    not_applicable: &[
+        InapplicableParam { param: "build_direction_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "layer_height_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "walls_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "top_bottom_layers_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_density_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "infill_pattern_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+        InapplicableParam { param: "material_provenance", reason: "it is a citation record of where its param's value came from, documentation that no computation reads" },
+    ],
+};
+
+/// INV-PD-1's C1 declaration of what the `fdm::as_printed_material` ladder
+/// does with each `AsPrintedOptions` param. The R-fast rung reads
+/// `line_width`, `coupon` and `orthotropic`, and `target_fidelity` picks the
+/// rung (`select_rungs`).
+///
+/// Known limit (PRD §12.2, the `solver::elastic_static` `shell_*`
+/// precedent; per-path ticket tkt_0RY0ZH4H3YJS4JWBQVS6Z45HR0): a declaration
+/// has no path axis. The R0 rung maps the toolpath and reads no
+/// `AsPrintedOptions` param, and its slice shares `fdm::slice`'s
+/// `build_direction` drop, which #13007 owns.
+#[rustfmt::skip]
+pub(crate) const AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::as_printed_material",
+    structure: "AsPrintedOptions",
+    honored: &[
+        "line_width",
+        "coupon",
+        "orthotropic",
+        "target_fidelity",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration of what the `fdm::as_printed_material` ladder
+/// does with each `FDMCouponOverride` param: `reify_fdm::correlation` reads
+/// every override in place of its computed constant. The
+/// transverse-isotropic law has one in-plane modulus, so there `ey` stands
+/// in for an absent `ex`; the orthotropic law reads both.
+///
+/// Known limit (a declaration has no value-conditional axis): on the
+/// transverse-isotropic law a coupon that sets both `ex` and `ey` drops
+/// `ey` with no diagnostic. Refusing or warning on that case is owned by
+/// #13110.
+#[rustfmt::skip]
+pub(crate) const AS_PRINTED_MATERIAL_COUPON_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "fdm::as_printed_material",
+    structure: "FDMCouponOverride",
+    honored: &[
+        "ex",
+        "ey",
+        "ez",
+        "gxy",
+        "infill_gibson_ashby_c",
+        "infill_gibson_ashby_n",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// C2/C3 of the `fdm::as_printed_material` ladder's three declarations on
+/// its decoded `process` and `options`, the options' nested `coupon`
+/// included: the first ignored param off its default is the error;
+/// otherwise the not-applicable warnings, process, options, then coupon.
+pub(crate) fn check_as_printed_inputs(
+    process: &Value,
+    options: &Value,
+) -> Result<Vec<Diagnostic>, InputDecodeError> {
+    let mut warnings = check_honored_set(process, &AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET)?;
+    warnings.extend(check_honored_set(
+        options,
+        &AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET,
+    )?);
+    let input = AsPrintedOptions::STRUCTURE;
+    let coupon = required_value(structure_fields(options, input)?, input, "coupon")?;
+    warnings.extend(check_honored_set(
+        coupon,
+        &AS_PRINTED_MATERIAL_COUPON_HONORED_SET,
+    )?);
+    Ok(warnings)
+}
+
 /// `FDMCouponOverride`: each `none` field is no override.
 impl DecodeStdlibInput for CouponOverride {
     const STRUCTURE: &'static str = "FDMCouponOverride";
@@ -211,13 +382,19 @@ mod tests {
     use reify_core::{DiagnosticCode, DimensionVector};
     use reify_fdm::{BaseElastic, CouponOverride, InfillPattern, Rung};
     use reify_ir::{UnitVec3, Value};
+    use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
 
     use super::super::test_support::{
-        as_printed_options, assert_one_coded_error, coupon_none, fdm_process, fdm_slice_options,
-        hand_built_material, with_field, without_field,
+        as_printed_options, assert_one_coded_error, assert_partitions_its_structure, coupon_none,
+        fdm_process, fdm_slice_options, hand_built_material, with_field, without_field,
     };
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
-    use super::{AsPrintedOptions, FdmProcess, FdmSliceOptions};
+    use super::{
+        AS_PRINTED_MATERIAL_COUPON_HONORED_SET, AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET,
+        AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET, AsPrintedOptions,
+        FDM_SLICE_FDM_PROCESS_HONORED_SET, FDM_SLICE_OPTIONS_HONORED_SET, FdmProcess,
+        FdmSliceOptions, check_as_printed_inputs, check_fdm_slice_inputs,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
 
@@ -699,5 +876,79 @@ mod tests {
             CouponOverride::decode(&coupon_with("ez", Value::Undef)),
             Err(at("FDMCouponOverride", "ez", DecodeFailure::Unresolved))
         );
+    }
+
+    // ── INV-PD-1: fdm::slice's C1 declarations ───────────────────────────────
+
+    #[test]
+    fn the_fdm_slice_process_declaration_partitions_fdm_process() {
+        assert_partitions_its_structure(&FDM_SLICE_FDM_PROCESS_HONORED_SET);
+    }
+
+    #[test]
+    fn the_fdm_slice_options_declaration_partitions_fdm_slice_options() {
+        assert_partitions_its_structure(&FDM_SLICE_OPTIONS_HONORED_SET);
+    }
+
+    /// The stdlib's own `FDMProcess()` and `FDMSliceOptions()` are silent:
+    /// every ignored and not-applicable param sits at its declared default.
+    #[test]
+    fn the_declared_slice_defaults_are_silent() {
+        let warnings = check_fdm_slice_inputs(
+            &stdlib_default_instance("FDMProcess"),
+            &stdlib_default_instance("FDMSliceOptions"),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // ── INV-PD-1: fdm::as_printed_material's C1 declarations ─────────────────
+
+    #[test]
+    fn the_as_printed_process_declaration_partitions_fdm_process() {
+        assert_partitions_its_structure(&AS_PRINTED_MATERIAL_FDM_PROCESS_HONORED_SET);
+    }
+
+    #[test]
+    fn the_as_printed_options_declaration_partitions_as_printed_options() {
+        assert_partitions_its_structure(&AS_PRINTED_MATERIAL_OPTIONS_HONORED_SET);
+    }
+
+    #[test]
+    fn the_as_printed_coupon_declaration_partitions_fdm_coupon_override() {
+        assert_partitions_its_structure(&AS_PRINTED_MATERIAL_COUPON_HONORED_SET);
+    }
+
+    /// The stdlib's own `FDMProcess()` and `AsPrintedOptions()` are silent,
+    /// and so is a fully overridden orthotropic coupon, because every coupon
+    /// param is declared honored. The coupon half pins that classification:
+    /// it reds if a coupon param moves to `ignored` or `not_applicable`. That
+    /// the correlations read each override is `reify_fdm::correlation`'s
+    /// tests' job.
+    #[test]
+    fn the_declared_as_printed_defaults_and_a_full_coupon_are_silent() {
+        let process = stdlib_default_instance("FDMProcess");
+        let defaults = stdlib_default_instance("AsPrintedOptions");
+        let modulus = |gpa: f64| some(scalar(gpa * 1.0e9, DimensionVector::PRESSURE));
+        let coupon = with_fields(
+            stdlib_default_instance("FDMCouponOverride"),
+            &[
+                ("ex", modulus(2.1)),
+                ("ey", modulus(2.0)),
+                ("ez", modulus(1.6)),
+                ("gxy", modulus(0.8)),
+                ("infill_gibson_ashby_c", some(Value::Real(1.1))),
+                ("infill_gibson_ashby_n", some(Value::Real(2.2))),
+            ],
+        );
+        let full = with_fields(
+            defaults.clone(),
+            &[("coupon", coupon), ("orthotropic", Value::Bool(true))],
+        );
+        for options in [defaults, full] {
+            let warnings =
+                check_as_printed_inputs(&process, &options).unwrap_or_else(|err| panic!("{err}"));
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
     }
 }

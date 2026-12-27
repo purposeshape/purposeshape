@@ -2,7 +2,8 @@
 //! set (PRD C1 inv 5):
 //!
 //! - [`ModalOptions`]: what `modal_analysis`, the FEA free-vibration solve,
-//!   reads: all eight params;
+//!   reads: all eight params, every one honored by
+//!   [`FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET`];
 //! - [`MechanismModalOptions`]: what the mechanism modal solve reads:
 //!   `n_modes`, `shift_frequency` and `damping`;
 //! - [`BucklingOptions`]: what `solver::buckling` reads: all seven params.
@@ -93,6 +94,30 @@ impl DecodeStdlibInput for ModalOptions {
         })
     }
 }
+
+/// INV-PD-1's C1 declaration for `modal::free_vibration`: the FEA
+/// eigensolve reads every `ModalOptions` param, `shift_frequency` since #7261
+/// (λ = (2π·f)² into `EigenSolverOptions.sigma`). `element_order` honored
+/// here is the counterpart of mechanism_modal's not-applicable entry (PRD C1
+/// invariant 3). It lives beside the decoder because a param's name is
+/// spelled only in `stdlib_inputs` (`tests/infra/test_trampoline_decode_ratchet.py`).
+#[rustfmt::skip]
+pub(crate) const FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "modal::free_vibration",
+    structure: "ModalOptions",
+    honored: &[
+        "n_modes",
+        "boundary_conditions",
+        "damping",
+        "shift_frequency",
+        "tol",
+        "max_iters",
+        "reference_direction",
+        "element_order",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
 
 /// The `ModalOptions` params the mechanism modal solve reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -389,11 +414,17 @@ mod tests {
     };
     use reify_test_support::values::direction_val;
 
-    use super::super::test_support::{fixed_support, named_target};
+    use super::super::test_support::{
+        assert_partitions_its_structure, fixed_support, named_target,
+    };
     use super::super::{
         DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError, SupportSpec, Target,
+        check_honored_set,
     };
-    use super::{BucklingMode, BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
+    use super::{
+        BucklingMode, BucklingOptions, DampingKind, FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET,
+        MechanismModalOptions, ModalOptions,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
 
@@ -1004,5 +1035,33 @@ mod tests {
             MechanismModalOptions::decode(&options)
                 .unwrap_or_else(|err| panic!("the mechanism does not read {key}: {err}"));
         }
+    }
+
+    // ── (g) modal::free_vibration's C1 declaration ──────────────────────────
+
+    #[test]
+    fn the_free_vibration_declaration_partitions_modal_options() {
+        assert_partitions_its_structure(&FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET);
+    }
+
+    /// PRD C1 invariant 3's free-vibration half (#7084 lands mechanism_modal's):
+    /// `element_order` and `shift_frequency` are declared honored, so setting
+    /// them (a P2, shifted solve) draws no INV-PD-1 diagnostic. What this
+    /// pins is the classification: it reds if either param moves to `ignored`
+    /// or `not_applicable`. That the eigensolve honors them is pinned by
+    /// modal_ops' solve tests (`trampoline_honors_element_order_p2`,
+    /// `every_modal_eigensolve_route_reports_the_requested_shift`).
+    #[test]
+    fn a_p2_shifted_free_vibration_draws_no_warning() {
+        let options = with_fields(
+            modal(),
+            &[
+                ("element_order", Value::enum_unit("ElementOrder", "P2")),
+                ("shift_frequency", hz(25.0)),
+            ],
+        );
+        let warnings =
+            check_honored_set(&options, &FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

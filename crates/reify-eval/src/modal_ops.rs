@@ -66,10 +66,11 @@ use crate::compute_targets::shift_diagnostics::{
     shift_at_eigenvalue_error, shift_skipped_modes_warning,
 };
 use crate::compute_targets::stdlib_inputs::{
-    DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
-    MechanismModalOptions, ModalOptions, PartitionedSupports, Target, partition_supports,
-    positional, read_direction, read_list, read_positional, required_direction, required_field,
-    required_value, structure_fields, support_structure_name,
+    DampingKind, DecodeFailure, DecodeStdlibInput, FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET,
+    FaceSupportSpec, InputDecodeError, MechanismModalOptions, ModalOptions, PartitionedSupports,
+    Target, check_honored_set, partition_supports, positional, read_direction, read_list,
+    read_positional, required_direction, required_field, required_value, structure_fields,
+    support_structure_name, with_honored_set_warnings,
 };
 use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
@@ -1414,6 +1415,49 @@ pub(crate) fn run_modal_analysis(
         }
     };
 
+    // The `ModalOptions` decode (S15 β #8679) is the one read of `value_inputs[4]`,
+    // placed here because the damping plan, at the head of
+    // [`solve_checked_modal_analysis`], is its first consumer.
+    let options = match ModalOptions::decode(&value_inputs[4]) {
+        Ok(options) => options,
+        Err(err) => return ModalTrampolineRun::decode_failed(err),
+    };
+    // INV-PD-1 C2/C3 after the decode, so a malformed option still reports as
+    // malformed. Its not-applicable warnings lead every outcome after the
+    // check, Completed or Failed, attached once here as the other declared
+    // trampolines attach theirs.
+    let honored_set_warnings =
+        match check_honored_set(&value_inputs[4], &FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET) {
+            Ok(warnings) => warnings,
+            Err(err) => return ModalTrampolineRun::decode_failed(err),
+        };
+    let ModalTrampolineRun {
+        outcome,
+        reused_assembly,
+    } = solve_checked_modal_analysis(
+        value_inputs,
+        density,
+        options,
+        prior_warm_state,
+        cancellation,
+    );
+    ModalTrampolineRun {
+        outcome: with_honored_set_warnings(outcome, honored_set_warnings),
+        reused_assembly,
+    }
+}
+
+/// [`run_modal_analysis`] once the density guard has passed and its
+/// `ModalOptions` has decoded and passed the INV-PD-1 check: the damping
+/// plan, the mesh and supports, the cached or fresh `(K, M)` assembly and the
+/// eigensolve.
+fn solve_checked_modal_analysis(
+    value_inputs: &[Value],
+    density: f64,
+    options: ModalOptions,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ModalTrampolineRun {
     // ── (1b) the damping plan, INCLUDING its conformance rejection ───────────
     // Task #6878, PRD leaf β §C6. `modal_analysis(material : ElasticMaterial, …)`
     // does NOT require `Damped`, so a material with no `loss_factor` reaches this
@@ -1430,26 +1474,20 @@ pub(crate) fn run_modal_analysis(
     // the two stayed ordered; folding them removes that cross-site invariant
     // along with a duplicate classification per solve.
     //
-    // ORDERING. Placed AFTER the density guard (1) so a material missing BOTH a
-    // density and a loss factor still reports `E_ModalNoMassMatrix` first — that
-    // is the more fundamental failure (without M there is no eigenproblem at all,
-    // damped or not), matching how the transient path orders its guards by
-    // root-cause depth. Placed BEFORE the mesh build, the cache lookup and the
-    // assembly because the rejection is a genuine SHORT-CIRCUIT: no eigensolve is
-    // run for a solve whose declared damping intent cannot be honoured. Mirrors
+    // ORDERING. Placed AFTER the density guard (1), which runs in
+    // [`run_modal_analysis`], so a material missing BOTH a density and a loss
+    // factor still reports `E_ModalNoMassMatrix` first — that is the more
+    // fundamental failure (without M there is no eigenproblem at all, damped or
+    // not), matching how the transient path orders its guards by root-cause
+    // depth. Placed BEFORE the mesh build, the cache lookup and the assembly
+    // because the rejection is a genuine SHORT-CIRCUIT: no eigensolve is run for
+    // a solve whose declared damping intent cannot be honoured. Mirrors
     // `no_mass_matrix_outcome`'s placement. The call is pure and O(1) — it reads
     // only the decoded damping and `value_inputs[0]` — so it costs nothing here.
     //
     // Nothing downstream changes for a pre-#6878 descriptor: the eigensolve, the
     // assembly cache key (which deliberately EXCLUDES damping) and the
     // `ModalResult.damping` echo are all untouched.
-    //
-    // The `ModalOptions` decode (S15 β #8679) is the one read of `value_inputs[4]`,
-    // placed here because the damping plan is its first consumer.
-    let options = match ModalOptions::decode(&value_inputs[4]) {
-        Ok(options) => options,
-        Err(err) => return ModalTrampolineRun::decode_failed(err),
-    };
     let (plan, damping_diagnostics) = match plan_modal_damping(&options.damping, &value_inputs[0]) {
         Ok(planned) => planned,
         Err(outcome) => {
@@ -1630,7 +1668,8 @@ pub(crate) fn run_modal_analysis(
     // deterministic by construction — all three are plain appends, none depends
     // on iteration order.
     // The grid cap Warning, when the ceiling bound, leads them all: it says
-    // what mesh the realization ran on.
+    // what mesh the realization ran on. Only the INV-PD-1 warnings come before
+    // it, led onto the outcome by `run_modal_analysis`.
     let mut diagnostics = grid_diagnostics;
     diagnostics.extend(bc_diagnostics);
     diagnostics.extend(damping_diagnostics);

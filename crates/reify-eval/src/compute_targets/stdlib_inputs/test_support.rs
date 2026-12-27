@@ -199,6 +199,19 @@ pub(crate) fn fdm_process() -> Value {
     )
 }
 
+/// A `MaterialPropertyProvenance` citing `source`, with a reference and
+/// notes no stdlib default carries: a provenance param set off its default.
+pub(crate) fn provenance_citing(source: &str) -> Value {
+    structure(
+        "MaterialPropertyProvenance",
+        vec![
+            ("source", Value::String(source.to_owned())),
+            ("reference", Value::String("a test reference".to_owned())),
+            ("notes", Value::String("a test note".to_owned())),
+        ],
+    )
+}
+
 /// `outcome` is `Failed` quietly: no diagnostic and no structured detail.
 pub(crate) fn assert_quiet_failure(outcome: &ComputeOutcome) {
     let ComputeOutcome::Failed {

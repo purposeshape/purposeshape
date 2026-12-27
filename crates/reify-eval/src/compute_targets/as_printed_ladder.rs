@@ -43,6 +43,10 @@
 //! - A faulty `FDMProcess` or `AsPrintedOptions` (an off-ladder
 //!   `target_fidelity` included): a coded `Failed` through
 //!   [`InputDecodeError::into_failed`]; an unresolved one fails quietly.
+//! - An `FDMProcess` `*_provenance` citation off its declared default: the
+//!   outcome, whichever it is, leads with one `Warning`
+//!   [`DiagnosticCode::ParamNotApplicable`] per citation
+//!   ([`check_as_printed_inputs`], INV-PD-1).
 //!
 //! # Warm state
 //!
@@ -69,7 +73,8 @@ use super::fdm_slice::{
     slice_realized_body, slice_settings,
 };
 use super::stdlib_inputs::{
-    AsPrintedOptions, DecodeStdlibInput, FdmProcess, InputDecodeError, positional,
+    AsPrintedOptions, DecodeStdlibInput, FdmProcess, InputDecodeError, check_as_printed_inputs,
+    positional, with_honored_set_warnings,
 };
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -100,6 +105,10 @@ pub fn as_printed_material_trampoline(
 /// already-resolved slicer binary (`slicer_bin`; `None` when none was found).
 /// `value_inputs = [body, FDMProcess, AsPrintedOptions]`, the stdlib arg
 /// order. See the module docs for the rung choice, fallbacks and warm state.
+///
+/// The inputs are decoded, then checked against the ladder's INV-PD-1
+/// declarations, before any rung runs: every outcome after the check leads
+/// with its not-applicable warnings, and Cancelled passes through.
 pub fn as_printed_material_dispatch(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
@@ -109,10 +118,34 @@ pub fn as_printed_material_dispatch(
 ) -> ComputeOutcome {
     // Both decodes run before the realization lookup, so a fault never
     // depends on whether the body has mesh content yet.
-    let (process, options) = match decode_inputs(value_inputs) {
+    let (process, options, warnings) = match decode_and_check_inputs(value_inputs) {
         Ok(decoded) => decoded,
         Err(err) => return err.into_failed(AS_PRINTED_MATERIAL),
     };
+    with_honored_set_warnings(
+        ladder_outcome(
+            &process,
+            &options,
+            realization_inputs,
+            slicer_bin,
+            prior_warm_state,
+            cancellation,
+        ),
+        warnings,
+    )
+}
+
+/// [`as_printed_material_dispatch`] once its inputs have decoded and passed
+/// the INV-PD-1 check: the degraded field, the R-fast rung, or R0 and its
+/// fallbacks.
+fn ladder_outcome(
+    process: &FdmProcess,
+    options: &AsPrintedOptions,
+    realization_inputs: &[RealizationReadHandle],
+    slicer_bin: Option<&Path>,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ComputeOutcome {
     let prior = prior_warm_state.and_then(|s| s.downcast_ref::<ToolpathCache>());
 
     let Some(aabb) = body_aabb(realization_inputs) else {
@@ -131,7 +164,7 @@ pub fn as_printed_material_dispatch(
     };
     let r_fast = |cache: Option<ToolpathCache>, diagnostics: Vec<Diagnostic>| {
         completed(
-            r_fast_field(&process, &options, aabb),
+            r_fast_field(process, options, aabb),
             cache,
             None,
             diagnostics,
@@ -145,11 +178,11 @@ pub fn as_printed_material_dispatch(
         _ => return r_fast(prior.cloned(), Vec::new()),
     };
 
-    match r0_toolpath(body, &process, bin, prior, cancellation) {
+    match r0_toolpath(body, process, bin, prior, cancellation) {
         // The domain is the body's AABB, the frame the body-consuming FEA
         // meshes live in, not the toolpath's bead AABB: see the module docs.
         Ok(r0) => completed(
-            r0_field(&process, &r0.toolpath, [aabb.min, aabb.max]),
+            r0_field(process, &r0.toolpath, [aabb.min, aabb.max]),
             Some(r0.cache),
             r0.cost_per_byte,
             Vec::new(),
@@ -253,13 +286,19 @@ fn slice_fresh(
     })
 }
 
-/// The `FDMProcess` (position 1) and `AsPrintedOptions` (position 2).
-fn decode_inputs(
+/// The `FDMProcess` (position 1) and `AsPrintedOptions` (position 2), and
+/// the not-applicable warnings of [`check_as_printed_inputs`]. Both decode
+/// first, so a malformed input reports as malformed, then the check holds
+/// them to the ladder's INV-PD-1 declarations.
+fn decode_and_check_inputs(
     value_inputs: &[Value],
-) -> Result<(FdmProcess, AsPrintedOptions), InputDecodeError> {
-    let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
-    let options = AsPrintedOptions::decode(positional(value_inputs, 2, "options")?)?;
-    Ok((process, options))
+) -> Result<(FdmProcess, AsPrintedOptions, Vec<Diagnostic>), InputDecodeError> {
+    let process_value = positional(value_inputs, 1, "process")?;
+    let process = FdmProcess::decode(process_value)?;
+    let options_value = positional(value_inputs, 2, "options")?;
+    let options = AsPrintedOptions::decode(options_value)?;
+    let warnings = check_as_printed_inputs(process_value, options_value)?;
+    Ok((process, options, warnings))
 }
 
 /// The one `Info` for R0 asked for with no slicer found: R-fast delivered.
@@ -429,8 +468,8 @@ mod tests {
         emit_fixture_counting_body, run_count, write_stub_script,
     };
     use crate::compute_targets::stdlib_inputs::test_support::{
-        as_printed_options, assert_one_coded_error, assert_quiet_failure, fdm_process, with_field,
-        without_field,
+        as_printed_options, assert_one_coded_error, assert_quiet_failure, fdm_process,
+        provenance_citing, with_field, without_field,
     };
     use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, FdmProcess};
     use crate::engine_compute::RealizedContent;
@@ -993,5 +1032,55 @@ G1 X30 Y10 E2.0
             diagnostic.message
         );
         assert!(new_warm_state.is_none(), "no prior cache, none made");
+    }
+
+    /// The field and the diagnostics of `outcome`, a `Completed` one.
+    fn completed_diagnostics(outcome: &ComputeOutcome) -> (&Value, &[reify_core::Diagnostic]) {
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        (result, diagnostics)
+    }
+
+    /// (l) INV-PD-1: a provenance param is a citation record the ladder never
+    /// reads. Off its default the field is unchanged and a ParamNotApplicable
+    /// Warning names it, on the R-fast rung and on an unrealized body alike.
+    /// The fixture process without it draws no such warning: its hand-built
+    /// material is honored here, unlike on `fdm::slice`.
+    #[test]
+    fn a_provenance_off_its_default_completes_with_a_not_applicable_warning() {
+        const PATH: &str = "FDMProcess.infill_density_provenance";
+        let body = realized_body();
+        let plain = inputs_at(0);
+        let mut cited = inputs_at(0);
+        cited[1] = with_field(
+            fdm_process(),
+            "infill_density_provenance",
+            provenance_citing("a measured coupon"),
+        );
+        for realizations in [&body[..], &[]] {
+            let plain_outcome = dispatch(&plain, realizations, None, None);
+            let (plain_field, plain_diagnostics) = completed_diagnostics(&plain_outcome);
+            assert!(
+                !plain_diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(DiagnosticCode::ParamNotApplicable)),
+                "the fixture process draws no not-applicable warning: {plain_diagnostics:?}"
+            );
+            let cited_outcome = dispatch(&cited, realizations, None, None);
+            let (field, diagnostics) = completed_diagnostics(&cited_outcome);
+            assert_eq!(field, plain_field, "a citation changes no field");
+            assert!(
+                diagnostics.iter().any(|d| d.severity == Severity::Warning
+                    && d.code == Some(DiagnosticCode::ParamNotApplicable)
+                    && d.message.contains(PATH)),
+                "a ParamNotApplicable warning must name {PATH}: {diagnostics:?}"
+            );
+        }
     }
 }

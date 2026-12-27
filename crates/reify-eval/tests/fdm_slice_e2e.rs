@@ -163,6 +163,23 @@ fn fdm_slice_dispatches_to_compute_node_and_emits_toolpath() {
 
     let (toolpath, diagnostics) = build_toolpath();
 
+    // INV-PD-1: the engine-built `FDMProcess()` holds every param at its
+    // declared default, its structure-valued `material` and seven provenance
+    // records included, so fdm::slice's C1 check is silent on it. The dispatch
+    // runs past that check before it slices or emits the slicer Info, so this
+    // absence is observed, not vacuous. It is checked before the toolpath is
+    // read, so a refused slice reports its coded Error, not an Undef toolpath.
+    for code in [
+        DiagnosticCode::ParamNotApplicable,
+        DiagnosticCode::ParamNotHonored,
+    ] {
+        assert!(
+            !diagnostics.iter().any(|d| d.code == Some(code)),
+            "the engine-built FDMProcess() must draw no {code:?} on fdm::slice; \
+             all diagnostics: {diagnostics:#?}"
+        );
+    }
+
     // "FDMSlice on a body emits a Toolpath" — holds regardless of slicer presence.
     let beads = toolpath_beads(&toolpath);
 

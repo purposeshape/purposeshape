@@ -29,7 +29,8 @@ use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration}
 use reify_ir::{OpaqueState, Value};
 
 use super::stdlib_inputs::{
-    DecodeStdlibInput, FdmProcess, FdmSliceOptions, InputDecodeError, positional,
+    DecodeStdlibInput, FdmProcess, FdmSliceOptions, InputDecodeError, check_fdm_slice_inputs,
+    positional, with_honored_set_warnings,
 };
 use super::structure;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -75,8 +76,8 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 /// (`super::length_mm` / `point3_length_mm` / `velocity_mm_per_min` /
 /// `temperature_deg_c`), so no factor is written at a call site here. The
 /// OUTBOUND direction is separate and deliberately unshared: the PrusaSlicer
-/// boundary scales m→mm by an explicit `* 1000.0` (`read_slice_settings`, and
-/// the STL write reached from `export_body_stl`).
+/// boundary scales m→mm by an explicit `* 1000.0` (`slice_settings`, and the
+/// STL write reached from `export_body_stl`).
 pub fn toolpath_to_value(tp: &Toolpath) -> Value {
     structure(
         "Toolpath",
@@ -305,6 +306,11 @@ pub fn fdm_slice_trampoline(
 ///   stays live and the "FDMSlice on a body emits a Toolpath" signal holds.
 /// - `slicer_bin == Some(_)` → the present-slicer path (subprocess run with
 ///   cooperative cancellation + reslice-with-cache warm state) lands in step-18.
+///
+/// The inputs are decoded, then checked against `fdm::slice`'s INV-PD-1
+/// declarations, before either path: a param the slice does not yet honor,
+/// set off its default, fails the node, and every outcome after the check
+/// leads with its not-applicable warnings.
 pub(crate) fn fdm_slice_dispatch(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
@@ -314,10 +320,32 @@ pub(crate) fn fdm_slice_dispatch(
 ) -> ComputeOutcome {
     // A faulty FDMProcess or FDMSliceOptions fails the node whether or not a
     // slicer is installed, and an unresolved one fails quietly.
-    let settings = match read_slice_settings(value_inputs) {
-        Ok(settings) => settings,
+    let (settings, warnings) = match read_and_check_slice_settings(value_inputs) {
+        Ok(read) => read,
         Err(err) => return err.into_failed("fdm_slice"),
     };
+    with_honored_set_warnings(
+        slice_with_settings(
+            &settings,
+            realization_inputs,
+            slicer_bin,
+            prior_warm_state,
+            cancellation,
+        ),
+        warnings,
+    )
+}
+
+/// [`fdm_slice_dispatch`] once its inputs have decoded and passed the
+/// INV-PD-1 check: the slicer-absent degradation, a cache HIT, or a fresh
+/// slice.
+fn slice_with_settings(
+    settings: &SliceSettings,
+    realization_inputs: &[RealizationReadHandle],
+    slicer_bin: Option<&Path>,
+    prior_warm_state: Option<&OpaqueState>,
+    cancellation: &CancellationHandle,
+) -> ComputeOutcome {
     let Some(bin) = slicer_bin else {
         return ComputeOutcome::Completed {
             result: degraded_toolpath_value(),
@@ -342,7 +370,7 @@ pub(crate) fn fdm_slice_dispatch(
     // realization-less bodies and confuse a genuine content_hash == 0 realization.
     // A realization-less dispatch is therefore NON-CACHEABLE: no HIT lookup and
     // no warm-state donation. The slicer still runs and cost_per_byte is reported.
-    let cache_key = slice_cache_key(realization_inputs, &settings);
+    let cache_key = slice_cache_key(realization_inputs, settings);
 
     // Cache HIT: a prior warm state keyed identically → reuse the cached Toolpath
     // value and skip the subprocess entirely (the η "full-reslice-with-cache"
@@ -358,7 +386,7 @@ pub(crate) fn fdm_slice_dispatch(
     // Cache MISS: export the body realization to a temp STL (the slicer's input
     // model), then slice + parse with cooperative cancellation.
     let start = Instant::now();
-    match slice_realized_body(realization_inputs, &settings, bin, cancellation) {
+    match slice_realized_body(realization_inputs, settings, bin, cancellation) {
         Ok(toolpath) => {
             let elapsed = start.elapsed();
             let value = toolpath_to_value(&toolpath);
@@ -427,12 +455,22 @@ const SLICE_CANCEL_GRACE: Duration = Duration::from_millis(500);
 ///
 /// The `FDMSliceOptions` at `value_inputs[2]` is decoded too, for validation
 /// only: its `target_fidelity` must name a fidelity rung (0 or 1, otherwise a
-/// coded error) and is not otherwise used, because the slice is the same
-/// whatever the rung.
-fn read_slice_settings(value_inputs: &[Value]) -> Result<SliceSettings, InputDecodeError> {
-    let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
-    FdmSliceOptions::decode(positional(value_inputs, 2, "options")?)?;
-    Ok(slice_settings(&process))
+/// coded error) and is otherwise not applicable, because the slice is the
+/// same whatever the rung.
+///
+/// Both decode first, so a malformed input reports as malformed; then
+/// [`check_fdm_slice_inputs`] holds them to `fdm::slice`'s INV-PD-1
+/// declarations, and its not-applicable warnings come back beside the
+/// settings.
+fn read_and_check_slice_settings(
+    value_inputs: &[Value],
+) -> Result<(SliceSettings, Vec<Diagnostic>), InputDecodeError> {
+    let process_value = positional(value_inputs, 1, "process")?;
+    let process = FdmProcess::decode(process_value)?;
+    let options_value = positional(value_inputs, 2, "options")?;
+    FdmSliceOptions::decode(options_value)?;
+    let warnings = check_fdm_slice_inputs(process_value, options_value)?;
+    Ok((slice_settings(&process), warnings))
 }
 
 /// The mechanically-relevant [`SliceSettings`] of a decoded `FDMProcess`.
@@ -470,8 +508,8 @@ fn settings_hash(s: &SliceSettings) -> u64 {
 ///
 /// NOTE: `value_inputs[2]` (`FDMSliceOptions`, currently just `target_fidelity`)
 /// is deliberately EXCLUDED from the key — and is safe to exclude — ONLY because
-/// `target_fidelity` is validated ([`read_slice_settings`]) but never reaches
-/// the slicer: the slice is the same whatever the rung. Any options
+/// `target_fidelity` is validated ([`read_and_check_slice_settings`]) but
+/// never reaches the slicer: the slice is the same whatever the rung. Any options
 /// field that changes slicer output MUST be folded into `settings_hash` (or
 /// otherwise into this key); otherwise a HIT keyed only on `(body, process)`
 /// would silently return a Toolpath sliced with the wrong settings.
@@ -636,8 +674,8 @@ mod tests {
     use reify_core::DimensionVector;
 
     use super::super::stdlib_inputs::test_support::{
-        assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options, with_field,
-        without_field,
+        assert_one_coded_error, assert_quiet_failure, fdm_process, fdm_slice_options,
+        provenance_citing, with_field, without_field,
     };
     #[cfg(unix)]
     use crate::compute_targets::slicer_stub::{
@@ -645,10 +683,33 @@ mod tests {
     };
 
     /// The `[body, FDMProcess, FDMSliceOptions]` value inputs: a complete
-    /// FDMProcess and FDMSliceOptions, which `read_slice_settings` decodes;
-    /// the body is not read from `value_inputs`.
+    /// FDMProcess and FDMSliceOptions, which `read_and_check_slice_settings`
+    /// decodes; the body is not read from `value_inputs`. The process carries the
+    /// declared default material, so the INV-PD-1 check adds no warning and
+    /// a test can count the slice's own diagnostics.
     fn slice_inputs() -> [Value; 3] {
-        [Value::Undef, fdm_process(), fdm_slice_options()]
+        [
+            Value::Undef,
+            process_with_the_declared_material(),
+            fdm_slice_options(),
+        ]
+    }
+
+    /// `fdm_process()` with the stdlib's declared default material,
+    /// `ABS_Plastic()`. The fixture's hand-built material is not applicable
+    /// to a slice, so it draws a warning ([`a_material_off_its_default_completes_with_a_not_applicable_warning`]).
+    fn process_with_the_declared_material() -> Value {
+        let Value::StructureInstance(defaults) =
+            reify_test_support::stdlib_defaults::stdlib_default_instance("FDMProcess")
+        else {
+            panic!("the stdlib's FDMProcess() is a structure instance");
+        };
+        let material = defaults
+            .fields
+            .get("material")
+            .cloned()
+            .expect("FDMProcess declares a default material");
+        with_field(fdm_process(), "material", material)
     }
 
     /// A hand-built 2-bead / 2-layer Toolpath with one in-layer and one
@@ -1616,15 +1677,16 @@ mod tests {
         }
     }
 
-    /// REVIEW-FIX (blocking issue 1/2, robustness_unit_mismatch): `read_slice_settings`
-    /// must convert the `Length` field's SI-metre magnitude to millimetres. A real
-    /// `FDMProcess` has `layer_height = 0.2mm` → a `Length` Scalar with `si_value
+    /// REVIEW-FIX (blocking issue 1/2, robustness_unit_mismatch):
+    /// `read_and_check_slice_settings` must convert the `Length` field's
+    /// SI-metre magnitude to millimetres. A real `FDMProcess` has `layer_height = 0.2mm` → a `Length` Scalar with `si_value
     /// 0.0002` (m); PrusaSlicer `--layer-height` (and `SliceSettings`' documented mm
     /// contract) expect mm, so the read must yield 0.2 mm, NOT the raw 0.0002.
     /// Platform-independent — no `#[cfg(unix)]` gate.
     #[test]
     fn read_slice_settings_converts_layer_height_metres_to_mm() {
-        let settings = read_slice_settings(&slice_inputs()).expect("a complete process decodes");
+        let (settings, _) =
+            read_and_check_slice_settings(&slice_inputs()).expect("a complete process decodes");
         assert_eq!(
             settings.layer_height, 0.2,
             "0.0002 m must convert to 0.2 mm, not stay 0.0002"
@@ -1646,7 +1708,8 @@ mod tests {
     #[test]
     fn read_slice_settings_rejects_a_bare_layer_height() {
         let process = with_field(fdm_process(), "layer_height", Value::Real(0.2));
-        let Err(err) = read_slice_settings(&[Value::Undef, process, fdm_slice_options()]) else {
+        let inputs = [Value::Undef, process, fdm_slice_options()];
+        let Err(err) = read_and_check_slice_settings(&inputs) else {
             unreachable!("a bare layer_height must be rejected");
         };
         assert_one_coded_error(
@@ -1728,6 +1791,86 @@ mod tests {
             None,
             &CancellationHandle::new(),
         ));
+    }
+
+    // ── INV-PD-1: fdm::slice's C1 declarations, checked after the decode ────
+
+    /// `outcome` is the slicer-absent `Completed`: it still carries its
+    /// `FdmSlicerUnavailable` Info, and a Warning coded `ParamNotApplicable`
+    /// names `path`.
+    fn assert_completes_warning_not_applicable(outcome: &ComputeOutcome, path: &str) {
+        use reify_core::Severity;
+        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+            panic!(
+                "expected Completed with a not-applicable warning naming {path}, got {outcome:?}"
+            );
+        };
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Info
+                && d.code == Some(DiagnosticCode::FdmSlicerUnavailable)),
+            "the slicer-absent Info is kept: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Warning
+                && d.code == Some(DiagnosticCode::ParamNotApplicable)
+                && d.message.contains(path)),
+            "a ParamNotApplicable warning must name {path}: {diagnostics:?}"
+        );
+    }
+
+    /// `build_direction` is decoded but never applied: the STL is exported in
+    /// the body frame and PrusaSlicer slices along +Z. Off its default it
+    /// fails the slice naming its owner, whether or not a slicer is installed.
+    #[test]
+    fn a_build_direction_off_its_default_fails_naming_its_owner() {
+        let x = reify_test_support::values::direction_val(1.0, 0.0, 0.0);
+        let outcome = dispatch_without_a_slicer(with_field(fdm_process(), "build_direction", x));
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::ParamNotHonored,
+            "FDMProcess.build_direction",
+        );
+        assert!(
+            diagnostic.message.contains("#13007"),
+            "{:?}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn a_provenance_off_its_default_completes_with_a_not_applicable_warning() {
+        let process = with_field(
+            fdm_process(),
+            "layer_height_provenance",
+            provenance_citing("a measured coupon"),
+        );
+        assert_completes_warning_not_applicable(
+            &dispatch_without_a_slicer(process),
+            "FDMProcess.layer_height_provenance",
+        );
+    }
+
+    #[test]
+    fn a_slice_target_fidelity_off_its_default_completes_with_a_not_applicable_warning() {
+        let options = with_field(fdm_slice_options(), "target_fidelity", Value::Int(1));
+        let outcome = fdm_slice_dispatch(
+            &[Value::Undef, fdm_process(), options],
+            &[],
+            None,
+            None,
+            &CancellationHandle::new(),
+        );
+        assert_completes_warning_not_applicable(&outcome, "FDMSliceOptions.target_fidelity");
+    }
+
+    /// The fixture's hand-built material is not the declared `ABS_Plastic()`:
+    /// its elastic constants shape no toolpath, so the slice warns.
+    #[test]
+    fn a_material_off_its_default_completes_with_a_not_applicable_warning() {
+        assert_completes_warning_not_applicable(
+            &dispatch_without_a_slicer(fdm_process()),
+            "FDMProcess.material",
+        );
     }
 
     /// REVIEW-FIX (blocking issue 2/2, robustness_unit_mismatch): the STL
