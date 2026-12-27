@@ -168,6 +168,41 @@ fn a_value_of_its_writer_s_unknown_given_through_an_unguarded_hop_nests() {
     );
 }
 
+/// The nested order holds where the hop is declared in both arms of a
+/// `where` the inner unknown decides, whichever arm is written first: the
+/// arm that holds is the one whose definition reads `t`, in a constraint
+/// below it, and the other's reads only `w`. `x` has no constraint of its
+/// own: `t` would reach one through the solve of `x`, and be given for it.
+#[test]
+fn a_value_given_through_a_hop_declared_in_two_arms_nests() {
+    for (guard, first, second) in [
+        ("x < 5mm", "ReadsW", "ReadsBoth"),
+        ("x >= 5mm", "ReadsBoth", "ReadsW"),
+    ] {
+        assert_given(
+            &format!(
+                "structure def ReadsW {{ param t : Length = 1mm  param w : Length = 1mm  \
+                 constraint w <= 20mm }}\n\
+                 structure def ReadsBoth {{ param t : Length = 1mm  param w : Length = 1mm  sub \
+                 inner : Tied {{ t = self.t  w = self.w }} }}\n\
+                 structure def MidTwo {{ param x : Length = auto  where {guard} {{ sub leaf : {first} {{ w = self.x }} }} else {{ sub leaf : {second} \
+                 {{ w = self.x }} }} }}\n\
+                 structure def Top {{ param u : Length = auto  constraint u <= 6mm  constraint \
+                 self.m.x >= 8mm  sub m : MidTwo {{ leaf.t = self.u }} }}"
+            ),
+            "Top",
+            &["Top.u", "Top.m.x"],
+            &[5.0, 6.0, 7.0, 8.0, 9.0],
+            &[
+                ("Top.u", millimetres(6.0)),
+                ("Top.m.x", millimetres(8.0)),
+                ("Top.m.leaf.t", millimetres(6.0)),
+                ("Top.m.leaf.inner/constraint[0]", satisfied()),
+            ],
+        );
+    }
+}
+
 /// A length given by path under a braces guard: read under that guard
 /// before the first trial, the parameter its own default while it is false.
 #[test]
