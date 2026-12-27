@@ -305,6 +305,8 @@ fn transform_scale_non_uniform(
 
 /// Compile a transform op: one exhaustive match over `TransformKind` (no `_` arm), so a new
 /// variant is a compile error here until it is routed to its compile fn.
+/// `clippy::wildcard_enum_match_arm` is denied so a catch-all arm cannot creep back in.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn compile_transform(
     kind: &reify_compiler::TransformKind,
     target_id: GeometryHandleId,

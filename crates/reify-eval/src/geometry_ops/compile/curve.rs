@@ -350,6 +350,8 @@ fn curve_nurbs_curve(
 
 /// Compile a curve op: one exhaustive match over `CurveKind` (no `_` arm), so a new
 /// variant is a compile error here until it is routed to its compile fn.
+/// `clippy::wildcard_enum_match_arm` is denied so a catch-all arm cannot creep back in.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn compile_curve(
     kind: &reify_compiler::CurveKind,
     args: &[(String, reify_ir::CompiledExpr)],

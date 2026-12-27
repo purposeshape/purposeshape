@@ -412,7 +412,11 @@ fn sweep_pipe(
 
 /// Compile a sweep op: one exhaustive match over `SweepKind` (no `_` arm), so a new
 /// variant is a compile error here until it is routed to its compile fn.
+/// `clippy::wildcard_enum_match_arm` is denied so a catch-all arm cannot creep back in.
+/// Every `sweep_*` fn shares this signature, so the arms coerce to one fn pointer,
+/// which is called once.
 #[allow(clippy::too_many_arguments)]
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn compile_sweep(
     kind: &reify_compiler::SweepKind,
     profiles: &[reify_compiler::GeomRef],
@@ -423,87 +427,16 @@ pub(super) fn compile_sweep(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
     use reify_compiler::SweepKind;
-    match kind {
-        SweepKind::Loft => sweep_loft(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::Extrude => sweep_extrude(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::Revolve => sweep_revolve(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::Sweep => sweep_sweep(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::ExtrudeSymmetric => sweep_extrude_symmetric(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::ExtrudeInfinite => sweep_extrude_infinite(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::SweepGuided => sweep_sweep_guided(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::LoftGuided => sweep_loft_guided(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-        SweepKind::Pipe => sweep_pipe(
-            kind,
-            profiles,
-            step_handles,
-            named_steps,
-            args,
-            env,
-            diagnostics,
-        ),
-    }
+    let compile = match kind {
+        SweepKind::Loft => sweep_loft,
+        SweepKind::Extrude => sweep_extrude,
+        SweepKind::Revolve => sweep_revolve,
+        SweepKind::Sweep => sweep_sweep,
+        SweepKind::ExtrudeSymmetric => sweep_extrude_symmetric,
+        SweepKind::ExtrudeInfinite => sweep_extrude_infinite,
+        SweepKind::SweepGuided => sweep_sweep_guided,
+        SweepKind::LoftGuided => sweep_loft_guided,
+        SweepKind::Pipe => sweep_pipe,
+    };
+    compile(kind, profiles, step_handles, named_steps, args, env, diagnostics)
 }

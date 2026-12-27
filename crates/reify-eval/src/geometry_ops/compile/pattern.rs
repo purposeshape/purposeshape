@@ -379,6 +379,8 @@ fn pattern_arbitrary(
 
 /// Compile a pattern op: one exhaustive match over `PatternKind` (no `_` arm), so a new
 /// variant is a compile error here until it is routed to its compile fn.
+/// `clippy::wildcard_enum_match_arm` is denied so a catch-all arm cannot creep back in.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) fn compile_pattern(
     kind: &reify_compiler::PatternKind,
     target_id: GeometryHandleId,
