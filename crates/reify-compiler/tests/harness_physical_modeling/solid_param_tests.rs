@@ -612,7 +612,7 @@ fn nested_guarded_solid_param_in_else_branch_compiles_as_realization() {
 /// REJECTION GUARD (task 4584 — intentional flip of the task-1878 pin-down).
 ///
 /// Documents that `param g : Solid = 42` produces exactly one
-/// `TypeNotConformingToStructureRef` diagnostic: `42` is an integer, not a
+/// `ArgTypeMismatch` diagnostic: `42` is an integer, not a
 /// geometry-producing expression, so it is rejected for a `Geometry`-typed param.
 ///
 /// Previously locked as `solid_param_with_non_geometry_default_silently_accepts`
@@ -624,10 +624,10 @@ fn nested_guarded_solid_param_in_else_branch_compiles_as_realization() {
 /// the ctor-conformance entries governed by the single
 /// `CTOR_FIELD_CONFORMANCE_SEVERITY` knob: task 5302 α downgraded it to Warning as
 /// a landing convenience, and task 5306 δ flipped the const back to Error,
-/// promoting the whole surface uniformly. The code was unchanged throughout
-/// (`TypeNotConformingToStructureRef`). The count assertion still filters by CODE,
-/// not severity, because the source omits a `module` decl so a
-/// `W_MODULE_DECL_MISSING` warning is also present.
+/// promoting the whole surface uniformly. The code moved to `ArgTypeMismatch` with
+/// task 8101, when the default came to share the ctor-argument rule and its
+/// diagnostic. The count assertion still filters by CODE, not severity, because the
+/// source omits a `module` decl so a `W_MODULE_DECL_MISSING` warning is also present.
 ///
 /// Structural assertions (b) no-realization, (c) ValueCellDecl shape are
 /// preserved — both held across both moves (42 is not geometry-producing).
@@ -643,18 +643,18 @@ fn solid_param_with_non_geometry_default_rejected() {
         .find(|t| t.name == "W3")
         .expect("W3 template not found");
 
-    // (a) Exactly one TypeNotConformingToStructureRef diagnostic, at Error severity
+    // (a) Exactly one ArgTypeMismatch diagnostic, at Error severity
     //     since δ (#5306). Filter by CODE — the source has no `module` decl so a
     //     W_MODULE_DECL_MISSING warning also fires.
     let conformance_diags: Vec<_> = compiled
         .diagnostics
         .iter()
-        .filter(|d| d.code == Some(DiagnosticCode::TypeNotConformingToStructureRef))
+        .filter(|d| d.code == Some(DiagnosticCode::ArgTypeMismatch))
         .collect();
     assert_eq!(
         conformance_diags.len(),
         1,
-        "expected exactly 1 TypeNotConformingToStructureRef diagnostic for \
+        "expected exactly 1 ArgTypeMismatch diagnostic for \
          `param g : Solid = 42`, got: {:#?}",
         conformance_diags
     );
@@ -672,7 +672,7 @@ fn solid_param_with_non_geometry_default_rejected() {
             .diagnostics
             .iter()
             .all(|d| d.severity != Severity::Error
-                || d.code == Some(DiagnosticCode::TypeNotConformingToStructureRef)),
+                || d.code == Some(DiagnosticCode::ArgTypeMismatch)),
         "`param g : Solid = 42` must produce no Error-severity diagnostic OTHER than \
          the knob-governed conformance one, got: {:#?}",
         compiled

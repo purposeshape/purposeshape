@@ -1,7 +1,7 @@
 //! Pins the conformance verdict of every acceptance-divergence row at a struct-ctor
-//! site and at a trait-carrying fn-call site, and of the quantity-slot rows at a
-//! param-default site too, with one expected diagnostic list per row asserted at
-//! each site. Spec: docs/prds/v0_6/compiler-declaration-passes.md §6 B11.
+//! site and at a trait-carrying fn-call site, and of the quantity-slot and Geometry
+//! rows at a param-default site too, with one expected diagnostic list per row
+//! asserted at each site. Spec: docs/prds/v0_6/compiler-declaration-passes.md §6 B11.
 
 use reify_compiler::CompiledModule;
 use reify_core::diagnostics::DiagnosticCode;
@@ -508,6 +508,115 @@ fn enum_erases_generic_arguments_and_rejects_other_enum() {
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has type 'Enum(Choice)' but param 'm' requires type 'Enum(Hue)'",
     )]);
+}
+
+/// Puts the param under test in the `Map` value slot, so the fn-call site reaches the
+/// walker without a geometry or datum value as a `Map` key.
+const fn value_slot_probe(name: &'static str, param: &'static str, arg: &'static str) -> Probe {
+    Probe {
+        fn_slot: FnSlot::Value,
+        ..Probe::new(name, param, arg)
+    }
+}
+
+#[test]
+fn geometry_rejects_non_geometry_values() {
+    for (name, arg, message) in [
+        (
+            "geometry_int",
+            "42",
+            "argument 'm' has type 'Int' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "geometry_string",
+            "\"x\"",
+            "argument 'm' has type 'String' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "geometry_bool",
+            "true",
+            "argument 'm' has type 'Bool' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "geometry_real",
+            "4.5",
+            "argument 'm' has type 'Real' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "geometry_negative_real",
+            "-4.5",
+            "argument 'm' has type 'Real' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "geometry_selector",
+            "face(box(1mm, 1mm, 1mm), \"x_max\")",
+            "argument 'm' has type 'FaceSelector' but param 'm' requires type 'Geometry'",
+        ),
+    ] {
+        value_slot_probe(name, "Geometry", arg)
+            .assert_verdict_at_every_site(&[(DiagnosticCode::ArgTypeMismatch, message)]);
+    }
+}
+
+#[test]
+fn geometry_accepts_geometry_values() {
+    for (name, arg) in [
+        ("geometry_box", "box(1mm, 2mm, 3mm)"),
+        (
+            "geometry_translate",
+            "translate(box(1mm, 1mm, 1mm), 1mm, 0mm, 0mm)",
+        ),
+        ("geometry_undef", "undef"),
+    ] {
+        value_slot_probe(name, "Geometry", arg).assert_verdict_at_every_site(SILENT);
+    }
+}
+
+/// Geometry that is typed `Real` without being a direct builtin call (#8898) must not be
+/// taken for a number.
+#[test]
+fn geometry_leaves_the_scalar_placeholder_unjudged() {
+    value_slot_probe(
+        "geometry_if",
+        "Geometry",
+        "if true then box(1mm, 1mm, 1mm) else box(2mm, 2mm, 2mm)",
+    )
+    .assert_verdict_at_every_site(SILENT);
+    Probe {
+        decls: "fn mk(s : Length) { box(s, s, s) }",
+        ..value_slot_probe("geometry_untyped_fn", "Geometry", "mk(1mm)")
+    }
+    .assert_verdict_at_every_site(SILENT);
+}
+
+#[test]
+fn datum_ref_accepts_datums() {
+    for (name, arg) in [
+        ("datum_plane", "plane_xy(0mm)"),
+        ("datum_axis", "axis_z(point3(0mm, 0mm, 0mm))"),
+        ("datum_direction", "dir(0, 0, 1)"),
+        ("datum_point", "point3(0mm, 0mm, 0mm)"),
+        (
+            "datum_frame",
+            "frame_at(point3(0mm, 0mm, 0mm), dir(1, 0, 0), dir(0, 0, 1))",
+        ),
+    ] {
+        value_slot_probe(name, "DatumRef", arg).assert_verdict_at_every_site(SILENT);
+    }
+}
+
+#[test]
+fn wrapped_geometry_is_judged_per_element() {
+    const INT_REJECTED: &[(DiagnosticCode, &str)] = &[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Int' but param 'm' requires type 'Geometry'",
+    )];
+    value_slot_probe("geometry_list_int", "List<Geometry>", "[42]")
+        .assert_verdict_at_every_site(INT_REJECTED);
+    value_slot_probe("geometry_option_int", "Option<Geometry>", "42")
+        .assert_verdict_at_every_site(INT_REJECTED);
+    value_slot_probe("geometry_option_box", "Option<Geometry>", "box(1mm, 1mm, 1mm)")
+        .assert_verdict_at_every_site(SILENT);
 }
 
 /// Both sites with the call inside a dimension-generic fn forwarding `arg` to a

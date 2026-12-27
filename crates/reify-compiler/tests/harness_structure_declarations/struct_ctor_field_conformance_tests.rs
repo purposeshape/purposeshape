@@ -965,8 +965,8 @@ fn port_member_geometry_param_default_errors() {
     );
     assert_eq!(
         diags[0].code,
-        Some(DiagnosticCode::TypeNotConformingToStructureRef),
-        "Geometry param-default mismatch must carry TypeNotConformingToStructureRef, got: {:?}",
+        Some(DiagnosticCode::ArgTypeMismatch),
+        "Geometry param-default mismatch must carry ArgTypeMismatch, got: {:?}",
         diags[0].code
     );
     assert!(
@@ -975,8 +975,8 @@ fn port_member_geometry_param_default_errors() {
         diags[0].message
     );
     assert!(
-        diags[0].message.contains("Geometry") && diags[0].message.contains("non-geometry"),
-        "message must state the Geometry/non-geometry mismatch, got: {:?}",
+        diags[0].message.contains("requires type 'Geometry'"),
+        "message must name the required type 'Geometry', got: {:?}",
         diags[0].message
     );
     assert!(
