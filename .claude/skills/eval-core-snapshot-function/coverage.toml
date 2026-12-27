@@ -31,7 +31,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '74f68165ae3580a7ba11d3b15b3a3b4094b9d2c0'
+blob = 'e4c0742bab2125204c567e345a0fb7dfad156c1c'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -487,7 +487,7 @@ takes the executor's `admit`, which changes nothing described'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '86d0969e5ff8c92a355451993529dd4bf1d93ce1'
+blob = 'acf1005aa17116e6123970d01c0af8c8aa854079'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
 `results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
@@ -519,13 +519,16 @@ snapshot has ended (`runs.rs::books_open`); since #11941
 
 [[file]]
 path = 'crates/reify-eval-core/src/dropped_sections.rs'
-blob = '0687359c497e780adc6fd6560d90b578acb5e60e'
+blob = 'a8ce5217334c96f9f5ed84f41938d5373d05fedd'
 what = '''
-`impl Fingerprinted for DroppedSections` (since #11941): both its maps
-described, judged by
+`impl Fingerprinted for DroppedSections` (since #11941): the key of each drop
+remembered (each an entry of its own, at most 65,536, the oldest forgotten
+first), described in the order the drops were made, and the set of the drops by
+key left out as following from them, judged by
 `fingerprint::where_a_run_was_dropped_at_a_request_s_end_while_its_section_ran_is_in_the_fingerprint`
 and the soundness test; with the part left out of `Executor::state_fingerprint`
-that test fails ("Shown to fail"); `remember` and `started_again`, which only
+that test fails ("Shown to fail"), and that the order matters no test shows
+("Shown by no test to matter"); `remember` and `started_again`, which only
 `drop_loose_work` and the `Ask::Exclusive` arm of `advance` call'''
 
 [[file]]

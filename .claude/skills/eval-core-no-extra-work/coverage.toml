@@ -17,7 +17,7 @@ join before following in `follow` only one owed a poll with no section running''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '74f68165ae3580a7ba11d3b15b3a3b4094b9d2c0'
+blob = 'e4c0742bab2125204c567e345a0fb7dfad156c1c'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run; since #11941 a standing run owed a poll with no
@@ -203,7 +203,7 @@ below an answer, at a step its run declared, is a child it declared;
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '86d0969e5ff8c92a355451993529dd4bf1d93ce1'
+blob = 'acf1005aa17116e6123970d01c0af8c8aa854079'
 what = '''
 `body_runs` (never a display run, since #10574), `display_runs` and
 `count_display_run` (the display runs of `display::publish`, counted apart,
@@ -228,11 +228,12 @@ which the pins of findings F4, F5 and Q3 read
 
 [[file]]
 path = 'crates/reify-eval-core/src/dropped_sections.rs'
-blob = '0687359c497e780adc6fd6560d90b578acb5e60e'
+blob = 'a8ce5217334c96f9f5ed84f41938d5373d05fedd'
 what = '''
-`DroppedSections` (since #11941): for each path, the key the section of the last
-run dropped there at a request's end, while its section ran, was asked at,
-consumed by a section started at that key; what
+`DroppedSections` (since #11941): each drop of a run at a request's end while
+its section ran, an entry of its own that holds the key the section was asked
+at, at most 65,536 of them over every path and key, the oldest forgotten first;
+a section started at a remembered key takes out the oldest drop there; what
 `Counters::sections_started_again_after_a_request_ended` counts from, which the
 pins of findings F4, F5 and Q3 read and no rule does'''
 
