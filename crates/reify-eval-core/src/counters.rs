@@ -213,12 +213,19 @@ impl Counters {
     /// dropped because no demanded path waits on it any more for another
     /// reason, such as its reader having been answered again and gone
     /// another way (contract 10). Nor is a dropped run that had no section
-    /// running, nor a section asked after a read through a view. Each drop accounts for one section started again at
-    /// most, and what is remembered of the drops is bounded: the last
-    /// 65,536 of them, over every path and key, so a section started again
-    /// after that many later drops is not counted (`DroppedSections`). It
-    /// is not `cheap_parts_run_twice`, which counts bodies started again
-    /// after a drop for want of a demanded path.
+    /// running, nor a section asked after a read through a view. One drop a
+    /// change of demand makes is not counted either: where the new demand
+    /// names a path below a node of a kind the core was not built with, and
+    /// that node is worked out within the call, its failure outside the
+    /// inputs drops what only the old demand kept before the change of
+    /// demand would.
+    ///
+    /// Each drop accounts for one section started again at most, and what
+    /// is remembered of the drops is bounded: the last 65,536 of them, over
+    /// every path and key, so a section started again after that many later
+    /// drops is not counted (`DroppedSections`). It is not
+    /// `cheap_parts_run_twice`, which counts bodies started again after a
+    /// drop for want of a demanded path.
     pub fn sections_started_again_after_a_request_ended(&self) -> u64 {
         self.sections_started_again_after_a_request_ended
     }

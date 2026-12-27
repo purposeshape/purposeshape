@@ -436,6 +436,54 @@ fn a_section_dropped_by_a_failure_outside_the_inputs_and_made_again_is_not_count
     }
 }
 
+/// A change of demand drops as a request's end does, but for one case the
+/// counter leaves out. The root shape `s` is asked and one turn taken, so
+/// that its box is in its section; the demand is replaced by `added`, and
+/// `s` is asked again on the same snapshot, which makes the box again. Where
+/// `added` is the cell `y`, the change of demand drops the run of `s`, and
+/// the section is counted. `x` is of a kind the core was not built with, so
+/// it fails outside the inputs as the change of demand has it worked out.
+/// Where `added` is `x` itself nothing waited on it, its failure drops no
+/// work, and the section is counted too. Where `added` is a path below `x`,
+/// that path waited on it, so its failure drops the run of `s` before the
+/// change of demand does, and the section is not counted.
+#[test]
+fn a_section_dropped_at_a_change_of_demand_is_counted_unless_a_failure_drops_it_first() {
+    for (added, started_again) in [
+        (toy::at("y"), 1),
+        (toy::at("x"), 1),
+        (toy::below("x", &["child"]), 0),
+    ] {
+        let watch = Watch::default();
+        let mut core = toy::ungated(toy::with_every_kind(), &watch);
+        let snapshot = core.snapshot([
+            toy::named("side", 2_i64),
+            toy::root("s", toy::shape("side")),
+            toy::root("y", toy::cell(&["side"])),
+            toy::root("x", Declaration::new(KindId("toy.nobody"))),
+        ]);
+        let s = toy::at("s");
+        let replaced = core.evaluate(&snapshot, toy::demand([&s]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1), "the shape's section");
+        core.replace_demand(&replaced, toy::demand([&added]));
+        let later = core.evaluate(&snapshot, toy::demand([&s]), Budget::unlimited());
+        core.run();
+        core.drain();
+        assert_eq!(
+            left(&core, &watch),
+            Left {
+                sides: vec![2, 2],
+                shape_bodies: 2,
+                started_again,
+            },
+            "the demand replaced by {added:?}"
+        );
+        core.end(replaced);
+        core.end(later);
+        core.drain();
+    }
+}
+
 /// A store budget ends a request as the host does. The root shape `s` is asked
 /// with a budget of no bytes, and its box is held in its section; then the
 /// cell `x` is asked too, and files a result its own request keeps, so the
