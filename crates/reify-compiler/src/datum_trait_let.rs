@@ -1,20 +1,21 @@
 //! The construction-time half of datum-trait conformance: a let annotated
-//! `CylindricalFeature` / `SphericalFeature` must bind a geometry feature.
+//! `CylindricalFeature` / `SphericalFeature` must name a geometry feature.
 //! The resolve-time half verifies the feature's datum bundle (reify-eval
 //! `relate_solve::operand_attrs`).
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, DatumTrait};
 
-use crate::builtin_families::is_geometry_function;
-
-/// Refuse a datum-trait let whose initializer is not a geometry feature.
+/// Refuse a datum-trait let of structure `entity_name` whose initializer does
+/// not name a geometry let or param of that structure.
 ///
-/// A feature is a geometry-typed value (`= body`) or a geometry call
-/// (`= cylinder(…)`), which compiles to a scalar placeholder type. A selector
-/// never conforms: its receiver carries no datum attributes, so resolve time
-/// could never verify it. An unresolved or generic initializer is skipped.
+/// A datum-trait let is a value (`let_kind.rs`), so it realizes nothing itself:
+/// geometry built in its initializer (`= cylinder(…)`, a user-fn call, a
+/// conditional) would be lost, and a sub's geometry (`= self.<sub>.<member>`)
+/// has no realization here until a let lifts it. An unresolved or generic
+/// initializer is skipped.
 pub(crate) fn check_datum_trait_let(
+    entity_name: &str,
     name: &str,
     declared: &Type,
     rhs: &CompiledExpr,
@@ -24,28 +25,25 @@ pub(crate) fn check_datum_trait_let(
     let Some(datum_trait) = DatumTrait::of_type(declared) else {
         return;
     };
-    let is_feature = match (&rhs.result_type, &rhs.kind) {
-        (Type::Error | Type::TypeParam(_) | Type::Geometry, _) => true,
-        (_, CompiledExprKind::FunctionCall { function, .. }) => {
-            is_geometry_function(&function.name)
-        }
-        _ => false,
-    };
-    if is_feature {
+    if matches!(rhs.result_type, Type::Error | Type::TypeParam(_)) {
         return;
     }
+    if rhs.result_type == Type::Geometry
+        && matches!(&rhs.kind, CompiledExprKind::ValueRef(id) if id.entity == entity_name)
+    {
+        return;
+    }
+    let datum_trait = datum_trait.name();
     diagnostics.push(
         Diagnostic::error(format!(
-            "let binding '{}' is declared `{}` but its initializer evaluates to `{}`; \
-             a datum trait binds a geometry feature",
-            name,
-            datum_trait.name(),
-            rhs.result_type.diagnostic_label(),
+            "let binding '{name}' is declared `{datum_trait}`, so its initializer must name a \
+             geometry let or param; bind the geometry first (`let body = …`), then \
+             `let {name} : {datum_trait} = body`",
         ))
         .with_code(DiagnosticCode::TypeNotConformingToTrait)
         .with_label(DiagnosticLabel::new(
             span,
-            format!("not a geometry feature, so not a `{}`", datum_trait.name()),
+            "does not name a geometry let or param",
         )),
     );
 }

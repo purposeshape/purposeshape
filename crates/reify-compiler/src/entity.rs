@@ -230,8 +230,9 @@ fn energy_torque_hint(declared: &Type, found: &Type) -> Option<&'static str> {
 /// - `type_compatible(declared, &rhs.result_type)` returns false, with no literal
 ///   exemption (PRD dimensioned-construction-strictness §0.3)
 ///
-/// A datum-trait declared type (`CylindricalFeature`) instead requires a geometry
-/// feature initializer (`datum_trait_let::check_datum_trait_let`).
+/// A datum-trait declared type (`CylindricalFeature`) instead requires an
+/// initializer that names a geometry let or param
+/// (`datum_trait_let::check_datum_trait_let`).
 ///
 /// Called at the two unchecked structure let sites:
 /// 1. structure-body let (entity.rs ~1916, after `fixup_option_none_for_let`)
@@ -242,6 +243,7 @@ fn energy_torque_hint(declared: &Type, found: &Type) -> Option<&'static str> {
 /// Engaged only when the let annotation resolves successfully (`expected_ty = Some`),
 /// so unresolved annotations (`let a : Bogus = 5`) remain silently tolerated.
 fn check_let_annotation_type(
+    entity_name: &str,
     name: &str,
     declared: &Type,
     rhs: &CompiledExpr,
@@ -254,7 +256,14 @@ fn check_let_annotation_type(
     if declared.is_error() {
         return;
     }
-    crate::datum_trait_let::check_datum_trait_let(name, declared, rhs, span, diagnostics);
+    crate::datum_trait_let::check_datum_trait_let(
+        entity_name,
+        name,
+        declared,
+        rhs,
+        span,
+        diagnostics,
+    );
     // β owns collection-literal-vs-annotation entirely (CollectionLiteralKindMismatch).
     // Skip here to prevent double-firing on e.g. `let a : Length = []`.
     // This also cleanly defers bullet-B (non-empty collection element conformance,
@@ -1926,6 +1935,7 @@ pub(crate) fn compile_entity(
                 // Only fires when the annotation resolved successfully (Some).
                 if let Some(declared) = &expected_ty {
                     check_let_annotation_type(
+                        entity_name,
                         &let_decl.name,
                         declared,
                         &compiled_expr,
@@ -2981,6 +2991,7 @@ pub(crate) fn compile_entity(
                             // Site 2: port-member let annotation-vs-initializer check.
                             if let Some(declared) = &expected_ty {
                                 check_let_annotation_type(
+                                    entity_name,
                                     &let_decl.name,
                                     declared,
                                     &compiled_expr,

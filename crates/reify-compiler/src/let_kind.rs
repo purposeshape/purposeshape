@@ -299,7 +299,9 @@ pub(crate) fn classify_members<'a>(
 /// Whether `decl` is annotated with a datum trait (`let roll :
 /// CylindricalFeature = body`): always a [`LetKind::Value`] that names the
 /// feature it binds, never a geometry alias or a selector, so its cell carries
-/// the trait type (a geometry let's cell is always `Type::Geometry`).
+/// the trait type (a geometry let's cell is always `Type::Geometry`). A value
+/// realizes nothing, so `datum_trait_let` refuses an initializer that builds
+/// geometry rather than losing its body silently.
 fn is_datum_trait_let(decl: &reify_ast::LetDecl) -> bool {
     matches!(
         &decl.type_expr,
