@@ -1,5 +1,5 @@
     use super::*;
-    use reify_test_support::quantities::metres;
+    use reify_test_support::quantities::{metres, radians};
 
     /// step-05 (RED): `resolve_artifact_path` resolves an `Output` occurrence's
     /// raw `path` field against the design-file directory, an optional
@@ -6760,7 +6760,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Pipe {
                     path: GeometryHandleId(30),
-                    radius: Value::Real(0.005),
+                    radius: metres(0.005),
                 },
                 expected: vec![],
                 label: "Pipe → empty (kernel-internal circle profile, no user-facing parent)",
@@ -6795,7 +6795,7 @@ structure Assembly {
                 op: GeometryOp::Fillet {
                     target: GeometryHandleId(7),
                     edges: vec![],
-                    radius: Value::Real(0.001),
+                    radius: metres(0.001),
                 },
                 expected: vec![GeometryHandleId(7)],
                 label: "Fillet → [target]",
@@ -6804,7 +6804,7 @@ structure Assembly {
                 op: GeometryOp::Chamfer {
                     target: GeometryHandleId(82),
                     edges: vec![],
-                    distance: Value::Real(0.001),
+                    distance: metres(0.001),
                 },
                 expected: vec![GeometryHandleId(82)],
                 label: "Chamfer → [target]",
@@ -6832,7 +6832,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Thicken {
                     target: GeometryHandleId(83),
-                    offset: Value::Real(0.002),
+                    offset: metres(0.002),
                 },
                 expected: vec![GeometryHandleId(83)],
                 label: "Thicken → [target]",
@@ -6840,8 +6840,8 @@ structure Assembly {
             Case {
                 op: GeometryOp::ThickenAsymmetric {
                     target: GeometryHandleId(86),
-                    above: Value::Real(0.001),
-                    below: Value::Real(0.002),
+                    above: metres(0.001),
+                    below: metres(0.002),
                 },
                 expected: vec![GeometryHandleId(86)],
                 label: "ThickenAsymmetric → [target]",
@@ -6849,7 +6849,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::OffsetSolid {
                     target: GeometryHandleId(85),
-                    distance: Value::Real(0.002),
+                    distance: metres(0.002),
                 },
                 expected: vec![GeometryHandleId(85)],
                 label: "OffsetSolid → [target]",
@@ -6857,7 +6857,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::OffsetSurface {
                     target: GeometryHandleId(105),
-                    distance: Value::Real(0.002),
+                    distance: metres(0.002),
                 },
                 expected: vec![GeometryHandleId(105)],
                 label: "OffsetSurface → [target]",
@@ -6865,7 +6865,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Shell {
                     target: GeometryHandleId(84),
-                    thickness: Value::Real(0.002),
+                    thickness: metres(0.002),
                     faces_to_remove: vec![0],
                     open_face_handles: vec![],
                 },
@@ -6875,7 +6875,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::ZoneSlab {
                     target: GeometryHandleId(90),
-                    width: Value::Real(0.002),
+                    width: metres(0.002),
                 },
                 expected: vec![GeometryHandleId(90)],
                 label: "ZoneSlab → [target]",
@@ -6884,7 +6884,7 @@ structure Assembly {
                 op: GeometryOp::Draft {
                     target: GeometryHandleId(70),
                     faces: vec![],
-                    angle: Value::angle(0.1),
+                    angle: radians(0.1),
                     plane_origin: [0.0, 0.0, 0.0],
                     plane_normal: [0.0, 0.0, 1.0],
                 },
@@ -6897,7 +6897,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Extrude {
                     profile: GeometryHandleId(85),
-                    distance: Value::Real(0.01),
+                    distance: metres(0.01),
                 },
                 expected: vec![GeometryHandleId(85)],
                 label: "Extrude → [profile] (single-profile sweep)",
@@ -6905,7 +6905,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::ExtrudeSymmetric {
                     profile: GeometryHandleId(50),
-                    distance: Value::Real(0.01),
+                    distance: metres(0.01),
                 },
                 expected: vec![GeometryHandleId(50)],
                 label: "ExtrudeSymmetric → [profile]",
@@ -7101,14 +7101,14 @@ structure Assembly {
             // ── Profile face producers ─────────────────────────────────────────
             Case {
                 op: GeometryOp::RectangleProfile {
-                    width: Value::Real(0.02),
-                    height: Value::Real(0.01),
+                    width: metres(0.02),
+                    height: metres(0.01),
                 },
                 expected: vec![],
                 label: "RectangleProfile → empty (profile producer, no parents)",
             },
             Case {
-                op: GeometryOp::CircleProfile { radius: Value::Real(0.008) },
+                op: GeometryOp::CircleProfile { radius: metres(0.008) },
                 expected: vec![],
                 label: "CircleProfile → empty (profile producer, no parents)",
             },
@@ -7121,8 +7121,8 @@ structure Assembly {
             },
             Case {
                 op: GeometryOp::EllipseProfile {
-                    semi_major: Value::Real(0.010),
-                    semi_minor: Value::Real(0.005),
+                    semi_major: metres(0.010),
+                    semi_minor: metres(0.005),
                 },
                 expected: vec![],
                 label: "EllipseProfile → empty (profile producer, no parents)",
@@ -7132,8 +7132,8 @@ structure Assembly {
                 op: GeometryOp::ChamferAsymmetric {
                     target: GeometryHandleId(91),
                     edges: vec![],
-                    d1: Value::Real(0.001),
-                    d2: Value::Real(0.002),
+                    d1: metres(0.001),
+                    d2: metres(0.002),
                 },
                 expected: vec![GeometryHandleId(91)],
                 label: "ChamferAsymmetric → [target]",
@@ -7237,7 +7237,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::OffsetCurve {
                     target: GeometryHandleId(100),
-                    distance: Value::Real(0.002),
+                    distance: metres(0.002),
                     reference: None,
                     direction: None,
                 },
@@ -7411,11 +7411,11 @@ structure Assembly {
 
         // ── None-role: profile face producers ────────────────────────────────
 
-        let mut op = GeometryOp::RectangleProfile { width: Value::Real(0.02), height: Value::Real(0.01) };
+        let mut op = GeometryOp::RectangleProfile { width: metres(0.02), height: metres(0.01) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::CircleProfile { radius: Value::Real(0.008) };
+        let mut op = GeometryOp::CircleProfile { radius: metres(0.008) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
@@ -7423,13 +7423,13 @@ structure Assembly {
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::EllipseProfile { semi_major: Value::Real(0.01), semi_minor: Value::Real(0.005) };
+        let mut op = GeometryOp::EllipseProfile { semi_major: metres(0.01), semi_minor: metres(0.005) };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
         // ── None-role: Pipe — path IS in the map but must NOT be remapped ────
         {
-            let mut op = GeometryOp::Pipe { path: h(30), radius: Value::Real(0.005) };
+            let mut op = GeometryOp::Pipe { path: h(30), radius: metres(0.005) };
             seen.insert(GeometryOpDiscriminants::from(&op));
             substitute_op_parents(&mut op, &make_map(&[(30, 300)]));
             match &op {
@@ -7507,15 +7507,15 @@ structure Assembly {
         }
 
         check_single_target!(
-            GeometryOp::Fillet { target: h(10), edges: vec![], radius: Value::Real(0.001) },
+            GeometryOp::Fillet { target: h(10), edges: vec![], radius: metres(0.001) },
             10, 110, "Fillet"
         );
         check_single_target!(
-            GeometryOp::Chamfer { target: h(10), edges: vec![], distance: Value::Real(0.001) },
+            GeometryOp::Chamfer { target: h(10), edges: vec![], distance: metres(0.001) },
             10, 110, "Chamfer"
         );
         check_single_target!(
-            GeometryOp::ChamferAsymmetric { target: h(10), edges: vec![], d1: Value::Real(0.001), d2: Value::Real(0.002) },
+            GeometryOp::ChamferAsymmetric { target: h(10), edges: vec![], d1: metres(0.001), d2: metres(0.002) },
             10, 110, "ChamferAsymmetric"
         );
         check_single_target!(
@@ -7567,27 +7567,27 @@ structure Assembly {
             10, 110, "ArbitraryPattern"
         );
         check_single_target!(
-            GeometryOp::Thicken { target: h(10), offset: Value::Real(0.002) },
+            GeometryOp::Thicken { target: h(10), offset: metres(0.002) },
             10, 110, "Thicken"
         );
         check_single_target!(
-            GeometryOp::ThickenAsymmetric { target: h(10), above: Value::Real(0.001), below: Value::Real(0.002) },
+            GeometryOp::ThickenAsymmetric { target: h(10), above: metres(0.001), below: metres(0.002) },
             10, 110, "ThickenAsymmetric"
         );
         check_single_target!(
-            GeometryOp::OffsetSolid { target: h(10), distance: Value::Real(0.002) },
+            GeometryOp::OffsetSolid { target: h(10), distance: metres(0.002) },
             10, 110, "OffsetSolid"
         );
         check_single_target!(
-            GeometryOp::OffsetSurface { target: h(10), distance: Value::Real(0.002) },
+            GeometryOp::OffsetSurface { target: h(10), distance: metres(0.002) },
             10, 110, "OffsetSurface"
         );
         check_single_target!(
-            GeometryOp::Shell { target: h(10), thickness: Value::Real(0.002), faces_to_remove: vec![0], open_face_handles: vec![] },
+            GeometryOp::Shell { target: h(10), thickness: metres(0.002), faces_to_remove: vec![0], open_face_handles: vec![] },
             10, 110, "Shell"
         );
         check_single_target!(
-            GeometryOp::ZoneSlab { target: h(10), width: Value::Real(0.002) },
+            GeometryOp::ZoneSlab { target: h(10), width: metres(0.002) },
             10, 110, "ZoneSlab"
         );
 
@@ -7597,7 +7597,7 @@ structure Assembly {
             let mut op = GeometryOp::Draft {
                 target: h(10),
                 faces: vec![],
-                angle: Value::angle(0.1),
+                angle: radians(0.1),
                 plane_origin: [0.0, 0.0, -0.01],
                 plane_normal: [0.0, 0.0, 1.0],
             };
@@ -7608,14 +7608,14 @@ structure Assembly {
                     assert_eq!(*target, h(110), "Draft.target must be remapped");
                     assert_eq!(*plane_origin, [0.0, 0.0, -0.01], "Draft.plane_origin is a datum and must survive parent remapping unchanged");
                     assert_eq!(*plane_normal, [0.0, 0.0, 1.0], "Draft.plane_normal is a datum and must survive parent remapping unchanged");
-                    assert_eq!(*angle, Value::angle(0.1), "Draft.angle must be an ANGLE-dimensioned Value and must survive parent remapping unchanged (task 5777)");
+                    assert_eq!(*angle, radians(0.1), "Draft.angle must be an ANGLE-dimensioned Value and must survive parent remapping unchanged (task 5777)");
                 }
                 _ => panic!("op must still be Draft"),
             }
         }
         // OffsetCurve.reference is a constraint surface, not a parent
         {
-            let mut op = GeometryOp::OffsetCurve { target: h(10), distance: Value::Real(0.002), reference: Some(h(20)), direction: None };
+            let mut op = GeometryOp::OffsetCurve { target: h(10), distance: metres(0.002), reference: Some(h(20)), direction: None };
             seen.insert(GeometryOpDiscriminants::from(&op));
             substitute_op_parents(&mut op, &make_map(&[(10, 110), (20, 220)]));
             match &op {
@@ -7639,7 +7639,7 @@ structure Assembly {
 
         // ── SingleProfile: profile only; path/guide excluded ─────────────────
         {
-            let mut op = GeometryOp::Extrude { profile: h(10), distance: Value::Real(0.01) };
+            let mut op = GeometryOp::Extrude { profile: h(10), distance: metres(0.01) };
             seen.insert(GeometryOpDiscriminants::from(&op));
             substitute_op_parents(&mut op, &make_map(&[(10, 110)]));
             match &op {
@@ -7648,7 +7648,7 @@ structure Assembly {
             }
         }
         {
-            let mut op = GeometryOp::ExtrudeSymmetric { profile: h(10), distance: Value::Real(0.01) };
+            let mut op = GeometryOp::ExtrudeSymmetric { profile: h(10), distance: metres(0.01) };
             seen.insert(GeometryOpDiscriminants::from(&op));
             substitute_op_parents(&mut op, &make_map(&[(10, 110)]));
             match &op {
@@ -8005,7 +8005,7 @@ structure Assembly {
                 op: GeometryOp::Fillet {
                     target: h(1),
                     edges: vec![],
-                    radius: r(0.001),
+                    radius: metres(0.001),
                 },
                 expected: Operation::ModifyFillet,
                 label: "Fillet → ModifyFillet",
@@ -8014,7 +8014,7 @@ structure Assembly {
                 op: GeometryOp::Chamfer {
                     target: h(1),
                     edges: vec![],
-                    distance: r(0.001),
+                    distance: metres(0.001),
                 },
                 expected: Operation::ModifyChamfer,
                 label: "Chamfer → ModifyChamfer",
@@ -8022,7 +8022,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Shell {
                     target: h(1),
-                    thickness: r(0.001),
+                    thickness: metres(0.001),
                     faces_to_remove: vec![0],
                     open_face_handles: vec![],
                 },
@@ -8036,7 +8036,7 @@ structure Assembly {
                     // NOT `r(..)` — that closure builds a bare `Value::Real` and is
                     // shared with the LENGTH-semantic Chamfer/Shell/Thicken cases
                     // in this same table, so it must stay as it is (task 5777).
-                    angle: Value::angle(0.1),
+                    angle: radians(0.1),
                     plane_origin: [0.0, 0.0, 0.0],
                     plane_normal: [0.0, 0.0, 1.0],
                 },
@@ -8046,7 +8046,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Thicken {
                     target: h(1),
-                    offset: r(0.001),
+                    offset: metres(0.001),
                 },
                 expected: Operation::ModifyThicken,
                 label: "Thicken → ModifyThicken",
@@ -8054,8 +8054,8 @@ structure Assembly {
             Case {
                 op: GeometryOp::ThickenAsymmetric {
                     target: h(1),
-                    above: r(0.001),
-                    below: r(0.002),
+                    above: metres(0.001),
+                    below: metres(0.002),
                 },
                 expected: Operation::ModifyThicken,
                 label: "ThickenAsymmetric → ModifyThicken",
@@ -8063,7 +8063,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::ZoneSlab {
                     target: h(1),
-                    width: r(0.002),
+                    width: metres(0.002),
                 },
                 expected: Operation::ModifyZoneSlab,
                 label: "ZoneSlab → ModifyZoneSlab",
@@ -8071,7 +8071,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::OffsetSolid {
                     target: h(1),
-                    distance: r(0.002),
+                    distance: metres(0.002),
                 },
                 expected: Operation::ModifyOffsetSolid,
                 label: "OffsetSolid → ModifyOffsetSolid",
@@ -8079,7 +8079,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::OffsetSurface {
                     target: h(1),
-                    distance: r(0.002),
+                    distance: metres(0.002),
                 },
                 expected: Operation::ModifyOffsetSurface,
                 label: "OffsetSurface → ModifyOffsetSurface",
@@ -8087,7 +8087,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::OffsetCurve {
                     target: h(1),
-                    distance: r(0.002),
+                    distance: metres(0.002),
                     reference: None,
                     direction: None,
                 },
@@ -8198,7 +8198,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Extrude {
                     profile: h(1),
-                    distance: r(0.01),
+                    distance: metres(0.01),
                 },
                 expected: Operation::SweepExtrude,
                 label: "Extrude → SweepExtrude",
@@ -8206,7 +8206,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::ExtrudeSymmetric {
                     profile: h(1),
-                    distance: r(0.01),
+                    distance: metres(0.01),
                 },
                 expected: Operation::SweepExtrudeSymmetric,
                 label: "ExtrudeSymmetric → SweepExtrudeSymmetric",
@@ -8250,7 +8250,7 @@ structure Assembly {
             Case {
                 op: GeometryOp::Pipe {
                     path: h(1),
-                    radius: r(0.005),
+                    radius: metres(0.005),
                 },
                 expected: Operation::SweepPipe,
                 label: "Pipe → SweepPipe",
@@ -8331,14 +8331,14 @@ structure Assembly {
             // Profiles (task-4160)
             Case {
                 op: GeometryOp::RectangleProfile {
-                    width: r(0.02),
-                    height: r(0.01),
+                    width: metres(0.02),
+                    height: metres(0.01),
                 },
                 expected: Operation::ProfileRectangle,
                 label: "RectangleProfile → ProfileRectangle",
             },
             Case {
-                op: GeometryOp::CircleProfile { radius: r(0.008) },
+                op: GeometryOp::CircleProfile { radius: metres(0.008) },
                 expected: Operation::ProfileCircle,
                 label: "CircleProfile → ProfileCircle",
             },
@@ -8352,8 +8352,8 @@ structure Assembly {
             },
             Case {
                 op: GeometryOp::EllipseProfile {
-                    semi_major: r(0.010),
-                    semi_minor: r(0.005),
+                    semi_major: metres(0.010),
+                    semi_minor: metres(0.005),
                 },
                 expected: Operation::ProfileEllipse,
                 label: "EllipseProfile → ProfileEllipse",
@@ -8379,8 +8379,8 @@ structure Assembly {
                 op: GeometryOp::ChamferAsymmetric {
                     target: h(1),
                     edges: vec![],
-                    d1: r(0.001),
-                    d2: r(0.002),
+                    d1: metres(0.001),
+                    d2: metres(0.002),
                 },
                 expected: Operation::ModifyChamfer,
                 label: "ChamferAsymmetric → ModifyChamfer (reuses the ModifyChamfer capability)",
@@ -9186,7 +9186,7 @@ structure Assembly {
     fn seeded_extrude_kind() -> SweptKind {
         SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: reify_ir::Value::length(0.005),
+            length: metres(0.005),
             span: crate::sweep_classifier::ExtrudeSpan::OneSided,
             profile: GeometryHandleId(3),
         }

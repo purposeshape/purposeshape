@@ -1,12 +1,12 @@
     use super::*;
     use reify_core::Severity;
     use reify_ir::ElementOrderTag;
+    use reify_test_support::quantities::metres;
 
     fn extrude_kind() -> crate::sweep_classifier::SweptKind {
-        use reify_ir::Value;
         crate::sweep_classifier::SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: crate::sweep_classifier::ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         }

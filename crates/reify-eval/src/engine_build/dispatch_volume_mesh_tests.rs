@@ -3,6 +3,7 @@
     use reify_solver_elastic::{
         Mesh2d, Mesh2dError, Mesh2dReport, SweepError, SweepParams, SweptMesh3d,
     };
+    use reify_test_support::quantities::metres;
 
     fn make_empty_volume_mesh() -> VolumeMesh {
         VolumeMesh {
@@ -37,10 +38,9 @@
     }
 
     fn extrude_kind() -> crate::sweep_classifier::SweptKind {
-        use reify_ir::Value;
         crate::sweep_classifier::SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: crate::sweep_classifier::ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         }
@@ -270,18 +270,18 @@
         let profile_handle = GeometryHandleId(10);
         let ops = vec![
             reify_ir::GeometryOp::RectangleProfile {
-                width: reify_ir::Value::length(0.04),
-                height: reify_ir::Value::length(0.02),
+                width: metres(0.04),
+                height: metres(0.02),
             },
             reify_ir::GeometryOp::Extrude {
                 profile: profile_handle,
-                distance: reify_ir::Value::length(0.01),
+                distance: metres(0.01),
             },
         ];
         let handles = vec![profile_handle, GeometryHandleId(11)];
         let kind = crate::sweep_classifier::SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: reify_ir::Value::length(0.01),
+            length: metres(0.01),
             span: crate::sweep_classifier::ExtrudeSpan::OneSided,
             profile: profile_handle,
         };
