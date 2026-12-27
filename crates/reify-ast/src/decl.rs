@@ -89,9 +89,6 @@ pub enum Declaration {
     Unit(UnitDecl),
     TypeAlias(TypeAliasDecl),
     /// `default Material = steel` — ambient-default declaration.
-    ///
-    /// Grammar producer only (task A). Semantics (scope resolution, injection
-    /// into structures) are deferred to task B.
     Default(DefaultDecl),
     /// A `module a.b.c` declaration at the top of a file.
     ///
@@ -100,9 +97,6 @@ pub enum Declaration {
     /// parse ERROR. No enforcement semantics here — task γ reads `declared_module_path`.
     Module(ModuleDecl),
     /// `joint revolute(a: Axis, b: Axis) with angle: Angle in 0deg..120deg = { … }`
-    ///
-    /// Grammar producer only (task α 4395). Semantics (DOF self-check, body
-    /// type-check against Type::Relation, validate_range) are deferred to task β.
     Joint(JointDef),
 }
 
@@ -190,8 +184,7 @@ pub enum MemberDecl {
     ///
     /// Represents a cluster of same-name declarations produced by an exhaustive
     /// `match` block. See PRD `docs/prds/match-block-decls.md` task 1 and spec §6.4.
-    /// Tree-sitter grammar (task 3563) and ts_parser lowering (task 3564) are both
-    /// wired; integration tests covering the parse → AST → compile pipeline live in
+    /// Integration tests covering the parse → AST → compile pipeline live in
     /// `crates/reify-compiler/tests/harness_patterns/match_block_decl_lowering_tests.rs`.
     /// Some legacy hand-built tests remain in `match_arm_decl_group_compile_tests.rs`
     /// for AST-shape granularity.
@@ -242,7 +235,7 @@ pub struct PurposeApplicationDecl {
 #[derive(Debug, Clone)]
 pub struct RelateDecl {
     /// The relation expressions, in source order. Each must type to
-    /// `Type::Relation` (compiler enforcement, task δ step-14).
+    /// `Type::Relation`; the compiler enforces it.
     pub relations: Vec<Expr>,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
@@ -362,8 +355,8 @@ pub struct LetDecl {
     pub is_pub: bool,
     /// Whether this binding is marked `priv` (PRD §4 D-3; task 4755).
     /// `let` members are already default-private (not importable), so `priv let` is
-    /// syntactically redundant — `is_priv == true` is consumed by task δ (#3978) to
-    /// emit E_PRIV_REDUNDANT. Default-visible (non-`priv`) bindings have `is_priv == false`.
+    /// syntactically redundant: `is_priv == true` draws E_PRIV_REDUNDANT.
+    /// Default-visible (non-`priv`) bindings have `is_priv == false`.
     pub is_priv: bool,
     /// Whether this binding is marked `aux` (PRD §2.1: auxiliary geometry).
     /// `aux let` declares a derived binding that is not surfaced in the public
@@ -382,8 +375,8 @@ pub struct LetDecl {
 pub struct ConstraintDecl {
     /// Whether this constraint is marked `priv` (PRD §4 D-3; task 4755).
     /// `constraint` members are already default-private (not importable), so `priv constraint`
-    /// is syntactically redundant — `is_priv == true` is consumed by task δ (#3978) to
-    /// emit E_PRIV_REDUNDANT. Default-visible constraints have `is_priv == false`.
+    /// is syntactically redundant: `is_priv == true` draws E_PRIV_REDUNDANT.
+    /// Default-visible constraints have `is_priv == false`.
     pub is_priv: bool,
     pub label: Option<String>,
     pub expr: Expr,
@@ -416,30 +409,19 @@ pub struct ConstraintInstDecl {
 /// `key = "intake"` here, with the surrounding double-quotes stripped).
 /// `overrides` reuses the same `Vec<MemberDecl>` shape as a specialization
 /// body (PRD §2.2/§9-Q4 — no new override grammar).
-///
-/// Keyed TYPE kind recognition, NodeId identity, E_DUP_MEMBER_KEY,
-/// resolution, eval, connect, and structural-classifier are deferred to
-/// downstream tasks (PRD tasks β/γ/δ/ε); only the grammar + AST shape +
-/// lowering are in scope here.
 #[derive(Debug, Clone)]
 pub struct KeyedSubMemberEntry {
     pub key: String,
     pub overrides: Vec<MemberDecl>,
-    /// Per-key parameter overrides from the entry's `{ param = value }` block
-    /// (task 3931 γ).  E.g. `"intake" => { area = 5mm }` →
-    /// `[("area", Expr { kind: QuantityLiteral { value: 5.0, unit: mm }, .. })]`.
+    /// The `param = value` assignments in the entry's braces, in source order,
+    /// each with its own `where` guard. E.g. `"intake" => { area = 5mm }`
+    /// holds one override named `area`.
     ///
-    /// Mirrors `SubDecl.spec_param_overrides`: the entry's `overrides`
-    /// specialization-body carries `param_assignment` nodes that
-    /// `lower_specialization_body_members` drops (it returns only `_member`
-    /// decls), so they are collected here separately via `lower_binding_value`.
-    /// Empty when the entry's body has no `param = value` assignments. The
-    /// compiler compiles these in the parent scope into
-    /// `SubComponentDecl.keyed_member_overrides` and applies them as per-key
-    /// elaboration args. The name is a parameter's name, or a path through
-    /// subs (`leaf.t = auto`). Each override carries its own `where` guard;
-    /// the old compile's lowering ignores it, so there the assignment applies
-    /// unconditionally.
+    /// Mirrors `SubDecl.spec_param_overrides`: assignments are not members, so
+    /// they live here rather than in `overrides`. The name is a parameter's
+    /// name, or a path through subs (`leaf.t = auto`). Empty when the entry's
+    /// braces hold no assignment. The old compile's lowering ignores the
+    /// guard, so there the assignment applies unconditionally.
     pub param_overrides: Vec<SubParamOverride>,
     pub span: SourceSpan,
 }
@@ -479,31 +461,27 @@ pub struct SubDecl {
     /// bare instantiation, collection, and bare-colon-no-body forms — so
     /// `is_none()` does not mean "opens no specialization scope".
     ///
-    /// Both the grammar (task 3569) and the CST→AST lowering (task 3571) are
-    /// wired. `param_assignment` nodes are not members: they lower into
-    /// `spec_param_overrides` (task 3806) instead.
+    /// `param_assignment` nodes are not members: they lower into
+    /// `spec_param_overrides` instead.
     pub body: Option<Vec<MemberDecl>>,
-    /// Parameter overrides from the specialization-body (`specialization_body`
-    /// grammar rule).  E.g. `sub b : Bearing { bore = auto }` →
-    /// `[("bore", Expr { kind: Auto { free: false }, .. })]`.
+    /// The `param = value` assignments in the specialization body
+    /// (`specialization_body` grammar rule), in source order, each with its
+    /// own `where` guard. E.g. `sub b : Bearing { bore = auto }` holds one
+    /// override named `bore`.
     ///
     /// Named `spec_param_overrides` to tie it to the `specialization_body`
     /// grammar term and disambiguate from the unrelated runtime
-    /// `Engine::param_overrides` (task 4123 S5).  Mirrors `args` (named
-    /// constructor arguments) but for the colon-form specialization body's
-    /// `param_assignment` nodes.  All values — both `auto`/`auto(free)` and
-    /// non-auto expressions — are collected here so the AST is a complete
-    /// representation of the source.  The compiler acts only on
-    /// `ExprKind::Auto` entries in this task (γ = task 3806); non-auto
-    /// resolution is deferred to task ε.  Empty for bare instantiation, the
-    /// paren-arg form, or any sub with no param_assignment overrides. The
-    /// name is a parameter's name, or a path through subs (`leaf.t = auto`).
-    /// Each override carries its own `where` guard: `t = 6mm where thick`
-    /// gives `Some`, `t = 6mm` gives `None`. The old compile's lowering
-    /// ignores it, so there the assignment applies unconditionally.
+    /// `Engine::param_overrides`. Mirrors `args` (named constructor
+    /// arguments) but for the colon-form body. Every value, `auto` or not, is
+    /// kept, so the AST is a complete representation of the source. Empty for
+    /// bare instantiation, the paren-arg form, or any sub whose body holds no
+    /// assignment. The name is a parameter's name, or a path through subs
+    /// (`leaf.t = auto`). `t = 6mm where thick` gives a `Some` guard,
+    /// `t = 6mm` gives `None`. The old compile's lowering ignores the guard,
+    /// so there the assignment applies unconditionally.
     pub spec_param_overrides: Vec<SubParamOverride>,
     /// Keyed sub-member entries when this `sub` uses a keyed block
-    /// `{ "k" => { overrides } }` (task 3929, PRD §2.2).
+    /// `{ "k" => { overrides } }` (PRD §2.2).
     ///
     /// Empty when the sub is NOT a keyed block (instantiation, collection,
     /// bare-colon-no-body, or specialization-body forms). Non-empty only when
@@ -515,9 +493,6 @@ pub struct SubDecl {
     /// Whether this sub-component is marked `aux` (PRD §2.1: auxiliary placement).
     /// `aux sub` declares a sub-component used for internal geometry only,
     /// not surfaced in the public component interface.
-    ///
-    /// Parsed and stored here (task 3899); first consumed by the T2
-    /// sub-placement compiler lowering task.
     pub is_aux: bool,
     /// Whether this sub-component is marked `priv` (PRD §D-3/D-4: private to the structure).
     /// `priv sub` is hidden from importers; default-visible subs have `is_priv == false`.
@@ -526,11 +501,9 @@ pub struct SubDecl {
     /// `None` when no `at` clause is present; `Some(expr)` when the sub-component
     /// carries an explicit placement frame or transform.
     ///
-    /// Parsed and stored here (task 3899); first consumed by the T2
-    /// sub-placement compiler lowering task. Note: `pose_expr.is_some()` on a
-    /// collection-form `SubDecl` (`is_collection == true`) is grammatically
-    /// accepted but semantically invalid — the compiler (T2) must reject it
-    /// with a diagnostic (PRD §10).
+    /// `pose_expr.is_some()` on a collection-form `SubDecl`
+    /// (`is_collection == true`) is grammatically accepted but semantically
+    /// invalid; the compiler must reject it with a diagnostic (PRD §10).
     pub pose_expr: Option<Expr>,
     /// Binder of the indexer clause — the `i` in `sub idlers[i in 0..4] = …`
     /// (indexed-sub-instantiation.md §3.1, task α). The CST field is named
@@ -553,9 +526,6 @@ pub struct SubDecl {
     /// the binder token ALONE for an unused-binder (`W_UNUSED`-conventions)
     /// diagnostic to underline exactly it.
     ///
-    /// Parsed and stored here (task α); binder scoping is first consumed by
-    /// task β.
-    ///
     /// A populated pair always travels with an interim `#5482` diagnostic —
     /// rationale at the `TODO(#5482)` site in `ts_parser::lower_sub`.
     pub index_binder: Option<SpannedIdent>,
@@ -564,12 +534,10 @@ pub struct SubDecl {
     /// The CST field is named `domain`.
     ///
     /// `Some(_)` only for the indexed instantiation form; see `index_binder`
-    /// for the pairing invariant. α stores this **syntactically only** — it is
-    /// any `$._expression`, not yet checked to be a range. Typing it as
-    /// `Range<Int>` and deriving the collection count cell from it are task β's
-    /// job; α deliberately leaves `is_collection == false` so an indexed sub
-    /// cannot reach the existing collection-sub compile path with no count cell
-    /// and no element template.
+    /// for the pairing invariant. It is stored **syntactically only**: any
+    /// `$._expression`, not checked here to be a range. An indexed sub keeps
+    /// `is_collection == false`, so it cannot reach the collection-sub compile
+    /// path with no count cell and no element template.
     pub index_domain: Option<Expr>,
     /// Inline relate-block relations from the trailing `at … where { }` form
     /// (geometric-relations v0_6, design §4/§5; task δ 4384). Empty unless the
@@ -605,19 +573,6 @@ pub struct SubDecl {
     /// explicit `at` on a derived sub parses and lowers here, and is rejected
     /// one layer down as `E_DERIVED_SUB_EXPLICIT_AT` (T8) — a compile-scope
     /// diagnostic, per the D3-adversary ownership ruling.
-    ///
-    /// Parsed and stored here (A-alpha); first consumed by A-beta (#6616),
-    /// which owns every compile-scope rejection for the derived arm.
-    ///
-    /// # Why this is boxed
-    ///
-    /// `SubDerivation` is 232 bytes, and `SubDecl` is the largest
-    /// `MemberDecl` variant, so storing it inline grew `MemberDecl` from 536
-    /// to 768 bytes — past `clippy::large_enum_variant`'s 200-byte gap over
-    /// the second-largest variant (`ForallConstraint`, 384). Boxing costs one
-    /// pointer on the common (`None`) path, which every non-derived sub takes,
-    /// instead of 232 bytes on every `MemberDecl` in the AST. Consumers reach
-    /// the fields through auto-deref unchanged.
     pub derivation: Option<Box<SubDerivation>>,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
@@ -1838,8 +1793,7 @@ pub struct TypeAliasDecl {
 /// Valid at two positions: file top-level (`Declaration::Default`) and directly
 /// inside a `purpose` body (`PurposeDef.defaults`).
 ///
-/// Grammar producer only (task A); semantics (scope resolution, injection into
-/// structures) are deferred to task B. No `pub` prefix and no annotations in v1.
+/// No `pub` prefix and no annotations in v1.
 #[derive(Debug, Clone)]
 pub struct DefaultDecl {
     /// The type name this default applies to (e.g., `Material`).
@@ -1854,10 +1808,8 @@ pub struct DefaultDecl {
 ///
 /// `joint revolute(a: Axis, b: Axis, stop: Plane) with angle: Angle in 0deg..120deg = { coaxial(a, b)  on(a.point, stop) }`
 ///
-/// Grammar producer only (task α 4395). Semantics — DOF self-check
-/// (E_JOINT_DOF_MISMATCH), body type-check against `Type::Relation`,
-/// `validate_range` call — are deferred to task β. Mirrors `FnDef`/`RelateDecl`
-/// field conventions (span, content_hash, annotations).
+/// Mirrors `FnDef`/`RelateDecl` field conventions (span, content_hash,
+/// annotations).
 #[derive(Debug, Clone)]
 pub struct JointDef {
     pub name: String,
@@ -1883,7 +1835,7 @@ pub struct JointDef {
 /// A single DOF field inside a `joint … with` clause.
 ///
 /// `name: TypeExpr` with an optional `in <range>` bound expression.
-/// `range` is carried as `Option<Expr>` and is NOT validated here (deferred to β).
+/// `range` is carried as `Option<Expr>` and is NOT validated here.
 #[derive(Debug, Clone)]
 pub struct JointDofField {
     pub name: String,
