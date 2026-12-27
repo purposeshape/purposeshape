@@ -3,9 +3,7 @@
 //! the corpus. Every entry `scenario_corpus` keeps whose needs list
 //! `counts` is compiled and loaded on a host with no solve kinds, and the
 //! `problem` of each declared root and of each instance below it that the
-//! host can open is read. Each is answered, or refused only where
-//! [`ALLOWED_REFUSALS`] lists it by entry and path as the PRD's section 8
-//! allows.
+//! host can open is read. Each is answered: a refusal is a fault.
 //! Every `counts` and `ties` row of those entries is then met by the
 //! problems read.
 //!
@@ -15,7 +13,11 @@
 //! spellings list the same relation; a member of a child the unknown
 //! cannot reach does not count; a function value is reached whole; a
 //! connector's `auto` counts for the connector's own constraint; and a
-//! placement's `auto(free)` is carried.
+//! placement's `auto(free)` is carried. So are the claims of leaf ψ₄
+//! (#12087): an `auto` a container writes by path is counted through the
+//! problems on its path, marked where a hop's guard reads another unknown
+//! of its group, and an inner writer whose claim an outer one replaced
+//! lists none.
 //!
 //! No row runs these when the leaf lands: every entry needing `counts`
 //! also needs a word of a leaf to come (the reference or a search), so
@@ -26,12 +28,12 @@ use std::collections::{HashSet, VecDeque};
 use reify_core::{DefinitionName, InstancePath, PathElement, PathStep};
 use reify_eval_instances::affect::{Input, ProblemRelation, Reached};
 use reify_eval_instances::{
-    AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
-    ProblemAnswer, Settings, Unbuilt,
+    ChildInstancesAnswer, Host, HostAnswer, Loaded, MemberKinds, ProblemAnswer, Settings,
 };
 use reify_eval_source::DefinitionList;
 use reify_ir::Value;
 
+use crate::answer_check::listed_unknowns;
 use crate::compile_step::{compiled, entry_file};
 use crate::corpus_tree::{self, LoadedEntry};
 use crate::decision_form::{DecisionWord, ValuePart};
@@ -91,59 +93,10 @@ fn root_path(root: &DefinitionName) -> InstancePath {
         .unwrap_or_else(|error| panic!("`{root:?}` is a root's path: {error}"))
 }
 
-/// The problems the sweep may find refused, by entry and path: those the
-/// PRD's section 8 allows, an `auto` the instance layer cannot place (an
-/// unanchored constructor `auto`, a port's cell), or a port body's
-/// constraint, which no kind evaluates yet. Each is listed here with the
-/// entry it is read in, so that a problem refused for any other cause, at
-/// any other path, or in any other entry (a root named `Top` or `Root` is
-/// common to many) is still a fault.
-///
-/// Listed today: the writer of an `auto` written by path
-/// (`sub m : Mid { leaf.t = auto }`), whose unknown the instance layer
-/// cannot place until leaf ψ₄ (#12087) declares it at its writer, so the
-/// writer's problem is refused `Unbuilt::Unknown` (leaf ψ₃, #12085). Each
-/// is a root of an entry needing `claim`.
-const ALLOWED_REFUSALS: &[(&str, &str)] = &[
-    (CLAIM_BY_PATH, "Top/problem"),
-    (CLAIM_BY_PATH, "TopBare/problem"),
-    (CLAIM_BY_PATH, "TopFollows/problem"),
-    (CLAIM_BY_PATH, "TopUser/problem"),
-    (GUARDED_SUB, "TopG1/problem"),
-    (GUARDED_SUB, "TopG1off/problem"),
-    (GUARDED_SUB, "TopG1guarded/problem"),
-    (GUARDED_SUB, "TopG3/problem"),
-    (SHARE_WHEN_IDENTICAL, "Root8.a/problem"),
-    (SHARE_WHEN_IDENTICAL, "Root8.b/problem"),
-    (SHARE_WHEN_IDENTICAL, "Root8.e/problem"),
-    (OUTERMOST_HOLDS_MID5, "TopS1/problem"),
-    (OUTERMOST_HOLDS_ROOT, "Root/problem"),
-];
-
 const CLAIM_BY_PATH: &str = "solve-claims/claim-by-path-lets-a-container-decide-at-any-depth";
 const GUARDED_SUB: &str = "solve-claims/claim-through-a-guarded-sub";
-const SHARE_WHEN_IDENTICAL: &str =
-    "solve-claims/claimed-and-unclaimed-instances-share-only-when-identical";
-const OUTERMOST_HOLDS_MID5: &str =
-    "solve-claims/two-definitions-write-one-parameter-the-outermost-holds-mid5";
 const OUTERMOST_HOLDS_ROOT: &str =
     "solve-claims/two-definitions-write-one-parameter-the-outermost-holds-root";
-
-/// Whether `failure`, the answer to `problem` in the entry `entry`, is a
-/// refusal [`ALLOWED_REFUSALS`] lists for that entry, of one of the two
-/// kinds it allows.
-fn allowed(entry: &str, problem: &InstancePath, failure: &AnswerFailure) -> bool {
-    ALLOWED_REFUSALS
-        .iter()
-        .any(|(listed_entry, listed)| *listed_entry == entry && path(listed) == *problem)
-        && matches!(
-            failure,
-            AnswerFailure::Instance(
-                InstanceFailure::NotBuilt(Unbuilt::Unknown)
-                    | InstanceFailure::NoKindSupplied { .. }
-            )
-        )
-}
 
 /// A host with no solve kinds, `definitions` loaded on it with `roots`: the
 /// one place this file decides how it builds a host.
@@ -159,13 +112,12 @@ fn loaded_host(definitions: &DefinitionList, roots: &[DefinitionName]) -> (Host,
 }
 
 /// The problems of each of `roots` and of each instance below one that the
-/// host can open, then each of `demanded` not yet read, `definitions` (the
-/// entry `entry`'s) loaded on a host with no solve kinds. `demanded` holds every path the
+/// host can open, then each of `demanded` not yet read, `definitions` (an
+/// entry's) loaded on a host with no solve kinds. `demanded` holds every path the
 /// runner's rule demands of the entry's rows (a row's own path, a `same_as`
 /// path, the problems a relation row reads), not only problems; only the
 /// problems the sweep reads are judged.
 fn read_problems(
-    entry: &str,
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     demanded: &[InstancePath],
@@ -193,7 +145,6 @@ fn read_problems(
                 }
             }
             Ok(HostAnswer::Problem(_)) => {}
-            Ok(HostAnswer::Failed(failure)) if allowed(entry, &problem, failure) => {}
             Ok(other) => read.faults.push(format!("`{problem}` answered {other:?}")),
             Err(error) => read
                 .faults
@@ -295,12 +246,7 @@ fn read_entry(entry: &LoadedEntry) -> Read {
         .filter_map(|row| row.path.as_ref())
         .collect();
     let roots = declared_roots(entry, &output.definitions, &paths);
-    read_problems(
-        &entry.id.to_string(),
-        &output.definitions,
-        &roots,
-        &demanded(&path_rows(entry).0),
-    )
+    read_problems(&output.definitions, &roots, &demanded(&path_rows(entry).0))
 }
 
 /// How the `counts` and `ties` rows of `entry`'s source as written miss
@@ -778,6 +724,77 @@ fn the_catalogues_models(entries: &[LoadedEntry], all: &[LoadedEntry]) -> Vec<St
     missed
 }
 
+/// The claims of leaf ψ₄ (#12087), each checked beside the sentence it
+/// rests on: an `auto` a container writes by path is the container's
+/// unknown, followed one level at a time through the problems on its path.
+fn the_claims(entries: &[LoadedEntry]) -> Vec<String> {
+    let mut missed = Vec::new();
+
+    // claim-by-path-lets-a-container-decide-at-any-depth: "The unknown is
+    // then the container's, so its constraints count": `Leaf`'s two
+    // bounds, two levels below `Top`, count for `Top`'s claim, read through
+    // the problems of `Top`, `Top.m` and `Top.m.leaf`.
+    missed.extend(counts_from_owner(
+        &entry_definitions(entry(entries, CLAIM_BY_PATH)),
+        "Top/auto[m.leaf.t]",
+        &["Top.m.leaf/constraint[0]", "Top.m.leaf/constraint[1]"],
+        &[],
+    ));
+
+    // claim-through-a-guarded-sub, `TopG3`: "`u` can affect the guard of
+    // `m.leaf` through the argument `wide`; the constraint ties `u` to the
+    // claimed unknown; one group, one unknown of which controls another's
+    // presence." The claim is marked, its hop's guard read by `u`.
+    let claim = path("TopG3/auto[m.leaf.t]").steps().to_vec();
+    let u = path("TopG3.u").steps().to_vec();
+    match root_relation(entries, GUARDED_SUB, "TopG3") {
+        Ok(relation) => {
+            let held = relation.groups.iter().any(|group| {
+                let typed = |unknowns: &[reify_eval_instances::UnknownName]| -> Vec<Steps> {
+                    unknowns.iter().map(|unknown| unknown.typed()).collect()
+                };
+                let unknowns = typed(&group.unknowns);
+                unknowns.contains(&claim)
+                    && unknowns.contains(&u)
+                    && typed(&group.marked) == [claim.clone()]
+            });
+            if !held {
+                missed.push(format!(
+                    "`TopG3` holds its claim and `u` in one group, the claim marked: {:#?}",
+                    relation.groups
+                ));
+            }
+        }
+        Err(why) => missed.push(why),
+    }
+
+    // two-definitions-write-one-parameter-the-outermost-holds-root: "the
+    // unknown is `Root`'s"; `Root.top`'s problem lists no unknown for
+    // `m.leaf.t`: `TopD`'s own claim is replaced, so it decides nothing in
+    // that instance.
+    let outermost = entry_definitions(entry(entries, OUTERMOST_HOLDS_ROOT));
+    let listings = [
+        (path("Root"), vec![path("Root/auto[top.m.leaf.t]")]),
+        (path("Root.top"), Vec::new()),
+    ];
+    let answers = answers_to(
+        &outermost,
+        &in_entry("Root"),
+        listings.iter().map(|(instance, _)| problem_at(instance)),
+    );
+    for (instance, expected) in &listings {
+        let problem = problem_at(instance);
+        match answers.get(&problem) {
+            Some(Ok(HostAnswer::Problem(answer)))
+                if listed_unknowns(instance, answer) == *expected => {}
+            other => missed.push(format!(
+                "`{problem}` lists {expected:?}: it answered {other:?}"
+            )),
+        }
+    }
+    missed
+}
+
 #[test]
 fn counts_relation_of_the_corpus() {
     let (all, problems) = scenario_corpus();
@@ -799,6 +816,7 @@ fn counts_relation_of_the_corpus() {
         );
     }
     missed.extend(the_catalogues_models(&with_named_function(&entries), &all));
+    missed.extend(the_claims(&entries));
     assert!(
         missed.is_empty(),
         "{} problems:\n{}",
