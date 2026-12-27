@@ -2791,7 +2791,7 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
 /// of the input's `.part` identity (PRD §7 re-echo row).
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by modal_ops' transient_response_displacement_history_dispositions_hold via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by modal_ops' transient_response_displacement_history_dispositions_hold via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::transient_response",
     structure: "DisplacementTimeHistory",

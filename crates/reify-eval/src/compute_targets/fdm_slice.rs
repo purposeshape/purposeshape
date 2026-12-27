@@ -167,7 +167,7 @@ fn layer_to_value(l: &Layer) -> Value {
 /// empty list masquerading as computed (C2′), which #12122 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_SLICE_TOOLPATH_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::slice",
     structure: "Toolpath",
@@ -185,7 +185,7 @@ pub(crate) const FDM_SLICE_TOOLPATH_DISPOSITIONS: FieldDispositionDeclaration = 
 /// [`layer_to_value`]: every field is the parsed toolpath's layer.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_SLICE_LAYER_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::slice",
     structure: "Layer",
@@ -205,7 +205,7 @@ pub(crate) const FDM_SLICE_LAYER_DISPOSITIONS: FieldDispositionDeclaration = Fie
 /// `nominal_temp_observed` is the parser's own observation flag.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_SLICE_BEAD_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::slice",
     structure: "Bead",

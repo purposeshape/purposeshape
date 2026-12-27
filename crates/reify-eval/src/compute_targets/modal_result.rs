@@ -130,7 +130,7 @@ pub(crate) fn placeholder_part() -> Value {
 /// (S15 K5-4).
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate
 pub(crate) const FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::free_vibration",
     structure: "ModalResult",
@@ -152,7 +152,7 @@ pub(crate) const FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS: FieldDispositionDecla
 /// builds the honest `Undef`: an input-conditional absence `populated` admits.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate
 pub(crate) const FREE_VIBRATION_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::free_vibration",
     structure: "Mode",
@@ -172,7 +172,7 @@ pub(crate) const FREE_VIBRATION_MODE_DISPOSITIONS: FieldDispositionDeclaration =
 /// excluding the anchor DOF.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate
 pub(crate) const MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::mechanism_modal",
     structure: "ModalResult",
@@ -193,7 +193,7 @@ pub(crate) const MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS: FieldDispositionDecl
 /// INV-PD-2's C1′ declaration for the `Mode`s `modal::mechanism_modal` builds.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate
 pub(crate) const MECHANISM_MODAL_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::mechanism_modal",
     structure: "Mode",

@@ -158,7 +158,7 @@ fn instance(mass: Value, com: Value, inertia: Value) -> Value {
 /// point mass at the origin is, not a placeholder.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const POINT_MASS_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "point_mass",
     structure: "MassProperties",
@@ -177,7 +177,7 @@ pub(crate) const POINT_MASS_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclar
 /// [`MassProperties::read`].
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "mass_properties",
     structure: "MassProperties",

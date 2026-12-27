@@ -448,7 +448,7 @@ fn segment_to_value(segment: &MotionSegment) -> Value {
 /// waypoints.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by gcode_import's gcode_import_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by gcode_import's gcode_import_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "gcode_import",
     structure: "GcodeMotionSegment",
@@ -523,7 +523,7 @@ fn waypoint_to_value(wp: &Waypoint) -> Value {
 /// `0.0` sentinel.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by gcode_import's gcode_import_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by gcode_import's gcode_import_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "gcode_import",
     structure: "GcodeWaypoint",
