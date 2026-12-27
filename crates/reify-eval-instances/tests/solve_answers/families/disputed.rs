@@ -19,17 +19,6 @@
 //!   the first listed value: "none found", no bound (readings 25 and 15).
 //!   The sibling check's designs that `shared.rs` leaves out of the gate
 //!   by name disagree in the same way at their own two values.
-//! - "a middle that fits but misses the `==` by half its tolerance" (2.2,
-//!   "Each chooses only among the candidates that the ones before it leave
-//!   equally good", PROPOSED for the default; ruled "As close as
-//!   possible"; "An unknown that the `==` comparison leaves with two or
-//!   more separate values is not unique"): 0 and 2 mm meet the `==`
-//!   exactly and fit, and 1 mm misses it by half its tolerance. The
-//!   reference tries the midpoint 1 mm for fit only and decides it; the
-//!   definition puts it beside 0 and 2 mm, where the `==` comparison drops
-//!   it, and answers not unique, 0 and 2 mm (readings 13 and 18). The harm
-//!   duty, which does not use the expected answer, also refutes 1 mm by the
-//!   listed 0 mm (Part 4).
 //! - "two lone fitting reals in one part" (point 19 as above): `a` and
 //!   `b` each have one listed value, 5 mm, that fits by inequalities alone.
 //!   The reference decides both as listed; the definition gives both to
@@ -66,17 +55,6 @@ pub fn a_lone_fitting_real_value_that_is_the_first_listed() -> Case {
         "structure def Asm { let x : Length = {x}   constraint x >= 0mm   constraint x <= 3mm }",
     )
     .unknown("Asm", "x", "Asm.x", &[Mm(1.0), Mm(5.0), Mm(9.0)])
-}
-
-pub fn a_middle_that_fits_but_misses_the_equality() -> Case {
-    Case::new(
-        "a middle that fits but misses the `==` by half its tolerance",
-        "Asm",
-        "structure def Asm { let x : Length = {x}   constraint x >= 0mm   constraint x <= 2mm   \
-         constraint x * (2mm - x) * 0.0005 / 1mm == 0mm }",
-    )
-    .unknown("Asm", "x", "Asm.x", &[Mm(-1.0), Mm(0.0), Mm(2.0), Mm(3.0)])
-    .equality("Asm/constraint[2]")
 }
 
 pub fn two_lone_fitting_reals_in_one_part() -> Case {

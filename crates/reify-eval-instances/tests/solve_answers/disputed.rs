@@ -1,10 +1,9 @@
 //! One ignored test per question on which the reference and the judge
 //! disagree, each walking its case of `families/disputed.rs`, whose head
 //! comment says what disagrees, so that each cites its own owner and is
-//! released alone. One is a fault of the reference, with its fix task;
-//! four are differences of reading that gate #11844 brings to Leo.
-//! Nothing runs them until then: the offline lane's filter takes only
-//! `wider::`.
+//! released alone. All four are differences of reading that gate #11844
+//! brings to Leo; none is a fault of the reference. Nothing runs them
+//! until then: the offline lane's filter takes only `wider::`.
 
 use crate::case::Case;
 use crate::families::disputed;
@@ -12,12 +11,6 @@ use crate::gate::walked_cases;
 
 fn walked(case: Case) {
     walked_cases("disputed", vec![case], &[]);
-}
-
-#[test]
-#[ignore = "blocked on #13047 — the reference tries the default's midpoint for fit only and decides 1 mm, which the `==` comparison puts below the listed 0 and 2 mm"]
-fn a_middle_tried_for_fit_alone_loses_to_a_listed_value() {
-    walked(disputed::a_middle_that_fits_but_misses_the_equality());
 }
 
 #[test]

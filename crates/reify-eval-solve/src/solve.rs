@@ -485,6 +485,8 @@ fn members(group: &Group, problem: &OwnProblem) -> Vec<GroupMember> {
 }
 
 #[cfg(test)]
+mod default_tests;
+#[cfg(test)]
 mod parts_tests;
 #[cfg(test)]
 mod test_answers;

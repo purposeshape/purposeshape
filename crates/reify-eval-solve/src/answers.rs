@@ -60,8 +60,8 @@
 //!   finder checked, a midpoint it would give, judged whole, is put beside
 //!   the candidates the first two comparisons left, and given only where
 //!   the `==` comparison and the ranks keep every such value with no rank
-//!   stopping (#13047); otherwise the values left stand, one decided as
-//!   listed, several not unique.
+//!   stopping (built by #13047); otherwise the values left stand, one
+//!   decided as listed, several not unique.
 //!
 //! A part answered before the ranks (C4, the stop, no fit) records each
 //! rank its fitting candidates' terms show as not reached, so a report can
