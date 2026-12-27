@@ -16,7 +16,7 @@ use reify_core::{
     InstancePath, PathElement, PathKey, PathName, PathStep,
 };
 use reify_eval_core::{InputKey, Link, Root, Space, Step, StepKey};
-use reify_eval_source::InstanceQuery;
+use reify_eval_source::{HandedPath, InstanceQuery};
 
 const MEMBER: Space = Space::Named("member");
 const FIXED: Space = Space::Named("fixed");
@@ -35,6 +35,7 @@ const AUTO: Space = Space::Named("auto");
 const CONSTRAINED: Space = Space::Named("constrained");
 const PURPOSE: Space = Space::Named("purpose");
 const AT: Space = Space::Named("at");
+const HANDED: Space = Space::Named("handed");
 const CONNECT: Space = Space::Named("connect");
 const BRACES_CONNECT: Space = Space::Named("braces-connect");
 const SOLVE_MEMBER: Space = Space::Named("solve-member");
@@ -545,6 +546,28 @@ pub(crate) fn at_name(step: &Step) -> Option<PathName> {
         (AT, StepKey::Name(text)) => PathName::new(&**text).ok(),
         _ => None,
     }
+}
+
+/// The cell of the value handed into an instance by `path`, which passes
+/// through its subs, `/handed[leaf.t]`, in space `handed`, keyed by the
+/// path's text ([`crate::handed_cells`]). No typed step names it, so a host
+/// cannot ask for one.
+pub(crate) fn handed(path: &HandedPath) -> Step {
+    Step::new(HANDED, StepKey::Name(path.text().into()))
+}
+
+/// The path whose value's cell `step` is the step of; none for a step of
+/// another space.
+pub(crate) fn handed_path(step: &Step) -> Option<HandedPath> {
+    let (HANDED, StepKey::Name(text)) = (step.space(), step.key()) else {
+        return None;
+    };
+    let mut names = text
+        .split('.')
+        .map(|name| PathName::new(name).ok())
+        .collect::<Option<Vec<PathName>>>()?;
+    let parameter = names.pop()?;
+    HandedPath::new(names, parameter).ok()
 }
 
 /// The connector sub of the connect at position `k` among the connects of

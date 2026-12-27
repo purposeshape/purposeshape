@@ -30,6 +30,10 @@
 //! that site, so the parameter it is handed to reads the writer's cell
 //! there; the site is part of the line's content, so two claims by one
 //! writer hand their leaves two lines that differ.
+//!
+//! An instance on the way also declares a cell of each value handed on
+//! through it, which its solve reads before its first trial
+//! ([`crate::handed_cells`]).
 
 use std::hash::{Hash, Hasher};
 
@@ -63,10 +67,11 @@ impl HandedArgument {
         })
     }
 
-    /// Whether the argument is for the parameter `parameter` of the
-    /// instance holding its line.
-    pub(crate) fn is_for(&self, parameter: &PathName) -> bool {
-        self.below.is_empty() && self.argument.parameter == *parameter
+    /// Whether the argument is for the parameter `parameter` below the subs
+    /// `below` of the instance holding its line: of that instance itself
+    /// where `below` is empty.
+    pub(crate) fn is_for(&self, below: &[PathName], parameter: &PathName) -> bool {
+        self.below == below && self.argument.parameter == *parameter
     }
 }
 
@@ -232,7 +237,7 @@ mod tests {
             })
             .collect();
         assert_eq!(parameters, ["w", "v"], "written order, `other`'s left out");
-        assert!(line.arguments()[0].is_for(&name("w")));
+        assert!(line.arguments()[0].is_for(&[], &name("w")));
     }
 
     #[test]

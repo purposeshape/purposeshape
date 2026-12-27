@@ -53,11 +53,11 @@
 //! instance's value and member lists read it, whatever its declarations'
 //! order, rather than leave it out.
 
-use reify_core::{DefinitionName, PathName, Type};
+use reify_core::{AutoSite, DefinitionName, PathName, Type};
 use reify_eval_core::{Declaration, InputKey, KindId};
 use reify_eval_source::{
-    ArgumentScope, CollectionMember, DeclaredType, KeyedEntry, Member, MemberKind, MemberTable,
-    is_geometry_type,
+    ArgumentScope, CollectionMember, DeclaredType, Guard, HandedPath, KeyedEntry, Member,
+    MemberKind, MemberTable, is_geometry_type,
 };
 
 use crate::auto_sites::AutosAt;
@@ -630,72 +630,87 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
         }
         Some(GivenArguments::Written(arguments)) => arguments,
     };
-    match arguments.for_parameter(name) {
-        None => own_evaluation(declared, scope.site),
-        Some(WrittenArgument::Guarded { guard, unit }) => guarded(
-            declared,
-            scope,
-            guard.index,
+    let Some(written) = arguments.for_parameter(name) else {
+        return own_evaluation(declared, scope.site);
+    };
+    given_evaluation(
+        written,
+        arguments,
+        || arguments.unknown_site(name),
+        guarded_defaults(declared, scope.site),
+    )
+}
+
+/// How the cell of the value handed by `path` into an instance given
+/// `arguments` is evaluated ([`crate::handed_cells`]): from the argument
+/// that holds for the path, as the parameter it ends at is, but with no
+/// value given where that argument's braces guard is false, since the
+/// parameter's own default is the instance's it is declared in.
+///
+/// # Panics
+///
+/// If nothing is handed by `path`.
+pub(crate) fn handed_evaluation(path: &HandedPath, arguments: &WrittenArguments) -> Evaluation {
+    let written = arguments
+        .for_handed(path)
+        .expect("an instance declares a cell only for a path something is handed by");
+    given_evaluation(
+        written,
+        arguments,
+        || arguments.claim_site(path),
+        vec![GuardedDefault::Nothing],
+    )
+}
+
+/// How a cell given `written`, chosen among `arguments`, is evaluated:
+/// `own_site` is the site of the unknown its declarer's own `auto` is, and
+/// `defaults` what it evaluates where the argument's braces guard is false,
+/// one per declaration of its name in table order.
+fn given_evaluation(
+    written: WrittenArgument,
+    arguments: &WrittenArguments,
+    own_site: impl FnOnce() -> AutoSite,
+    defaults: Vec<GuardedDefault>,
+) -> Evaluation {
+    let guarded = |guard: Guard, argument: GuardedArgument| {
+        Evaluation::Cell(CellSource::GuardedBraces {
+            argument,
+            guard: guard.index,
+            defaults,
+        })
+    };
+    match written {
+        WrittenArgument::Guarded { guard, unit } => guarded(
+            guard,
             GuardedArgument::Unit(unit_key::of(arguments.writer(), unit)),
         ),
-        Some(WrittenArgument::SeveralGuarded) => {
+        WrittenArgument::SeveralGuarded => {
             Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
         }
-        Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
-        Some(WrittenArgument::HandedUnknown {
-            line,
-            site,
-            guard: None,
-        }) => Evaluation::Cell(CellSource::HandedUnknown { line, site }),
-        Some(WrittenArgument::HandedUnknown {
-            line,
-            site,
-            guard: Some(guard),
-        }) => guarded(
-            declared,
-            scope,
-            guard.index,
-            GuardedArgument::HandedUnknown { line, site },
-        ),
-        Some(WrittenArgument::Handed {
+        WrittenArgument::NoUnit { .. } => Evaluation::Failure(written_with_no_unit()),
+        WrittenArgument::HandedUnknown { line, site, guard } => match guard {
+            None => Evaluation::Cell(CellSource::HandedUnknown { line, site }),
+            Some(guard) => guarded(guard, GuardedArgument::HandedUnknown { line, site }),
+        },
+        WrittenArgument::Handed {
             line,
             writer,
             unit,
-            guard: None,
-        }) => Evaluation::Cell(CellSource::Handed {
-            line,
-            unit: unit_key::of(&writer, unit),
-        }),
-        Some(WrittenArgument::Handed {
-            line,
-            writer,
-            unit,
-            guard: Some(guard),
-        }) => guarded(
-            declared,
-            scope,
-            guard.index,
-            GuardedArgument::Handed {
-                line,
-                unit: unit_key::of(&writer, unit),
-            },
-        ),
-        Some(WrittenArgument::Unknown { guard: None }) => {
-            Evaluation::Cell(CellSource::WritersUnknown {
-                site: arguments.unknown_site(name),
-            })
+            guard,
+        } => {
+            let unit = unit_key::of(&writer, unit);
+            match guard {
+                None => Evaluation::Cell(CellSource::Handed { line, unit }),
+                Some(guard) => guarded(guard, GuardedArgument::Handed { line, unit }),
+            }
         }
-        Some(WrittenArgument::Unknown { guard: Some(guard) }) => guarded(
-            declared,
-            scope,
-            guard.index,
-            GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
-        ),
-        Some(
-            ref argument @ WrittenArgument::Unit {
-                unit, ref autos_at, ..
-            },
-        ) => {
+        WrittenArgument::Unknown { guard } => match guard {
+            None => Evaluation::Cell(CellSource::WritersUnknown { site: own_site() }),
+            Some(guard) => guarded(guard, GuardedArgument::WritersUnknown(own_site())),
+        },
+        ref argument @ WrittenArgument::Unit {
+            unit, ref autos_at, ..
+        } => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(if read_at_writer(argument) {
                 CellSource::Call {
@@ -725,31 +740,22 @@ pub(crate) fn read_at_writer(argument: &WrittenArgument) -> bool {
     )
 }
 
-/// The cell with the declarations `declared` given `argument` under the
-/// braces guard `k`, in `scope`: where the guard is false, the chosen
-/// declaration's own default, which for an `auto` parameter is its solve's
-/// decision (scenario S8).
-fn guarded(
-    declared: &[&Member],
-    scope: &Scope<'_>,
-    k: u64,
-    argument: GuardedArgument,
-) -> Evaluation {
-    Evaluation::Cell(CellSource::GuardedBraces {
-        argument,
-        guard: k,
-        defaults: declared
-            .iter()
-            .map(|member| match member.unit {
-                Some(unit) => GuardedDefault::Unit {
-                    unit: scope.site.unit(unit),
-                    autos_at: AutosAt::of_own_unit(member),
-                },
-                None if member.unknown => GuardedDefault::Decision,
-                None => GuardedDefault::Nothing,
-            })
-            .collect(),
-    })
+/// What a cell with the declarations `declared`, written at `site`, given an
+/// argument under a braces guard evaluates where the guard is false: the
+/// chosen declaration's own default, which for an `auto` parameter is its
+/// solve's decision (scenario S8); one per declaration, in table order.
+fn guarded_defaults(declared: &[&Member], site: TableSite<'_>) -> Vec<GuardedDefault> {
+    declared
+        .iter()
+        .map(|member| match member.unit {
+            Some(unit) => GuardedDefault::Unit {
+                unit: site.unit(unit),
+                autos_at: AutosAt::of_own_unit(member),
+            },
+            None if member.unknown => GuardedDefault::Decision,
+            None => GuardedDefault::Nothing,
+        })
+        .collect()
 }
 
 /// The cell with the declarations `declared`, written at `site`, from the

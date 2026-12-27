@@ -1,0 +1,199 @@
+//! The values handed into an instance by path that continue below it
+//! (docs/prds/solve-on-the-core.md leaf ψ₄, introduced by #12087): one cell
+//! at `/handed[leaf.t]` ([`step_map::handed`]) per path handed on through
+//! the instance ([`WrittenArguments::handed_paths`]), its declarer's own
+//! and those of the lines it is handed ([`crate::handed_arguments`]).
+//!
+//! The cell is the value given, whatever the presence of the subs on the
+//! path: it evaluates the argument that holds for the path
+//! ([`WrittenArguments::for_handed`]), its names read where its braces'
+//! rule reads them, as the parameter the path ends at does. That
+//! parameter's own cell is there only where every sub on the path is, which
+//! an unknown of the instance can decide, so a solve that read it before
+//! its first trial would wait on itself; it reads this one instead
+//! ([`crate::before_trial::given_to`]), and nests inside the trial of an
+//! outer solve the value reads (contract section 6, "A view inside a
+//! view").
+//!
+//! The cell decides nothing and is no unknown: a claim's reads its writer's
+//! unknown at `/auto[site]`, as the parameter does. The parameter reads the
+//! argument itself, never this cell; the instance's summary does not read
+//! it, and no typed step names it.
+
+use reify_eval_core::{Declaration, Step};
+use reify_eval_source::HandedPath;
+
+use crate::declarations::UnitPlace;
+use crate::member_evaluation::{Evaluation, handed_evaluation};
+use crate::step_map;
+use crate::written_arguments::WrittenArguments;
+
+/// The cell of the value handed by `path`, and how it is evaluated.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DeclaredHandedValue {
+    path: HandedPath,
+    evaluated_by: Evaluation,
+}
+
+/// The cell of each value handed by path through an instance given
+/// `arguments`, one per path, in the order its problem lists them; none for
+/// an instance given nothing written.
+pub(crate) fn declared(arguments: Option<&WrittenArguments>) -> Vec<DeclaredHandedValue> {
+    let Some(arguments) = arguments else {
+        return Vec::new();
+    };
+    arguments
+        .handed_paths()
+        .into_iter()
+        .map(|path| DeclaredHandedValue {
+            evaluated_by: handed_evaluation(&path, arguments),
+            path,
+        })
+        .collect()
+}
+
+/// The step of each of `values`, in order.
+pub(crate) fn steps(values: &[DeclaredHandedValue]) -> impl Iterator<Item = Step> + '_ {
+    values.iter().map(|value| step_map::handed(&value.path))
+}
+
+/// The cell of the value handed by `path` among `values`, at `place`, under
+/// no guard but its argument's own.
+pub(crate) fn declaration(
+    values: &[DeclaredHandedValue],
+    path: &HandedPath,
+    place: &UnitPlace<'_>,
+) -> Option<Declaration> {
+    let value = values.iter().find(|value| value.path == *path)?;
+    Some(value.evaluated_by.declaration(place))
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathName};
+    use reify_eval_source::HandedPath;
+
+    use super::{DeclaredHandedValue, declared};
+    use crate::declarations::{CellSource, GuardedArgument, GuardedDefault};
+    use crate::member_evaluation::Evaluation;
+    use crate::test_support::{compiled, written_by};
+    use crate::written_arguments::{WrittenArguments, WrittenFor};
+
+    /// `TopD` hands `Mid` a length, a claim and a guarded length by path,
+    /// and a length by name; `Root` hands `TopD` one of those again.
+    const SOURCE: &str = "structure def Leaf { param t : Length = 1mm  param u : Length = 1mm  \
+                          param v : Length = 1mm }\n\
+                          structure def Mid { param on : Bool = true  sub leaf : Leaf }\n\
+                          structure def TopD { sub m : Mid { on = false  leaf.t = 4mm  leaf.u = \
+                          auto  leaf.v = 5mm where on } }\n\
+                          structure def Root { sub top : TopD { m.leaf.t = 7mm } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn handed_path(through: &[&str], parameter: &str) -> HandedPath {
+        HandedPath::new(
+            through.iter().map(|hop| name(hop)).collect(),
+            name(parameter),
+        )
+        .expect("a handed path passes through a sub")
+    }
+
+    /// Each path whose value has a cell, with how it is evaluated, for an
+    /// instance given `arguments`.
+    fn evaluated(arguments: &WrittenArguments) -> Vec<(HandedPath, Evaluation)> {
+        declared(Some(arguments))
+            .into_iter()
+            .map(|DeclaredHandedValue { path, evaluated_by }| (path, evaluated_by))
+            .collect()
+    }
+
+    #[test]
+    fn each_path_handed_on_is_the_value_its_declarer_wrote() {
+        let (arguments, _) = written_by(&compiled(SOURCE), "TopD", "m");
+        let evaluated = evaluated(&arguments);
+        let paths: Vec<&HandedPath> = evaluated.iter().map(|(path, _)| path).collect();
+        assert_eq!(
+            paths,
+            [
+                &handed_path(&["leaf"], "t"),
+                &handed_path(&["leaf"], "u"),
+                &handed_path(&["leaf"], "v")
+            ],
+            "`on`, written by name, is an argument of the instance itself"
+        );
+        assert!(
+            matches!(&evaluated[0].1, Evaluation::Cell(CellSource::Braces { .. })),
+            "a length by path is a braces assignment: {:?}",
+            evaluated[0].1
+        );
+        let claim = AutoSite::new(
+            AutoAnchor::Member {
+                name: name("m"),
+                key: None,
+            },
+            vec![
+                AutoSiteSegment::Argument(name("leaf")),
+                AutoSiteSegment::Argument(name("u")),
+            ],
+        )
+        .expect("argument segments are a whole site");
+        assert_eq!(
+            evaluated[1].1,
+            Evaluation::Cell(CellSource::WritersUnknown { site: claim }),
+            "a claim's reads its writer's unknown"
+        );
+        let Evaluation::Cell(CellSource::GuardedBraces {
+            argument: GuardedArgument::Unit(_),
+            guard: 0,
+            defaults,
+        }) = &evaluated[2].1
+        else {
+            panic!("`where on` is a braces guard: {:?}", evaluated[2].1);
+        };
+        assert_eq!(
+            defaults,
+            &[GuardedDefault::Nothing],
+            "while its guard is false nothing is given"
+        );
+    }
+
+    #[test]
+    fn a_line_from_further_out_holds_over_the_declarer_s_own() {
+        let definitions = compiled(SOURCE);
+        let (top, _) = written_by(&definitions, "Root", "top");
+        let paths: Vec<HandedPath> = evaluated(&top).into_iter().map(|(path, _)| path).collect();
+        assert_eq!(paths, [handed_path(&["m", "leaf"], "t")]);
+
+        let (own, _) = written_by(&definitions, "TopD", "m");
+        let lines = top
+            .handed_to(&name("m"))
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        let through = evaluated(&own.handed(lines));
+        assert_eq!(through.len(), 3, "each path once: {through:?}");
+        assert_eq!(through[0].0, handed_path(&["leaf"], "t"));
+        assert!(
+            matches!(
+                &through[0].1,
+                Evaluation::Cell(CellSource::Handed { line: 0, .. })
+            ),
+            "`Root`'s line for `leaf.t` holds over `TopD`'s own: {:?}",
+            through[0].1
+        );
+    }
+
+    #[test]
+    fn an_instance_given_only_arguments_by_name_declares_none() {
+        let arguments = WrittenArguments::new(
+            crate::test_support::in_entry("Mid"),
+            WrittenFor::member(name("leaf"), None),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(declared(Some(&arguments)), vec![]);
+        assert_eq!(declared(None), vec![], "a root is given nothing written");
+    }
+}

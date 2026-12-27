@@ -13,9 +13,10 @@
 //!
 //! 1. Each input the group is given (`OwnProblem::inputs_given_to`), but
 //!    the cells of the problem's own unknowns, is read again, one per
-//!    request, and kept where it answers the cycle: an argument's cell at
-//!    the instance, a handed path's at the parameter it ends at below the
-//!    instance, a writer's name at the writer.
+//!    request, where the solve read it before its first trial
+//!    ([`given_reads`]), and kept where it answers the cycle: an argument's
+//!    cell at the instance, the instance's cell of a value handed on by
+//!    path (`/handed[p]`), a writer's name at the writer.
 //! 2. The writer's problem is read. Where there is none (a root, an
 //!    instance made or opened), the side has no place of its own and no
 //!    reads.
@@ -35,13 +36,13 @@
 //!    a stand-in.
 
 use reify_core::PathStep;
-use reify_eval_core::{Cx, Ref, Step};
+use reify_eval_core::{Cx, Ref};
 
 use crate::affect::{ArgumentRead, ArgumentRelation, Input};
-use crate::before_trial::{OwnProblem, ReadFailed, WRITER, below_instance, handed_steps};
+use crate::before_trial::{OwnProblem, ReadFailed, WRITER, given_reads};
 use crate::constraint_name::UnknownName;
 use crate::core_seam::{self, Read};
-use crate::problem::{Problem, ProblemUnknown};
+use crate::problem::Problem;
 use crate::step_map;
 
 /// A solve's side of a loop, every place below the writer, typed.
@@ -143,36 +144,17 @@ pub async fn loop_side(
 }
 
 /// Each input given to the group of `unknowns` whose read answers the
-/// cycle, read one per request: an argument's cell at the instance, but
-/// that of an unknown of the problem, whose cell reads the solve itself; a
-/// path handed into the instance at the parameter it ends at below it,
-/// which reads the instance's handed line; a writer's name at the writer.
+/// cycle, each read where the solve reads it before its first trial
+/// ([`given_reads`]), one per request.
 async fn cycling_inputs(
     cx: &Cx,
     problem: &OwnProblem,
     unknowns: &[UnknownName],
     probe: &impl CycleProbe,
 ) -> Vec<Input> {
-    let own: Vec<Step> = problem
-        .as_problem()
-        .unknowns
-        .iter()
-        .map(ProblemUnknown::step)
-        .collect();
     let mut cycling = Vec::new();
-    for input in problem.inputs_given_to(unknowns) {
-        let at = match &input {
-            Input::Parameter(name) => {
-                let step = step_map::member(name);
-                if own.contains(&step) {
-                    continue;
-                }
-                below_instance([&step])
-            }
-            Input::Handed(path) => below_instance(&handed_steps(path)),
-            Input::Writer(name) => Ref::binding(WRITER).step(step_map::member(name)),
-        };
-        if probe.cycles_at(cx, &at).await {
+    for (input, read) in given_reads(problem, problem.inputs_given_to(unknowns)) {
+        if probe.cycles_at(cx, read.at()).await {
             cycling.push(input);
         }
     }

@@ -261,7 +261,7 @@ impl WrittenArguments {
         self.handed_to(sub)
             .iter()
             .flat_map(|(line, _)| line.arguments())
-            .filter(|handed| handed.below == below && handed.argument.parameter == *parameter)
+            .filter(|handed| handed.is_for(below, parameter))
             .map(|handed| handed.argument.guard.is_some())
             .collect()
     }
@@ -277,6 +277,20 @@ impl WrittenArguments {
             .as_ref()
             .expect("arguments with one written `auto` keep the member written for")
             .unknown_site(parameter)
+    }
+
+    /// The site of the claim an `auto` the declarer wrote by `path` in the
+    /// sub's braces is: of the writer, at the member these arguments are
+    /// written for.
+    ///
+    /// # Panics
+    ///
+    /// If no argument is written `auto`, so none is a claim.
+    pub(crate) fn claim_site(&self, path: &HandedPath) -> AutoSite {
+        self.written_for
+            .as_ref()
+            .expect("arguments with one written `auto` keep the member written for")
+            .path_site(path.through(), path.parameter())
     }
 
     /// Where the constructor `auto`s `argument`, one of these, writes are
@@ -305,14 +319,15 @@ impl WrittenArguments {
     /// arguments for it, in line order and then written order, then the
     /// declarer's own.
     fn writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
-        let mut writings = self.handed_writings(parameter);
+        let mut writings = self.handed_writings(&[], parameter);
         writings.extend(self.own_writings(parameter));
         writings
     }
 
-    /// Each handed line's arguments for `parameter`, in line order and then
+    /// Each handed line's arguments for `parameter` below the instance's
+    /// subs `below`, its own where that is empty, in line order and then
     /// written order.
-    fn handed_writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
+    fn handed_writings(&self, below: &[PathName], parameter: &PathName) -> Vec<Writing<'_>> {
         self.handed
             .iter()
             .enumerate()
@@ -320,7 +335,7 @@ impl WrittenArguments {
                 handed
                     .arguments()
                     .iter()
-                    .filter(|argument| argument.is_for(parameter))
+                    .filter(|argument| argument.is_for(below, parameter))
                     .map(move |argument| Writing {
                         line: Some(line),
                         argument: &argument.argument,
@@ -363,8 +378,26 @@ impl WrittenArguments {
         self.chosen(self.writings(parameter))
     }
 
-    /// What `written`, the writers of one parameter outermost first, give
-    /// it ([`WrittenArguments::for_parameter`]).
+    /// What was written for the parameter `path` ends at below the
+    /// instance: among the writers of that path, each handed line's, then
+    /// the declarer's own by path, what [`WrittenArguments::for_parameter`]
+    /// answers among those of a parameter of the instance itself; none where
+    /// nothing is handed by `path`.
+    pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
+        let mut writings = self.handed_writings(path.through(), path.parameter());
+        let own = self.paths.iter().filter(|written| {
+            written.through == path.through() && written.argument.parameter == *path.parameter()
+        });
+        writings.extend(own.map(|written| Writing {
+            line: None,
+            argument: &written.argument,
+            site: None,
+        }));
+        self.chosen(writings)
+    }
+
+    /// What `written`, the writers of one target outermost first, give it
+    /// ([`WrittenArguments::for_parameter`]).
     fn chosen(&self, written: Vec<Writing<'_>>) -> Option<WrittenArgument> {
         let guarded: Vec<bool> = written
             .iter()
