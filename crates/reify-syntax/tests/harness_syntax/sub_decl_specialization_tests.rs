@@ -16,7 +16,7 @@
 //! (2369: diagnostic emission; 2370: comprehensive forbidden/permitted
 //! coverage) build on this AST contract.
 
-use reify_ast::{ConstraintDecl, Declaration, Expr, ExprKind, GuardedGroupDecl, LetDecl, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParamDecl, SubDecl, walk_specialization_scope_members};
+use reify_ast::{ConstraintDecl, Declaration, Expr, ExprKind, GuardedGroupDecl, LetDecl, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParamDecl, SubDecl, SubParamOverride, walk_specialization_scope_members};
 use reify_core::{ContentHash, ModulePath, SourceSpan};
 
 // ── (a) AST regression: parsed sub forms have body == None ───────────────
@@ -97,7 +97,6 @@ fn make_sub_with_body(name: &str, body: Option<Vec<MemberDecl>>) -> SubDecl {
         where_clause: None,
         body,
         spec_param_overrides: Vec::new(),
-        spec_param_override_guards: Vec::new(),
         keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
@@ -329,22 +328,23 @@ fn braces_assignment_guard_is_kept() {
     );
     let sub = first_sub(&members);
 
-    let overrides: Vec<_> = sub.guarded_spec_param_overrides().collect();
+    let overrides = &sub.spec_param_overrides;
     assert_eq!(
         overrides
             .iter()
-            .map(|(name, _, _)| name.to_string())
+            .map(|o| o.name.to_string())
             .collect::<Vec<_>>(),
         vec!["t", "w"],
         "both assignments stay overrides, in source order"
     );
     let t_guard = overrides[0]
-        .2
+        .guard
+        .as_ref()
         .expect("`t = 6mm where thick` must keep its guard");
     assert_eq!(ident_name(&t_guard.condition), "thick");
     assert!(
-        overrides[1].2.is_none(),
-        "`w = 1mm` carries no guard, so its slot is None"
+        overrides[1].guard.is_none(),
+        "`w = 1mm` carries no guard"
     );
     assert!(
         sub.where_clause.is_none(),
@@ -390,7 +390,9 @@ fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
     const SRC: &str = "structure S { sub m : Mid { leaf.t = auto } }";
     let sub = parse_clean_first_sub(SRC);
     assert_eq!(sub.spec_param_overrides.len(), 1);
-    let (path, value) = &sub.spec_param_overrides[0];
+    let SubParamOverride {
+        name: path, value, ..
+    } = &sub.spec_param_overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("leaf", "leaf"), ("t", "t")]
@@ -406,7 +408,7 @@ fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
 }
 
 #[test]
-fn a_path_assignment_keeps_its_guard_slot_aligned() {
+fn a_path_assignment_keeps_its_guard() {
     const SRC: &str = "structure S {
     param k : Bool = true
     sub s : Outer {
@@ -414,9 +416,12 @@ fn a_path_assignment_keeps_its_guard_slot_aligned() {
     }
 }";
     let sub = parse_clean_first_sub(SRC);
-    let overrides: Vec<_> = sub.guarded_spec_param_overrides().collect();
-    assert_eq!(overrides.len(), 1);
-    let (path, value, guard) = overrides[0];
+    assert_eq!(sub.spec_param_overrides.len(), 1);
+    let SubParamOverride {
+        name: path,
+        value,
+        guard,
+    } = &sub.spec_param_overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("mid", "mid"), ("leaf", "leaf"), ("w", "w")]
@@ -426,7 +431,9 @@ fn a_path_assignment_keeps_its_guard_slot_aligned() {
         "got {:?}",
         value.kind
     );
-    let guard = guard.expect("`mid.leaf.w = 7mm where k` must keep its guard");
+    let guard = guard
+        .as_ref()
+        .expect("`mid.leaf.w = 7mm where k` must keep its guard");
     assert_eq!(ident_name(&guard.condition), "k");
 }
 
@@ -437,7 +444,9 @@ fn a_keyed_entry_assignment_named_by_a_path_lowers_its_hops() {
     assert_eq!(sub.keyed_members.len(), 1);
     let entry = &sub.keyed_members[0];
     assert_eq!(entry.param_overrides.len(), 1);
-    let (path, value) = &entry.param_overrides[0];
+    let SubParamOverride {
+        name: path, value, ..
+    } = &entry.param_overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("leaf", "leaf"), ("t", "t")]
@@ -455,7 +464,7 @@ fn a_one_name_braces_assignment_lowers_to_a_one_hop_path() {
     const SRC: &str = "structure S { sub m : Mid { t = 6mm } }";
     let sub = parse_clean_first_sub(SRC);
     assert_eq!(sub.spec_param_overrides.len(), 1);
-    let (path, _) = &sub.spec_param_overrides[0];
+    let path = &sub.spec_param_overrides[0].name;
     assert_eq!(path.hops().len(), 1);
     assert_eq!(path.as_name().map(|n| n.name.as_str()), Some("t"));
     assert_eq!(hops_with_text(path, SRC), vec![("t", "t")]);

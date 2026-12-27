@@ -2473,7 +2473,6 @@ mod member_test_fixtures {
             where_clause: None,
             body,
             spec_param_overrides: Vec::new(),
-            spec_param_override_guards: Vec::new(),
             keyed_members: Vec::new(),
             is_aux: false,
             is_priv: false,
@@ -2506,7 +2505,6 @@ mod member_test_fixtures {
                     key: key.to_string(),
                     overrides,
                     param_overrides: Vec::new(),
-                    param_override_guards: Vec::new(),
                     span: SourceSpan::new(0, 1),
                 })
                 .collect(),
@@ -2541,9 +2539,9 @@ mod member_test_fixtures {
 }
 
 #[cfg(test)]
-mod override_guard_alignment_tests {
+mod guarded_override_tests {
     use super::member_test_fixtures::{dummy_expr, sub_with_body, sub_with_keyed_members};
-    use super::{SubDecl, WhereClause};
+    use super::{SubDecl, SubParamOverride, WhereClause};
     use crate::AssignmentPath;
     use reify_core::{SourceSpan, SpannedIdent};
 
@@ -2562,45 +2560,52 @@ mod override_guard_alignment_tests {
         }
     }
 
-    #[test]
-    fn guarded_spec_param_overrides_pairs_each_override_with_its_own_guard() {
-        let sub = SubDecl {
-            spec_param_overrides: vec![(name("t"), dummy_expr()), (name("w"), dummy_expr())],
-            spec_param_override_guards: vec![Some(guard()), None],
-            ..sub_with_body("p", None)
-        };
-        let pairs: Vec<_> = sub
-            .guarded_spec_param_overrides()
-            .map(|(path, _, guard)| {
-                let name = path.as_name().expect("a one-name override");
-                (name.name.as_str(), guard.is_some())
+    /// `t = … where …` and `w = …`: one guarded override, one unguarded.
+    fn t_guarded_w_not() -> Vec<SubParamOverride> {
+        vec![
+            SubParamOverride {
+                name: name("t"),
+                value: dummy_expr(),
+                guard: Some(guard()),
+            },
+            SubParamOverride {
+                name: name("w"),
+                value: dummy_expr(),
+                guard: None,
+            },
+        ]
+    }
+
+    fn names_and_guards(overrides: &[SubParamOverride]) -> Vec<(&str, bool)> {
+        overrides
+            .iter()
+            .map(|o| {
+                let name = o.name.as_name().expect("a one-name override");
+                (name.name.as_str(), o.guard.is_some())
             })
-            .collect();
-        assert_eq!(pairs, [("t", true), ("w", false)]);
+            .collect()
     }
 
     #[test]
-    #[should_panic(
-        expected = "sub `p` has 1 spec_param_overrides but 0 spec_param_override_guards"
-    )]
-    fn guarded_spec_param_overrides_refuses_misaligned_lists() {
+    fn a_spec_param_override_carries_its_own_guard() {
         let sub = SubDecl {
-            spec_param_overrides: vec![(name("t"), dummy_expr())],
+            spec_param_overrides: t_guarded_w_not(),
             ..sub_with_body("p", None)
         };
-        for _ in sub.guarded_spec_param_overrides() {}
+        assert_eq!(
+            names_and_guards(&sub.spec_param_overrides),
+            [("t", true), ("w", false)]
+        );
     }
 
     #[test]
-    #[should_panic(
-        expected = "keyed entry \"a\" has 0 param_overrides but 1 param_override_guards"
-    )]
-    fn guarded_param_overrides_refuses_misaligned_lists() {
+    fn a_keyed_entry_param_override_carries_its_own_guard() {
         let mut sub = sub_with_keyed_members("vents", vec![("a", Vec::new())]);
-        sub.keyed_members[0]
-            .param_override_guards
-            .push(Some(guard()));
-        for _ in sub.keyed_members[0].guarded_param_overrides() {}
+        sub.keyed_members[0].param_overrides = t_guarded_w_not();
+        assert_eq!(
+            names_and_guards(&sub.keyed_members[0].param_overrides),
+            [("t", true), ("w", false)]
+        );
     }
 }
 
@@ -2625,6 +2630,14 @@ mod assignment_names_tests {
         )
     }
 
+    fn unguarded(name: AssignmentPath) -> SubParamOverride {
+        SubParamOverride {
+            name,
+            value: dummy_expr(),
+            guard: None,
+        }
+    }
+
     fn names(sub: &SubDecl) -> Vec<String> {
         sub.assignment_names().map(ToString::to_string).collect()
     }
@@ -2632,8 +2645,7 @@ mod assignment_names_tests {
     #[test]
     fn a_specialization_body_yields_its_assignments_in_source_order() {
         let sub = SubDecl {
-            spec_param_overrides: vec![(path("leaf.t"), dummy_expr()), (path("w"), dummy_expr())],
-            spec_param_override_guards: vec![None, None],
+            spec_param_overrides: vec![unguarded(path("leaf.t")), unguarded(path("w"))],
             ..sub_with_body("m", None)
         };
         assert_eq!(names(&sub), ["leaf.t", "w"]);
@@ -2648,8 +2660,7 @@ mod assignment_names_tests {
             .zip([vec!["leaf.t"], vec!["w", "mid.leaf.w"]])
         {
             for name in written {
-                entry.param_overrides.push((path(name), dummy_expr()));
-                entry.param_override_guards.push(None);
+                entry.param_overrides.push(unguarded(path(name)));
             }
         }
         assert_eq!(names(&sub), ["leaf.t", "w", "mid.leaf.w"]);
@@ -2660,11 +2671,7 @@ mod assignment_names_tests {
         let mut sub = derived_sub("m2", Vec::new());
         let derivation = sub.derivation.as_mut().expect("a derived sub");
         for name in ["leaf.t", "w"] {
-            derivation.param_overrides.push(SubParamOverride {
-                name: path(name),
-                value: dummy_expr(),
-                guard: None,
-            });
+            derivation.param_overrides.push(unguarded(path(name)));
         }
         derivation.param_resets = vec![path("z"), path("mid.leaf.w")];
         assert_eq!(names(&sub), ["leaf.t", "w", "z", "mid.leaf.w"]);
