@@ -56,16 +56,9 @@ pub(crate) mod trampoline;
 /// `input_shape` (task ζ, extended by task λ) follows the identical delegate
 /// pattern: the stdlib `.ri` `input_shape` declaration delegates to the undeclared
 /// `input_shape_apply` name, so both route here to
-/// [`input_shape::eval_input_shape`]. The dispatcher first checks for a
-/// TOTS-family shaper (λ arm) — membership decided by
-/// [`tots::tots_kind`], the single source of truth, one entry per joint
-/// kind — and runs the real SQP loop (`input_shape::run_tots` →
-/// [`tots::solve_tots`]) over a θ-deferred canonical stand-in model, echoing
-/// the input profile's data on success (see `input_shape::eval_input_shape`
-/// for the deferral); only then falls through to the impulse-train arms
-/// (ZV/ZVD/EI/Cascaded, ζ). Returns `Value::Undef` on bad args / a refused
-/// field / infeasible TOTS / unrecognised shaper. See
-/// [`input_shape::eval_input_shape`] for the full argument contract.
+/// [`input_shape::eval_input_shape`]. That is the composer the registered
+/// ComputeNode also runs ([`input_shape::input_shape_value`]), so the call means
+/// the same with and without compute trampolines.
 ///
 /// `evaluate_profile` / `evaluate_profile_dot` / `evaluate_profile_ddot` /
 /// `profile_duration` (task 4539, β residue) are fully wired to the spline

@@ -4,9 +4,8 @@
 //!
 //! This module is the engine-side seam for *evaluating* the vibration behaviour
 //! of an input shaper, as opposed to *constructing* its impulse train (which
-//! lives in `reify-stdlib`'s `input_shape` / `impulse_shaper` marshalling
-//! layer). It is placed in `reify-eval` because its consumers run on the engine
-//! side:
+//! lives in `reify-stdlib`'s `shaper` parser and `impulse_shaper` math). It is
+//! placed in `reify-eval` because its consumers run on the engine side:
 //!
 //! - `simulate_trajectory` (task θ/ι) — forward command-waveform simulation that
 //!   reports residual vibration of a shaped vs. unshaped move.
@@ -569,7 +568,9 @@ pub(crate) const TRAJECTORY_SIMULATE_END_EFFECTOR_TRACK_DISPOSITIONS: FieldDispo
 /// one Error naming `actuator_limits` and the joint, and a TOTS shaper whose
 /// `modes` do not have one joint-participation entry per mechanism DOF is
 /// `Failed` carrying the one `ModalParticipationMismatch` Error naming the
-/// mode ([`rejected_outcome`]).
+/// mode. A shaper that is malformed any other way (a declared field missing, a
+/// structure that is not a shaper, a TOTS child in a cascade) is `Failed`
+/// carrying the one `ComputeInputMalformed` Error ([`rejected_outcome`]).
 ///
 /// Cooperative cancellation: polls on entry.
 ///

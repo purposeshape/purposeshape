@@ -253,10 +253,8 @@ fn tots_optimal_ptp_example_trajectory_limits_are_dimensioned() {
     assert_compile_clean(&compiled, "examples/trajectory/tots_optimal_ptp.ri");
 
     let mut engine = make_simple_engine();
-    // Required so `input_shape` dispatches through the real TOTS trampoline
-    // (which re-times the move via solve_tots) rather than the body-inline echo
-    // fallback — see input_shape_eval_e2e.rs:294-296. Without it the `optimal`
-    // pin below would silently assert against an un-re-timed profile.
+    // `reify eval`'s posture: `input_shape` dispatches through the registered
+    // trampoline.
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let result = engine.eval(&compiled);
 

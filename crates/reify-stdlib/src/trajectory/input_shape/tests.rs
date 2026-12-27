@@ -383,15 +383,21 @@ fn input_shape_value_impulse_arm_non_zero_origin_profile_is_time_translated_twin
         .trailing_time();
 
     let shaped_twin = input_shape_value(&twin, &zv).expect("a well-dimensioned ZV shaping");
-    let origin_out = read_waypoints(
-        &input_shape_value(&origin, &zv).expect("a well-dimensioned ZV shaping"),
-    );
+    let origin_out =
+        read_waypoints(&input_shape_value(&origin, &zv).expect("a well-dimensioned ZV shaping"));
     let twin_out = read_waypoints(&shaped_twin);
 
-    assert_eq!(twin_out.len(), origin_out.len(), "same shaped waypoint count");
+    assert_eq!(
+        twin_out.len(),
+        origin_out.len(),
+        "same shaped waypoint count"
+    );
     let (first_t, first_vals) = twin_out.first().unwrap();
     let (last_t, last_vals) = twin_out.last().unwrap();
-    assert!((first_t - 2.0).abs() < 1e-9, "shaped twin starts at 2 s, got {first_t}");
+    assert!(
+        (first_t - 2.0).abs() < 1e-9,
+        "shaped twin starts at 2 s, got {first_t}"
+    );
     assert!(
         (last_t - (3.0 + delta)).abs() < 1e-9,
         "shaped twin ends at 3 s + Δ ({delta}), got {last_t}"
@@ -487,8 +493,7 @@ fn input_shape_value_tots_arm_shapes_profile() {
         vec![one_dof_mode(10.0, 0.05, 1.0)],
     );
 
-    let shaped =
-        input_shape_value(&base_profile, &tots).expect("a well-dimensioned TOTS shaping");
+    let shaped = input_shape_value(&base_profile, &tots).expect("a well-dimensioned TOTS shaping");
 
     // Real shaping → a Profile StructureInstance (NOT Undef), type preserved.
     let Value::StructureInstance(data) = &shaped else {
@@ -630,8 +635,7 @@ fn input_shape_value_revolute_tots_arm_shapes_profile() {
         vec![one_dof_mode(10.0, 0.05, 1.0)],
     );
 
-    let shaped =
-        input_shape_value(&base_profile, &tots).expect("a well-dimensioned TOTS shaping");
+    let shaped = input_shape_value(&base_profile, &tots).expect("a well-dimensioned TOTS shaping");
 
     let Value::StructureInstance(data) = &shaped else {
         panic!(

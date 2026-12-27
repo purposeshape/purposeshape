@@ -119,8 +119,8 @@ fn input_shape_shaped_is_profile_structure_instance() {
         }
         other => panic!(
             "expected Value::StructureInstance for InputShapeE2E.shaped, got {other:?} — \
-             input_shape dispatch may be returning Value::Undef (build_train_for_shaper \
-             failed to recognise the ZVDShaper) or the .ri surface is unwired"
+             input_shape dispatch may be returning Value::Undef (the shaper parser \
+             refused the ZVDShaper) or the .ri surface is unwired"
         ),
     }
 }
@@ -309,10 +309,8 @@ fn every_stdlib_shaper_structure_is_known_to_the_parser() {
 // ═══════════════════════════════════════════════════════════════════════════════
 //
 // Mirrors the ZVD e2e test above, but exercises the TOTSShaper path.
-// Pins that input_shape(TOTSShaper) no longer evaluates to Undef through the
-// real engine (before λ, TOTSShaper fell through to build_train_for_shaper
-// → None → Undef). Complements the unit tests in input_shape.rs::tests which
-// call eval_input_shape directly, bypassing the `.ri` surface and engine.
+// Complements the unit tests in reify-stdlib's input_shape/tests.rs, which call
+// the composer directly, bypassing the `.ri` surface and engine.
 
 /// A `PiecewisePolynomialProfile` + `TOTSShaper` (with one `JointLimit`)
 /// passed DIRECTLY (no coercion shim) to `input_shape`'s `Profile` / `Shaper`
@@ -376,9 +374,8 @@ fn compiled_tots() -> &'static CompiledModule {
 /// trampoline whose `TOTSShaper` arm re-times the move via `solve_tots`; the
 /// re-timing changes only `waypoints` and preserves `type_name`.
 ///
-/// Before λ, a `TOTSShaper` fell through to `build_train_for_shaper` → None →
-/// `Value::Undef`. This test pins that the full `.ri` → shim → delegate /
-/// trampoline → TOTS-arm path produces a real `PiecewisePolynomialProfile`.
+/// The snippet omits `max_iters` and `tol`, so this also covers their `.ri`
+/// defaults end to end: the parser refuses a shaper without them.
 #[test]
 fn input_shape_tots_shaped_is_profile_structure_instance() {
     let compiled = compiled_tots();

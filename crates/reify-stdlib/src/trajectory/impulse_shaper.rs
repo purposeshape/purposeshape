@@ -282,8 +282,8 @@ impl ImpulseTrain {
 
     /// The `(time, amplitude)` pairs of every impulse, in strictly-increasing
     /// time order. Exposes the train contents for cross-module inspection and
-    /// marshalling (e.g. `input_shape`'s `build_train_for_shaper` dispatch
-    /// tests) without leaking the private `Impulse` type.
+    /// marshalling (e.g. the `shaper` parser's tests) without leaking the
+    /// private `Impulse` type.
     pub fn points(&self) -> Vec<(f64, f64)> {
         self.impulses
             .iter()

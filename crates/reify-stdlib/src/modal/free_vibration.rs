@@ -28,7 +28,7 @@ const MIN_OMEGA_FOR_DAMPING: f64 = 1e-9;
 /// false). PRD §4.1 / §7. The clamp is unrelated to the unit crossing below.
 ///
 /// This is a **D4 rad/cycle crossing** — the INVERSE of the one in
-/// `trajectory::input_shape::build_train_for_shaper`: rad/s → Hz, i.e. dividing
+/// `trajectory::shaper` (`natural_frequency`): rad/s → Hz, i.e. dividing
 /// out 2π rad·cycle⁻¹. That is its own crossing class in the angle-dimension
 /// doctrine, distinct from the η = 1 rad SI-coherence identity; the typed layer
 /// already forces it (FREQUENCY ≠ ANGULAR_VELOCITY as `DimensionVector`s), and
