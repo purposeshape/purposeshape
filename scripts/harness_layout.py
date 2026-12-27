@@ -66,6 +66,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
+import rust_lexed_source  # noqa: E402  (after sys.path manipulation)
 from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
 from reify_verify import bashcall, programs  # noqa: E402  (after sys.path manipulation)
 from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
@@ -73,6 +74,12 @@ from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E
 CAP_CODE_LINES = 12000
 WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+# The files whose code decides a check-dep-info verdict: a harness program left
+# out of a build is not checked again, so a change to either must rebuild it
+# (task 12928; scripts/describe-test-programs.py lists them among its inputs).
+DEP_INFO_CHECK_INPUTS = tuple(
+    sorted(Path(file).resolve().relative_to(DEFAULT_ROOT).as_posix() for file in (__file__, rust_lexed_source.__file__))
+)
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
 NEXTEST_CONFIG = ".config/nextest.toml"

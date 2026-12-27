@@ -580,7 +580,11 @@ class TestDescribeDocuments(FixtureWorkspace):
 
     def test_an_unknown_option_is_a_usage_error(self):
         files = self.files("usage")
-        outcome = self.run_in_fixture(["python3", "-I", "-B", str(DESCRIBE_SCRIPT), "open", "--bogus", "x"])
+        outcome = self.run_in_fixture(
+            ["python3", "-I", "-B", str(DESCRIBE_SCRIPT), "open", "--begin", str(files["begin"]),
+             "--binaries-metadata", str(files["binaries"]), "--cargo-metadata", str(files["cargo_metadata"]),
+             "--tests", str(files["tests"]), "--document", str(files["open"]), "--bogus", "x"]
+        )
         self.assertEqual(outcome.returncode, 2, outcome.stderr)
         self.assertIn("--bogus", outcome.stderr)
         self.assertFalse(files["open"].exists())
