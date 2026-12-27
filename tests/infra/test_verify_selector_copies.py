@@ -5,10 +5,11 @@ reify-audit's ptodo, pdiag, pdoccover and pdrop predicates select what the
 Rust source reads (S18 β, task 9097; pdrop, task 13055; PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md §2.3, §8, D13).
 
-Every check drives a public seam as a subprocess, `python3 -I -B
+Every selector check drives a public seam as a subprocess, `python3 -I -B
 scripts/verify.py ... --print-scope`, in B1's shared clone; this module never
 imports reify_verify. The corpora are derived from the Rust source by
-tests/infra/reify_audit_inputs.py. A reify-audit predicate edit selects this
+tests/infra/reify_audit_inputs.py, whose corpus reader
+TestPolarityCorpusReader checks over synthetic test modules, with no clone. A reify-audit predicate edit selects this
 member alone, not the narrowing and selection parity suite.
 
 The shared clone and the hermetic env live in
