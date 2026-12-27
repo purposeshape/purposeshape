@@ -442,7 +442,7 @@ fn every_accepted_binding_reads_its_radius_off_the_kernel() {
 
 /// A parametric roller whose carried radius is its own param `r`, 5 mm by
 /// default. `@SUB@` declares the roller sub, `@Z@` lifts its body and `@CALL@`
-/// is the one relate member.
+/// is the relate block. The rig's own `s` and `post` are on no sub.
 const PARAMETRIC: &str = r#"
 import std.geometry.traits
 
@@ -459,6 +459,9 @@ structure Base {
 }
 
 structure RollerRig {
+    param s : Length = 9mm
+    let post_body = cylinder(7mm, 40mm)
+    let post : CylindricalFeature = post_body
     @SUB@
     sub base : Base
 
@@ -559,5 +562,140 @@ fn a_parametric_roller_without_an_override_carries_its_default_radius() {
     assert!(
         (gap - 0.005).abs() <= RelateTolerance::kernel_default().assertion(),
         "the axis sits {gap} m off the plate"
+    );
+}
+
+const DEFAULT_SUB: &str = "sub roller : Roller at auto";
+const OVERRIDDEN_SUB: &str = "sub roller : Roller { r = 9mm } at auto";
+
+/// The one error `solution` raised, which must be a refusal to consume a
+/// relate member.
+fn sole_refusal(solution: &RelateSolution) -> &str {
+    let solve_errors = errors(&solution.diagnostics);
+    let [refusal] = solve_errors.as_slice() else {
+        panic!("one refusal, got {:?}", solution.diagnostics);
+    };
+    assert_eq!(
+        refusal.code,
+        Some(DiagnosticCode::RelateExpectsRelation),
+        "{refusal:?}"
+    );
+    &refusal.message
+}
+
+/// (viii) The solve reads an explicit radius only from a literal. A param or an
+/// expression is refused, naming the radius and that rule, rather than dropped:
+/// a tangency with no radius has no residual row and reads as satisfied.
+#[test]
+fn an_explicit_radius_that_is_not_a_literal_is_refused() {
+    if skip_without_occt("an_explicit_radius_that_is_not_a_literal_is_refused") {
+        return;
+    }
+    for (roller_member, radius) in [("roll", "s"), ("axis", "s"), ("roll", "2 * 4.5mm")] {
+        let call = &format!("tangent(roller.{roller_member}, base.top_plane, {radius})");
+        let (solved, _, _) = solve(&parametric(OVERRIDDEN_SUB, "2mm", call), roller_member);
+        let message = sole_refusal(&solved);
+        for needle in ["argument 3", "radius", "literal"] {
+            assert!(
+                message.contains(needle),
+                "{call}: names {needle}: {message}"
+            );
+        }
+        assert_eq!(
+            (solved.driving, solved.redundant),
+            (0, 0),
+            "{call}: the refused tangency is not consumed"
+        );
+
+        let grounded = "sub roller : Roller { r = 9mm }";
+        let (judged, _, _) = solve(&parametric(grounded, "9mm", call), roller_member);
+        let facts = judged.static_facts.expect("a zero-auto scope");
+        assert_eq!(
+            (facts.verified, facts.violated, facts.unverifiable),
+            (0, 0, 1),
+            "{call}: grounded"
+        );
+        assert!(
+            judged
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("literal")),
+            "{call}: grounded: {:?}",
+            judged.diagnostics
+        );
+    }
+}
+
+/// (ix) An operand that is not a sub's member has no realized datum. The call
+/// over it is refused, naming the argument, and its neighbour still solves.
+#[test]
+fn a_tangent_over_the_scopes_own_feature_is_refused() {
+    if skip_without_occt("a_tangent_over_the_scopes_own_feature_is_refused") {
+        return;
+    }
+    for call in [
+        "tangent(roller.roll, post)",
+        "tangent(roller.roll, post, 5mm, 7mm)",
+    ] {
+        let members = format!("{CARRIED_CALL}\n        {call}");
+        let (solved, _, _) = solve(&parametric(DEFAULT_SUB, "2mm", &members), "roll");
+        let message = sole_refusal(&solved);
+        for needle in ["member 2", "argument 2", "sub"] {
+            assert!(
+                message.contains(needle),
+                "{call}: names {needle}: {message}"
+            );
+        }
+        assert_eq!(
+            (solved.driving, solved.redundant),
+            (1, 0),
+            "{call}: only the carried neighbour is consumed"
+        );
+    }
+}
+
+/// (x) A radius read off a sub's own param is the structure's default, like the
+/// carried one: a sub that overrides a param is refused it, and a sub that does
+/// not is placed by it.
+#[test]
+fn an_explicit_radius_read_off_an_overridden_sub_is_refused() {
+    if skip_without_occt("an_explicit_radius_read_off_an_overridden_sub_is_refused") {
+        return;
+    }
+    let call = "tangent(roller.roll, base.top_plane, roller.r)";
+    let (overridden, _, _) = solve(&parametric(OVERRIDDEN_SUB, "2mm", call), "roll");
+    let message = sole_refusal(&overridden);
+    for needle in ["`roller.r`", "sub `roller`", "literal"] {
+        assert!(message.contains(needle), "names {needle}: {message}");
+    }
+    assert_eq!((overridden.driving, overridden.redundant), (0, 0));
+
+    let (default, roll, plane) = solve(&parametric(DEFAULT_SUB, "2mm", call), "roll");
+    let gap = axis_to_plane_m(roller_pose(&default), &roll, &plane).abs();
+    assert!(
+        (gap - 0.005).abs() <= RelateTolerance::kernel_default().assertion(),
+        "the axis sits {gap} m off the plate"
+    );
+}
+
+/// (xi) A negated literal is a literal radius: it seats the roller on the
+/// other side of the plate (docs/design/geometric-relations.md §7, signed
+/// radii).
+#[test]
+fn a_negative_literal_radius_seats_the_roller_on_the_other_side() {
+    if skip_without_occt("a_negative_literal_radius_seats_the_roller_on_the_other_side") {
+        return;
+    }
+    let signed_gap = |radius: &str| {
+        let call = format!("tangent(roller.roll, base.top_plane, {radius})");
+        let (solution, roll, plane) = solve(&parametric(DEFAULT_SUB, "2mm", &call), "roll");
+        axis_to_plane_m(roller_pose(&solution), &roll, &plane)
+    };
+    let (above, below) = (signed_gap("9mm"), signed_gap("-9mm"));
+    let tol = RelateTolerance::kernel_default().assertion();
+    assert!((above.abs() - 0.009).abs() <= tol, "9mm sits {above} m off");
+    assert!(
+        (above + below).abs() <= tol,
+        "-9mm mirrors 9mm: {above} m and {below} m"
     );
 }

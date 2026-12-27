@@ -37,7 +37,7 @@ use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::{
     CompiledExpr, CompiledExprKind, DatumAttrs, DatumTrait, InfeasibilityCertificate, JointKind,
-    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
+    NonFiniteEvaluation, ResidualSource, SolveFailureCause, UnOp, Value, ValueMap,
 };
 
 use crate::Engine;
@@ -126,8 +126,8 @@ pub struct RelateScope {
     /// [`posed`](Self::posed).
     ///
     /// The realized datums and attributes are the structure's at its DEFAULT
-    /// params, so a 2-operand `tangent` has no radius to carry for such a sub
-    /// and is refused ([`carried_radius_operands`]).
+    /// params, so a `tangent` that would read a radius off such a sub is
+    /// refused ([`RelationMiss::OverriddenSubRadius`]).
     pub overridden: Vec<String>,
 }
 
@@ -869,6 +869,10 @@ fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagno
             "relate-block member {position} cannot be solved: {}.",
             overridden_sub_cause(&operand)
         ),
+        RelationMiss::UnreadableTangentArg { index } => format!(
+            "relate-block member {position} cannot be solved: {}.",
+            unreadable_tangent_arg_cause(index)
+        ),
     };
     Diagnostic::error(message).with_code(DiagnosticCode::RelateExpectsRelation)
 }
@@ -1309,6 +1313,9 @@ fn static_verdict(
         Err(RelationMiss::OverriddenSubRadius { operand }) => {
             return StaticVerdict::Unverifiable(overridden_sub_cause(&operand));
         }
+        Err(RelationMiss::UnreadableTangentArg { index }) => {
+            return StaticVerdict::Unverifiable(unreadable_tangent_arg_cause(index));
+        }
     };
 
     // 2. An operand on a concretely-posed sub. BEFORE the measurement, so a
@@ -1702,8 +1709,14 @@ fn relation_instance(
     // The member each operand projects, aligned with `operands`; `None` for a
     // scalar.
     let mut members = Vec::new();
-    for arg in args {
+    for (index, arg) in args.iter().enumerate() {
         if let Some(opref) = decode_operand(arg) {
+            let is_radius = kind == RelationKind::Tangent && index >= TANGENT_DATUM_ARGS;
+            if is_radius && scope.overridden.contains(&opref.sub) {
+                return Err(RelationMiss::OverriddenSubRadius {
+                    operand: (opref.sub, opref.member),
+                });
+            }
             if let Some(refusal) = realized.refusal(&opref.sub, &opref.member) {
                 return Err(RelationMiss::NonConformingOperand {
                     operand: (opref.sub, opref.member),
@@ -1728,13 +1741,15 @@ fn relation_instance(
                 attrs: None,
             });
             members.push(None);
+        } else if kind == RelationKind::Tangent {
+            return Err(RelationMiss::UnreadableTangentArg { index });
         }
-        // An arg decoding as neither is silently absent from `operands` — a
-        // per-operand gap distinct from the whole-member skip in
-        // `build_relation_instances`, and not recorded in `skipped`
+        // An arg of any other relation decoding as neither is silently absent
+        // from `operands` — a per-operand gap distinct from the whole-member
+        // skip in `build_relation_instances`, and not recorded in `skipped`
         // (deferred to #7496).
     }
-    if kind == RelationKind::Tangent && argc == 2 {
+    if kind == RelationKind::Tangent && argc == TANGENT_DATUM_ARGS {
         let radii = carried_radius_operands(&operands, &members, scope)?;
         operands.extend(radii);
     }
@@ -1744,6 +1759,10 @@ fn relation_instance(
         nominal_delta_dof: None,
     })
 }
+
+/// How many leading arguments of a `tangent` are its datum pair; the rest are
+/// its explicit radii.
+const TANGENT_DATUM_ARGS: usize = 2;
 
 /// The trailing radius operands a 2-operand `tangent` carries: each curved
 /// operand's kernel radius, in operand order, which makes it #5540's explicit
@@ -1811,13 +1830,34 @@ fn non_conforming_cause((sub, member): &(String, String), refusal: &TraitRefusal
 }
 
 /// The cause both relate seams name for a [`RelationMiss::OverriddenSubRadius`],
-/// with the explicit form as its remedy.
+/// with the literal explicit form as its remedy.
 fn overridden_sub_cause((sub, member): &(String, String)) -> String {
     format!(
         "`{sub}.{member}` carries the radius its structure has at default params, \
          but sub `{sub}` overrides a param, so that radius may not be its own; pass \
-         every radius explicitly, as in `tangent(a, b, r)` or `tangent(a, b, r1, r2)`"
+         every radius explicitly as a literal length, as in `tangent(a, b, 5mm)` or \
+         `tangent(a, b, 5mm, 7mm)`"
     )
+}
+
+/// The cause both relate seams name for a
+/// [`RelationMiss::UnreadableTangentArg`]: what the solve reads at `index`.
+fn unreadable_tangent_arg_cause(index: usize) -> String {
+    let position = index + 1;
+    if index < TANGENT_DATUM_ARGS {
+        format!(
+            "argument {position} of `tangent` is not a `<sub>.<member>` datum, the \
+             only operand the relate-solve realizes: neither this structure's own \
+             datum nor a keyed sub's member is one; give the feature a plain sub of \
+             its own"
+        )
+    } else {
+        format!(
+            "argument {position} of `tangent` is a radius the relate-solve cannot \
+             read: write it as a literal length, as in `9mm`, not as a param or an \
+             expression"
+        )
+    }
 }
 
 /// Why [`relation_instance`] built no [`RelationInstance`] for a relate member.
@@ -1840,9 +1880,14 @@ enum RelationMiss {
         operand: (String, String),
         refusal: TraitRefusal,
     },
-    /// The 2-operand `tangent`'s curved operand `operand` (`(sub, member)`) is on
-    /// a sub in [`RelateScope::overridden`], so it has no radius to carry.
+    /// A `tangent` would read a radius off `operand` (`(sub, member)`), its
+    /// 2-operand form's curved operand or an explicit radius argument, but that
+    /// sub is in [`RelateScope::overridden`], so the radius may not be its own.
     OverriddenSubRadius { operand: (String, String) },
+    /// The `tangent` argument at `index` (0-based) is neither a
+    /// `<sub>.<member>` datum nor a literal scalar. An instance built without it
+    /// would have no residual row and read as satisfied.
+    UnreadableTangentArg { index: usize },
 }
 
 impl RelationMiss {
@@ -1883,14 +1928,19 @@ fn admitted_arguments(arity: Arity) -> String {
 }
 
 /// The literal scalar magnitude an operand expr denotes (the trailing metric of a
-/// `distance`/`angle`/`offset` DRIVE relation), or `None` if it is not a numeric
-/// literal. `Value::Scalar`'s SI magnitude is read by the residual forms via
-/// `as_f64`, so a `5mm` literal flows through as `0.005`.
+/// `distance`/`angle`/`offset` DRIVE relation, or a `tangent` radius), or `None`
+/// if it is not a numeric literal or a negated one: a signed `tangent` radius
+/// compiles to a negation. `Value::Scalar`'s SI magnitude is read by the residual
+/// forms via `as_f64`, so a `5mm` literal flows through as `0.005`.
 fn scalar_operand(expr: &CompiledExpr) -> Option<Value> {
     match &expr.kind {
         CompiledExprKind::Literal(v @ (Value::Scalar { .. } | Value::Real(_) | Value::Int(_))) => {
             Some(v.clone())
         }
+        CompiledExprKind::UnOp {
+            op: UnOp::Neg,
+            operand,
+        } => scalar_operand(operand).map(|v| -v),
         _ => None,
     }
 }

@@ -303,7 +303,7 @@ The carried radius is the structure's at its **default params**, because datums 
 once per structure, not once per sub. A curved operand on a sub that overrides any param
 (`Roller(r: 9mm)`, `{ r = 9mm }`, or an `auto` override) therefore carries no radius: the
 2-operand call is an error (`RelateExpectsRelation`) when the solve places a sub, and is
-counted unverifiable when every sub is grounded. Pass the radii explicitly there.
+counted unverifiable when every sub is grounded. Pass the radii explicitly there, as literals.
 
 **Trailing scalars are the explicit override.** `tangent(a, b, r)` for the single-radius
 combos and `tangent(a, b, r1, r2)` for the two-radius ones (#5540) name the radii in the
@@ -312,6 +312,14 @@ or a rope's centreline, and the only form for bare datum operands (`Axis` for a 
 `Point` for a sphere centre), which carry no radius. An explicit radius replaces the carried
 one: a call names every radius or none. `Plane` operands are written the same way in both
 forms, and the asymmetric combos take their operands in either order.
+
+**What the solve reads.** An explicit radius must be a literal length (`9mm`, `-9mm`). The one
+other accepted spelling is a sub's own `<sub>.<param>`, and only when that sub overrides no
+param, for the reason above. A scope param (`s`) or an expression (`2 * 4.5mm`) is refused.
+Both datum operands must be members of plain subs (`<sub>.<member>`): the scope's own datum or
+a keyed sub's member has no realized datum. Each refusal names the argument. It is an error
+(`RelateExpectsRelation`) when the solve places a sub, and is counted unverifiable when every
+sub is grounded.
 
 Worked examples: `examples/geometric_relations/tangent_roller_carried.ri` (carried) and
 `examples/geometric_relations/tangent_roller.ri` (explicit).

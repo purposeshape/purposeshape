@@ -499,3 +499,119 @@ fn a_carried_radius_on_an_overridden_sub_misses_and_an_explicit_one_does_not() {
         [radius(0.005), radius(0.006)]
     );
 }
+
+const ARGUMENTS: &str = r#"
+import std.geometry.traits
+
+structure Base {
+    let top = rectangle(60mm, 60mm)
+    let top_plane : Plane = top.plane
+}
+
+structure Roller {
+    param r : Length = 5mm
+    let body = cylinder(r, 40mm)
+    let roll : CylindricalFeature = body
+}
+
+structure Rig {
+    param s : Length = 9mm
+    let post_body = cylinder(7mm, 40mm)
+    let post : CylindricalFeature = post_body
+    sub roller : Roller
+    sub wide : Roller { r = 9mm }
+    sub posts : Keyed<Roller> { "a" => { r = 5mm } }
+    sub base : Base
+
+    relate {
+        tangent(roller.roll, base.top_plane, s)
+        tangent(roller.roll, base.top_plane, 2 * 3mm)
+        tangent(roller.roll, wide.roll, 5mm, s)
+        tangent(roller.roll, post)
+        tangent(post, roller.roll, 7mm, 5mm)
+        tangent(roller.roll, posts["a"].roll)
+        tangent(wide.roll, base.top_plane, wide.r)
+        tangent(roller.roll, base.top_plane, roller.r)
+        tangent(roller.roll, base.top_plane, -6mm)
+    }
+}
+"#;
+
+fn arguments_realized() -> RealizedDatums {
+    let roll = |sub| (sub, "roll", roller_axis(), Some(cylinder(ROLLER_R)), None);
+    let r = |sub| (sub, "r", Value::length(ROLLER_R), None, None);
+    realized(vec![
+        roll("roller"),
+        roll("wide"),
+        r("roller"),
+        r("wide"),
+        ("base", "top_plane", top_plane(), Some(plane()), None),
+    ])
+}
+
+/// A tangent argument the solve can read neither as a sub's datum nor as a
+/// literal misses naming that argument, in both forms: the instance is never
+/// built an operand short.
+#[test]
+fn an_argument_the_solve_cannot_read_misses_naming_it() {
+    let scope = relate_scope(ARGUMENTS, "Rig");
+    let realized = arguments_realized();
+    for (member, index) in [(0, 2), (1, 2), (2, 3), (3, 1), (4, 0), (5, 1)] {
+        assert_eq!(
+            relation_instance(&scope.relations[member], &scope, &realized).err(),
+            Some(RelationMiss::UnreadableTangentArg { index }),
+            "member {member}"
+        );
+    }
+}
+
+/// An explicit radius read off a sub's own param is the structure's default
+/// one: refused on a sub that overrides a param, built on one that does not.
+#[test]
+fn an_explicit_radius_off_an_overridden_sub_misses_and_off_a_default_one_does_not() {
+    let scope = relate_scope(ARGUMENTS, "Rig");
+    let realized = arguments_realized();
+    assert_eq!(
+        relation_instance(&scope.relations[6], &scope, &realized).err(),
+        Some(RelationMiss::OverriddenSubRadius {
+            operand: ("wide".to_string(), "r".to_string()),
+        })
+    );
+    assert_eq!(build(&scope, 7, &realized).metrics(), [ROLLER_R]);
+}
+
+/// A signed radius compiles to a negation, and is read as a literal.
+#[test]
+fn a_negated_literal_radius_is_read_with_its_sign() {
+    let scope = relate_scope(ARGUMENTS, "Rig");
+    assert_eq!(
+        operands(&build(&scope, 8, &arguments_realized()))[2..],
+        [radius(-0.006)]
+    );
+}
+
+/// The refusal names the argument by its 1-based position, and its remedy
+/// follows from what that argument is: a datum or a radius.
+#[test]
+fn an_unreadable_argument_renders_its_position_and_remedy() {
+    for (index, needles) in [
+        (1, ["member 1", "argument 2", "`<sub>.<member>`"]),
+        (3, ["member 1", "argument 4", "literal length"]),
+    ] {
+        let diagnostic =
+            unconsumable_relation_diagnostic(0, RelationMiss::UnreadableTangentArg { index });
+        assert_eq!(diagnostic.severity, Severity::Error, "{diagnostic:?}");
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::RelateExpectsRelation),
+            "{diagnostic:?}"
+        );
+        for needle in needles {
+            assert!(
+                diagnostic.message.contains(needle),
+                "names {needle:?}: {}",
+                diagnostic.message
+            );
+        }
+    }
+}
