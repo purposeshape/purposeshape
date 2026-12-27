@@ -230,10 +230,17 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
     def test_is_test_path_corpus_draws_both_ratchets_production_line(self):
         """pdiag.rs::is_swept_path and declaration_scope.rs::in_scope both end in `!is_test_path`.
 
-        A test path selects neither ratchet, whatever its shape. A non-test
-        `.rs` path, re-homed under a directory in_scope's own corpus accepts,
-        selects both: it fired none of is_test_path's directory rules, and its
-        basename rules survive the move.
+        No path in is_test_path's accepted corpus selects either ratchet. That
+        half pins only the test-path rules a `.rs` path under a
+        `crates/<crate>/src/` root can reach: a corpus row that is not `.rs`,
+        or that lies outside such a root, fails both copies' own gates before
+        the shared test-path line is consulted, so dropping the rule it
+        exercises from that line only over-selects, and goes unseen here.
+        The narrowing direction, the one that would drop a ratchet, is pinned
+        over every `.rs` row of the refused corpus: each, re-homed under a
+        directory in_scope's own corpus accepts, selects both. It fired none
+        of is_test_path's directory rules, and its basename rules survive the
+        move.
         """
         for batch in unnested_batches(self.test_path.accepted):
             with self.subTest(test_paths=batch):
