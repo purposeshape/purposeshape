@@ -19,10 +19,11 @@
 //! keep their names: [`required_length_args`], which is the plural of
 //! [`required_length_arg`] yet returns `[f64; N]`; [`required_length_point3_arg`];
 //! [`accept_length_point3`]; and [`optional_length_value`], which returns an
-//! `Option<f64>` (its `_value` names the `Value` it takes). Their callers are
-//! in compile/{mod,pattern,profile,sweep,transform}.rs and pose.rs, outside
-//! kernel-interface θ₁'s file scope. A leaf that retypes one of those callers
-//! renames the adapter to the `_si` form, or removes it once no caller is left.
+//! `Option<f64>` (its `_value` names the `Value` it takes). Their callers, in
+//! compile/{mod,curve,pattern,sweep,transform}.rs and pose.rs, fill op fields
+//! and datums that are still plain `f64` (kernel-interface θ₃ and θ₄). A leaf
+//! that retypes one of those callers renames the adapter to the `_si` form, or
+//! removes it once no caller is left.
 //!
 //! The ANGLE readers follow the same rule: [`required_angle`] returns
 //! [`Angle`], and [`required_angle_value`] re-wraps it for the `GeometryOp`
@@ -424,15 +425,12 @@ pub(in crate::geometry_ops) fn optional_length_value(
 /// This is the **R7 raw-Value chokepoint**: the named-arg route to a
 /// length-semantic `reify_ir::GeometryOp` field that is still a `Value`. The
 /// fields read through it are the pattern spacings
-/// (`LinearPattern`/`LinearPattern2D`). The profile
-/// dimensions (`Rectangle`, `Circle`, `Ellipse`) are `Value` fields too, but
-/// they do not pass through here: compile/profile.rs reads them through
-/// [`required_length_args`] and wraps them with `Value::length` itself, after
-/// its sign check.
+/// (`LinearPattern`/`LinearPattern2D`).
 ///
-/// The primitive, modify and sweep families are not produced here. Their fields are
-/// [`Length`]s, read by [`required_length_arg`], [`required_lengths`] and
-/// [`required_length_point3`], and the kernels read `.metres()`.
+/// The primitive, modify, sweep and profile families are not produced here.
+/// Their LENGTH fields are [`Length`]s, read by [`required_length_arg`],
+/// [`required_lengths`] and [`required_length_point3`], and the kernels read
+/// `.metres()`.
 ///
 /// It reads ONE slot and is `?`-chained at its call sites, so it reports only
 /// the first bare dimension of a builtin that has several; [`required_lengths`]

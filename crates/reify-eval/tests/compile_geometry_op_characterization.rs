@@ -1575,151 +1575,19 @@ fn profile_golden(k: ProfileKind) -> &'static str {
     match k {
         ProfileKind::Rectangle => r#"Ok(
     RectangleProfile {
-        width: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        height: Scalar {
-            si_value: 0.03,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        width: Length(
+            0.02,
+        ),
+        height: Length(
+            0.03,
+        ),
     },
 )"#,
         ProfileKind::Circle => r#"Ok(
     CircleProfile {
-        radius: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        radius: Length(
+            0.01,
+        ),
     },
 )"#,
         ProfileKind::Polygon => r#"Ok(
@@ -1742,100 +1610,12 @@ fn profile_golden(k: ProfileKind) -> &'static str {
 )"#,
         ProfileKind::Ellipse => r#"Ok(
     EllipseProfile {
-        semi_major: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        semi_minor: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        semi_major: Length(
+            0.02,
+        ),
+        semi_minor: Length(
+            0.01,
+        ),
     },
 )"#,
     }

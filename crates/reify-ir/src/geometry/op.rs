@@ -637,12 +637,12 @@ pub enum GeometryOp {
     /// Corners at (±width/2, ±height/2, 0).  The resulting `BRep` face is
     /// consumable by `Extrude`, `Revolve`, `Loft`, and any other sweep that
     /// expects a `Surface`-dimension profile.
-    RectangleProfile { width: Value, height: Value },
+    RectangleProfile { width: Length, height: Length },
     /// Circular face (disk) centred at origin in the XY plane at z=0.
     ///
     /// The resulting `BRep` face is consumable by `Extrude`, `Revolve`,
     /// `Loft`, and any other sweep that expects a `Surface`-dimension profile.
-    CircleProfile { radius: Value },
+    CircleProfile { radius: Length },
     /// Closed planar polygon face in the XY plane at z=0, centred as given by
     /// the caller-supplied vertices.  `points` is a list of 2-D (x, y) vertices
     /// in order; at least 3 non-collinear points are required.
@@ -657,7 +657,7 @@ pub enum GeometryOp {
     ///
     /// The resulting `BRep` face is consumable by `Extrude`, `Revolve`,
     /// `Loft`, and any other sweep that expects a `Surface`-dimension profile.
-    EllipseProfile { semi_major: Value, semi_minor: Value },
+    EllipseProfile { semi_major: Length, semi_minor: Length },
     /// Create a NURBS surface (free-form, non-planar, non-closed).
     ///
     /// `control_points` is a 2-D grid (n_u × n_v) of 3-D pole positions;

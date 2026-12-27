@@ -80,23 +80,23 @@
 //!
 //! ## (e) The one deliberately ungated OCCT field
 //!
-//! `OcctKernel::execute` (in `crates/reify-kernel-occt/src/execute.rs`) has 9
-//! `Value` extraction sites, split 9 = 8 + 1.  The 8 LENGTH-semantic ones go
+//! `OcctKernel::execute` (in `crates/reify-kernel-occt/src/execute.rs`) has 4
+//! `Value` extraction sites, all in the pattern family.  The 3 LENGTH-semantic
+//! ones, `LinearPattern.spacing` and `LinearPattern2D.spacing1`/`spacing2`, go
 //! through the kernel's `extract_length_f64`; one stays on the context-free
 //! `extract_f64`, explained by a comment at its call site:
 //!
 //! - `CircularPattern.angle` — **ANGLE**, which is the surface of PRD 3, not
 //!   this one.
 //!
-//! The primitive, modify and sweep families' fields reach neither extractor:
-//! they are typed `Length` or `Angle`, and `HalfSpace`'s normal is three plain `f64`
-//! components of a decoded `Direction`.  Fidget has no extraction site at all:
+//! Every other family's quantity field is typed `Length` or `Angle`, or is a
+//! plain `f64`, and reaches neither extractor.  Fidget has no extraction site at all:
 //! the only fields it reads, `Sphere.radius` and `Box.size_x`/`size_y`/`size_z`,
 //! are typed `Length`.
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
 //! keeps a blanket conversion of every site from passing, and
-//! `occt_every_length_field_is_gated` is the completeness check over all 8
+//! `occt_every_length_field_is_gated` is the completeness check over all 3
 //! gated pairs.
 //!
 //! ## Contract

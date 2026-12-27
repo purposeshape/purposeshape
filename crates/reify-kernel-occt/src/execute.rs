@@ -996,8 +996,8 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::RectangleProfile { width, height } => {
-            let w = extract_length_f64(width, op, "width")?;
-            let h = extract_length_f64(height, op, "height")?;
+            let w = width.metres();
+            let h = height.metres();
             validate_positive_finite(w, "rectangle_profile width")?;
             validate_positive_finite(h, "rectangle_profile height")?;
             let shape = ffi::ffi::make_rectangle_face(w, h, 0.0)
@@ -1005,7 +1005,7 @@ pub(crate) fn execute(
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
         GeometryOp::CircleProfile { radius } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             validate_positive_finite(r, "circle_profile radius")?;
             let shape = ffi::ffi::make_circle_face(r, 0.0)
                 .map_err(FfiFault::from)?;
@@ -1024,8 +1024,8 @@ pub(crate) fn execute(
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
         GeometryOp::EllipseProfile { semi_major, semi_minor } => {
-            let a = extract_length_f64(semi_major, op, "semi_major")?;
-            let b = extract_length_f64(semi_minor, op, "semi_minor")?;
+            let a = semi_major.metres();
+            let b = semi_minor.metres();
             validate_positive_finite(a, "ellipse_profile semi_major")?;
             validate_positive_finite(b, "ellipse_profile semi_minor")?;
             let shape = ffi::ffi::make_ellipse_face(a, b, 0.0)

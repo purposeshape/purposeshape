@@ -2882,7 +2882,7 @@
 
     /// Helper: read the field named `slot` out of a compiled profile
     /// `GeometryOp`.
-    fn beta_profile_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn beta_profile_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::RectangleProfile { width, .. }, "width") => Some(width),
@@ -2892,9 +2892,7 @@
             (G::EllipseProfile { semi_minor, .. }, "semi_minor") => Some(semi_minor),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no LENGTH slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the 5 profile LENGTH slots —
@@ -2932,13 +2930,9 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    beta_profile_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value"
+                    beta_profile_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored `Length` must carry the byte-identical SI value"
                 );
                 assert!(
                     diagnostics.is_empty(),
@@ -26292,10 +26286,8 @@
         );
     }
 
-    /// POSITIVE control — a well-formed rectangle is untouched, and its
-    /// dimensions reach the IR as LENGTH `Scalar`s, byte-identical to what an
-    /// ungated (`required_length_values`) slot would store. Gating for SIGN must
-    /// not move the golden characterization snapshots.
+    /// POSITIVE control — a well-formed rectangle is untouched: gating for SIGN
+    /// stores the argument's own SI values.
     #[test]
     fn compile_geometry_op_rectangle_profile_positive_dimensions_unchanged() {
         let (result, diagnostics) = compile_profile_op(
@@ -26307,20 +26299,7 @@
         );
         match result {
             Ok(reify_ir::GeometryOp::RectangleProfile { width, height }) => {
-                assert_eq!(
-                    width,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
-                assert_eq!(
-                    height,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.03,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
+                assert_eq!((width.metres(), height.metres()), (0.02, 0.03));
             }
             other => panic!("expected Ok(RectangleProfile), got: {:?}", other),
         }
@@ -26355,8 +26334,7 @@
         assert_exactly_one_warning(&diagnostics, &["circle", "radius=0"]);
     }
 
-    /// POSITIVE control — an accepted radius reaches the IR as a LENGTH
-    /// `Scalar`, unflattened.
+    /// POSITIVE control — an accepted radius reaches the IR unchanged.
     #[test]
     fn compile_geometry_op_circle_profile_positive_length_radius_unchanged() {
         let (result, diagnostics) = compile_profile_op(
@@ -26366,11 +26344,8 @@
         match result {
             Ok(reify_ir::GeometryOp::CircleProfile { radius }) => {
                 assert_eq!(
-                    radius,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.01,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
+                    radius.metres(),
+                    0.01,
                     "a dimensioned radius must reach the IR untouched"
                 );
             }
@@ -26464,20 +26439,7 @@
                 semi_major,
                 semi_minor,
             }) => {
-                assert_eq!(
-                    semi_major,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
-                assert_eq!(
-                    semi_minor,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.01,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
+                assert_eq!((semi_major.metres(), semi_minor.metres()), (0.02, 0.01));
             }
             other => panic!("expected Ok(EllipseProfile), got: {:?}", other),
         }

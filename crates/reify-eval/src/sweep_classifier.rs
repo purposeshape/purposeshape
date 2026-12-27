@@ -592,11 +592,12 @@ pub enum ProfileResolveError {
     /// single-ring 2-D profile ops — e.g. a solid primitive such as
     /// [`GeometryOp::Box`].
     NotAProfileOp,
-    /// The source op IS a recognised profile op, but one of its extents (or a
-    /// [`GeometryOp::PolygonProfile`] vertex coordinate) is NaN or infinite, so
-    /// no usable ring can be sampled from it. Reported separately from
-    /// [`ProfileResolveError::NotAProfileOp`] because the op kind is fine and
-    /// only its operands are not.
+    /// The source op IS a recognised profile op, but one of its operands is NaN
+    /// or infinite, so no usable ring can be sampled from it. Only a
+    /// [`GeometryOp::PolygonProfile`] vertex coordinate can be: the other
+    /// profiles' extents are [`Length`]s, finite by construction. Reported
+    /// separately from [`ProfileResolveError::NotAProfileOp`] because the op
+    /// kind is fine and only its operands are not.
     NonFiniteExtent,
 }
 
@@ -634,45 +635,29 @@ impl std::fmt::Display for ProfileResolveError {
 /// multiply-connected cross-sections (holes parallel to the sweep axis) are
 /// Phase B (PRD task #14).
 ///
-/// # Non-finite extents are rejected
+/// # Every returned coordinate is finite
 ///
-/// Every sampled coordinate is checked with `f64::is_finite`, and a NaN or
-/// infinite extent yields [`ProfileResolveError::NonFiniteExtent`] — reported
-/// separately from [`ProfileResolveError::NotAProfileOp`] so a downstream
-/// diagnostic names the actual cause.
+/// A rectangle's, circle's or ellipse's extents are [`Length`]s, finite by
+/// construction. A [`GeometryOp::PolygonProfile`]'s vertices are plain `f64`
+/// pairs, so that arm checks each with `f64::is_finite` and yields
+/// [`ProfileResolveError::NonFiniteExtent`] for a NaN or infinite one —
+/// reported separately from [`ProfileResolveError::NotAProfileOp`] so a
+/// downstream diagnostic names the actual cause.
 ///
-/// This guard is load-bearing, not belt-and-braces: `profile_rectangle`,
-/// `profile_circle` and `profile_ellipse` (`geometry_ops.rs`) apply no
-/// finiteness check, and [`reify_ir::Value::as_f64`] happily returns
-/// `Some(NaN)` for a NaN `Real`/`Scalar`. A NaN extent would otherwise produce
-/// an all-NaN ring that neither [`normalise_ccw`] (`NaN < 0.0` is false) nor
-/// the consumer's `validate_boundary` (`NaN.abs() < DEGENERATE_RING_AREA_TOLERANCE` is false)
-/// rejects — so the NaN coordinates would reach Gmsh. Only `PolygonProfile` is already
-/// covered upstream, by the Contract C LENGTH gate `profile_polygon` routes its
-/// vertex pairs through (task 5661) — a STRONGER cover than the bare finiteness
-/// read it replaced, since it now rejects a bare or wrong-dimension vertex as
-/// well as a non-finite one. Its arm is checked here anyway, and deliberately:
-/// the postcondition is a property of THIS function rather than of each caller,
-/// and `GeometryOp::PolygonProfile` is constructible directly at the IR layer
-/// (`engine_build/tests.rs` does exactly that), bypassing the eval gate
-/// entirely.
+/// That check is load-bearing, not belt-and-braces. An all-NaN ring is rejected
+/// by neither [`normalise_ccw`] (`NaN < 0.0` is false) nor the consumer's
+/// `validate_boundary` (`NaN.abs() < DEGENERATE_RING_AREA_TOLERANCE` is false),
+/// so the NaN coordinates would reach Gmsh. Eval's Contract C LENGTH gate
+/// already refuses a non-finite vertex (`profile_polygon`, task 5661), but
+/// `GeometryOp::PolygonProfile` is constructible directly at the IR layer
+/// (`engine_build/tests.rs` does exactly that), bypassing that gate entirely.
 fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveError> {
-    // Extract one extent, mapping both "the Value is not numeric" and "the
-    // Value is a non-finite number" onto NonFiniteExtent — at this point the op
-    // IS a recognised profile op, so the only remaining failure mode is a
-    // usable-extent one.
-    let extent = |v: &reify_ir::Value| {
-        v.as_f64()
-            .filter(|x| x.is_finite())
-            .ok_or(ProfileResolveError::NonFiniteExtent)
-    };
     match op {
         // Axis-aligned rectangle centred at the origin. The op's contract
         // (geometry.rs) places corners at (±width/2, ±height/2, 0); emit them
         // as the 4 CCW corners starting bottom-left.
         GeometryOp::RectangleProfile { width, height } => {
-            let w = extent(width)?;
-            let h = extent(height)?;
+            let (w, h) = (width.metres(), height.metres());
             Ok(vec![
                 [-w / 2.0, -h / 2.0],
                 [w / 2.0, -h / 2.0],
@@ -690,7 +675,7 @@ fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveErr
         }
         // Circle: PROFILE_CURVE_SEGMENTS points, each exactly r·[cos θ, sin θ].
         GeometryOp::CircleProfile { radius } => {
-            let r = extent(radius)?;
+            let r = radius.metres();
             Ok(sample_ellipse_ring(r, r))
         }
         // Ellipse: PROFILE_CURVE_SEGMENTS points at [a·cos θ, b·sin θ].
@@ -698,9 +683,7 @@ fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveErr
             semi_major,
             semi_minor,
         } => {
-            let a = extent(semi_major)?;
-            let b = extent(semi_minor)?;
-            Ok(sample_ellipse_ring(a, b))
+            Ok(sample_ellipse_ring(semi_major.metres(), semi_minor.metres()))
         }
         _ => Err(ProfileResolveError::NotAProfileOp),
     }
@@ -742,7 +725,7 @@ fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveErr
 /// from outside this realization's slice that happens to collide with no local
 /// id), [`ProfileResolveError::NotAProfileOp`] when the resolved source op is
 /// not a recognised profile op, and [`ProfileResolveError::NonFiniteExtent`]
-/// when it is one but its extents are non-finite (see [`profile_sample_2d`]).
+/// when it is a polygon with a non-finite vertex (see [`profile_sample_2d`]).
 /// The three are kept distinct so [`build_swept_2d_mesh`] can name the cause
 /// rather than collapsing all of them onto one opaque failure.
 ///
@@ -800,7 +783,7 @@ pub fn swept_kind_to_profile_boundary(
 /// [`swept_kind_to_profile_boundary`] and forwards it to
 /// [`reify_solver_elastic::mesh_swept_profile_2d`]. A profile that fails to
 /// resolve — an unresolvable handle, a non-profile source op, or a non-finite
-/// extent — becomes
+/// polygon vertex — becomes
 /// [`reify_solver_elastic::Mesh2dError::ProfileUnresolvable`] carrying that
 /// [`ProfileResolveError`]'s text, short-circuiting before any Gmsh call.
 ///
@@ -831,7 +814,6 @@ pub fn build_swept_2d_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::Value;
     use reify_test_support::quantities::metres;
 
     // ── Shared single-profile extrude fixture ──────────────────────────────
@@ -2232,8 +2214,8 @@ mod tests {
 
     #[test]
     fn swept_kind_to_profile_boundary_negative_width_rectangle_is_normalised_ccw() {
-        // A negative width is reachable: `profile_rectangle` (geometry_ops.rs)
-        // forwards `width` unchecked, and the rectangle sampler's corner order
+        // Eval refuses a negative width (`profile_rectangle`), but the op can be
+        // built directly at the IR layer. The rectangle sampler's corner order
         // is CCW only for positive extents — at width < 0 the same corner order
         // traverses clockwise. Normalisation must be total over the sampler
         // arms, not polygon-only.
@@ -2253,9 +2235,8 @@ mod tests {
 
     #[test]
     fn swept_kind_to_profile_boundary_negative_semi_minor_ellipse_is_normalised_ccw() {
-        // Exactly as reachable as the negative-width rectangle above:
-        // `profile_ellipse` (geometry_ops.rs) applies no positivity check
-        // either. With semi_minor < 0 the ring is [a·cos θ, b·sin θ] with b
+        // Exactly as reachable as the negative-width rectangle above: refused at
+        // eval, constructible at the IR layer. With semi_minor < 0 the ring is [a·cos θ, b·sin θ] with b
         // negative, i.e. the θ=0..τ traversal runs clockwise. Pins that
         // normalisation is total over ALL FOUR sampler arms, not just the two
         // (polygon, rectangle) that were previously covered.
@@ -2416,7 +2397,7 @@ mod tests {
 
     // ── Task 5218 step-9: build_swept_2d_mesh error/forward contract ────────
     // build_swept_2d_mesh = producer → mesh_swept_profile_2d. When the producer
-    // fails (unresolvable handle / non-profile op / non-finite extent) it
+    // fails (unresolvable handle / non-profile op / non-finite vertex) it
     // short-circuits to Err(ProfileUnresolvable(reason)) before any Gmsh call —
     // deliberately NOT EmptyBoundary, which would misreport "no boundary could
     // be produced" as "a boundary was produced and its outer ring was empty".
@@ -2492,65 +2473,11 @@ mod tests {
         );
     }
 
-    // ── Amendment: non-finite profile extents are rejected ──────────────────
-    // `profile_rectangle` / `profile_circle` / `profile_ellipse`
-    // (geometry_ops.rs) apply no finiteness check and `Value::as_f64` returns
-    // Some(NaN) for a NaN Scalar, so a NaN extent CAN reach the sampler. It
-    // must not reach Gmsh: an all-NaN ring is invisible to `normalise_ccw`
-    // (NaN < 0.0 is false) AND to the consumer's degeneracy guard
-    // (NaN.abs() < DEGENERATE_RING_AREA_TOLERANCE is false), so it would otherwise
-    // validate and be meshed. The sampler is therefore the party that rejects it.
-
-    #[test]
-    fn swept_kind_to_profile_boundary_nan_rectangle_width_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(f64::NAN),
-            height: metres(0.02),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "a NaN rectangle width must be rejected by the sampler, not forwarded as an all-NaN ring"
-        );
-    }
-
-    #[test]
-    fn swept_kind_to_profile_boundary_infinite_rectangle_height_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: metres(0.04),
-            height: Value::length(f64::INFINITY),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "an infinite rectangle height must be rejected by the sampler"
-        );
-    }
-
-    #[test]
-    fn swept_kind_to_profile_boundary_nan_circle_radius_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: Value::length(f64::NAN),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "a NaN circle radius must be rejected by the sampler"
-        );
-    }
-
-    #[test]
-    fn swept_kind_to_profile_boundary_nan_ellipse_semi_minor_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: metres(0.05),
-            semi_minor: Value::length(f64::NAN),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "a NaN ellipse semi-minor axis must be rejected by the sampler"
-        );
-    }
+    // ── Amendment: a non-finite polygon vertex is rejected ──────────────────
+    // An all-NaN ring is invisible to `normalise_ccw` (NaN < 0.0 is false) AND
+    // to the consumer's degeneracy guard (NaN.abs() <
+    // DEGENERATE_RING_AREA_TOLERANCE is false), so it would otherwise validate
+    // and be meshed. The sampler is therefore the party that rejects it.
 
     #[test]
     fn swept_kind_to_profile_boundary_non_finite_polygon_point_is_rejected() {
@@ -2577,14 +2504,13 @@ mod tests {
     }
 
     #[test]
-    fn build_swept_2d_mesh_nan_rectangle_width_is_profile_unresolvable() {
+    fn build_swept_2d_mesh_nan_polygon_vertex_is_profile_unresolvable() {
         // End-to-end shape of the rejection: the sampler's NonFiniteExtent is
         // reported as Err(ProfileUnresolvable) — matching the existing
         // "unresolvable profile" rejection — and short-circuits before any Gmsh
         // call.
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(f64::NAN),
-            height: metres(0.02),
+        let (ops, handles, kind) = extrude_fixture(GeometryOp::PolygonProfile {
+            points: vec![[0.0, 0.0], [f64::NAN, 0.0], [0.03, 0.05]],
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2593,7 +2519,7 @@ mod tests {
                 Err(reify_solver_elastic::Mesh2dError::ProfileUnresolvable(reason))
                     if reason == &ProfileResolveError::NonFiniteExtent.to_string()
             ),
-            "a NaN profile extent must short-circuit to Err(ProfileUnresolvable) \
+            "a NaN polygon vertex must short-circuit to Err(ProfileUnresolvable) \
              carrying the NonFiniteExtent reason before Gmsh; got {result:?}"
         );
     }
