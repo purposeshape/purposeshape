@@ -82,6 +82,29 @@ pub(super) fn pp_profile(waypoints: Vec<Value>, boundary: Value, kind: Value) ->
     )
 }
 
+/// A 1-joint natural-cubic profile through `values` at `t0 + [0, 0.5, 1]`.
+/// Dyadic knots keep the knot differences exact for any dyadic `t0`.
+pub(super) fn natural_cubic_profile_from(t0: f64, values: [f64; 3]) -> Value {
+    pp_profile(
+        vec![
+            waypoint(t0, &[values[0]], None, None),
+            waypoint(t0 + 0.5, &[values[1]], None, None),
+            waypoint(t0 + 1.0, &[values[2]], None, None),
+        ],
+        instance("NaturalSpline", vec![]),
+        spline_kind("CubicSpline"),
+    )
+}
+
+/// A one-waypoint profile: recognisable, but nothing to fit or re-time.
+pub(super) fn single_waypoint_profile() -> Value {
+pp_profile(
+    vec![waypoint(0.0, &[0.0], None, None)],
+    instance("NaturalSpline", vec![]),
+    spline_kind("CubicSpline"),
+)
+}
+
 /// A per-node `Vector3` `Value::Vector([Real, Real, Real])` — the modal
 /// `Mode.shape` element shape, per `compute_targets::modal_result::build_mode`.
 fn vec3(c: [f64; 3]) -> Value {
@@ -112,6 +135,10 @@ pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
     )
 }
 
+/// Two per-node `Vector3`s, as a modal result spells a mode shape: six
+/// components, one per FE-node translation, none of them a joint DOF.
+pub(super) const TWO_NODE_SHAPE: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
 /// A `Mode` whose `shape` is the single-entry joint participation `[[p]]`
 /// that the one-DOF placeholder mechanism (`mech : Real`, one prismatic-X
 /// link) requires: one entry per mechanism DOF.
@@ -131,6 +158,87 @@ pub(super) fn one_dof_mode(freq_hz: f64, zeta: f64, participation: f64) -> Value
 /// A `ModalResult` `Value::StructureInstance` wrapping a `modes` list.
 pub(super) fn modal_result(modes: Vec<Value>) -> Value {
     instance("ModalResult", vec![("modes".to_string(), Value::List(modes))])
+}
+
+/// A `ZVShaper(hz, zeta)` with both fields its declaration has, as the `.ri`
+/// constructor fills them.
+pub(super) fn zv_shaper(hz: f64, zeta: f64) -> Value {
+    instance(
+        "ZVShaper",
+        vec![
+            (
+                "target_frequency".to_string(),
+                Value::Scalar {
+                    si_value: hz,
+                    dimension: DimensionVector::FREQUENCY,
+                },
+            ),
+            ("damping_ratio".to_string(), Value::Real(zeta)),
+        ],
+    )
+}
+
+/// A TOTS-family shaper with every field its declaration has: the two
+/// kinematic limits, one non-binding 1000 N (or N·m) actuator limit on joint
+/// 0, `modes`, and the `.ri` solver defaults (100 iterations, tolerance 1e-6).
+///
+/// `type_name` is `TOTSShaper` (linear) or `RevoluteTOTSShaper`. It selects
+/// the dimension each limit is spelled in (m·s⁻¹ / m·s⁻² / N or rad·s⁻¹ /
+/// rad·s⁻² / N·m); the SI magnitudes are the arguments for both.
+pub(super) fn tots_shaper(
+    type_name: &str,
+    velocity_limit: f64,
+    acceleration_limit: f64,
+    vibration_tolerance: f64,
+    modes: Vec<Value>,
+) -> Value {
+    let (velocity, acceleration, limit_type, force) = match type_name {
+        "TOTSShaper" => (
+            DimensionVector::VELOCITY,
+            DimensionVector::ACCELERATION,
+            "JointLimit",
+            DimensionVector::FORCE,
+        ),
+        "RevoluteTOTSShaper" => (
+            DimensionVector::ANGULAR_VELOCITY,
+            DimensionVector::ANGULAR_VELOCITY.div(&DimensionVector::TIME),
+            "RevoluteJointLimit",
+            DimensionVector::TORQUE,
+        ),
+        other => panic!("{other} is not a TOTS-family shaper"),
+    };
+    let scalar = |si_value, dimension| Value::Scalar {
+        si_value,
+        dimension,
+    };
+    let limit = instance(
+        limit_type,
+        vec![
+            ("joint".to_string(), Value::Real(0.0)),
+            ("max_force".to_string(), scalar(1000.0, force)),
+        ],
+    );
+    instance(
+        type_name,
+        vec![
+            (
+                "velocity_limit".to_string(),
+                scalar(velocity_limit, velocity),
+            ),
+            (
+                "acceleration_limit".to_string(),
+                scalar(acceleration_limit, acceleration),
+            ),
+            (
+                "vibration_tolerance".to_string(),
+                Value::Real(vibration_tolerance),
+            ),
+            ("max_iters".to_string(), Value::Int(100)),
+            ("tol".to_string(), Value::Real(1e-6)),
+            ("modes".to_string(), Value::List(modes)),
+            ("actuator_limits".to_string(), Value::List(vec![limit])),
+        ],
+    )
 }
 
 /// A `Pose3` whose Z position carries the per-`(location, time)` marker `z`
