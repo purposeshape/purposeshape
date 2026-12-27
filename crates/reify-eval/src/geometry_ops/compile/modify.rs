@@ -716,8 +716,9 @@ fn modify_offset_curve(
 
 /// Compile a modify op: one exhaustive match over `ModifyKind` (no `_` arm), so a new
 /// variant is a compile error here until it is routed to its compile fn.
-/// `clippy::wildcard_enum_match_arm` is denied so a catch-all arm cannot creep back in.
-#[deny(clippy::wildcard_enum_match_arm)]
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+#[deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
 pub(super) fn compile_modify(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,

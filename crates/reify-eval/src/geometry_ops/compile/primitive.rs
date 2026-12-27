@@ -181,8 +181,9 @@ fn prim_half_space(
 
 /// Compile a primitive op: one exhaustive match over `PrimitiveKind` (no `_` arm),
 /// so a new variant is a compile error here until it is routed to its `prim_*` fn.
-/// `clippy::wildcard_enum_match_arm` is denied so a catch-all arm cannot creep back in.
-#[deny(clippy::wildcard_enum_match_arm)]
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+#[deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
 pub(super) fn compile_primitive(
     kind: &reify_compiler::PrimitiveKind,
     args: &[(String, reify_ir::CompiledExpr)],
