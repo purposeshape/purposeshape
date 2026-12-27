@@ -402,6 +402,13 @@ The static gate `scripts/tree-sitter-freshness.sh ensure` runs before the compil
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
 Guard: `tests/infra/test_tree_sitter_pipeline.sh` (`test_verify_plan_brackets_the_cargo_wave_with_freshness`)
 
+### The lane preflight outputs precede every infra step
+
+In every RUN_RUST plan, the static gates make the generated `tree-sitter-reify/src/` (`scripts/tree-sitter-generate.sh`) and the GUI sidecar placeholder (`scripts/ensure-gui-sidecar-placeholder.sh`). Both come before the infra pool and before every selective-infra loop (task 12900). Infra members such as `tests/infra/test_verify_semaphore_e2e.sh` read these gitignored outputs and never make them, because they share the lane with other run_all members, and a fresh acquire's `git clean` removes both. Every infra-tests-map source that selects `test_verify_semaphore_e2e.sh` is non-inert, so its plan runs the Rust family and therefore the static gates; the guard plans each such source staged alone. The gui cargo passes keep their own setup call in front of the cargo command (`GUI_CRATE_GUARD.around`). It is idempotent, so the second call is a no-op, but it is a second producer of the placeholder, and a change to the placeholder's preconditions must keep both in step.
+
+Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
+Guard: `tests/infra/test_verify_plan_cases.py` (`TestInfraAfterPreflight`)
+
 ### Assert parser freshness after the last cargo step
 
 `ensure` only **attempts** the repair, and by design never fails for a condition it believes it repaired. So the plan's last step is `scripts/tree-sitter-freshness.sh check`, which asserts that the archives cargo built match the sources on disk. Without it a failed mtime force would go green having linked an archive it never compiled, the same false GREEN one level up. It must follow the last cargo step that can compile the parser: clippy builds into a different fingerprint directory than the test build, and under `--profile both` each nextest pass compiles the parser again, so an earlier check would attest an archive no test binary linked. It is emitted whenever a Rust-family plan runs lint, typecheck or test, because every one of those compiles the parser. `check` asserts over every fingerprint directory this run's build touched; untouched ones, of which a checkout carries several, stay notes, or a whole-tree assertion would be permanently red.

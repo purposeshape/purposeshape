@@ -40,6 +40,7 @@ test_verify_pipeline_guard.sh 52
 test_trampoline_decode_ratchet.sh 48
 test_verify_print_gates.sh 48
 test_jobserver_balancer.sh 47
+test_verify_semaphore_e2e.sh 46
 test_warm_lane_audit.sh 46
 test_warm_lane_gc.sh 42
 test_printer_v01_check_clean.sh 38
