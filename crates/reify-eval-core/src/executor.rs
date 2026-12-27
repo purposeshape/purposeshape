@@ -2280,9 +2280,11 @@ impl Executor {
     /// every child item of the requests on the way to it, so those requests
     /// are one run's, and that run met no conflict among them. Where nothing
     /// is filed, a request a run in flight made there is followed as if it
-    /// were filed, and a run in flight that stands there is joined
-    /// (`join_or_miss`, contract 10); only with neither does the lookup
-    /// miss. At records of what a view-opener's trials rested on it checks
+    /// were filed. A run in flight that stands at a key the lookup reaches,
+    /// and that it may join, is joined before a request filed or made there
+    /// is followed, and where nothing is filed or made (`follow`,
+    /// `join_or_miss`, contract 10); only with no request and no such run
+    /// does the lookup miss. At records of what a view-opener's trials rested on it checks
     /// them (`step_check`). A lookup in a view decides there what its body
     /// would on opening its first view, which the filing run opened at that
     /// key (`serve::view_read::opens`, contract 6): where nothing it took in
@@ -2321,9 +2323,15 @@ impl Executor {
     }
 
     /// Follows the store for the lookup at `key` from where it stands. At
-    /// a section step it moves on with the outside engine this core's
-    /// resource of that type states, and misses where this core states
-    /// none for it (contract 5.1).
+    /// each key where a request is filed, or a run in flight made one, it
+    /// first joins a run in flight that stands at that key and that it may
+    /// join (`InProgress::joinable`), and resumes from its own key when that
+    /// run makes its request there or ends; only with none does it follow
+    /// the request (contract 10, fifth bullet: a lookup that finds a run in
+    /// progress whose reads so far have the same contents as its own waits
+    /// for that run). At a section step it moves on with the outside engine
+    /// this core's resource of that type states, and misses where this core
+    /// states none for it (contract 5.1).
     fn follow(&mut self, key: NodeKey) {
         loop {
             let index = self.indexes.of(key.state);
@@ -2331,8 +2339,9 @@ impl Executor {
                 .lookups
                 .get_mut(&key)
                 .expect("a lookup followed is held");
+            let at = lookup.key();
             self.counters.count_store_lookup();
-            let next = match self.store.probe(lookup.key()) {
+            let next = match self.store.probe(at) {
                 Some(Stored::Next(next)) => next.clone(),
                 Some(Stored::RestedOn(_)) if key.state.view.is_some() => {
                     return match serve::view_read::opens(index, lookup.dependence()) {
@@ -2345,15 +2354,18 @@ impl Executor {
                     return self.step_check(key, None);
                 }
                 Some(Stored::Result(result)) => {
-                    let (result, at) = (result.clone(), lookup.key());
+                    let result = result.clone();
                     self.store.reached(at, key.state.view.is_none());
                     return self.found(key, result, at);
                 }
-                None => match self.in_progress.asked(lookup.key()) {
+                None => match self.in_progress.asked(at) {
                     Some(next) => next,
                     None => return self.join_or_miss(key),
                 },
             };
+            if let Some(run) = self.in_progress.joinable(at, key, &self.waits) {
+                return self.join(key, run);
+            }
             let wanted = match next {
                 Next::Read(wanted) => wanted,
                 Next::Section(resource) => match self.resources.engines().get(resource) {
@@ -2387,19 +2399,27 @@ impl Executor {
     }
 
     /// Makes the lookup at `key`, at a key where nothing it can follow or
-    /// apply is filed, wait on a run in flight that stands there and that
-    /// it may join (`InProgress::joinable`): once that run makes its
-    /// request there or ends, it resumes its own lookup from its own key.
-    /// Meanwhile, in a snapshot's own state, it shows the run's latest
-    /// partial (`Task::latest_partial`) from the moment it joins, as it is
-    /// told each later one (`progress::told_for`), whether the run's own
-    /// node shows it or, under a view, shows nothing. A lookup under a view
-    /// shows nothing. With no such run, it misses.
+    /// apply is filed, join a run in flight that stands there and that it
+    /// may join (`InProgress::joinable`; `join`). With no such run, it
+    /// misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
         let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
             return self.miss(key);
         };
+        self.join(key, run);
+    }
+
+    /// Makes the lookup at `key` wait on `run`, a run in flight that stands
+    /// at the lookup's key and that it may join (`InProgress::joinable`):
+    /// once that run makes its request there or ends, it resumes its own
+    /// lookup from its own key (`release_joined`). Meanwhile, in a
+    /// snapshot's own state, it shows the run's latest partial
+    /// (`Task::latest_partial`) from the moment it joins, as it is told
+    /// each later one (`progress::told_for`), whether the run's own node
+    /// shows it or, under a view, shows nothing. A lookup under a view
+    /// shows nothing.
+    fn join(&mut self, key: NodeKey, run: NodeKey) {
         let loosened = self.waits.add(key, run);
         self.hand_in(loosened);
         self.in_progress.join(key, run);
