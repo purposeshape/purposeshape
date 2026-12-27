@@ -1324,6 +1324,8 @@ scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wirin
 # Task 8809: the PDOCCOVER gate suite reads the findings array through the
 # same parser.
 scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pdoccover.sh
+# Task 13055: the PDROP matrix's assertions live in its .py, so a .py-only diff selects the wrapper.
+tests/infra/test_reify_audit_pdrop.py    tests/infra/test_reify_audit_pdrop.sh
 # Task 8664: scripts/await-merge-landing.py reaches merge_status through
 # scripts/escalation_mcp.py, and its suite runs on the shared stub, so an edit
 # to either selects its wrapper.
@@ -1446,6 +1448,10 @@ crates/reify-audit/src/ptodo.rs    tests/infra/test_verify_selector_copies.sh
 crates/reify-audit/src/pdiag.rs    tests/infra/test_verify_selector_copies.sh
 crates/reify-audit/src/pdoccover.rs    tests/infra/test_verify_selector_copies.sh
 crates/reify-audit/src/pdoccover_baseline.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/stdlib_census.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/declaration_scope.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/source_shape.rs    tests/infra/test_verify_selector_copies.sh
+crates/reify-audit/src/pdrop_baseline.rs    tests/infra/test_verify_selector_copies.sh
 scripts/reify_verify/bashcall.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/bashcall.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/gitcall.py    tests/infra/test_verify_*.sh

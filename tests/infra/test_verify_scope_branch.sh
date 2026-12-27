@@ -2,7 +2,7 @@
 # run-all-bucket: pool
 # tests/infra/test_verify_scope_branch.sh —
 # --scope branch classification of a task branch's diff: the scope header,
-# the B-LAYOUT, PDIAG and PDOCCOVER selectors across add/modify/delete/rename,
+# the B-LAYOUT, PDIAG, PDOCCOVER and PDROP selectors across add/modify/delete/rename,
 # MERGE_HEAD and missing-main fail-wide, and deletion-aware classification (DEL-*).
 #
 # One of the verify-scope members: test_verify_scope.sh (staged-scope
@@ -40,7 +40,7 @@ FIX_B=""
 make_branch_fixture FIX_B
 
 # FIX_MOD — shared fixture for the MODIFY, DELETE and RENAME vectors of the
-# B-LAYOUT-*, B-PDIAG-* and B-PDOCCOVER-* scenario families below. An `M`, `D` or
+# B-LAYOUT-*, B-PDIAG-*, B-PDOCCOVER-* and B-PDROP-* scenario families below. An `M`, `D` or
 # `R` status requires each target file to already exist at the merge-base, so
 # (like B-LAYOUT-mod-*'s dedicated fixture used to) it can't reuse
 # plan_for_branch's shared FIX_B — seeding these targets into FIX_B's `main`
@@ -63,7 +63,9 @@ for _f in crates/reify-eval/tests/harness_probe/nested.rs \
           crates/reify-eval/src/lib.rs \
           crates/reify-mcp/src/tools/chunks/pdoccover_probe.md \
           crates/reify-compiler/src/pdoccover_probe.rs \
-          crates/reify-audit/pdoccover-baseline.txt; do
+          crates/reify-audit/pdoccover-baseline.txt \
+          crates/reify-compiler/stdlib/pdrop_probe.ri \
+          crates/reify-audit/pdrop-baseline.txt; do
     mkdir -p "$FIX_MOD/$(dirname "$_f")"
     printf 'seed\n' > "$FIX_MOD/$_f"
     git -C "$FIX_MOD" add "$_f"
@@ -672,6 +674,115 @@ assert "B-PDOCCOVER-merge: selective PDOCCOVER leaf ABSENT (run_all.sh owns it w
     refute plan_match "$_PDOCCOVER_PLAN_MERGE" "$_PDOCCOVER_LEAF"
 assert "B-PDOCCOVER-all: selective PDOCCOVER leaf ABSENT under --scope all" \
     refute plan_match "$_PDOCCOVER_PLAN_ALL" "$_PDOCCOVER_LEAF"
+
+# ===========================================================================
+# B-PDROP-* scenarios (task 13055): the branch-scope PDROP ratchet selector,
+# scripts/reify_verify/selection.py::_pdrop_input_path — PDOCCOVER's shape (every
+# diff status, rename detection off), on the same two fixtures (FIX_B for adds,
+# FIX_MOD for the diff-status vectors). The selector's copies of the Rust
+# predicates (stdlib_census.rs, declaration_scope.rs, source_shape.rs,
+# pdrop_baseline.rs) are probed against the Rust source by
+# tests/infra/test_verify_selector_copies.py; there is no bash PDROP-DRIFT twin.
+# This block pins what those probes cannot reach: the M/D/R statuses, PDROP's
+# own scanner sources, and the scope and role boundaries.
+# ===========================================================================
+echo ""
+echo "=== Branch-scope PDROP ratchet selector (task 13055 B-PDROP-* scenarios) ==="
+_PDROP_LEAF='tests/infra/test_reify_audit_pdrop\.sh'
+
+echo ""
+echo "--- Scenario B-PDROP-add: an added stdlib .ri, and an added declaration-scope .rs -> PDROP leaf emitted ---"
+plan_for_branch "$FIX_B" crates/reify-compiler/stdlib/pdrop_probe.ri
+assert "B-PDROP-add/stdlib: crates/reify-compiler/stdlib/*.ri (the census) -> plan contains test_reify_audit_pdrop.sh" \
+    plan_has "$_PDROP_LEAF"
+plan_for_branch "$FIX_B" crates/reify-eval/src/compute_targets/pdrop_probe.rs
+assert "B-PDROP-add/decl: crates/reify-eval/src/compute_targets/*.rs (the declaration scope) -> plan contains test_reify_audit_pdrop.sh" \
+    plan_has "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-mod: MODIFY of a stdlib .ri -> PDROP leaf emitted ---"
+plan_for_branch_modify "$FIX_MOD" crates/reify-compiler/stdlib/pdrop_probe.ri
+assert "B-PDROP-mod: plan contains test_reify_audit_pdrop.sh (an edited structure can grow a field no trampoline reads)" \
+    plan_has "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-del-decl: DELETE of a declaration-scope file -> PDROP leaf emitted (diverges from B-PDIAG-del) ---"
+plan_for_branch_delete "$FIX_MOD" crates/reify-eval/src/lib.rs
+assert "B-PDROP-del-decl: plan contains test_reify_audit_pdrop.sh (a deleted declaration leaves its trampoline undeclared, High)" \
+    plan_has "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-del-baseline: DELETE of the ledger -> PDROP leaf emitted ---"
+plan_for_branch_delete "$FIX_MOD" crates/reify-audit/pdrop-baseline.txt
+assert "B-PDROP-del-baseline: plan contains test_reify_audit_pdrop.sh (with the ledger gone every undeclared target is High)" \
+    plan_has "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-rename-out: a stdlib .ri RENAMED out of the census -> PDROP leaf emitted (only its D side carries the trigger) ---"
+# The root argument is a test path, outside the declaration scope, and the
+# destination (docs/) is outside the census, so the only PDROP trace in the
+# diff is the .ri's own D side. That pins BOTH D-inclusion and --no-renames.
+plan_for_branch_rename "$FIX_MOD" crates/reify-compiler/stdlib/pdrop_probe.ri docs/pdrop_probe.ri \
+    crates/reify-eval/tests/foo.rs '// touched'
+assert "B-PDROP-rename-out: plan contains test_reify_audit_pdrop.sh (a structure moved out of the census stales its ledger rows)" \
+    plan_has "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-scanner: PDROP's own sources and its matrix .py -> PDROP leaf emitted; another reify-audit source -> none ---"
+plan_for_branch "$FIX_B" crates/reify-audit/src/pdrop/pdrop_probe.rs
+assert "B-PDROP-scanner: crates/reify-audit/src/pdrop/*.rs (the scanner) -> plan contains test_reify_audit_pdrop.sh" \
+    plan_has "$_PDROP_LEAF"
+plan_for_branch "$FIX_B" crates/reify-audit/src/bin/pdrop-baseline-gen.rs
+assert "B-PDROP-scanner: crates/reify-audit/src/bin/pdrop-baseline-gen.rs (the ledger writer) -> plan contains test_reify_audit_pdrop.sh" \
+    plan_has "$_PDROP_LEAF"
+plan_for_branch "$FIX_B" tests/infra/test_reify_audit_pdrop.py
+assert "B-PDROP-scanner: tests/infra/test_reify_audit_pdrop.py (the matrix, through the infra map) -> plan contains test_reify_audit_pdrop.sh" \
+    plan_has "$_PDROP_LEAF"
+plan_for_branch "$FIX_B" crates/reify-audit/src/pdiag_probe.rs
+assert "B-PDROP-scanner/control: crates/reify-audit/src/pdiag_probe.rs (not a PDROP source) -> plan LACKS test_reify_audit_pdrop.sh" \
+    plan_lacks "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-neg: a test path in a declaring crate, docs-only -> NO PDROP leaf ---"
+plan_for_branch "$FIX_B" crates/reify-eval/tests/pdrop_probe.rs
+assert "B-PDROP-neg/tests: crates/reify-eval/tests/*.rs -> plan LACKS test_reify_audit_pdrop.sh" \
+    plan_lacks "$_PDROP_LEAF"
+plan_for_branch "$FIX_B" docs/note.md
+assert "B-PDROP-neg/docs: docs-only branch -> plan LACKS test_reify_audit_pdrop.sh" \
+    plan_lacks "$_PDROP_LEAF"
+
+echo ""
+echo "--- Scenario B-PDROP-staged: a staged stdlib .ri -> NO PDROP leaf (the selector is branch-scope only) ---"
+plan_for "$FIX" staged crates/reify-compiler/stdlib/pdrop_probe.ri
+assert "B-PDROP-staged: plan LACKS test_reify_audit_pdrop.sh" \
+    plan_lacks "$_PDROP_LEAF"
+
+# ---------------------------------------------------------------------------
+# Scenario B-PDROP-merge / B-PDROP-all: no SELECTIVE PDROP leaf under the merge
+# role or --scope all — run_all.sh runs the file wholesale there (exactly-once,
+# INV-5). Same two-guard reasoning as B-PDIAG-merge.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- Scenario B-PDROP-merge / B-PDROP-all: stdlib .ri add under DF_VERIFY_ROLE=merge, and under --scope all -> no selective PDROP leaf ---"
+git -C "$FIX_B" checkout -q -b task-branch
+mkdir -p "$FIX_B/crates/reify-compiler/stdlib"
+printf 'x\n' > "$FIX_B/crates/reify-compiler/stdlib/pdrop_merge_probe.ri"
+git -C "$FIX_B" add crates/reify-compiler/stdlib/pdrop_merge_probe.ri
+git -C "$FIX_B" commit -q -m "task changes"
+fixture_plan "$FIX_B" "Scenario B-PDROP-merge / B-PDROP-all: _PDROP_PLAN_MERGE" _PDROP_PLAN_MERGE DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
+fixture_plan "$FIX_B" "Scenario B-PDROP-merge / B-PDROP-all: _PDROP_PLAN_ALL" _PDROP_PLAN_ALL bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan
+fixture_plan "$FIX_B" "Scenario B-PDROP-merge / B-PDROP-all: PLAN_OUT" PLAN_OUT bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
+git -C "$FIX_B" checkout -q main
+git -C "$FIX_B" branch -q -D task-branch
+rm -f "$FIX_B/crates/reify-compiler/stdlib/pdrop_merge_probe.ri"
+assert "B-PDROP-merge-vacuity: the SAME branch under plain --scope branch DOES emit the PDROP leaf" \
+    plan_has "$_PDROP_LEAF"
+assert "B-PDROP-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full scope)" \
+    plan_header_fields_are "$_PDROP_PLAN_MERGE" plan scope all
+assert "B-PDROP-merge: selective PDROP leaf ABSENT (run_all.sh owns it wholesale at the merge tier)" \
+    refute plan_match "$_PDROP_PLAN_MERGE" "$_PDROP_LEAF"
+assert "B-PDROP-all: selective PDROP leaf ABSENT under --scope all" \
+    refute plan_match "$_PDROP_PLAN_ALL" "$_PDROP_LEAF"
 
 # ===========================================================================
 # DEL-* scenarios (task 5140): scope classification must be deletion-aware.

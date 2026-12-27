@@ -120,8 +120,8 @@ dep-info step, and no cargo step but the reify-audit pre-build below. It runs:
 - the mapped rows of `scripts/verify-pipeline-infra-tests.txt`;
 - `STAGED_WHOLE_TREE_LEAVES`;
 - the PTODO leaf with `REIFY_PTODO_RATCHET_REQUIRED=1`;
-- the pdiag and pdoccover branch ratchets, the harness-layout trigger and the
-  lock-charter selector.
+- the pdiag, pdoccover and pdrop branch ratchets, the harness-layout trigger
+  and the lock-charter selector.
 
 For a delta holding a `.rs` path it also runs every Rust-comment reader in
 `scripts/reify_verify/selection.py`: the `RUST_COMMENT_LEAVES` (PTODO,

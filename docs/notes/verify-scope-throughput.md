@@ -47,8 +47,8 @@ below and replacing the counts; then re-run the test to confirm it passes.
 | shape | all | branch |
 |-------|-----|--------|
 | docs-only  | 29 |  0 |
-| reify-doc  | 29 | 26 |
-| reify-eval | 29 | 26 |
+| reify-doc  | 29 | 27 |
+| reify-eval | 29 | 27 |
 | gui-only   | 29 |  3 |
 <!-- THROUGHPUT-COUNTS:END -->
 
@@ -362,6 +362,20 @@ landed beside it, its failing run reported exactly `note(22) == live(23)` for
 those six cells and nothing else; the two bumps are independent, so the cells
 sum, and on the combined tree it reports `note(29) == live(29)` and
 `note(26) == live(26)`, 54 passed, 0 failed._
+
+_Counts bumped 2026-12-27 (task 13055): `scripts/reify_verify/selection.py`
+selects `tests/infra/test_reify_audit_pdrop.sh` as a selective-infra leaf under
+`scope=branch` whenever the merge-base diff touches a PDROP input. One such input
+is a production `.rs` under `crates/<crate>/src/` outside reify-audit and the
+test paths (`declaration_scope.rs::in_scope`). Shapes (b) and (c) change
+`crates/<c>/src/lib.rs`, which is one, so their `scope=branch` cells move
+26 → 27 on top of task 12900's bump below. `scope=all` is unchanged (the selector is branch-only; run_all.sh owns
+the file there), and so are docs-only (0) and gui-only (3), which touch no PDROP
+input. Re-measured with `tests/infra/test_verify_throughput.sh`, whose failing
+run reported exactly `note(25) == live(26)` for those two cells and nothing
+else before task 12900's bump landed beside it; the two bumps are independent,
+so the cells sum, and on the combined tree it reports `note(27) == live(27)`
+for those two cells, 54 passed, 0 failed._
 
 ## Heavy-Work Narrowed Markers
 
