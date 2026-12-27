@@ -253,25 +253,31 @@ fn partially_determined_and_undetermined_combine_constrained_and_determined() {
     );
 }
 
-/// A `let` bound to `present(...)` is a `Bool`, so a constraint reading it
-/// under `and` has a verdict: satisfied where its other operand holds,
-/// violated where it does not.
+/// A `let` bound to `present(...)` is a `Bool` that reads the sub's presence,
+/// so a constraint reading it under `and` has a verdict: satisfied where the
+/// sub is present and the other operand holds, violated where either fails.
 #[test]
 fn a_let_bound_to_present_stands_under_and() {
-    let source = |u: &str| {
+    let source = |on: bool, u: &str| {
         format!(
             "structure def Fan {{ param w : Length = 3mm }}\n\
-             structure def A {{ param on : Bool = true  param u : Length = {u}  \
+             structure def A {{ param on : Bool = {on}  param u : Length = {u}  \
              sub fan : Fan where on  let pf = present(self.fan)  \
              constraint u >= 2mm  constraint pf and u <= 9mm }}\n"
         )
     };
+    let verdict = |answer| [HostAnswer::Verdict(answer)];
     assert_eq!(
-        answers(&source("5mm"), &["A/constraint[1]"]),
-        [HostAnswer::Verdict(VerdictAnswer::Satisfied)]
+        answers(&source(true, "5mm"), &["A/constraint[1]"]),
+        verdict(VerdictAnswer::Satisfied)
     );
     assert_eq!(
-        answers(&source("10mm"), &["A/constraint[1]"]),
-        [HostAnswer::Verdict(VerdictAnswer::Violated)]
+        answers(&source(true, "10mm"), &["A/constraint[1]"]),
+        verdict(VerdictAnswer::Violated)
+    );
+    assert_eq!(
+        answers(&source(false, "5mm"), &["A/constraint[1]"]),
+        verdict(VerdictAnswer::Violated),
+        "the sub is absent, so `pf` is false although `u <= 9mm` holds"
     );
 }
