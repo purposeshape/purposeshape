@@ -85,3 +85,7 @@ Task #9303 (S19 υ, `docs/prds/v0_6/run-all-runner-infra-harness.md`) retires `t
 Task #9303 has landed (merge fd69a52949) and `tests/infra/run-all-classification.manifest` is deleted, so the check below now names only the member and asserts only its bucket line. This supersedes the 2026-12-25 shape above (three writes: task metadata, the `.yaml` sidecar, this note; task #12994):
 
 - `new-drift-test-registered` (#5279; its task metadata carries no delivered_checks, so only the sidecar and this note change): paths now `tests/infra/test_verify_release_delta_skip.sh`; pattern now `^# run-all-bucket: (pool|intra-run-serial|host-exclusive)$`.
+
+## Amendment 2026-12-27 — rider 3's backstop is no longer the sweep
+
+Leaf ζ's rows above are the 2026-07-19 decompose record and stay as written. The main-tip sweep they bind to was removed by dark-factory task 12492, and the accepted backstops are now the three in `merge-gate-riders.md` §5.4 (esc-13097-1): the next release-sensitive merge, dark-factory's review checkpoint, and the narrow merge gate's esc-11729-3 list. No `delivered_check` changes (task #13132).
