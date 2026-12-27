@@ -22,6 +22,7 @@ mod cli_eval_index_out_of_range;
 mod cli_eval_joint_direction_axis;
 mod cli_eval_joint_position_enum;
 mod cli_eval_local_variant_shadow;
+mod cli_eval_param_not_applicable;
 mod cli_eval_param_not_honored;
 mod cli_eval_pattern_primitive_direction_forms;
 mod cli_eval_pressure_load_decode;

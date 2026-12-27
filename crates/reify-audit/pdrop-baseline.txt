@@ -21,7 +21,6 @@
 # `trampoline-undeclared` from `reify-audit --pattern PDROP`.
 dynamics::inverse_dynamics
 modal::displacement_at
-modal::mechanism_modal
 modal::transient_response
 solver::buckling
 trajectory::input_shape

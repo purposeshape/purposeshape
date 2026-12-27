@@ -526,7 +526,9 @@ structure def ModalOptions {
     // follow-up the prior 10% P1 floor deferred). `ElementOrder` is the shared
     // `std.solver.elastic` enum, imported here (task 4108);
     // declared exactly like `ElasticOptions.element_order` (solver_elastic.ri),
-    // same default.
+    // same default. It has no meaning on `mechanism_modal_analysis`'s lumped
+    // model, which has no finite elements: there, setting it off its default
+    // warns `W_PARAM_NOT_APPLICABLE`.
     param element_order : ElementOrder = ElementOrder.P1
 
     // A non-positive `n_modes` requests zero eigenmodes — a degenerate solve.
@@ -1032,19 +1034,28 @@ pub fn modal_analysis(
 //   `mechanism : Mechanism`   — the flexure-jointed kinematic assembly; each
 //                               spanning-tree body must carry a MassProperties
 //                               solid (via `point_mass`/`mass_properties`).
-//   `options : ModalOptions`  — the same ModalOptions declared in this module
-//                               (n_modes, tol, max_iters, shift_frequency,
-//                               damping, boundary_conditions).
-//                               For a lumped generalized-coordinate model the
-//                               BCs and reference_direction fields are unused
-//                               (no 3D FEA mesh), so
+//   `options : ModalOptions`  — the same ModalOptions declared in this module,
+//                               accepted for API consistency. Which params
+//                               the lumped path honors is stated once, with
+//                               each reason, by MECHANISM_MODAL_HONORED_SET in
+//                               crates/reify-eval/src/compute_targets/stdlib_inputs/eigen_options.rs:
+//                               - `n_modes` truncates the full lumped
+//                                 spectrum;
+//                               - `damping` is honored (Rayleigh, below);
+//                               - `element_order`, `tol`, `max_iters`,
+//                                 `boundary_conditions` and
+//                                 `reference_direction` have no effect on the
+//                                 lumped model, and setting any of them off
+//                                 its declared default warns
+//                                 `W_PARAM_NOT_APPLICABLE`.
+//                                 `boundary_conditions` and
+//                                 `reference_direction` declare no default, so
+//                                 they warn on presence until #7874 declares
+//                                 their defaults;
+//                               - a non-zero `shift_frequency` is refused as
+//                                 `E_PARAM_NOT_HONORED` (owner #7263).
 //                               `ModalResult.boundary_conditions` is `undef`,
-//                               not an echo of the caller's list. The same
-//                               ModalOptions type is accepted for API
-//                               consistency. A non-zero shift_frequency is not
-//                               yet honored here: it warns
-//                               `W_ModalOptionUnsupported` and the solve
-//                               returns the lowest modes (owner #7263).
+//                               not an echo of the caller's list.
 //
 // Return type: `ModalResult` — same 6-field structure as `modal_analysis`;
 // modes are ordered ascending by frequency.  Each Mode carries `.frequency`

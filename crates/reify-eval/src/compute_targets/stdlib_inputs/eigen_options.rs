@@ -4,11 +4,12 @@
 //! - [`ModalOptions`]: what `modal_analysis`, the FEA free-vibration solve,
 //!   reads: all eight params, every one honored by
 //!   [`FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET`];
-//! - [`MechanismModalOptions`]: what the mechanism modal solve reads:
-//!   `n_modes`, `shift_frequency` and `damping`;
+//! - [`MechanismModalOptions`]: what the mechanism modal solve applies:
+//!   `n_modes` and `damping`. `shift_frequency` is read only to refuse an
+//!   absent, malformed or unresolved one. Beside it,
+//!   [`MECHANISM_MODAL_HONORED_SET`] is the one statement of which params
+//!   `modal::mechanism_modal` honors, ignores or cannot apply;
 //! - [`BucklingOptions`]: what `solver::buckling` reads: all seven params.
-//!
-//! #7084 attaches its mechanism_modal declaration here.
 //!
 //! Every field declared with a default is read as declared, and none falls
 //! back to a value restated from the `.ri`: an absent one is `Missing`.
@@ -29,7 +30,7 @@
 //! / row B6): every other position, the options value included, is
 //! `Unresolved` on `Undef`, so a trampoline fails quietly through `into_failed`.
 
-use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 use reify_solver_elastic::ElementOrder;
 use reify_stdlib::modal::free_vibration::frequency_hz_to_eigenvalue;
@@ -119,11 +120,10 @@ pub(crate) const FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET: HonoredSetDeclaration
     not_applicable: &[],
 };
 
-/// The `ModalOptions` params the mechanism modal solve reads.
+/// The `ModalOptions` params the mechanism modal solve applies.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MechanismModalOptions {
     pub(crate) n_modes: usize,
-    pub(crate) shift_frequency_hz: f64,
     pub(crate) damping: DampingKind,
     /// The `damping` field as given, which `ModalResult.damping` echoes.
     pub(crate) damping_echo: Value,
@@ -133,15 +133,42 @@ impl DecodeStdlibInput for MechanismModalOptions {
     const STRUCTURE: &'static str = MODAL;
 
     fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        // The solve does not apply the shift. This read fails an unresolved
+        // one, which `check_honored_set` would pass as no departure.
+        shift_frequency(data)?;
         let Damping { kind, echo } = damping(data)?;
         Ok(MechanismModalOptions {
             n_modes: positive_count(data, MODAL, "n_modes")?,
-            shift_frequency_hz: shift_frequency(data)?.hz,
             damping: kind,
             damping_echo: echo,
         })
     }
 }
+
+/// INV-PD-1's C1 declaration for `modal::mechanism_modal`, the lumped
+/// `mechanism_modal_analysis` solve. `n_modes` is honored as a truncation of
+/// the full lumped spectrum, which is always solved whole, not as a solve
+/// input. It lives beside the decoder because a param's name is spelled only
+/// in `stdlib_inputs` (`tests/infra/test_trampoline_decode_ratchet.py`).
+#[rustfmt::skip]
+pub(crate) const MECHANISM_MODAL_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "modal::mechanism_modal",
+    structure: "ModalOptions",
+    honored: &[
+        "n_modes",
+        "damping",
+    ],
+    ignored: &[
+        IgnoredParam { param: "shift_frequency", owner: 7263 },
+    ],
+    not_applicable: &[
+        InapplicableParam { param: "tol", reason: "the lumped mechanism_modal_analysis eigenproblem is solved by the dense direct eigensolver, which has no convergence tolerance" },
+        InapplicableParam { param: "max_iters", reason: "the lumped mechanism_modal_analysis eigenproblem is solved by the dense direct eigensolver, which has no iteration budget" },
+        InapplicableParam { param: "element_order", reason: "the lumped mechanism_modal_analysis model has one scalar generalized DOF per body and no finite elements" },
+        InapplicableParam { param: "boundary_conditions", reason: "the joint tree, not a Support list, constrains the lumped mechanism_modal_analysis model" },
+        InapplicableParam { param: "reference_direction", reason: "the lumped mechanism_modal_analysis DOFs carry no spatial direction to project a participation mass onto" },
+    ],
+};
 
 /// The buckling eigensolve strategy `BucklingOptions.mode` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,7 +450,7 @@ mod tests {
     };
     use super::{
         BucklingMode, BucklingOptions, DampingKind, FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET,
-        MechanismModalOptions, ModalOptions,
+        MECHANISM_MODAL_HONORED_SET, MechanismModalOptions, ModalOptions,
     };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
@@ -560,10 +587,7 @@ mod tests {
         assert_eq!(decoded.element_order, ElementOrder::P2);
 
         let mechanism = MechanismModalOptions::decode(&options).expect("decodes");
-        assert_eq!(
-            (mechanism.n_modes, mechanism.shift_frequency_hz),
-            (7, 100.0)
-        );
+        assert_eq!(mechanism.n_modes, 7);
     }
 
     #[test]
@@ -825,6 +849,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolved_shift_frequency_is_unresolved_for_both_modal_solves() {
+        let options = modal_with("shift_frequency", Value::Undef);
+        for decoded in [
+            ModalOptions::decode(&options).map(|_| ()),
+            MechanismModalOptions::decode(&options).map(|_| ()),
+        ] {
+            assert_eq!(
+                decoded,
+                Err(at(MODAL, "shift_frequency", DecodeFailure::Unresolved))
+            );
+        }
+    }
+
+    #[test]
     fn a_shift_frequency_whose_eigenvalue_is_not_finite_is_a_wrong_shape() {
         for f in [1e200, f64::INFINITY, f64::NAN] {
             assert_wrong_shape_at(
@@ -1044,7 +1082,7 @@ mod tests {
         assert_partitions_its_structure(&FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET);
     }
 
-    /// PRD C1 invariant 3's free-vibration half (#7084 lands mechanism_modal's):
+    /// PRD C1 invariant 3's free-vibration half (mechanism_modal's is block (h)):
     /// `element_order` and `shift_frequency` are declared honored, so setting
     /// them (a P2, shifted solve) draws no INV-PD-1 diagnostic. What this
     /// pins is the classification: it reds if either param moves to `ignored`
@@ -1063,5 +1101,45 @@ mod tests {
         let warnings =
             check_honored_set(&options, &FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // ── (h) the mechanism_modal C1 declaration ──────────────────────────────
+
+    #[test]
+    fn the_mechanism_modal_declaration_partitions_modal_options() {
+        assert_partitions_its_structure(&MECHANISM_MODAL_HONORED_SET);
+    }
+
+    /// A param moved between sets still partitions, so the dispositions are
+    /// pinned here.
+    #[test]
+    fn the_mechanism_modal_declaration_names_its_trampoline_and_owners() {
+        let decl = &MECHANISM_MODAL_HONORED_SET;
+        assert_eq!(
+            (decl.trampoline, decl.structure),
+            ("modal::mechanism_modal", MODAL)
+        );
+        assert_eq!(decl.honored, ["n_modes", "damping"]);
+        let ignored: Vec<_> = decl
+            .ignored
+            .iter()
+            .map(|ignored| (ignored.param, ignored.owner))
+            .collect();
+        assert_eq!(ignored, [("shift_frequency", 7263)]);
+        let mut not_applicable: Vec<_> = decl.not_applicable.iter().map(|na| na.param).collect();
+        not_applicable.sort_unstable();
+        assert_eq!(
+            not_applicable,
+            [
+                "boundary_conditions",
+                "element_order",
+                "max_iters",
+                "reference_direction",
+                "tol",
+            ]
+        );
+        for na in decl.not_applicable {
+            assert!(!na.reason.trim().is_empty(), "{} needs a reason", na.param);
+        }
     }
 }

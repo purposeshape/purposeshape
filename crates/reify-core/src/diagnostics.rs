@@ -478,8 +478,6 @@ pub enum DiagnosticCode {
     ObjectiveInheritAmbiguous,
     /// Warning: a declared buckling option is not honored by the solver.
     BucklingOptionUnsupported,
-    /// Warning: a declared modal option is not honored by the lumped modal analysis.
-    ModalOptionUnsupported,
     /// Warning: the eigensolve returns fewer modes than requested or unverified pairs.
     ModalConvergence,
     /// Warning: a modal solve finds a near-zero rigid-body mode.
