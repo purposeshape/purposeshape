@@ -358,22 +358,12 @@ fn revolute_fixture_carries_rotational_limit_dimensions() {
     );
 }
 
-// ── The silent-Undef dispatch gap ──────────────────────────────────────────────
+// ── input_shape over both joint kinds ──────────────────────────────────────────
 
-/// `input_shape(profile, shaper)` must return a real shaped `Profile` for
-/// BOTH joint kinds — never `Value::Undef`.
-///
-/// This is the half that is genuinely RED before the dispatch is widened. The
-/// eval-side shaper arm is a raw string equality on `type_name`
-/// (`input_shape.rs` and `trampoline.rs`), so a `RevoluteTOTSShaper` falls
-/// through to `build_train_for_shaper` — which knows only ZV/ZVD/EI/Cascaded —
-/// gets `None`, and yields `Value::Undef` with exit 0 and ZERO diagnostics.
-///
-/// That silent-Undef trap is documented in-tree at
-/// `examples/trajectory/printer_print_envelope.ri`, and it is precisely why
-/// the dispatch must be widened in the SAME change that introduces the type:
-/// shipping the surface without it would ship something that looks green from
-/// every angle except the value it produces.
+/// `input_shape(profile, shaper)` returns a real shaped `Profile` for BOTH
+/// joint kinds — never `Value::Undef`. Both structures are parsed by
+/// `reify_stdlib::Shaper::from_value`, which reads each limit in that kind's
+/// own dimension.
 #[test]
 fn input_shape_returns_a_profile_for_both_joint_kinds() {
     for (snippet, structure, what) in [
@@ -385,9 +375,7 @@ fn input_shape_returns_a_profile_for_both_joint_kinds() {
         assert_eq!(
             shaped.type_name, "PiecewisePolynomialProfile",
             "input_shape(profile, {what}) should return a shaped \
-             PiecewisePolynomialProfile, not Value::Undef (task 6096) — an Undef \
-             here means the eval-side shaper dispatch does not recognise \
-             {what} and fell through to build_train_for_shaper"
+             PiecewisePolynomialProfile"
         );
     }
 }

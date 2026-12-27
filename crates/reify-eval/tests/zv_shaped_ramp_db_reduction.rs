@@ -26,8 +26,8 @@
 //!
 //! CRITICAL: `register_compute_fns` MUST be called before any dispatch.
 //!   `make_simple_engine` does NOT auto-register compute fns (design-decision-10).
-//!   Without registration, both trampolines body-inline to echo/empty-track and
-//!   the dB ratio is meaningless.
+//!   Without registration, `simulate_trajectory` body-inlines to an empty track
+//!   and the dB ratio is meaningless.
 //!
 //! Mode shape: `[[1.0]]`, a one-entry joint participation. The simulator
 //! requires exactly one participation entry per mechanism DOF and refuses any
@@ -295,8 +295,8 @@ fn register_compute_fns_installs_trajectory_trampolines() {
 ///
 /// CRITICAL: uses `register_compute_fns` (not the raw trampolines) to exercise
 /// the production registration path. `make_simple_engine` does NOT auto-register
-/// (design-decision-10), so without this call the dispatches body-inline to
-/// empty/echo, making the dB ratio meaningless.
+/// (design-decision-10), so without this call `simulate_trajectory` body-inlines
+/// to an empty track, making the dB ratio meaningless.
 ///
 /// RED until step-30 ensures the full wiring is correct (input_shape genuinely
 /// shapes and simulate_trajectory correctly marshals the single mode + minimal

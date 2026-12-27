@@ -5,24 +5,28 @@
 
 use reify_ir::Value;
 
+mod fault;
 mod gcode_import;
 // `pub` so `reify-eval/src/trajectory_ops.rs` can reach the impulse-shaper API
 // (ImpulseTrain + residual_vibration) for the engine-side band-sweep robustness
 // metric — re-exported at the crate root in `lib.rs` (task ζ, prereq-1).
 pub mod impulse_shaper;
-// `pub(crate)` (not private) so the crate-root re-export
-// `pub use trajectory::input_shape::build_train_for_shaper;` in `lib.rs` can
-// name the `input_shape` path segment (task ζ, prereq-1).
+// `pub(crate)` (not private) so the crate-root re-exports in `lib.rs` can name
+// the `input_shape` path segment for the `input_shape` composer and the
+// shaper readers `reify-eval/src/trajectory_ops.rs` consumes.
 pub(crate) mod input_shape;
 mod marshal;
 mod sampling;
+// `pub(crate)` so the crate-root re-export of `Shaper` / `ShaperError` in
+// `lib.rs` can name the `shaper` path segment.
+pub(crate) mod shaper;
 mod simulate;
 mod spline;
 #[cfg(test)]
 mod test_support;
 mod tots;
 // `pub(crate)` so the crate-root re-exports in `lib.rs` can name the
-// `trampoline` path segment for the cache keys + `*_value` composers that
+// `trampoline` path segment for the cache keys + `simulate_trajectory_value` that
 // `reify-eval/src/trajectory_ops.rs` consumes (task π, prereq-1). Mirrors the
 // `input_shape` visibility above and `dynamics::trampoline`.
 pub(crate) mod trampoline;
@@ -52,16 +56,9 @@ pub(crate) mod trampoline;
 /// `input_shape` (task ζ, extended by task λ) follows the identical delegate
 /// pattern: the stdlib `.ri` `input_shape` declaration delegates to the undeclared
 /// `input_shape_apply` name, so both route here to
-/// [`input_shape::eval_input_shape`]. The dispatcher first checks for a
-/// TOTS-family shaper (λ arm) — membership decided by
-/// [`tots::tots_kind`], the single source of truth, one entry per joint
-/// kind — and runs the real SQP loop (`input_shape::run_tots` →
-/// [`tots::solve_tots`]) over a θ-deferred canonical stand-in model, echoing
-/// the input profile's data on success (see `input_shape::eval_input_shape`
-/// for the deferral); only then falls through to the impulse-train arms
-/// (ZV/ZVD/EI/Cascaded, ζ). Returns `Value::Undef` on bad args / a refused
-/// field / infeasible TOTS / unrecognised shaper. See
-/// [`input_shape::eval_input_shape`] for the full argument contract.
+/// [`input_shape::eval_input_shape`]. That is the composer the registered
+/// ComputeNode also runs ([`input_shape::input_shape_value`]), so the call means
+/// the same with and without compute trampolines.
 ///
 /// `evaluate_profile` / `evaluate_profile_dot` / `evaluate_profile_ddot` /
 /// `profile_duration` (task 4539, β residue) are fully wired to the spline
@@ -150,8 +147,8 @@ pub(crate) mod test_polynomials {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{instance, natural_cubic_profile_from, read_waypoints, zv_shaper};
     use crate::eval_builtin;
-    use reify_core::DimensionVector;
     use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
     /// Build a 100-line Marlin g-code fixture: 100 contiguous `G1` moves with
@@ -217,144 +214,67 @@ mod tests {
         assert!(eval_builtin("gcode_import", &[src.clone(), Value::Int(7)]).is_undef());
     }
 
-    // ── ζ step-5: input_shape eval-boundary (registrar) ──────────────────────
+    // ── input_shape at the eval boundary ─────────────────────────────────────
 
-    /// Build a `PiecewisePolynomialProfile` `Value::StructureInstance` as the
-    /// eval path receives it (mechanism / waypoints / boundary / spline_kind
-    /// fields per trajectory.ri). `boundary` is a `NaturalSpline` instance and
-    /// `spline_kind` a `SplineKind::CubicSpline` enum so the echo assertions can
-    /// confirm they survive the shaping.
-    fn sample_profile() -> Value {
-        let boundary = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "NaturalSpline".to_string(),
-            version: 0,
-            fields: PersistentMap::default(),
-        }));
-        let fields: PersistentMap<String, Value> = [
-            ("mechanism".to_string(), Value::Real(0.0)),
-            ("waypoints".to_string(), Value::List(Vec::new())),
-            ("boundary".to_string(), boundary),
-            (
-                "spline_kind".to_string(),
-                Value::Enum {
-                    type_name: "SplineKind".to_string(),
-                    variant: "CubicSpline".to_string(),
-                    payload: vec![],
-                },
-            ),
-        ]
-        .into_iter()
-        .collect();
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(7),
-            type_name: "PiecewisePolynomialProfile".to_string(),
-            version: 1,
-            fields,
-        }))
-    }
-
-    /// Build a `ZVShaper(10Hz, ζ=0)` `Value::StructureInstance` as the eval path
-    /// receives it (target_frequency a Frequency scalar; damping_ratio a Real).
-    fn zv_shaper_value() -> Value {
-        let fields: PersistentMap<String, Value> = [
-            (
-                "target_frequency".to_string(),
-                Value::Scalar {
-                    si_value: 10.0,
-                    dimension: DimensionVector::FREQUENCY,
-                },
-            ),
-            ("damping_ratio".to_string(), Value::Real(0.0)),
-        ]
-        .into_iter()
-        .collect();
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "ZVShaper".to_string(),
-            version: 0,
-            fields,
-        }))
-    }
-
-    /// `input_shape(profile, ZVShaper)` and the `input_shape_apply` delegate
-    /// both return a `Value::StructureInstance` typed `PiecewisePolynomialProfile`
-    /// that echoes the input profile's mechanism / boundary / spline_kind. (Both
-    /// names route to the single `eval_input_shape` impl, so the direct
-    /// `eval_builtin` boundary test pins both.)
+    /// `input_shape` and the `input_shape_apply` delegate its `.ri` body calls
+    /// both shape the command: a ZV shaper re-samples the unit ramp over a grid
+    /// that outlasts it by the shaper delay (half a 10 Hz period), and every
+    /// other field of the profile is the caller's.
     #[test]
-    fn input_shape_zv_echoes_profile_structure() {
-        let profile = sample_profile();
-        let shaper = zv_shaper_value();
+    fn input_shape_zv_shapes_the_command_under_both_names() {
+        let profile = natural_cubic_profile_from(0.0, [0.0, 0.5, 1.0]);
+        let shaper = zv_shaper(10.0, 0.0);
+        let Value::StructureInstance(input) = &profile else {
+            panic!("a profile fixture is an instance, got {profile:?}");
+        };
 
         for name in ["input_shape", "input_shape_apply"] {
             let result = eval_builtin(name, &[profile.clone(), shaper.clone()]);
-            let Value::StructureInstance(data) = result else {
-                panic!("{name} should return a Value::StructureInstance, got {result:?}");
-            };
-            assert_eq!(
-                data.type_name, "PiecewisePolynomialProfile",
-                "{name} should echo the profile's type_name"
-            );
+            let shaped = read_waypoints(&result);
+            let (last_t, last_q) = shaped.last().expect("a shaped profile has waypoints");
+            assert!((last_t - 1.05).abs() < 1e-9, "{name}: ends at {last_t} s");
+            assert!((last_q[0] - 1.0).abs() < 1e-9, "{name}: ends at {last_q:?}");
 
-            // mechanism echoed verbatim.
-            assert_eq!(
-                data.fields.get(&"mechanism".to_string()),
-                Some(&Value::Real(0.0)),
-                "{name} should echo the profile's mechanism field"
-            );
-            // boundary StructureInstance echoed (NaturalSpline).
-            match data.fields.get(&"boundary".to_string()) {
-                Some(Value::StructureInstance(b)) => assert_eq!(
-                    b.type_name, "NaturalSpline",
-                    "{name} should echo the boundary NaturalSpline"
-                ),
-                other => panic!("{name} should echo boundary as NaturalSpline, got {other:?}"),
-            }
-            // spline_kind enum echoed (CubicSpline).
-            match data.fields.get(&"spline_kind".to_string()) {
-                Some(Value::Enum { type_name, variant, .. }) => {
-                    assert_eq!(type_name, "SplineKind", "{name} spline_kind enum type");
-                    assert_eq!(variant, "CubicSpline", "{name} spline_kind variant");
-                }
-                other => panic!("{name} should echo spline_kind CubicSpline, got {other:?}"),
+            let Value::StructureInstance(data) = &result else {
+                panic!("{name}: expected a profile instance, got {result:?}");
+            };
+            assert_eq!(data.type_name, input.type_name, "{name}");
+            for field in ["mechanism", "boundary", "spline_kind"] {
+                assert_eq!(
+                    data.fields.get(field),
+                    input.fields.get(field),
+                    "{name}: {field} is the caller's"
+                );
             }
         }
     }
 
     /// Bad args → `Value::Undef` (the stdlib convention, mirroring
     /// `gcode_import_bad_args_return_undef`): wrong arity (0/1/3), a
-    /// non-`StructureInstance` profile or shaper, or a shaper whose `type_name`
-    /// is not a recognised shaper (so `build_train_for_shaper` returns `None`).
+    /// non-`StructureInstance` profile or shaper, or an instance of a structure
+    /// that is not a shaper. The profile is one the ZV shaper shapes, so each
+    /// case is `Undef` for its own reason.
     #[test]
     fn input_shape_bad_args_return_undef() {
-        let profile = sample_profile();
-        let shaper = zv_shaper_value();
+        let profile = natural_cubic_profile_from(0.0, [0.0, 0.5, 1.0]);
+        let shaper = zv_shaper(10.0, 0.0);
+        let foo = instance("FooShaper", vec![]);
 
-        // Wrong arity: 0, 1, and 3 args.
-        assert!(eval_builtin("input_shape", &[]).is_undef());
-        assert!(eval_builtin("input_shape", std::slice::from_ref(&profile)).is_undef());
-        assert!(
-            eval_builtin(
-                "input_shape",
-                &[profile.clone(), shaper.clone(), Value::Int(0)]
-            )
-            .is_undef()
-        );
-
-        // Non-StructureInstance profile.
-        assert!(eval_builtin("input_shape", &[Value::Int(5), shaper.clone()]).is_undef());
-
-        // Non-StructureInstance shaper.
-        assert!(eval_builtin("input_shape", &[profile.clone(), Value::Int(7)]).is_undef());
-
-        // Unknown shaper type_name → build_train_for_shaper returns None → Undef.
-        let bogus_shaper = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(0),
-            type_name: "FooShaper".to_string(),
-            version: 0,
-            fields: PersistentMap::default(),
-        }));
-        assert!(eval_builtin("input_shape", &[profile.clone(), bogus_shaper]).is_undef());
+        for (what, args) in [
+            ("no args", vec![]),
+            ("one arg", vec![profile.clone()]),
+            (
+                "three args",
+                vec![profile.clone(), shaper.clone(), Value::Int(0)],
+            ),
+            ("a non-instance profile", vec![Value::Int(5), shaper]),
+            (
+                "a non-instance shaper",
+                vec![profile.clone(), Value::Int(7)],
+            ),
+            ("an unknown shaper structure", vec![profile, foo]),
+        ] {
+            assert!(eval_builtin("input_shape", &args).is_undef(), "{what}");
+        }
     }
 }

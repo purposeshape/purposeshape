@@ -61,7 +61,7 @@ use reify_ir::{
     DeterminacyState, Freshness, PersistentMap, StructureInstanceData, StructureTypeId, Value,
 };
 use reify_stdlib::impulse_shaper::ImpulseTrain;
-use reify_stdlib::{build_train_for_shaper, shaper_damping_ratio};
+use reify_stdlib::{ShaperError, build_train_for_shaper, shaper_damping_ratio};
 use reify_test_support::make_simple_engine;
 
 // ── Value fixture helpers ─────────────────────────────────────────────────────
@@ -682,7 +682,8 @@ fn profile_duration(profile: &Value) -> f64 {
 /// (a) `target_frequency` is a FREQUENCY (Hz). An ANGULAR_VELOCITY value
 /// (rad·s⁻¹) used to be stripped to its SI magnitude and multiplied by 2π —
 /// a silent 6.28× mis-design. Every impulse shaper, and a shaper nested in a
-/// `CascadedShaper` behind a valid sibling, now refuses it by name.
+/// `CascadedShaper` behind a valid sibling, now refuses it by name; the nested
+/// one also says which child it is.
 #[test]
 fn impulse_shapers_refuse_an_angular_velocity_target_frequency() {
     let rad_per_s = scalar(50.0, DimensionVector::ANGULAR_VELOCITY);
@@ -706,7 +707,7 @@ fn impulse_shapers_refuse_an_angular_velocity_target_frequency() {
     assert_rejected(
         &shape(ramp_profile(), cascaded),
         &canonical_rejection(
-            "ZVShaper",
+            "CascadedShaper.shapers[1]: ZVShaper",
             "target_frequency",
             &rad_per_s,
             &frequency_spec(),
@@ -715,23 +716,29 @@ fn impulse_shapers_refuse_an_angular_velocity_target_frequency() {
 }
 
 /// (b) The floor: a 50 Hz `ZVShaper` builds exactly `ImpulseTrain::zv(2π·50,
-/// 0)`, bit for bit, and an absent `damping_ratio` still reads its declared 0.
+/// 0)`, bit for bit. Without its `damping_ratio` it builds nothing: the 0.0
+/// default is the `.ri` constructor's, never the reader's.
 #[test]
 fn a_50_hz_zv_shaper_builds_exactly_the_2pi_50_train() {
-    let expected = ImpulseTrain::zv(2.0 * PI * 50.0, 0.0).points();
-    let absent_damping = without_field(zv_shaper(50.0, 0.0), "damping_ratio");
-    for (what, shaper) in [
-        ("damping_ratio: 0", zv_shaper(50.0, 0.0)),
-        ("damping_ratio absent", absent_damping.clone()),
-    ] {
-        let train = build_train_for_shaper(&shaper)
-            .unwrap_or_else(|rejection| {
-                panic!("{what}: a 50 Hz ZVShaper is accepted, got {rejection}")
-            })
-            .unwrap_or_else(|| panic!("{what}: ZVShaper is a recognised shaper"));
-        assert_eq!(train.points(), expected, "{what}");
-    }
-    assert_eq!(shaper_damping_ratio(&absent_damping), Ok(Some(0.0)));
+    let shaper = zv_shaper(50.0, 0.0);
+    let train = build_train_for_shaper(&shaper)
+        .expect("a complete ZVShaper is accepted")
+        .expect("an impulse shaper has a train");
+    assert_eq!(
+        train.points(),
+        ImpulseTrain::zv(2.0 * PI * 50.0, 0.0).points()
+    );
+    assert_eq!(shaper_damping_ratio(&shaper), Ok(Some(0.0)));
+
+    let absent_damping = without_field(shaper, "damping_ratio");
+    let missing = ShaperError::Missing {
+        path: "ZVShaper.damping_ratio".to_string(),
+    };
+    assert_eq!(
+        build_train_for_shaper(&absent_damping).map(|train| train.map(|t| t.points())),
+        Err(missing.clone())
+    );
+    assert_eq!(shaper_damping_ratio(&absent_damping), Err(missing));
 }
 
 /// (c) The TOTS limit and solver fields are read in their declared
@@ -765,23 +772,41 @@ fn tots_shaper_refuses_wrong_dimension_limit_and_solver_fields() {
     }
 }
 
-/// (c) An omitted `max_iters` / `tol` reads its declared default (100 /
-/// 1e-6): the re-timed profile is identical to the explicit spelling's.
+/// (c) A TOTS shaper without one of its declared fields is refused by name,
+/// never solved with a number the author did not write: the `.ri` constructor
+/// fills the declared `max_iters` / `tol` defaults, so a field that is not
+/// there is a malformed value.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "heavy TOTS solve; release-only")]
-fn tots_shaper_omitted_max_iters_and_tol_read_their_declared_defaults() {
-    let explicit = shaped_profile(
-        shape(p2p_profile(5.0, 0.0, 1.0, 0.5), tots_shaper()),
-        "explicit max_iters/tol",
-    );
-    let omitted = shaped_profile(
-        shape(
+fn tots_shaper_without_a_declared_field_is_refused() {
+    for field in [
+        "velocity_limit",
+        "acceleration_limit",
+        "vibration_tolerance",
+        "max_iters",
+        "tol",
+        "modes",
+    ] {
+        let outcome = shape(
             p2p_profile(5.0, 0.0, 1.0, 0.5),
-            without_field(without_field(tots_shaper(), "max_iters"), "tol"),
-        ),
-        "omitted max_iters/tol",
-    );
-    assert_eq!(omitted.content_hash(), explicit.content_hash());
+            without_field(tots_shaper(), field),
+        );
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("{field}: expected Failed, got {outcome:?}");
+        };
+        let [error] = diagnostics.as_slice() else {
+            panic!("{field}: exactly one diagnostic expected, got {diagnostics:?}");
+        };
+        assert_eq!(error.severity, Severity::Error, "{field}");
+        assert_eq!(
+            error.code,
+            Some(DiagnosticCode::ComputeInputMalformed),
+            "{field}"
+        );
+        assert_eq!(
+            error.message,
+            format!("input_shape: TOTSShaper.{field}: missing")
+        );
+    }
 }
 
 /// (d) The force bound is the joint's `actuator_limits` entry. `force_limit`

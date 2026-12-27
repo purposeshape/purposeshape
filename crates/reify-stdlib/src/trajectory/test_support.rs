@@ -82,6 +82,61 @@ pub(super) fn pp_profile(waypoints: Vec<Value>, boundary: Value, kind: Value) ->
     )
 }
 
+/// A 1-joint natural-cubic profile through `values` at `t0 + [0, 0.5, 1]`.
+/// Dyadic knots keep the knot differences exact for any dyadic `t0`.
+pub(super) fn natural_cubic_profile_from(t0: f64, values: [f64; 3]) -> Value {
+    pp_profile(
+        vec![
+            waypoint(t0, &[values[0]], None, None),
+            waypoint(t0 + 0.5, &[values[1]], None, None),
+            waypoint(t0 + 1.0, &[values[2]], None, None),
+        ],
+        instance("NaturalSpline", vec![]),
+        spline_kind("CubicSpline"),
+    )
+}
+
+/// Read a profile `Value`'s waypoints as `(t, values)` pairs — `t` a `Scalar
+/// TIME`, `values` a `List<Real>`. Panics on any other shape: the impl must
+/// emit exactly the eval-path Waypoint encoding `value_to_multijoint_spline`
+/// reads back (so a shaped profile round-trips through the simulator).
+pub(super) fn read_waypoints(v: &Value) -> Vec<(f64, Vec<f64>)> {
+    let Value::StructureInstance(data) = v else {
+        panic!("expected a Profile StructureInstance, got {v:?}");
+    };
+    let Some(Value::List(wps)) = data.fields.get(&"waypoints".to_string()) else {
+        panic!("waypoints must be a List");
+    };
+    wps.iter()
+        .map(|wp| {
+            let Value::StructureInstance(d) = wp else {
+                panic!("waypoint must be a StructureInstance");
+            };
+            let t = match d.fields.get(&"t".to_string()) {
+                Some(Value::Scalar { si_value, dimension }) => {
+                    assert_eq!(*dimension, DimensionVector::TIME, "waypoint t carries TIME");
+                    *si_value
+                }
+                other => panic!("waypoint t must be a Scalar TIME, got {other:?}"),
+            };
+            let vals = match d.fields.get(&"values".to_string()) {
+                Some(Value::List(xs)) => xs.iter().map(as_real).collect::<Vec<f64>>(),
+                other => panic!("waypoint values must be a List, got {other:?}"),
+            };
+            (t, vals)
+        })
+        .collect()
+}
+
+/// A one-waypoint profile: recognisable, but nothing to fit or re-time.
+pub(super) fn single_waypoint_profile() -> Value {
+pp_profile(
+    vec![waypoint(0.0, &[0.0], None, None)],
+    instance("NaturalSpline", vec![]),
+    spline_kind("CubicSpline"),
+)
+}
+
 /// A per-node `Vector3` `Value::Vector([Real, Real, Real])` — the modal
 /// `Mode.shape` element shape, per `compute_targets::modal_result::build_mode`.
 fn vec3(c: [f64; 3]) -> Value {
@@ -112,6 +167,10 @@ pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
     )
 }
 
+/// Two per-node `Vector3`s, as a modal result spells a mode shape: six
+/// components, one per FE-node translation, none of them a joint DOF.
+pub(super) const TWO_NODE_SHAPE: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
 /// A `Mode` whose `shape` is the single-entry joint participation `[[p]]`
 /// that the one-DOF placeholder mechanism (`mech : Real`, one prismatic-X
 /// link) requires: one entry per mechanism DOF.
@@ -131,6 +190,119 @@ pub(super) fn one_dof_mode(freq_hz: f64, zeta: f64, participation: f64) -> Value
 /// A `ModalResult` `Value::StructureInstance` wrapping a `modes` list.
 pub(super) fn modal_result(modes: Vec<Value>) -> Value {
     instance("ModalResult", vec![("modes".to_string(), Value::List(modes))])
+}
+
+/// `instance` with field `key` set to `value` (inserted or replaced).
+pub(super) fn with_field(instance: Value, key: &str, value: Value) -> Value {
+    let Value::StructureInstance(mut data) = instance else {
+        panic!("with_field: {key} must be set on a StructureInstance");
+    };
+    data.fields.insert(key.to_string(), value);
+    Value::StructureInstance(data)
+}
+
+/// `instance` with field `key` removed.
+pub(super) fn without_field(instance: Value, key: &str) -> Value {
+    let Value::StructureInstance(mut data) = instance else {
+        panic!("without_field: {key} must be removed from a StructureInstance");
+    };
+    data.fields.remove(&key.to_string());
+    Value::StructureInstance(data)
+}
+
+/// An impulse shaper of structure `type_name` at `hz` Hz and damping ratio
+/// `zeta`: every field `ZVShaper` and `ZVDShaper` declare, as their `.ri`
+/// constructors fill them (`EIShaper` also declares `vibration_tolerance`).
+pub(super) fn impulse_shaper(type_name: &str, hz: f64, zeta: f64) -> Value {
+    instance(
+        type_name,
+        vec![
+            (
+                "target_frequency".to_string(),
+                Value::Scalar {
+                    si_value: hz,
+                    dimension: DimensionVector::FREQUENCY,
+                },
+            ),
+            ("damping_ratio".to_string(), Value::Real(zeta)),
+        ],
+    )
+}
+
+/// `ZVShaper(hz, zeta)`.
+pub(super) fn zv_shaper(hz: f64, zeta: f64) -> Value {
+    impulse_shaper("ZVShaper", hz, zeta)
+}
+
+/// `CascadedShaper(shapers)`.
+pub(super) fn cascaded_shaper(shapers: Vec<Value>) -> Value {
+    instance(
+        "CascadedShaper",
+        vec![("shapers".to_string(), Value::List(shapers))],
+    )
+}
+
+/// A TOTS-family shaper with every field its declaration has: the two
+/// kinematic limits, one non-binding 1000 N (or N·m) actuator limit on joint
+/// 0, `modes`, and the `.ri` solver defaults (100 iterations, tolerance 1e-6).
+///
+/// `type_name` is `TOTSShaper` (linear) or `RevoluteTOTSShaper`. It selects
+/// the dimension each limit is spelled in (m·s⁻¹ / m·s⁻² / N or rad·s⁻¹ /
+/// rad·s⁻² / N·m); the SI magnitudes are the arguments for both.
+pub(super) fn tots_shaper(
+    type_name: &str,
+    velocity_limit: f64,
+    acceleration_limit: f64,
+    vibration_tolerance: f64,
+    modes: Vec<Value>,
+) -> Value {
+    let (velocity, acceleration, limit_type, force) = match type_name {
+        "TOTSShaper" => (
+            DimensionVector::VELOCITY,
+            DimensionVector::ACCELERATION,
+            "JointLimit",
+            DimensionVector::FORCE,
+        ),
+        "RevoluteTOTSShaper" => (
+            DimensionVector::ANGULAR_VELOCITY,
+            DimensionVector::ANGULAR_VELOCITY.div(&DimensionVector::TIME),
+            "RevoluteJointLimit",
+            DimensionVector::TORQUE,
+        ),
+        other => panic!("{other} is not a TOTS-family shaper"),
+    };
+    let scalar = |si_value, dimension| Value::Scalar {
+        si_value,
+        dimension,
+    };
+    let limit = instance(
+        limit_type,
+        vec![
+            ("joint".to_string(), Value::Real(0.0)),
+            ("max_force".to_string(), scalar(1000.0, force)),
+        ],
+    );
+    instance(
+        type_name,
+        vec![
+            (
+                "velocity_limit".to_string(),
+                scalar(velocity_limit, velocity),
+            ),
+            (
+                "acceleration_limit".to_string(),
+                scalar(acceleration_limit, acceleration),
+            ),
+            (
+                "vibration_tolerance".to_string(),
+                Value::Real(vibration_tolerance),
+            ),
+            ("max_iters".to_string(), Value::Int(100)),
+            ("tol".to_string(), Value::Real(1e-6)),
+            ("modes".to_string(), Value::List(modes)),
+            ("actuator_limits".to_string(), Value::List(vec![limit])),
+        ],
+    )
 }
 
 /// A `Pose3` whose Z position carries the per-`(location, time)` marker `z`

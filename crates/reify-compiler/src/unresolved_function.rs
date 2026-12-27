@@ -119,7 +119,7 @@ use crate::trajectory_signatures::TRAJECTORY_SCALAR_INTRINSIC_NAMES;
 /// | `mod` | `reify-stdlib/src/numeric.rs:89` | `(Int, Int) -> Int`; every non-Int pair is `Undef` |
 /// | `to_global` | `reify-stdlib/src/fea.rs:494` | returns `Value::Field` carrying arg0's `domain_type`/`codomain_type` verbatim — only the data buffer is new |
 /// | `effective_tolerance_zone` | `reify-stdlib/src/tolerancing.rs:174` | arg0 validated `DimensionVector::LENGTH`; result is `Scalar { dimension: LENGTH }` |
-/// | `input_shape_apply` | `reify-stdlib/src/trajectory/input_shape.rs` (`eval_input_shape`) | echoes arg0's own `StructureInstanceData`, `type_id` included |
+/// | `input_shape_apply` | `reify-stdlib/src/trajectory/input_shape.rs` (`eval_input_shape`) | keeps arg0's own `type_id` / `type_name` / `version`, replacing only its `waypoints` (or `Undef`) |
 /// | `complex_add` | `reify-stdlib/src/complex.rs:111` | requires `ad == bd`, result dimension is `*ad` |
 /// | `complex_exp` | `reify-stdlib/src/complex.rs:253` | dimensionless-in (else `Undef`), dimensionless-out |
 /// | `complex_sqrt` | `reify-stdlib/src/complex.rs:272` | dimensionless-in (else `Undef`), dimensionless-out |

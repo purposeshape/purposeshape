@@ -110,7 +110,7 @@ impl MechanismModel {
 }
 
 /// Per-mode descriptor for the modal model.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModeDesc {
     /// Natural frequency (Hz).
     pub(crate) freq_hz: f64,
@@ -133,7 +133,7 @@ pub(crate) struct ModeDesc {
 /// per mechanism DOF, so its forcing cannot be formed from the joint forces.
 ///
 /// `pub`, not `pub(crate)`: the crate-root composers return it inside
-/// `trampoline::TrajectoryInputFault`, so a narrower visibility trips the
+/// `fault::TrajectoryInputFault`, so a narrower visibility trips the
 /// `private_interfaces` lint. This module is private, so nothing outside the
 /// crate can name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,7 +196,7 @@ pub(crate) struct EffectorLocation {
 }
 
 /// Modal model: a collection of SDOF modal oscillators.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModalModel {
     /// Ordered list of modes (ascending frequency recommended).
     pub(crate) modes: Vec<ModeDesc>,

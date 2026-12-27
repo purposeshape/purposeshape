@@ -1080,25 +1080,22 @@ pub fn gcode_import(source: String, dialect: GcodeDialect) -> List<GcodeMotionSe
 // shapers). The result is a shaped `Profile` whose command waveform suppresses
 // residual vibration at the shaper's design frequency.
 //
-// Runtime dispatch lives in the Rust eval path
-// (`reify-stdlib/src/trajectory/input_shape.rs::eval_input_shape`, wired through
-// `trajectory/mod.rs::eval_trajectory`): it marshals the
-// `(StructureInstance, StructureInstance)` arguments, builds the shaper's
-// impulse train (the Hz→rad/s `ω_n = 2π·f` conversion happens at this
-// marshalling boundary), and returns the shaped profile as a
-// `Value::StructureInstance`.
+// Runtime dispatch lives in one Rust composer,
+// `reify-stdlib/src/trajectory/input_shape.rs::input_shape_value`. It parses the
+// shaper (`trajectory/shaper.rs`, where the Hz→rad/s `ω_n = 2π·f` conversion
+// happens) and returns the shaped profile as a `Value::StructureInstance`. The
+// impulse arm resamples the convolved command (`convolve_at`) into new
+// waypoints; the TOTS arm re-times the move via `solve_tots`. Shaping changes
+// only `waypoints` and preserves `type_name` / `mechanism` / `boundary` /
+// `spline_kind`.
 //
-// `@optimized("trajectory::input_shape")`: on the registered ComputeNode path
-// the engine dispatches to the π trampoline (`reify-eval/src/trajectory_ops.rs`
-// → reify-stdlib `trampoline::input_shape_value`), which does the REAL command
-// shaping — the impulse arm resamples the convolved command (`convolve_at`) into
-// new waypoints; the `TOTSShaper` arm re-times the move via `solve_tots`. The
-// body below (`input_shape_apply` → `eval_input_shape`) is the echo fallback,
-// reached only on the UNregistered / body-inline path and by a direct
-// `eval_builtin("input_shape", …)` test. Real shaping changes only `waypoints`
-// and preserves `type_name` / `mechanism` / `boundary` / `spline_kind`, so the
-// echo-era assertions still hold. An unrecognised / unsupported shaper ⇒
-// `Value::Undef`.
+// Both evaluation paths run that composer. With compute trampolines registered,
+// `@optimized("trajectory::input_shape")` dispatches to the π trampoline
+// (`reify-eval/src/trajectory_ops.rs`). Without them, the body below runs
+// (`input_shape_apply` → `eval_input_shape`). The paths differ only in what they
+// report: a malformed shaper, such as a user structure declared `: Shaper` that
+// the parser does not know, is a coded Error on the registered path and
+// `Value::Undef` on the body path.
 //
 // The body delegates to the `input_shape_apply` intrinsic via the identical
 // pattern `gcode_import` (above) uses. Because this fn has a `.ri` declaration,

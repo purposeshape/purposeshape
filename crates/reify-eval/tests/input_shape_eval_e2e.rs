@@ -13,10 +13,12 @@
 //!
 //! runs the engine (`make_simple_engine` + `engine.eval`) and asserts that the
 //! `shaped` value cell resolves to a real `Value::StructureInstance` typed
-//! `PiecewisePolynomialProfile` — the eval-path `eval_input_shape` dispatch
-//! echoes the input profile's `StructureInstanceData` (its already-registered
-//! `type_id`, so binding back into the typed `shaped: Profile` cell validates
-//! against the `StructureRegistry`; design decision: type_id echo).
+//! `PiecewisePolynomialProfile`. The shaped profile keeps the input profile's
+//! already-registered `type_id`, so binding it back into the typed
+//! `shaped: Profile` cell validates against the `StructureRegistry`.
+//!
+//! An engine with no compute trampolines registered (the LSP's) runs the `.ri`
+//! body instead of the ComputeNode; the call means the same there.
 //!
 //! Also pins the dispatch IR contract, mirroring
 //! `gcode_import_eval_e2e.rs::gcode_import_dispatch_ir_contract`:
@@ -37,7 +39,7 @@ use std::sync::OnceLock;
 
 use reify_compiler::CompiledModule;
 use reify_core::{DimensionVector, ValueCellId};
-use reify_ir::Value;
+use reify_ir::{Satisfaction, Value};
 use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Inline source ───────────────────────────────────────────────────────────────
@@ -88,19 +90,15 @@ fn compiled() -> &'static CompiledModule {
 /// `InputShapeE2E.shaped` must evaluate to a `Value::StructureInstance` whose
 /// `type_name` is `PiecewisePolynomialProfile`. With the compute fns registered
 /// (above), the @optimized `input_shape` dispatches through the π trampoline
-/// (`input_shape_value`), which does real impulse shaping (resampling the
-/// convolved command into new waypoints); real shaping changes only `waypoints`
-/// and preserves `type_name`, so this assertion holds. On the unregistered /
-/// body-inline path the body echoes the profile — same `type_name` either way.
+/// (`input_shape_value`), which resamples the convolved command into new
+/// waypoints. Shaping changes only `waypoints` and preserves `type_name`.
 #[test]
 fn input_shape_shaped_is_profile_structure_instance() {
     let compiled = compiled();
     let mut engine = make_simple_engine();
     // input_shape is @optimized("trajectory::input_shape") (task π): register the
-    // compute fns so the call dispatches through the real trampoline rather than
-    // the unregistered-target body-inline fallback (make_simple_engine registers
-    // none — design-decision-10). Real shaping changes only `waypoints` and
-    // preserves `type_name`, so the assertion below holds on either path.
+    // compute fns so the call dispatches through the trampoline rather than the
+    // unregistered-target `.ri` body (make_simple_engine registers none).
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let result = engine.eval(compiled);
 
@@ -114,17 +112,67 @@ fn input_shape_shaped_is_profile_structure_instance() {
         Value::StructureInstance(data) => {
             assert_eq!(
                 data.type_name, "PiecewisePolynomialProfile",
-                "InputShapeE2E.shaped should echo the input profile's type_name \
+                "InputShapeE2E.shaped should keep the input profile's type_name \
                  (PiecewisePolynomialProfile), got {:?}",
                 data.type_name
             );
         }
         other => panic!(
             "expected Value::StructureInstance for InputShapeE2E.shaped, got {other:?} — \
-             input_shape dispatch may be returning Value::Undef (build_train_for_shaper \
-             failed to recognise the ZVDShaper) or the .ri surface is unwired"
+             input_shape dispatch may be returning Value::Undef (the shaper parser \
+             refused the ZVDShaper) or the .ri surface is unwired"
         ),
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// One meaning on every path: the body and the ComputeNode are one composer
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// `InputShapeE2E.shaped` is the same value from an engine with no compute fns
+/// registered (which runs the `.ri` body) as from one with them registered.
+#[test]
+fn input_shape_means_the_same_without_trampolines() {
+    let compiled = compiled();
+    let shaped = |mut engine: reify_eval::Engine| {
+        let id = ValueCellId::new("InputShapeE2E", "shaped");
+        engine
+            .eval(compiled)
+            .values
+            .get(&id)
+            .unwrap_or_else(|| panic!("InputShapeE2E.shaped cell missing from eval result"))
+            .clone()
+    };
+
+    let mut registered = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut registered);
+    let dispatched = shaped(registered);
+    assert!(
+        matches!(&dispatched, Value::StructureInstance(d) if d.type_name == "PiecewisePolynomialProfile"),
+        "the registered path shapes the profile, got {dispatched:?}"
+    );
+    assert_eq!(shaped(make_simple_engine()), dispatched);
+}
+
+/// (PRD kinematics-typed-kinds T19, check half) A TOTS shaper whose limits the
+/// move cannot meet has no shaped profile, on `engine.check` with no compute
+/// fns registered as on `reify eval`: `optimal` is `Undef`, and the constraint
+/// on its duration is not satisfied. That engine is the LSP's posture.
+#[test]
+fn an_infeasible_tots_shaper_satisfies_no_constraint_without_trampolines() {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
+        "../../../tests/prd-gate/fixtures/s6_tots_infeasible.ri"
+    ));
+    let result = make_simple_engine().check(&compiled);
+
+    let optimal = ValueCellId::new("TotsInfeasible", "optimal");
+    assert_eq!(result.values.get(&optimal), Some(&Value::Undef));
+    let constraint = result
+        .constraint_results
+        .iter()
+        .find(|entry| entry.id.to_string() == "TotsInfeasible#constraint[0]")
+        .expect("the fixture's one constraint is checked");
+    assert_ne!(constraint.satisfaction, Satisfaction::Satisfied);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -218,14 +266,51 @@ fn input_shape_dispatch_ir_contract() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Every shipped shaper is one the parser knows (PRD kinematics-typed-kinds T20)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Every stdlib structure that refines `Shaper` is a name
+/// `reify_stdlib::Shaper::from_value` knows. The names come from the compiled
+/// templates, so a shaper added to the `.ri` surface alone reds here.
+///
+/// The instances carry no fields, so a known name fails on its first field and
+/// only an unknown one is `NotAShaper`; the `Waypoint` control shows it.
+#[test]
+fn every_stdlib_shaper_structure_is_known_to_the_parser() {
+    use reify_ir::{PersistentMap, StructureInstanceData};
+    use reify_stdlib::{Shaper, ShaperError};
+
+    let is_unknown = |type_name: &str| {
+        let instance = StructureInstanceData::registry_free(type_name, PersistentMap::new());
+        matches!(
+            Shaper::from_value(&Value::StructureInstance(Box::new(instance))),
+            Err(ShaperError::NotAShaper { .. })
+        )
+    };
+
+    let shapers: Vec<&str> = reify_compiler::stdlib_loader::load_stdlib()
+        .iter()
+        .flat_map(|module| &module.templates)
+        .filter(|template| template.trait_bounds.iter().any(|bound| bound == "Shaper"))
+        .map(|template| template.name.as_str())
+        .collect();
+    assert!(!shapers.is_empty(), "the stdlib ships shapers");
+    let unknown: Vec<&str> = shapers.into_iter().filter(|name| is_unknown(name)).collect();
+    assert!(
+        unknown.is_empty(),
+        "Shaper::from_value does not know {unknown:?}"
+    );
+
+    assert!(is_unknown("Waypoint"));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // TOTS arm e2e guard (task λ — 3872)
 // ═══════════════════════════════════════════════════════════════════════════════
 //
 // Mirrors the ZVD e2e test above, but exercises the TOTSShaper path.
-// Pins that input_shape(TOTSShaper) no longer evaluates to Undef through the
-// real engine (before λ, TOTSShaper fell through to build_train_for_shaper
-// → None → Undef). Complements the unit tests in input_shape.rs::tests which
-// call eval_input_shape directly, bypassing the `.ri` surface and engine.
+// Complements the unit tests in reify-stdlib's input_shape/tests.rs, which call
+// the composer directly, bypassing the `.ri` surface and engine.
 
 /// A `PiecewisePolynomialProfile` + `TOTSShaper` (with one `JointLimit`)
 /// passed DIRECTLY (no coercion shim) to `input_shape`'s `Profile` / `Shaper`
@@ -287,20 +372,17 @@ fn compiled_tots() -> &'static CompiledModule {
 /// whose `type_name` is `PiecewisePolynomialProfile`. With the compute fns
 /// registered (above), the @optimized `input_shape` dispatches through the π
 /// trampoline whose `TOTSShaper` arm re-times the move via `solve_tots`; the
-/// re-timing changes only `waypoints` and preserves `type_name`, so this
-/// assertion holds (on the unregistered / body-inline path the body echoes the
-/// profile — same `type_name` either way).
+/// re-timing changes only `waypoints` and preserves `type_name`.
 ///
-/// Before λ, a `TOTSShaper` fell through to `build_train_for_shaper` → None →
-/// `Value::Undef`. This test pins that the full `.ri` → shim → delegate /
-/// trampoline → TOTS-arm path produces a real `PiecewisePolynomialProfile`.
+/// The snippet omits `max_iters` and `tol`, so this also covers their `.ri`
+/// defaults end to end: the parser refuses a shaper without them.
 #[test]
-fn input_shape_tots_shaper_echoes_profile() {
+fn input_shape_tots_shaped_is_profile_structure_instance() {
     let compiled = compiled_tots();
     let mut engine = make_simple_engine();
     // See input_shape_shaped_is_profile_structure_instance: register the compute
-    // fns so input_shape (now @optimized) dispatches through the real trampoline
-    // (the TOTS arm re-times the move) rather than the body-inline echo fallback.
+    // fns so input_shape (now @optimized) dispatches through the trampoline
+    // rather than the `.ri` body.
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     let result = engine.eval(compiled);
 
@@ -314,7 +396,7 @@ fn input_shape_tots_shaper_echoes_profile() {
         Value::StructureInstance(data) => {
             assert_eq!(
                 data.type_name, "PiecewisePolynomialProfile",
-                "InputShapeTOTSE2E.shaped should echo the input profile's type_name \
+                "InputShapeTOTSE2E.shaped should keep the input profile's type_name \
                  (PiecewisePolynomialProfile), got {:?}",
                 data.type_name
             );

@@ -811,7 +811,6 @@ crates/reify-eval/tests/harness_cache/unified_dag_edit_path.rs :: engine_edit.rs
 crates/reify-eval/tests/harness_cache/warm_pool_drain_steady_state.rs :: lib.rs:2479
 crates/reify-eval/tests/harness_corpus_gates/units_length_corpus_end_state.rs :: crates/reify-eval/src/engine_eval.rs:210
 crates/reify-eval/tests/harness_engine/diagnostics_cache_replay_migration.rs :: detectors.rs:417
-crates/reify-eval/tests/harness_engine/dimensioned_ctor_migration_si_values.rs :: input_shape_eval_e2e.rs:294
 crates/reify-eval/tests/harness_engine/dimensioned_ctor_migration_si_values.rs :: printer_print_envelope_e2e.rs:70
 crates/reify-eval/tests/harness_engine/eval_cached_guarded_groups.rs :: engine_eval.rs:509
 crates/reify-eval/tests/harness_engine/eval_cached_guarded_groups.rs :: reify-expr/src/lib.rs:894
@@ -1231,9 +1230,6 @@ crates/reify-stdlib/src/snapshot.rs :: joints.rs:172
 crates/reify-stdlib/src/snapshot.rs :: lib.rs:475
 crates/reify-stdlib/src/snapshot/tests.rs :: snapshot.rs:726
 crates/reify-stdlib/src/sweep.rs :: snapshot.rs:597
-crates/reify-stdlib/src/trajectory/tots.rs :: kinematic.ri:145
-crates/reify-stdlib/src/trajectory/tots.rs :: kinematic.ri:214
-crates/reify-stdlib/src/trajectory/tots.rs :: solver_elastic.ri:660
 crates/reify-syntax/src/member_continuation.rs :: designs/litter_tray/bottom_deck.ri:65
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:1582
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:305

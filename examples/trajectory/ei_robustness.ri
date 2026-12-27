@@ -80,9 +80,9 @@ structure def EiRobustness {
     // Apply the EI shaper to the profile (ζ dispatcher).  The concrete profile
     // and shaper are passed DIRECTLY to input_shape's `Profile` / `Shaper` trait
     // params — the entity-scope conformance post-pass accepts a conforming
-    // concrete at a trait-typed param, so no coercion shim is needed.  At ζ the
-    // shaped result echoes the input profile; command-waveform resampling is
-    // deferred to θ.
+    // concrete at a trait-typed param, so no coercion shim is needed.  The
+    // shaped result is the ramp convolved with the shaper's impulse train,
+    // resampled into new waypoints that outlast it by the shaper delay.
     let shaped = input_shape(profile, shaper)
 
     // Trivially satisfiable leaf constraint — confirms shaper construction
