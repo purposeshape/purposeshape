@@ -67,7 +67,9 @@ pub(crate) struct ArgumentUnknown {
     /// written; `None` for every other site.
     pub(crate) placement: Option<PlacementAuto>,
     /// Its declared value type: the type of the parameter that receives
-    /// it, an argument's or a constructor call's argument's; none where that
+    /// it, an argument's or a constructor call's argument's, a claim's from
+    /// the second output's record of it ([`ClaimHops::value_type`]), however
+    /// each hop of its path is declared; none where that
     /// type is not known and for a placement. Its sort is computed from it
     /// ([`crate::problem::UnknownSort::of_value_type`]).
     pub(crate) value_type: Option<Type>,
@@ -117,14 +119,15 @@ impl<'a> WrittenIn<'a> {
             .unwrap_or_default()
     }
 
-    /// The guard tests of each hop of the claim at `site`, as
+    /// The second output's record of the claim at `site`.
+    fn claim(&self, site: &AutoSite) -> Option<&'a ClaimHops> {
+        self.claims.iter().find(|claim| claim.site == *site)
+    }
+
+    /// The guard tests of each hop of `claim`, as
     /// [`ArgumentUnknown::hop_guards`] holds them.
-    fn hop_guards(&self, site: &AutoSite) -> Result<Vec<GuardAt>, Unbuilt> {
-        let claim = self
-            .claims
-            .iter()
-            .find(|claim| claim.site == *site)
-            .ok_or(Unbuilt::Unknown)?;
+    fn hop_guards(claim: Option<&ClaimHops>) -> Result<Vec<GuardAt>, Unbuilt> {
+        let claim = claim.ok_or(Unbuilt::Unknown)?;
         let mut guards = Vec::new();
         for hop in &claim.hops {
             let [tests] = hop.declarations.as_slice() else {
@@ -180,8 +183,9 @@ pub(crate) fn of_table(
 /// `written_in` describes, writes as an argument, as an anchored
 /// constructor call's argument, or as a placement: its own expression's,
 /// then a sub's placement and arguments', by name then by path, each of a
-/// keyed collection's entries', or a connector's, in written order. An
-/// argument written `auto` is listed only where it holds for its target
+/// keyed collection's entries', or a connector's, in written order. What an
+/// argument writes, itself `auto` or an `auto` in the constructor call it
+/// is, is listed only where the argument holds for its target
 /// ([`own_argument_holds`]): the cell of what it is written for reads by
 /// that rule, so no unknown is listed that no cell reads, but a claim an
 /// argument further in is also written for under a guard
@@ -226,9 +230,10 @@ pub(crate) fn of_member(
                 .iter()
                 .filter(|written| written.parameter == argument.parameter)
                 .collect();
-            if argument.unknown
-                && own_argument_holds(&outer(&[], &argument.parameter), &own, argument)
-            {
+            if !own_argument_holds(&outer(&[], &argument.parameter), &own, argument) {
+                continue;
+            }
+            if argument.unknown {
                 found.extend(autos_at.whole_argument().map(|whole| ArgumentUnknown {
                     value_type: argument.parameter_type.clone(),
                     ..unknown(whole, under(&at, argument))
@@ -252,11 +257,12 @@ pub(crate) fn of_member(
                 .map(|written| &written.argument)
                 .collect();
             if own_argument_holds(&outer(&path.through, &argument.parameter), &own, argument) {
-                let claim = written_for.path_site(&path.through, &argument.parameter);
+                let site = written_for.path_site(&path.through, &argument.parameter);
+                let claim = written_in.claim(&site);
                 found.push(ArgumentUnknown {
-                    hop_guards: written_in.hop_guards(&claim),
-                    value_type: argument.parameter_type.clone(),
-                    ..unknown(claim, under(&at, argument))
+                    hop_guards: WrittenIn::hop_guards(claim),
+                    value_type: claim.and_then(|claim| claim.value_type.clone()),
+                    ..unknown(site, under(&at, argument))
                 });
             }
         }

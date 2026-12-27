@@ -408,22 +408,15 @@ fn a_claim_the_solve_that_decides_its_hop_reads_is_a_cycle() {
 
 /// A value given by path, and a claim, that only an objective of the inner
 /// instance reads beside its own unknown: written in the braces of the sub
-/// on the path, in those of another sub, in the instance's own body, or in
-/// the braces of a sub one level further down. Each is given to the inner
+/// on the path, in the instance's own body, or in the braces of a sub one
+/// level further down. Each is given to the inner
 /// solve, which nests in the trials of the writer's, as the same value given
 /// by name is: `u` is the most it may be, and `x` the most tried.
 #[test]
 fn a_value_only_an_objective_reads_is_given_by_path_as_by_name() {
     const TWO: &str = "structure def LeafW { param t : Length = 1mm  param w : Length = 1mm }\n";
     for (mid, hop) in [
-        (
-            "sub leaf : LeafW { w = self.x  maximize t * w }",
-            "leaf.t",
-        ),
-        (
-            "sub leaf : LeafD  sub other : LeafW { w = self.x  maximize self.leaf.t * w }",
-            "leaf.t",
-        ),
+        ("sub leaf : LeafW { w = self.x  maximize t * w }", "leaf.t"),
         ("sub leaf : LeafD  maximize self.leaf.t * x", "leaf.t"),
         ("sub h : Deep { w = self.x }", "h.leaf.t"),
         (

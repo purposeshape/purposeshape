@@ -136,7 +136,10 @@ impl OwnProblem {
     /// The inputs given to the group of `unknowns` (decision D6;
     /// specification Part 5 point 11, per group): each input of the
     /// relation that reaches a constraint, or an instance below, that an
-    /// unknown of the group reaches; and each name of the braces' writer
+    /// unknown of the group reaches, or that affects a term of an objective
+    /// an unknown of the group affects too, the problem's own or one its
+    /// instance writes in the braces of an instance below; and each name of
+    /// the braces' writer
     /// that a braces constraint counting for no unknown of the problem
     /// reads, since whether an unknown reaches that name through the
     /// writer's cells is the writer's, which the problem cannot tell, and
@@ -145,8 +148,7 @@ impl OwnProblem {
     ///
     /// A value handed on by path that reaches an instance below is given
     /// only where something can read it: a constraint or an objective term
-    /// inside that instance, at any depth, or a term of the problem's own
-    /// that the group can affect too. A claim is there only where the subs
+    /// inside that instance, at any depth, or such a shared term. A claim is there only where the subs
     /// on its path are, which the group can decide, so a solve that read
     /// one nothing reads would wait on itself for nothing. One that is read
     /// is given what depends on the group's own answer, a cycle (ruled
@@ -158,25 +160,24 @@ impl OwnProblem {
             .collect();
         let shares = |given: &InputAffects| {
             let read_there = |steps: &Vec<PathStep>| match given.input {
-                Input::Handed(_) => {
-                    given.read_inside.contains(steps) || self.shares_a_term(&given.input, unknowns)
-                }
+                Input::Handed(_) => given.read_inside.contains(steps),
                 Input::Parameter(_) | Input::Writer(_) => true,
             };
-            reaches.iter().any(|group| {
-                given
-                    .reach
-                    .constraints
-                    .iter()
-                    .any(|constraint| group.constraints.contains(constraint))
-                    || given.reach.below.iter().any(|below| {
-                        read_there(&below.steps)
-                            && group
-                                .below
-                                .iter()
-                                .any(|reached| reached.steps == below.steps)
-                    })
-            })
+            self.shares_a_term(&given.input, unknowns)
+                || reaches.iter().any(|group| {
+                    given
+                        .reach
+                        .constraints
+                        .iter()
+                        .any(|constraint| group.constraints.contains(constraint))
+                        || given.reach.below.iter().any(|below| {
+                            read_there(&below.steps)
+                                && group
+                                    .below
+                                    .iter()
+                                    .any(|reached| reached.steps == below.steps)
+                        })
+                })
         };
         let counted_by_none = |constraint: &ConstraintName| {
             !self
@@ -199,15 +200,17 @@ impl OwnProblem {
             .collect()
     }
 
-    /// Whether a term of an objective of the problem can be affected by both
-    /// `input` and an unknown of the group of `unknowns`.
+    /// Whether a term of an objective of the problem, or of one its
+    /// instance writes in the braces of an instance below, can be affected
+    /// by both `input` and an unknown of the group of `unknowns`.
     fn shares_a_term(&self, input: &Input, unknowns: &[UnknownName]) -> bool {
-        self.0
-            .relation
+        let relation = &self.0.relation;
+        relation
             .objectives
             .iter()
             .flat_map(|objective| &objective.terms)
             .map(|term| &term.affected_by)
+            .chain(&relation.braces_terms)
             .any(|affected_by| {
                 affected_by.inputs.contains(input) && !affected_by.names_none_of(unknowns)
             })

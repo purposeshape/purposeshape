@@ -140,6 +140,11 @@ fn recorded<'d>(
             direct,
             &order,
         ),
+        braces_terms: closures
+            .braces_terms(definition)
+            .iter()
+            .map(|sources| ordered(sources, &order))
+            .collect(),
         guards: guards_record(closures, frame, &definition.members, [], &order),
         arguments: argument_reads(direct, definition, &order),
         places: places(closures, frame, &definition.members, &order, &claims),
@@ -200,6 +205,7 @@ fn recorded<'d>(
                     direct,
                     &sources,
                 ),
+                braces_terms: Vec::new(),
                 guards: guards_record(
                     closures,
                     frame,

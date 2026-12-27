@@ -43,6 +43,11 @@ pub struct ProblemRelation {
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
+    /// What can affect each term of an objective the instance writes in the
+    /// braces of an instance below: that instance's objective, which the
+    /// problem does not list, but whose term the inputs and unknowns it
+    /// names meet in (leaf ψ₄ #12087).
+    pub braces_terms: Vec<Affectors>,
     /// The groups its unknowns fall into, every guard and count taken as
     /// "present if" (specification 1, "Group"), ordered by their first
     /// unknown.

@@ -22,7 +22,7 @@
 
 use std::cmp::Ordering;
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep, Type};
 
 use crate::group::BranchCondition;
 use crate::located_term::Term;
@@ -47,6 +47,12 @@ pub struct TableAffects {
     pub below_ties: Vec<BelowTies>,
     /// Each objective of the table, in table order.
     pub objectives: Vec<ObjectiveAffects>,
+    /// Each term of an objective the table writes in the braces of an
+    /// instance below, in table order, with what can affect it in the
+    /// table's own terms: a link of the table's sources that is inside no
+    /// definition's own table, so no class of `below_ties` holds it (leaf
+    /// ψ₄ #12087). A definition's table only.
+    pub braces_terms: Vec<Vec<Source>>,
     /// Each guard of the table, its braces' guarded arguments' included, by
     /// ascending number.
     pub guards: Vec<GuardAffects>,
@@ -102,6 +108,13 @@ pub struct ClaimHops {
     pub site: AutoSite,
     /// Each hop of the path, outermost first.
     pub hops: Vec<HopGuards>,
+    /// The type the parameter the path ends at is declared with, in the
+    /// member table of the definition its last hop reaches: what the claim
+    /// is solved as. Read from the tables, so it is there through a hop in
+    /// a branch, a trait's or a generic's too, which the writer's
+    /// [`crate::Argument::parameter_type`] is not. None where the parameter
+    /// declares no value type.
+    pub value_type: Option<Type>,
 }
 
 /// One hop of a claim's path: a sub of the instance at `steps`.

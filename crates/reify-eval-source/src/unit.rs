@@ -220,6 +220,9 @@ pub struct Argument {
     /// The declared type of the parameter that receives it, where the
     /// instance's definition declares one: what an argument written `auto`
     /// is solved as (the sort of its unknown, PRD solve-on-the-core 5.5).
+    /// For an argument written by path it is what its unit is expected to
+    /// be, where that is found before the tables are; a claim is solved as
+    /// [`crate::ClaimHops::value_type`].
     pub parameter_type: Option<Type>,
     /// The argument as written, from source: `<parameter> = <expression>`
     /// in braces, `<parameter>: <expression>` in a call's parentheses, the

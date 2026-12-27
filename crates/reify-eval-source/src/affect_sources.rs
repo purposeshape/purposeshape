@@ -8,7 +8,8 @@
 use std::collections::HashSet;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName,
+    PathStep, Type,
 };
 
 use crate::constructor_auto::ConstructorAuto;
@@ -312,12 +313,15 @@ pub(crate) fn claims<'d>(
                     continue;
                 }
                 let first = below.target.and_then(&target);
-                if let Some((hops, declaring)) = path_hops(below.key.steps(), first, path, &target)
-                {
+                if let Some(resolved) = path_hops(below.key.steps(), first, path, &target) {
                     found.push(Claim {
-                        record: ClaimHops { site, hops },
+                        record: ClaimHops {
+                            site,
+                            hops: resolved.hops,
+                            value_type: resolved.value_type,
+                        },
                         key: below.key.clone(),
-                        declaring,
+                        declaring: resolved.declaring,
                     });
                 }
             }
@@ -326,16 +330,26 @@ pub(crate) fn claims<'d>(
     found
 }
 
-/// The hops of `path`, written on the instance at `steps` of `definition`,
-/// each with where it is declared and its declarations' guard tests, and
-/// the definition declaring each; `None` where a hop is no single sub, not
-/// `priv`, of a definition with a table, or the last name no parameter.
+/// Where a path leads.
+struct ResolvedPath<'d> {
+    /// Its hops, each with where it is declared and its declarations' guard
+    /// tests.
+    hops: Vec<HopGuards>,
+    /// The definition declaring each hop.
+    declaring: Vec<&'d Definition>,
+    /// The declared type of the parameter it ends at.
+    value_type: Option<Type>,
+}
+
+/// Where `path`, written on the instance at `steps` of `definition`, leads;
+/// `None` where a hop is no single sub, not `priv`, of a definition with a
+/// table, or the last name no parameter.
 fn path_hops<'d>(
     mut steps: Vec<PathStep>,
     mut definition: Option<&'d Definition>,
     path: &PathArgument,
     target: &impl Fn(&DefinitionName) -> Option<&'d Definition>,
-) -> Option<(Vec<HopGuards>, Vec<&'d Definition>)> {
+) -> Option<ResolvedPath<'d>> {
     let mut hops = Vec::new();
     let mut declaring = Vec::new();
     for hop in &path.through {
@@ -363,10 +377,18 @@ fn path_hops<'d>(
         steps.push(PathStep::Member(hop.clone()));
         definition = next;
     }
-    definition?
+    let parameter = definition?
         .members
-        .declares_parameter(path.argument.parameter.as_str())
-        .then_some((hops, declaring))
+        .parameter(path.argument.parameter.as_str())?;
+    let value_type = match &parameter.declared_type {
+        DeclaredType::Value(ty) if *ty != Type::Error => Some(ty.clone()),
+        _ => None,
+    };
+    Some(ResolvedPath {
+        hops,
+        declaring,
+        value_type,
+    })
 }
 
 /// Each member of `table` named `name`, in table order into branches, with

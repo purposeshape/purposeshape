@@ -1289,6 +1289,15 @@ impl<'d> AffectClosures<'d> {
                 links.push(link);
             }
         }
+        links.extend(self.braces_terms(definition));
+        links
+    }
+
+    /// The source sets, in `definition`'s terms, of the terms of each
+    /// objective its table writes in the braces of an instance below, in
+    /// table order.
+    pub(crate) fn braces_terms(&self, definition: &'d Definition) -> Vec<Sources> {
+        let mut found = Vec::new();
         for (_, written) in braces_tables(&definition.members) {
             let (Some(table), DeclaredType::Definition(name)) = (written.braces, written.target)
             else {
@@ -1304,11 +1313,11 @@ impl<'d> AffectClosures<'d> {
                 if member.objective.is_some() {
                     let terms =
                         self.objective_terms(frame, term_frame, member, enclosing, Some(&key));
-                    links.extend(terms.into_iter().map(|(_, sources)| sources));
+                    found.extend(terms.into_iter().map(|(_, sources)| sources));
                 }
             });
         }
-        links
+        found
     }
 
     /// The tie classes of `definition`'s inputs, one-member classes

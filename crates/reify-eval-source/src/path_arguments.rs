@@ -40,7 +40,8 @@ use crate::unit::WrittenInstance;
 /// type is [`Type::Error`]. Whether a path is a fault is judged once every
 /// table exists ([`PathArguments::check`]), where a hop is looked for in
 /// every declaration of its name; a path this walk gives up on compiles its
-/// unit with no expected type.
+/// unit with no expected type. A claim is not solved as this type but as the
+/// one its record holds ([`crate::ClaimHops::value_type`]), from the tables.
 pub(crate) fn parameter_type(
     target: &SubTarget<'_>,
     names: &[&str],

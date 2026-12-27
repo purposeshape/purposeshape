@@ -117,6 +117,11 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
+        braces_terms: own
+            .braces_terms
+            .iter()
+            .map(|sources| names.affectors(sources))
+            .collect(),
         groups,
         arguments,
         places,
