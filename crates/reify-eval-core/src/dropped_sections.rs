@@ -19,6 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::key::Key;
 
+/// The most drops remembered at once.
+const MOST_REMEMBERED: usize = 65_536;
+
 #[derive(Default)]
 pub(crate) struct DroppedSections {
     /// Each drop remembered, by its place in the order the drops were made:
@@ -64,5 +67,45 @@ impl Fingerprinted for DroppedSections {
             at_key: _,
         } = self;
         canon.sequence(in_order.values(), Canon::item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DroppedSections, MOST_REMEMBERED};
+    use crate::key::Key;
+    use crate::kind_id::KindId;
+    use crate::recipe::Recipe;
+
+    /// A key of its own for each `version`.
+    fn key(version: usize) -> Key {
+        Key::of_recipe(Recipe {
+            kind: KindId("dropped"),
+            version: u32::try_from(version).expect("a test's version fits u32"),
+        })
+    }
+
+    #[test]
+    fn one_drop_past_the_bound_forgets_the_oldest_alone() {
+        let mut dropped = DroppedSections::default();
+        for version in 0..=MOST_REMEMBERED {
+            dropped.remember(key(version));
+        }
+        assert!(!dropped.started_again(key(0)), "the oldest is forgotten");
+        assert!(dropped.started_again(key(1)), "the next oldest is held");
+        assert!(!dropped.started_again(key(1)), "and is counted once");
+        assert!(
+            dropped.started_again(key(MOST_REMEMBERED)),
+            "the latest is held"
+        );
+    }
+
+    #[test]
+    fn two_drops_at_one_key_account_for_two_sections() {
+        let mut dropped = DroppedSections::default();
+        dropped.remember(key(0));
+        dropped.remember(key(0));
+        let counted = [(); 3].map(|()| dropped.started_again(key(0)));
+        assert_eq!(counted, [true, true, false]);
     }
 }
