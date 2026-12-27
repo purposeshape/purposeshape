@@ -4,10 +4,9 @@
 //! the instance ([`WrittenArguments::handed_paths`]), its declarer's own
 //! and those of the lines it is handed ([`crate::handed_arguments`]).
 //!
-//! The cell is the value given, whatever the presence of the subs on the
-//! path: it evaluates the argument that holds for the path
-//! ([`WrittenArguments::for_handed`]), its names read where its braces'
-//! rule reads them, as the parameter the path ends at does. That
+//! The cell is the value given: it evaluates the argument that holds for
+//! the path ([`WrittenArguments::for_handed`]), its names read where its
+//! braces' rule reads them, as the parameter the path ends at does. That
 //! parameter's own cell is there only where every sub on the path is, which
 //! an unknown of the instance can decide, so a solve that read it before
 //! its first trial would wait on itself; it reads this one instead
@@ -15,8 +14,15 @@
 //! outer solve the value reads (contract section 6, "A view inside a
 //! view").
 //!
-//! The cell decides nothing and is no unknown: a claim's reads its writer's
-//! unknown at `/auto[site]`, as the parameter does. The parameter reads the
+//! The cell of a plain value is there whatever the subs on the path are. A
+//! claim's is not: it reads its writer's unknown at `/auto[site]`, as the
+//! parameter does, and that unknown is there only where every sub on the
+//! path is ([`crate::unknown`]). So a solve that decides whether one is
+//! there waits on itself where it reads the claim: it reads one only where
+//! something it uses can (`OwnProblem::inputs_given_to`), and then what it
+//! is given depends on its own answer, a cycle.
+//!
+//! The cell decides nothing and is no unknown. The parameter reads the
 //! argument itself, never this cell; the instance's summary does not read
 //! it, and no typed step names it.
 

@@ -27,10 +27,12 @@ use std::collections::{HashMap, HashSet};
 
 use reify_core::{PathKey, PathName, PathStep};
 use reify_eval_source::{
-    BelowTies, CollectionMember, MemberTable, Source, TableAffects, link_groups,
+    BelowTies, CollectionMember, MemberTable, Source, TableAffects, TieClass, link_groups,
 };
 
-use crate::affect::{Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup};
+use crate::affect::{
+    BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
+};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
 use crate::step_map;
@@ -144,17 +146,56 @@ fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
                     .filter(|&at| {
                         inputs_at(reaches[at], &below.steps)
                             .iter()
-                            .any(|input| match input {
-                                Input::Parameter(name) => class.inputs.contains(name.as_str()),
-                                Input::Handed(path) => class.handed.contains(path),
-                                Input::Writer(_) => false,
-                            })
+                            .any(|input| holds(class, input))
                     })
                     .collect(),
             );
         }
     }
     links
+}
+
+/// Whether `class`, a tie class of an instance's inputs, holds `input`.
+fn holds(class: &TieClass, input: &Input) -> bool {
+    match input {
+        Input::Parameter(name) => class.inputs.contains(name.as_str()),
+        Input::Handed(path) => class.handed.contains(path),
+        Input::Writer(_) => false,
+    }
+}
+
+/// Each instance below that `reach` reaches inside which a constraint or a
+/// term of an objective reads what reaches it, at any depth: one reached
+/// whole; one of whose constraints `reach` names, its braces' included; one
+/// with a tie class, which holds every input a link inside it reads, that
+/// holds an input it is reached through. One reached through named inputs
+/// is one whose definition the second output knows, so one `ties` does not
+/// list holds no link that reads an input.
+pub(super) fn read_inside(reach: &Reach, ties: &[BelowTies]) -> Vec<Vec<PathStep>> {
+    let read = |below: &BelowReach| {
+        let Reached::Inputs(inputs) = &below.reached else {
+            return true;
+        };
+        let named = reach
+            .constraints
+            .iter()
+            .any(|constraint| constraint.typed().starts_with(&below.steps));
+        let tied = ties
+            .iter()
+            .find(|ties| ties.steps == below.steps)
+            .is_some_and(|ties| {
+                ties.classes
+                    .iter()
+                    .any(|class| inputs.iter().any(|input| holds(class, input)))
+            });
+        named || tied
+    };
+    reach
+        .below
+        .iter()
+        .filter(|below| read(below))
+        .map(|below| below.steps.clone())
+        .collect()
 }
 
 /// Whether `reach` reaches anything inside the instance below at `steps`:

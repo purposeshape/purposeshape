@@ -22,6 +22,9 @@
 //! where the parameter is given an argument, so a given parameter's default
 //! can make an unknown count that its argument does not read. That errs
 //! toward counting, as the pass does wherever it cannot tell (PRD 5.3).
+//! So does an argument the definition writes for a sub that a path handed
+//! in from further out replaces: what it reads still counts for the
+//! parameter, though the replaced argument decides nothing there.
 
 use reify_core::PathStep;
 use reify_eval_core::Step;
@@ -67,9 +70,13 @@ pub(crate) fn relation_of(
     let inputs = names
         .inputs
         .iter()
-        .map(|(source, input)| InputAffects {
-            input: input.clone(),
-            reach: reach(source),
+        .map(|(source, input)| {
+            let reach = reach(source);
+            InputAffects {
+                input: input.clone(),
+                read_inside: groups::read_inside(&reach, &own.below_ties),
+                reach,
+            }
         })
         .collect();
     let objectives: Vec<ObjectiveRelation> = own

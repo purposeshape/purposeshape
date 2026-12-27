@@ -75,7 +75,7 @@ impl ReadFailed {
     /// it, `/handed[p]`, and a name of the braces' writer at the writer. The
     /// one place each kind of input is mapped to where it is read.
     ///
-    /// A handed path's cell is there whatever the subs on the path are
+    /// A plain value's cell is there whatever the subs on the path are
     /// ([`crate::handed_cells`]), so a guard on the path the solve's own
     /// unknowns decide does not make the read wait on the solve; what failed
     /// is named by the typed steps of the parameter the path ends at, since
@@ -171,22 +171,39 @@ impl OwnProblem {
     /// writer's cells is the writer's, which the problem cannot tell, and
     /// where the source cannot tell, it counts (specification 1,
     /// "Counts"); in the relation's order.
+    ///
+    /// A value handed on by path that reaches an instance below is given
+    /// only where something can read it: a constraint or an objective term
+    /// inside that instance, at any depth, or a term of the problem's own
+    /// that the group can affect too. A claim is there only where the subs
+    /// on its path are, which the group can decide, so a solve that read
+    /// one nothing reads would wait on itself for nothing. One that is read
+    /// is given what depends on the group's own answer, a cycle (ruled
+    /// 2026-12-08).
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let reaches: Vec<&Reach> = unknowns
             .iter()
             .filter_map(|unknown| self.0.relation.of_unknown(unknown))
             .collect();
-        let shares = |reach: &Reach| {
+        let shares = |given: &InputAffects| {
+            let read_there = |steps: &Vec<PathStep>| match given.input {
+                Input::Handed(_) => {
+                    given.read_inside.contains(steps) || self.shares_a_term(&given.input, unknowns)
+                }
+                Input::Parameter(_) | Input::Writer(_) => true,
+            };
             reaches.iter().any(|group| {
-                reach
+                given
+                    .reach
                     .constraints
                     .iter()
                     .any(|constraint| group.constraints.contains(constraint))
-                    || reach.below.iter().any(|below| {
-                        group
-                            .below
-                            .iter()
-                            .any(|reached| reached.steps == below.steps)
+                    || given.reach.below.iter().any(|below| {
+                        read_there(&below.steps)
+                            && group
+                                .below
+                                .iter()
+                                .any(|reached| reached.steps == below.steps)
                     })
             })
         };
@@ -206,9 +223,23 @@ impl OwnProblem {
             .relation
             .inputs
             .iter()
-            .filter(|given| shares(&given.reach) || read_by_a_constraint_of_no_unknown(given))
+            .filter(|given| shares(given) || read_by_a_constraint_of_no_unknown(given))
             .map(|given| given.input.clone())
             .collect()
+    }
+
+    /// Whether a term of an objective of the problem can be affected by both
+    /// `input` and an unknown of the group of `unknowns`.
+    fn shares_a_term(&self, input: &Input, unknowns: &[UnknownName]) -> bool {
+        self.0
+            .relation
+            .objectives
+            .iter()
+            .flat_map(|objective| &objective.terms)
+            .map(|term| &term.affected_by)
+            .any(|affected_by| {
+                affected_by.inputs.contains(input) && !affected_by.names_none_of(unknowns)
+            })
     }
 
     /// The constraint links of the group of `unknowns` read before its
@@ -423,9 +454,8 @@ async fn read_given(cx: &Cx, problem: &OwnProblem, inputs: Vec<Input>) -> Result
 /// (`OwnProblem::inputs_given_to`), as [`given`] reads what the whole
 /// instance is: an argument's cell at the instance, but that of an unknown
 /// of the problem; a value handed on by path at the instance's own cell of
-/// it, `/handed[p]`, whatever decides whether the subs on the path are
-/// there; and a writer's name at the writer. Failed where the first of them
-/// failed.
+/// it, `/handed[p]`, where something the group uses can read it; and a
+/// writer's name at the writer. Failed where the first of them failed.
 // G-allow: reify-eval-solve's before_first_trial reads what a group is given through it
 pub async fn given_to(
     cx: &Cx,

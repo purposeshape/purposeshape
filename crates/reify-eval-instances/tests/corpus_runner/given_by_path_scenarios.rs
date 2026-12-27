@@ -4,18 +4,22 @@
 //! path that an unknown of the solve's own group decides does not make the
 //! solve wait on itself. So a value given by path is given as one given by
 //! name is, and what depends on the solve's own answer is a cycle by path
-//! as by name.
+//! as by name. Only what a constraint or an objective the solve uses can
+//! read is read so: a claim is there only where the subs on its path are,
+//! so a claim nothing of the solve reads does not make it wait.
 
 use reify_eval_instances::{AnswerFailure, HostAnswer};
 use reify_ir::Value;
 
-use crate::ordered_answers::{assert_in_both_orders, candidates, mm, satisfied};
+use crate::ordered_answers::{assert_in_both_orders, candidates, mm, satisfied, violated};
 use crate::solving::solve_kinds;
 
 /// Instances with a sub below them: under a guard their own unknown
 /// decides (`MidX`, `MidOn`, `MidZ`), under one the writer decides
 /// (`MidG`, handed `Outer`'s unknown), under one that is false (`MidO`),
-/// and under none (`MidY`).
+/// and under none (`MidY`); and leaves a claim is written for, which hold
+/// no constraint (`LeafN`, `LeafD`), one (`LeafB`), or one below them
+/// (`Holds`).
 const DEFINITIONS: &str = "structure def Leaf { param t : Length = 3mm  constraint t <= 9mm }\n\
                            structure def Tied { param t : Length = 1mm  param w : Length = 1mm  \
                            constraint w == t + 2mm }\n\
@@ -36,7 +40,12 @@ const DEFINITIONS: &str = "structure def Leaf { param t : Length = 3mm  constrai
                            = auto  constraint x >= 6mm  where has_leaf { sub leaf : Tied { w = \
                            self.x } } }\n\
                            structure def MidQ { param p : Length = 1mm  param x : Length = auto  \
-                           constraint x >= 6mm  constraint x == p + 2mm }\n";
+                           constraint x >= 6mm  constraint x == p + 2mm }\n\
+                           structure def LeafN { param t : Length = auto }\n\
+                           structure def LeafD { param t : Length = 1mm }\n\
+                           structure def LeafB { param t : Length = auto  constraint t <= 9mm }\n\
+                           structure def Holds { sub inner : LeafB { t = self.t }  param t : \
+                           Length = auto }\n";
 
 /// Asserts what [`DEFINITIONS`] and `written`, which defines `root`, answer
 /// with the reference trying `tried` at each path of `solved`, each of
@@ -220,5 +229,144 @@ fn a_path_under_its_hop_s_false_guard_gives_nothing() {
             ("Top.m.x", millimetres(7.0)),
             ("Top.m.leaf.t", HostAnswer::Absent),
         ],
+    );
+}
+
+/// A claim through a sub its own instance's unknown decides is there: no
+/// constraint of `m` reads `t`, so `m`'s solve does not wait on it, and
+/// the claim waits on `m`'s answer alone. Written under the hop's own guard
+/// it is the same (for a parameter whose own default is no `auto`: #13092).
+#[test]
+fn a_claim_through_a_hop_the_instance_s_own_unknown_guards() {
+    for (leaf, claim) in [
+        ("LeafN where x > 5mm", "leaf.t = auto"),
+        ("LeafN where has_leaf", "leaf.t = auto"),
+        ("LeafD where has_leaf", "leaf.t = auto where has_leaf"),
+    ] {
+        assert_given(
+            &format!(
+                "structure def MidN {{ param x : Length = auto  constraint x >= 6mm  constraint \
+                 x <= 9mm  param has_leaf : Bool = x > 5mm  sub leaf : {leaf} }}\n\
+                 structure def Top {{ sub m : MidN {{ {claim} }}  constraint self.m.leaf.t >= \
+                 4mm  constraint self.m.leaf.t <= 5mm }}"
+            ),
+            "Top",
+            &["Top.m.x", "Top/auto[m.leaf.t]"],
+            &[4.0, 7.0],
+            &[
+                ("Top.m.x", millimetres(7.0)),
+                ("Top/auto[m.leaf.t]", millimetres(4.0)),
+                ("Top.m.leaf.t", millimetres(4.0)),
+                ("Top.m/arguments", satisfied()),
+            ],
+        );
+    }
+}
+
+/// The same two levels down: `Holder`'s unknown decides the guard on the
+/// sub of `mid`, through an argument.
+#[test]
+fn a_claim_through_a_hop_two_levels_down_that_an_unknown_guards() {
+    assert_given(
+        "structure def MidH { param has_leaf : Bool = true  sub leaf : LeafN where has_leaf }\n\
+         structure def Holder { param x : Length = auto  constraint x >= 6mm  constraint x <= \
+         9mm  sub mid : MidH { has_leaf = self.x > 5mm } }\n\
+         structure def Top { sub o : Holder { mid.leaf.t = auto }  constraint self.o.mid.leaf.t \
+         <= 5mm  constraint self.o.mid.leaf.t >= 4mm }",
+        "Top",
+        &["Top.o.x", "Top/auto[o.mid.leaf.t]"],
+        &[4.0, 7.0],
+        &[
+            ("Top.o.x", millimetres(7.0)),
+            ("Top/auto[o.mid.leaf.t]", millimetres(4.0)),
+            ("Top.o.mid.leaf.t", millimetres(4.0)),
+        ],
+    );
+}
+
+/// Where that unknown's answer leaves the sub out, there is no claimed
+/// unknown, and the verdict on the arguments of the sub the braces are
+/// written on is violated (Leo, 2026-12-15, "Checked when evaluated"),
+/// unless the claim is written under the hop's own guard.
+#[test]
+fn a_claim_through_a_hop_the_instance_s_own_unknown_leaves_out() {
+    for (claim, arguments) in [
+        ("leaf.t = auto", violated()),
+        ("leaf.t = auto where has_leaf", satisfied()),
+    ] {
+        assert_given(
+            &format!(
+                "structure def MidOff {{ param x : Length = auto  constraint x >= 6mm  constraint \
+                 x <= 9mm  param has_leaf : Bool = x < 5mm  sub leaf : LeafN where has_leaf }}\n\
+                 structure def Top {{ sub m : MidOff {{ {claim} }} }}"
+            ),
+            "Top",
+            &["Top.m.x", "Top/auto[m.leaf.t]"],
+            &[4.0, 7.0],
+            &[
+                ("Top.m.x", millimetres(7.0)),
+                ("Top/auto[m.leaf.t]", HostAnswer::Absent),
+                ("Top.m.leaf.t", HostAnswer::Absent),
+                ("Top.m/arguments", arguments),
+            ],
+        );
+    }
+}
+
+/// A claim a constraint of the inner unknown reads is given to its solve,
+/// which nests inside the trials of the claimer's: `x` is tied to it, and the claimer's objective chooses `t`.
+#[test]
+fn a_claim_an_inner_unknown_is_tied_to_nests() {
+    assert_given(
+        "structure def MidT { param x : Length = auto  constraint x >= 6mm  sub leaf : LeafN  \
+         constraint self.leaf.t + 2mm <= x  minimize x }\n\
+         structure def Top { sub m : MidT { leaf.t = auto }  constraint self.m.x <= 6mm  minimize \
+         self.m.leaf.t }",
+        "Top",
+        &["Top.m.x", "Top/auto[m.leaf.t]"],
+        &[3.0, 5.0, 6.0, 8.0],
+        &[
+            ("Top.m.x", millimetres(6.0)),
+            ("Top/auto[m.leaf.t]", millimetres(3.0)),
+            ("Top.m.leaf.t", millimetres(3.0)),
+        ],
+    );
+}
+
+/// A claim is given only where the inner solve's answer makes its sub
+/// present, so where something that solve uses reads the claim, the solve
+/// is given what depends on its own answer: a cycle, as the same value by
+/// name is (ruled 2026-12-08, "Reported Cycle"). What reads it is a
+/// constraint of the leaf, one below the leaf, one the braces of the leaf
+/// hold, or an objective of the instance.
+#[test]
+fn a_claim_the_solve_that_decides_its_hop_reads_is_a_cycle() {
+    for (leaf, objective) in [
+        ("sub leaf : LeafB where x > 5mm", ""),
+        ("sub leaf : Holds where x > 5mm", ""),
+        ("sub leaf : LeafN where x > 5mm { constraint t <= 9mm }", ""),
+        ("sub leaf : LeafN where x > 5mm", "minimize self.leaf.t"),
+    ] {
+        assert_given(
+            &format!(
+                "structure def MidC {{ param x : Length = auto  constraint x >= 6mm  constraint x \
+                 <= 9mm  {leaf}  {objective} }}\n\
+                 structure def Top {{ sub m : MidC {{ leaf.t = auto }} }}"
+            ),
+            "Top",
+            &["Top.m.x", "Top/auto[m.leaf.t]"],
+            &[4.0, 7.0],
+            &[("Top.m.x", cycle()), ("Top/auto[m.leaf.t]", cycle())],
+        );
+    }
+    // The same by name: `t` is given only under a guard that reads `x`.
+    assert_given(
+        "structure def ByName { param t : Length = 1mm  param x : Length = auto  constraint x >= \
+         6mm  constraint t <= x }\n\
+         structure def Top { sub m : ByName { t = auto where x > 5mm } }",
+        "Top",
+        &["Top.m.x", "Top/auto[m.t]"],
+        &[4.0, 7.0],
+        &[("Top.m.x", cycle())],
     );
 }

@@ -149,6 +149,11 @@ pub struct UnknownAffects {
 pub struct InputAffects {
     pub input: Input,
     pub reach: Reach,
+    /// Each instance below it reaches, by the steps `reach` names it by,
+    /// inside which something that can count reads it, at any depth: a
+    /// constraint or a term of an objective. Where the source cannot tell,
+    /// the instance is listed.
+    pub(crate) read_inside: Vec<Vec<PathStep>>,
 }
 
 /// What an instance is given from outside it.

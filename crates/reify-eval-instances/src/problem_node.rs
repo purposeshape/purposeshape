@@ -98,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 22;
+    const VERSION: u32 = 23;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -205,7 +205,10 @@ pub(crate) fn problem_of(
 /// a sub written nothing lists the problem its definition's root does,
 /// and a node reused at that second place costs no body run (scenario H6,
 /// contract 5.3); such a sub reads nothing its writer wrote, so no loop
-/// closes through what was written for it.
+/// closes through what was written for it. A sub given only path arguments
+/// answers none too, though its solve can read what its writer wrote at
+/// `/handed[p]` and a loop can close through it: naming that read in the
+/// loop's report is owned by #13145.
 fn written_by_declarer(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,

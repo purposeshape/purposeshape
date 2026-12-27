@@ -193,26 +193,22 @@ impl HandedPath {
 
     /// The path text: the hops, then the parameter, joined by `.`.
     pub fn text(&self) -> String {
+        self.names().collect::<Vec<_>>().join(".")
+    }
+
+    /// The names of the hops, then the parameter's.
+    fn names(&self) -> impl Iterator<Item = &str> {
         self.through
             .iter()
             .chain([&self.parameter])
             .map(PathName::as_str)
-            .collect::<Vec<_>>()
-            .join(".")
     }
 }
 
 /// Handed paths by their names, hop by hop, then the parameter.
 impl Ord for HandedPath {
     fn cmp(&self, other: &Self) -> Ordering {
-        let names = |path: &HandedPath| -> Vec<String> {
-            path.through
-                .iter()
-                .chain([&path.parameter])
-                .map(|name| name.as_str().to_owned())
-                .collect()
-        };
-        names(self).cmp(&names(other))
+        self.names().cmp(other.names())
     }
 }
 
