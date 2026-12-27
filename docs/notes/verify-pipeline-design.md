@@ -20,7 +20,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 
 **`--confirm-failed` owns its whole output.** Its merged stdout and stderr are a wire contract, one confirmed-failing test id per line, so it bypasses the plan executor. See the `--confirm-failed` part below.
 
-**The background role.** `DF_VERIFY_ROLE=background` is dark-factory's main-tip integrity sweep (task 5210). It has merge-level completeness: `--profile both` by default, `--scope` forced to `all`, and the wholesale infra pool. It runs at idle priority. Unlike merge it is not admission-exempt, and it draws on the task jobserver pool, so it competes with task lanes and never takes the merge fast lane.
+**The background role.** `DF_VERIFY_ROLE=background` is the role of dark-factory's review checkpoint Phase 1 (`review_checkpoint.py::_run_phase1`), its one remaining caller. It was built for the main-tip integrity sweep (task 5210), which dark-factory task 12492 removed. It has merge-level completeness: `--profile both` by default, `--scope` forced to `all`, and the wholesale infra pool. It runs at idle priority. Unlike merge it is not admission-exempt, and it draws on the task jobserver pool, so it competes with task lanes and never takes the merge fast lane.
 
 **Outer-wall derivations.** The values are in the knobs registry. The reasoning behind them is here, because the registry has no column for it:
 
@@ -274,7 +274,15 @@ Guard: `tests/infra/test_verify_gui_feature_test_pass.sh`, `tests/infra/test_ver
 
 ### A delta-clean merge may skip its release pass
 
-With `REIFY_RELEASE_DELTA_SKIP=1`, a merge whose delta cannot change release behaviour replaces the release test pass with the marker `RELEASE-PASS: skipped (delta-clean)`, deferring release re-execution to the main-tip background sweep. This is C2's profile-axis carve-out (`docs/prds/verify-scope-contract.md`): it never narrows the crate set. Only a role the role table marks eligible (merge) asks, and the knob defaults off. Activating it waits until the sweep is demonstrably healthy, since the sweep is the backstop. Every widening path keeps the pass: an underivable merge delta, the `ALL` sentinel, an unreadable declared set, and a predicate that fails or never runs. Only the predicate's explicit "skippable" answer skips. Background never skips.
+With `REIFY_RELEASE_DELTA_SKIP=1`, a merge whose delta cannot change release behaviour replaces the release test pass with the marker `RELEASE-PASS: skipped (delta-clean)`. This is C2's profile-axis carve-out (`docs/prds/verify-scope-contract.md`): it never narrows the crate set. Only a role the role table marks eligible (merge) asks. The knob defaults off, and reify's `dark-factory-orchestrator.yaml` sets it to 1. Every widening path keeps the pass: an underivable merge delta, the `ALL` sentinel, an unreadable declared set, and a predicate that fails or never runs. Only the predicate's explicit "skippable" answer skips. Background never skips.
+
+A release-only breakage from a delta-clean merge is not caught at the gate. The backstops Leo accepted on 2026-12-26 (esc-13097-1; full record in `docs/prds/merge-gate-riders.md` §5.4) are:
+
+1. the next merge whose delta meets `scripts/release-sensitive-crates.txt`, which runs the release pass in full;
+2. dark-factory's review checkpoint (role=background, due every 5 landings by default), whose plan includes the release-sensitive set. That pass runs only when the infra pool and the debug pass before it are green, and its failures land in a review report, not a red-main alarm;
+3. the narrow merge gate's list (esc-11729-3; `docs/notes/narrow-merge-gate.md` "Backstops"): later code merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify shadow cold leg and the task-role verify.
+
+Activation was first conditioned on the main-tip sweep, which Leo ruled off on 2026-11-29 and dark-factory task 12492 removed.
 
 Symbol: `scripts/reify_verify/releasescope.py::decide_release_delta`
 Guard: `tests/infra/test_verify_release_delta_skip.sh`, `tests/infra/test_verify_plan_structure.py` (`TestReleaseDeltaDerivation`)
@@ -546,7 +554,9 @@ Guard: `tests/infra/test_verify_plan_model.py` (`TestCountedByInvariant`, `TestC
 
 ### A completed background run records its verdict in the main checkout
 
-dark-factory's main-tip integrity sweep runs verify with `DF_VERIFY_ROLE=background` inside an ephemeral worktree that it removes afterwards, and returns silently on every path that finds no drift. A passing sweep therefore leaves no trace, and "passed" cannot be told from "never ran". Yet reify's merge gate defers work to that sweep (the release-delta skip relies on it as its backstop). So each run of a role with `sweep_ledger` set appends one JSON verdict line to a ledger in the **main checkout**, never in the running worktree, whose files die with it (task 7423, GAP 2). Every failure (no main checkout, an unwritable path) writes nothing and leaves the exit code untouched: an observation channel must never gate the gate it observes. A pass-path signal on the dark-factory side remains the better long-term fix (`docs/notes/main-tip-sweep-observation.md`). The ledger path is in the knobs registry.
+Each completed run of a role with `sweep_ledger` set (background) appends one JSON verdict line to a ledger in the **main checkout**, never in the running worktree, whose files may die with it (task 7423, GAP 2). Every failure (no main checkout, an unwritable path) writes nothing and leaves the exit code untouched: an observation channel must never gate the gate it observes. The ledger path is in the knobs registry.
+
+The ledger was built for dark-factory's main-tip integrity sweep. The sweep ran in an ephemeral worktree that it removed afterwards, and returned silently on every path that found no drift, so "passed" could not be told from "never ran", while the release-delta skip relied on it as its backstop. The sweep is gone (`docs/notes/main-tip-sweep-observation.md` is its historical record). The review checkpoint is now the role's one caller and one of that skip's three accepted backstops (esc-13097-1; "A delta-clean merge may skip its release pass" above), so its ledger lines still show whether that run passed.
 
 Symbol: `scripts/reify_verify/sweep.py::background_verdict`
 Guard: `tests/infra/test_verify_background_sweep_ledger.sh`
