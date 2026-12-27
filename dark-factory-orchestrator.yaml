@@ -198,12 +198,13 @@ module_overrides:
 # caps how large an inner per-test ceiling can usefully be.
 # Why the task leg's wall is not raised for the debug build wall (task 12907): docs/notes/debug-nextest-build-budget.md §(d).
 verify_command_timeout_secs: 7200
-# The outer wall of a COLD non-merge verify (task 13155). dark-factory calls a verify
-# cold while the checkout has a `.task/` with no `verify_warmed` marker in it
-# (orchestrator/src/orchestrator/verify.py::_is_verify_cold): a task's first verify in
-# its lane, each retry until one ends without timing out, and every task verify
-# dispatched to a remote host, whose worktree starts with an empty `.task/`
-# (task_verify_run.py::prepare_task_verify_worktree).
+# The outer wall of a COLD non-merge verify run on the workstation (task 13155).
+# dark-factory calls a verify cold while the checkout has a `.task/` with no
+# `verify_warmed` marker in it (orchestrator/src/orchestrator/verify.py::_is_verify_cold):
+# a task's first verify in its lane, and each retry until one ends without timing out.
+# A task verify dispatched to a remote host is also cold, but this key does not reach it:
+# its wall comes from that host's own config, rendered from `host_config` in the
+# verify-host roster (dark-factory SETUP.md, "The per-host YAML").
 # This key has a default of its own: dark-factory's defaults.yaml ships 5400 and this
 # file is merged over it, so leaving the key out does NOT fall through to the warm
 # value above. Keep it at or above verify_command_timeout_secs (guard: TestTaskColdWall
