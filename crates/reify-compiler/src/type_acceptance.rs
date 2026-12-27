@@ -56,7 +56,10 @@ pub(crate) enum ArgEvidence {
     GeometryValue,
     /// The expression folds to a constant number.
     ConstantNumber,
-    /// No expression is at hand, or it shows neither.
+    /// The arg's type is only a guess: a call the compiler could not type was given its
+    /// first argument's type (spec §4.9 Known limitation, #6014).
+    GuessedType,
+    /// No expression is at hand, or it shows none of these.
     Opaque,
 }
 
@@ -311,19 +314,22 @@ fn datum_verdict(param: &Type, arg: &Type) -> ArgVerdict<'static> {
 /// Spec §4.9 Geometry rows. A `Geometry`-typed arg never arrives: [`arg_type_is_unverifiable`]
 /// skips it first.
 fn geometry_verdict(arg: &Type, evidence: ArgEvidence) -> ArgVerdict<'static> {
-    match arg {
+    match (evidence, arg) {
+        (ArgEvidence::GuessedType, _) => ArgVerdict::Unverifiable,
         // `DatumRef` resolves to `Type::Geometry`, so this slot may be one that accepts
         // datums (spec §4.9 Known limitation, #11653).
-        Type::Direction
-        | Type::Axis
-        | Type::Plane
-        | Type::Frame(_)
-        | Type::Point { n: 3, .. } => ArgVerdict::Unverifiable,
-        Type::Scalar { dimension } if dimension.is_dimensionless() => match evidence {
-            ArgEvidence::GeometryValue => ArgVerdict::Accept,
-            ArgEvidence::ConstantNumber => ArgVerdict::Reject(ParamFamily::Geometry),
-            ArgEvidence::Opaque => ArgVerdict::Unverifiable,
-        },
+        (
+            _,
+            Type::Direction | Type::Axis | Type::Plane | Type::Frame(_) | Type::Point { n: 3, .. },
+        ) => ArgVerdict::Unverifiable,
+        (ArgEvidence::GeometryValue, Type::Scalar { dimension })
+            if dimension.is_dimensionless() =>
+        {
+            ArgVerdict::Accept
+        }
+        (ArgEvidence::Opaque, Type::Scalar { dimension }) if dimension.is_dimensionless() => {
+            ArgVerdict::Unverifiable
+        }
         _ => ArgVerdict::Reject(ParamFamily::Geometry),
     }
 }
@@ -1213,6 +1219,21 @@ mod tests {
             (ArgEvidence::Opaque, ArgVerdict::Unverifiable),
         ] {
             assert_rows_with_evidence(evidence, &[("real arg", Type::Geometry, real(), expected)]);
+        }
+    }
+
+    #[test]
+    fn geometry_leaves_a_guessed_type_unjudged() {
+        for guess in [
+            Type::Int,
+            Type::String,
+            length(),
+            Type::StructureRef("Prismatic".to_string()),
+        ] {
+            assert_rows_with_evidence(
+                ArgEvidence::GuessedType,
+                &[("guessed", Type::Geometry, guess, ArgVerdict::Unverifiable)],
+            );
         }
     }
 

@@ -605,6 +605,141 @@ fn datum_ref_accepts_datums() {
     }
 }
 
+/// `joint_axis` returns the joint's axis, here a datum, but is typed as its first argument,
+/// the joint.
+#[test]
+fn geometry_leaves_a_deferred_builtin_call_unjudged() {
+    value_slot_probe(
+        "deferred_call",
+        "DatumRef",
+        "joint_axis(prismatic(dir(0, 0, 1), 0mm .. 10mm))",
+    )
+    .assert_verdict_at_every_site(SILENT);
+    value_slot_probe(
+        "deferred_if",
+        "DatumRef",
+        "if true then joint_axis(prismatic(dir(0, 0, 1), 0mm .. 10mm)) \
+         else joint_axis(prismatic(dir(1, 0, 0), 0mm .. 10mm))",
+    )
+    .assert_verdict_at_every_site(SILENT);
+    Probe {
+        decls: "enum Side { Near, Far }",
+        ..value_slot_probe(
+            "deferred_match",
+            "DatumRef",
+            "match Side.Near { Near => joint_axis(prismatic(dir(0, 0, 1), 0mm .. 10mm)), \
+             Far => joint_axis(prismatic(dir(1, 0, 0), 0mm .. 10mm)) }",
+        )
+    }
+    .assert_verdict_at_every_site(SILENT);
+    Probe {
+        root_members: "    let j = prismatic(dir(0, 0, 1), 0mm .. 10mm)\n    \
+                       let ax = joint_axis(j)",
+        ..value_slot_probe("deferred_let", "DatumRef", "ax")
+    }
+    .assert_verdict(SILENT);
+    Probe {
+        decls: "structure def Arm {\n    let j = prismatic(dir(0, 0, 1), 0mm .. 10mm)\n    \
+                pub let ax = joint_axis(j)\n}",
+        root_members: "    sub arm = Arm()",
+        ..value_slot_probe("deferred_sub_let", "DatumRef", "self.arm.ax")
+    }
+    .assert_verdict(SILENT);
+}
+
+/// A callee the compiler cannot resolve is reported, if at all, by its own diagnostic, and
+/// the type guessed for the call is not reported as the author's.
+#[test]
+fn geometry_leaves_an_unresolved_call_unjudged() {
+    for (name, arg) in [
+        ("unresolved_int", "nosuch(42)"),
+        ("unresolved_string", "nosuch(\"x\")"),
+    ] {
+        value_slot_probe(name, "Geometry", arg).assert_verdict_at_every_site(SILENT);
+    }
+    for (name, functions) in [
+        (
+            "later_fn",
+            "fn make(s : Length) -> Holder { Holder(m: cube(s)) }\n\
+             fn cube(s : Length) -> Geometry { box(s, s, s) }",
+        ),
+        (
+            "applied_fn_param",
+            "fn make(f : (Length) -> Geometry, s : Length) -> Holder { Holder(m: f(s)) }",
+        ),
+    ] {
+        let src = format!(
+            "module test.{name}\nstructure def Holder {{ param m : Geometry = undef }}\n{functions}\n"
+        );
+        assert_site("fn-body ctor", &src, SILENT);
+    }
+}
+
+/// These calls also carry a name `is_known_builtin` does not know, but the compiler types
+/// them itself.
+#[test]
+fn geometry_rejects_calls_the_compiler_types_itself() {
+    for (name, arg, message) in [
+        (
+            "interpolated_string",
+            "\"{n}\"",
+            "argument 'm' has type 'String' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "cost_aggregate",
+            "cost(self.descendants)",
+            "argument 'm' has type 'Scalar[USD]' but param 'm' requires type 'Geometry'",
+        ),
+        (
+            "filtered_descendants",
+            "filter(self.descendants, Tagged)",
+            "argument 'm' has type 'List<Structure>' but param 'm' requires type 'Geometry'",
+        ),
+    ] {
+        Probe {
+            decls: "trait Tagged {}",
+            root_members: "    param n : String = \"a\"",
+            ..value_slot_probe(name, "Geometry", arg)
+        }
+        .assert_verdict(&[(DiagnosticCode::ArgTypeMismatch, message)]);
+    }
+}
+
+/// A trait static fn binds no constructor, so `Steel(…)` is an unresolved call there, but one
+/// whose structure is known.
+#[test]
+fn geometry_rejects_a_promoted_structure_call() {
+    let src = format!(
+        "module test.promoted_structure\n{FN_SITE_TRAIT_DECLS}\
+         structure def Steel {{ param size : Length = 1mm }}\n\
+         fn probe(m : Map<Marker, Geometry>) -> Real {{ 0.0 }}\n\
+         trait Maker {{\n    \
+         fn make(s : Length) -> Real {{ probe(map{{Thing() => Steel(size: s)}}) }}\n}}\n"
+    );
+    assert_site(
+        "trait static fn",
+        &src,
+        &[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has type 'Steel' but param 'm' requires type 'Geometry'",
+        )],
+    );
+}
+
+/// A bare `Real` constant is not judged through the implicit-`some` unwrap, which drops the
+/// expression (spec §4.9 Known limitation, #9656); under an explicit `some` it is.
+#[test]
+fn option_geometry_judges_a_real_constant_only_under_some() {
+    for (name, arg) in [("option_real", "4.5"), ("option_negative_real", "-4.5")] {
+        value_slot_probe(name, "Option<Geometry>", arg).assert_verdict_at_every_site(SILENT);
+    }
+    value_slot_probe("option_some_real", "Option<Geometry>", "some(4.5)")
+        .assert_verdict_at_every_site(&[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has type 'Real' but param 'm' requires type 'Geometry'",
+        )]);
+}
+
 #[test]
 fn wrapped_geometry_is_judged_per_element() {
     const INT_REJECTED: &[(DiagnosticCode, &str)] = &[(

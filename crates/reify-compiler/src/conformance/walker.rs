@@ -1,7 +1,9 @@
 //! Walk a param type against an arg through wrappers; emit what `conformance_accepts` decides.
 
+use std::collections::{HashMap, HashSet};
+
 use reify_core::direction::DIRECTION_MIGRATION_HINT;
-use reify_core::{DiagnosticCode, DiagnosticLabel, DimensionVector, Type};
+use reify_core::{DiagnosticCode, DiagnosticLabel, DimensionVector, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 
 use crate::conformance::call_promotion::promote_function_call_to_structure_ref;
@@ -12,6 +14,8 @@ use crate::conformance::walk_ctx::{WalkCtx, diag_at};
 use crate::expr::const_numeric_value;
 use crate::geometry_traits_inference::is_geometry_operand;
 use crate::type_acceptance::{ArgEvidence, ArgVerdict, ParamFamily, conformance_accepts};
+use crate::types::{TopologyTemplate, ValueCellKind};
+use crate::unresolved_function::{EVAL_DEFERRED_BUILTIN_NAMES, is_known_builtin};
 
 /// Walk `param_type` against `compiled_arg`, recursing into literal Option/List/Set/Map
 /// wrappers. Every other pair goes to [`walk_param_against_arg_type`] with the literal
@@ -353,7 +357,7 @@ fn judge_leaf(
     literal: Option<&CompiledExpr>,
     ctx: &mut WalkCtx<'_>,
 ) {
-    let evidence = arg_evidence(literal);
+    let evidence = arg_evidence(arg_ty, literal, ctx.registries.templates);
     match conformance_accepts(param_type, arg_ty, evidence, ctx.registries.enum_defs) {
         ArgVerdict::Accept | ArgVerdict::Unverifiable => {}
         ArgVerdict::Reject(family) => emit_rejection(family, param_type, arg_ty, ctx),
@@ -367,12 +371,80 @@ fn judge_leaf(
     }
 }
 
-fn arg_evidence(literal: Option<&CompiledExpr>) -> ArgEvidence {
+fn arg_evidence(
+    arg_ty: &Type,
+    literal: Option<&CompiledExpr>,
+    templates: &HashMap<String, &TopologyTemplate>,
+) -> ArgEvidence {
     match literal {
         Some(expr) if is_geometry_operand(expr) => ArgEvidence::GeometryValue,
         Some(expr) if const_numeric_value(expr).is_some() => ArgEvidence::ConstantNumber,
+        // A structure call promoted to its StructureRef is no longer judged by the guess.
+        Some(expr) if *arg_ty == expr.result_type && type_may_be_guessed(expr, templates) => {
+            ArgEvidence::GuessedType
+        }
         _ => ArgEvidence::Opaque,
     }
+}
+
+/// Whether `arg` takes its type from a call [`call_type_is_guessed`] names, directly or
+/// through an `if`, a `match` or an entity's `let`.
+fn type_may_be_guessed(arg: &CompiledExpr, templates: &HashMap<String, &TopologyTemplate>) -> bool {
+    let mut pending = vec![arg];
+    let mut seen_lets = HashSet::new();
+    while let Some(expr) = pending.pop() {
+        match &expr.kind {
+            CompiledExprKind::FunctionCall { function, .. }
+                if call_type_is_guessed(&function.name) =>
+            {
+                return true;
+            }
+            CompiledExprKind::Conditional {
+                then_branch,
+                else_branch,
+                ..
+            } => pending.extend([then_branch.as_ref(), else_branch.as_ref()]),
+            CompiledExprKind::Match { arms, .. } => {
+                pending.extend(arms.iter().map(|arm| &arm.body));
+            }
+            CompiledExprKind::ValueRef(id) if seen_lets.insert(id) => {
+                pending.extend(let_initializer(id, templates));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Calls that `expr.rs` builds and types itself, under names [`is_known_builtin`] does not
+/// know.
+const COMPILER_TYPED_CALLS: &[&str] = &["__interp_render", "cost", "filter"];
+
+/// Whether a `FunctionCall` to `name` was typed by the terminal first-arg fallback of
+/// `expr.rs`, so that its type says nothing about its value: the callee is unresolved, or is
+/// a builtin whose type no family or registry row states.
+fn call_type_is_guessed(name: &str) -> bool {
+    EVAL_DEFERRED_BUILTIN_NAMES.contains(&name)
+        || !(is_known_builtin(name) || COMPILER_TYPED_CALLS.contains(&name))
+}
+
+/// The initializer of the `let` cell `id`, whose entity is a structure name followed by the
+/// subs leading to the cell. `None` for any other cell.
+fn let_initializer<'a>(
+    id: &ValueCellId,
+    templates: &HashMap<String, &'a TopologyTemplate>,
+) -> Option<&'a CompiledExpr> {
+    let mut path = id.entity.split('.');
+    let mut owner = *templates.get(path.next()?)?;
+    for sub_name in path {
+        let sub = owner.sub_components.iter().find(|s| s.name == sub_name)?;
+        owner = templates.get(sub.structure_name.as_str())?;
+    }
+    owner
+        .all_value_cells()
+        .find(|cell| cell.id.member == id.member && cell.kind == ValueCellKind::Let)?
+        .default_expr
+        .as_ref()
 }
 
 /// Trait conformance of an arg known only by its type (no literal to inspect) at a
