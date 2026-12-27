@@ -87,6 +87,13 @@ impl From<Length> for Value {
     }
 }
 
+/// The one Angle→Value bridge: an ANGLE `Value::Scalar` of the same radians.
+impl From<Angle> for Value {
+    fn from(a: Angle) -> Value {
+        Value::angle(a.radians())
+    }
+}
+
 /// A test-fixture `Length` of `m` metres, shared by reify-ir's own unit
 /// tests. reify-ir cannot dev-depend on reify-test-support
 /// (`tests/dag_invariant.rs`), so this is the crate-local stand-in for
@@ -94,6 +101,13 @@ impl From<Length> for Value {
 #[cfg(test)]
 pub(crate) fn metres(m: f64) -> Length {
     Length::from_metres(m).expect("a finite test length")
+}
+
+/// A test-fixture `Angle` of `r` radians, the [`metres`] twin: the crate-local
+/// stand-in for `reify_test_support::quantities::radians`.
+#[cfg(test)]
+pub(crate) fn radians(r: f64) -> Angle {
+    Angle::from_radians(r).expect("a finite test angle")
 }
 
 #[cfg(test)]

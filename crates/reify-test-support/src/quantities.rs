@@ -3,9 +3,11 @@
 //! The return type is generic over `Q: From<Length>` so one fixture literal
 //! builds either a [`Length`] or a LENGTH [`Value`](reify_ir::Value), which
 //! lets kernel-interface θ₁–θ₃ flip each field family from `Value` to `Length`
-//! without touching the fixtures again.
+//! without touching the fixtures again. [`radians`] is the same for an
+//! [`Angle`] or an ANGLE `Value`: θ₂'s `Draft.angle` and θ₃'s
+//! `CircularPattern.angle`.
 
-use reify_ir::Length;
+use reify_ir::{Angle, Length};
 
 /// `m` metres as a `Length` (or a LENGTH `Value`). Panics, naming `m`, when
 /// it is not finite: a fixture cannot silently build a non-finite Length.
@@ -24,6 +26,15 @@ pub fn millimetres<Q: From<Length>>(mm: f64) -> Q {
     match Length::from_metres(mm * 0.001) {
         Some(length) => Q::from(length),
         None => panic!("millimetres({mm}): a Length must be finite"),
+    }
+}
+
+/// `r` radians as an `Angle` (or an ANGLE `Value`). Panics, naming `r`, when
+/// it is not finite: a fixture cannot silently build a non-finite Angle.
+pub fn radians<Q: From<Angle>>(r: f64) -> Q {
+    match Angle::from_radians(r) {
+        Some(angle) => Q::from(angle),
+        None => panic!("radians({r}): an Angle must be finite"),
     }
 }
 
