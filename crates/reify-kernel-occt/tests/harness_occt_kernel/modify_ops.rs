@@ -885,9 +885,10 @@ fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
     }
 }
 
-/// Degenerate input: `above`/`below` must be finite and positive — zero,
-/// negative, or non-finite offsets return `GeometryError::OperationFailed`
-/// rather than panicking. Mirrors `ChamferAsymmetric`'s finite-positive guard.
+/// Degenerate input: `above`/`below` must be positive — a zero or negative
+/// offset returns `GeometryError::OperationFailed` rather than panicking.
+/// Mirrors `ChamferAsymmetric`'s finite-positive guard. (A non-finite offset
+/// cannot be built: both fields are `Length`s.)
 #[test]
 fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
     let mut kernel = OcctKernel::new();
@@ -908,13 +909,13 @@ fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
         "asymmetric thicken offsets must be finite positive",
     );
 
-    let non_finite_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
+    let negative_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
         target: profile_h.id,
         above: metres(0.001),
-        below: Value::Real(f64::NAN),
+        below: metres(-0.002),
     });
     assert_operation_fails_with(
-        non_finite_below,
+        negative_below,
         "asymmetric thicken offsets must be finite positive",
     );
 }

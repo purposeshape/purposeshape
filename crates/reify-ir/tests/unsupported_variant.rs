@@ -3,7 +3,7 @@
 
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery,
-    KernelId, QueryError, Value, unsupported_export_format, unsupported_op, unsupported_query,
+    KernelId, Length, QueryError, unsupported_export_format, unsupported_op, unsupported_query,
 };
 
 fn op_rejection(op: &GeometryOp, kernel: KernelId) -> String {
@@ -18,7 +18,7 @@ fn unsupported_op_names_op_and_kernel() {
     let fillet = GeometryOp::Fillet {
         target: GeometryHandleId(1),
         edges: vec![GeometryHandleId(2)],
-        radius: Value::Real(0.1),
+        radius: Length::from_metres(0.1).expect("0.1 is finite"),
     };
     assert_eq!(
         op_rejection(&fillet, KernelId::Manifold),

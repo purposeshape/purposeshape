@@ -626,7 +626,7 @@ fn zone_profile_structural_lowers_to_four_ops() {
     // op[1]: outer OffsetSolid, distance = +w/2 = +1mm/2 = +0.0005m
     match &ops[1].op {
         GeometryOp::OffsetSolid { distance, .. } => {
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.0005).abs() < 1e-9,
                 "outer OffsetSolid distance should be +0.0005 m (+w/2 = +1mm/2), got {}",
@@ -641,7 +641,7 @@ fn zone_profile_structural_lowers_to_four_ops() {
     // op[2]: inner OffsetSolid, distance = -w/2 = -0.0005m
     match &ops[2].op {
         GeometryOp::OffsetSolid { distance, .. } => {
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d + 0.0005).abs() < 1e-9,
                 "inner OffsetSolid distance should be -0.0005 m (-w/2 = -1mm/2), got {}",

@@ -5,12 +5,12 @@
 //! the curated-edge helpers the fillet, chamfer, shell and draft arms share.
 
 use reify_core::Diagnostic;
-use reify_ir::{GeometryHandleId, decode_direction};
+use reify_ir::{GeometryHandleId, Length, decode_direction};
 
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::positional::resolve_parent_geometry_handle_arg;
 use crate::geometry_ops::args::named::{
-    decode_plane, labelled, required_angle_value, required_length_value, required_length_values,
+    decode_plane, labelled, required_angle_value, required_length_arg, required_lengths,
     required_resolved_arg, unresolved_arg_message,
 };
 
@@ -188,7 +188,7 @@ fn modify_fillet(
     // `docs/prds/v0_6/units-length-gate-completion.md` §6 boundary row 4). A
     // bare `fillet(solid, 1)` asked for a 1-METRE blend and surfaced only as a
     // span-less `BRepFilletAPI_MakeFillet failed`; this rejects it by name.
-    let radius = required_length_value(
+    let radius = required_length_arg(
         "radius",
         kind,
         args,
@@ -228,7 +228,7 @@ fn modify_chamfer(
     // R7 LENGTH chokepoint (task 5744, units-length γ). Gated BEFORE the
     // `edges` handling below, so the curated-edge zero-selector guard is
     // reached only by a call whose magnitude already type-checked.
-    let distance = required_length_value(
+    let distance = required_length_arg(
         "distance",
         kind,
         args,
@@ -268,7 +268,7 @@ fn modify_chamfer_asymmetric(
     // R7 LENGTH chokepoint (task 5744, units-length γ). ONE group read, not
     // two `?`-chained single-slot calls: a bare `d1`/`d2` pair is written as
     // one gesture, so both must be diagnosed in the SAME build.
-    let [d1, d2] = required_length_values(
+    let [d1, d2] = required_lengths(
         ["d1", "d2"],
         kind,
         args,
@@ -309,7 +309,7 @@ fn modify_shell(
 ) -> Result<reify_ir::GeometryOp, String> {
     // R7 LENGTH chokepoint (task 5744, units-length γ). Gated BEFORE the
     // `open_faces` handling below.
-    let thickness = required_length_value(
+    let thickness = required_length_arg(
         "thickness",
         kind,
         args,
@@ -548,7 +548,7 @@ fn modify_thicken(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
     // R7 LENGTH chokepoint (task 5744, units-length γ).
-    let offset = required_length_value(
+    let offset = required_length_arg(
         "offset",
         kind,
         args,
@@ -573,7 +573,7 @@ fn modify_thicken_asymmetric(
     // as one gesture, so both must be diagnosed in the SAME build (mirrors
     // `modify_chamfer_asymmetric`'s `d1`/`d2` group read).
     let [above, below] =
-        required_length_values(["above", "below"], kind, args, env, diagnostics)?;
+        required_lengths(["above", "below"], kind, args, env, diagnostics)?;
     Ok(reify_ir::GeometryOp::ThickenAsymmetric {
         target: target_id,
         above,
@@ -589,7 +589,7 @@ fn modify_zone_slab(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
     // R7 LENGTH chokepoint (task 5744, units-length γ).
-    let width = required_length_value(
+    let width = required_length_arg(
         "width",
         kind,
         args,
@@ -615,9 +615,9 @@ fn modify_offset_distance(
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-    build: fn(GeometryHandleId, reify_ir::Value) -> reify_ir::GeometryOp,
+    build: fn(GeometryHandleId, Length) -> reify_ir::GeometryOp,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let distance = required_length_value(
+    let distance = required_length_arg(
         "distance",
         kind,
         args,
@@ -662,7 +662,7 @@ fn modify_offset_curve(
 ) -> Result<reify_ir::GeometryOp, String> {
     // R7 LENGTH chokepoint (task 5744, units-length γ). Gated BEFORE the
     // `third` handling below.
-    let distance = required_length_value(
+    let distance = required_length_arg(
         "distance",
         kind,
         args,

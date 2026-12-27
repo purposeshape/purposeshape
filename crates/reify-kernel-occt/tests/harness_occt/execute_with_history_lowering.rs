@@ -184,51 +184,16 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
     }
 }
 
-/// Each history op's length field, holding `value`, with an unissued target.
-fn length_field_cases(value: Value) -> [(GeometryOp, &'static str); 5] {
-    [
-        (
-            GeometryOp::Extrude {
-                profile: UNISSUED,
-                distance: value.clone(),
-            },
-            "distance",
-        ),
-        (
-            GeometryOp::Fillet {
-                target: UNISSUED,
-                edges: vec![],
-                radius: value.clone(),
-            },
-            "radius",
-        ),
-        (
-            GeometryOp::Chamfer {
-                target: UNISSUED,
-                edges: vec![],
-                distance: value.clone(),
-            },
-            "distance",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                target: UNISSUED,
-                edges: vec![],
-                d1: value.clone(),
-                d2: metres(MM),
-            },
-            "d1",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                target: UNISSUED,
-                edges: vec![],
-                d1: metres(MM),
-                d2: value,
-            },
-            "d2",
-        ),
-    ]
+/// The history op whose length field is still a `Value`, holding `value`, with
+/// an unissued target.
+fn length_field_cases(value: Value) -> [(GeometryOp, &'static str); 1] {
+    [(
+        GeometryOp::Extrude {
+            profile: UNISSUED,
+            distance: value,
+        },
+        "distance",
+    )]
 }
 
 #[cfg(debug_assertions)]

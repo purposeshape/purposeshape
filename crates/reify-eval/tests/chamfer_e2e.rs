@@ -177,9 +177,7 @@ fn chamfer_through_full_eval_pipeline() {
                 "Chamfer target should be handle from op 0 ({:?}), got {:?}",
                 target_handle, target
             );
-            let dist_si = distance
-                .as_f64()
-                .expect("distance should be a numeric value");
+            let dist_si = distance.metres();
             assert!(
                 (dist_si - 0.003).abs() < 1e-9,
                 "Chamfer distance should be 0.003 m (3 mm SI), got {}",
@@ -229,9 +227,7 @@ fn chamfer_modify_only_needs_distance_arg() {
                 "Chamfer target should be handle from op 0 ({:?}), got {:?}",
                 target_handle, target
             );
-            let dist_si = distance
-                .as_f64()
-                .expect("distance should be a numeric value");
+            let dist_si = distance.metres();
             assert!(
                 (dist_si - 0.003).abs() < 1e-9,
                 "Chamfer distance should be 0.003 m (3 mm SI), got {}",

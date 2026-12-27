@@ -153,52 +153,6 @@ fn execute_fillet_zero_radius_returns_error() {
     }
 }
 
-// --- NaN / Infinity parameter rejection tests (step-9) ---
-
-#[test]
-fn execute_fillet_nan_radius_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: metres(10.0),
-            size_y: metres(10.0),
-            size_z: metres(10.0),
-        })
-        .unwrap();
-    let result = kernel.execute(&GeometryOp::Fillet {
-        target: box_h.id,
-        edges: vec![],
-        radius: Value::Real(f64::NAN),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for NaN-radius fillet"),
-    }
-}
-
-#[test]
-fn execute_fillet_infinity_radius_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: metres(10.0),
-            size_y: metres(10.0),
-            size_z: metres(10.0),
-        })
-        .unwrap();
-    let result = kernel.execute(&GeometryOp::Fillet {
-        target: box_h.id,
-        edges: vec![],
-        radius: Value::Real(f64::INFINITY),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for infinity-radius fillet"),
-    }
-}
-
 // --- Chamfer distance validation tests ---
 
 #[test]
@@ -245,59 +199,20 @@ fn execute_chamfer_negative_distance_returns_error() {
     }
 }
 
-#[test]
-fn execute_chamfer_nan_distance_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: metres(10.0),
-            size_y: metres(10.0),
-            size_z: metres(10.0),
-        })
-        .unwrap();
-    let result = kernel.execute(&GeometryOp::Chamfer {
-        target: box_h.id,
-        edges: vec![],
-        distance: Value::Real(f64::NAN),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for NaN-distance chamfer"),
-    }
-}
-
-#[test]
-fn execute_chamfer_infinity_distance_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: metres(10.0),
-            size_y: metres(10.0),
-            size_z: metres(10.0),
-        })
-        .unwrap();
-    let result = kernel.execute(&GeometryOp::Chamfer {
-        target: box_h.id,
-        edges: vec![],
-        distance: Value::Real(f64::INFINITY),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-        Ok(_) => panic!("expected error for infinity-distance chamfer"),
-    }
-}
-
-// --- fillet_with_history / chamfer_with_history direct-caller validation ---
+// --- *_with_history direct-caller validation ---
 // (v0.2 persistent-naming-v2, task 2655, step-3/step-7)
 //
 // These tests pin the DEFENSE-IN-DEPTH validation on the inherent
-// `OcctKernel::fillet_with_history` / `chamfer_with_history` methods so
-// that callers bypassing `GeometryOp::Fillet/Chamfer` get the same
-// descriptive errors. The error message must mention the parameter name
-// ("radius" / "distance") AND the op name ("fillet" / "chamfer") so call
+// `OcctKernel::fillet_with_history` / `chamfer_with_history` /
+// `chamfer_asymmetric_edges_with_history` methods so that callers bypassing
+// `GeometryOp::Fillet/Chamfer/ChamferAsymmetric` get the same descriptive
+// errors. The error message must mention the parameter name ("radius" /
+// "distance" / "d1" / "d2") AND the op name ("fillet" / "chamfer") so call
 // sites can identify which parameter caused the failure.
+//
+// These `f64` methods are also the only route by which a non-finite magnitude
+// can reach the validators: the ops' own fields are `Length`s, which are
+// finite by construction.
 
 fn make_10mm_box_for_local_feature_test(kernel: &mut OcctKernel) -> GeometryHandle {
     kernel
@@ -359,6 +274,31 @@ fn chamfer_with_history_invalid_distance_returns_error() {
             Ok(_) => panic!(
                 "chamfer {label}: expected error for {label}-distance chamfer_with_history"
             ),
+        }
+    }
+}
+
+#[test]
+fn chamfer_asymmetric_edges_with_history_invalid_setback_returns_error() {
+    const VALID: f64 = 1.0e-3;
+    let cases: &[(&str, f64, f64, &str)] = &[
+        ("NaN d1", f64::NAN, VALID, "chamfer d1"),
+        ("infinity d1", f64::INFINITY, VALID, "chamfer d1"),
+        ("NaN d2", VALID, f64::NAN, "chamfer d2"),
+        ("infinity d2", VALID, f64::INFINITY, "chamfer d2"),
+    ];
+    for &(label, d1, d2, named) in cases {
+        let mut kernel = OcctKernel::new();
+        let box_h = make_10mm_box_for_local_feature_test(&mut kernel);
+        match kernel.chamfer_asymmetric_edges_with_history(box_h.id, d1, d2, &[]) {
+            Err(GeometryError::OperationFailed(msg)) => {
+                assert!(
+                    msg.contains(named),
+                    "{label}: error should mention '{named}', got: {msg}"
+                );
+            }
+            Err(other) => panic!("{label}: expected OperationFailed, got {other:?}"),
+            Ok(_) => panic!("{label}: expected an error"),
         }
     }
 }

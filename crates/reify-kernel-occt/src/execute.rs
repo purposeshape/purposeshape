@@ -350,7 +350,7 @@ pub(crate) fn execute(
             edges,
             radius,
         } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             // Empty `edges` = all edges (2-arg back-compat). Neither
             // primitive's history is surfaced through execute().
             let handle = if edges.is_empty() {
@@ -365,7 +365,7 @@ pub(crate) fn execute(
             edges,
             distance,
         } => {
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             // Empty `edges` = all edges (2-arg back-compat). Neither
             // primitive's history is surfaced through execute().
             let handle = if edges.is_empty() {
@@ -381,8 +381,8 @@ pub(crate) fn execute(
             d1,
             d2,
         } => {
-            let d1 = extract_length_f64(d1, op, "d1")?;
-            let d2 = extract_length_f64(d2, op, "d2")?;
+            let d1 = d1.metres();
+            let d2 = d2.metres();
             // Asymmetric chamfer always routes to the per-edge primitive
             // (empty `edges` = all-edges, enumerated inside the kernel
             // wrapper). The history is captured for the persistent-naming
@@ -524,7 +524,7 @@ pub(crate) fn execute(
         }
         GeometryOp::Thicken { target, offset } => {
             let shape = store.get(*target)?;
-            let off = extract_length_f64(offset, op, "offset")?;
+            let off = offset.metres();
             let built = ffi::ffi::thicken_shape(shape, off)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
@@ -535,8 +535,8 @@ pub(crate) fn execute(
             below,
         } => {
             let shape = store.get(*target)?;
-            let above = extract_length_f64(above, op, "above")?;
-            let below = extract_length_f64(below, op, "below")?;
+            let above = above.metres();
+            let below = below.metres();
             validate_all_positive_finite(
                 &[above, below],
                 "asymmetric thicken offsets must be finite positive values",
@@ -551,7 +551,7 @@ pub(crate) fn execute(
             reference,
             direction,
         } => {
-            let dist = extract_length_f64(distance, op, "distance")?;
+            let dist = distance.metres();
             // Dispatch the three overloads on
             // (reference, direction): a reference surface (overload 2) wins
             // over a direction (overload 3); neither → planar offset
@@ -574,21 +574,21 @@ pub(crate) fn execute(
         }
         GeometryOp::ZoneSlab { target, width } => {
             let shape = store.get(*target)?;
-            let w = extract_length_f64(width, op, "width")?;
+            let w = width.metres();
             let built = ffi::ffi::zone_slab_shape(shape, w)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::OffsetSolid { target, distance } => {
             let shape = store.get(*target)?;
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             let built = ffi::ffi::offset_solid_shape(shape, d)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::OffsetSurface { target, distance } => {
             let shape = store.get(*target)?;
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             let out = ffi::ffi::make_offset_surface(shape, d)
                 .map_err(FfiFault::from)?;
             // `BRepKind::Face` assumes a single-face input/result, true
@@ -604,7 +604,7 @@ pub(crate) fn execute(
             faces_to_remove,
             open_face_handles,
         } => {
-            let th = extract_length_f64(thickness, op, "thickness")?;
+            let th = thickness.metres();
             // Curated-handle path (shell_open): open_face_handles is
             // non-empty → delegate to shell_solid_faces, mirroring the
             // Draft execute arm's curated dispatch.
@@ -1220,7 +1220,7 @@ pub(crate) fn execute_with_history(
             edges,
             radius,
         } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             let lowered = if edges.is_empty() {
                 history::fillet_with_history(store, *target, r)
             } else {
@@ -1233,7 +1233,7 @@ pub(crate) fn execute_with_history(
             edges,
             distance,
         } => {
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             let lowered = if edges.is_empty() {
                 history::chamfer_with_history(store, *target, d)
             } else {
@@ -1247,8 +1247,8 @@ pub(crate) fn execute_with_history(
             d1,
             d2,
         } => {
-            let d1 = extract_length_f64(d1, op, "d1")?;
-            let d2 = extract_length_f64(d2, op, "d2")?;
+            let d1 = d1.metres();
+            let d2 = d2.metres();
             history::chamfer_asymmetric_edges_with_history(store, *target, d1, d2, edges)
                 .map(|(h, recs)| (h, AttributeHistory::LocalFeature(recs)))
         }

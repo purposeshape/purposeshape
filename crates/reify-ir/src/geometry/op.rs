@@ -116,7 +116,7 @@ pub enum GeometryOp {
     Fillet {
         target: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
-        radius: Value,
+        radius: Length,
     },
     /// Chamfer edges by distance.
     ///
@@ -127,7 +127,7 @@ pub enum GeometryOp {
     Chamfer {
         target: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
-        distance: Value,
+        distance: Length,
     },
     /// Chamfer edges with two distinct setbacks (asymmetric chamfer).
     ///
@@ -141,8 +141,8 @@ pub enum GeometryOp {
     ChamferAsymmetric {
         target: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
-        d1: Value,
-        d2: Value,
+        d1: Length,
+        d2: Length,
     },
     /// Translate by vector (dx, dy, dz in meters).
     Translate {
@@ -558,7 +558,7 @@ pub enum GeometryOp {
     /// Thicken a shape by offset.
     Thicken {
         target: GeometryHandleId,
-        offset: Value,
+        offset: Length,
     },
     /// Thicken a single planar face asymmetrically: `above` on the side of its
     /// outward normal, `below` on the other (κ, task 4194). Distinct from
@@ -570,8 +570,8 @@ pub enum GeometryOp {
     /// different primitive: a prism of the face, not an offset shape.
     ThickenAsymmetric {
         target: GeometryHandleId,
-        above: Value,
-        below: Value,
+        above: Length,
+        below: Length,
     },
     /// Offset a planar curve (wire) by `distance`, producing a fresh curve.
     ///
@@ -589,20 +589,20 @@ pub enum GeometryOp {
     /// execute path, like [`GeometryOp::Thicken`].
     OffsetCurve {
         target: GeometryHandleId,
-        distance: Value,
+        distance: Length,
         reference: Option<GeometryHandleId>,
         direction: Option<[f64; 3]>,
     },
     /// Offset a face ±width/2 and cap into a centered slab solid (GD&T zone).
     ZoneSlab {
         target: GeometryHandleId,
-        width: Value,
+        width: Length,
     },
     /// Offset a solid outward (positive) or inward (negative) by distance.
     /// Every face moves |distance| along its normal and sharp edges stay sharp.
     OffsetSolid {
         target: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Offset a surface along its normal by `distance`, using the Skin
     /// (surface) mode of `BRepOffsetAPI_MakeOffsetShape` — distinct from
@@ -614,7 +614,7 @@ pub enum GeometryOp {
     /// face in the XY plane with +Z normal lands at z ≈ +distance).
     OffsetSurface {
         target: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Shell a solid (hollow it out, removing specified faces).
     ///
@@ -623,7 +623,7 @@ pub enum GeometryOp {
     /// curated `shell_open()` populates `open_face_handles`.
     Shell {
         target: GeometryHandleId,
-        thickness: Value,
+        thickness: Length,
         faces_to_remove: Vec<usize>,
         /// Curated face handles for `shell_open(solid, thickness, open_faces)`.
         /// Empty when using the legacy numeric `shell()` path.

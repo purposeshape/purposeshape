@@ -188,10 +188,9 @@ fn bare_fillet_radius_drops_the_op_with_a_coded_error() {
 /// builds with ZERO Error diagnostics and exactly ONE `Fillet` op, whose SI
 /// radius is unchanged by the gate (0.001 metres).
 ///
-/// The "unchanged" half matters as much as the "green" half: the chokepoint
-/// re-wraps the accepted SI f64 back into a LENGTH `Value::Scalar`, and a
-/// re-scaling bug there would still produce a green build with a silently wrong
-/// part.
+/// The "unchanged" half matters as much as the "green" half: a re-scaling bug
+/// between the accepted argument and the stored radius would still produce a
+/// green build with a silently wrong part.
 #[test]
 fn dimensioned_fillet_radius_builds_one_op_with_unchanged_si_radius() {
     let (diagnostics, ops) = build_capturing_ops(
@@ -221,9 +220,7 @@ fn dimensioned_fillet_radius_builds_one_op_with_unchanged_si_radius() {
     let GeometryOp::Fillet { radius, .. } = fillets[0] else {
         unreachable!("filtered to Fillet above")
     };
-    let si = radius
-        .as_f64()
-        .unwrap_or_else(|| panic!("radius must carry a numeric SI value; got {radius:?}"));
+    let si = radius.metres();
     assert!(
         (si - 0.001).abs() < 1e-12,
         "the gate must not re-scale: radius should stay 0.001 SI metres, got {si}"
@@ -390,9 +387,7 @@ fn dimensioned_chamfer_distance_builds_one_op_with_unchanged_si_distance() {
     let GeometryOp::Chamfer { distance, .. } = chamfers[0] else {
         unreachable!("filtered to Chamfer above")
     };
-    let si = distance
-        .as_f64()
-        .unwrap_or_else(|| panic!("distance must carry a numeric SI value; got {distance:?}"));
+    let si = distance.metres();
     assert!(
         (si - 0.001).abs() < 1e-12,
         "the gate must not re-scale: distance should stay 0.001 SI metres, got {si}"

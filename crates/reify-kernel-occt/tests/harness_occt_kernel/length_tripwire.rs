@@ -133,14 +133,12 @@ fn ungated_fixture_guard_reds_on_an_op_with_no_ungated_field() {
 
 /// The anti-over-reach control: the TWO deliberately ungated OCCT fields.
 ///
-/// After kernel-interface θ₁, `execute()` reads 25 fields from a `Value`,
-/// split 25 = 23 + 2. The 2 are `CircularPattern.angle` and `Draft.angle` —
-/// ANGLE, which is PRD 3's surface, not this one — and both must stay on the
-/// plain, context-free `extract_f64`. (`HalfSpace`'s normal used to be three
-/// more; θ₁ types it as plain `f64` components of a decoded `Direction`, so
-/// nothing is extracted from it.)
+/// `execute()` reads 13 fields from a `Value`, split 13 = 11 + 2. The 2 are
+/// `CircularPattern.angle` and `Draft.angle` — ANGLE, which is PRD 3's
+/// surface, not this one — and both must stay on the plain, context-free
+/// `extract_f64`.
 ///
-/// Without this control a blanket conversion of all 25 sites would pass
+/// Without this control a blanket conversion of all 13 sites would pass
 /// every other test in this module.
 ///
 /// Bareness of the two fixtures below is now ENFORCED by
@@ -174,7 +172,7 @@ fn occt_non_length_fields_stay_ungated() {
         count: 2,
         // Stays bare deliberately — task 5777. ε (5781) migrates
         // `circular_pattern` angles, but NOT this one: it is a control
-        // for the 25 = 23 + 2 ungated-field split, not a corpus
+        // for the ungated-field split, not a corpus
         // fixture, and bareness is enforced below by
         // `assert_ungated_fields_are_bare`. See
         // docs/notes/angle-literal-migration-ledger.md §1.2.1.
@@ -221,51 +219,12 @@ fn occt_every_length_field_is_gated() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
-    // Ops taking a target/profile/path handle get one real Box. Seven arms
-    // (LinearPattern, Thicken, ThickenAsymmetric, ZoneSlab, OffsetSolid,
-    // OffsetSurface, LinearPattern2D) resolve the handle BEFORE extraction, so
-    // it must be valid.
+    // Ops taking a target/profile/path handle get one real Box. The
+    // LinearPattern and LinearPattern2D arms resolve the handle BEFORE
+    // extraction, so it must be valid.
     let target = make_box_20_10_5(&mut kernel);
 
     let cases: Vec<(GeometryOp, &str, &str)> = vec![
-        (
-            GeometryOp::Fillet {
-                    target,
-                    edges: vec![],
-                    radius: Value::Real(0.1),
-            },
-            "Fillet",
-            "radius",
-        ),
-        (
-            GeometryOp::Chamfer {
-                    target,
-                    edges: vec![],
-                    distance: Value::Real(0.1),
-            },
-            "Chamfer",
-            "distance",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                    target,
-                    edges: vec![],
-                    d1: Value::Real(0.1),
-                    d2: Value::length(0.2),
-            },
-            "ChamferAsymmetric",
-            "d1",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                    target,
-                    edges: vec![],
-                    d1: Value::length(0.1),
-                    d2: Value::Real(0.2),
-            },
-            "ChamferAsymmetric",
-            "d2",
-        ),
         (
             GeometryOp::LinearPattern {
                     target,
@@ -275,76 +234,6 @@ fn occt_every_length_field_is_gated() {
             },
             "LinearPattern",
             "spacing",
-        ),
-        (
-            GeometryOp::Thicken {
-                    target,
-                    offset: Value::Real(0.1),
-            },
-            "Thicken",
-            "offset",
-        ),
-        (
-            GeometryOp::ThickenAsymmetric {
-                    target,
-                    above: Value::Real(0.1),
-                    below: Value::length(0.2),
-            },
-            "ThickenAsymmetric",
-            "above",
-        ),
-        (
-            GeometryOp::ThickenAsymmetric {
-                    target,
-                    above: Value::length(0.1),
-                    below: Value::Real(0.2),
-            },
-            "ThickenAsymmetric",
-            "below",
-        ),
-        (
-            GeometryOp::OffsetCurve {
-                    target,
-                    reference: None,
-                    direction: None,
-                    distance: Value::Real(0.1),
-            },
-            "OffsetCurve",
-            "distance",
-        ),
-        (
-            GeometryOp::ZoneSlab {
-                    target,
-                    width: Value::Real(1.0),
-            },
-            "ZoneSlab",
-            "width",
-        ),
-        (
-            GeometryOp::OffsetSolid {
-                    target,
-                    distance: Value::Real(0.1),
-            },
-            "OffsetSolid",
-            "distance",
-        ),
-        (
-            GeometryOp::OffsetSurface {
-                    target,
-                    distance: Value::Real(0.1),
-            },
-            "OffsetSurface",
-            "distance",
-        ),
-        (
-            GeometryOp::Shell {
-                    target,
-                    faces_to_remove: vec![],
-                    open_face_handles: vec![],
-                    thickness: Value::Real(0.1),
-            },
-            "Shell",
-            "thickness",
         ),
         (
             GeometryOp::Extrude {
@@ -438,10 +327,9 @@ fn occt_every_length_field_is_gated() {
     ];
     assert_eq!(
         cases.len(),
-        23,
+        11,
         "execute()'s LENGTH-semantic (op, field) pairs still read from a `Value`: \
-         the PRD's 44, less the 21 primitive fields of Box, Sphere, Cylinder, Tube, \
-         Cone, Wedge, Torus and HalfSpace's point, which θ₁ types as `Length`"
+         the pattern spacings, the sweep magnitudes and the profile dimensions"
     );
 
     for (op, op_kind, field) in cases {

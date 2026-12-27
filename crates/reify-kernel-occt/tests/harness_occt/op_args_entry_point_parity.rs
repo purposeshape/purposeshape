@@ -85,52 +85,51 @@ fn cases() -> Vec<(String, GeometryOp, Primitive)> {
         ));
     }
 
-    for size in [-MM, f64::NAN] {
-        cases.push((
-            format!("fillet radius {size}, all edges"),
-            GeometryOp::Fillet {
-                target: TARGET,
-                edges: vec![],
-                radius: Value::length(size),
-            },
-            Box::new(move |k| k.fillet_with_history(TARGET, size).map(|r| r.0)),
-        ));
-        cases.push((
-            format!("fillet radius {size}, curated edges"),
-            GeometryOp::Fillet {
-                target: TARGET,
-                edges: vec![EDGE],
-                radius: Value::length(size),
-            },
-            Box::new(move |k| {
-                k.fillet_edges_with_history(TARGET, size, &[EDGE])
-                    .map(|r| r.0)
-            }),
-        ));
-        cases.push((
-            format!("chamfer distance {size}, all edges"),
-            GeometryOp::Chamfer {
-                target: TARGET,
-                edges: vec![],
-                distance: Value::length(size),
-            },
-            Box::new(move |k| k.chamfer_with_history(TARGET, size).map(|r| r.0)),
-        ));
-        cases.push((
-            format!("chamfer distance {size}, curated edges"),
-            GeometryOp::Chamfer {
-                target: TARGET,
-                edges: vec![EDGE],
-                distance: Value::length(size),
-            },
-            Box::new(move |k| {
-                k.chamfer_edges_with_history(TARGET, size, &[EDGE])
-                    .map(|r| r.0)
-            }),
-        ));
-    }
+    let size = -MM;
+    cases.push((
+        format!("fillet radius {size}, all edges"),
+        GeometryOp::Fillet {
+            target: TARGET,
+            edges: vec![],
+            radius: metres(size),
+        },
+        Box::new(move |k| k.fillet_with_history(TARGET, size).map(|r| r.0)),
+    ));
+    cases.push((
+        format!("fillet radius {size}, curated edges"),
+        GeometryOp::Fillet {
+            target: TARGET,
+            edges: vec![EDGE],
+            radius: metres(size),
+        },
+        Box::new(move |k| {
+            k.fillet_edges_with_history(TARGET, size, &[EDGE])
+                .map(|r| r.0)
+        }),
+    ));
+    cases.push((
+        format!("chamfer distance {size}, all edges"),
+        GeometryOp::Chamfer {
+            target: TARGET,
+            edges: vec![],
+            distance: metres(size),
+        },
+        Box::new(move |k| k.chamfer_with_history(TARGET, size).map(|r| r.0)),
+    ));
+    cases.push((
+        format!("chamfer distance {size}, curated edges"),
+        GeometryOp::Chamfer {
+            target: TARGET,
+            edges: vec![EDGE],
+            distance: metres(size),
+        },
+        Box::new(move |k| {
+            k.chamfer_edges_with_history(TARGET, size, &[EDGE])
+                .map(|r| r.0)
+        }),
+    ));
 
-    for (d1, d2) in [(-MM, MM), (MM, f64::NAN)] {
+    for (d1, d2) in [(-MM, MM), (MM, -MM)] {
         for edges in [vec![], vec![EDGE]] {
             let mode = if edges.is_empty() { "all" } else { "curated" };
             let typed_edges = edges.clone();
@@ -139,8 +138,8 @@ fn cases() -> Vec<(String, GeometryOp, Primitive)> {
                 GeometryOp::ChamferAsymmetric {
                     target: TARGET,
                     edges,
-                    d1: Value::length(d1),
-                    d2: Value::length(d2),
+                    d1: metres(d1),
+                    d2: metres(d2),
                 },
                 Box::new(move |k| {
                     k.chamfer_asymmetric_edges_with_history(TARGET, d1, d2, &typed_edges)

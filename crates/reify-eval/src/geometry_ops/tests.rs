@@ -3281,11 +3281,11 @@
         }
     }
 
-    /// Helper: read the field named `slot` out of a compiled modify
+    /// Helper: read the LENGTH field named `slot` out of a compiled modify
     /// `GeometryOp`. Keeps the slot table above the single source of truth for
     /// which names exist, instead of repeating a destructuring `let else` per
     /// kind.
-    fn gamma_modify_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn gamma_modify_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::Fillet { radius, .. }, "radius") => Some(radius),
@@ -3299,12 +3299,9 @@
             (G::ZoneSlab { width, .. }, "width") => Some(width),
             (G::OffsetSolid { distance, .. }, "distance") => Some(distance),
             (G::OffsetCurve { distance, .. }, "distance") => Some(distance),
-            (G::Draft { angle, .. }, "angle") => Some(angle),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no LENGTH slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the modify LENGTH slots of NINE
@@ -3351,14 +3348,10 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    gamma_modify_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value (the gate must not rescale or \
-                     re-wrap)"
+                    gamma_modify_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored field must hold the argument's own SI \
+                     value (the gate must not rescale)"
                 );
                 assert!(
                     diagnostics.is_empty(),
@@ -3675,8 +3668,11 @@
         )
         .expect("a dimensioned draft angle must compile");
 
+        let reify_ir::GeometryOp::Draft { angle, .. } = compiled else {
+            panic!("expected a Draft op, got {compiled:?}")
+        };
         assert_eq!(
-            gamma_modify_stored_slot(&compiled, "angle"),
+            angle,
             reify_ir::Value::Scalar {
                 si_value: 0.1,
                 dimension: reify_core::DimensionVector::ANGLE,
@@ -6225,14 +6221,14 @@
                     edges
                 );
                 assert_eq!(
-                    d1.as_f64(),
-                    Some(0.001),
+                    d1.metres(),
+                    0.001,
                     "d1 setback must thread through, got {:?}",
                     d1
                 );
                 assert_eq!(
-                    d2.as_f64(),
-                    Some(0.002),
+                    d2.metres(),
+                    0.002,
                     "d2 setback must thread through (distinct from d1), got {:?}",
                     d2
                 );

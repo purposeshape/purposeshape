@@ -30,10 +30,10 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// **A tripwire, not a gate** (PRD D5 / ratified decision 4): a violation is
 /// *reported* and execution proceeds exactly as before. A fired tripwire means
 /// a hole in the eval-layer gate
-/// (`reify_eval::geometry_ops::args::named::required_length_value` /
-/// `required_length_values`), not a kernel bug. Canonical rationale, plus the
-/// C2 corollary about `GeometryOp` construction routes, lives with the shared
-/// classifier in `crates/reify-ir/src/kernel_validation.rs`. Contract:
+/// (`reify_eval::geometry_ops::args::named::required_length_value`), not a
+/// kernel bug. Canonical rationale, plus the C2 corollary about `GeometryOp`
+/// construction routes, lives with the shared classifier in
+/// `crates/reify-ir/src/kernel_validation.rs`. Contract:
 /// `docs/prds/v0_6/units-length-gate-completion.md` C4/D5, boundary rows 13-14.
 ///
 /// It is the SECOND, INDEPENDENT detection layer: the first is the closure
@@ -44,13 +44,13 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// boundary. Neither subsumes the other, so this one keeps working if the
 /// first is bypassed or has a hole.
 ///
-/// After kernel-interface θ₁, `OcctKernel::execute` has 25 `Value`
-/// extraction sites, split 25 = 23 + 2: the 23 LENGTH-semantic ones come here,
-/// while `CircularPattern.angle` and `Draft.angle` (ANGLE — PRD 3's surface)
-/// stay on the context-free [`extract_f64`]. The primitive family's fields
-/// (Box through Torus, and `HalfSpace`'s point) are typed `Length` and read
-/// through `.metres()`, and `HalfSpace`'s normal components are plain `f64`,
-/// so none of them is extracted.
+/// `OcctKernel::execute` has 13 `Value` extraction sites, split 13 = 11 + 2:
+/// the 11 LENGTH-semantic ones (the pattern spacings, the sweep magnitudes and
+/// the profile dimensions) come here, while `CircularPattern.angle` and
+/// `Draft.angle` (ANGLE — PRD 3's surface) stay on the context-free
+/// [`extract_f64`]. The primitive and modify families' LENGTH fields are typed
+/// `Length` and read through `.metres()`, and `HalfSpace`'s normal components
+/// are plain `f64`, so none of them is extracted.
 ///
 /// The warn is emitted HERE rather than from `reify-ir` because the house
 /// pattern for a kernel diagnostic is a `tracing::warn!` whose `target:` names
@@ -424,33 +424,38 @@ mod tests {
     // Boundary rows 13/14 of `docs/prds/v0_6/units-length-gate-completion.md`
     // through the real OCCT path. The tripwire is a DETECTOR, never a gate.
 
-    /// The §2/D3 probe case, made attributable.
+    /// An op whose length field is still a `Value`, as the context
+    /// `extract_length_f64` names in its message.
+    fn linear_pattern_spaced(spacing: Value) -> GeometryOp {
+        GeometryOp::LinearPattern {
+            target: GeometryHandleId(1),
+            direction: [1.0, 0.0, 0.0],
+            count: 2,
+            spacing,
+        }
+    }
+
+    /// A bare length is attributable: the diagnostic names op kind and field.
     ///
-    /// `fillet(box(10mm,10mm,10mm), 1)` today produces a span-less
-    /// `OCCT make_fillet_with_history: unexpected: BRepFilletAPI_MakeFillet
-    /// failed`. Calling `extract_length_f64` directly means no OCCT execution
-    /// happens at all, so the assertion cannot be perturbed by a downstream
-    /// `BRepFilletAPI_MakeFillet` failure.
+    /// Calling `extract_length_f64` directly means no OCCT execution happens
+    /// at all, so the assertion cannot be perturbed by a downstream OCCT
+    /// failure.
     #[test]
     fn occt_extract_length_f64_bare_value_names_op_kind_and_field() {
         reify_test_support::prime_tracing_callsite_cache();
 
-        let op = GeometryOp::Fillet {
-            target: GeometryHandleId(1),
-            edges: vec![],
-            radius: Value::Real(1.0),
-        };
+        let op = linear_pattern_spaced(Value::Real(1.0));
         let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
         let got = tracing::subscriber::with_default(subscriber, || {
-            extract_length_f64(&Value::Real(1.0), &op, "radius")
+            extract_length_f64(&Value::Real(1.0), &op, "spacing")
         });
 
         capture.assert_count(1);
         let msg = &capture.messages()[0];
-        assert!(msg.contains("Fillet"), "{msg}");
-        assert!(msg.contains("radius"), "{msg}");
-        capture.assert_any_event_field_contains("op_kind", "Fillet");
-        capture.assert_any_event_field_contains("field", "radius");
+        assert!(msg.contains("LinearPattern"), "{msg}");
+        assert!(msg.contains("spacing"), "{msg}");
+        capture.assert_any_event_field_contains("op_kind", "LinearPattern");
+        capture.assert_any_event_field_contains("field", "spacing");
 
         // Detector, not gate: the extraction still succeeds with the same
         // payload `extract_f64` would have produced.
@@ -470,11 +475,7 @@ mod tests {
     /// `Err`, only the string improves — so this asserts the upgrade instead.
     #[test]
     fn occt_length_tripwire_never_changes_accept_reject() {
-        let op = GeometryOp::Fillet {
-            target: GeometryHandleId(1),
-            edges: vec![],
-            radius: Value::Real(2.0),
-        };
+        let op = linear_pattern_spaced(Value::Real(2.0));
         let cases = vec![
             Value::Int(2),
             Value::Real(2.0),
@@ -487,7 +488,7 @@ mod tests {
             Value::Undef,
         ];
         for v in cases {
-            let gated = extract_length_f64(&v, &op, "radius");
+            let gated = extract_length_f64(&v, &op, "spacing");
             let plain = extract_f64(&v);
             assert_eq!(
                 gated.is_ok(),
@@ -497,8 +498,8 @@ mod tests {
             match (gated, plain) {
                 (Ok(a), Ok(b)) => assert_eq!(a.to_bits(), b.to_bits(), "payload diverged for {v:?}"),
                 (Err(GeometryError::OperationFailed(s)), Err(_)) => {
-                    assert!(s.contains("Fillet"), "{v:?}: {s}");
-                    assert!(s.contains("radius"), "{v:?}: {s}");
+                    assert!(s.contains("LinearPattern"), "{v:?}: {s}");
+                    assert!(s.contains("spacing"), "{v:?}: {s}");
                     assert!(
                         !s.contains("expected numeric value"),
                         "{v:?}: still the bare legacy string: {s}"

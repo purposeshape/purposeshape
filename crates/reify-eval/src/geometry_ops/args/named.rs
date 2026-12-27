@@ -12,7 +12,7 @@
 //! [`required_length_arg`], [`required_lengths`], [`required_length_point3`]
 //! and [`accept_point3_lengths`]. The `required_*` readers look an argument up
 //! by name; the `accept_*` readers classify a `Value` already in hand.
-//! `required_length_value(s)` re-wrap the typed read as a LENGTH `Value` for
+//! [`required_length_value`] re-wraps the typed read as a LENGTH `Value` for
 //! the `GeometryOp` fields that are still `Value`.
 //!
 //! A NEW adapter that returns SI-metre `f64`s ends in `_si`. Four older ones
@@ -412,52 +412,31 @@ pub(in crate::geometry_ops) fn optional_length_value(
     .map(|length| Some(length.metres()))
 }
 
-/// As [`required_length_arg`], re-wrapped as a LENGTH `Value::Scalar`.
+/// As [`required_length_arg`], re-wrapped as a LENGTH `Value::Scalar` through
+/// `From<Length> for Value`, the one Length→Value bridge.
 ///
-/// This is the SINGULAR form of the **R7 raw-Value chokepoint**, the named-arg
-/// route to a length-semantic `reify_ir::GeometryOp` field that is still a
-/// `Value`. It delegates to its group sibling [`required_length_values`] at
-/// `N == 1`, so the one `From<Length> for Value` bridge is reached from exactly
-/// one site. The fields produced through the two are the pattern spacings
-/// (`LinearPattern`/`LinearPattern2D`) and, since task 5744, the modify + sweep
-/// MAGNITUDES (`Fillet` radius, `Chamfer` distance, `ChamferAsymmetric`
-/// `d1`/`d2`, `Shell` thickness, `Thicken` offset, `ThickenAsymmetric`
-/// `above`/`below`, `ZoneSlab` width, `OffsetSolid`/`OffsetSurface`/
-/// `OffsetCurve` distance, `Extrude`/`ExtrudeSymmetric` distance, `Pipe`
-/// radius). The profile dimensions (`Rectangle`, `Circle`, `Ellipse`) are
-/// `Value` fields too, but they do not pass through here: compile/profile.rs
-/// reads them through [`required_length_args`] and wraps them with
-/// `Value::length` itself, after its sign check.
+/// This is the **R7 raw-Value chokepoint**: the named-arg route to a
+/// length-semantic `reify_ir::GeometryOp` field that is still a `Value`. The
+/// fields read through it are the pattern spacings
+/// (`LinearPattern`/`LinearPattern2D`) and the sweep magnitudes
+/// (`Extrude`/`ExtrudeSymmetric` distance, `Pipe` radius). The profile
+/// dimensions (`Rectangle`, `Circle`, `Ellipse`) are `Value` fields too, but
+/// they do not pass through here: compile/profile.rs reads them through
+/// [`required_length_args`] and wraps them with `Value::length` itself, after
+/// its sign check.
 ///
-/// The primitive family is no longer produced here. Since kernel-interface θ₁
-/// (task 8980) its fields are typed: `Box`..`Torus` and `HalfSpace`'s origin
-/// are [`Length`]s, read by [`required_lengths`], [`required_length_arg`] and
-/// [`required_length_point3`], and both kernels read `.metres()`.
+/// The primitive and modify families are not produced here. Their fields are
+/// [`Length`]s, read by [`required_length_arg`], [`required_lengths`] and
+/// [`required_length_point3`], and the kernels read `.metres()`.
 ///
-/// For the families that remain here the stored representation is unchanged
-/// by the check, and the kernel still reads a dimensioned `Value`. Gating one
-/// more such slot is therefore a one-line swap of its `eval_arg` read for one
-/// of these two, and it inherits C1's three-state mapping, its wording and its
-/// `Undef` handling for free.
+/// It reads ONE slot and is `?`-chained at its call sites, so it reports only
+/// the first bare dimension of a builtin that has several; [`required_lengths`]
+/// is the group read that reports them all.
 ///
-/// Reach for [`required_length_values`] whenever a builtin has MORE THAN ONE
-/// gated slot: this singular form is `?`-chained at its call sites, so a
-/// per-field read reports only the first bare dimension.
-///
-/// DESIGN ALTERNATIVE CONSIDERED AND REJECTED (decision D3, recorded at the
-/// implementation site so it is findable from the code rather than only from
-/// the PRD): make the IR **typed by construction** — a dimensioned newtype over
-/// the length-semantic `Value` fields, so a bare `Real` in a length slot is a
-/// COMPILE error in Rust instead of a runtime rejection. That is the ENDGAME
-/// and it is strictly stronger than this guard, which can only catch what
-/// actually flows through it. It is deliberately NOT built here because it
-/// touches 46 `reify-ir` `GeometryOp` fields, both geometry kernels and a
-/// 24k-line test module, and because it is best folded into the separate
-/// `Real` → `Scalar{DIMENSIONLESS}` unification rather than done twice. See
-/// `docs/prds/v0_6/units-length-gate-completion.md` §3 D3. That endgame is
-/// now being built family by family under
-/// `docs/prds/v0_6/kernel-interface-typed-seam.md` §8, of which θ₁ (task 8980)
-/// typed the primitive family.
+/// `docs/prds/v0_6/units-length-gate-completion.md` §3 D3 chose this runtime
+/// check over typed IR fields. `docs/prds/v0_6/kernel-interface-typed-seam.md`
+/// §8 is now typing those fields family by family, and this reader goes away
+/// with the last `Value` one.
 pub(in crate::geometry_ops) fn required_length_value(
     name: &str,
     kind_label: impl std::fmt::Display + Copy,
@@ -465,14 +444,7 @@ pub(in crate::geometry_ops) fn required_length_value(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::Value, String> {
-    required_length_values(
-        [name],
-        kind_label,
-        args,
-        env,
-        diagnostics,
-    )
-    .map(|[v]| v)
+    required_length_arg(name, kind_label, args, env, diagnostics).map(reify_ir::Value::from)
 }
 
 /// The SINGLE owner of the caller-facing `Err` wording for an ANGLE-semantic
@@ -707,42 +679,6 @@ pub(in crate::geometry_ops) fn required_dimensionless_arg(
     accept_dimensionless_value(name, kind_label, &value, diagnostics)
 }
 
-/// The GROUP form of [`required_length_value`]: read a whole set of
-/// length-semantic raw-`Value` fields in one call, diagnosing EVERY failing
-/// member, and re-wrap each as a LENGTH `Scalar`.
-///
-/// This is [`required_lengths`] (the typed group reader) with each member
-/// re-wrapped through `From<Length> for Value`, the one Length→Value bridge.
-/// [`required_length_value`] is the `N == 1` special case of it, not a second
-/// bridge site. It is not the only place a length `Value` field is minted:
-/// compile/profile.rs's profile dimensions are wrapped with `Value::length`
-/// there, after a sign check (see [`required_length_value`]).
-///
-/// ALL FAILURES AT ONCE is [`required_lengths`]' guarantee, and it is the
-/// reason to read a `Value`-field group through this one call rather than
-/// through `?`-chained [`required_length_value`] calls (reviewer amendment,
-/// task 5743). Its direct callers are the two-member modify groups,
-/// `chamfer_asymmetric`'s `d1`/`d2` and `thicken_asymmetric`'s
-/// `above`/`below`. Each pair is written as ONE gesture, so a bare pair is
-/// usually bare in both members, and a chained read would hand the author one
-/// arg name per rebuild.
-pub(in crate::geometry_ops) fn required_length_values<const N: usize>(
-    names: [&str; N],
-    kind_label: impl std::fmt::Display + Copy,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<[reify_ir::Value; N], String> {
-    required_lengths(
-        names,
-        kind_label,
-        args,
-        env,
-        diagnostics,
-    )
-    .map(|lengths| lengths.map(reify_ir::Value::from))
-}
-
 /// Read a GROUP of length-semantic arguments of a scalar-form geometry builtin
 /// as LENGTHs, in the given name order, diagnosing EVERY failing member.
 ///
@@ -792,8 +728,8 @@ pub(in crate::geometry_ops) fn required_length_args<const N: usize>(
 /// The TYPED group reader every LENGTH group goes through: each named slot is
 /// read by [`required_length_arg`] under [`required_args_with`]'s every-member
 /// / first-error-wins policy, and comes back as the [`Length`] that
-/// `Length::accept` minted. [`required_length_args`] (SI metres) and
-/// [`required_length_values`] (LENGTH `Value`s) are thin adapters over it.
+/// `Length::accept` minted. [`required_length_args`] (SI metres) is a thin
+/// adapter over it.
 pub(in crate::geometry_ops) fn required_lengths<const N: usize>(
     names: [&str; N],
     kind_label: impl std::fmt::Display + Copy,

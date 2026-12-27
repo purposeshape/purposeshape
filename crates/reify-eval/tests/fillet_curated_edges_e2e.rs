@@ -459,7 +459,7 @@ impl RecordedBuild {
                 } if !edges.is_empty() => Some((
                     format!("{target:?}|{radius:?}"),
                     CuratedFillet {
-                        radius_m: radius.as_f64().expect("a fillet radius is numeric"),
+                        radius_m: radius.metres(),
                         edges: edges.clone(),
                         volume_m3: self.volumes.get(handle).copied(),
                     },

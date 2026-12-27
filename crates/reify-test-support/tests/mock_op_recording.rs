@@ -720,7 +720,7 @@ fn mock_execute_thicken_records_op() {
     match &kernel.operations()[1].op {
         GeometryOp::Thicken { target, offset } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*offset, Value::length(0.002));
+            assert_eq!(*offset, metres(0.002));
         }
         other => panic!("expected Thicken, got {:?}", other),
     }
@@ -755,7 +755,7 @@ fn mock_execute_shell_records_op() {
             open_face_handles: _,
         } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*thickness, Value::length(0.003));
+            assert_eq!(*thickness, metres(0.003));
             assert_eq!(*faces_to_remove, vec![0, 3]);
         }
         other => panic!("expected Shell, got {:?}", other),
@@ -982,7 +982,7 @@ fn mock_execute_fillet_records_op() {
     match &kernel.operations()[1].op {
         GeometryOp::Fillet { target, radius, .. } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*radius, Value::length(0.005));
+            assert_eq!(*radius, metres(0.005));
         }
         other => panic!("expected Fillet, got {:?}", other),
     }
@@ -1013,7 +1013,7 @@ fn mock_execute_chamfer_records_op() {
             target, distance, ..
         } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*distance, Value::length(0.003));
+            assert_eq!(*distance, metres(0.003));
         }
         other => panic!("expected Chamfer, got {:?}", other),
     }
