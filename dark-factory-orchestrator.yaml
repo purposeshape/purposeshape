@@ -160,9 +160,10 @@ module_overrides:
 # git.offline_lane_run_timeout_secs. Which wall binds which role is normative in
 # docs/prds/offline-deep-test-lane.md DA6. role=background verifies did not end with
 # the sweep: the review checkpoint's Phase 1 (next paragraph) is still a
-# role=background run, due every `review.interval` landings (dark-factory default 5;
-# this file sets no `review:` block). It runs the whole suite at
-# `--profile both --scope all`, heavy set included, and this key is its outer wall.
+# role=background run, on dark-factory's `review.interval` cadence (this file sets no
+# `review:` block; docs/prds/merge-gate-riders.md §5.4 states when it is due). It runs
+# the whole suite at `--profile both --scope all`, heavy set included, and this key is
+# its outer wall.
 # The paragraphs below record why the 2160s per-test heavy ceiling was sized as it
 # was, and they describe that run.
 #
