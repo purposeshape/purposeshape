@@ -11,6 +11,14 @@
 //! section, and two drops at one key account for two. Keys match across
 //! paths, since two paths of one computation ask their section at one key.
 //!
+//! The memory holds at most `MOST_REMEMBERED` drops in all, over every
+//! path and key, and forgets the oldest first, so it does not grow with
+//! the length of a session. What that forgets: a section started again
+//! once that many later drops were made is not counted. The number is
+//! large because one request's end drops every section it has in flight,
+//! each of which must still be held when the next request makes them
+//! again.
+//!
 //! Each drop remembered and each section started costs O(log n) in the
 //! drops held.
 
@@ -19,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::key::Key;
 
-/// The most drops remembered at once.
+/// The most drops remembered at once: far above the sections a request has
+/// in flight at its end.
 const MOST_REMEMBERED: usize = 65_536;
 
 #[derive(Default)]
@@ -33,7 +42,8 @@ pub(crate) struct DroppedSections {
 
 impl DroppedSections {
     /// Remembers that a run was dropped, because a request ended, while its
-    /// section, asked at `at`, ran.
+    /// section, asked at `at`, ran. Past `MOST_REMEMBERED`, forgets the
+    /// oldest drop.
     pub fn remember(&mut self, at: Key) {
         let place = self
             .in_order
@@ -41,6 +51,11 @@ impl DroppedSections {
             .map_or(0, |(latest, _)| latest + 1);
         self.in_order.insert(place, at);
         self.at_key.insert((at, place));
+        if self.in_order.len() > MOST_REMEMBERED
+            && let Some((oldest, at)) = self.in_order.pop_first()
+        {
+            self.at_key.remove(&(at, oldest));
+        }
     }
 
     /// Whether a section asked at `at` starts again what a drop threw away
