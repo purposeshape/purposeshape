@@ -89,6 +89,7 @@
 use crate::common;
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Test 1 — det<0 reflection yields a valid, positive-volume solid
@@ -304,9 +305,9 @@ const SPHERE_DX: f64 = 0.030;
 fn convex_fixtures(kernel: &mut OcctKernel) -> Vec<(&'static str, GeometryHandleId)> {
     let box_src = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_SIZE_X),
-            size_y: Value::Real(BOX_SIZE_Y),
-            size_z: Value::Real(BOX_SIZE_Z),
+            size_x: metres(BOX_SIZE_X),
+            size_y: metres(BOX_SIZE_Y),
+            size_z: metres(BOX_SIZE_Z),
         })
         .expect("box_10x20x30 should build");
     let box_id = kernel
@@ -323,9 +324,9 @@ fn convex_fixtures(kernel: &mut OcctKernel) -> Vec<(&'static str, GeometryHandle
 
     let cone_src = kernel
         .execute(&GeometryOp::Cone {
-            bottom_radius: Value::Real(CONE_BOTTOM_RADIUS),
-            top_radius: Value::Real(CONE_TOP_RADIUS),
-            height: Value::Real(CONE_HEIGHT),
+            bottom_radius: metres(CONE_BOTTOM_RADIUS),
+            top_radius: metres(CONE_TOP_RADIUS),
+            height: metres(CONE_HEIGHT),
         })
         .expect("cone_r8_r4_h15 should build");
     let cone_id = kernel
@@ -340,7 +341,7 @@ fn convex_fixtures(kernel: &mut OcctKernel) -> Vec<(&'static str, GeometryHandle
 
     let sphere_src = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(SPHERE_RADIUS),
+            radius: metres(SPHERE_RADIUS),
         })
         .expect("sphere_r5 should build");
     let sphere_id = kernel
@@ -397,8 +398,8 @@ fn affine_bbox_tolerance(fixture_name: &str) -> f64 {
 fn build_cylinder(kernel: &mut OcctKernel) -> GeometryHandleId {
     let cyl_src = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(CYLINDER_RADIUS),
-            height: Value::Real(CYLINDER_HEIGHT),
+            radius: metres(CYLINDER_RADIUS),
+            height: metres(CYLINDER_HEIGHT),
         })
         .expect("cylinder_r6_h20 should build");
     kernel

@@ -14,12 +14,13 @@
 //! `OcctKernelHandle`), so the forwarded events fire on the thread whose
 //! `with_default` subscriber captures them.
 
-use reify_ir::{ExportFormat, GeometryOp, Value};
+use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::CapturingSubscriberBuilder;
 use tracing::Level;
 
 use crate::OcctKernel;
 use crate::occt_messages::forward_occt_message;
+use reify_test_support::quantities::metres;
 
 /// Every level a forwarded message could land on, for the exactly-one check.
 const ALL_LEVELS: [Level; 5] = [
@@ -57,9 +58,9 @@ fn step_export_routes_writer_statistics_into_tracing() {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: Value::Real(20.0),
-                size_y: Value::Real(10.0),
-                size_z: Value::Real(5.0),
+                size_x: metres(20.0),
+                size_y: metres(10.0),
+                size_z: metres(5.0),
             })
             .expect("Box creation must succeed")
             .id;

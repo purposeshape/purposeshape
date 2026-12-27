@@ -17,7 +17,7 @@
 
 use reify_ir::{GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
-use reify_test_support::*;
+use reify_test_support::quantities::millimetres;
 
 // ─── JSON helpers ──────────────────────────────────────────────────────────────
 
@@ -68,8 +68,8 @@ fn cylinder_centered_centroid_at_z_zero() {
     // op[0]: Primitive(Cylinder) — OCCT places the base at z=0, top at z=+height
     let cyl = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: mm(5.0),
-            height: mm(20.0),
+            radius: millimetres(5.0),
+            height: millimetres(20.0),
         })
         .expect("Cylinder op should succeed");
 
@@ -150,9 +150,9 @@ fn box_kernel_op_centred_at_origin() {
     // Execute Box(40mm × 20mm × 30mm) — size_z=30mm gives z ∈ [-15mm, +15mm].
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(40.0),
-            size_y: mm(20.0),
-            size_z: mm(30.0),
+            size_x: millimetres(40.0),
+            size_y: millimetres(20.0),
+            size_z: millimetres(30.0),
         })
         .expect("Box op should succeed");
 

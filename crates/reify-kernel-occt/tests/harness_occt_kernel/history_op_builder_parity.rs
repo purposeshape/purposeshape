@@ -6,6 +6,7 @@ use std::f64::consts::{PI, TAU};
 
 use reify_ir::{GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// One millimetre, in the kernel's SI metres.
 const MM: f64 = 1.0e-3;
@@ -18,13 +19,12 @@ fn build(kernel: &mut OcctKernel, op: GeometryOp) -> GeometryHandleId {
 }
 
 fn ten_mm_box(kernel: &mut OcctKernel) -> GeometryHandleId {
-    let side = Value::Real(10.0 * MM);
     build(
         kernel,
         GeometryOp::Box {
-            size_x: side.clone(),
-            size_y: side.clone(),
-            size_z: side,
+            size_x: metres(10.0 * MM),
+            size_y: metres(10.0 * MM),
+            size_z: metres(10.0 * MM),
         },
     )
 }

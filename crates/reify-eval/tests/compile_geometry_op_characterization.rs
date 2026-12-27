@@ -307,8 +307,9 @@ fn primitive_case(k: PrimitiveKind) -> CompiledGeometryOp {
         ],
         // The Point3 `origin` and the Direction `normal` of
         // `half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1))` (direction-typing
-        // ι-c), the shape `examples/half_space.ri` writes. The golden is the
-        // one the retired scalar form produced: LENGTH px..pz, Real nx..nz.
+        // ι-c), the shape `examples/half_space.ri` writes. The golden carries
+        // the values the retired scalar form produced, typed by
+        // kernel-interface θ₁: `Length` px..pz, plain `f64` nx..nz.
         PrimitiveKind::HalfSpace => vec![
             ("origin".to_string(), lit_raw(point3_len([0.0, 0.0, 0.0]))),
             ("normal".to_string(), lit_raw(direction_val(0.0, 0.0, 1.0))),
@@ -324,1030 +325,100 @@ fn primitive_golden(k: PrimitiveKind) -> &'static str {
     match k {
         PrimitiveKind::Box => r#"Ok(
     Box {
-        size_x: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        size_y: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        size_z: Scalar {
-            si_value: 0.03,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        size_x: Length(
+            0.01,
+        ),
+        size_y: Length(
+            0.02,
+        ),
+        size_z: Length(
+            0.03,
+        ),
     },
 )"#,
         PrimitiveKind::Cylinder => r#"Ok(
     Cylinder {
-        radius: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        height: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        radius: Length(
+            0.01,
+        ),
+        height: Length(
+            0.02,
+        ),
     },
 )"#,
         PrimitiveKind::Sphere => r#"Ok(
     Sphere {
-        radius: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        radius: Length(
+            0.01,
+        ),
     },
 )"#,
         PrimitiveKind::Tube => r#"Ok(
     Tube {
-        outer_r: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        inner_r: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        height: Scalar {
-            si_value: 0.03,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        outer_r: Length(
+            0.02,
+        ),
+        inner_r: Length(
+            0.01,
+        ),
+        height: Length(
+            0.03,
+        ),
     },
 )"#,
         PrimitiveKind::Cone => r#"Ok(
     Cone {
-        bottom_radius: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        top_radius: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        height: Scalar {
-            si_value: 0.03,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        bottom_radius: Length(
+            0.02,
+        ),
+        top_radius: Length(
+            0.01,
+        ),
+        height: Length(
+            0.03,
+        ),
     },
 )"#,
         PrimitiveKind::Wedge => r#"Ok(
     Wedge {
-        width: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        depth: Scalar {
-            si_value: 0.03,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        height: Scalar {
-            si_value: 0.04,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        top_width: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        width: Length(
+            0.02,
+        ),
+        depth: Length(
+            0.03,
+        ),
+        height: Length(
+            0.04,
+        ),
+        top_width: Length(
+            0.01,
+        ),
     },
 )"#,
         PrimitiveKind::Torus => r#"Ok(
     Torus {
-        major_radius: Scalar {
-            si_value: 0.03,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        minor_radius: Scalar {
-            si_value: 0.01,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        major_radius: Length(
+            0.03,
+        ),
+        minor_radius: Length(
+            0.01,
+        ),
     },
 )"#,
         PrimitiveKind::HalfSpace => r#"Ok(
     HalfSpace {
-        px: Scalar {
-            si_value: 0.0,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        py: Scalar {
-            si_value: 0.0,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        pz: Scalar {
-            si_value: 0.0,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        nx: Real(
+        px: Length(
             0.0,
         ),
-        ny: Real(
+        py: Length(
             0.0,
         ),
-        nz: Real(
-            1.0,
+        pz: Length(
+            0.0,
         ),
+        nx: 0.0,
+        ny: 0.0,
+        nz: 1.0,
     },
 )"#,
     }

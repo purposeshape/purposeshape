@@ -23,8 +23,9 @@
 //! index-emission time; see `docs/prds/kernel-seam-contracts.md` §2
 //! obligation 3).
 
-use reify_ir::{GeometryOp, Value};
+use reify_ir::GeometryOp;
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Shared helper — build + tessellate an 8mm-radius sphere
@@ -34,7 +35,7 @@ fn tessellate_sphere(tol: f64) -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(8.0e-3),
+            radius: metres(8.0e-3),
         })
         .expect("sphere creation should succeed");
     kernel

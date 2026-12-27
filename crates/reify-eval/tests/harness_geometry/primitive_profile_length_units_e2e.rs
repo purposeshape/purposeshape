@@ -209,9 +209,7 @@ fn dimensioned_box_builds_one_op_with_unchanged_si_dimensions() {
         ("size_y", size_y, 0.02),
         ("size_z", size_z, 0.01),
     ] {
-        let si = value
-            .as_f64()
-            .unwrap_or_else(|| panic!("{name} must carry a numeric SI value; got {value:?}"));
+        let si = value.metres();
         assert!(
             (si - expected).abs() < 1e-12,
             "the gate must not re-scale: {name} should stay {expected} SI metres, got {si}"

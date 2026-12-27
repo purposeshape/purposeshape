@@ -19,6 +19,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
 use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// One kernel plus every row that failed its expectation, so a single run
 /// reports the whole table rather than its first mismatch.
@@ -141,9 +142,9 @@ struct Inputs {
 
 fn box_op(side: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::length(side),
-        size_y: Value::length(side),
-        size_z: Value::length(side),
+        size_x: metres(side),
+        size_y: metres(side),
+        size_z: metres(side),
     }
 }
 
@@ -554,52 +555,52 @@ fn constructors_keep_their_fixed_kind() {
         (
             "Cylinder",
             GeometryOp::Cylinder {
-                radius: len(0.005),
-                height: len(0.01),
+                radius: metres(0.005),
+                height: metres(0.01),
             },
         ),
-        ("Sphere", GeometryOp::Sphere { radius: len(0.005) }),
+        ("Sphere", GeometryOp::Sphere { radius: metres(0.005) }),
         (
             "Tube",
             GeometryOp::Tube {
-                outer_r: len(0.005),
-                inner_r: len(0.003),
-                height: len(0.01),
+                outer_r: metres(0.005),
+                inner_r: metres(0.003),
+                height: metres(0.01),
             },
         ),
         (
             "Cone",
             GeometryOp::Cone {
-                bottom_radius: len(0.005),
-                top_radius: len(0.002),
-                height: len(0.01),
+                bottom_radius: metres(0.005),
+                top_radius: metres(0.002),
+                height: metres(0.01),
             },
         ),
         (
             "Wedge",
             GeometryOp::Wedge {
-                width: len(0.01),
-                depth: len(0.01),
-                height: len(0.01),
-                top_width: len(0.005),
+                width: metres(0.01),
+                depth: metres(0.01),
+                height: metres(0.01),
+                top_width: metres(0.005),
             },
         ),
         (
             "Torus",
             GeometryOp::Torus {
-                major_radius: len(0.01),
-                minor_radius: len(0.002),
+                major_radius: metres(0.01),
+                minor_radius: metres(0.002),
             },
         ),
         (
             "HalfSpace",
             GeometryOp::HalfSpace {
-                px: len(0.0),
-                py: len(0.0),
-                pz: len(0.0),
-                nx: Value::Real(0.0),
-                ny: Value::Real(0.0),
-                nz: Value::Real(1.0),
+                px: metres(0.0),
+                py: metres(0.0),
+                pz: metres(0.0),
+                nx: 0.0,
+                ny: 0.0,
+                nz: 1.0,
             },
         ),
     ];
@@ -753,17 +754,17 @@ fn booleans_classify_the_bodies_they_built() {
     let bar = t.input(
         "bar",
         GeometryOp::Box {
-            size_x: Value::length(0.03),
-            size_y: Value::length(0.01),
-            size_z: Value::length(0.01),
+            size_x: metres(0.03),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         },
     );
     let slab = t.input(
         "slab across the bar's middle",
         GeometryOp::Box {
-            size_x: Value::length(0.002),
-            size_y: Value::length(0.02),
-            size_z: Value::length(0.02),
+            size_x: metres(0.002),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         },
     );
 

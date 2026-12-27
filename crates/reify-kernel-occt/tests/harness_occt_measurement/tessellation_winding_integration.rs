@@ -14,8 +14,9 @@
 //! catch exactly the gap that masked this bug before task-4336.
 
 use crate::common;
-use reify_ir::{GeometryOp, Value};
+use reify_ir::GeometryOp;
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Shared helper — build + tessellate a box solid
@@ -25,9 +26,9 @@ fn tessellate_box(x_mm: f64, y_mm: f64, z_mm: f64, tol: f64) -> reify_ir::Mesh {
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(x_mm * 1e-3),
-            size_y: Value::Real(y_mm * 1e-3),
-            size_z: Value::Real(z_mm * 1e-3),
+            size_x: metres(x_mm * 1e-3),
+            size_y: metres(y_mm * 1e-3),
+            size_z: metres(z_mm * 1e-3),
         })
         .expect("Box creation should succeed");
     kernel

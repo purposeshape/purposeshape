@@ -2474,13 +2474,9 @@
                 _ => size_z,
             };
             assert_eq!(
-                stored,
-                reify_ir::Value::Scalar {
-                    si_value: 0.02,
-                    dimension: reify_core::DimensionVector::LENGTH,
-                },
-                "{slot}: the stored field must stay a LENGTH Scalar with a \
-                 byte-identical SI value"
+                stored.metres(),
+                0.02,
+                "{slot}: the stored `Length` must carry the byte-identical SI value"
             );
             assert!(
                 diagnostics.is_empty(),
@@ -2637,7 +2633,7 @@
     /// `GeometryOp`. Keeps the slot table above the single source of truth for
     /// which names exist, instead of repeating a destructuring `let else` per
     /// primitive.
-    fn beta_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn beta_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::Cylinder { radius, .. }, "radius") => Some(radius),
@@ -2657,9 +2653,7 @@
             (G::Torus { minor_radius, .. }, "minor_radius") => Some(minor_radius),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the 15 remaining primitive LENGTH
@@ -2700,13 +2694,9 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    beta_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value"
+                    beta_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored `Length` must carry the byte-identical SI value"
                 );
                 assert!(
                     diagnostics.is_empty(),
@@ -2814,7 +2804,8 @@
     }
 
     /// `half_space`'s Direction `normal` is stored as its UNIT components, as
-    /// `Real`s (direction-typing ι-c; PRD §10 Q6 changes this pin on purpose:
+    /// plain `f64`s (direction-typing ι-c, typed by kernel-interface θ₁; PRD
+    /// §10 Q6 changes this pin on purpose:
     /// the retired scalar form stored the bare components unnormalised).
     ///
     /// Three DISTINCT components `(0.25, 0.5, 1)` rather than the corpus's
@@ -2852,12 +2843,8 @@
             .components();
         assert_eq!(
             (nx, ny, nz),
-            (
-                reify_ir::Value::Real(ux),
-                reify_ir::Value::Real(uy),
-                reify_ir::Value::Real(uz),
-            ),
-            "the normal must be stored as the Direction's unit components, as Reals"
+            (ux, uy, uz),
+            "the normal must be stored as the Direction's unit components, as plain f64s"
         );
         assert!(
             diagnostics.is_empty(),

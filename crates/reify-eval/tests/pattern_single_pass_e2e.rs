@@ -54,6 +54,7 @@ use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::{assert_no_eval_errors, bootstrap_compile_source_named, bootstrap_make_engine};
+use reify_test_support::quantities::metres;
 
 /// Absolute path to the shipped perforated-plate fixture.
 fn fixture_path() -> std::path::PathBuf {
@@ -145,8 +146,8 @@ fn translated(kernel: &mut OcctKernel, src: GeometryHandleId, d: [f64; 3]) -> Ge
 fn hole_grid(kernel: &mut OcctKernel, base: f64, count: usize) -> GeometryHandleId {
     let cyl = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: v(HOLE_RADIUS),
-            height: v(HOLE_HEIGHT),
+            radius: metres(HOLE_RADIUS),
+            height: metres(HOLE_HEIGHT),
         })
         .expect("cylinder should succeed")
         .id;
@@ -260,9 +261,9 @@ fn perforated_plate_volume_and_topology_occt() {
     // The solid plate — a proper closed solid (watertight anchor).
     let plate = kernel
         .execute(&GeometryOp::Box {
-            size_x: v(PLATE_SIZE),
-            size_y: v(PLATE_SIZE),
-            size_z: v(THICKNESS),
+            size_x: metres(PLATE_SIZE),
+            size_y: metres(PLATE_SIZE),
+            size_z: metres(THICKNESS),
         })
         .expect("plate box should succeed")
         .id;
@@ -288,8 +289,8 @@ fn perforated_plate_volume_and_topology_occt() {
     // identically positioned in Z, so the total removed volume is N × this.
     let ref_cyl = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: v(HOLE_RADIUS),
-            height: v(HOLE_HEIGHT),
+            radius: metres(HOLE_RADIUS),
+            height: metres(HOLE_HEIGHT),
         })
         .expect("reference cylinder should succeed")
         .id;

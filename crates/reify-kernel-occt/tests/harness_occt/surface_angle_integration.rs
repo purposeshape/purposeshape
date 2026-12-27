@@ -17,6 +17,7 @@ use std::f64::consts::PI;
 
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, KernelFault, QueryError, Value};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -29,9 +30,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
     (kernel, handle.id)
@@ -287,8 +288,8 @@ fn cylinder_curved_face_returns_finite_angle() {
     let mut kernel = OcctKernel::new();
     let cyl_id = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(10.0),
+            radius: metres(5.0),
+            height: metres(10.0),
         })
         .expect("cylinder creation should succeed")
         .id;

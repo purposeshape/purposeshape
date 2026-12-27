@@ -9,6 +9,7 @@
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 const CUBE_SIDE: f64 = 20.0;
 const DRAFT_ANGLE: f64 = 0.1;
@@ -50,9 +51,9 @@ const PULL_DOWN: [f64; 3] = [0.0, 0.0, -1.0];
 fn centred_cube(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(CUBE_SIDE),
-            size_y: Value::Real(CUBE_SIDE),
-            size_z: Value::Real(CUBE_SIDE),
+            size_x: metres(CUBE_SIDE),
+            size_y: metres(CUBE_SIDE),
+            size_z: metres(CUBE_SIDE),
         })
         .expect("cube creation")
         .id

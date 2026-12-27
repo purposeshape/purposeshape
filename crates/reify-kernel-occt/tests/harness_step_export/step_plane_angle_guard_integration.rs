@@ -55,8 +55,9 @@
 
 #![cfg(feature = "test-fixtures")]
 
-use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault, Value};
+use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault};
 use reify_kernel_occt::{OcctKernel, StepGuardFault, StepGuardProbeResult};
+use reify_test_support::quantities::metres;
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -74,9 +75,9 @@ use reify_kernel_occt::{OcctKernel, StepGuardFault, StepGuardProbeResult};
 fn two_cone_union_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let cone = GeometryOp::Cone {
-        bottom_radius: Value::Real(0.015),
-        top_radius: Value::Real(0.0),
-        height: Value::Real(0.030),
+        bottom_radius: metres(0.015),
+        top_radius: metres(0.0),
+        height: metres(0.030),
     };
     let left = kernel.execute(&cone).expect("left cone should build");
     let right_untranslated = kernel.execute(&cone).expect("right cone should build");

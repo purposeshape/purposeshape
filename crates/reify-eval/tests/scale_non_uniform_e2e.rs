@@ -16,6 +16,7 @@ use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_test_support::{
     MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib, mesh_aabb,
 };
+use reify_test_support::quantities::metres;
 
 /// `scale(box(10mm,10mm,10mm), vec3(2.0,1.0,0.5))`: the resulting solid's
 /// tessellated AABB must be ≈20x10x5mm and its volume must be ≈1000mm³
@@ -76,9 +77,9 @@ fn scale_non_uniform_occt_acceptance() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box execute must succeed");
     let scaled = kernel
@@ -112,9 +113,9 @@ fn scale_non_uniform_occt_acceptance() {
 
     let vol_box = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("Box execute must succeed");
     let vol_scaled = kernel

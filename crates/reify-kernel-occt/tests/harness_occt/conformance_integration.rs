@@ -16,6 +16,7 @@
 
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_test_support::quantities::metres;
 
 /// TAU = 2π for a full-circle arc.
 const TAU: f64 = std::f64::consts::TAU;
@@ -52,9 +53,9 @@ fn box_kernel() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)
@@ -193,7 +194,7 @@ fn sphere_and_cylinder_pass_all_three_conformance_queries() {
     // --- sphere (radius 5 mm) ---
     let sphere_h = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(0.005),
+            radius: metres(0.005),
         })
         .expect("Sphere creation should succeed");
     let sphere_id = sphere_h.id;
@@ -220,8 +221,8 @@ fn sphere_and_cylinder_pass_all_three_conformance_queries() {
     // --- cylinder (radius 3 mm, height 10 mm) ---
     let cyl_h = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(0.003),
-            height: Value::Real(0.010),
+            radius: metres(0.003),
+            height: metres(0.010),
         })
         .expect("Cylinder creation should succeed");
     let cyl_id = cyl_h.id;
@@ -597,16 +598,16 @@ fn disconnected_compound_is_not_connected() {
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box A creation should succeed");
     let box_b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box B creation should succeed");
 
@@ -653,16 +654,16 @@ fn nested_disjoint_compound_is_not_connected() {
     let mut kernel = OcctKernel::new();
     let box_a = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box A creation should succeed");
     let box_b = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.010),
-            size_y: Value::Real(0.010),
-            size_z: Value::Real(0.010),
+            size_x: metres(0.010),
+            size_y: metres(0.010),
+            size_z: metres(0.010),
         })
         .expect("Box B creation should succeed");
 

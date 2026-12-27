@@ -6,7 +6,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, Severity};
 use reify_eval::{Engine, SolverPosture};
-use reify_ir::{ExportFormat, GeometryOp, Value};
+use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 const SIZE_TOLERANCE_M: f64 = 1e-12;
@@ -62,10 +62,7 @@ fn built_box_sizes(depth: i64) -> Vec<f64> {
         .unwrap()
         .iter()
         .filter_map(|rec| match &rec.op {
-            GeometryOp::Box {
-                size_x: Value::Scalar { si_value, .. },
-                ..
-            } => Some(*si_value),
+            GeometryOp::Box { size_x, .. } => Some(size_x.metres()),
             _ => None,
         })
         .collect();

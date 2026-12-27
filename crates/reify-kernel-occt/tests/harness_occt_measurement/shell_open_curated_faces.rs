@@ -15,6 +15,7 @@
 use crate::common::{self, Xyz};
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Box dimensions in SI metres (the kernel stores lengths in metres):
 /// 30 × 20 × 10 mm — NON-cube so every face-pair has a DISTINCT area,
@@ -30,9 +31,9 @@ fn build_noncube_box() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_LX_M),
-            size_y: Value::Real(BOX_LY_M),
-            size_z: Value::Real(BOX_LZ_M),
+            size_x: metres(BOX_LX_M),
+            size_y: metres(BOX_LY_M),
+            size_z: metres(BOX_LZ_M),
         })
         .expect("30×20×10 mm box should build");
     (kernel, box_h.id)
@@ -177,9 +178,9 @@ fn shell_solid_faces_foreign_face_returns_error() {
     // Build a second box in the SAME kernel; extract one of its faces.
     let box2_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(5.0e-3),
-            size_y: Value::Real(5.0e-3),
-            size_z: Value::Real(5.0e-3),
+            size_x: metres(5.0e-3),
+            size_y: metres(5.0e-3),
+            size_z: metres(5.0e-3),
         })
         .expect("second 5×5×5 mm box should build");
     let box2_faces = kernel

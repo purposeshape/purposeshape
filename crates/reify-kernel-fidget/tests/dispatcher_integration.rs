@@ -47,8 +47,9 @@ use std::collections::{BTreeMap, HashSet};
 use reify_eval::{dispatcher, kernel_registry};
 use reify_kernel_fidget::FidgetKernel;
 use reify_ir::{
-    CapabilityDescriptor, GeometryKernel, GeometryOp, KernelId, Operation, ReprKind, Value,
+    CapabilityDescriptor, GeometryKernel, GeometryOp, KernelId, Operation, ReprKind, 
 };
+use reify_test_support::quantities::metres;
 
 /// Proves that `reify_eval::kernel_registry::registry()` contains `"fidget"`
 /// when the fidget adapter is linked in (i.e. the `inventory::submit!` in
@@ -154,7 +155,7 @@ fn fidget_dispatcher_to_kernel_chain_realizes_sdf_without_occt() {
     let mut boxed: Box<dyn reify_ir::GeometryKernel> = (fidget_entry.factory)();
     let _sphere_via_factory = boxed
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(1.0),
+            radius: metres(1.0),
         })
         .expect("execute(Sphere) on the boxed registry-factory kernel must succeed");
 
@@ -191,17 +192,17 @@ fn fidget_dispatcher_to_kernel_chain_realizes_sdf_without_occt() {
     //   bar:   Box{4, 0.5, 0.5} half-extents (2,    0.25, 0.25)
     let cube = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(2.0),
-            size_y: Value::Real(2.0),
-            size_z: Value::Real(2.0),
+            size_x: metres(2.0),
+            size_y: metres(2.0),
+            size_z: metres(2.0),
         })
         .expect("Box cube")
         .id;
     let bar = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(4.0),
-            size_y: Value::Real(0.5),
-            size_z: Value::Real(0.5),
+            size_x: metres(4.0),
+            size_y: metres(0.5),
+            size_z: metres(0.5),
         })
         .expect("Box bar")
         .id;

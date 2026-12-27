@@ -7,6 +7,7 @@
 use crate::support::{circle_torus_profile, make_box_20_10_5, parse_centroid_json};
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Decode the 3-row × 3-col `Value::List` returned by an `InertiaTensor` query into
 /// a `[[f64;3];3]` array.  Panics with a descriptive message if the structure does not
@@ -50,9 +51,9 @@ fn center_of_mass_with_density_returns_translated_centroid() {
     // Create a 10×10×10 box and translate it by dx=5 so centroid is at (5, 0, 0).
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let translated = kernel
@@ -277,9 +278,9 @@ fn center_of_mass_density_zero_or_negative_unchanged() {
     // A 10×10×10 box centred at the origin.
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("Box creation must succeed");
     // Query with four density values including the two edge cases ρ=0 and ρ<0.
@@ -365,9 +366,9 @@ fn center_of_mass_output_matches_centroid_for_uniform_density() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("Box creation must succeed");
     let translated = kernel
@@ -652,9 +653,9 @@ fn inertia_tensor_large_shape_returns_symmetric_tensor() {
     // zero at the centroid.
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(1000.0),
-            size_y: Value::Real(1000.0),
-            size_z: Value::Real(1000.0),
+            size_x: metres(1000.0),
+            size_y: metres(1000.0),
+            size_z: metres(1000.0),
         })
         .unwrap();
     let result = kernel
@@ -768,9 +769,9 @@ fn inertia_tensor_rotated_non_cubic_box_offdiagonals_symmetric() {
     // (I_xz and I_yz remain zero because Z-rotation doesn't mix Z cross-products.)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(1000.0),
-            size_y: Value::Real(2000.0),
-            size_z: Value::Real(500.0),
+            size_x: metres(1000.0),
+            size_y: metres(2000.0),
+            size_z: metres(500.0),
         })
         .expect("Box creation must succeed");
     // Rotate 30° around Z-axis (PI/6 radians).
@@ -937,8 +938,8 @@ fn volume_measurement_reports_exact_for_real_solids() {
     let box_id = make_box_20_10_5(&mut kernel);
     let cylinder_id = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(10.0),
-            height: Value::Real(20.0),
+            radius: metres(10.0),
+            height: metres(20.0),
         })
         .expect("Cylinder creation must succeed")
         .id;

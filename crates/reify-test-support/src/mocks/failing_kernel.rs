@@ -54,15 +54,16 @@ impl GeometryKernel for FailingMockGeometryKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quantities::metres;
 
     // step-1: failing tests for FailingMockGeometryKernel (struct not yet defined)
     #[test]
     fn failing_kernel_execute_returns_err() {
         let mut kernel = FailingMockGeometryKernel;
         let op = GeometryOp::Box {
-            size_x: Value::length(0.08),
-            size_y: Value::length(0.1),
-            size_z: Value::length(0.005),
+            size_x: metres(0.08),
+            size_y: metres(0.1),
+            size_z: metres(0.005),
         };
         let result = kernel.execute(&op);
         assert!(result.is_err());

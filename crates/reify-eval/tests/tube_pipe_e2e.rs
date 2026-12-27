@@ -8,6 +8,7 @@ use reify_compiler::{CompiledGeometryOp, CurveKind, GeomRef, PrimitiveKind, Swee
 use reify_core::{ModulePath, Severity, Type};
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_test_support::*;
+use reify_test_support::quantities::metres;
 
 /// Exercises the full compile -> eval path for Tube.
 ///
@@ -58,9 +59,9 @@ fn tube_through_mock_kernel_emits_geometry_op_tube() {
             inner_r,
             height,
         } => {
-            let outer_si = outer_r.as_f64().expect("outer_r should be numeric");
-            let inner_si = inner_r.as_f64().expect("inner_r should be numeric");
-            let height_si = height.as_f64().expect("height should be numeric");
+            let outer_si = outer_r.metres();
+            let inner_si = inner_r.metres();
+            let height_si = height.metres();
             assert!(
                 (outer_si - 0.010).abs() < 1e-9,
                 "Tube outer_r should be 0.010 m (10 mm SI), got {}",
@@ -285,9 +286,9 @@ fn tube_volume_through_full_pipeline_matches_formula() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Tube {
-            outer_r: Value::Real(0.010),
-            inner_r: Value::Real(0.005),
-            height: Value::Real(0.020),
+            outer_r: metres(0.010),
+            inner_r: metres(0.005),
+            height: metres(0.020),
         })
         .expect("Tube execute should succeed");
     let vol = kernel

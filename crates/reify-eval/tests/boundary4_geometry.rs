@@ -5,14 +5,15 @@
 
 use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Value};
 use reify_test_support::*;
+use reify_test_support::quantities::millimetres;
 
 #[test]
 fn mock_kernel_create_box() {
     let mut kernel = MockGeometryKernel::new();
     let op = GeometryOp::Box {
-        size_x: mm(80.0),
-        size_y: mm(100.0),
-        size_z: mm(5.0),
+        size_x: millimetres(80.0),
+        size_y: millimetres(100.0),
+        size_z: millimetres(5.0),
     };
     let handle = kernel.execute(&op).unwrap();
     assert_eq!(handle.id, GeometryHandleId(1));
@@ -24,17 +25,17 @@ fn mock_kernel_boolean_union() {
 
     let box1 = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
     let box2 = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(5.0),
-            size_y: mm(5.0),
-            size_z: mm(5.0),
+            size_x: millimetres(5.0),
+            size_y: millimetres(5.0),
+            size_z: millimetres(5.0),
         })
         .unwrap();
 
@@ -54,9 +55,9 @@ fn mock_kernel_export() {
     let mut kernel = MockGeometryKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -71,7 +72,7 @@ fn mock_kernel_export() {
 fn mock_kernel_tessellate() {
     let mut kernel = MockGeometryKernel::new();
     let handle = kernel
-        .execute(&GeometryOp::Sphere { radius: mm(10.0) })
+        .execute(&GeometryOp::Sphere { radius: millimetres(10.0) })
         .unwrap();
 
     let mesh = kernel.tessellate(handle.id, 0.1).unwrap();
@@ -92,9 +93,9 @@ fn mock_kernel_query_with_configured_result() {
     // First create a shape so handle 1 exists
     kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -110,9 +111,9 @@ fn mock_kernel_translate() {
     let mut kernel = MockGeometryKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -138,6 +139,7 @@ mod occt_tests {
     };
     use reify_kernel_occt::OcctKernel;
     use reify_test_support::*;
+    use reify_test_support::quantities::millimetres;
     #[test]
     fn create_box_export_step() {
         if !reify_kernel_occt::OCCT_AVAILABLE {
@@ -147,9 +149,9 @@ mod occt_tests {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(10.0),
-                size_y: mm(10.0),
-                size_z: mm(10.0),
+                size_x: millimetres(10.0),
+                size_y: millimetres(10.0),
+                size_z: millimetres(10.0),
             })
             .unwrap();
 
@@ -175,8 +177,8 @@ mod occt_tests {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Cylinder {
-                radius: mm(5.0),
-                height: mm(20.0),
+                radius: millimetres(5.0),
+                height: millimetres(20.0),
             })
             .unwrap();
 
@@ -206,17 +208,17 @@ mod occt_tests {
 
         let box1 = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(20.0),
-                size_y: mm(20.0),
-                size_z: mm(20.0),
+                size_x: millimetres(20.0),
+                size_y: millimetres(20.0),
+                size_z: millimetres(20.0),
             })
             .unwrap();
 
         let box2 = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(10.0),
-                size_y: mm(10.0),
-                size_z: mm(10.0),
+                size_x: millimetres(10.0),
+                size_y: millimetres(10.0),
+                size_z: millimetres(10.0),
             })
             .unwrap();
 
@@ -246,9 +248,9 @@ mod occt_tests {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(20.0),
-                size_y: mm(20.0),
-                size_z: mm(20.0),
+                size_x: millimetres(20.0),
+                size_y: millimetres(20.0),
+                size_z: millimetres(20.0),
             })
             .unwrap();
 
@@ -279,9 +281,9 @@ mod occt_tests {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(20.0),
-                size_y: mm(20.0),
-                size_z: mm(20.0),
+                size_x: millimetres(20.0),
+                size_y: millimetres(20.0),
+                size_z: millimetres(20.0),
             })
             .unwrap();
 
@@ -312,9 +314,9 @@ mod occt_tests {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(10.0),
-                size_y: mm(10.0),
-                size_z: mm(10.0),
+                size_x: millimetres(10.0),
+                size_y: millimetres(10.0),
+                size_z: millimetres(10.0),
             })
             .unwrap();
 
@@ -370,9 +372,9 @@ mod occt_tests {
         // Create a box and translate it off-origin so rotation moves its centroid
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(10.0),
-                size_y: mm(10.0),
-                size_z: mm(10.0),
+                size_x: millimetres(10.0),
+                size_y: millimetres(10.0),
+                size_z: millimetres(10.0),
             })
             .unwrap();
 
@@ -464,9 +466,9 @@ mod occt_tests {
         }
         let mut kernel = OcctKernel::new();
         let result = kernel.execute(&GeometryOp::Box {
-            size_x: mm(0.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(0.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         });
 
         match result {
@@ -486,7 +488,7 @@ mod occt_tests {
         }
         let mut kernel = OcctKernel::new();
         let handle = kernel
-            .execute(&GeometryOp::Sphere { radius: mm(10.0) })
+            .execute(&GeometryOp::Sphere { radius: millimetres(10.0) })
             .unwrap();
 
         let mesh = kernel.tessellate(handle.id, 0.1).unwrap();
@@ -508,9 +510,9 @@ mod occt_tests {
         let mut kernel = OcctKernel::new();
         let handle = kernel
             .execute(&GeometryOp::Box {
-                size_x: mm(10.0),
-                size_y: mm(10.0),
-                size_z: mm(10.0),
+                size_x: millimetres(10.0),
+                size_y: millimetres(10.0),
+                size_z: millimetres(10.0),
             })
             .unwrap();
 

@@ -8,6 +8,7 @@ use reify_ir::{
     GeometryQuery, KernelFault, QueryError, TessError, Value,
 };
 use reify_kernel_occt::{ActorState, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 /// Compile-time assertion: OcctKernelHandle must be Send + Sync.
 const _: fn() = || {
@@ -26,9 +27,9 @@ fn spawn_returns_handle_without_panic() {
 fn execute_creates_box_and_returns_handle() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let result = handle.execute(&op).unwrap();
     assert_eq!(result.id, GeometryHandleId(1));
@@ -39,9 +40,9 @@ fn execute_creates_box_and_returns_handle() {
 fn query_volume_returns_correct_value() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let result = handle
@@ -80,9 +81,9 @@ fn reset_evicts_shape_and_keeps_next_id_monotonic() {
     let mut handle = OcctKernelHandle::spawn();
     let box_h = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap();
     assert!(
@@ -106,9 +107,9 @@ fn reset_evicts_shape_and_keeps_next_id_monotonic() {
     // monotonic on the kernel thread, so ids are never reused.
     let box_h2 = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(1.0),
-            size_y: Value::Real(1.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(1.0),
+            size_y: metres(1.0),
+            size_z: metres(1.0),
         })
         .unwrap();
     assert!(
@@ -138,9 +139,9 @@ fn reset_evicts_shape_and_keeps_next_id_monotonic() {
 fn release_through_the_trait_frees_the_shape_and_refuses_reuse() {
     let mut handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let a = handle.execute(&op).unwrap().id;
     let b = handle.execute(&op).unwrap().id;
@@ -178,9 +179,9 @@ fn release_through_the_trait_frees_the_shape_and_refuses_reuse() {
 fn query_many_returns_ordered_values_for_heterogeneous_batch() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let result = handle
@@ -211,9 +212,9 @@ fn query_many_returns_ordered_values_for_heterogeneous_batch() {
 fn query_many_short_circuits_on_first_invalid_handle() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let result = handle.query_many(&[
@@ -251,9 +252,9 @@ fn export_unsupported_format_returns_error() {
     // error-path contract for an unsupported format.
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let mut buf = Vec::new();
@@ -268,9 +269,9 @@ fn handle_implements_geometry_kernel_trait() {
     // Use it through the trait interface as Box<dyn GeometryKernel>
     let kernel: &mut dyn GeometryKernel = &mut handle;
     let op = GeometryOp::Box {
-        size_x: Value::Real(5.0),
-        size_y: Value::Real(5.0),
-        size_z: Value::Real(5.0),
+        size_x: metres(5.0),
+        size_y: metres(5.0),
+        size_z: metres(5.0),
     };
     let gh = kernel.execute(&op).unwrap();
     assert_eq!(gh.id, GeometryHandleId(1));
@@ -280,9 +281,9 @@ fn handle_implements_geometry_kernel_trait() {
 fn tessellate_returns_valid_mesh() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let mesh = handle.tessellate(gh.id, 0.1).unwrap();
@@ -300,9 +301,9 @@ fn tessellate_returns_valid_mesh() {
 fn chamfer_all_edges_through_channel() {
     let handle = OcctKernelHandle::spawn();
     let box_op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_x: metres(10.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     };
     let gh = handle.execute(&box_op).unwrap();
     let chamfer_op = GeometryOp::Chamfer {
@@ -392,9 +393,9 @@ fn drop_handle_exits_thread_cleanly() {
     let handle = OcctKernelHandle::spawn();
     // Execute an op to ensure kernel thread is alive and working
     let op = GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(1.0),
-        size_z: Value::Real(1.0),
+        size_x: metres(1.0),
+        size_y: metres(1.0),
+        size_z: metres(1.0),
     };
     handle.execute(&op).unwrap();
     // Drop should not panic — thread exits cleanly
@@ -406,9 +407,9 @@ fn multiple_sequential_handles() {
     for _ in 0..3 {
         let handle = OcctKernelHandle::spawn();
         let op = GeometryOp::Box {
-            size_x: Value::Real(5.0),
-            size_y: Value::Real(5.0),
-            size_z: Value::Real(5.0),
+            size_x: metres(5.0),
+            size_y: metres(5.0),
+            size_z: metres(5.0),
         };
         let gh = handle.execute(&op).unwrap();
         // Each handle starts with its own id counter
@@ -424,9 +425,9 @@ fn multi_operation_sequence() {
     // Create box
     let box_h = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(60.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(100.0),
+            size_y: metres(60.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     assert_eq!(box_h.id, GeometryHandleId(1));
@@ -434,8 +435,8 @@ fn multi_operation_sequence() {
     // Create cylinder
     let cyl_h = handle
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(20.0),
+            radius: metres(5.0),
+            height: metres(20.0),
         })
         .unwrap();
     assert_eq!(cyl_h.id, GeometryHandleId(2));
@@ -488,9 +489,9 @@ fn multi_operation_sequence() {
 async fn execute_async_creates_box() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let result = handle.execute_async(&op).await.unwrap();
     assert_eq!(result.id, GeometryHandleId(1));
@@ -501,9 +502,9 @@ async fn execute_async_creates_box() {
 async fn query_async_volume() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute_async(&op).await.unwrap();
     let result = handle
@@ -537,9 +538,9 @@ async fn query_async_invalid_handle() {
 async fn export_async_returns_step_bytes() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute_async(&op).await.unwrap();
     let bytes = handle
@@ -572,9 +573,9 @@ async fn export_async_invalid_handle() {
 async fn tessellate_async_returns_valid_mesh() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute_async(&op).await.unwrap();
     let mesh = handle.tessellate_async(gh.id, 0.1).await.unwrap();
@@ -595,9 +596,9 @@ async fn async_multi_op_sequence() {
     // Create box
     let box_h = handle
         .execute_async(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(60.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(100.0),
+            size_y: metres(60.0),
+            size_z: metres(10.0),
         })
         .await
         .unwrap();
@@ -606,8 +607,8 @@ async fn async_multi_op_sequence() {
     // Create cylinder
     let cyl_h = handle
         .execute_async(&GeometryOp::Cylinder {
-            radius: Value::Real(5.0),
-            height: Value::Real(20.0),
+            radius: metres(5.0),
+            height: metres(20.0),
         })
         .await
         .unwrap();
@@ -666,9 +667,9 @@ async fn drop_in_async_context_does_not_block() {
     // the tokio worker thread (i.e., must not call thread.join()).
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(5.0),
-        size_y: Value::Real(5.0),
-        size_z: Value::Real(5.0),
+        size_x: metres(5.0),
+        size_y: metres(5.0),
+        size_z: metres(5.0),
     };
     handle.execute_async(&op).await.unwrap();
     // Drop inside async context — must complete without blocking
@@ -679,9 +680,9 @@ async fn drop_in_async_context_does_not_block() {
 async fn shutdown_completes_cleanly() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(5.0),
-        size_y: Value::Real(5.0),
-        size_z: Value::Real(5.0),
+        size_x: metres(5.0),
+        size_y: metres(5.0),
+        size_z: metres(5.0),
     };
     handle.execute_async(&op).await.unwrap();
     // Explicit async shutdown — should complete cleanly
@@ -698,9 +699,9 @@ async fn shutdown_completes_cleanly() {
 async fn reset_inside_tokio_runtime_evicts_without_panicking() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(5.0),
-        size_y: Value::Real(5.0),
-        size_z: Value::Real(5.0),
+        size_x: metres(5.0),
+        size_y: metres(5.0),
+        size_z: metres(5.0),
     };
     let before = handle.execute_async(&op).await.unwrap();
 
@@ -727,9 +728,9 @@ async fn reset_inside_tokio_runtime_evicts_without_panicking() {
 async fn release_inside_tokio_runtime_frees_without_panicking() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(5.0),
-        size_y: Value::Real(5.0),
-        size_z: Value::Real(5.0),
+        size_x: metres(5.0),
+        size_y: metres(5.0),
+        size_z: metres(5.0),
     };
     let id = handle.execute_async(&op).await.unwrap().id;
 
@@ -764,9 +765,9 @@ fn handle_warm_state_matches_the_kernel_after_the_same_op() {
     use reify_ir::WarmStartable;
     use reify_kernel_occt::OcctKernel;
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let handle = OcctKernelHandle::spawn();
     handle.execute(&op).unwrap();
@@ -793,9 +794,9 @@ async fn handle_warm_start_trait_is_a_no_op_in_async_context() {
     // and with_warm_state must leave the kernel's shapes resolvable.
     let mut handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute_async(&op).await.unwrap();
 
@@ -830,9 +831,9 @@ fn concurrent_export_step_from_multiple_handles() {
                 s.spawn(|| {
                     let handle = OcctKernelHandle::spawn();
                     let op = GeometryOp::Box {
-                        size_x: Value::Real(10.0),
-                        size_y: Value::Real(20.0),
-                        size_z: Value::Real(30.0),
+                        size_x: metres(10.0),
+                        size_y: metres(20.0),
+                        size_z: metres(30.0),
                     };
                     let gh = handle.execute(&op).unwrap();
                     let mut buf = Vec::new();
@@ -860,9 +861,9 @@ fn kernel_thread_responsive_after_errors() {
     // 1. Create a valid box (id=1) — should succeed
     let box_h = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap();
     assert_eq!(box_h.id, GeometryHandleId(1));
@@ -876,9 +877,9 @@ fn kernel_thread_responsive_after_errors() {
 
     // 3. Box with zero width — should return Err(OperationFailed) from validation
     let zero_result = handle.execute(&GeometryOp::Box {
-        size_x: Value::Real(0.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_x: metres(0.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     });
     assert!(zero_result.is_err());
 
@@ -889,9 +890,9 @@ fn kernel_thread_responsive_after_errors() {
     // 5. Create another valid box — proves kernel thread is still alive
     let box2_h = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .unwrap();
 
@@ -910,9 +911,9 @@ fn sync_drop_still_joins_thread() {
     // Sync (non-async) Drop should preserve existing join behavior
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(5.0),
-        size_y: Value::Real(5.0),
-        size_z: Value::Real(5.0),
+        size_x: metres(5.0),
+        size_y: metres(5.0),
+        size_z: metres(5.0),
     };
     handle.execute(&op).unwrap();
     // Drop outside async context — should join the thread
@@ -931,9 +932,9 @@ fn handle_with_box(
     let handle = OcctKernelHandle::spawn();
     let gh = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(size_x),
-            size_y: Value::Real(size_y),
-            size_z: Value::Real(size_z),
+            size_x: metres(size_x),
+            size_y: metres(size_y),
+            size_z: metres(size_z),
         })
         .expect("Box execute should succeed");
     (handle, gh.id)
@@ -972,9 +973,9 @@ async fn extract_edges_async_through_handle_channel_returns_twelve_handles() {
     let handle = OcctKernelHandle::spawn();
     let gh = handle
         .execute_async(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .await
         .unwrap();
@@ -1011,9 +1012,9 @@ async fn extract_faces_async_through_handle_channel_returns_six_handles() {
     let handle = OcctKernelHandle::spawn();
     let gh = handle
         .execute_async(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .await
         .unwrap();
@@ -1050,9 +1051,9 @@ async fn extract_vertices_async_through_handle_channel_returns_eight_handles() {
     let handle = OcctKernelHandle::spawn();
     let gh = handle
         .execute_async(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(30.0),
+            size_x: metres(10.0),
+            size_y: metres(20.0),
+            size_z: metres(30.0),
         })
         .await
         .unwrap();
@@ -1073,9 +1074,9 @@ async fn extract_vertices_async_through_handle_channel_returns_eight_handles() {
 
 fn unit_box() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(1.0),
-        size_z: Value::Real(1.0),
+        size_x: metres(1.0),
+        size_y: metres(1.0),
+        size_z: metres(1.0),
     }
 }
 

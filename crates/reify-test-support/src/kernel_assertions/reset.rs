@@ -48,10 +48,11 @@ pub fn assert_reset_frees_every_handle<K: GeometryKernel>(
 
 #[cfg(test)]
 mod tests {
-    use reify_ir::{GeometryKernel, GeometryOp, Value};
+    use reify_ir::{GeometryKernel, GeometryOp};
 
     use super::assert_reset_frees_every_handle;
     use crate::mocks::MockGeometryKernel;
+    use crate::quantities::metres;
 
     /// Mock's reset only counts calls, so its handles outlive the reset.
     #[test]
@@ -62,9 +63,9 @@ mod tests {
             &mut kernel,
             |k| {
                 k.execute(&GeometryOp::Box {
-                    size_x: Value::length(0.01),
-                    size_y: Value::length(0.02),
-                    size_z: Value::length(0.03),
+                    size_x: metres(0.01),
+                    size_y: metres(0.02),
+                    size_z: metres(0.03),
                 })
                 .expect("Mock executes a Box")
                 .id

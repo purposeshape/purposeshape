@@ -24,17 +24,13 @@ fn built_box_extents(source: &str) -> Vec<(f64, f64, f64)> {
         .collect();
     assert!(errors.is_empty(), "build errors for {source:?}: {errors:?}");
 
-    let si = |v: &reify_ir::Value| {
-        v.as_f64()
-            .unwrap_or_else(|| panic!("box slot must carry a numeric SI value; got {v:?}"))
-    };
     ops.iter()
         .filter_map(|op| match op {
             GeometryOp::Box {
                 size_x,
                 size_y,
                 size_z,
-            } => Some((si(size_x), si(size_y), si(size_z))),
+            } => Some((size_x.metres(), size_y.metres(), size_z.metres())),
             _ => None,
         })
         .collect()

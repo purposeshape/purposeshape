@@ -4,15 +4,16 @@
 //! files as binaries, so this module is compiled into each of them rather than
 //! run on its own.
 
-use reify_ir::{ElementOrderTag, GeometryOp, Value, VolumeConnectivity, VolumeMesh};
+use reify_ir::{ElementOrderTag, GeometryOp, VolumeConnectivity, VolumeMesh};
+use reify_test_support::quantities::metres;
 
 /// A handle-free op, so executing it mints a handle whatever the liveness
 /// policy.
 pub fn box_op() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(2.0),
-        size_z: Value::Real(3.0),
+        size_x: metres(1.0),
+        size_y: metres(2.0),
+        size_z: metres(3.0),
     }
 }
 

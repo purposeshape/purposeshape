@@ -94,9 +94,14 @@ fn canonical_shape(records: &[GeometryOpRecord], handle: GeometryHandleId) -> St
             size_x,
             size_y,
             size_z,
-        } => format!("box({}, {}, {})", si(size_x), si(size_y), si(size_z)),
+        } => format!(
+            "box({}, {}, {})",
+            size_x.metres(),
+            size_y.metres(),
+            size_z.metres()
+        ),
         GeometryOp::Cylinder { radius, height } => {
-            format!("cylinder({}, {})", si(radius), si(height))
+            format!("cylinder({}, {})", radius.metres(), height.metres())
         }
         GeometryOp::Union { left, right } => format!("union({}, {})", parent(left), parent(right)),
         GeometryOp::Translate { target, dx, dy, dz } => {

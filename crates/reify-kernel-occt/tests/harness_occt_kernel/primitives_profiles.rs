@@ -4,6 +4,7 @@
 use crate::support::{assert_operation_fails_with, assert_volume_near};
 use reify_ir::{BRepKind, ExportFormat, GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // --- Tube tests (task-324) ---
 
@@ -14,9 +15,9 @@ fn kernel_tube_volume_matches_pi_r2_minus_r2_h() {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Tube {
-            outer_r: Value::Real(0.010),
-            inner_r: Value::Real(0.005),
-            height: Value::Real(0.020),
+            outer_r: metres(0.010),
+            inner_r: metres(0.005),
+            height: metres(0.020),
         })
         .expect("Tube execute should succeed");
 
@@ -37,9 +38,9 @@ fn kernel_tube_inner_ge_outer_returns_error() {
     // inner_r >= outer_r must be rejected with a message mentioning "inner".
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Tube {
-        outer_r: Value::Real(0.005),
-        inner_r: Value::Real(0.010),
-        height: Value::Real(0.020),
+        outer_r: metres(0.005),
+        inner_r: metres(0.010),
+        height: metres(0.020),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -65,9 +66,9 @@ fn kernel_tube_non_positive_dimensions_return_error() {
     for (outer, inner, height, label) in cases {
         let mut kernel = OcctKernel::new();
         let result = kernel.execute(&GeometryOp::Tube {
-            outer_r: Value::Real(*outer),
-            inner_r: Value::Real(*inner),
-            height: Value::Real(*height),
+            outer_r: metres(*outer),
+            inner_r: metres(*inner),
+            height: metres(*height),
         });
         match result {
             Err(GeometryError::OperationFailed(_)) => {}
@@ -87,8 +88,8 @@ fn torus_execute_volume() {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Torus {
-            major_radius: Value::Real(20.0),
-            minor_radius: Value::Real(5.0),
+            major_radius: metres(20.0),
+            minor_radius: metres(5.0),
         })
         .expect("Torus execute should succeed");
     let expected = 2.0 * std::f64::consts::PI.powi(2) * 20.0 * 25.0; // 2π²Rr²
@@ -101,32 +102,29 @@ fn torus_minor_ge_major_returns_error() {
     // with a message naming the strict-inequality contract.
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Torus {
-        major_radius: Value::Real(5.0),
-        minor_radius: Value::Real(20.0),
+        major_radius: metres(5.0),
+        minor_radius: metres(20.0),
     });
     assert_operation_fails_with(result, "minor radius must be strictly less than major");
 }
 
 #[test]
-fn torus_nonfinite_or_zero_radius_returns_error() {
-    // Zero, negative, NaN, and +Inf radii are each rejected by
-    // validate_positive_finite (which requires `is_finite() && > 0.0`),
-    // before the FFI is reached — for both the major and minor radius.
+fn torus_zero_or_negative_radius_returns_error() {
+    // Zero and negative radii are each rejected by validate_positive_finite
+    // (which requires `is_finite() && > 0.0`), before the FFI is reached —
+    // for both the major and minor radius. A non-finite radius is
+    // unrepresentable as a `Length`, so it has no case here.
     let cases: &[(f64, f64, &str)] = &[
         (0.0, 5.0, "major=0"),
         (20.0, 0.0, "minor=0"),
         (-1.0, 5.0, "major<0"),
         (20.0, -1.0, "minor<0"),
-        (f64::NAN, 5.0, "major=NaN"),
-        (20.0, f64::NAN, "minor=NaN"),
-        (f64::INFINITY, 5.0, "major=+Inf"),
-        (20.0, f64::INFINITY, "minor=+Inf"),
     ];
     for (major, minor, label) in cases {
         let mut kernel = OcctKernel::new();
         let result = kernel.execute(&GeometryOp::Torus {
-            major_radius: Value::Real(*major),
-            minor_radius: Value::Real(*minor),
+            major_radius: metres(*major),
+            minor_radius: metres(*minor),
         });
         match result {
             Err(GeometryError::OperationFailed(_)) => {}
@@ -158,16 +156,16 @@ fn make_compound_two_boxes_and_empty_err() {
     // Build two distinct box handles.
     let ha = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.02),
-            size_y: Value::length(0.02),
-            size_z: Value::length(0.02),
+            size_x: metres(0.02),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         })
         .expect("Box A must succeed");
     let hb = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.02),
-            size_y: Value::length(0.02),
-            size_z: Value::length(0.02),
+            size_x: metres(0.02),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         })
         .expect("Box B must succeed");
 
@@ -225,9 +223,9 @@ fn make_compound_same_handle_twice_yields_two_solids() {
     // Build ONE box handle — used as BOTH inputs to make_compound.
     let h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.02),
-            size_y: Value::length(0.02),
-            size_z: Value::length(0.02),
+            size_x: metres(0.02),
+            size_y: metres(0.02),
+            size_z: metres(0.02),
         })
         .expect("Box must succeed");
 
@@ -264,9 +262,9 @@ fn kernel_cone_frustum_volume_matches_closed_form() {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Cone {
-            bottom_radius: Value::Real(0.010),
-            top_radius: Value::Real(0.005),
-            height: Value::Real(0.020),
+            bottom_radius: metres(0.010),
+            top_radius: metres(0.005),
+            height: metres(0.020),
         })
         .expect("Cone frustum execute should succeed");
 
@@ -284,9 +282,9 @@ fn kernel_cone_pointed_volume_matches_closed_form() {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Cone {
-            bottom_radius: Value::Real(0.010),
-            top_radius: Value::Real(0.0),
-            height: Value::Real(0.020),
+            bottom_radius: metres(0.010),
+            top_radius: metres(0.0),
+            height: metres(0.020),
         })
         .expect("Pointed cone execute should succeed");
 
@@ -300,9 +298,9 @@ fn kernel_cone_pointed_volume_matches_closed_form() {
 fn kernel_cone_negative_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cone {
-        bottom_radius: Value::Real(-0.001),
-        top_radius: Value::Real(0.005),
-        height: Value::Real(0.020),
+        bottom_radius: metres(-0.001),
+        top_radius: metres(0.005),
+        height: metres(0.020),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -315,9 +313,9 @@ fn kernel_cone_negative_radius_returns_error() {
 fn kernel_cone_both_zero_radii_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cone {
-        bottom_radius: Value::Real(0.0),
-        top_radius: Value::Real(0.0),
-        height: Value::Real(0.020),
+        bottom_radius: metres(0.0),
+        top_radius: metres(0.0),
+        height: metres(0.020),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -330,9 +328,9 @@ fn kernel_cone_both_zero_radii_returns_error() {
 fn kernel_cone_negative_top_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cone {
-        bottom_radius: Value::Real(0.010),
-        top_radius: Value::Real(-0.001),
-        height: Value::Real(0.020),
+        bottom_radius: metres(0.010),
+        top_radius: metres(-0.001),
+        height: metres(0.020),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -346,9 +344,9 @@ fn kernel_cone_non_positive_height_returns_error() {
     let mut kernel = OcctKernel::new();
     // height == 0 is a degenerate flat disk — must be rejected.
     let result = kernel.execute(&GeometryOp::Cone {
-        bottom_radius: Value::Real(0.010),
-        top_radius: Value::Real(0.005),
-        height: Value::Real(0.0),
+        bottom_radius: metres(0.010),
+        top_radius: metres(0.005),
+        height: metres(0.0),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -371,10 +369,10 @@ fn kernel_wedge_volume_and_face_count_match_expected() {
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Wedge {
-            width: Value::Real(0.020),
-            depth: Value::Real(0.010),
-            height: Value::Real(0.015),
-            top_width: Value::Real(0.005),
+            width: metres(0.020),
+            depth: metres(0.010),
+            height: metres(0.015),
+            top_width: metres(0.005),
         })
         .expect("Wedge execute should succeed");
 
@@ -398,10 +396,10 @@ fn kernel_wedge_volume_and_face_count_match_expected() {
 fn kernel_wedge_zero_top_width_degenerate_succeeds() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Wedge {
-        width: Value::Real(0.020),
-        depth: Value::Real(0.010),
-        height: Value::Real(0.015),
-        top_width: Value::Real(0.0),
+        width: metres(0.020),
+        depth: metres(0.010),
+        height: metres(0.015),
+        top_width: metres(0.0),
     });
     assert!(
         result.is_ok(),
@@ -415,10 +413,10 @@ fn kernel_wedge_zero_top_width_degenerate_succeeds() {
 fn kernel_wedge_negative_width_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Wedge {
-        width: Value::Real(-0.001),
-        depth: Value::Real(0.010),
-        height: Value::Real(0.015),
-        top_width: Value::Real(0.005),
+        width: metres(-0.001),
+        depth: metres(0.010),
+        height: metres(0.015),
+        top_width: metres(0.005),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -432,31 +430,14 @@ fn kernel_wedge_negative_width_returns_error() {
 fn kernel_wedge_zero_depth_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Wedge {
-        width: Value::Real(0.020),
-        depth: Value::Real(0.0),
-        height: Value::Real(0.015),
-        top_width: Value::Real(0.005),
+        width: metres(0.020),
+        depth: metres(0.0),
+        height: metres(0.015),
+        top_width: metres(0.005),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
         Ok(_) => panic!("expected error for zero depth"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
-}
-
-/// Non-finite height must be rejected.
-#[test]
-fn kernel_wedge_infinite_height_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let result = kernel.execute(&GeometryOp::Wedge {
-        width: Value::Real(0.020),
-        depth: Value::Real(0.010),
-        height: Value::Real(f64::INFINITY),
-        top_width: Value::Real(0.005),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Ok(_) => panic!("expected error for infinite height"),
         Err(other) => panic!("expected OperationFailed, got {:?}", other),
     }
 }
@@ -466,10 +447,10 @@ fn kernel_wedge_infinite_height_returns_error() {
 fn kernel_wedge_negative_top_width_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Wedge {
-        width: Value::Real(0.020),
-        depth: Value::Real(0.010),
-        height: Value::Real(0.015),
-        top_width: Value::Real(-0.001),
+        width: metres(0.020),
+        depth: metres(0.010),
+        height: metres(0.015),
+        top_width: metres(-0.001),
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}

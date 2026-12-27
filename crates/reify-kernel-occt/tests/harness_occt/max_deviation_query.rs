@@ -28,14 +28,15 @@
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 fn box_op(size_x: f64, size_y: f64, size_z: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(size_x),
-        size_y: Value::Real(size_y),
-        size_z: Value::Real(size_z),
+        size_x: metres(size_x),
+        size_y: metres(size_y),
+        size_z: metres(size_z),
     }
 }
 

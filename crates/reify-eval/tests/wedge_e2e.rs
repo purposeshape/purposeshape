@@ -71,10 +71,10 @@ fn wedge_through_mock_kernel_emits_geometry_op_wedge() {
             height,
             top_width,
         } => {
-            let width_si = width.as_f64().expect("width should be numeric");
-            let depth_si = depth.as_f64().expect("depth should be numeric");
-            let height_si = height.as_f64().expect("height should be numeric");
-            let top_width_si = top_width.as_f64().expect("top_width should be numeric");
+            let width_si = width.metres();
+            let depth_si = depth.metres();
+            let height_si = height.metres();
+            let top_width_si = top_width.metres();
             assert!(
                 (width_si - 0.020).abs() < 1e-9,
                 "Wedge width should be 0.020 m (20 mm SI), got {}",

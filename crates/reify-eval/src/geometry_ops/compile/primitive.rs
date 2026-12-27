@@ -6,8 +6,7 @@ use reify_core::Diagnostic;
 
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::named::{
-    required_direction_arg, required_length_point3_arg, required_length_value,
-    required_length_values,
+    required_direction_arg, required_length_arg, required_length_point3, required_lengths,
 };
 
 fn prim_box(
@@ -18,8 +17,8 @@ fn prim_box(
 ) -> Result<reify_ir::GeometryOp, String> {
     // ONE grouped read, not three `?`-chained ones: a bare `box(20, 20, 10)`
     // is bare in every dimension, so every failing slot must be diagnosed in a
-    // single build (see `required_length_values`).
-    let [size_x, size_y, size_z] = required_length_values(
+    // single build (see `required_lengths`).
+    let [size_x, size_y, size_z] = required_lengths(
         ["size_x", "size_y", "size_z"],
         kind,
         args,
@@ -39,7 +38,7 @@ fn prim_cylinder(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [radius, height] = required_length_values(
+    let [radius, height] = required_lengths(
         ["radius", "height"],
         kind,
         args,
@@ -58,7 +57,7 @@ fn prim_sphere(
     // One gated slot, so the singular form is the whole set — nothing to
     // short-circuit past.
     Ok(reify_ir::GeometryOp::Sphere {
-        radius: required_length_value(
+        radius: required_length_arg(
             "radius", kind, args, env, diagnostics,
         )?,
     })
@@ -70,7 +69,7 @@ fn prim_tube(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [outer_r, inner_r, height] = required_length_values(
+    let [outer_r, inner_r, height] = required_lengths(
         ["outer_r", "inner_r", "height"],
         kind,
         args,
@@ -90,7 +89,7 @@ fn prim_cone(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [bottom_radius, top_radius, height] = required_length_values(
+    let [bottom_radius, top_radius, height] = required_lengths(
         ["bottom_radius", "top_radius", "height"],
         kind,
         args,
@@ -110,7 +109,7 @@ fn prim_wedge(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [width, depth, height, top_width] = required_length_values(
+    let [width, depth, height, top_width] = required_lengths(
         ["width", "depth", "height", "top_width"],
         kind,
         args,
@@ -131,7 +130,7 @@ fn prim_torus(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let [major_radius, minor_radius] = required_length_values(
+    let [major_radius, minor_radius] = required_lengths(
         ["major_radius", "minor_radius"],
         kind,
         args,
@@ -152,7 +151,7 @@ fn prim_half_space(
 ) -> Result<reify_ir::GeometryOp, String> {
     // Both are read before either `?`, so a bad normal and a bare origin are
     // reported in one build.
-    let origin = required_length_point3_arg(
+    let origin = required_length_point3(
         "origin",
         ["origin.x", "origin.y", "origin.z"],
         kind,
@@ -167,8 +166,8 @@ fn prim_half_space(
         env,
         diagnostics,
     );
-    let [px, py, pz] = origin?.map(reify_ir::Value::length);
-    let [nx, ny, nz] = normal?.components().map(reify_ir::Value::Real);
+    let [px, py, pz] = origin?;
+    let [nx, ny, nz] = normal?.components();
     Ok(reify_ir::GeometryOp::HalfSpace {
         px,
         py,

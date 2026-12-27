@@ -205,17 +205,14 @@ pub(crate) fn execute(
             size_y,
             size_z,
         } => {
-            let x = extract_length_f64(size_x, op, "size_x")?;
-            let y = extract_length_f64(size_y, op, "size_y")?;
-            let z = extract_length_f64(size_z, op, "size_z")?;
+            let (x, y, z) = (size_x.metres(), size_y.metres(), size_z.metres());
             validate_all_positive_finite(&[x, y, z], BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE)?;
             let built = ffi::ffi::make_box(x, y, z)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
         GeometryOp::Cylinder { radius, height } => {
-            let r = extract_length_f64(radius, op, "radius")?;
-            let h = extract_length_f64(height, op, "height")?;
+            let (r, h) = (radius.metres(), height.metres());
             validate_positive_finite(r, "cylinder radius")?;
             validate_positive_finite(h, "cylinder height")?;
             let built = ffi::ffi::make_cylinder(r, h)
@@ -223,7 +220,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
         GeometryOp::Sphere { radius } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             validate_all_positive_finite(&[r], SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE)?;
             let built = ffi::ffi::make_sphere(r)
                 .map_err(FfiFault::from)?;
@@ -234,9 +231,7 @@ pub(crate) fn execute(
             inner_r,
             height,
         } => {
-            let outer = extract_length_f64(outer_r, op, "outer_r")?;
-            let inner = extract_length_f64(inner_r, op, "inner_r")?;
-            let h = extract_length_f64(height, op, "height")?;
+            let (outer, inner, h) = (outer_r.metres(), inner_r.metres(), height.metres());
             validate_positive_finite(outer, "tube outer radius")?;
             validate_positive_finite(inner, "tube inner radius")?;
             validate_positive_finite(h, "tube height")?;
@@ -264,9 +259,8 @@ pub(crate) fn execute(
             top_radius,
             height,
         } => {
-            let bottom_r = extract_length_f64(bottom_radius, op, "bottom_radius")?;
-            let top_r = extract_length_f64(top_radius, op, "top_radius")?;
-            let h = extract_length_f64(height, op, "height")?;
+            let (bottom_r, top_r, h) =
+                (bottom_radius.metres(), top_radius.metres(), height.metres());
             validate_non_negative_finite(bottom_r, "cone bottom_radius")?;
             validate_non_negative_finite(top_r, "cone top_radius")?;
             if bottom_r == 0.0 && top_r == 0.0 {
@@ -285,10 +279,12 @@ pub(crate) fn execute(
             height,
             top_width,
         } => {
-            let w = extract_length_f64(width, op, "width")?;
-            let d = extract_length_f64(depth, op, "depth")?;
-            let h = extract_length_f64(height, op, "height")?;
-            let ltx = extract_length_f64(top_width, op, "top_width")?;
+            let (w, d, h, ltx) = (
+                width.metres(),
+                depth.metres(),
+                height.metres(),
+                top_width.metres(),
+            );
             validate_positive_finite(w, "wedge width")?;
             validate_positive_finite(d, "wedge depth")?;
             validate_positive_finite(h, "wedge height")?;
@@ -301,8 +297,7 @@ pub(crate) fn execute(
             major_radius,
             minor_radius,
         } => {
-            let major = extract_length_f64(major_radius, op, "major_radius")?;
-            let minor = extract_length_f64(minor_radius, op, "minor_radius")?;
+            let (major, minor) = (major_radius.metres(), minor_radius.metres());
             validate_positive_finite(major, "torus major radius")?;
             validate_positive_finite(minor, "torus minor radius")?;
             // Both values are already validated finite+positive above,
@@ -325,15 +320,8 @@ pub(crate) fn execute(
             ny,
             nz,
         } => {
-            let px = extract_length_f64(px, op, "px")?;
-            let py = extract_length_f64(py, op, "py")?;
-            let pz = extract_length_f64(pz, op, "pz")?;
-            // not length-semantic: dimensionless unit-normal component, not a length.
-            let nx = extract_f64(nx)?;
-            // not length-semantic: dimensionless unit-normal component, not a length.
-            let ny = extract_f64(ny)?;
-            // not length-semantic: dimensionless unit-normal component, not a length.
-            let nz = extract_f64(nz)?;
+            let (px, py, pz) = (px.metres(), py.metres(), pz.metres());
+            let (nx, ny, nz) = (*nx, *ny, *nz);
             // gp_Dir requires a finite, non-degenerate normal.
             validate_axis([nx, ny, nz], "half_space normal")?;
             let built = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)

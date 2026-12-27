@@ -23,6 +23,7 @@ use reify_ir::{
     GeometryQuery, Value,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Linear tolerance for on-axis / on-plane point comparisons (metres). OCCT's
 /// analytic accessors are exact to machine precision for primitives; 1e-9 is a
@@ -46,8 +47,8 @@ fn body_kernel(op: GeometryOp) -> (OcctKernel, GeometryHandleId) {
 /// `BRepPrimAPI_MakeCylinder`'s default placement.
 fn cylinder_op(radius: f64, height: f64) -> GeometryOp {
     GeometryOp::Cylinder {
-        radius: Value::Real(radius),
-        height: Value::Real(height),
+        radius: metres(radius),
+        height: metres(height),
     }
 }
 
@@ -58,33 +59,33 @@ fn cylinder_kernel(radius: f64, height: f64) -> (OcctKernel, GeometryHandleId) {
 /// A cube of `side` metres.
 fn box_op(side: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(side),
-        size_y: Value::Real(side),
-        size_z: Value::Real(side),
+        size_x: metres(side),
+        size_y: metres(side),
+        size_z: metres(side),
     }
 }
 
 /// A sphere of `radius` metres centred at the origin.
 fn sphere_op(radius: f64) -> GeometryOp {
     GeometryOp::Sphere {
-        radius: Value::Real(radius),
+        radius: metres(radius),
     }
 }
 
 /// A truncated cone along +Z.
 fn cone_op() -> GeometryOp {
     GeometryOp::Cone {
-        bottom_radius: Value::Real(0.01),
-        top_radius: Value::Real(0.005),
-        height: Value::Real(0.02),
+        bottom_radius: metres(0.01),
+        top_radius: metres(0.005),
+        height: metres(0.02),
     }
 }
 
 /// A torus about +Z through the origin.
 fn torus_op(major: f64, minor: f64) -> GeometryOp {
     GeometryOp::Torus {
-        major_radius: Value::Real(major),
-        minor_radius: Value::Real(minor),
+        major_radius: metres(major),
+        minor_radius: metres(minor),
     }
 }
 

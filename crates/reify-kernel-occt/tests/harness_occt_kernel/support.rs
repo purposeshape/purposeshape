@@ -3,15 +3,16 @@
 
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Create the canonical 20×10×5 axis-aligned box used by the InertiaTensor
 /// density/analytic tests and store it in `kernel`. Returns the handle ID.
 pub(crate) fn make_box_20_10_5(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(5.0),
+            size_x: metres(20.0),
+            size_y: metres(10.0),
+            size_z: metres(5.0),
         })
         .expect("Box creation must succeed")
         .id
@@ -124,9 +125,9 @@ pub(crate) fn parse_bbox_field(s: &str, field: &str) -> f64 {
 }
 
 /// Positive precondition backing `occt_non_length_fields_stay_ungated`:
-/// asserts that each of `op`'s deliberately-ungated numeric fields
-/// (`HalfSpace.nx`/`ny`/`nz`, `CircularPattern.angle`, `Draft.angle`) is
-/// a bare, undimensioned `Value::Real`/`Value::Int` — never a
+/// asserts that each of `op`'s deliberately-ungated numeric fields — the
+/// two left after kernel-interface θ₁, `CircularPattern.angle` and
+/// `Draft.angle` — is a bare, undimensioned `Value::Real`/`Value::Int` — never a
 /// `Value::Scalar` of any dimension.
 ///
 /// `occt_non_length_fields_stay_ungated` proves a field stayed on the
@@ -151,7 +152,6 @@ pub(crate) fn parse_bbox_field(s: &str, field: &str) -> f64 {
 /// check nothing.
 pub(crate) fn assert_ungated_fields_are_bare(op: &GeometryOp) {
     let fields: Vec<(&str, &Value)> = match op {
-        GeometryOp::HalfSpace { nx, ny, nz, .. } => vec![("nx", nx), ("ny", ny), ("nz", nz)],
         GeometryOp::CircularPattern { angle, .. } => vec![("angle", angle)],
         GeometryOp::Draft { angle, .. } => vec![("angle", angle)],
         other => panic!(

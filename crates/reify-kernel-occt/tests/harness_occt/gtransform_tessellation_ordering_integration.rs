@@ -32,6 +32,7 @@
 
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Mesh, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Deflection (m) a source is tessellated at before it is transformed.
 ///
@@ -122,8 +123,8 @@ fn cylinder_r6_h20(kernel: &mut OcctKernel) -> GeometryHandleId {
     let primitive = execute(
         kernel,
         &GeometryOp::Cylinder {
-            radius: Value::Real(0.006),
-            height: Value::Real(0.020),
+            radius: metres(0.006),
+            height: metres(0.020),
         },
     );
     execute(
@@ -141,9 +142,9 @@ fn cone_r8_r4_h15(kernel: &mut OcctKernel) -> GeometryHandleId {
     let primitive = execute(
         kernel,
         &GeometryOp::Cone {
-            bottom_radius: Value::Real(0.008),
-            top_radius: Value::Real(0.004),
-            height: Value::Real(0.015),
+            bottom_radius: metres(0.008),
+            top_radius: metres(0.004),
+            height: metres(0.015),
         },
     );
     execute(

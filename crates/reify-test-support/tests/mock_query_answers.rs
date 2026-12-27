@@ -3,6 +3,7 @@
 use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError, Value};
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::values::{meters, mm2, mm3, point3};
+use reify_test_support::quantities::metres;
 
 // --- per-query-type configuration ---
 #[test]
@@ -356,7 +357,7 @@ fn mock_unconfigured_handle_query_returns_error() {
     let mut kernel = MockGeometryKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::length(0.01),
+            radius: metres(0.01),
         })
         .unwrap();
 

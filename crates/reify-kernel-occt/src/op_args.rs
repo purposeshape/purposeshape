@@ -9,10 +9,11 @@ use crate::floor_constants::{RUST_ANGLE_ABS_MIN, RUST_AXIS_MAG_SQ_MIN};
 /// Extract an f64 from a Value (Int, Real, or Scalar → SI value).
 ///
 /// Length-semantic fields go through [`extract_length_f64`] instead. This
-/// context-free form survives for the FIVE deliberately ungated OCCT fields —
-/// `HalfSpace`'s `nx`/`ny`/`nz` (dimensionless unit-normal components) and
-/// `CircularPattern.angle` / `Draft.angle` (ANGLE, PRD 3's surface) — each
-/// marked at its call site with a `// not length-semantic:` comment.
+/// context-free form now serves only the TWO deliberately ungated OCCT fields,
+/// `CircularPattern.angle` and `Draft.angle` (ANGLE, PRD 3's surface), each
+/// explained by a comment at its call site in `execute.rs`. `HalfSpace`'s
+/// normal is no longer one of them: kernel-interface θ₁ types it as plain
+/// `f64` components of a decoded `Direction`, so nothing is extracted.
 pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
     v.as_f64()
         .ok_or_else(|| GeometryError::OperationFailed("expected numeric value".into()))
@@ -36,17 +37,20 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// `docs/prds/v0_6/units-length-gate-completion.md` C4/D5, boundary rows 13-14.
 ///
 /// It is the SECOND, INDEPENDENT detection layer: the first is the closure
-/// guard (leaf ι), which is not yet landed. The closure guard reasons about
+/// guard, which has landed (leaf ι, #5752:
+/// `crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs`).
+/// The closure guard reasons about
 /// where a value came from; this observes what actually arrived at the kernel
 /// boundary. Neither subsumes the other, so this one keeps working if the
 /// first is bypassed or has a hole.
 ///
-/// `OcctKernel::execute`'s 49 numeric-extraction sites split 49 = 44 + 3 + 2:
-/// the 44 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
-/// (dimensionless unit-normal components) and `CircularPattern.angle` /
-/// `Draft.angle` (ANGLE — PRD 3's surface) stay on the context-free
-/// [`extract_f64`], each marked at its call site with a
-/// `// not length-semantic:` comment.
+/// After kernel-interface θ₁, `OcctKernel::execute` has 25 `Value`
+/// extraction sites, split 25 = 23 + 2: the 23 LENGTH-semantic ones come here,
+/// while `CircularPattern.angle` and `Draft.angle` (ANGLE — PRD 3's surface)
+/// stay on the context-free [`extract_f64`]. The primitive family's fields
+/// (Box through Torus, and `HalfSpace`'s point) are typed `Length` and read
+/// through `.metres()`, and `HalfSpace`'s normal components are plain `f64`,
+/// so none of them is extracted.
 ///
 /// The warn is emitted HERE rather than from `reify-ir` because the house
 /// pattern for a kernel diagnostic is a `tracing::warn!` whose `target:` names

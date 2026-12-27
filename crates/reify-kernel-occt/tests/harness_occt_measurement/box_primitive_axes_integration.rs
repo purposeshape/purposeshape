@@ -5,8 +5,9 @@
 //! to `BRepPrimAPI_MakeBox` changes a measured span and fails.
 
 use crate::common::bbox_of;
-use reify_ir::{GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Margin over the bounding-box query's error: zero on a box's planar faces, at most
 /// ~1e-7 m on B-spline faces.
@@ -24,9 +25,9 @@ fn box_size_slots_drive_the_x_y_z_extents() {
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::length(0.01),
-            size_y: Value::length(0.02),
-            size_z: Value::length(0.03),
+            size_x: metres(0.01),
+            size_y: metres(0.02),
+            size_z: metres(0.03),
         })
         .expect("box creation should succeed");
 

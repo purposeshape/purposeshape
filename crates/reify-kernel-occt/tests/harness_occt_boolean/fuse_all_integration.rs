@@ -21,6 +21,7 @@
 
 use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Relative tolerance for volume comparisons.  OCCT boolean volume numerics
 /// are exact to well within 1e-6 for these axis-aligned box unions.
@@ -34,9 +35,9 @@ fn within_rel(actual: f64, expected: f64, tol: f64) -> bool {
 fn unit_box(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(1.0),
-            size_y: Value::Real(1.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(1.0),
+            size_y: metres(1.0),
+            size_z: metres(1.0),
         })
         .expect("unit box creation should succeed")
         .id

@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use reify_ir::{
     ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
-    KernelCapability, QueryError, TopologyExtraction, Value, kernel_calls,
+    KernelCapability, QueryError, TopologyExtraction, kernel_calls,
 };
 use reify_test_support::kernel_capabilities::served_capabilities;
 use reify_test_support::kernel_doubles::{AllErrorKernel, ObservingKernel};
 use reify_test_support::mocks::MockGeometryKernel;
+use reify_test_support::quantities::metres;
 
 /// What a hook recorded, readable after the kernel has used the hook.
 type Log<T> = Arc<Mutex<Vec<T>>>;
@@ -25,9 +26,9 @@ fn entries<T: Clone>(log: &Log<T>) -> Vec<T> {
 
 fn cube(side: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(side),
-        size_y: Value::Real(side),
-        size_z: Value::Real(side),
+        size_x: metres(side),
+        size_y: metres(side),
+        size_z: metres(side),
     }
 }
 

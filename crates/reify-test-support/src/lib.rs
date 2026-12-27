@@ -41,6 +41,7 @@ pub mod orphan_audit;
 pub mod panic_capture;
 pub mod prd_gate_probe_set;
 pub mod ptodo_cite_marker;
+pub mod quantities;
 pub mod result_parity;
 pub mod rung_ratchet;
 pub mod rust_fixture_scan;
@@ -81,6 +82,7 @@ pub mod workspace_sweep;
 // - `kernel_capabilities`
 // - `kernel_doubles`
 // - `mesh_fixtures`, all but `mesh_aabb` and `validated`, which are re-exported by name below
+// - `quantities`
 // - `result_parity`
 // - `rung_ratchet`
 // - `rust_fixture_scan`

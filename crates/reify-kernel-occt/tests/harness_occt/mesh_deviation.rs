@@ -25,8 +25,9 @@
 //! the requested deflection when OCCT clamps (MinSize / angular-deflection
 //! domination / mesh failure).
 
-use reify_ir::{GeometryKernel, GeometryOp, Value};
+use reify_ir::{GeometryKernel, GeometryOp};
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -41,22 +42,22 @@ fn make_shape(op: GeometryOp) -> (OcctKernel, reify_ir::GeometryHandleId) {
 
 fn sphere_op(radius_m: f64) -> GeometryOp {
     GeometryOp::Sphere {
-        radius: Value::Real(radius_m),
+        radius: metres(radius_m),
     }
 }
 
 fn box_op(size_x: f64, size_y: f64, size_z: f64) -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(size_x),
-        size_y: Value::Real(size_y),
-        size_z: Value::Real(size_z),
+        size_x: metres(size_x),
+        size_y: metres(size_y),
+        size_z: metres(size_z),
     }
 }
 
 fn cylinder_op(radius_m: f64, height_m: f64) -> GeometryOp {
     GeometryOp::Cylinder {
-        radius: Value::Real(radius_m),
-        height: Value::Real(height_m),
+        radius: metres(radius_m),
+        height: metres(height_m),
     }
 }
 

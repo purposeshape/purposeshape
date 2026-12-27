@@ -8,6 +8,7 @@
 use crate::common::{self, Xyz};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_test_support::quantities::metres;
 
 /// Helper: build a kernel containing one box of the given mm dimensions
 /// (converted to SI metres at the kernel boundary so geometric queries
@@ -17,9 +18,9 @@ fn box_kernel(x_mm: f64, y_mm: f64, z_mm: f64) -> (OcctKernel, GeometryHandleId)
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(x_mm * 1e-3),
-            size_y: Value::Real(y_mm * 1e-3),
-            size_z: Value::Real(z_mm * 1e-3),
+            size_x: metres(x_mm * 1e-3),
+            size_y: metres(y_mm * 1e-3),
+            size_z: metres(z_mm * 1e-3),
         })
         .expect("Box creation should succeed");
     (kernel, h.id)

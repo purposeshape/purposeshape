@@ -8,8 +8,9 @@
 //! See task 3441 — eval-side `GeomRef::Sub` plumbing for cross-template handles.
 
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::{DimensionVector, Severity, Type};
-use reify_ir::{ExportFormat, GeometryOp, Value};
+use reify_core::{Severity, Type};
+use reify_ir::{ExportFormat, GeometryOp, Length};
+use reify_test_support::quantities::metres;
 use reify_test_support::{FailingMockGeometryKernel, MockGeometryKernel, bootstrap_compile_source};
 
 /// Inner has `body = box(...)`; Outer has `sub inner = Inner()` and
@@ -959,11 +960,8 @@ pub structure Outer {
     let recorded = ops_ref.lock().unwrap().clone();
 
     // (c) Find the per-instance Box with size_x/size_y/size_z == 70 mm.
-    // 70 mm = 0.07 m in SI units, stored as Value::Scalar with LENGTH dimension.
-    let override_size = Value::Scalar {
-        si_value: 0.07,
-        dimension: DimensionVector::LENGTH,
-    };
+    // 70 mm = 0.07 m in SI units, stored as a `Length`.
+    let override_size: Length = metres(0.07);
     let per_instance_box = recorded.iter().find(|rec| match &rec.op {
         GeometryOp::Box {
             size_x,
@@ -1054,8 +1052,7 @@ pub structure Outer {
 /// of the overlay loop in addition to the override arm.
 ///
 /// **RED** on main: the structure-keyed snapshot path produces a Box with
-/// `width = Value::Scalar { si_value: 0.01, … }` AND
-/// `height = Value::Scalar { si_value: 0.02, … }` (both `Inner` defaults).
+/// `width = 0.01 m` AND `height = 0.02 m` (both `Inner` defaults).
 /// **GREEN** after step-2: per-instance re-realization with the overlay
 /// produces `width = 0.01 m`, `height = 0.05 m`, `depth = 0.01 m`.
 #[test]
@@ -1126,14 +1123,8 @@ pub structure Outer {
     // and size_y=50mm (override for `h`).  This is the discriminator:
     // on main the structure-keyed snapshot path produces a Box with
     // size_y=20mm (Inner's default), so this assertion fails.
-    let default_w = Value::Scalar {
-        si_value: 0.01,
-        dimension: DimensionVector::LENGTH,
-    };
-    let override_h = Value::Scalar {
-        si_value: 0.05,
-        dimension: DimensionVector::LENGTH,
-    };
+    let default_w: Length = metres(0.01);
+    let override_h: Length = metres(0.05);
     let per_instance_box = recorded.iter().find(|rec| match &rec.op {
         GeometryOp::Box {
             size_x,
@@ -1274,14 +1265,8 @@ pub structure Outer {
     let recorded = ops_ref.lock().unwrap().clone();
 
     // (b) Find distinct Box handles for 50mm and 80mm.
-    let size_50 = Value::Scalar {
-        si_value: 0.05,
-        dimension: DimensionVector::LENGTH,
-    };
-    let size_80 = Value::Scalar {
-        si_value: 0.08,
-        dimension: DimensionVector::LENGTH,
-    };
+    let size_50: Length = metres(0.05);
+    let size_80: Length = metres(0.08);
 
     let box_50 = recorded.iter().find(|rec| match &rec.op {
         GeometryOp::Box { size_x, .. } => size_x == &size_50,
@@ -1433,10 +1418,7 @@ pub structure Outer {
     let recorded = ops_ref.lock().unwrap().clone();
 
     // (b) Find the per-instance Box with size_x/size_y/size_z = 70mm.
-    let size_70 = Value::Scalar {
-        si_value: 0.07,
-        dimension: DimensionVector::LENGTH,
-    };
+    let size_70: Length = metres(0.07);
     let box_70 = recorded.iter().find(|rec| match &rec.op {
         GeometryOp::Box {
             size_x,

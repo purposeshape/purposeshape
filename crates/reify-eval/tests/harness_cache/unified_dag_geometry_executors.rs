@@ -36,7 +36,10 @@ mod kernel_recording;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, Severity};
 use reify_eval::{BuildResult, BuildScheduler, Engine};
-use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, Satisfaction, Value};
+use reify_ir::{
+    ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, Length, Satisfaction, Value,
+};
+use reify_test_support::quantities::metres;
 use reify_test_support::{MockGeometryKernel, bootstrap_compile_source, bootstrap_compile_source_with_stdlib, errors_only};
 
 /// Compile `source`, build it on a FRESH engine under the given `scheduler`
@@ -651,14 +654,8 @@ structure MultiPrinter {
     // ── (b) Distinct per-instance Box ops prove divergent re-realization ───
     let recorded = ops_ref.lock().unwrap().clone();
 
-    let size_300 = Value::Scalar {
-        si_value: 0.30,
-        dimension: reify_core::DimensionVector::LENGTH,
-    };
-    let size_30 = Value::Scalar {
-        si_value: 0.03,
-        dimension: reify_core::DimensionVector::LENGTH,
-    };
+    let size_300: Length = metres(0.30);
+    let size_30: Length = metres(0.03);
 
     let box_300 = recorded.iter().find(|rec| match &rec.op {
         GeometryOp::Box { size_x, .. } => size_x == &size_300,
@@ -932,7 +929,7 @@ fn unified_dag_residue_realizations_dispatch_exactly_once() {
     );
 
     // (b) exactly-once dispatch for every realization, keyed by the box's concrete
-    //     `Scalar` `size_y` — the one key shared by all three realizations. `r`'s
+    //     `size_y` — the one key shared by all three realizations. `r`'s
     //     Undef lives on its FILLET radius, not on any box dimension, so every
     //     recorded box has a concrete `size_y` to match on.
     let ops = ops_ref.lock().unwrap().clone();
@@ -940,10 +937,7 @@ fn unified_dag_residue_realizations_dispatch_exactly_once() {
     let box_size_y_count = |si_metres: f64| -> usize {
         ops.iter()
             .filter(|rec| match &rec.op {
-                GeometryOp::Box {
-                    size_y: Value::Scalar { si_value, .. },
-                    ..
-                } => (*si_value - si_metres).abs() < 1e-9,
+                GeometryOp::Box { size_y, .. } => (size_y.metres() - si_metres).abs() < 1e-9,
                 _ => false,
             })
             .count()

@@ -17,8 +17,9 @@
 //! the trait-object calls hit the honest-absence `Err(QueryError::QueryFailed)`
 //! default and the `.expect(...)` unwraps panic.
 
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp};
 use reify_kernel_occt::OcctKernelHandle;
+use reify_test_support::quantities::metres;
 
 /// Build a handle containing one 10×10×10 box (centred at origin → spans
 /// `[-5, 5]^3`), return the handle and the box's handle id.
@@ -26,9 +27,9 @@ fn box10() -> (OcctKernelHandle, GeometryHandleId) {
     let handle = OcctKernelHandle::spawn();
     let id = handle
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed")
         .id;

@@ -35,6 +35,7 @@
 use crate::common;
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_test_support::quantities::metres;
 
 /// Build a closed circular wire profile of the given radius at the
 /// given z height, centred on the Z-axis.
@@ -392,9 +393,9 @@ fn loft_guided_rejects_unsupported_section_type() {
     let mut kernel = OcctKernel::new();
     let solid = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .expect("Box should build")
         .id;
@@ -417,9 +418,9 @@ fn loft_guided_rejects_holed_face_section() {
     // A tube's flat end caps are annuli — an outer wire plus one inner wire.
     let tube = kernel
         .execute(&GeometryOp::Tube {
-            outer_r: Value::Real(0.03),
-            inner_r: Value::Real(0.015),
-            height: Value::Real(0.05),
+            outer_r: metres(0.03),
+            inner_r: metres(0.015),
+            height: metres(0.05),
         })
         .expect("Tube should build")
         .id;
@@ -462,12 +463,12 @@ fn loft_guided_rejects_unbounded_face_section() {
     let mut kernel = OcctKernel::new();
     let half_space = kernel
         .execute(&GeometryOp::HalfSpace {
-            px: Value::Real(0.0),
-            py: Value::Real(0.0),
-            pz: Value::Real(0.0),
-            nx: Value::Real(0.0),
-            ny: Value::Real(0.0),
-            nz: Value::Real(1.0),
+            px: metres(0.0),
+            py: metres(0.0),
+            pz: metres(0.0),
+            nx: 0.0,
+            ny: 0.0,
+            nz: 1.0,
         })
         .expect("HalfSpace should build")
         .id;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::quantity::metres;
 
 #[test]
 fn geometry_op_revolve_variant_exists() {
@@ -218,9 +219,9 @@ fn geometry_op_loft_guided_variant_exists() {
 #[test]
 fn geometry_op_tube_variant_exists() {
     let op = GeometryOp::Tube {
-        outer_r: Value::Real(0.010),
-        inner_r: Value::Real(0.005),
-        height: Value::Real(0.020),
+        outer_r: metres(0.010),
+        inner_r: metres(0.005),
+        height: metres(0.020),
     };
     let cloned = op.clone();
     let debug_str = format!("{:?}", op);
@@ -231,9 +232,9 @@ fn geometry_op_tube_variant_exists() {
             inner_r,
             height,
         } => {
-            assert!((outer_r.as_f64().unwrap() - 0.010).abs() < 1e-15);
-            assert!((inner_r.as_f64().unwrap() - 0.005).abs() < 1e-15);
-            assert!((height.as_f64().unwrap() - 0.020).abs() < 1e-15);
+            assert!((outer_r.metres() - 0.010).abs() < 1e-15);
+            assert!((inner_r.metres() - 0.005).abs() < 1e-15);
+            assert!((height.metres() - 0.020).abs() < 1e-15);
         }
         _ => panic!("expected Tube variant"),
     }
@@ -375,65 +376,65 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "Box",
             GeometryOp::Box {
-                size_x: Value::Real(1.0),
-                size_y: Value::Real(1.0),
-                size_z: Value::Real(1.0),
+                size_x: metres(1.0),
+                size_y: metres(1.0),
+                size_z: metres(1.0),
             },
         ),
         (
             "Cylinder",
             GeometryOp::Cylinder {
-                radius: Value::Real(1.0),
-                height: Value::Real(1.0),
+                radius: metres(1.0),
+                height: metres(1.0),
             },
         ),
         (
             "Sphere",
             GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             },
         ),
         (
             "Tube",
             GeometryOp::Tube {
-                outer_r: Value::Real(0.01),
-                inner_r: Value::Real(0.005),
-                height: Value::Real(0.02),
+                outer_r: metres(0.01),
+                inner_r: metres(0.005),
+                height: metres(0.02),
             },
         ),
         (
             "Cone",
             GeometryOp::Cone {
-                bottom_radius: Value::Real(0.01),
-                top_radius: Value::Real(0.005),
-                height: Value::Real(0.02),
+                bottom_radius: metres(0.01),
+                top_radius: metres(0.005),
+                height: metres(0.02),
             },
         ),
         (
             "Wedge",
             GeometryOp::Wedge {
-                width: Value::Real(0.02),
-                depth: Value::Real(0.01),
-                height: Value::Real(0.015),
-                top_width: Value::Real(0.005),
+                width: metres(0.02),
+                depth: metres(0.01),
+                height: metres(0.015),
+                top_width: metres(0.005),
             },
         ),
         (
             "Torus",
             GeometryOp::Torus {
-                major_radius: Value::Real(0.02),
-                minor_radius: Value::Real(0.005),
+                major_radius: metres(0.02),
+                minor_radius: metres(0.005),
             },
         ),
         (
             "HalfSpace",
             GeometryOp::HalfSpace {
-                px: Value::Real(0.0),
-                py: Value::Real(0.0),
-                pz: Value::Real(0.0),
-                nx: Value::Real(0.0),
-                ny: Value::Real(0.0),
-                nz: Value::Real(1.0),
+                px: metres(0.0),
+                py: metres(0.0),
+                pz: metres(0.0),
+                nx: 0.0,
+                ny: 0.0,
+                nz: 1.0,
             },
         ),
         (
@@ -1271,10 +1272,10 @@ fn offset_curve_variant_constructs_and_kind_name_is_offset_curve() {
 #[test]
 fn geometry_op_wedge_kind_name_is_wedge() {
     let op = GeometryOp::Wedge {
-        width: Value::Real(0.020),
-        depth: Value::Real(0.010),
-        height: Value::Real(0.015),
-        top_width: Value::Real(0.005),
+        width: metres(0.020),
+        depth: metres(0.010),
+        height: metres(0.015),
+        top_width: metres(0.005),
     };
     assert_eq!(op.kind_name(), "Wedge");
 }

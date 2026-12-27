@@ -18,6 +18,7 @@
 
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// The phrase that identifies the degenerate-pose refusal, as opposed to any
 /// other sweep failure.
@@ -206,8 +207,8 @@ fn a_non_planar_face_profile_is_not_judged_on_pose() {
     let mut kernel = OcctKernel::new();
     let cylinder = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(0.010),
-            height: Value::Real(0.020),
+            radius: metres(0.010),
+            height: metres(0.020),
         })
         .expect("Cylinder should build")
         .id;

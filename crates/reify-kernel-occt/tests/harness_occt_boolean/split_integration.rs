@@ -26,8 +26,9 @@
 //! mock kernel call paths) is covered by the eval-side unit tests in
 //! `crates/reify-eval/src/geometry_ops.rs` (`#[cfg(test)]` block).
 
-use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
+use reify_ir::{ExportFormat, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// 10 mm in metres.
 const BOX_10MM: f64 = 10e-3;
@@ -47,9 +48,9 @@ fn make_box_kernel() -> (OcctKernel, reify_ir::GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_10MM),
-            size_y: Value::Real(BOX_10MM),
-            size_z: Value::Real(BOX_10MM),
+            size_x: metres(BOX_10MM),
+            size_y: metres(BOX_10MM),
+            size_z: metres(BOX_10MM),
         })
         .expect("10mm cube creation should succeed");
     (kernel, h.id)

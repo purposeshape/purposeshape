@@ -4,36 +4,31 @@ use super::capability::Operation;
 use super::error::GeometryError;
 use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
+use crate::quantity::Length;
 use crate::value::Value;
 
 /// Operations that can be sent to a geometry kernel.
 #[derive(Debug, Clone, strum::EnumDiscriminants)]
 #[strum_discriminants(name(GeometryOpDiscriminants), derive(strum::EnumIter, strum::EnumCount, Hash))]
-// HalfSpace carries 6 bare `Value` fields, making it the largest variant and
-// tripping clippy::large_enum_variant. Every sibling primitive variant holds
-// bare `Value`s by design, so boxing only HalfSpace would be inconsistent and
-// merely shift the lint to the next-largest; enum-wide boxing is a separate
-// optimization, out of scope for the half_space producer.
-#[allow(clippy::large_enum_variant)]
 pub enum GeometryOp {
     /// Create a box primitive centered at origin; the slots are its full X/Y/Z extents.
     Box {
-        size_x: Value,
-        size_y: Value,
-        size_z: Value,
+        size_x: Length,
+        size_y: Length,
+        size_z: Length,
     },
     /// Create a cylinder primitive along Z axis.
-    Cylinder { radius: Value, height: Value },
+    Cylinder { radius: Length, height: Length },
     /// Create a sphere primitive.
-    Sphere { radius: Value },
+    Sphere { radius: Length },
     /// Create a tube (hollow cylinder) along Z axis.
     ///
     /// Composed at the kernel layer as `boolean_cut(make_cylinder(outer_r, h),
     /// make_cylinder(inner_r, h))`. Requires `inner_r < outer_r`.
     Tube {
-        outer_r: Value,
-        inner_r: Value,
-        height: Value,
+        outer_r: Length,
+        inner_r: Length,
+        height: Length,
     },
     /// Create a cone or frustum primitive along Z axis.
     ///
@@ -41,9 +36,9 @@ pub enum GeometryOp {
     /// Setting `top_radius == 0` yields a pointed cone (apex at top).
     /// Requires at least one radius > 0 (both-zero is a degenerate line).
     Cone {
-        bottom_radius: Value,
-        top_radius: Value,
-        height: Value,
+        bottom_radius: Length,
+        top_radius: Length,
+        height: Length,
     },
     /// Create a wedge (trapezoidal prism) with bbox corner at origin.
     ///
@@ -52,10 +47,10 @@ pub enum GeometryOp {
     /// `top_width == 0` is valid (degenerate triangular-prism wedge).
     /// Volume = depth * height * (width + top_width) / 2.
     Wedge {
-        width: Value,
-        depth: Value,
-        height: Value,
-        top_width: Value,
+        width: Length,
+        depth: Length,
+        height: Length,
+        top_width: Length,
     },
     /// Create a torus primitive centered at origin about the Z axis.
     ///
@@ -63,21 +58,24 @@ pub enum GeometryOp {
     /// minor_radius)`. Requires `minor_radius < major_radius` (a
     /// self-intersecting torus is rejected at the kernel boundary).
     Torus {
-        major_radius: Value,
-        minor_radius: Value,
+        major_radius: Length,
+        minor_radius: Length,
     },
     /// Half-space primitive (unbounded solid on one side of a plane).
     ///
     /// The boundary plane passes through `(px, py, pz)` with outward normal
     /// `(nx, ny, nz)` pointing toward the retained material side.
     /// Unbounded (Bounded = false) — the first Bounded=false producer.
+    ///
+    /// The normal components are those of a decoded `Direction`: unit-length
+    /// and finite, and dimensionless, hence bare `f64`.
     HalfSpace {
-        px: Value,
-        py: Value,
-        pz: Value,
-        nx: Value,
-        ny: Value,
-        nz: Value,
+        px: Length,
+        py: Length,
+        pz: Length,
+        nx: f64,
+        ny: f64,
+        nz: f64,
     },
     /// Boolean union.
     Union {

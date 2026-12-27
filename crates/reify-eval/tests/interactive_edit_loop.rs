@@ -281,11 +281,7 @@ fn edit_param_then_build_snapshot_updates_geometry() {
     let last_op = &ops[ops.len() - 1];
     match &last_op.op {
         reify_ir::GeometryOp::Box { size_x: width, .. } => {
-            assert_eq!(
-                *width,
-                Value::length(0.1),
-                "box width should be updated to 0.1m"
-            );
+            assert_eq!(width.metres(), 0.1, "box width should be updated to 0.1m");
         }
         other => panic!("expected Box op, got {:?}", other),
     }

@@ -1566,6 +1566,7 @@ git:
     - "crates/reify-kernel-openvdb/src/kernel_real.rs"
     - "crates/reify-kernel-occt/src/handle.rs"
     - "crates/reify-ir/src/geometry/kernel.rs"
+    - "crates/reify-ir/src/geometry/op.rs"
     - "crates/reify-eval-core/tests/eval_core/sequences/printed_faulty_cell.rs"
     - "crates/reify-eval-core/tests/loopholes/*"
     - "crates/reify-core/src/diagnostics.rs"

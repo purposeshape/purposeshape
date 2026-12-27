@@ -9,7 +9,8 @@
 //! OCCT tests are guarded by reify_kernel_occt::OCCT_AVAILABLE.
 
 use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Value};
-use reify_test_support::{MockGeometryKernel, mm};
+use reify_test_support::MockGeometryKernel;
+use reify_test_support::quantities::millimetres;
 
 // ── Helper: centroid JSON parser ───────────────────────────────────────────────
 
@@ -41,7 +42,7 @@ fn sphere_volume_consistency() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let r_m = 0.05_f64;
     let handle = kernel
-        .execute(&GeometryOp::Sphere { radius: mm(50.0) })
+        .execute(&GeometryOp::Sphere { radius: millimetres(50.0) })
         .unwrap();
 
     let result = kernel.query(&GeometryQuery::Volume(handle.id)).unwrap();
@@ -73,7 +74,7 @@ fn sphere_surface_area_consistency() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let r_m = 0.05_f64;
     let handle = kernel
-        .execute(&GeometryOp::Sphere { radius: mm(50.0) })
+        .execute(&GeometryOp::Sphere { radius: millimetres(50.0) })
         .unwrap();
 
     let area_result = kernel
@@ -103,7 +104,7 @@ fn sphere_area_volume_ratio() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let r_m = 0.05_f64;
     let handle = kernel
-        .execute(&GeometryOp::Sphere { radius: mm(50.0) })
+        .execute(&GeometryOp::Sphere { radius: millimetres(50.0) })
         .unwrap();
 
     let vol = match kernel.query(&GeometryQuery::Volume(handle.id)).unwrap() {
@@ -141,9 +142,9 @@ fn centroid_of_box_at_origin() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -178,9 +179,9 @@ fn centroid_shifts_correctly_after_translate() {
     let mut kernel = reify_kernel_occt::OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -231,9 +232,9 @@ fn box_volume_equals_whd() {
     let d_m = 0.03_f64;
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(20.0),
-            size_z: mm(30.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(20.0),
+            size_z: millimetres(30.0),
         })
         .unwrap();
 
@@ -267,9 +268,9 @@ fn box_surface_area_equals_formula() {
     let d_m = 0.03_f64;
     let handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(20.0),
-            size_z: mm(30.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(20.0),
+            size_z: millimetres(30.0),
         })
         .unwrap();
 
@@ -303,9 +304,9 @@ fn box_volume_multiple_sizes() {
     // Case 1: 5mm cube → V = (0.005)³ = 1.25e-7 m³
     let cube = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(5.0),
-            size_y: mm(5.0),
-            size_z: mm(5.0),
+            size_x: millimetres(5.0),
+            size_y: millimetres(5.0),
+            size_z: millimetres(5.0),
         })
         .unwrap();
     match kernel.query(&GeometryQuery::Volume(cube.id)).unwrap() {
@@ -328,9 +329,9 @@ fn box_volume_multiple_sizes() {
     // Case 2: 100mm × 1mm × 1mm slab → V = 0.1 * 0.001 * 0.001 = 1e-7 m³
     let slab = kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(100.0),
-            size_y: mm(1.0),
-            size_z: mm(1.0),
+            size_x: millimetres(100.0),
+            size_y: millimetres(1.0),
+            size_z: millimetres(1.0),
         })
         .unwrap();
     match kernel.query(&GeometryQuery::Volume(slab.id)).unwrap() {
@@ -364,9 +365,9 @@ fn mock_distance_self_is_zero() {
     // Create a shape to get handle 1
     kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -390,9 +391,9 @@ fn mock_centroid_dispatch() {
     let mut kernel = MockGeometryKernel::new().with_query_result(h1, centroid_json);
     kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 
@@ -428,9 +429,9 @@ fn mock_bbox_dispatch() {
     let mut kernel = MockGeometryKernel::new().with_query_result(h1, bbox_json);
     kernel
         .execute(&GeometryOp::Box {
-            size_x: mm(10.0),
-            size_y: mm(10.0),
-            size_z: mm(10.0),
+            size_x: millimetres(10.0),
+            size_y: millimetres(10.0),
+            size_z: millimetres(10.0),
         })
         .unwrap();
 

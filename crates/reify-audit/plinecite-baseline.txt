@@ -1087,7 +1087,6 @@ crates/reify-ir/src/expr.rs :: entity.rs:1140
 crates/reify-ir/src/expr.rs :: expr.rs:456
 crates/reify-ir/src/expr.rs :: expr.rs:513
 crates/reify-ir/src/kernel_validation.rs :: arg_acceptance.rs:152
-crates/reify-ir/src/kernel_validation.rs :: crates/reify-eval/src/geometry_ops.rs:482
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:126
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:135
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-manifold/src/kernel.rs:1159
@@ -1097,9 +1096,6 @@ crates/reify-kernel-conformance/tests/common/mod.rs :: reify-kernel-gmsh/tests/m
 crates/reify-kernel-conformance/tests/occt_manifold_ingest_conformance.rs :: manifold_cross_kernel_real.rs:82
 crates/reify-kernel-fidget/src/iso_mesh_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-fidget/src/iso_mesh_options.rs :: crates/reify-types/src/hash.rs:27
-crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-eval/src/geometry_ops.rs:482
-crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-kernel-occt/src/lib.rs:140
-crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-kernel-occt/src/lib.rs:224
 crates/reify-kernel-fidget/tests/dispatcher_integration.rs :: crates/reify-eval/src/engine_admin.rs:382
 crates/reify-kernel-fidget/tests/dispatcher_integration.rs :: crates/reify-eval/src/kernel_registry.rs:177
 crates/reify-kernel-fidget/tests/inventory_registration.rs :: crates/reify-kernel-manifold/tests/inventory_registration.rs:1

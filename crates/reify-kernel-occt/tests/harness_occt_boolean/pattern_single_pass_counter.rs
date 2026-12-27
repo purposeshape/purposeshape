@@ -22,14 +22,15 @@
 
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::{boolean_pass_count, reset_boolean_pass_count, OcctKernel};
+use reify_test_support::quantities::metres;
 
 /// Build a fresh 1 m unit cube centred at the origin; return its handle id.
 fn unit_box(kernel: &mut OcctKernel) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(1.0),
-            size_y: Value::Real(1.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(1.0),
+            size_y: metres(1.0),
+            size_z: metres(1.0),
         })
         .expect("unit box creation should succeed")
         .id

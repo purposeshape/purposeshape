@@ -5,15 +5,16 @@
 
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_test_support::quantities::metres;
 
 /// Helper: create a kernel with a Box profile to use as an extrude target.
 fn kernel_with_box_profile() -> (OcctKernel, GeometryHandleId) {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(1.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(1.0),
         })
         .expect("Box creation should succeed");
     (kernel, box_h.id)

@@ -41,12 +41,12 @@ use reify_eval::{
 use reify_ir::{
     BooleanOpHistoryRecords, BooleanOpParents, ExportFormat, FeatureId, GeometryHandleId,
     GeometryOp, KernelHandle, KernelId, ModEntry, Role, TopologyAttribute, TopologyAttributeTable,
-    Value,
 };
 use reify_kernel_occt::{
     OCCT_AVAILABLE, OcctKernel, OcctKernelHandle, OperandPreservation, operand_preservation,
     with_operand_preservation,
 };
+use reify_test_support::quantities::metres;
 
 /// 10×10×10 mm box, expressed in SI metres at the kernel boundary.
 /// Same convention as `feature_tag_e2e.rs` and the other OCCT tests.
@@ -62,9 +62,9 @@ fn fuse_feature_id() -> FeatureId {
 
 fn ten_mm_box_op() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(BOX_SIDE_M),
-        size_y: Value::Real(BOX_SIDE_M),
-        size_z: Value::Real(BOX_SIDE_M),
+        size_x: metres(BOX_SIDE_M),
+        size_y: metres(BOX_SIDE_M),
+        size_z: metres(BOX_SIDE_M),
     }
 }
 
@@ -626,9 +626,9 @@ fn mod_history_threading_with_orthogonal_slabs() {
     // positioned relative to these measured extents.
     let slab_x_anchored = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(3.0 * BOX_SIDE_M),
-            size_y: Value::Real(BOX_SIDE_M),
-            size_z: Value::Real(BOX_SIDE_M),
+            size_x: metres(3.0 * BOX_SIDE_M),
+            size_y: metres(BOX_SIDE_M),
+            size_z: metres(BOX_SIDE_M),
         })
         .expect("X-slab box should build")
         .id;
@@ -649,9 +649,9 @@ fn mod_history_threading_with_orthogonal_slabs() {
     // See the fn doc for why a flush cross no longer splits anything.
     let slab_y_anchored = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_SIDE_M),
-            size_y: Value::Real(3.0 * BOX_SIDE_M),
-            size_z: Value::Real(3.0 * BOX_SIDE_M),
+            size_x: metres(BOX_SIDE_M),
+            size_y: metres(3.0 * BOX_SIDE_M),
+            size_z: metres(3.0 * BOX_SIDE_M),
         })
         .expect("Y-slab box should build")
         .id;
@@ -1464,9 +1464,9 @@ struct SeatedBossSideFaces {
 fn seated_boss_union_side_faces(kernel: &mut OcctKernel) -> SeatedBossSideFaces {
     let plate = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(SEATED_PLATE_SIDE_M),
-            size_y: Value::Real(SEATED_PLATE_SIDE_M),
-            size_z: Value::Real(SEATED_PLATE_THICKNESS_M),
+            size_x: metres(SEATED_PLATE_SIDE_M),
+            size_y: metres(SEATED_PLATE_SIDE_M),
+            size_z: metres(SEATED_PLATE_THICKNESS_M),
         })
         .expect("plate should build")
         .id;

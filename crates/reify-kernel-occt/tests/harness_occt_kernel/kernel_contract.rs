@@ -1,8 +1,9 @@
 //! The shared cross-cfg `GeometryKernel` contract suite (`reify_test_support::assert_kernel_contract!`),
 //! real arm, instantiated against `OcctKernelHandle`.
 
-use reify_ir::{GeometryOp, Value};
+use reify_ir::GeometryOp;
 use reify_kernel_occt::OcctKernelHandle;
+use reify_test_support::quantities::metres;
 
 // Shared cross-cfg `GeometryKernel` contract (INV-GEO-4) against the
 // real actor-backed kernel, so the merge gate actually runs
@@ -18,8 +19,8 @@ use reify_kernel_occt::OcctKernelHandle;
 reify_test_support::assert_kernel_contract!(real;
     OcctKernelHandle::spawn,
     valid_op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(10.0),
-        size_z: Value::Real(10.0),
+        size_x: metres(10.0),
+        size_y: metres(10.0),
+        size_z: metres(10.0),
     },
 );

@@ -74,10 +74,9 @@ fn half_space_direction_form_emits_the_retired_scalar_op() {
         panic!("{call}: expected exactly one HalfSpace op, got {half_spaces:?}");
     };
     for (name, got) in [("px", px), ("py", py), ("pz", pz)] {
-        assert_eq!(*got, Value::length(0.0), "{call}: {name}");
+        assert_eq!(got.metres(), 0.0, "{call}: {name}");
     }
-    let normal = [nx, ny, nz].map(|component| component.as_f64());
-    assert_eq!(normal, [Some(0.0), Some(0.0), Some(1.0)], "{call}: normal");
+    assert_eq!([*nx, *ny, *nz], [0.0, 0.0, 1.0], "{call}: normal");
 }
 
 #[test]

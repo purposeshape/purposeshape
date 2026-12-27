@@ -1078,6 +1078,7 @@ mod tests {
     //! the example was retargeted onto a variant that is still deferred.
     use super::*;
     use reify_ir::GeometryHandleId;
+    use reify_test_support::quantities::metres;
     use reify_test_support::kernel_doubles::AllErrorKernel;
 
     fn feature_id() -> FeatureId {
@@ -1309,9 +1310,9 @@ mod tests {
     fn tube_is_seedable_primitive() {
         assert!(
             is_seedable_primitive(&GeometryOp::Tube {
-                outer_r: Value::Real(0.010),
-                inner_r: Value::Real(0.005),
-                height: Value::Real(0.020),
+                outer_r: metres(0.010),
+                inner_r: metres(0.005),
+                height: metres(0.020),
             }),
             "GeometryOp::Tube must be a seedable primitive (task #6550): it is a \
              GeometryOp-level PRIMITIVE with zero parents, so it needs ORIGINATING \
@@ -1510,9 +1511,9 @@ mod tests {
 
     fn tube_op() -> GeometryOp {
         GeometryOp::Tube {
-            outer_r: Value::Real(0.010),
-            inner_r: Value::Real(0.005),
-            height: Value::Real(0.020),
+            outer_r: metres(0.010),
+            inner_r: metres(0.005),
+            height: metres(0.020),
         }
     }
 
@@ -1696,10 +1697,10 @@ mod tests {
 
     fn wedge_op() -> GeometryOp {
         GeometryOp::Wedge {
-            width: Value::Real(0.020),
-            depth: Value::Real(0.010),
-            height: Value::Real(0.015),
-            top_width: Value::Real(0.005),
+            width: metres(0.020),
+            depth: metres(0.010),
+            height: metres(0.015),
+            top_width: metres(0.005),
         }
     }
 
@@ -1797,8 +1798,8 @@ mod tests {
     fn torus_is_seedable_primitive() {
         assert!(
             is_seedable_primitive(&GeometryOp::Torus {
-                major_radius: Value::Real(0.02),
-                minor_radius: Value::Real(0.005),
+                major_radius: metres(0.02),
+                minor_radius: metres(0.005),
             }),
             "GeometryOp::Torus must be a seedable primitive (faces/edges seeded like Sphere)"
         );

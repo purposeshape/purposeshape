@@ -38,8 +38,9 @@
 
 use reify_kernel_occt::OcctKernelHandle;
 use reify_ir::{
-    BooleanOpHistoryRecords, GeometryHandleId, GeometryOp, GeometryQuery, Value,
+    BooleanOpHistoryRecords, GeometryHandleId, GeometryOp, GeometryQuery, 
 };
+use reify_test_support::quantities::metres;
 
 /// 10×10×10 mm box, expressed in SI metres at the kernel boundary.
 const BOX_SIDE_M: f64 = 10.0e-3;
@@ -47,9 +48,9 @@ const BOX_SIDE_M: f64 = 10.0e-3;
 /// Build the `GeometryOp::Box` for a 10mm cube.
 fn ten_mm_box_op() -> GeometryOp {
     GeometryOp::Box {
-        size_x: Value::Real(BOX_SIDE_M),
-        size_y: Value::Real(BOX_SIDE_M),
-        size_z: Value::Real(BOX_SIDE_M),
+        size_x: metres(BOX_SIDE_M),
+        size_y: metres(BOX_SIDE_M),
+        size_z: metres(BOX_SIDE_M),
     }
 }
 

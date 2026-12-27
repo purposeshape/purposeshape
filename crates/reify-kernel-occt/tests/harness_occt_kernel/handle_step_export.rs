@@ -2,16 +2,17 @@
 //! the ISO header, the declared length and plane-angle units against the
 //! coordinate payload, and the selected application-protocol schema.
 
-use reify_ir::{GeometryOp, Value};
+use reify_ir::GeometryOp;
 use reify_kernel_occt::OcctKernelHandle;
+use reify_test_support::quantities::metres;
 
 #[test]
 fn export_step_contains_iso_header() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let mut buf = Vec::new();
@@ -51,9 +52,9 @@ fn export_step_declares_millimetres_and_scales_metre_coordinates() {
     // A 30 mm cube expressed in reify's SI-metre model space.
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(0.030),
-        size_y: Value::Real(0.030),
-        size_z: Value::Real(0.030),
+        size_x: metres(0.030),
+        size_y: metres(0.030),
+        size_z: metres(0.030),
     };
     let gh = handle.execute(&op).unwrap();
     let mut buf = Vec::new();
@@ -386,9 +387,9 @@ fn export_step_declares_si_radians_in_every_unit_context() {
     // OCCT emit more than one representation context.
     let handle = OcctKernelHandle::spawn();
     let cone = GeometryOp::Cone {
-        bottom_radius: Value::Real(0.015),
-        top_radius: Value::Real(0.0),
-        height: Value::Real(0.030),
+        bottom_radius: metres(0.015),
+        top_radius: metres(0.0),
+        height: metres(0.030),
     };
     let left = handle.execute(&cone).unwrap();
     let right_untranslated = handle.execute(&cone).unwrap();
@@ -606,9 +607,9 @@ fn export_with_options_selects_step_schema() {
     use reify_ir::{ExportFormat, ExportOptions, StepSchema};
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
 
@@ -692,9 +693,9 @@ fn export_with_options_selects_step_schema() {
 fn plain_export_step_still_writes_default_ap214_schema() {
     let handle = OcctKernelHandle::spawn();
     let op = GeometryOp::Box {
-        size_x: Value::Real(10.0),
-        size_y: Value::Real(20.0),
-        size_z: Value::Real(30.0),
+        size_x: metres(10.0),
+        size_y: metres(20.0),
+        size_z: metres(30.0),
     };
     let gh = handle.execute(&op).unwrap();
     let mut buf = Vec::new();

@@ -64,11 +64,9 @@ fn cone_through_mock_kernel_emits_geometry_op_cone() {
             top_radius,
             height,
         } => {
-            let bottom_si = bottom_radius
-                .as_f64()
-                .expect("bottom_radius should be numeric");
-            let top_si = top_radius.as_f64().expect("top_radius should be numeric");
-            let height_si = height.as_f64().expect("height should be numeric");
+            let bottom_si = bottom_radius.metres();
+            let top_si = top_radius.metres();
+            let height_si = height.metres();
             assert!(
                 (bottom_si - 0.010).abs() < 1e-9,
                 "Cone bottom_radius should be 0.010 m (10 mm SI), got {}",

@@ -19,6 +19,7 @@
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernelHandle;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_test_support::quantities::metres;
 
 /// Build a closed circular wire profile of the given radius at the given
 /// z height (centred on the Z-axis) via `GeometryOp::Arc` (full 2π).
@@ -196,9 +197,9 @@ fn circle_face_at(kernel: &mut OcctKernelHandle, radius: f64, z: f64) -> Geometr
 fn box_solid_at(kernel: &mut OcctKernelHandle, z: f64) -> GeometryHandleId {
     let solid = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.002),
-            size_y: Value::Real(0.002),
-            size_z: Value::Real(0.002),
+            size_x: metres(0.002),
+            size_y: metres(0.002),
+            size_z: metres(0.002),
         })
         .expect("Box should build")
         .id;

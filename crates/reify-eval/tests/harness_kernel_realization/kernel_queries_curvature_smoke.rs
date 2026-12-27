@@ -50,6 +50,7 @@ use reify_ir::{GeometryOp, GeometryQuery, Value};
 use std::f64::consts::{PI, TAU};
 
 use super::fixture_scaffolding::read_and_compile_fixture;
+use reify_test_support::quantities::metres;
 
 fn curvature_smoke_path() -> std::path::PathBuf {
     reify_test_support::examples_corpus::examples_dir().join("kernel_queries/curvature_smoke.ri")
@@ -91,7 +92,7 @@ fn curvature_smoke_compiles_and_occt_query_chain_live() {
     let r_surf = 0.005_f64; // 5mm
     let sphere_handle = kernel
         .execute(&GeometryOp::Sphere {
-            radius: Value::Real(r_surf),
+            radius: metres(r_surf),
         })
         .expect("sphere(5mm) should build successfully");
 

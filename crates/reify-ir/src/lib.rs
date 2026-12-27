@@ -49,6 +49,7 @@ mod op_control;
 pub mod persistent;
 pub mod product_tree;
 pub mod provenance;
+pub mod quantity;
 pub mod ranked;
 pub mod realized_query;
 pub mod reflective_query;
@@ -168,6 +169,7 @@ pub use product_tree::{
     ProductRef, ProductTree, ProductTreeError,
 };
 pub use provenance::{FieldImportProvenance, SnapshotProvenance};
+pub use quantity::{Angle, Length, QuantityAcceptance};
 pub use completeness::{Completeness, PartialReason, SolutionSet};
 pub use ranked::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolveResult};
 pub use reflective_query::ReflectiveQueryKind;

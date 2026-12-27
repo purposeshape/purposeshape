@@ -14,6 +14,7 @@ use reify_kernel_occt::OcctKernel;
 // result is bounded by the tessellation deflection passed to
 // `OcctKernel::tessellate`, not `Precision::Confusion()`.
 use reify_test_support::mesh_aabb;
+use reify_test_support::quantities::metres;
 
 // --- Pattern tests ---
 
@@ -23,9 +24,9 @@ fn linear_pattern_4_boxes() {
     // Create a 10x10x10 box (volume = 1000)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Apply LinearPattern: 4 copies along X with spacing 20
@@ -56,9 +57,9 @@ fn circular_pattern_6_instances() {
     // Create a small 5x5x5 box (volume = 125)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(5.0),
-            size_y: Value::Real(5.0),
-            size_z: Value::Real(5.0),
+            size_x: metres(5.0),
+            size_y: metres(5.0),
+            size_z: metres(5.0),
         })
         .unwrap();
     // Translate to (20,0,0) to offset from center
@@ -99,9 +100,9 @@ fn linear_pattern_2d_3x4_grid() {
     // Create a 10x10x10 box (volume = 1000)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Apply LinearPattern2D: 3×4 grid along X and Y with 20mm spacing
@@ -135,9 +136,9 @@ fn arbitrary_pattern_3_transforms() {
     // Create a 10x10x10 box (volume = 1000)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Apply ArbitraryPattern with 3 non-overlapping translations
@@ -182,9 +183,9 @@ fn arbitrary_pattern_honors_rotation() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(2.0),
-            size_y: Value::Real(2.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(2.0),
+            size_y: metres(2.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Single instance: 90-degree-about-Y quaternion [cos45,0,sin45,0], zero
@@ -215,9 +216,9 @@ fn linear_pattern_2d_count1_zero_errors() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::LinearPattern2D {
@@ -245,9 +246,9 @@ fn linear_pattern_2d_count2_zero_errors() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::LinearPattern2D {
@@ -275,9 +276,9 @@ fn linear_pattern_2d_nan_direction_errors() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // NaN in direction1 should fail
@@ -331,9 +332,9 @@ fn arbitrary_pattern_zero_transforms_errors() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::ArbitraryPattern {
@@ -360,9 +361,9 @@ fn pattern_plus_boolean() {
     // Create plate: 100x60x10
     let plate = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(60.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(100.0),
+            size_y: metres(60.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let plate_vol = match kernel.query(&GeometryQuery::Volume(plate.id)).unwrap() {
@@ -373,8 +374,8 @@ fn pattern_plus_boolean() {
     // Create hole: small cylinder
     let hole = kernel
         .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(3.0),
-            height: Value::Real(20.0),
+            radius: metres(3.0),
+            height: metres(20.0),
         })
         .unwrap();
     // Move hole down so it passes through the plate
@@ -424,9 +425,9 @@ fn mirror_across_yz_plane() {
     // Create a 10x10x10 box (volume = 1000)
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Translate box to (5,0,0) so it's off-center
@@ -471,9 +472,9 @@ fn mirror_near_zero_normal_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // plane_normal=[1e-20, 0, 0] has mag_sq=1e-40, physically meaningless.
@@ -491,9 +492,9 @@ fn mirror_non_finite_normal_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Mirror {
@@ -512,9 +513,9 @@ fn scale_doubles_volume() {
     // Create a 10x10x10 box, volume = 1000
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     // Scale by 2: linear dimensions double, volume becomes 8x = 8000
@@ -541,9 +542,9 @@ fn scale_identity_preserves_volume() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let scaled_h = kernel
@@ -569,9 +570,9 @@ fn scale_zero_factor_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Scale {
@@ -597,9 +598,9 @@ fn scale_nan_factor_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::Scale {
@@ -628,9 +629,9 @@ fn rotate_around_non_origin_differs_from_rotate_at_origin() {
     // Create a 10x10x10 box centered at origin.
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
 
@@ -714,9 +715,9 @@ fn execute_apply_transform_dispatches_correctly() {
 
     let source = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .expect("box creation should succeed");
 
@@ -751,9 +752,9 @@ fn execute_affine_apply_non_uniform_scale_maps_tessellated_aabb() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
     let transformed = kernel
@@ -791,9 +792,9 @@ fn execute_affine_apply_identity_is_aabb_noop() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
     let orig_mesh = kernel.tessellate(box_h.id, 1e-4).unwrap();
@@ -836,9 +837,9 @@ fn execute_affine_apply_reflection_produces_valid_mirrored_solid() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
     let transformed = kernel.execute(&GeometryOp::AffineApply {
@@ -870,9 +871,9 @@ fn execute_affine_apply_non_finite_component_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::AffineApply {
@@ -906,9 +907,9 @@ fn scale_non_uniform_maps_tessellated_aabb() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(0.01),
-            size_y: Value::Real(0.01),
-            size_z: Value::Real(0.01),
+            size_x: metres(0.01),
+            size_y: metres(0.01),
+            size_z: metres(0.01),
         })
         .unwrap();
     let scaled = kernel
@@ -948,9 +949,9 @@ fn scale_non_uniform_volume_preserved() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let scaled = kernel
@@ -978,9 +979,9 @@ fn scale_non_uniform_zero_component_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::ScaleNonUniform {
@@ -1008,9 +1009,9 @@ fn scale_non_uniform_nan_component_rejected() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
+            size_x: metres(10.0),
+            size_y: metres(10.0),
+            size_z: metres(10.0),
         })
         .unwrap();
     let result = kernel.execute(&GeometryOp::ScaleNonUniform {

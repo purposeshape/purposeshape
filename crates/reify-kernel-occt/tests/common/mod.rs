@@ -50,6 +50,7 @@ use reify_kernel_occt::{
     DeletedRecord, HistoryRecord, LocalFeatureOpHistoryRecords, OcctKernelHandle,
 };
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, Value};
+use reify_test_support::quantities::metres;
 
 /// Private trait implemented by both [`HistoryRecord`] and [`DeletedRecord`]
 /// so that [`assert_records_in_range`] can operate on slices of either type.
@@ -313,9 +314,9 @@ pub fn run_local_feature_reports_face_records<F>(
 
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(BOX_SIDE_M),
-            size_y: Value::Real(BOX_SIDE_M),
-            size_z: Value::Real(BOX_SIDE_M),
+            size_x: metres(BOX_SIDE_M),
+            size_y: metres(BOX_SIDE_M),
+            size_z: metres(BOX_SIDE_M),
         })
         .expect("box should build");
 
@@ -441,9 +442,9 @@ pub fn run_local_feature_rejects_non_solid_input<F, T>(
 {
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0e-3),
-            size_y: Value::Real(10.0e-3),
-            size_z: Value::Real(10.0e-3),
+            size_x: metres(10.0e-3),
+            size_y: metres(10.0e-3),
+            size_z: metres(10.0e-3),
         })
         .expect("box should build");
 
