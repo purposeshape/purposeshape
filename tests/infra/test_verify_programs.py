@@ -16,6 +16,8 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_programs.sh.
 """
 
+import inspect
+import json
 import sys
 import tempfile
 import unittest
@@ -547,6 +549,357 @@ class TestSplitScriptArgv(unittest.TestCase):
 
     def test_a_trailing_separator_has_no_cargo_words(self):
         self.assertEqual(programs.split_script_argv(["--"]), ([], True, []))
+
+
+
+# --- the A8.4 programs document (task 12928, skip-unchanged-tests β1) --------------------------------
+
+FACTS = {"packages": "workspace", "profile": "debug", "features": ""}
+
+
+def launch():
+    return programs.Launch(
+        files=(".cargo/config.toml", ".cargo/run-with-occt.sh", "scripts/lib_native_ld_path.sh"),
+        facts={"loader_path": "/opt/x:/opt/y", "nextest": "cargo-nextest 0.9.136"},
+    )
+
+
+HARNESS = Program("reify-eval", ProgramKind.TEST, "harness_modal")
+CLI_BIN = Program("reify-cli", ProgramKind.BIN, "reify")
+LIB = Program("reify-ir", ProgramKind.LIB, "reify-ir")
+SELECTION = "ab" * 32
+
+
+def entry(program=HARNESS, pass_name=PassName.DEBUG, *, selection=SELECTION, facts=None, built=None):
+    return programs.ProgramEntry(
+        program=program,
+        pass_name=pass_name,
+        selection=selection,
+        facts=dict(FACTS if facts is None else facts),
+        built=built,
+    )
+
+
+def inputs(**overrides):
+    fields = {
+        "inputs": ("/opt/reify-deps/tbb-pin/libtbb.so.12", "Cargo.toml", "crates/reify-eval/src/lib.rs"),
+        "input_dirs": (".cargo", "crates/reify-eval"),
+        "input_env": {"BETA_KNOB": None, "REIFY_X": "1"},
+    }
+    fields.update(overrides)
+    return programs.BuildInputs(**fields)
+
+
+def built(*, path="target/debug/deps/harness_modal-0123456789abcdef", tests=("a::b", "c"), with_inputs=True):
+    return programs.Built(path=path, tests=tests, inputs=inputs() if with_inputs else None)
+
+
+class TestDocumentPassFiles(unittest.TestCase):
+    """(a) The two documents of a pass, beside its other files."""
+
+    def test_document_paths(self):
+        for name in PassName:
+            with self.subTest(name=name):
+                files = PassFiles(name)
+                root = f"target/reify-verify/{name.value}"
+                self.assertEqual(
+                    (files.begin_document, files.open_document),
+                    (f"{root}/begin.json", f"{root}/open.json"),
+                )
+
+
+class TestProgramEntry(unittest.TestCase):
+    """(b) One program of a pass: `<binary id>@<pass>`, its selection, its facts."""
+
+    def test_name_is_binary_id_at_pass(self):
+        self.assertEqual(entry().name, "reify-eval::harness_modal@debug")
+        self.assertEqual(entry(CLI_BIN, PassName.RELEASE).name, "reify-cli::bin/reify@release")
+        self.assertEqual(entry(LIB, PassName.DEBUG_GUI).name, "reify-ir@debug+gui")
+
+    def test_facts_are_a_read_only_copy(self):
+        facts = dict(FACTS)
+        made = entry(facts=facts)
+        facts["packages"] = "changed"
+        self.assertEqual(made.facts["packages"], "workspace")
+        with self.assertRaises(TypeError):
+            made.facts["packages"] = "x"
+
+    def test_refusals_name_the_field(self):
+        cases = {
+            "packages": dict(facts={"profile": "debug"}),
+            "selection": dict(selection=""),
+            "facts": dict(facts={"packages": "workspace", "profile": 1}),
+        }
+        for field, kwargs in cases.items():
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError) as caught:
+                    entry(**kwargs)
+                self.assertIn(field, str(caught.exception))
+                self.assertIn("ProgramEntry", str(caught.exception))
+
+    def test_a_dollar_in_the_name_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            entry(Program("odd$crate", ProgramKind.LIB, "odd$crate"))
+        self.assertIn("odd$crate", str(caught.exception))
+
+
+class TestBuildInputs(unittest.TestCase):
+    """(c) What a program was built from, and what open is told of a built program."""
+
+    def test_valid_inputs_keep_their_order_and_env(self):
+        made = inputs()
+        self.assertEqual(made.inputs[0], "/opt/reify-deps/tbb-pin/libtbb.so.12")
+        self.assertEqual(dict(made.input_env), {"BETA_KNOB": None, "REIFY_X": "1"})
+        with self.assertRaises(TypeError):
+            made.input_env["X"] = "y"
+
+    def test_refusals_name_the_field_and_value(self):
+        cases = {
+            "inputs empty string": ("inputs", dict(inputs=("", "a"))),
+            "inputs duplicate": ("inputs", dict(inputs=("a", "a"))),
+            "inputs unsorted": ("inputs", dict(inputs=("b", "a"))),
+            "input_dirs empty string": ("input_dirs", dict(input_dirs=("",))),
+            "input_dirs duplicate": ("input_dirs", dict(input_dirs=("d", "d"))),
+            "input_dirs unsorted": ("input_dirs", dict(input_dirs=("e", "d"))),
+            "input_env value": ("input_env", dict(input_env={"K": 1})),
+        }
+        for case, (field, kwargs) in cases.items():
+            with self.subTest(case):
+                with self.assertRaises(ValueError) as caught:
+                    inputs(**kwargs)
+                self.assertIn(field, str(caught.exception))
+                self.assertIn("BuildInputs", str(caught.exception))
+
+    def test_built_refusals(self):
+        cases = {
+            "duplicate tests": ("tests", dict(tests=("a", "a"))),
+            "empty path": ("path", dict(path="")),
+            "absolute path": ("path", dict(path="/opt/reify-canon/ws/target/debug/deps/x-0")),
+        }
+        for case, (field, kwargs) in cases.items():
+            with self.subTest(case):
+                with self.assertRaises(ValueError) as caught:
+                    built(**kwargs)
+                self.assertIn(field, str(caught.exception))
+                self.assertIn("Built", str(caught.exception))
+
+    def test_a_built_program_without_inputs(self):
+        self.assertIsNone(built(with_inputs=False).inputs)
+
+
+class TestProgramsDocument(unittest.TestCase):
+    """(d) The df.verify-programs/1 document sent to begin, and to open after the build."""
+
+    def begin_document(self):
+        return programs.ProgramsDocument(launch=launch(), programs=(entry(), entry(CLI_BIN)))
+
+    def open_document(self):
+        return programs.ProgramsDocument(
+            launch=launch(),
+            programs=(
+                entry(built=built()),
+                entry(CLI_BIN, built=built(path="target/debug/reify", tests=(), with_inputs=False)),
+            ),
+        )
+
+    def test_begin_json(self):
+        self.assertEqual(
+            self.begin_document().to_json(),
+            {
+                "schema": "df.verify-programs/1",
+                "class": "rust",
+                "launch": {
+                    "files": [".cargo/config.toml", ".cargo/run-with-occt.sh", "scripts/lib_native_ld_path.sh"],
+                    "facts": {"loader_path": "/opt/x:/opt/y", "nextest": "cargo-nextest 0.9.136"},
+                },
+                "programs": [
+                    {"program": "reify-eval::harness_modal@debug", "selection": SELECTION, "facts": FACTS},
+                    {"program": "reify-cli::bin/reify@debug", "selection": SELECTION, "facts": FACTS},
+                ],
+            },
+        )
+        self.assertEqual((programs.PROGRAMS_SCHEMA, programs.RUST_CLASS), ("df.verify-programs/1", "rust"))
+
+    def test_open_json(self):
+        with_inputs, without_inputs = self.open_document().to_json()["programs"]
+        self.assertEqual(
+            with_inputs,
+            {
+                "program": "reify-eval::harness_modal@debug",
+                "selection": SELECTION,
+                "facts": FACTS,
+                "path": "target/debug/deps/harness_modal-0123456789abcdef",
+                "tests": ["a::b", "c"],
+                "inputs": ["/opt/reify-deps/tbb-pin/libtbb.so.12", "Cargo.toml", "crates/reify-eval/src/lib.rs"],
+                "input_dirs": [".cargo", "crates/reify-eval"],
+                "input_env": {"BETA_KNOB": None, "REIFY_X": "1"},
+            },
+        )
+        self.assertEqual(
+            without_inputs,
+            {
+                "program": "reify-cli::bin/reify@debug",
+                "selection": SELECTION,
+                "facts": FACTS,
+                "path": "target/debug/reify",
+                "tests": [],
+            },
+        )
+
+    def test_two_entries_with_one_name_are_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            programs.ProgramsDocument(launch=launch(), programs=(entry(), entry()))
+        self.assertIn("reify-eval::harness_modal@debug", str(caught.exception))
+
+    def test_a_document_is_all_begin_or_all_open(self):
+        with self.assertRaises(ValueError) as caught:
+            programs.ProgramsDocument(launch=launch(), programs=(entry(), entry(CLI_BIN, built=built())))
+        self.assertIn("built", str(caught.exception))
+
+    def test_from_json_round_trips(self):
+        for document in (self.begin_document(), self.open_document()):
+            with self.subTest(open=document.programs[0].built is not None):
+                wire = document.to_json()
+                self.assertEqual(programs.ProgramsDocument.from_json(wire), document)
+                self.assertEqual(programs.ProgramsDocument.from_json(wire).to_json(), wire)
+
+    def test_from_json_refusals_name_the_field(self):
+        def changed(document, change):
+            wire = document.to_json()
+            change(wire)
+            return wire
+
+        begin, opened = self.begin_document(), self.open_document()
+        cases = {
+            "bogus": changed(begin, lambda w: w.update(bogus=1)),
+            "extra": changed(begin, lambda w: w["programs"][0].update(extra=1)),
+            "schema": changed(begin, lambda w: w.update(schema="df.verify-programs/2")),
+            "class": changed(begin, lambda w: w.update({"class": "gui"})),
+            "input_dirs": changed(opened, lambda w: w["programs"][0].pop("input_dirs")),
+        }
+        for field, wire in cases.items():
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError) as caught:
+                    programs.ProgramsDocument.from_json(wire)
+                self.assertIn(field, str(caught.exception))
+
+    def test_write_document_writes_sorted_json_whole(self):
+        document = self.open_document()
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "deeper" / "open.json"
+            programs.write_document(path, document)
+            text = path.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(text), document.to_json())
+        self.assertEqual(text, json.dumps(document.to_json(), sort_keys=True, indent=1) + "\n")
+
+
+class TestSelectionHash(unittest.TestCase):
+    """(e) A8.4 Selection: the heavy term, the run-ignored choice and the config's filters."""
+
+    FILTERS = (("profile.default.default-filter", "not test(slow)"),)
+
+    def test_deterministic_hex(self):
+        first = programs.selection_hash("not (test(a))", False, self.FILTERS)
+        self.assertEqual(first, programs.selection_hash("not (test(a))", False, self.FILTERS))
+        self.assertRegex(first, r"^[0-9a-f]{64}$")
+
+    def test_each_part_changes_it(self):
+        base = programs.selection_hash("not (test(a))", False, self.FILTERS)
+        others = {
+            "heavy": programs.selection_hash("(test(a))", False, self.FILTERS),
+            "no heavy": programs.selection_hash(None, False, self.FILTERS),
+            "run ignored": programs.selection_hash("not (test(a))", True, self.FILTERS),
+            "filter text": programs.selection_hash(
+                "not (test(a))", False, (("profile.default.default-filter", "not test(fast)"),)
+            ),
+            "filter path": programs.selection_hash(
+                "not (test(a))", False, (("profile.ci.default-filter", "not test(slow)"),)
+            ),
+            "no filters": programs.selection_hash("not (test(a))", False, ()),
+        }
+        for case, other in others.items():
+            with self.subTest(case):
+                self.assertNotEqual(other, base)
+
+    def test_no_parameter_for_packages_or_retry_ids(self):
+        self.assertEqual(
+            list(inspect.signature(programs.selection_hash).parameters),
+            ["heavy_term", "run_ignored", "config_filters"],
+        )
+
+
+class TestConfigFilters(unittest.TestCase):
+    """(f) Every filter string of a decoded nextest config, with its key path."""
+
+    def test_default_filter_and_override_filters(self):
+        decoded = {
+            "store": {"dir": "target/nextest"},
+            "profile": {
+                "default": {
+                    "default-filter": "not test(slow)",
+                    "slow-timeout": "60s",
+                    "overrides": [
+                        {"filter": "test(a)", "threads-required": 2},
+                        {"platform": "cfg(unix)"},
+                        {"filter": "package(b)"},
+                    ],
+                },
+                "ci": {"default-filter": "all()"},
+            },
+        }
+        self.assertEqual(
+            programs.config_filters(decoded),
+            (
+                ("profile.default.default-filter", "not test(slow)"),
+                ("profile.default.overrides[0].filter", "test(a)"),
+                ("profile.default.overrides[2].filter", "package(b)"),
+                ("profile.ci.default-filter", "all()"),
+            ),
+        )
+
+    def test_a_config_without_filters(self):
+        self.assertEqual(programs.config_filters({"profile": {"default": {"retries": 0}}}), ())
+
+
+class TestSelectionFacts(unittest.TestCase):
+    """(g) The facts a pass's cargo selection decides."""
+
+    def test_workspace(self):
+        self.assertEqual(
+            programs.selection_facts(programs.parse_cargo_args(["--workspace"])),
+            {"profile": "debug", "packages": "workspace", "features": ""},
+        )
+
+    def test_packages_in_the_order_named(self):
+        self.assertEqual(
+            programs.selection_facts(programs.parse_cargo_args(["-p", "b", "-p", "a", "--release"])),
+            {"profile": "release", "packages": "b,a", "features": ""},
+        )
+
+    def test_features(self):
+        self.assertEqual(
+            programs.selection_facts(programs.parse_cargo_args(["-p", "reify-gui", "--features", "gui,x"])),
+            {"profile": "debug", "packages": "reify-gui", "features": "gui,x"},
+        )
+
+
+class TestFixedBuildInputs(unittest.TestCase):
+    """(h) The inputs every program is built from, whatever its dep-info says; each exists in this tree."""
+
+    def test_the_fixed_inputs(self):
+        self.assertTrue(
+            {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/reify-build-utils/native-deps.toml"}
+            <= set(programs.FIXED_BUILD_INPUTS)
+        )
+        self.assertIn(".cargo", programs.FIXED_BUILD_INPUT_DIRS)
+
+    def test_each_exists_in_the_repository(self):
+        for path in programs.FIXED_BUILD_INPUTS:
+            with self.subTest(path=path):
+                self.assertTrue((REPO_ROOT / path).is_file())
+        for path in programs.FIXED_BUILD_INPUT_DIRS:
+            with self.subTest(path=path):
+                self.assertTrue((REPO_ROOT / path).is_dir())
 
 
 if __name__ == "__main__":
