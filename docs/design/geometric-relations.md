@@ -299,6 +299,12 @@ source surface that is not a cylinder or sphere, or no radius) is a coded error
 (`TypeNotConformingToTrait`) when the solve places a sub, and is counted unverifiable when
 every sub is grounded. It is never read as a tangency at a missing radius.
 
+The carried radius is the structure's at its **default params**, because datums are realized
+once per structure, not once per sub. A curved operand on a sub that overrides any param
+(`Roller(r: 9mm)`, `{ r = 9mm }`, or an `auto` override) therefore carries no radius: the
+2-operand call is an error (`RelateExpectsRelation`) when the solve places a sub, and is
+counted unverifiable when every sub is grounded. Pass the radii explicitly there.
+
 **Trailing scalars are the explicit override.** `tangent(a, b, r)` for the single-radius
 combos and `tangent(a, b, r1, r2)` for the two-radius ones (#5540) name the radii in the
 call. That is the form for a radius the surface does not have, such as a gear's pitch circle

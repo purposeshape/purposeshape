@@ -195,7 +195,7 @@ fn radius(metres: f64) -> (Option<String>, Value, Option<DatumAttrs>) {
 }
 
 fn build(scope: &RelateScope, member: usize, realized: &RealizedDatums) -> RelationInstance {
-    relation_instance(&scope.relations[member], realized).unwrap_or_else(|miss| {
+    relation_instance(&scope.relations[member], scope, realized).unwrap_or_else(|miss| {
         panic!("member {member} must build an instance, missed with {miss:?}")
     })
 }
@@ -288,7 +288,7 @@ fn a_refused_operand_misses_naming_the_operand_and_its_trait() {
     let scope = rig();
     for member in [CARRIED_PLANE, CARRIED_PAIR, OVERRIDE_PLANE] {
         assert_eq!(
-            relation_instance(&scope.relations[member], &realized).err(),
+            relation_instance(&scope.relations[member], &scope, &realized).err(),
             Some(non_conforming("roller", "roll", refusal)),
             "member {member}"
         );
@@ -307,7 +307,7 @@ fn a_carried_tangent_whose_operand_has_no_radius_misses_with_no_radius() {
         ("roller", "roll", roller_axis(), None, None),
     );
     assert_eq!(
-        relation_instance(&scope.relations[CARRIED_PLANE], &roller_bare).err(),
+        relation_instance(&scope.relations[CARRIED_PLANE], &scope, &roller_bare).err(),
         Some(non_conforming(
             "roller",
             "roll",
@@ -329,7 +329,7 @@ fn a_carried_tangent_whose_operand_has_no_radius_misses_with_no_radius() {
         ),
     );
     assert_eq!(
-        relation_instance(&scope.relations[CARRIED_PAIR], &idler_bare).err(),
+        relation_instance(&scope.relations[CARRIED_PAIR], &scope, &idler_bare).err(),
         Some(non_conforming(
             "idler",
             "post",
@@ -444,4 +444,58 @@ fn the_static_arm_counts_a_refused_operand_unverifiable() {
     ] {
         assert!(message.contains(&needle), "names {needle:?}: {message}");
     }
+}
+
+const OVERRIDES: &str = r#"
+import std.geometry.traits
+
+structure Roller {
+    param r : Length = 5mm
+    let body = cylinder(r, 40mm)
+    let roll : CylindricalFeature = body
+}
+
+structure Rig {
+    param wide : Length = 9mm
+    sub plain : Roller
+    sub called = Roller(r: 9mm)
+    sub bodied : Roller { r = wide }
+    sub solved : Roller { r = auto }
+    sub placed : Roller at auto
+
+    relate {
+        tangent(plain.roll, called.roll)
+        tangent(plain.roll, called.roll, 5mm, 6mm)
+    }
+}
+"#;
+
+/// Every spelling of a param override is recorded, in declaration order, and a
+/// sub with none is not.
+#[test]
+fn collect_relate_scope_records_the_subs_that_override_a_param() {
+    let scope = relate_scope(OVERRIDES, "Rig");
+    assert_eq!(scope.overridden, ["called", "bodied", "solved"]);
+}
+
+/// An overridden sub on either side leaves the carried form without a radius,
+/// and the miss names that sub's operand. The explicit form is built.
+#[test]
+fn a_carried_radius_on_an_overridden_sub_misses_and_an_explicit_one_does_not() {
+    let scope = relate_scope(OVERRIDES, "Rig");
+    let axis = || Some(cylinder(ROLLER_R));
+    let realized = realized(vec![
+        ("plain", "roll", roller_axis(), axis(), None),
+        ("called", "roll", idler_axis(), axis(), None),
+    ]);
+    assert_eq!(
+        relation_instance(&scope.relations[0], &scope, &realized).err(),
+        Some(RelationMiss::OverriddenSubRadius {
+            operand: ("called".to_string(), "roll".to_string()),
+        })
+    );
+    assert_eq!(
+        operands(&build(&scope, 1, &realized))[2..],
+        [radius(0.005), radius(0.006)]
+    );
 }

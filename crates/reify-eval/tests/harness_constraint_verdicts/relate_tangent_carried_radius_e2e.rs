@@ -439,3 +439,125 @@ fn every_accepted_binding_reads_its_radius_off_the_kernel() {
         assert!((radius - 0.005).abs() <= tol, "{member}: radius {radius} m");
     }
 }
+
+/// A parametric roller whose carried radius is its own param `r`, 5 mm by
+/// default. `@SUB@` declares the roller sub, `@Z@` lifts its body and `@CALL@`
+/// is the one relate member.
+const PARAMETRIC: &str = r#"
+import std.geometry.traits
+
+structure Roller {
+    param r : Length = 5mm
+    let body = translate(rotate(cylinder(r, 40mm), dir(0.0, 1.0, 0.0), 90deg), 0mm, 0mm, @Z@)
+    let axis : Axis = body.axis
+    let roll : CylindricalFeature = body
+}
+
+structure Base {
+    let top = rectangle(60mm, 60mm)
+    let top_plane : Plane = top.plane
+}
+
+structure RollerRig {
+    @SUB@
+    sub base : Base
+
+    relate {
+        @CALL@
+    }
+}
+"#;
+
+const CARRIED_CALL: &str = "tangent(roller.roll, base.top_plane)";
+const EXPLICIT_CALL: &str = "tangent(roller.roll, base.top_plane, 9mm)";
+
+fn parametric(sub: &str, z: &str, call: &str) -> String {
+    let source = replace_once(PARAMETRIC, "@SUB@", sub);
+    let source = replace_once(&source, "@Z@", z);
+    replace_once(&source, "@CALL@", call)
+}
+
+/// (v) A roller placed with its radius param overridden is never solved at the
+/// structure's default radius: the carried call is a coded error naming the
+/// sub, in every spelling of the override, and the explicit 9 mm call places it
+/// 9 mm off the plate (review finding on esc-5588-1).
+#[test]
+fn a_carried_radius_on_an_overridden_sub_is_refused_by_the_solve() {
+    if skip_without_occt("a_carried_radius_on_an_overridden_sub_is_refused_by_the_solve") {
+        return;
+    }
+    for sub in [
+        "sub roller : Roller { r = 9mm } at auto",
+        "sub roller = Roller(r: 9mm) at auto",
+    ] {
+        let (carried, _, _) = solve(&parametric(sub, "2mm", CARRIED_CALL), "roll");
+        let solve_errors = errors(&carried.diagnostics);
+        let [refusal] = solve_errors.as_slice() else {
+            panic!("{sub}: one refusal, got {:?}", carried.diagnostics);
+        };
+        assert_eq!(
+            refusal.code,
+            Some(DiagnosticCode::RelateExpectsRelation),
+            "{sub}: {refusal:?}"
+        );
+        for needle in ["`roller.roll`", "sub `roller`", "explicit"] {
+            assert!(
+                refusal.message.contains(needle),
+                "{sub}: names {needle}: {refusal:?}"
+            );
+        }
+        assert_eq!(
+            (carried.driving, carried.redundant),
+            (0, 0),
+            "{sub}: the refused tangency is not consumed"
+        );
+
+        let (explicit, roll, plane) = solve(&parametric(sub, "2mm", EXPLICIT_CALL), "roll");
+        let gap = axis_to_plane_m(roller_pose(&explicit), &roll, &plane).abs();
+        assert!(
+            (gap - 0.009).abs() <= RelateTolerance::kernel_default().assertion(),
+            "{sub}: the explicit 9 mm places the axis {gap} m off the plate"
+        );
+    }
+}
+
+/// (vi) Grounded, the same overridden roller is counted unverifiable, whether
+/// it truly touches the plate (9 mm up) or sinks into it (5 mm up, where the
+/// default radius would pass). The explicit 9 mm form is decided.
+#[test]
+fn a_carried_radius_on_an_overridden_sub_is_not_judged_when_grounded() {
+    if skip_without_occt("a_carried_radius_on_an_overridden_sub_is_not_judged_when_grounded") {
+        return;
+    }
+    let facts = |z: &str, call: &str| {
+        let source = parametric("sub roller : Roller { r = 9mm }", z, call);
+        let (solution, _, _) = solve(&source, "roll");
+        let facts = solution.static_facts.expect("a zero-auto scope");
+        let warned = solution.diagnostics.iter().any(|d| {
+            d.code == Some(DiagnosticCode::RelateStaticUnverifiable)
+                && d.message.contains("sub `roller`")
+        });
+        (facts.verified, facts.violated, facts.unverifiable, warned)
+    };
+    for z in ["9mm", "5mm"] {
+        assert_eq!(facts(z, CARRIED_CALL), (0, 0, 1, true), "carried at {z}");
+    }
+    assert_eq!(facts("9mm", EXPLICIT_CALL), (1, 0, 0, false));
+    assert_eq!(facts("5mm", EXPLICIT_CALL), (0, 1, 0, false));
+}
+
+/// (vii) The refusal is the overridden sub's alone: with no override the same
+/// parametric roller carries its default 5 mm.
+#[test]
+fn a_parametric_roller_without_an_override_carries_its_default_radius() {
+    if skip_without_occt("a_parametric_roller_without_an_override_carries_its_default_radius") {
+        return;
+    }
+    let source = parametric("sub roller : Roller at auto", "2mm", CARRIED_CALL);
+    let (solution, roll, plane) = solve(&source, "roll");
+    let gap = axis_to_plane_m(roller_pose(&solution), &roll, &plane).abs();
+    assert!(
+        (gap - 0.005).abs() <= RelateTolerance::kernel_default().assertion(),
+        "the axis sits {gap} m off the plate"
+    );
+}

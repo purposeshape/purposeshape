@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_builtins::{Arity, BuiltinId, RelationKind, lookup, name_group, row_for};
-use reify_compiler::{CompiledModule, TopologyTemplate};
+use reify_compiler::{CompiledModule, SubComponentDecl, TopologyTemplate, ValueCellKind};
 use reify_constraints::relate_solve::{
     FrameSolution, FrameUnknown, Operand, Pose, RelationInstance, RelationPartition, ResidualRow,
     Twist, comparable_datum_operands, frame_failure_diagnostic, frame_value,
@@ -120,6 +120,15 @@ pub struct RelateScope {
     /// The auto-FUL path ignores this field entirely: [`solve_relate_scope`]
     /// never reads it, so the solve is byte-identical with and without it.
     pub posed: Vec<String>,
+    /// The subs that override a param of their structure (`Roller(r: 9mm)`,
+    /// `{ r = 9mm }`, or either with `auto`), by instance name, in
+    /// sub-declaration order. Layered over the auto/ground split like
+    /// [`posed`](Self::posed).
+    ///
+    /// The realized datums and attributes are the structure's at its DEFAULT
+    /// params, so a 2-operand `tangent` has no radius to carry for such a sub
+    /// and is refused ([`carried_radius_operands`]).
+    pub overridden: Vec<String>,
 }
 
 /// Collect a compiled scope [`TopologyTemplate`] into the relate-solve's three
@@ -137,13 +146,15 @@ pub struct RelateScope {
 /// The same single walk also records the subs carrying a CONCRETE `at <pose>`
 /// into [`posed`](RelateScope::posed) — an additional classification layered over
 /// `ground`, not a partition of it; see that field for why the zero-auto arm
-/// needs it.
+/// needs it — and the subs overriding a param into
+/// [`overridden`](RelateScope::overridden).
 ///
 /// No solve is performed here — this is pure structural classification.
 pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
     let mut auto_unknowns = Vec::new();
     let mut ground = Vec::new();
     let mut posed = Vec::new();
+    let mut overridden = Vec::new();
 
     for sub in &template.sub_components {
         match &sub.auto_pose {
@@ -160,6 +171,9 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
         if sub.pose.is_some() {
             posed.push(sub.name.clone());
         }
+        if overrides_a_param(template, sub) {
+            overridden.push(sub.name.clone());
+        }
     }
 
     RelateScope {
@@ -167,7 +181,22 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
         relations: template.relations.clone(),
         ground,
         posed,
+        overridden,
     }
+}
+
+/// Whether `sub`, declared in `template`, overrides a param of its structure. A
+/// concrete override is one of the sub's `args`; an `auto` one is compiled to a
+/// cell of `template` scoped to the sub instead.
+fn overrides_a_param(template: &TopologyTemplate, sub: &SubComponentDecl) -> bool {
+    if !sub.args.is_empty() {
+        return true;
+    }
+    let instance = format!("{}.{}", template.name, sub.name);
+    template
+        .value_cells
+        .iter()
+        .any(|c| matches!(c.kind, ValueCellKind::Auto { .. }) && c.id.entity == instance)
 }
 
 /// The realized LOCAL datum `Value`s for a relate-solve scope's relation operands
@@ -836,6 +865,10 @@ fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagno
              {}.",
             unadmitted_arity_cause(verb, argc)
         ),
+        RelationMiss::OverriddenSubRadius { operand } => format!(
+            "relate-block member {position} cannot be solved: {}.",
+            overridden_sub_cause(&operand)
+        ),
     };
     Diagnostic::error(message).with_code(DiagnosticCode::RelateExpectsRelation)
 }
@@ -1255,7 +1288,7 @@ fn static_verdict(
     tol: RelateTolerance,
 ) -> StaticVerdict {
     // 1. Not a call resolving to a Relation row. Counted, never dropped.
-    let inst = match relation_instance(rel, realized) {
+    let inst = match relation_instance(rel, scope, realized) {
         Ok(inst) => inst,
         Err(RelationMiss::NotARelationCall) => {
             return StaticVerdict::Unverifiable(
@@ -1272,6 +1305,9 @@ fn static_verdict(
         }
         Err(RelationMiss::NonConformingOperand { operand, refusal }) => {
             return StaticVerdict::Unverifiable(non_conforming_cause(&operand, &refusal));
+        }
+        Err(RelationMiss::OverriddenSubRadius { operand }) => {
+            return StaticVerdict::Unverifiable(overridden_sub_cause(&operand));
         }
     };
 
@@ -1615,7 +1651,7 @@ fn build_relation_instances<'a>(
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     for (source, rel) in scope.relations.iter().enumerate() {
-        let instance = match relation_instance(rel, realized) {
+        let instance = match relation_instance(rel, scope, realized) {
             Ok(instance) => instance,
             Err(miss) => {
                 // Only a `Type::Relation` member is this pass's business (see doc
@@ -1652,6 +1688,7 @@ fn build_relation_instances<'a>(
 /// so position in one is not an index into the other.
 fn relation_instance(
     rel: &CompiledExpr,
+    scope: &RelateScope,
     realized: &RealizedDatums,
 ) -> Result<RelationInstance, RelationMiss> {
     let CompiledExprKind::FunctionCall { function, args } = &rel.kind else {
@@ -1698,7 +1735,7 @@ fn relation_instance(
         // (deferred to #7496).
     }
     if kind == RelationKind::Tangent && argc == 2 {
-        let radii = carried_radius_operands(&operands, &members)?;
+        let radii = carried_radius_operands(&operands, &members, scope)?;
         operands.extend(radii);
     }
     Ok(RelationInstance {
@@ -1711,10 +1748,13 @@ fn relation_instance(
 /// The trailing radius operands a 2-operand `tangent` carries: each curved
 /// operand's kernel radius, in operand order, which makes it #5540's explicit
 /// form (docs/design/geometric-relations.md §7). A curved operand with no
-/// radius is a [`RelationMiss::NonConformingOperand`].
+/// radius is a [`RelationMiss::NonConformingOperand`], and one on a sub that
+/// overrides a param is a [`RelationMiss::OverriddenSubRadius`]: the radius in
+/// hand is the structure's default one, not that sub's.
 fn carried_radius_operands(
     operands: &[Operand],
     members: &[Option<String>],
+    scope: &RelateScope,
 ) -> Result<Vec<Operand>, RelationMiss> {
     let mut radii = Vec::new();
     for (operand, member) in operands.iter().zip(members) {
@@ -1733,6 +1773,11 @@ fn carried_radius_operands(
                 },
             });
         };
+        if scope.overridden.contains(sub) {
+            return Err(RelationMiss::OverriddenSubRadius {
+                operand: (sub.clone(), member.clone()),
+            });
+        }
         radii.push(Operand {
             sub: None,
             datum: Value::length(radius),
@@ -1765,6 +1810,16 @@ fn non_conforming_cause((sub, member): &(String, String), refusal: &TraitRefusal
     )
 }
 
+/// The cause both relate seams name for a [`RelationMiss::OverriddenSubRadius`],
+/// with the explicit form as its remedy.
+fn overridden_sub_cause((sub, member): &(String, String)) -> String {
+    format!(
+        "`{sub}.{member}` carries the radius its structure has at default params, \
+         but sub `{sub}` overrides a param, so that radius may not be its own; pass \
+         every radius explicitly, as in `tangent(a, b, r)` or `tangent(a, b, r1, r2)`"
+    )
+}
+
 /// Why [`relation_instance`] built no [`RelationInstance`] for a relate member.
 /// Both relate seams name it: [`unconsumable_relation_diagnostic`] on the auto-ful
 /// arm and [`static_verdict`]'s arm 1 on the zero-auto arm.
@@ -1785,6 +1840,9 @@ enum RelationMiss {
         operand: (String, String),
         refusal: TraitRefusal,
     },
+    /// The 2-operand `tangent`'s curved operand `operand` (`(sub, member)`) is on
+    /// a sub in [`RelateScope::overridden`], so it has no radius to carry.
+    OverriddenSubRadius { operand: (String, String) },
 }
 
 impl RelationMiss {
