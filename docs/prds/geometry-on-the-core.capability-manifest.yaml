@@ -877,7 +877,7 @@ tasks:
       kind: manual
       reason: the PRD leaves the fingerprint's form and the estimate to this leaf (PRD 13, questions 3 and 4), so no name can be written; scenarios C1 and K9 run realize in the merge gate
   - name: old-engine-tests-unedited
-    binding: 'built here, as a regression guard: every test in `crates/reify-eval/src/engine_build/` and every other old-engine test passes unedited, `geometry_ops/dispatch_table_uniqueness.rs` holds, and `python3 scripts/assert-crate-strata.py` and the feature-union check pass with the new dependency (PRD 12.2 ε signal)'
+    binding: 'built here, as a regression guard: every test in `crates/reify-eval/src/engine_build/` and every other old-engine test passes unedited, each family''s exhaustive `compile_<family>` match still dispatches every kind, and `python3 scripts/assert-crate-strata.py` and the feature-union check pass with the new dependency (PRD 12.2 ε signal)'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -925,13 +925,13 @@ tasks:
       kind: manual
       reason: on main before this leaf; a check on it would pass today and so gate nothing
   - name: old-lowering-today
-    binding: '`grep:crates/reify-eval/src/geometry_ops.rs` `fn prim_box`, the old per-family function whose value-level core moves to `lowering.rs` (D8)'
+    binding: '`grep:crates/reify-eval/src/geometry_ops/compile/primitive.rs` `fn prim_box`, the old per-family function whose value-level core moves to `lowering.rs` (D8)'
     verdict: PASS
     delivered_check:
       kind: manual
       reason: on main before this leaf; a check on it would pass today and so gate nothing
-  - name: dispatch-uniqueness-test-today
-    binding: '`grep:crates/reify-eval/src/geometry_ops/dispatch_table_uniqueness.rs` the test that still holds after D8''s move (PRD 12.2 ε signal)'
+  - name: family-dispatch-match-today
+    binding: '`grep:crates/reify-eval/src/geometry_ops/compile/primitive.rs` `fn compile_primitive`, one of the seven exhaustive `compile_<family>` matches (no wildcard arm since selector-resolution-factoring κ #9297) that still dispatch every kind after D8''s move (PRD 12.2 ε signal)'
     verdict: PASS
     delivered_check:
       kind: manual
