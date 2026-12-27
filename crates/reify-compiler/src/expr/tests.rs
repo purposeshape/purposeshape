@@ -2643,8 +2643,13 @@ fn compile_over(
     (compiled, diagnostics)
 }
 
-fn has_error(diagnostics: &[Diagnostic]) -> bool {
-    diagnostics.iter().any(|d| d.severity == Severity::Error)
+/// The codes of `diagnostics`' errors, in order.
+fn error_codes(diagnostics: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
+    diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.code)
+        .collect()
 }
 
 /// An enum variant resolves against the enum table of the scope's env, and
@@ -2659,13 +2664,14 @@ fn compile_expr_resolves_an_enum_variant_from_the_scopes_env() {
     let with_enums = EnvWithTables::over(&bare, &table, &[]);
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &with_enums);
-    assert!(!has_error(&diagnostics), "{diagnostics:?}");
+    assert!(error_codes(&diagnostics).is_empty(), "{diagnostics:?}");
     assert_eq!(tree.result_type, Type::Enum("Shade".to_string()));
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &bare);
-    assert!(
-        has_error(&diagnostics),
-        "an env with no enum table does not resolve Shade: {tree:?}"
+    assert_eq!(
+        error_codes(&diagnostics),
+        [Some(DiagnosticCode::UnresolvedName)],
+        "an env with no enum table does not resolve Shade: {diagnostics:?}"
     );
     assert_ne!(tree.result_type, Type::Enum("Shade".to_string()));
 }
@@ -2682,7 +2688,7 @@ fn compile_expr_resolves_a_call_from_the_scopes_env() {
     let twice = reify_core::DefRef::new(module.path.clone(), "twice");
 
     let (tree, diagnostics) = compile_over("twice(2.0)", &with_functions);
-    assert!(!has_error(&diagnostics), "{diagnostics:?}");
+    assert!(error_codes(&diagnostics).is_empty(), "{diagnostics:?}");
     match &tree.kind {
         CompiledExprKind::UserFunctionCall { callee, .. } => assert_eq!(callee.def, twice),
         other => panic!("twice(2.0) lowers to a user function call, got {other:?}"),
@@ -2693,8 +2699,10 @@ fn compile_expr_resolves_a_call_from_the_scopes_env() {
         !matches!(&tree.kind, CompiledExprKind::UserFunctionCall { callee, .. } if callee.def == twice),
         "an env with no function table does not call twice: {tree:?}"
     );
-    assert!(
-        diagnostics.iter().any(|d| d.message.contains("twice")),
+    // Reported as a warning, so this reads every diagnostic's code.
+    assert_eq!(
+        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+        [Some(DiagnosticCode::UnresolvedFunction)],
         "the unresolved call is reported: {diagnostics:?}"
     );
 }
@@ -2712,13 +2720,14 @@ fn a_hidden_enum_in_the_scopes_env_is_not_nameable_until_revealed() {
     let revealed = hidden.revealing(&shade);
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &EnvWithTables::over(&bare, &hidden, &[]));
-    assert!(
-        has_error(&diagnostics),
+    assert_eq!(
+        error_codes(&diagnostics),
+        [Some(DiagnosticCode::UnresolvedName)],
         "a hidden enum is not nameable: {tree:?}"
     );
 
     let (tree, diagnostics) =
         compile_over("Shade.Dark", &EnvWithTables::over(&bare, &revealed, &[]));
-    assert!(!has_error(&diagnostics), "{diagnostics:?}");
+    assert!(error_codes(&diagnostics).is_empty(), "{diagnostics:?}");
     assert_eq!(tree.result_type, Type::Enum("Shade".to_string()));
 }
