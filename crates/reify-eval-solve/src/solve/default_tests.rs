@@ -8,7 +8,7 @@
 use reify_eval_instances::ReasonAnswer;
 use reify_ir::Value;
 
-use super::test_answers::{assert_default, decision_at, mms, not_decided};
+use super::test_answers::{assert_default, decision_at, ints, mms, not_decided};
 use crate::test_host::{answers, mm};
 
 /// Not unique, showing `first` and `second`.
@@ -74,4 +74,42 @@ fn a_midpoint_that_meets_the_equality_as_closely_is_still_the_default() {
         &["Plain/solves.t"],
     );
     assert_default(&answered[0], mm(7.5), (mm(3.0), mm(12.0)));
+}
+
+// Reproduces #13047 (specification 2.2, "First"; fix point 1, through the
+// default's asks under each holding of another unknown).
+/// An integer `n` left not unique beside a real `x`, so `x` is shown by
+/// what the default takes under each holding of `n`, each ask putting its
+/// checked midpoint beside its own holding's candidates left. Under n = 1
+/// `x` fits from 0 to 2 mm and the `==` reads `x * (2mm - x)`: 0 and 2 mm
+/// meet it exactly, and the midpoint 1 mm fits but misses it by half its
+/// tolerance, so beside them the `==` comparison drops it and they stand,
+/// not unique: the default takes no value there. Under n = 2 the `==`
+/// reads 0 everywhere and `x` fits from 0 to 4 mm, so the default takes
+/// the midpoint, 2 mm. One value taken is fewer than two, so `x` is shown
+/// by the candidates left, 0 and 2 mm, under either order of `n`'s list
+/// (where the midpoint was tried for fit alone, `x` showed 1 mm, which a
+/// listed candidate under n = 1 beats, beside 2 mm).
+#[test]
+fn a_midpoint_the_equality_puts_below_under_one_holding_takes_no_value_there() {
+    let source = "structure def Asm { let n : Int = auto   let x : Length = auto   \
+        constraint n >= 1   constraint n <= 2   constraint x >= 0mm   \
+        constraint x <= n * 2mm   \
+        constraint (2 - n) * x * (2mm - x) * 0.0005 / 1mm == 0mm }";
+    for n in [ints(&[1, 2]), ints(&[2, 1])] {
+        let answered = answers(
+            source,
+            "Asm",
+            &[
+                ("Asm.n", n.clone()),
+                ("Asm.x", mms(&[-1.0, 0.0, 2.0, 4.0, 5.0])),
+            ],
+            &["Asm/solves.x"],
+        );
+        assert_eq!(
+            answered,
+            vec![not_unique(mm(0.0), mm(2.0))],
+            "n listed {n:?}"
+        );
+    }
 }
