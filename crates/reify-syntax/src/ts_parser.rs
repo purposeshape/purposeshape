@@ -95,6 +95,7 @@ pub fn parse_with_prelude_enums<'a>(
         content_hash,
         pragmas: lowering.module_pragmas,
         declared_module_path: lowering.declared_module_path,
+        unattached_cfg: lowering.unattached_cfg,
     }
 }
 
@@ -128,6 +129,9 @@ struct Lowering<'a> {
     /// How many members enclose the member list being lowered: that list's members sit
     /// at this reify-ast walker depth. [`Self::lower_member`] keeps it.
     member_depth: usize,
+    /// The spans of the `#cfg` pragmas no import declaration follows:
+    /// [`ParsedModule::unattached_cfg`].
+    unattached_cfg: Vec<SourceSpan>,
 }
 
 impl<'a> Lowering<'a> {
@@ -151,6 +155,7 @@ impl<'a> Lowering<'a> {
             module_pragmas: Vec::new(),
             declared_module_path: None,
             member_depth: 0,
+            unattached_cfg: Vec::new(),
         }
     }
 
@@ -608,7 +613,8 @@ impl<'a> Lowering<'a> {
         // Annotations immediately before a declaration are accumulated in
         // `pending.annotations` and drained into the declaration's `annotations` field.
         // `#cfg(...)` pragmas immediately before an import are accumulated in
-        // `pending.cfg` and drained into the import's `cfg_predicates` field.
+        // `pending.cfg` and drained into the import's `cfg_predicates` field; any other
+        // `#cfg` is recorded as unattached wherever it is discarded.
         let mut pending = Pending::default();
         let root_is_error = node.is_error();
         let mut debris: Vec<tree_sitter::Node> = Vec::new();
@@ -634,7 +640,7 @@ impl<'a> Lowering<'a> {
                 }
                 MODULE_DECLARATION => {
                     // Top-of-file `module a.b.c` declaration.
-                    pending.cfg.clear();
+                    self.unattach_cfg(&mut pending.cfg);
                     if let Some(dotted) = self.lower_guarded(child, "module declaration", |s| {
                         s.module_declaration_path(child)
                     }) {
@@ -673,7 +679,7 @@ impl<'a> Lowering<'a> {
                     // Consume any pending annotations and pending cfg so they don't
                     // leak past a syntax error to the next successfully-parsed declaration.
                     pending.annotations.clear();
-                    pending.cfg.clear();
+                    self.unattach_cfg(&mut pending.cfg);
                     if root_is_error {
                         debris.push(child);
                     } else {
@@ -691,14 +697,23 @@ impl<'a> Lowering<'a> {
                 },
             }
         }
+        self.unattach_cfg(&mut pending.cfg);
         if root_is_error {
             self.diagnose_error_root(node, &debris);
         }
         debris
     }
 
+    /// Record each of `cfg` as a `#cfg` no import follows, leaving `cfg` empty.
+    fn unattach_cfg(&mut self, cfg: &mut Vec<Pragma>) {
+        self.unattached_cfg.extend(cfg.drain(..).map(|pragma| pragma.span));
+    }
+
     /// Lower one top-level declaration through its [`DECLARATION_LOWERERS`] row, draining
     /// `pending` into it.
+    ///
+    /// The pending `#cfg` pragmas belong to an import row even when its lowering is
+    /// refused; a reject row reports them; any other row leaves them unattached.
     fn lower_declaration(
         &mut self,
         child: tree_sitter::Node,
@@ -706,7 +721,11 @@ impl<'a> Lowering<'a> {
         pending: &mut Pending,
     ) {
         let annotations = std::mem::take(&mut pending.annotations);
-        let cfg = std::mem::take(&mut pending.cfg);
+        let mut cfg = std::mem::take(&mut pending.cfg);
+        let is_import = row.kind == "import_declaration";
+        if !is_import && matches!(row.annotations, PendingAnnotations::Attach) {
+            self.unattach_cfg(&mut cfg);
+        }
         if let PendingAnnotations::Reject { target, reason } = row.annotations {
             for ann in &annotations {
                 self.errors.push_error(
@@ -720,7 +739,7 @@ impl<'a> Lowering<'a> {
             for cfg in &cfg {
                 self.errors.push_error(
                     format!(
-                        "'#[{}]' attribute on {target} is not supported; {reason}",
+                        "pragma '#{}' on {target} is not supported; {reason}",
                         cfg.name
                     ),
                     cfg.span,

@@ -37,6 +37,8 @@ pub struct ParsedModule {
     /// Left untouched for task γ (path-vs-location enforcement); `ParsedModule.path`
     /// (the resolver-derived path) is the authoritative module identity (PRD D-6).
     pub declared_module_path: Option<ModulePath>,
+    /// The spans of the `#cfg` pragmas that no import declaration follows.
+    pub unattached_cfg: Vec<SourceSpan>,
 }
 
 impl ParsedModule {
@@ -2070,6 +2072,7 @@ mod parsed_module_error_tests {
             content_hash: ContentHash(0),
             pragmas: vec![],
             declared_module_path: None,
+            unattached_cfg: Vec::new(),
         };
 
         let let_offset = source.find("let x").expect("fixture must contain 'let x'");

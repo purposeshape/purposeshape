@@ -215,6 +215,7 @@ pub fn parsed_module_with_structure_members(
         content_hash: dummy_hash(),
         pragmas: Vec::new(),
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 

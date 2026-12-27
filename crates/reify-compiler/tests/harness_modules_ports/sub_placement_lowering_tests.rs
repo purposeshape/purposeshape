@@ -433,6 +433,7 @@ fn match_arm_sub_pose_is_lowered() {
         content_hash: ContentHash(0),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
 
     let compiled = reify_compiler::compile(&parsed);

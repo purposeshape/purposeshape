@@ -1437,6 +1437,7 @@ fn precision_pragma_with_negative_or_nan_quantity_emits_error_via_injection() {
             content_hash: reify_core::ContentHash(0),
             pragmas: vec![pragma],
             declared_module_path: None,
+            unattached_cfg: Vec::new(),
         };
         reify_compiler::compile(&parsed)
     }
