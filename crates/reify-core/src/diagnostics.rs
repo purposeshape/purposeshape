@@ -892,6 +892,8 @@ pub enum DiagnosticCode {
     UnboundCallee,
     /// Error: a trajectory mode's joint participation does not have one entry per mechanism DOF.
     ModalParticipationMismatch,
+    /// Error: an index, map key or tensor component is not in the collection it reads.
+    IndexOutOfRange,
 }
 
 impl DiagnosticCode {
