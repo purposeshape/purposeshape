@@ -1547,8 +1547,6 @@ pub(crate) fn phase_fn_arg_conformance(
         });
         // task-4584: check that StructureRef-typed Param defaults match their
         // declared cell_type (e.g. `param part : Part = "x"` → rejects String).
-        // Geometry/Solid defaults are handled by the Type::Geometry arm of
-        // check_param_default_conformance (no separate helper).
         check_param_default_conformance(
             template,
             registries,

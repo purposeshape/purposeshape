@@ -4,10 +4,7 @@
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type};
 use reify_ir::CompiledExpr;
 
-use crate::builtin_families::is_geometry_function;
-use crate::conformance::call_promotion::{
-    extract_function_call_name, promote_function_call_to_structure_ref,
-};
+use crate::conformance::call_promotion::promote_function_call_to_structure_ref;
 use crate::conformance::walk_ctx::{
     CTOR_FIELD_CONFORMANCE_SEVERITY, ConformanceRegistries, WalkCtx, diag_at,
 };
@@ -293,12 +290,7 @@ fn param_default_cells(template: &TopologyTemplate) -> impl Iterator<Item = &Val
 ///   types (String, Int, …).  Does **not** delegate to `walk_param_against_arg`.
 ///   Skips if `default_expr.result_type` is `Type::Error` (anti-cascade).
 ///
-/// - **`Type::Geometry`** params: uses a geometry-function-aware predicate rather
-///   than `type_compatible` — geometry constructors compile to a scalar placeholder
-///   (GHR-γ), so plain `type_compatible(Geometry, result_type)` would falsely reject
-///   them.  Handled inline by the `Type::Geometry` arm below (no separate helper).
-///
-/// - **Every other cell type** (Real, Int, String, List, …): the general
+/// - **Every other cell type** (Geometry, Real, Int, String, List, …): the general
 ///   concrete-leaf arm routes the default through [`walk_param_against_arg`],
 ///   as described at that arm.
 ///
@@ -366,49 +358,8 @@ pub(crate) fn check_param_default_conformance(
                 };
                 emit_structure_ref_mismatch(&vc.cell_type, effective_ty, &mut ctx);
             }
-            Type::Geometry => {
-                // Anti-cascade: skip when the default expression itself had an error or
-                // is an unresolved type param — both are unverifiable.
-                if matches!(default.result_type, Type::Error | Type::TypeParam(_)) {
-                    continue;
-                }
-                // Geometry constructors (box/cylinder/...) compile to a
-                // `Type::dimensionless_scalar()` PLACEHOLDER (GHR-γ), so
-                // `type_compatible(Geometry, default.result_type)` would FALSELY reject
-                // every legitimate geometry default.  Instead we detect geometry by:
-                //   1. result_type is already Type::Geometry (a let-bound geometry ref), or
-                //   2. the callee is a known geometry function (box/cylinder/sphere/...).
-                // This is the same signal `check_leaf_trait_conformance` uses for args.
-                let is_geometry_default = matches!(default.result_type, Type::Geometry)
-                    || extract_function_call_name(default)
-                        .map(is_geometry_function)
-                        .unwrap_or(false);
-                if !is_geometry_default {
-                    // task 5302 α (D8): emit at the ctor-conformance knob severity
-                    // (Warning at α), not a hard error — so ALL param-default
-                    // diagnostics are governed by the single knob and the δ flip
-                    // promotes them uniformly. Previously `Diagnostic::error`.
-                    diagnostics.push(
-                        diag_at(
-                            CTOR_FIELD_CONFORMANCE_SEVERITY,
-                            format!(
-                                "param '{}' has type 'Geometry' but its default expression has non-geometry type '{}'",
-                                vc.id.member, default.result_type
-                            ),
-                        )
-                        .with_code(DiagnosticCode::TypeNotConformingToStructureRef)
-                        .with_label(DiagnosticLabel::new(
-                            vc.span,
-                            format!(
-                                "expected a geometry expression, got '{}'",
-                                default.result_type
-                            ),
-                        )),
-                    );
-                }
-            }
             // General concrete-leaf param defaults (task 5302 α, D8): every param
-            // type beyond `StructureRef`/`Geometry` — `String`, `Int`, `Real`,
+            // type beyond `StructureRef` — `Geometry`, `String`, `Int`, `Real`,
             // `Bool`, `Selector`, `Vector`, `Option<…>`, `List<…>`, `TraitObject`,
             // … — routes its compiled default through the SAME shared walker used
             // by the call-site ctor entries, at the knob severity. This closes the
@@ -425,7 +376,7 @@ pub(crate) fn check_param_default_conformance(
             // is unconditional but diagnosing is not — a default at an
             // un-vetted family stays silent, and no gating logic is duplicated
             // at this call site. Only the top-level `Error`-default guard is
-            // repeated, matching the `StructureRef`/`Geometry` arms above.
+            // repeated, matching the `StructureRef` arm above.
             _ => {
                 // Anti-cascade: skip when the default expression itself had a
                 // compile error (its root-cause diagnostic was already emitted).
