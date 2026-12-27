@@ -498,9 +498,10 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .chain(groups)
 }
 
-/// The type the existing compile gave the cell `name` of `template`, from its
-/// value cells, its guarded groups' members, its ports' members, which it
-/// names `port.cell`, or its match-arm groups.
+/// The type a source unit reads for the cell `name` of `template`, as
+/// [`source_unit_cell_type`] gives it, from its value cells, its guarded
+/// groups' members, its ports' members, which it names `port.cell`, or its
+/// match-arm groups.
 pub(crate) fn template_cell_type<'t>(
     template: &'t TopologyTemplate,
     name: &str,
@@ -679,6 +680,28 @@ mod tests {
             provider
                 .compiled_module(&ModulePath::single("absent"))
                 .is_none()
+        );
+    }
+
+    /// A sub's member facts give a `let` bound to `present(...)` the type a
+    /// source unit reads for it, a `Bool`, not the existing compile's guess.
+    #[test]
+    fn a_subs_member_facts_read_a_let_bound_to_present_as_a_bool() {
+        let parsed = reify_syntax::parse(
+            "structure def Fan { param w : Length = 3mm }\n\
+             structure def Case { param on : Bool = true  sub fan : Fan where on  \
+             pub let pf = present(self.fan) }\n",
+            ModulePath::single("main"),
+        );
+        let compiled = reify_compiler::compile(&parsed);
+        let case = compiled
+            .templates
+            .iter()
+            .find(|template| template.name == "Case")
+            .expect("`Case` compiles to a template");
+        assert_eq!(
+            super::member_types(case).get("pf"),
+            Some(&reify_core::Type::Bool)
         );
     }
 }
