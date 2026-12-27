@@ -258,33 +258,34 @@ fn build_nested_sub_chain(depth: usize) -> SubDecl {
 }
 
 #[test]
-fn walker_terminates_at_max_depth() {
-    // Pathologically deep chain — `MAX_MEMBER_NESTING_DEPTH * 2` levels
-    // ensures we exceed the guard. The walker must NOT stack-overflow,
-    // AND must respect `MAX_MEMBER_NESTING_DEPTH` precisely (one visit
-    // at each depth in `0..=MAX_MEMBER_NESTING_DEPTH` before the next
-    // recursion bails out).
-    //
+fn walker_visits_every_member_of_a_chain_at_max_depth() {
     // The chain produced by `build_nested_sub_chain(N)` is `N` outer Sub
     // levels wrapping a leaf Sub whose body holds a single Param. The
-    // walker enters at depth 0 (visiting the outermost Sub's only child)
-    // and recurses one level per inner Sub. With the chain deeper than
-    // the guard, the leaf Param is unreachable: at every visited depth
-    // `d ∈ 0..=MAX_MEMBER_NESTING_DEPTH` exactly one Sub child is
-    // visited, then `walk_members_depth` is called at depth `d+1` and
-    // returns immediately at `MAX_MEMBER_NESTING_DEPTH + 1`. Total =
-    // `MAX_MEMBER_NESTING_DEPTH + 1`.
-    let depth = MAX_MEMBER_NESTING_DEPTH * 2;
-    let chain = build_nested_sub_chain(depth);
+    // walker enters at depth 0 (the outermost Sub's only child) and
+    // descends one level per inner Sub, so it visits one member at each
+    // depth in `0..=N`, the Param last at depth `N`. With
+    // `N == MAX_MEMBER_NESTING_DEPTH` every member is within the bound,
+    // so all `N + 1` are visited, the Param included.
+    let chain = build_nested_sub_chain(MAX_MEMBER_NESTING_DEPTH);
 
     let mut count = 0usize;
-    walk_specialization_scope_members(&chain, &mut |_m| count += 1);
+    let mut reached_inner = false;
+    walk_specialization_scope_members(&chain, &mut |m| {
+        count += 1;
+        if matches!(m, MemberDecl::Param(p) if p.name == "inner") {
+            reached_inner = true;
+        }
+    });
 
     let expected = MAX_MEMBER_NESTING_DEPTH + 1;
     assert_eq!(
         count, expected,
-        "walker must visit exactly one member per allowed depth level \
+        "walker must visit one member per depth level \
          (0..=MAX_MEMBER_NESTING_DEPTH), giving {expected} visits"
+    );
+    assert!(
+        reached_inner,
+        "the Param at depth exactly MAX_MEMBER_NESTING_DEPTH must be visited"
     );
 }
 

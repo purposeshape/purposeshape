@@ -2840,13 +2840,6 @@ mod find_param_default_span_tests {
         );
     }
 
-    #[test]
-    fn param_beyond_depth_limit_returns_none() {
-        // 33 levels — past MAX_MEMBER_NESTING_DEPTH (32), so the subtree is cut off.
-        let members = build_nested_guarded_members(33, "unreachable_param", (10, 14));
-        assert_eq!(find_param_default_span(&members, "unreachable_param"), None);
-    }
-
     // ── step-5: refuse to guess when the name is declared more than once ─────
 
     #[test]
@@ -3324,11 +3317,9 @@ mod member_recursion_set_tests {
     // ── shared cross-cutting contract: depth bound ────────────────────────
 
     #[test]
-    fn depth_bound_applies_identically_to_all_four_entry_points() {
+    fn all_four_entry_points_reach_a_member_at_exactly_the_bound() {
         let at_limit =
             build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH, "deep_param", (10, 14));
-        let beyond_limit =
-            build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH + 1, "deep_param", (10, 14));
 
         let mut names_at_limit = Vec::new();
         walk_specialization_scope_members(
@@ -3344,24 +3335,9 @@ mod member_recursion_set_tests {
             "walk_specialization_scope_members: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
         );
 
-        let mut names_beyond_limit = Vec::new();
-        walk_specialization_scope_members(
-            &sub_with_body("s", Some(beyond_limit.clone())),
-            &mut |m| {
-                if let MemberDecl::Param(p) = m {
-                    names_beyond_limit.push(p.name.clone());
-                }
-            },
-        );
-        assert!(
-            !names_beyond_limit.contains(&"deep_param".to_string()),
-            "walk_specialization_scope_members: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
-        );
-
         // A KEYED root is bounded identically. Each keyed entry is its own
         // scope root, so the depth counter resets per entry exactly as it does
-        // for a body root — existing semantics, and the keyed shape must not
-        // change it.
+        // for a body root.
         let mut keyed_at_limit = Vec::new();
         walk_specialization_scope_members(
             &sub_with_keyed_members("s", vec![("a", at_limit.clone())]),
@@ -3377,39 +3353,15 @@ mod member_recursion_set_tests {
              inside a keyed entry must be reached"
         );
 
-        let mut keyed_beyond_limit = Vec::new();
-        walk_specialization_scope_members(
-            &sub_with_keyed_members("s", vec![("a", beyond_limit.clone())]),
-            &mut |m| {
-                if let MemberDecl::Param(p) = m {
-                    keyed_beyond_limit.push(p.name.clone());
-                }
-            },
-        );
-        assert!(
-            !keyed_beyond_limit.contains(&"deep_param".to_string()),
-            "walk_specialization_scope_members: a param beyond MAX_MEMBER_NESTING_DEPTH \
-             inside a keyed entry must be cut off"
-        );
-
         assert!(
             find_named_member_span(&at_limit, "deep_param").is_some(),
             "find_named_member_span: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
-        );
-        assert!(
-            find_named_member_span(&beyond_limit, "deep_param").is_none(),
-            "find_named_member_span: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
         );
 
         assert_eq!(
             find_param_default_span(&at_limit, "deep_param"),
             Some(SourceSpan::new(10, 14)),
             "find_param_default_span: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
-        );
-        assert_eq!(
-            find_param_default_span(&beyond_limit, "deep_param"),
-            None,
-            "find_param_default_span: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
         );
 
         let mut all_bodies_at_limit = Vec::new();
@@ -3422,16 +3374,54 @@ mod member_recursion_set_tests {
             all_bodies_at_limit.contains(&"deep_param".to_string()),
             "walk_all_member_bodies: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
         );
+    }
 
-        let mut all_bodies_beyond_limit = Vec::new();
-        walk_all_member_bodies(&beyond_limit, &mut |m| {
-            if let MemberDecl::Param(p) = m {
-                all_bodies_beyond_limit.push(p.name.clone());
-            }
-        });
-        assert!(
-            !all_bodies_beyond_limit.contains(&"deep_param".to_string()),
-            "walk_all_member_bodies: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
+    /// A member one level beyond the bound: the parser refuses such source, so
+    /// a walker that meets one panics rather than skipping it silently.
+    fn beyond_limit() -> Vec<MemberDecl> {
+        build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH + 1, "deep_param", (10, 14))
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn walk_specialization_scope_members_panics_beyond_the_bound() {
+        walk_specialization_scope_members(&sub_with_body("s", Some(beyond_limit())), &mut |_| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn walk_all_member_bodies_panics_beyond_the_bound() {
+        walk_all_member_bodies(&beyond_limit(), &mut |_| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn find_named_member_span_panics_beyond_the_bound() {
+        let _ = find_named_member_span(&beyond_limit(), "deep_param");
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn find_param_default_span_panics_beyond_the_bound() {
+        let _ = find_param_default_span(&beyond_limit(), "deep_param");
+    }
+
+    /// The shape the parser leaves when it refuses a body one level beyond the
+    /// bound: a guarded group at depth exactly MAX_MEMBER_NESTING_DEPTH whose
+    /// own branches are EMPTY lists at depth MAX_MEMBER_NESTING_DEPTH + 1. No
+    /// member sits beyond the bound, so the walk completes.
+    #[test]
+    fn empty_branches_one_level_beyond_the_bound_walk_without_panicking() {
+        let mut members = vec![guarded(vec![], vec![])];
+        for _ in 0..MAX_MEMBER_NESTING_DEPTH {
+            members = vec![guarded(members, vec![])];
+        }
+        let mut visited = 0;
+        walk_all_member_bodies(&members, &mut |_| visited += 1);
+        assert_eq!(
+            visited,
+            MAX_MEMBER_NESTING_DEPTH + 1,
+            "every guarded group, depth 0 through MAX_MEMBER_NESTING_DEPTH, is visited once"
         );
     }
 
