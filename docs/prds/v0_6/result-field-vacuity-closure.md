@@ -282,8 +282,12 @@ modal rows included:*
 | `gcode_import` | `GcodeMotionSegment` | `GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
 | `gcode_import` | `GcodeWaypoint` | `GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
 | `input_shape` | `PiecewisePolynomialProfile` | `INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/input_shape.rs` |
+| `input_shape` | `Waypoint` | `INPUT_SHAPE_WAYPOINT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/input_shape.rs` |
 
 *(The `solver::prestress_stability` row was added at PRD close by η #7105: #12740 introduced that producer, with its declaration, after δ.)*
+
+*(The `input_shape` / `Waypoint` row was added by S6 υ #8849: the builtin shapes the command and
+builds its own waypoints. Before, it echoed the caller's, which #12269 owned.)*
 
 *The one C1′-2 registry entry δ added is `BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE`
 (`compute_targets/buckling.rs`, owner #12262): both `BucklingResult` builders write
@@ -307,9 +311,7 @@ modal rows included:*
 - *`modal::displacement_at` writes no structure.*
 - *`dynamics_ops::derive_mechanism_mass_props` is an engine_build post-process with no `.ri`
   dispatch identity. It writes `MassProperties` into Mechanism bodies only when the kernel query
-  succeeds.*
-- *The Waypoints `input_shape`'s `.ri` body fallback echoes back are the caller's own instances,
-  not minted by that producer.)*
+  succeeds.)*
 
 ### 2.6 Why this is the same disease as INV-PD-1, one seam over
 

@@ -159,7 +159,6 @@ fn input_shape_means_the_same_without_trampolines() {
 /// fns registered as on `reify eval`: `optimal` is `Undef`, and the constraint
 /// on its duration is not satisfied. That engine is the LSP's posture.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "heavy TOTS solve; release-only")]
 fn an_infeasible_tots_shaper_satisfies_no_constraint_without_trampolines() {
     let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../tests/prd-gate/fixtures/s6_tots_infeasible.ri"

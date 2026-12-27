@@ -1,40 +1,18 @@
-//! `input_shape(profile, shaper)` dispatcher + Profile/Shaper `Value`
-//! marshalling for the trajectory stdlib module (PRD
-//! `docs/prds/v0_3/trajectory-input-shaping.md` §5.3, §11 Phase 2 task ζ,
-//! Phase 4 task λ).
+//! `input_shape(profile, shaper)`: one composer, two entry points (PRD
+//! `docs/prds/v0_3/trajectory-input-shaping.md` §5.3;
+//! `docs/prds/v0_6/kinematics-typed-kinds-and-mechanism-record.md` C9).
 //!
-//! Two pieces live here:
+//! [`input_shape_value`] shapes a `Profile` `Value` with a `Shaper` `Value`.
+//! The registered ComputeNode, `reify-eval`'s `input_shape_trampoline`, calls
+//! it through the crate-root re-export. [`eval_input_shape`] is the entry the
+//! `.ri` body reaches (through `input_shape_apply`), which is what an engine
+//! with no compute trampolines runs.
 //!
-//! 1. [`build_train_for_shaper`] — the marshalling boundary that reads a
-//!    `Shaper` [`Value::StructureInstance`] (ZVShaper / ZVDShaper / EIShaper /
-//!    CascadedShaper) and constructs the corresponding
-//!    [`super::impulse_shaper::ImpulseTrain`]. This is where the Hz→rad/s
-//!    conversion (`ω_n = 2π·f`) happens — the pure `impulse_shaper` math is
-//!    entirely in angular frequency (rad/s). Exposed (via the `reify_stdlib`
-//!    re-export) so the engine-side band-sweep robustness metric in
-//!    `reify-eval/src/trajectory_ops.rs` can reuse it.
-//!
-//! 2. [`eval_input_shape`] — the thin `eval_trajectory` dispatch arm that maps
-//!    `(profile, shaper)` `Value` arguments to the shaped `Profile`, mirroring
-//!    the `gcode_import` precedent (arity / `StructureInstance` arg-reading,
-//!    bad-args → [`Value::Undef`]). Full command-waveform resampling to new
-//!    waypoints is deferred to task θ; ζ returns a registry-free shaped-Profile
-//!    stand-in that echoes the input profile (a valid `Shaper` is still
-//!    required — an unrecognised shaper ⇒ `Value::Undef`).
-//!
-//!    The dispatcher checks for a TOTS-family shaper (`TOTSShaper` /
-//!    `RevoluteTOTSShaper`, one per joint kind — membership is decided by
-//!    [`super::tots::tots_kind`], the single source of truth)
-//!    BEFORE the impulse-train path (λ): when the shaper is one of those, it
-//!    runs the real SQP loop
-//!    ([`super::tots::solve_tots`], which calls `simulate_trajectory_core` +
-//!    `inverse_dynamics_open_chain` per iteration) on a canonical single-DOF
-//!    point-to-point stand-in parameterised by [`read_tots_shaper`], the one
-//!    reader of a TOTS shaper's limits (also used by
-//!    [`input_shape_value`]). `ConstraintInfeasible` →
-//!    `Value::Undef`; `Converged` / `NonConvergence` → profile echo (identical
-//!    to the impulse arms). Full profile-waypoint / modes Value marshalling is
-//!    θ-deferred.
+//! [`build_train_for_shaper`] is the marshalling boundary from an impulse
+//! `Shaper` `Value` to its [`super::impulse_shaper::ImpulseTrain`], where the
+//! Hz→rad/s conversion (`ω_n = 2π·f`) happens: the `impulse_shaper` math is
+//! entirely in angular frequency. `reify-eval/src/trajectory_ops.rs` reuses it
+//! for the band-sweep robustness metric.
 
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;
@@ -54,12 +32,9 @@ use super::marshal::{
     read_real_list, value_to_mechanism_model, value_to_modal_model, value_to_multijoint_spline,
     waypoint_times,
 };
-use super::simulate::{EffectorLocation, MechanismModel, ModeDesc, ModalModel};
-use super::simulate::LinkDesc;
 use super::tots::{
     JointWaypoints, SqpConfig, TotsKind, TotsModel, TotsOutcome, TotsParams, solve_tots, tots_kind,
 };
-use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 
 /// The design damping ratio ζ of a `Shaper` `Value` — its `damping_ratio` field,
 /// a dimensionless ratio. `Err` names a present `damping_ratio` that is not a
@@ -264,8 +239,7 @@ impl TotsShaperParams {
     }
 }
 
-/// The ONE reader of a TOTS-family shaper's parameters, shared by both
-/// dispatch sites ([`eval_input_shape`] and [`input_shape_value`]).
+/// The ONE reader of a TOTS-family shaper's parameters.
 ///
 /// `kind` selects the dimension of the three limits (m·s⁻¹ / m·s⁻² / N for
 /// [`TotsKind::Linear`], rad·s⁻¹ / rad·s⁻² / N·m for [`TotsKind::Revolute`]);
@@ -322,82 +296,6 @@ fn read_actuator_limits(
         }
     }
     Ok(limits)
-}
-
-/// Build the canonical single-DOF gantry stand-in model for a TOTS-family
-/// shaper (`TOTSShaper` / `RevoluteTOTSShaper`; see
-/// [`super::tots::tots_kind`]).
-///
-/// Joint-kind-independent by construction: the model is the same canonical
-/// stand-in for both halves of the family. Only the dimension each limit is
-/// read in differs per joint kind ([`read_tots_shaper`]).
-///
-/// This is the θ-deferred placeholder: full Value marshalling of the shaper's
-/// `modes` (`List<Mode>`) into a multi-mode `TotsModel` waits until the
-/// Profile↔spline `Value` marshalling (`evaluate_profile`) is unblocked.
-///
-/// The canonical model mirrors the gantry fixture in `tots.rs` tests:
-/// * 1-DOF mechanism, 1 kg mass, X-axis translation subspace.
-/// * 1-mode modal model with a 10 Hz representative mode, ζ = 0.01.
-/// * 1 effector location with unit participation coefficient.
-fn canonical_tots_model() -> TotsModel {
-    let link = LinkDesc {
-        parent_to_child: SpatialTransform6::from_frame3(&Frame3::identity()),
-        subspace: vec![SpatialVector6::from_array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])],
-        mass: 1.0,
-        com: [0.0; 3],
-        inertia_about_com: [[0.0; 3]; 3],
-    };
-    TotsModel::new(
-        MechanismModel { links: vec![link] },
-        ModalModel {
-            modes: vec![ModeDesc {
-                freq_hz: 10.0,
-                zeta: 0.01,
-                joint_participation: vec![1.0],
-            }],
-        },
-        vec![EffectorLocation {
-            mode_coeffs: vec![1.0],
-        }],
-    )
-    .expect("the canonical model has one participation entry for its one DOF")
-}
-
-/// Run the TOTS SQP loop for a TOTS-family shaper of joint kind `kind` on a
-/// canonical single-DOF P2P stand-in parameterised by
-/// [`read_tots_shaper`]'s reading of `shaper_data`.
-///
-/// Returns the [`TotsOutcome`] so the caller can map
-/// `ConstraintInfeasible` → `Value::Undef` and
-/// `Converged` / `NonConvergence` → profile echo; `None` — never a solve —
-/// when the shaper refuses a field or no actuator limit covers the stand-in's
-/// joint 0.
-///
-/// Full Value marshalling of the profile waypoints and the shaper's `modes`
-/// into the solver is θ-deferred.
-fn run_tots(shaper_data: &StructureInstanceData, kind: TotsKind) -> Option<TotsOutcome> {
-    let shaper = read_tots_shaper(shaper_data, kind).ok()?;
-    let params = TotsParams {
-        joints: vec![JointWaypoints {
-            start: 0.0,
-            interior: vec![0.5],
-            end: 1.0,
-            vel_limit: shaper.vel_limit,
-            acc_limit: shaper.acc_limit,
-            max_force: shaper.max_force(0)?,
-        }],
-        t_initial: 3.0,
-        vib_tol: shaper.vib_tol,
-        n_grid: 30,
-    };
-    let model = canonical_tots_model();
-    let config = SqpConfig {
-        max_iters: shaper.max_iters,
-        tol: shaper.tol,
-        ..Default::default()
-    };
-    Some(solve_tots(params, &model, &config).outcome)
 }
 
 /// Per-original-knot-interval oversample factor for the impulse arm's shaped
@@ -491,11 +389,9 @@ pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, Traje
     // be reached here first. Real command re-timing (κ → π), not an echo:
     // infeasible ⇒ Undef, Converged / NonConvergence ⇒ the re-timed Profile.
     //
-    // Recognition goes through the shared `tots_kind` (task 6096) so this arm
-    // and `eval_input_shape`'s cannot drift: the family has two
-    // members, one per joint kind (`TOTSShaper` / `RevoluteTOTSShaper`), and a
-    // member either site fails to recognise falls through to a SILENT
-    // `Value::Undef`. The kind selects the dimension each limit is read in.
+    // The family has two members, one per joint kind (`TOTSShaper` /
+    // `RevoluteTOTSShaper`); the kind selects the dimension each limit is read
+    // in.
     if let Some(kind) = tots_kind(&shaper_data.type_name) {
         return input_shape_tots(profile_data, shaper, kind);
     }
@@ -815,75 +711,24 @@ fn tots_result_to_profile(
     }))
 }
 
-/// Evaluate `input_shape(profile, shaper)` — the thin `eval_trajectory`
-/// dispatch arm (wired for both the `input_shape` and `input_shape_apply`
-/// names; see [`crate::trajectory::eval_trajectory`]).
-///
-/// Argument contract — any deviation returns [`Value::Undef`] (the stdlib
-/// bad-args convention, mirroring [`super::gcode_import::eval_gcode_import`]):
-/// - exactly two arguments `(profile, shaper)`;
-/// - both must be a [`Value::StructureInstance`];
-/// - the shaper must resolve to an [`ImpulseTrain`] via
-///   [`build_train_for_shaper`] (ZV/ZVD/EI/Cascaded), or be a TOTS-family
-///   shaper (`TOTSShaper` / `RevoluteTOTSShaper`, one per joint kind) whose
-///   fields read, whose actuator limits cover the stand-in's joint and whose
-///   SQP run is feasible. A refused field, an uncovered joint, any other
-///   shaper or an infeasible TOTS problem returns `Value::Undef` (the
-///   compute-node path, [`input_shape_value`], is the one that
-///   names a refused field or an uncovered joint: no Undef classifier covers
-///   this builtin).
-///
-/// **Dispatch order**: the TOTS FAMILY is checked FIRST (λ arm), because
-/// `build_train_for_shaper` returns `Ok(None)` for every member and would
-/// otherwise immediately return `Value::Undef`. Family membership is decided
-/// by [`super::tots::tots_kind`] — the single source of truth, shared with
-/// [`input_shape_value`] so the two arms cannot drift.
-///
-/// On success the shaped `Profile` is returned as a registry-free
-/// [`Value::StructureInstance`] that **echoes the input profile's own**
-/// [`StructureInstanceData`] — its existing `type_id` (so the value binds
-/// cleanly into a typed `Profile` cell whose `type_id` the engine may validate
-/// against the `StructureRegistry`), `type_name` (`"PiecewisePolynomialProfile"`),
-/// `version`, and `fields`. Command-waveform resampling to new waypoints (via
-/// `train.trailing_time` / `convolve_at`) is deferred to task θ — at ζ/λ the
-/// Profile↔spline `Value` marshalling (`evaluate_profile`) is still a stub, so a
-/// fully sample-evaluable shaped profile cannot be produced yet; echoing keeps
-/// the result type-correct and the shaping observable now.
+/// Evaluate `input_shape(profile, shaper)` at the value-eval boundary (both the
+/// `input_shape` and `input_shape_apply` names; see
+/// [`crate::trajectory::eval_trajectory`]): [`input_shape_value`], or
+/// [`Value::Undef`] for any arity but two. A
+/// [`TrajectoryInputFault`] is `Undef` here because the value-eval path has no
+/// diagnostic channel for it until #8851; the registered ComputeNode names it.
 pub(crate) fn eval_input_shape(args: &[Value]) -> Value {
     let [profile, shaper] = args else {
         return Value::Undef;
     };
-    let Value::StructureInstance(profile_data) = profile else {
-        return Value::Undef;
-    };
-    let Value::StructureInstance(shaper_data) = shaper else {
-        return Value::Undef;
-    };
-
-    if let Some(kind) = tots_kind(&shaper_data.type_name) {
-        return match run_tots(shaper_data, kind) {
-            // NonConvergence returns the solver's best feasible iterate (PRD:
-            // W_TrajectorySolverNonConvergence), a valid shaped profile.
-            Some(TotsOutcome::Converged | TotsOutcome::NonConvergence) => {
-                Value::StructureInstance(profile_data.clone())
-            }
-            Some(TotsOutcome::ConstraintInfeasible) | None => Value::Undef,
-        };
-    }
-
-    match build_train_for_shaper(shaper) {
-        Ok(Some(_)) => Value::StructureInstance(profile_data.clone()),
-        Ok(None) | Err(_) => Value::Undef,
-    }
+    input_shape_value(profile, shaper).unwrap_or(Value::Undef)
 }
 
-/// INV-PD-2's C1′ declaration for the `PiecewisePolynomialProfile` the `.ri`
-/// `input_shape` body fallback builds (`input_shape_apply` →
-/// [`eval_input_shape`]), when the `trajectory::input_shape` compute target is
-/// not dispatched. On success it returns the caller's profile unchanged:
-/// `mechanism`, `boundary` and `spline_kind` are honest echoes, but `waypoints`
-/// is the caller's UNSHAPED command in a value that claims to be the shaped
-/// profile, which #12269 owns.
+/// INV-PD-2's C1′ declaration for the `PiecewisePolynomialProfile` the
+/// `input_shape` builtin (`input_shape_apply` → [`eval_input_shape`]) builds
+/// when the `trajectory::input_shape` compute target is not dispatched.
+/// `waypoints` is the shaped command's samples; `mechanism`, `boundary` and
+/// `spline_kind` are echoes of the caller's profile, preserved verbatim.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
 // G-allow: gate-only declaration (D2), consumed by trajectory::input_shape's input_shape_fallback_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
@@ -892,12 +737,34 @@ pub(crate) const INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS: FieldDis
     structure: "PiecewisePolynomialProfile",
     populated: &[
         "mechanism",
+        "waypoints",
         "boundary",
         "spline_kind",
     ],
     degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each shaped `Waypoint` the `input_shape`
+/// builtin builds: `t` is the sample time and `values` the shaped per-joint
+/// command there. `vels` and `accels` are written as `none`, which is wrong for
+/// a `QuinticSpline` profile; #12265 owns that, here and for the compute
+/// target's declaration (`reify-eval`'s
+/// `TRAJECTORY_INPUT_SHAPE_WAYPOINT_DISPOSITIONS`).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by trajectory::input_shape's input_shape_fallback_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
+pub(crate) const INPUT_SHAPE_WAYPOINT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "input_shape",
+    structure: "Waypoint",
+    populated: &[
+        "t",
+        "values",
+    ],
+    degraded: &[],
     allowlisted: &[
-        AllowlistedField { field: "waypoints", owner: 12269 },
+        AllowlistedField { field: "vels", owner: 12265 },
+        AllowlistedField { field: "accels", owner: 12265 },
     ],
 };
 
