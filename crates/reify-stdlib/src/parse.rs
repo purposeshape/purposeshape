@@ -37,24 +37,16 @@ pub(crate) fn parse_length(args: &[Value]) -> Value {
 }
 
 /// `parse_length_r(s) -> Result<Length, String>`, registered as
-/// `EvalBuiltinId::ParseLengthR`. Builds the PRELUDE `Result<T,E>` shape of
-/// task #4035 verbatim. Declines a wrong arg shape with `Value::Undef` for
+/// `EvalBuiltinId::ParseLengthR`. Builds the PRELUDE `Result<T,E>` shape
+/// through [`Value::result_ok`] / [`Value::result_err`]. Declines a wrong arg shape with `Value::Undef` for
 /// the reason documented on [`parse_length`].
 pub(crate) fn parse_length_r(args: &[Value]) -> Value {
     let Some(s) = single_string_arg(args) else {
         return Value::Undef;
     };
     match parse_length_value(s) {
-        Ok(value) => Value::Enum {
-            type_name: "Result".to_string(),
-            variant: "Ok".to_string(),
-            payload: vec![("value".to_string(), value)],
-        },
-        Err(err) => Value::Enum {
-            type_name: "Result".to_string(),
-            variant: "Err".to_string(),
-            payload: vec![("error".to_string(), Value::String(err.reason(s)))],
-        },
+        Ok(value) => Value::result_ok(value),
+        Err(err) => Value::result_err(Value::String(err.reason(s))),
     }
 }
 

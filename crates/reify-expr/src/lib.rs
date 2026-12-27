@@ -3240,10 +3240,10 @@ fn eval_map_or(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) ->
 /// behaviour lives entirely here (same convention as the sibling combinators
 /// in `option_recovery.rs`).
 ///
-/// Payload rebuild constructs a fresh single-field `vec![("error", mapped)]`,
-/// mirroring `eval_ok_or`'s `Err` construction in `option_recovery.rs` — the
-/// `Err { error: E }` shape only ever carries that one field, so there is no
-/// other-fields case to preserve.
+/// The subject is read through [`Value::as_result`], and the mapped `Err` is
+/// rebuilt with [`Value::result_err`], as `eval_ok_or` in `option_recovery.rs`
+/// builds it: the `Err { error: E }` shape only ever carries that one field, so
+/// there is no other-fields case to preserve.
 ///
 /// Evaluation is LAZY: `f` (args[1]) is only evaluated in the `Err` arm,
 /// mirroring `eval_map_or`'s laziness convention (the Ok-case never evaluates
@@ -3260,52 +3260,17 @@ fn eval_map_err(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) -
     if ctx.pending_since(mark) {
         return Value::Undef;
     }
-    match subject {
+    match subject.as_result() {
         // Ok{..} -> the subject unchanged
-        Value::Enum {
-            ref type_name,
-            ref variant,
-            ..
-        } if type_name == "Result" && variant == "Ok" => subject,
+        Some(Ok(_)) => subject,
         // Err{error:e} -> apply f to the error payload, rebuild Err with the mapped value.
-        Value::Enum {
-            ref type_name,
-            ref variant,
-            ref payload,
-        } if type_name == "Result" && variant == "Err" => {
+        Some(Err(error)) => {
             let f = f.into_value(ctx);
-            // The compiler (variant_construct.rs) guarantees every `Err`
-            // payload carries exactly one field named "error" — surface a
-            // violation via debug_assert (a wiring bug, not a user-reachable
-            // state) while still degrading gracefully to `Undef` for the
-            // mapped-over value in release builds, matching the eval
-            // anti-cascade convention used elsewhere in this module (cf. the
-            // `PurposeReflectiveAggregation` arm above).
-            debug_assert!(
-                payload.iter().any(|(field, _)| field == "error"),
-                "Result::Err payload should carry a single \"error\" field \
-                 (compiler-guaranteed by variant_construct.rs); got {:?}",
-                payload
-            );
-            let error_val = payload
-                .iter()
-                .find(|(field, _)| field == "error")
-                .map(|(_, v)| v.clone())
-                .unwrap_or(Value::Undef);
-            let mapped = making::apply_at_site(call, &f, &[error_val], ctx);
-            // Fresh single-field payload, mirroring `eval_ok_or`'s Err
-            // construction — the `Err { error: E }` shape only ever carries
-            // that one field, so there is no other-fields case to preserve.
-            Value::Enum {
-                type_name: type_name.clone(),
-                variant: variant.clone(),
-                payload: vec![("error".to_string(), mapped)],
-            }
+            let mapped = making::apply_at_site(call, &f, std::slice::from_ref(error), ctx);
+            Value::result_err(mapped)
         }
-        // undef subject (Kleene INV-2) -> Undef
-        Value::Undef => Value::Undef,
-        // non-Result subject (type error) -> Undef
-        _ => Value::Undef,
+        // undef subject (Kleene INV-2), or a non-Result subject (type error) -> Undef
+        None => Value::Undef,
     }
 }
 
