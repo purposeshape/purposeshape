@@ -230,8 +230,18 @@ fn the_carried_example_solves_like_the_explicit_one() {
         "cylinder/plane (2) + cylinder/cylinder (1)"
     );
     assert_eq!(
-        (carried.spent, carried.free, carried.driving, carried.redundant),
-        (explicit.spent, explicit.free, explicit.driving, explicit.redundant)
+        (
+            carried.spent,
+            carried.free,
+            carried.driving,
+            carried.redundant
+        ),
+        (
+            explicit.spent,
+            explicit.free,
+            explicit.driving,
+            explicit.redundant
+        )
     );
 }
 

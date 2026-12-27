@@ -40,14 +40,14 @@ pub(super) enum CellOutcome {
 }
 
 /// Why a datum-trait operand's feature does not conform to its trait.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraitRefusal {
     pub trait_: DatumTrait,
     pub cause: TraitRefusalCause,
 }
 
 /// The typed cause of a [`TraitRefusal`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraitRefusalCause {
     /// The operand holds no realized geometry handle.
     NoRealizedFeature,
@@ -531,7 +531,10 @@ structure Bolt {
     fn a_datum_trait_cell_with_no_kernel_handle_is_refused() {
         assert_eq!(
             derive_one("roll", &values(None, z_axis_value())),
-            refused(DatumTrait::Cylindrical, TraitRefusalCause::NoRealizedFeature)
+            refused(
+                DatumTrait::Cylindrical,
+                TraitRefusalCause::NoRealizedFeature
+            )
         );
     }
 }

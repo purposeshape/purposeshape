@@ -34,8 +34,9 @@ use reify_constraints::relate_solve::{
 use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
+use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, DatumAttrs, InfeasibilityCertificate, JointKind,
+    CompiledExpr, CompiledExprKind, DatumAttrs, DatumTrait, InfeasibilityCertificate, JointKind,
     NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
@@ -793,6 +794,9 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// 1-based DECLARATION position — the diagnostic's only localiser, since which
 /// sub(s) such a member touches can't generally be read back out.
 ///
+/// A member over a datum-trait operand whose feature does not conform is coded
+/// [`DiagnosticCode::TypeNotConformingToTrait`] instead, and names that operand.
+///
 /// Only call this for a `Type::Relation` member (see [`build_relation_instances`]):
 /// a member the compiler already flagged as NOT `Type::Relation` gets an accurate
 /// diagnostic there (`crates/reify-compiler/src/entity.rs`'s
@@ -809,6 +813,13 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagnostic {
     let position = source + 1;
     let message = match miss {
+        RelationMiss::NonConformingOperand { operand, refusal } => {
+            return Diagnostic::error(format!(
+                "relate-block member {position} cannot be solved: {}.",
+                non_conforming_cause(&operand, &refusal)
+            ))
+            .with_code(DiagnosticCode::TypeNotConformingToTrait);
+        }
         RelationMiss::NotARelationCall => format!(
             "relate-block member {position} is not a direct call to a geometric \
              relation, so the relate-solve cannot verify it: every `relate {{}}` \
@@ -897,7 +908,7 @@ pub fn solve_relate_scope_within(
     let skip_diagnostics: Vec<Diagnostic> = built
         .skipped
         .iter()
-        .map(|&(source, miss)| unconsumable_relation_diagnostic(source, miss))
+        .map(|(source, miss)| unconsumable_relation_diagnostic(*source, miss.clone()))
         .collect();
 
     // η trace-to-ground (B6): any `at auto` sub with no path (over the relation
@@ -1255,6 +1266,9 @@ fn static_verdict(
                 "{}, so no residual form applies to it",
                 unadmitted_arity_cause(verb, argc)
             ));
+        }
+        Err(RelationMiss::NonConformingOperand { operand, refusal }) => {
+            return StaticVerdict::Unverifiable(non_conforming_cause(&operand, &refusal));
         }
     };
 
@@ -1645,8 +1659,17 @@ fn relation_instance(
         return Err(RelationMiss::of_unresolved_call(&function.name, argc));
     };
     let mut operands = Vec::new();
+    // The member each operand projects, aligned with `operands`; `None` for a
+    // scalar.
+    let mut members = Vec::new();
     for arg in args {
         if let Some(opref) = decode_operand(arg) {
+            if let Some(refusal) = realized.refusal(&opref.sub, &opref.member) {
+                return Err(RelationMiss::NonConformingOperand {
+                    operand: (opref.sub, opref.member),
+                    refusal: *refusal,
+                });
+            }
             let datum = realized
                 .get(&opref.sub, &opref.member)
                 .cloned()
@@ -1657,17 +1680,23 @@ fn relation_instance(
                 datum,
                 attrs,
             });
+            members.push(Some(opref.member));
         } else if let Some(scalar) = scalar_operand(arg) {
             operands.push(Operand {
                 sub: None,
                 datum: scalar,
                 attrs: None,
             });
+            members.push(None);
         }
         // An arg decoding as neither is silently absent from `operands` — a
         // per-operand gap distinct from the whole-member skip in
         // `build_relation_instances`, and not recorded in `skipped`
         // (deferred to #7496).
+    }
+    if kind == RelationKind::Tangent && argc == 2 {
+        let radii = carried_radius_operands(&operands, &members)?;
+        operands.extend(radii);
     }
     Ok(RelationInstance {
         kind,
@@ -1676,10 +1705,67 @@ fn relation_instance(
     })
 }
 
+/// The trailing radius operands a 2-operand `tangent` carries: each curved
+/// operand's kernel radius, in operand order, which makes it #5540's explicit
+/// form (docs/design/geometric-relations.md §7). A curved operand with no
+/// radius is a [`RelationMiss::NonConformingOperand`].
+fn carried_radius_operands(
+    operands: &[Operand],
+    members: &[Option<String>],
+) -> Result<Vec<Operand>, RelationMiss> {
+    let mut radii = Vec::new();
+    for (operand, member) in operands.iter().zip(members) {
+        let (Some(sub), Some(member)) = (&operand.sub, member) else {
+            continue;
+        };
+        let Some(trait_) = curved_trait(&operand.datum) else {
+            continue;
+        };
+        let Some(radius) = operand.attrs.and_then(|a| a.radius) else {
+            return Err(RelationMiss::NonConformingOperand {
+                operand: (sub.clone(), member.clone()),
+                refusal: TraitRefusal {
+                    trait_,
+                    cause: TraitRefusalCause::NoRadius,
+                },
+            });
+        };
+        radii.push(Operand {
+            sub: None,
+            datum: Value::length(radius),
+            attrs: None,
+        });
+    }
+    Ok(radii)
+}
+
+/// The datum trait whose projection `datum` is: a curved tangent operand's
+/// axis or centre, or `None` for a plane or any other value.
+fn curved_trait(datum: &Value) -> Option<DatumTrait> {
+    let member = match datum {
+        Value::Axis { .. } => FeatureDatumMember::Axis,
+        Value::Point(_) => FeatureDatumMember::Point,
+        _ => return None,
+    };
+    DatumTrait::ALL
+        .into_iter()
+        .find(|t| t.projection() == member)
+}
+
+/// `` `roller.roll` is declared `CylindricalFeature`, but its feature carries 0
+/// axis datums, not exactly one ``: the cause both relate seams name for a
+/// [`RelationMiss::NonConformingOperand`].
+fn non_conforming_cause((sub, member): &(String, String), refusal: &TraitRefusal) -> String {
+    format!(
+        "`{sub}.{member}` is declared `{}`, but its feature {refusal}",
+        refusal.trait_.name()
+    )
+}
+
 /// Why [`relation_instance`] built no [`RelationInstance`] for a relate member.
 /// Both relate seams name it: [`unconsumable_relation_diagnostic`] on the auto-ful
 /// arm and [`static_verdict`]'s arm 1 on the zero-auto arm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RelationMiss {
     /// Not a call naming a relation verb: a call to a user-defined
     /// `fn ... -> Relation` wrapper, an alias to a `let`-bound Relation, an
@@ -1689,6 +1775,13 @@ enum RelationMiss {
     /// Relation row does not admit, e.g. `concentric(a, b, 5mm)`. The compiler
     /// accepts such a call, so this is reachable from `.ri` source.
     UnadmittedArity { verb: RelationKind, argc: usize },
+    /// The datum-trait operand `operand` (`(sub, member)`) does not conform to
+    /// its trait: its feature was refused at realization, or a 2-operand
+    /// `tangent` found no radius on it to carry.
+    NonConformingOperand {
+        operand: (String, String),
+        refusal: TraitRefusal,
+    },
 }
 
 impl RelationMiss {
@@ -1788,7 +1881,9 @@ fn describe_demand(inst: &RelationInstance) -> String {
         RelationKind::Perpendicular => "perpendicular".to_string(),
         RelationKind::On => "incident".to_string(),
         // `tangent` is metric like distance/offset — its radii travel as trailing
-        // scalar operands (task 5540), so the phrase must name them. The bare word
+        // scalar operands, written explicitly (task 5540) or carried by a
+        // CylindricalFeature/SphericalFeature operand and appended by
+        // `carried_radius_operands` (task 5588), so the phrase must name them. The bare word
         // "tangent" told an author whose tangency could not be satisfied nothing at
         // all about WHAT separation was demanded. The centre-distance target the
         // residual actually drives is `|r1 + r2|`, so it is spelled out too: that is

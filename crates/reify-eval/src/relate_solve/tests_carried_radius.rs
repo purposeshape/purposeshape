@@ -18,12 +18,13 @@ use reify_ir::{DatumAttrs, DatumForm, DatumTrait, FaceSurfaceKind, Value};
 
 use super::test_fixtures::{axis_v, plane_v, point3v, relate_scope};
 use super::{
-    RealizedDatums, RelateScope, RelationMiss, StaticRelateFacts, TraitRefusal,
-    TraitRefusalCause, relation_instance, solve_relate_scope, unconsumable_relation_diagnostic,
-    verify_static_scope,
+    RealizedDatums, RelateScope, RelationMiss, StaticRelateFacts, TraitRefusal, TraitRefusalCause,
+    relation_instance, solve_relate_scope, unconsumable_relation_diagnostic, verify_static_scope,
 };
 
 const SOURCE: &str = r#"
+import std.geometry.traits
+
 structure Base {
     let top = rectangle(60mm, 60mm)
     let top_plane : Plane = top.plane
@@ -148,7 +149,13 @@ fn realized(entries: Vec<Entry>) -> RealizedDatums {
 /// Every `Rig` operand realized and conforming.
 fn conforming() -> Vec<Entry> {
     vec![
-        ("roller", "roll", roller_axis(), Some(cylinder(ROLLER_R)), None),
+        (
+            "roller",
+            "roll",
+            roller_axis(),
+            Some(cylinder(ROLLER_R)),
+            None,
+        ),
         ("idler", "post", idler_axis(), Some(cylinder(IDLER_R)), None),
         ("ball", "shell", ball_centre(), Some(sphere(BALL_R)), None),
         ("base", "top_plane", top_plane(), Some(plane()), None),
@@ -273,7 +280,11 @@ fn non_conforming(sub: &str, member: &str, refusal: TraitRefusal) -> RelationMis
 #[test]
 fn a_refused_operand_misses_naming_the_operand_and_its_trait() {
     let refusal = refused(TraitRefusalCause::NoUniqueDatum { candidates: 0 });
-    let realized = with("roller", "roll", ("roller", "roll", Value::Undef, None, Some(refusal)));
+    let realized = with(
+        "roller",
+        "roll",
+        ("roller", "roll", Value::Undef, None, Some(refusal)),
+    );
     let scope = rig();
     for member in [CARRIED_PLANE, CARRIED_PAIR, OVERRIDE_PLANE] {
         assert_eq!(
@@ -290,7 +301,11 @@ fn a_refused_operand_misses_naming_the_operand_and_its_trait() {
 #[test]
 fn a_carried_tangent_whose_operand_has_no_radius_misses_with_no_radius() {
     let scope = rig();
-    let roller_bare = with("roller", "roll", ("roller", "roll", roller_axis(), None, None));
+    let roller_bare = with(
+        "roller",
+        "roll",
+        ("roller", "roll", roller_axis(), None, None),
+    );
     assert_eq!(
         relation_instance(&scope.relations[CARRIED_PLANE], &roller_bare).err(),
         Some(non_conforming(
@@ -307,7 +322,9 @@ fn a_carried_tangent_whose_operand_has_no_radius_misses_with_no_radius() {
             "idler",
             "post",
             idler_axis(),
-            Some(DatumAttrs::of(DatumForm::Surface(FaceSurfaceKind::Cylinder))),
+            Some(DatumAttrs::of(DatumForm::Surface(
+                FaceSurfaceKind::Cylinder,
+            ))),
             None,
         ),
     );
@@ -326,8 +343,7 @@ fn a_carried_tangent_whose_operand_has_no_radius_misses_with_no_radius() {
 #[test]
 fn a_non_conforming_operand_renders_a_coded_error() {
     let refusal = refused(TraitRefusalCause::NoUniqueDatum { candidates: 0 });
-    let diagnostic =
-        unconsumable_relation_diagnostic(0, non_conforming("roller", "roll", refusal));
+    let diagnostic = unconsumable_relation_diagnostic(0, non_conforming("roller", "roll", refusal));
     assert_eq!(diagnostic.severity, Severity::Error, "{diagnostic:?}");
     assert_eq!(
         diagnostic.code,
@@ -355,7 +371,11 @@ fn the_solve_reports_a_refused_operand_and_consumes_none_of_its_relations() {
     let refusal = refused(TraitRefusalCause::WrongForm(Some(DatumForm::Surface(
         FaceSurfaceKind::Cone,
     ))));
-    let realized = with("roller", "roll", ("roller", "roll", Value::Undef, None, Some(refusal)));
+    let realized = with(
+        "roller",
+        "roll",
+        ("roller", "roll", Value::Undef, None, Some(refusal)),
+    );
     let solution = solve_relate_scope(&rig(), &realized);
 
     let refused: Vec<_> = solution
@@ -412,7 +432,10 @@ fn the_static_arm_counts_a_refused_operand_unverifiable() {
         .map(|d| d.message.as_str())
         .collect();
     let [message] = unverifiable.as_slice() else {
-        panic!("one unverifiable diagnostic, got {:?}", solution.diagnostics);
+        panic!(
+            "one unverifiable diagnostic, got {:?}",
+            solution.diagnostics
+        );
     };
     for needle in [
         "`roller.roll`".to_string(),

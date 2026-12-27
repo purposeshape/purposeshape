@@ -8,6 +8,8 @@
 // header gives: without them the solve is degenerate at the identity witness.
 // Spent 3, residual 3. A build fixture, not a test.
 
+import std.geometry.traits
+
 structure Base {
     // The base plate slab and its top face as a planar mate datum.
     let body = box(60mm, 60mm, 5mm)
