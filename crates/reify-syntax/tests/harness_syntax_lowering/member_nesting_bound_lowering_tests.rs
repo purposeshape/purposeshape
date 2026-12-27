@@ -8,8 +8,8 @@
 //! reach a chosen depth, then end in one more child scope of a chosen kind.
 
 use reify_ast::{
-    Declaration, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule, find_named_member_span,
-    walk_all_member_bodies,
+    Declaration, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule, SubDecl,
+    find_named_member_span, walk_all_member_bodies,
 };
 use reify_core::ModulePath;
 
@@ -178,6 +178,57 @@ fn every_child_scope_kind_beyond_the_bound_is_one_parse_error() {
         assert!(
             !contains_leaf(structure_members(&module)),
             "{}: the member beyond the bound must be absent from the AST",
+            kind.name
+        );
+    }
+}
+
+/// The sub named `leaf` anywhere under `members`, through every child scope a
+/// member opens.
+fn find_leaf_sub(members: &[MemberDecl]) -> Option<&SubDecl> {
+    members.iter().find_map(|m| match m {
+        MemberDecl::Sub(s) if s.name == "leaf" => Some(s),
+        _ => m.child_scopes().find_map(find_leaf_sub),
+    })
+}
+
+/// A sub whose braces hold only param assignments. The assignments are the
+/// sub's overrides, not members, so they open no member one level deeper.
+const ASSIGNMENT_ONLY_SUBS: &[ScopeKind] = &[
+    ScopeKind {
+        name: "sub specialization body",
+        container: "sub leaf : Foo { t = 5mm }",
+    },
+    ScopeKind {
+        name: "keyed entry body",
+        container: "sub leaf : Keyed<Foo> { \"a\" => { t = 5mm } }",
+    },
+    ScopeKind {
+        name: "derived sub body",
+        container: "sub leaf = mirror of proto across plane_yz { t = 55mm }",
+    },
+];
+
+#[test]
+fn an_assignment_only_sub_body_at_the_bound_parses_and_keeps_its_override() {
+    for kind in ASSIGNMENT_ONLY_SUBS {
+        // The sub sits at depth exactly MAX, so a member of its braces would sit
+        // beyond the bound; an assignment is not one.
+        let module = parse_structure(&guarded(MAX_MEMBER_NESTING_DEPTH, kind.container));
+        assert!(
+            module.errors.is_empty(),
+            "{}: a sub at depth exactly {MAX_MEMBER_NESTING_DEPTH} whose braces hold only an \
+             assignment must parse cleanly, got {:?}",
+            kind.name,
+            module.errors
+        );
+        let sub = find_leaf_sub(structure_members(&module))
+            .unwrap_or_else(|| panic!("{}: the sub must be in the AST", kind.name));
+        let assigned: Vec<String> = sub.assignment_names().map(ToString::to_string).collect();
+        assert_eq!(
+            assigned,
+            ["t"],
+            "{}: the sub must keep its override",
             kind.name
         );
     }

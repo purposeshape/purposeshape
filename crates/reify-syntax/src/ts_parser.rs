@@ -474,7 +474,12 @@ enum Guard {
 
 /// What a top-level declaration does with the annotations and `#cfg` pragmas before it.
 enum PendingAnnotations {
+    /// The annotations attach; each `#cfg` is recorded as one no import follows.
     Attach,
+    /// The annotations attach, and the `#cfg` pragmas fill the declaration's [`cfg_slot`].
+    /// They belong to it even when its lowering is refused, so none is recorded as
+    /// unattached.
+    AttachWithCfg,
     /// Each pending attachment is reported: `… on <target> is not supported; <reason>`.
     Reject {
         target: &'static str,
@@ -501,7 +506,7 @@ static DECLARATION_LOWERERS: &[DeclarationLowerer] = &[
                          annotations: PendingAnnotations::Attach,
                          lower: |s, n| s.lower_occurrence(n).map(Declaration::Occurrence) },
     DeclarationLowerer { kind: "import_declaration", guard: Guard::Leaf("import"),
-                         annotations: PendingAnnotations::Attach,
+                         annotations: PendingAnnotations::AttachWithCfg,
                          lower: |s, n| s.lower_import(n).map(Declaration::Import) },
     DeclarationLowerer { kind: "enum_declaration", guard: Guard::Leaf("enum declaration"),
                          annotations: PendingAnnotations::Attach,
@@ -597,6 +602,27 @@ fn annotation_slot(decl: &mut Declaration) -> Option<&mut Vec<Annotation>> {
         Declaration::TypeAlias(d) => Some(&mut d.annotations),
         Declaration::Joint(d) => Some(&mut d.annotations),
         Declaration::Default(_) | Declaration::Module(_) => None,
+    }
+}
+
+/// The `#cfg` slot of a top-level declaration, or `None` when it carries none. Every
+/// [`PendingAnnotations::AttachWithCfg`] row lowers to a declaration that has one.
+fn cfg_slot(decl: &mut Declaration) -> Option<&mut Vec<Pragma>> {
+    match decl {
+        Declaration::Import(d) => Some(&mut d.cfg_predicates),
+        Declaration::Structure(_)
+        | Declaration::Occurrence(_)
+        | Declaration::Enum(_)
+        | Declaration::Function(_)
+        | Declaration::Trait(_)
+        | Declaration::Field(_)
+        | Declaration::Purpose(_)
+        | Declaration::Constraint(_)
+        | Declaration::Unit(_)
+        | Declaration::TypeAlias(_)
+        | Declaration::Joint(_)
+        | Declaration::Default(_)
+        | Declaration::Module(_) => None,
     }
 }
 
@@ -710,10 +736,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Lower one top-level declaration through its [`DECLARATION_LOWERERS`] row, draining
-    /// `pending` into it.
-    ///
-    /// The pending `#cfg` pragmas belong to an import row even when its lowering is
-    /// refused; a reject row reports them; any other row leaves them unattached.
+    /// `pending` into it as the row's [`PendingAnnotations`] says.
     fn lower_declaration(
         &mut self,
         child: tree_sitter::Node,
@@ -722,8 +745,7 @@ impl<'a> Lowering<'a> {
     ) {
         let annotations = std::mem::take(&mut pending.annotations);
         let mut cfg = std::mem::take(&mut pending.cfg);
-        let is_import = row.kind == "import_declaration";
-        if !is_import && matches!(row.annotations, PendingAnnotations::Attach) {
+        if let PendingAnnotations::Attach = row.annotations {
             self.unattach_cfg(&mut cfg);
         }
         if let PendingAnnotations::Reject { target, reason } = row.annotations {
@@ -753,13 +775,21 @@ impl<'a> Lowering<'a> {
         let Some(mut decl) = lowered else {
             return;
         };
-        if let PendingAnnotations::Attach = row.annotations
+        if let PendingAnnotations::Attach | PendingAnnotations::AttachWithCfg = row.annotations
             && let Some(slot) = annotation_slot(&mut decl)
         {
             *slot = annotations;
         }
-        if let Declaration::Import(import) = &mut decl {
-            import.cfg_predicates = cfg;
+        if let PendingAnnotations::AttachWithCfg = row.annotations {
+            let slot = cfg_slot(&mut decl);
+            debug_assert!(
+                slot.is_some(),
+                "a `{}` row takes `#cfg` pragmas, so its declaration has a cfg slot",
+                row.kind
+            );
+            if let Some(slot) = slot {
+                *slot = cfg;
+            }
         }
         self.declarations.push(decl);
     }
@@ -2490,21 +2520,22 @@ impl<'a> Lowering<'a> {
     /// not body members) and pragmas. An `ERROR` clears it, since the `ERROR` already fails
     /// the module, and a refused member takes its annotations with it.
     ///
-    /// A non-empty body whose members would sit deeper than [`MAX_MEMBER_NESTING_DEPTH`]
-    /// is refused whole: [`Self::refuse_too_deep`].
+    /// A body holding a member that would sit deeper than [`MAX_MEMBER_NESTING_DEPTH`] is
+    /// refused whole, its caller-owned items included: [`Self::refuse_too_deep`]. Its
+    /// caller-owned items, pragmas and annotations are not members, so a body holding only
+    /// those is lowered at any depth.
     fn lower_member_list<'t>(
         &mut self,
         body: MemberBody<'t>,
         spec: &MemberListSpec,
     ) -> MemberList<'t> {
         let mut list = MemberList::default();
-        let too_deep = body
+        let members = body
             .members()
             .iter()
-            .map(|member| self.span(*member))
-            .reduce(SourceSpan::merge)
-            .is_some_and(|body_span| self.refuse_too_deep(self.member_depth, body_span));
-        if too_deep {
+            .filter_map(|&item| spec.member_of(item))
+            .filter(|child| spec.members.contains(&child.kind()));
+        if self.refuse_too_deep(members) {
             return list;
         }
         let mut pending_annotations: Vec<Annotation> = Vec::new();
@@ -2561,13 +2592,24 @@ impl<'a> Lowering<'a> {
         list
     }
 
-    /// Whether members at reify-ast walker depth `depth` are deeper than
-    /// [`MAX_MEMBER_NESTING_DEPTH`]; if so, reports it once at `span`. The parser refuses
-    /// such members, so every walker over the AST can assert the bound.
-    fn refuse_too_deep(&self, depth: usize, span: SourceSpan) -> bool {
-        if depth <= MAX_MEMBER_NESTING_DEPTH {
+    /// Whether `members`, lowered at the current `member_depth`, would sit deeper than
+    /// [`MAX_MEMBER_NESTING_DEPTH`] in reify-ast's walkers; if so, reports it once over their
+    /// merged span. No member, no refusal; and within the bound `members` is not read. The
+    /// parser refuses such members, so every walker over the AST can assert the bound.
+    fn refuse_too_deep<'t>(
+        &self,
+        members: impl IntoIterator<Item = tree_sitter::Node<'t>>,
+    ) -> bool {
+        if self.member_depth <= MAX_MEMBER_NESTING_DEPTH {
             return false;
         }
+        let Some(span) = members
+            .into_iter()
+            .map(|member| self.span(member))
+            .reduce(SourceSpan::merge)
+        else {
+            return false;
+        };
         self.errors.push_error(
             format!(
                 "member nesting deeper than {MAX_MEMBER_NESTING_DEPTH} levels is not supported"
@@ -3071,11 +3113,9 @@ impl<'a> Lowering<'a> {
                 (None, entries)
             }
             Some(body_node) => {
-                // specialization_body: `{ repeat(param_assignment | _member) }`
-                // γ = task 3806: each param_assignment becomes a (name, value_expr, guard)
-                // entry of `spec_param_overrides` (PRD §4.2). Both auto and non-auto
-                // values are captured so the AST is complete; the compiler acts only
-                // on ExprKind::Auto entries this task (ε handles non-auto resolution).
+                // specialization_body: `{ repeat(param_assignment | _member) }`. Each
+                // param_assignment becomes one SubParamOverride (name, value, guard) of
+                // `spec_param_overrides` (PRD §4.2), auto or not.
                 let MemberList {
                     members,
                     caller_owned: assignments,
@@ -4422,12 +4462,12 @@ impl<'a> Lowering<'a> {
         // group is lowered inside `lower_member`, so `member_depth` is already its arms'.
         let mut cursor = node.walk();
         let children: Vec<_> = node.children(&mut cursor).collect();
-        let too_deep = children
-            .iter()
-            .filter(|child| child.kind() == "match_arm_decl_arm")
-            .map(|arm| self.span(*arm))
-            .reduce(SourceSpan::merge)
-            .is_some_and(|arms_span| self.refuse_too_deep(self.member_depth, arms_span));
+        let too_deep = self.refuse_too_deep(
+            children
+                .iter()
+                .copied()
+                .filter(|child| child.kind() == "match_arm_decl_arm"),
+        );
         let children = if too_deep { Vec::new() } else { children };
 
         let mut arms = Vec::new();
