@@ -93,7 +93,7 @@ fn flexure_compliance_get(args: &[Value]) -> Value {
 /// `1.0` sentinel whenever the material carries no yield datum.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by flexures' flexure_compliance_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by flexures' flexure_compliance_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const FLEXURE_COMPLIANCE_FLEXURE_COMPLIANCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "flexure_compliance",
     structure: "FlexureCompliance",

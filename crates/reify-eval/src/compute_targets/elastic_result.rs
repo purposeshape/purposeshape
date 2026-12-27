@@ -153,7 +153,7 @@ pub(crate) fn build_elastic_result(parts: &ElasticResultParts) -> Value {
 /// non-adaptive or declined solve, which #8266 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "solver::elastic_static",
     structure: "ElasticResult",
@@ -187,7 +187,7 @@ pub(crate) const SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS: FieldDisposi
 /// `stress` field, `top` and `bottom` the MITC3+ layer stresses.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "solver::elastic_static",
     structure: "ShellStress",
@@ -209,7 +209,7 @@ pub(crate) const SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS: FieldDispositi
 /// (#7884), and `convergence_status` the success-asserting default (#8266).
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "solver::buckling",
     structure: "ElasticResult",

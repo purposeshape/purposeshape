@@ -287,7 +287,7 @@ fn build_result(solve: &FormFindSolve) -> Value {
 /// stresses fails the kernel's count check), so the empty list is the answer.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const SOLVER_FORM_FIND_FORM_FIND_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "solver::form_find",
     structure: "FormFindResult",
@@ -571,7 +571,7 @@ fn build_result_free(
 /// and the line-only kernel ran.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const SOLVER_FORM_FIND_FREE_FORM_FIND_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "solver::form_find_free",
     structure: "FormFindResult",

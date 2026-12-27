@@ -282,7 +282,7 @@ fn transverse_iso_material(c: TransverseIsoConstants, frame: &Value) -> Value {
 /// [`empty_provenance`] instance, a present-but-empty citation #12123 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_TRANSVERSE_ISOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r_fast",
     structure: "TransverseIsotropicMaterial",
@@ -343,7 +343,7 @@ pub(crate) fn orthotropic_material(c: OrthotropicConstants, frame: &Value) -> Va
 /// [`empty_provenance`] instance, which #12123 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_ORTHOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r_fast",
     structure: "OrthotropicMaterial",
@@ -381,7 +381,7 @@ pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_ORTHOTROPIC_MATERIAL_DISPOSITION
 /// blank [`empty_provenance`] instance, which #12123 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R0_ORTHOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r0",
     structure: "OrthotropicMaterial",
@@ -426,7 +426,7 @@ fn anisotropic_material(law: Value, frame: &Value) -> Value {
 /// input-conditional honest `Undef` that `populated` admits.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_ANISOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r_fast",
     structure: "AnisotropicMaterial",
@@ -444,7 +444,7 @@ pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_ANISOTROPIC_MATERIAL_DISPOSITION
 /// [`material_frame_value`]'s non-rotation arm.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R0_ANISOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r0",
     structure: "AnisotropicMaterial",
@@ -508,7 +508,7 @@ fn empty_provenance() -> Value {
 /// a blank citation standing where a real one belongs, which #12123 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r_fast",
     structure: "MaterialPropertyProvenance",
@@ -526,7 +526,7 @@ pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_MATERIAL_PROPERTY_PROVENANCE_DIS
 /// property of its orthotropic law: all three fields `""`, which #12123 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
 pub(crate) const FDM_AS_PRINTED_MATERIAL_R0_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "fdm::as_printed_material_r0",
     structure: "MaterialPropertyProvenance",

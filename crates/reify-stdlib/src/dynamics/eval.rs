@@ -255,7 +255,7 @@ fn trajectory_sample(t: f64, q: f64, v: f64, a: f64) -> Value {
 /// so the echo is a type-axis mismatch, not a fake value.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's ramp_profile_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's ramp_profile_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const RAMP_PROFILE_LOWER_MOTION_TRAJECTORY_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "ramp_profile_lower",
     structure: "MotionTrajectory",
@@ -273,7 +273,7 @@ pub(crate) const RAMP_PROFILE_LOWER_MOTION_TRAJECTORY_DISPOSITIONS: FieldDisposi
 /// velocity and acceleration are the computed values.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's ramp_profile_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's ramp_profile_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const RAMP_PROFILE_LOWER_TRAJECTORY_SAMPLE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "ramp_profile_lower",
     structure: "TrajectorySample",
@@ -1024,7 +1024,7 @@ fn make_joint_force(joint_id: i64, value: Value) -> Value {
 /// from the solved τ.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_JOINT_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "JointForce",
@@ -1041,7 +1041,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_JOINT_FORCE_DISPOSITIONS: FieldDispositi
 /// `magnitude` is the solved value.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_SCALAR_TORQUE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "ScalarTorque",
@@ -1057,7 +1057,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_SCALAR_TORQUE_DISPOSITIONS: FieldDisposi
 /// `magnitude` is the solved value.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_SCALAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "ScalarForce",
@@ -1073,7 +1073,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_SCALAR_FORCE_DISPOSITIONS: FieldDisposit
 /// `inverse_dynamics_lower`.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_CYL_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "CylForce",
@@ -1089,7 +1089,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_CYL_FORCE_DISPOSITIONS: FieldDisposition
 /// `inverse_dynamics_lower`.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_PLANAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "PlanarForce",
@@ -1105,7 +1105,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_PLANAR_FORCE_DISPOSITIONS: FieldDisposit
 /// `inverse_dynamics_lower`.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_SPHERE_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "SphereForce",
@@ -1121,7 +1121,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_SPHERE_FORCE_DISPOSITIONS: FieldDisposit
 /// structure declares no field, so the partition is empty.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_LOWER_ZERO_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_lower",
     structure: "ZeroForce",
@@ -1137,7 +1137,7 @@ pub(crate) const INVERSE_DYNAMICS_LOWER_ZERO_FORCE_DISPOSITIONS: FieldDispositio
 /// `value` the kind-specific `JointForceValue` reshaped from the solved τ.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_JOINT_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "JointForce",
@@ -1156,7 +1156,7 @@ pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_JOINT_FORCE_DISPOSITIONS: Fi
 /// term −k·(q − neutral): a finite but incomplete value, which #12266 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_TORQUE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "ScalarTorque",
@@ -1174,7 +1174,7 @@ pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_TORQUE_DISPOSITIONS: 
 /// term −k·(q − neutral): a finite but incomplete value, which #12266 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "ScalarForce",
@@ -1190,7 +1190,7 @@ pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_FORCE_DISPOSITIONS: F
 /// `inverse_dynamics_at_snapshot_lower`.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_CYL_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "CylForce",
@@ -1206,7 +1206,7 @@ pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_CYL_FORCE_DISPOSITIONS: Fiel
 /// `inverse_dynamics_at_snapshot_lower`.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_PLANAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "PlanarForce",
@@ -1222,7 +1222,7 @@ pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_PLANAR_FORCE_DISPOSITIONS: F
 /// `inverse_dynamics_at_snapshot_lower`.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SPHERE_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "SphereForce",
@@ -1239,7 +1239,7 @@ pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SPHERE_FORCE_DISPOSITIONS: F
 /// the partition is empty.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_ZERO_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "inverse_dynamics_at_snapshot_lower",
     structure: "ZeroForce",

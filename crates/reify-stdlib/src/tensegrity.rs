@@ -73,7 +73,7 @@ fn build_wire(kind: &str, from: usize, to: usize, p_from: &[Value; 3], p_to: &[V
 /// decoded topology.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by tensegrity's tensegrity_wire_and_surface_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by tensegrity's tensegrity_wire_and_surface_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const TENSEGRITY_WIRES_TENSEGRITY_WIRE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "tensegrity_wires",
     structure: "TensegrityWire",
@@ -168,7 +168,7 @@ fn build_surface(
 /// kind, not a placeholder.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by tensegrity's tensegrity_wire_and_surface_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by tensegrity's tensegrity_wire_and_surface_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate
 pub(crate) const TENSEGRITY_SURFACES_TENSEGRITY_SURFACE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "tensegrity_surfaces",
     structure: "TensegritySurface",

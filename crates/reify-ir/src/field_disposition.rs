@@ -74,7 +74,7 @@ impl FieldDispositionDeclaration {
     /// C1′ invariant 1: populated, degraded and allowlisted are disjoint and
     /// their union equals `declared_fields`; and every degraded reason keeps
     /// the form in which a textual reader sees those same sets.
-    // G-allow: consumed by each declaration's partition test via reify-test-support's result_parity::disposition_partition, and by the PVAC gate's redundant check (#7102)
+    // G-allow: gate-only check of C1′ invariant 1 over const data, so its consumer is test-time by design: each declaration's partition test via reify-test-support's result_parity::disposition_partition. PVAC reads declarations as source text and re-derives the same rule in crates/reify-audit/src/pvac.rs (Partition); change both together
     pub fn check_partition(
         &self,
         declared_fields: &[&str],
@@ -159,7 +159,7 @@ pub struct StaleUndeclaredWrite {
 impl UndeclaredWrite {
     /// `Ok` while `declared_fields`, the structure's declared field set, does
     /// not name this entry's field.
-    // G-allow: consumed by reify-test-support's result_parity::key_set_parity (the staleness check over the undeclared-write registry entries its caller passes) and by the PVAC gate's redundant check (#7102)
+    // G-allow: gate-only staleness check over const data, so its consumer is test-time by design: reify-test-support's result_parity::key_set_parity, over the undeclared-write registry entries its caller passes. PVAC reads registry entries as source text and re-derives the same rule in crates/reify-audit/src/pvac.rs (check_undeclared_write); change both together
     pub fn check_undeclared(&self, declared_fields: &[&str]) -> Result<(), StaleUndeclaredWrite> {
         if declared_fields.contains(&self.field) {
             Err(StaleUndeclaredWrite { entry: *self })

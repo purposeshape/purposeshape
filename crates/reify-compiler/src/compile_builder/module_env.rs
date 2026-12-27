@@ -615,7 +615,7 @@ impl<'a> ModuleEnv<'a> {
     }
 
     /// What each type name of the module binds.
-    // G-allow: the consumers are the compile scope (#11488) and the new core's ModuleContext (#11206); type_names_match_the_compiles_resolution_names pins it to the compile's own name sets
+    // G-allow: the consumers are alias-body resolution under the alias's module's type names (#11492) and the new core's ModuleContext (#11206); type_names_match_the_compiles_resolution_names pins it to the compile's own name sets
     pub fn type_names(&self) -> &TypeNames {
         self.type_names.get_or_init(|| self.build_type_names())
     }
