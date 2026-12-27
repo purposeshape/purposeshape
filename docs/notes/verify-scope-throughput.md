@@ -47,8 +47,8 @@ below and replacing the counts; then re-run the test to confirm it passes.
 | shape | all | branch |
 |-------|-----|--------|
 | docs-only  | 28 |  0 |
-| reify-doc  | 28 | 25 |
-| reify-eval | 28 | 25 |
+| reify-doc  | 28 | 26 |
+| reify-eval | 28 | 26 |
 | gui-only   | 28 |  3 |
 <!-- THROUGHPUT-COUNTS:END -->
 
@@ -347,6 +347,18 @@ stays 3, because neither has a test region. Re-measured with
 `tests/infra/test_verify_throughput.sh`, whose failing run reported exactly
 `note(22) == live(28)` for the four `scope=all` cells and `note(22) == live(25)`
 for the two shape (b)/(c) `scope=branch` cells, and nothing else._
+
+_Counts bumped 2026-12-27 (task 13055): `scripts/reify_verify/selection.py`
+selects `tests/infra/test_reify_audit_pdrop.sh` as a selective-infra leaf under
+`scope=branch` whenever the merge-base diff touches a PDROP input. One such input
+is a production `.rs` under `crates/<crate>/src/` outside reify-audit and the
+test paths (`declaration_scope.rs::in_scope`). Shapes (b) and (c) change
+`crates/<c>/src/lib.rs`, which is one, so their `scope=branch` cells move
+25 → 26. `scope=all` is unchanged (the selector is branch-only; run_all.sh owns
+the file there), and so are docs-only (0) and gui-only (3), which touch no PDROP
+input. Re-measured with `tests/infra/test_verify_throughput.sh`, whose failing
+run reported exactly `note(25) == live(26)` for those two cells and nothing
+else._
 
 ## Heavy-Work Narrowed Markers
 
