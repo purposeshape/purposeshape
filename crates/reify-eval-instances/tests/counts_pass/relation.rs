@@ -66,7 +66,7 @@ impl Reach {
         };
         affectors.unknowns.iter().any(|unknown| {
             let listed = place_in(&unknown.typed())
-                .filter(|(holder, _)| *holder == 0)
+                .filter(|(holder_len, _)| *holder_len == 0)
                 .and_then(|(_, matches)| relation.places.iter().find(|held| matches(&held.place)));
             listed.is_none_or(|held| {
                 held.affected_by
@@ -389,8 +389,9 @@ type PlaceMatch = Box<dyn Fn(&Place) -> bool>;
 /// places it is, as [`place_in`] reads its steps.
 fn place_holder(place: &InstancePath) -> Option<(InstancePath, PlaceMatch)> {
     let steps = place.steps();
-    let (len, matches) = place_in(steps)?;
-    let holder = InstancePath::from_steps(place.root().clone(), steps[..len].to_vec()).ok()?;
+    let (holder_len, matches) = place_in(steps)?;
+    let holder =
+        InstancePath::from_steps(place.root().clone(), steps[..holder_len].to_vec()).ok()?;
     Some((holder, matches))
 }
 
@@ -445,4 +446,134 @@ fn place_in(steps: &[PathStep]) -> Option<(usize, PlaceMatch)> {
         },
         _ => None,
     }
+}
+
+/// `Reach::moves_an_answer` in each case of `part_reach`'s
+/// `PartReach::moves_an_answer`, on relations read from a host and then
+/// edited, for no design's relation has a term read an unknown whose place
+/// it does not list. A term reading Beam's own `k` is used through `k`'s
+/// answer by a reach moving `len` while `k`'s listed place names `len`, and
+/// not once that place names no input. Where it cannot tell, it counts: a
+/// term reading `k` whose place the relation does not list, or reading
+/// `a.k`, an unknown held one instance deeper, whatever `k`'s own place
+/// names. A reach moving no input, the owner's, never uses a term so; a
+/// whole reach always does.
+#[test]
+fn a_term_is_used_through_an_answer_a_moved_input_can_affect_or_where_it_cannot_tell() {
+    use crate::program::{Program, path};
+    let name = |text: &str| PathName::new(text).unwrap_or_else(|error| panic!("{error:?}"));
+    let program = Program::new(
+        "structure def Beam { param len : Length   param k : Length = auto   \
+         constraint k >= 0mm   constraint k >= len - 40mm   constraint k <= len   minimize k }\n\
+         structure def Probe { param x : Length }\n\
+         structure def Asm { sub a : Beam { len = 30mm }   sub c : Probe { x = self.a.k } }",
+        "Asm",
+    );
+    let (host, loaded) = program
+        .loaded()
+        .unwrap_or_else(|why| panic!("the source loads: {why}"));
+    let mut relations = Relations::read(host, loaded, path("Asm"));
+    let beam = relations
+        .relation_at(&path("Asm.a"))
+        .cloned()
+        .unwrap_or_else(|| panic!("Beam's problem is read: {:?}", relations.unread));
+    let owner = relations
+        .owner_relation()
+        .unwrap_or_else(|| panic!("the owner's problem is read: {:?}", relations.unread));
+
+    let reads_k = beam.objectives[0].terms[0].affected_by.clone();
+    assert_eq!(
+        reads_k
+            .unknowns
+            .iter()
+            .map(UnknownName::typed)
+            .collect::<Vec<_>>(),
+        [vec![PathStep::Member(name("k"))]],
+        "Beam's term reads its own `k`"
+    );
+    let moving_len = Reach::Moving {
+        unknowns: Vec::new(),
+        inputs: beam
+            .inputs
+            .iter()
+            .map(|given| given.input.clone())
+            .collect(),
+    };
+    assert_eq!(
+        moving_len,
+        Reach::Moving {
+            unknowns: Vec::new(),
+            inputs: vec![Input::Parameter(name("len"))],
+        },
+        "Beam is given `len`"
+    );
+    let k_place = Place::Member(name("k"));
+    assert!(
+        beam.places.iter().any(|held| held.place == k_place
+            && held
+                .affected_by
+                .inputs
+                .contains(&Input::Parameter(name("len")))),
+        "`k`'s listed place names `len`, which `k`'s solve is given: {:?}",
+        beam.places
+    );
+    let reads_a_k = Affectors {
+        unknowns: owner
+            .arguments
+            .iter()
+            .flat_map(|argument| &argument.below)
+            .flat_map(|below| below.unknowns.iter().cloned())
+            .collect(),
+        inputs: Vec::new(),
+    };
+    assert_eq!(
+        reads_a_k
+            .unknowns
+            .iter()
+            .map(UnknownName::typed)
+            .collect::<Vec<_>>(),
+        [vec![
+            PathStep::Member(name("a")),
+            PathStep::Member(name("k"))
+        ]],
+        "the owner's argument for `c.x` reads `a.k`, held one instance deeper"
+    );
+
+    let mut affected_by_nothing = beam.clone();
+    for held in &mut affected_by_nothing.places {
+        if held.place == k_place {
+            held.affected_by.inputs.clear();
+        }
+    }
+    let mut unlisted = beam.clone();
+    unlisted.places.retain(|held| held.place != k_place);
+
+    assert!(
+        moving_len.moves_an_answer(&beam, &reads_k),
+        "`k`'s listed place names `len`: the term is used"
+    );
+    assert!(
+        !moving_len.moves_an_answer(&affected_by_nothing, &reads_k),
+        "`k`'s listed place names no input moved: the term is not used"
+    );
+    assert!(
+        moving_len.moves_an_answer(&unlisted, &reads_k),
+        "`k`'s place is not listed: where it cannot tell, it counts"
+    );
+    assert!(
+        moving_len.moves_an_answer(&affected_by_nothing, &reads_a_k),
+        "`a.k` is held deeper, and `k`'s own place is not its: where it cannot tell, it counts"
+    );
+    let moving_no_input = Reach::Moving {
+        unknowns: reads_k.unknowns.clone(),
+        inputs: Vec::new(),
+    };
+    assert!(
+        !moving_no_input.moves_an_answer(&unlisted, &reads_k),
+        "a reach moving no input moves no answer, even where the relation cannot tell"
+    );
+    assert!(
+        Reach::Whole.moves_an_answer(&affected_by_nothing, &reads_k),
+        "a whole reach moves every answer"
+    );
 }
