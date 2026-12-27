@@ -140,7 +140,7 @@ fn recorded<'d>(
             direct,
             &order,
         ),
-        guards: guards_record(closures, frame, &definition.members, &[], &order),
+        guards: guards_record(closures, frame, &definition.members, [], &order),
         arguments: argument_reads(direct, definition, &order),
         places: places(closures, frame, &definition.members, &order, &claims),
         instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
@@ -200,7 +200,16 @@ fn recorded<'d>(
                     direct,
                     &sources,
                 ),
-                guards: guards_record(closures, frame, table, written.arguments, &sources),
+                guards: guards_record(
+                    closures,
+                    frame,
+                    table,
+                    written
+                        .arguments
+                        .iter()
+                        .chain(written.path_arguments.iter().map(|path| &path.argument)),
+                    &sources,
+                ),
                 arguments: Vec::new(),
                 places: places(closures, frame, table, &sources, &[]),
                 instances_below: Vec::new(),
@@ -342,12 +351,13 @@ fn objectives_record<'d>(
 }
 
 /// Each guard of `table`, standing in `frame`, and of the braces
-/// arguments `arguments` written with it, by ascending number.
+/// arguments `arguments` written with it, by name or by path, by ascending
+/// number.
 fn guards_record<'d>(
     closures: &AffectClosures<'d>,
     frame: Frame<'d>,
     table: &'d MemberTable,
-    arguments: &[Argument],
+    arguments: impl IntoIterator<Item = &'d Argument>,
     order: &[Source],
 ) -> Vec<GuardAffects> {
     let mut found: Vec<(u64, Sources)> = Vec::new();
@@ -366,7 +376,7 @@ fn guards_record<'d>(
     };
     walk(table, &mut Vec::new(), &mut |member, _| add(member.guard));
     for argument in arguments
-        .iter()
+        .into_iter()
         .filter(|argument| argument.written == ArgumentScope::Braces)
     {
         add(argument.guard);

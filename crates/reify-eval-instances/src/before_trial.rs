@@ -69,35 +69,6 @@ impl ReadFailed {
         }
     }
 
-    /// The read of what `input` gives failed, where a solve reads it before
-    /// its first trial ([`given_reads`]): a parameter's argument at the
-    /// parameter's cell, a value handed on by path at the instance's cell of
-    /// it, `/handed[p]`, and a name of the braces' writer at the writer. The
-    /// one place each kind of input is mapped to where it is read.
-    ///
-    /// A plain value's cell is there whatever the subs on the path are
-    /// ([`crate::handed_cells`]), so a guard on the path the solve's own
-    /// unknowns decide does not make the read wait on the solve; what failed
-    /// is named by the typed steps of the parameter the path ends at, since
-    /// none names that cell.
-    fn input(input: &Input) -> Self {
-        match input {
-            Input::Parameter(name) => Self::below(&[step_map::member(name)]),
-            Input::Handed(path) => Self {
-                at: below_instance([&step_map::handed(path)]),
-                below: Some(
-                    path.through()
-                        .iter()
-                        .chain([path.parameter()])
-                        .cloned()
-                        .map(PathStep::Member)
-                        .collect(),
-                ),
-            },
-            Input::Writer(name) => Self::at_writer(&[step_map::member(name)]),
-        }
-    }
-
     /// The name at `steps` below the solve's writer failed.
     pub(crate) fn at_writer(steps: &[Step]) -> Self {
         Self::untyped(
@@ -407,10 +378,61 @@ pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     read_given(cx, problem, arguments.chain(writer).collect()).await
 }
 
+/// Where a solve reads what an input gives, before its first trial.
+pub(crate) struct GivenRead {
+    pub(crate) input: Input,
+    pub(crate) at: Ref,
+    /// The typed steps, below the solve's instance, that name what is read;
+    /// none where no typed step does.
+    below: Option<Vec<PathStep>>,
+}
+
+impl GivenRead {
+    /// Where `input` is read: a parameter's argument at the parameter's
+    /// cell, a value handed on by path at the instance's cell of it,
+    /// `/handed[p]`, and a name of the braces' writer at the writer. The one
+    /// place each kind of input is mapped to where it is read.
+    ///
+    /// A plain value's cell is there whatever the subs on the path are
+    /// ([`crate::handed_cells`]), so a guard on the path the solve's own
+    /// unknowns decide does not make the read wait on the solve; it is named
+    /// by the typed steps of the parameter the path ends at, since none
+    /// names that cell.
+    fn of(input: Input) -> Self {
+        let (at, below) = match &input {
+            Input::Parameter(name) => (
+                below_instance([&step_map::member(name)]),
+                Some(vec![PathStep::Member(name.clone())]),
+            ),
+            Input::Handed(path) => (
+                below_instance([&step_map::handed(path)]),
+                Some(
+                    path.through()
+                        .iter()
+                        .chain([path.parameter()])
+                        .cloned()
+                        .map(PathStep::Member)
+                        .collect(),
+                ),
+            ),
+            Input::Writer(name) => (Ref::binding(WRITER).step(step_map::member(name)), None),
+        };
+        Self { input, at, below }
+    }
+
+    /// What it answers where the read failed.
+    fn failed(self) -> ReadFailed {
+        ReadFailed {
+            at: self.at,
+            below: self.below,
+        }
+    }
+}
+
 /// Where a solve reads each of `inputs`, given to unknowns of `problem`,
-/// before its first trial (`ReadFailed::input`), in their order, but those
-/// that are the problem's own unknowns, whose cells read the solve itself.
-pub(crate) fn given_reads(problem: &OwnProblem, inputs: Vec<Input>) -> Vec<(Input, ReadFailed)> {
+/// before its first trial, in their order, but those that are the problem's
+/// own unknowns, whose cells read the solve itself.
+pub(crate) fn given_reads(problem: &OwnProblem, inputs: Vec<Input>) -> Vec<GivenRead> {
     let own: Vec<Step> = problem
         .0
         .unknowns
@@ -424,20 +446,14 @@ pub(crate) fn given_reads(problem: &OwnProblem, inputs: Vec<Input>) -> Vec<(Inpu
     inputs
         .into_iter()
         .filter(|input| !is_own(input))
-        .map(|input| {
-            let read = ReadFailed::input(&input);
-            (input, read)
-        })
+        .map(GivenRead::of)
         .collect()
 }
 
 /// Reads, in one request, what each of `inputs` gives ([`given_reads`]).
 /// Failed where the first of them failed.
 async fn read_given(cx: &Cx, problem: &OwnProblem, inputs: Vec<Input>) -> Result<(), ReadFailed> {
-    let reads: Vec<ReadFailed> = given_reads(problem, inputs)
-        .into_iter()
-        .map(|(_, read)| read)
-        .collect();
+    let reads = given_reads(problem, inputs);
     let at: Vec<Ref> = reads.iter().map(|read| read.at.clone()).collect();
     let fates = core_seam::failures_at(cx, &at).await;
     match reads
@@ -445,7 +461,7 @@ async fn read_given(cx: &Cx, problem: &OwnProblem, inputs: Vec<Input>) -> Result
         .zip(fates)
         .find(|(_, fate)| *fate == Fate::Failed)
     {
-        Some((failed, _)) => Err(failed),
+        Some((read, _)) => Err(read.failed()),
         None => Ok(()),
     }
 }
@@ -614,7 +630,7 @@ mod tests {
 
     use reify_eval_source::{DefinitionList, HandedPath};
 
-    use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
@@ -659,7 +675,7 @@ mod tests {
     fn a_failed_handed_value_is_read_at_its_own_cell_and_named_by_its_parameter() {
         let name = |text: &str| PathName::new(text).expect("a name");
         let path = HandedPath::new(vec![name("leaf")], name("t")).expect("a path through a sub");
-        let failed = ReadFailed::input(&Input::Handed(path.clone()));
+        let failed = GivenRead::of(Input::Handed(path.clone())).failed();
         assert_eq!(
             *failed.at(),
             Ref::binding(INSTANCE).step(step_map::handed(&path))

@@ -20,7 +20,11 @@
 //! name or by path ([`holding`]): the cell reads by it, and the enumeration
 //! of the unknowns arguments write lists only an `auto` that holds
 //! ([`own_argument_holds`]; leaf ψ₄, introduced by #12087), so no unknown
-//! is listed that no cell reads.
+//! is listed that no cell reads, but one. The lines handed down hold what
+//! was written further out, never what is written further in. So a claim is
+//! listed by its outer writer even where an argument further in is written
+//! for the same parameter under a guard; the parameter reads neither, and
+//! answers [`crate::failure::Unbuilt::SeveralGuardedArguments`].
 
 use std::hash::{Hash, Hasher};
 

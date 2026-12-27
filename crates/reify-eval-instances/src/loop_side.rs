@@ -153,9 +153,9 @@ async fn cycling_inputs(
     probe: &impl CycleProbe,
 ) -> Vec<Input> {
     let mut cycling = Vec::new();
-    for (input, read) in given_reads(problem, problem.inputs_given_to(unknowns)) {
-        if probe.cycles_at(cx, read.at()).await {
-            cycling.push(input);
+    for read in given_reads(problem, problem.inputs_given_to(unknowns)) {
+        if probe.cycles_at(cx, &read.at).await {
+            cycling.push(read.input);
         }
     }
     cycling

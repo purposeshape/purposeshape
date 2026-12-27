@@ -24,7 +24,10 @@
 //! toward counting, as the pass does wherever it cannot tell (PRD 5.3).
 //! So does an argument the definition writes for a sub that a path handed
 //! in from further out replaces: what it reads still counts for the
-//! parameter, though the replaced argument decides nothing there.
+//! parameter, though the replaced argument decides nothing there. That is
+//! a known defect: a constraint that fails on the value written further out
+//! then leaves an unknown the replaced argument reads undecided (filed as
+//! ticket tkt_0RYMFG37JTNB5CAY85TSEVDM4W).
 
 use reify_core::PathStep;
 use reify_eval_core::Step;

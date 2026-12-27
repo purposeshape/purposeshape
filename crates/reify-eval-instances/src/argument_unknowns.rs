@@ -183,7 +183,9 @@ pub(crate) fn of_table(
 /// keyed collection's entries', or a connector's, in written order. An
 /// argument written `auto` is listed only where it holds for its target
 /// ([`own_argument_holds`]): the cell of what it is written for reads by
-/// that rule, so no unknown is listed that no cell reads.
+/// that rule, so no unknown is listed that no cell reads, but a claim an
+/// argument further in is also written for under a guard
+/// ([`crate::written_arguments`]).
 pub(crate) fn of_member(
     member: &Member,
     placement: &Placement,

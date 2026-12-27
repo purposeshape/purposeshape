@@ -182,10 +182,7 @@ fn a_claim_whose_own_guard_its_group_decides_is_not_built_yet() {
                 sub.replace("GUARD", guard),
             )
         };
-        let tried = candidates(&[
-            ("Top.u", &[mm(4.0), mm(7.0)]),
-            (site, &[mm(4.0), mm(7.0)]),
-        ]);
+        let tried = candidates(&[("Top.u", &[mm(4.0), mm(7.0)]), (site, &[mm(4.0), mm(7.0)])]);
         assert_in_both_orders(
             &source("self.u > 5mm"),
             "Top",

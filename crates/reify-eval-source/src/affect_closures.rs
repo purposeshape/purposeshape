@@ -192,7 +192,7 @@ pub(crate) struct AffectClosures<'d> {
     closures: HashMap<&'d DefinitionName, Closures>,
     /// The closures of a definition not yet visited.
     none: Closures,
-    /// Each reached definition's [`Self::parameter_reach`], taken from the
+    /// Each reached definition's [`Self::input_reach`], taken from the
     /// closures as they stood at the start of the latest round. The pass
     /// settles on a round in which nothing grew, so once settled these are
     /// the settled closures' own. A written or made instance reads its
