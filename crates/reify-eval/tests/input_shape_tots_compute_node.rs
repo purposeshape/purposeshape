@@ -771,23 +771,41 @@ fn tots_shaper_refuses_wrong_dimension_limit_and_solver_fields() {
     }
 }
 
-/// (c) An omitted `max_iters` / `tol` reads its declared default (100 /
-/// 1e-6): the re-timed profile is identical to the explicit spelling's.
+/// (c) A TOTS shaper without one of its declared fields is refused by name,
+/// never solved with a number the author did not write: the `.ri` constructor
+/// fills the declared `max_iters` / `tol` defaults, so a field that is not
+/// there is a malformed value.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "heavy TOTS solve; release-only")]
-fn tots_shaper_omitted_max_iters_and_tol_read_their_declared_defaults() {
-    let explicit = shaped_profile(
-        shape(p2p_profile(5.0, 0.0, 1.0, 0.5), tots_shaper()),
-        "explicit max_iters/tol",
-    );
-    let omitted = shaped_profile(
-        shape(
+fn tots_shaper_without_a_declared_field_is_refused() {
+    for field in [
+        "velocity_limit",
+        "acceleration_limit",
+        "vibration_tolerance",
+        "max_iters",
+        "tol",
+        "modes",
+    ] {
+        let outcome = shape(
             p2p_profile(5.0, 0.0, 1.0, 0.5),
-            without_field(without_field(tots_shaper(), "max_iters"), "tol"),
-        ),
-        "omitted max_iters/tol",
-    );
-    assert_eq!(omitted.content_hash(), explicit.content_hash());
+            without_field(tots_shaper(), field),
+        );
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("{field}: expected Failed, got {outcome:?}");
+        };
+        let [error] = diagnostics.as_slice() else {
+            panic!("{field}: exactly one diagnostic expected, got {diagnostics:?}");
+        };
+        assert_eq!(error.severity, Severity::Error, "{field}");
+        assert_eq!(
+            error.code,
+            Some(DiagnosticCode::ComputeInputMalformed),
+            "{field}"
+        );
+        assert_eq!(
+            error.message,
+            format!("input_shape: TOTSShaper.{field}: missing")
+        );
+    }
 }
 
 /// (d) The force bound is the joint's `actuator_limits` entry. `force_limit`

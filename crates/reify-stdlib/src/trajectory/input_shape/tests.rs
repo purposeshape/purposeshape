@@ -13,12 +13,14 @@ use super::super::test_support::{
 // ── what the composer reports for a shaper the parser refuses ───────────────
 
 /// An input that has not resolved is `Undef`, not a fault: an `Undef` shaper,
-/// an `Undef` field, an `Undef` field of a cascade child. So is a non-instance
-/// shaper (the stdlib bad-args convention).
+/// an `Undef` field, an `Undef` field of a cascade child. No default is solved
+/// in its place. So is a non-instance shaper (the stdlib bad-args convention).
 #[test]
 fn an_unresolved_shaper_shapes_to_undef() {
     let undef_frequency = with_field(zv_shaper(10.0, 0.0), "target_frequency", Value::Undef);
+    let tots = tots_shaper("TOTSShaper", 5.0, 50.0, 1.0, vec![]);
     for shaper in [
+        with_field(tots, "velocity_limit", Value::Undef),
         Value::Undef,
         Value::Real(0.0),
         undef_frequency.clone(),
@@ -33,8 +35,9 @@ fn an_unresolved_shaper_shapes_to_undef() {
 }
 
 /// A shaper the caller must fix is one coded Error naming what is wrong: a
-/// missing declared field or an unknown structure is `ComputeInputMalformed`,
-/// and a field of the wrong dimension stays `DimensionedArgRejected`.
+/// missing declared field, an unknown structure or a TOTS child of a cascade is
+/// `ComputeInputMalformed`, and a field of the wrong dimension stays
+/// `DimensionedArgRejected`.
 #[test]
 fn a_malformed_shaper_is_a_coded_error() {
     let error = |shaper: Value| {
@@ -58,6 +61,14 @@ fn a_malformed_shaper_is_a_coded_error() {
         unknown.message
     );
 
+    let tots = tots_shaper("TOTSShaper", 5.0, 50.0, 1.0, vec![]);
+    let nested = error(cascaded_shaper(vec![tots]));
+    assert_eq!(nested.code, Some(DiagnosticCode::ComputeInputMalformed));
+    assert_eq!(
+        nested.message,
+        "input_shape: CascadedShaper.shapers[0]: expected an impulse shaper"
+    );
+
     let metres = Value::Scalar {
         si_value: 10.0,
         dimension: DimensionVector::LENGTH,
@@ -68,8 +79,8 @@ fn a_malformed_shaper_is_a_coded_error() {
 }
 
 /// The two crate-root readers `reify-eval`'s band sweep uses give the parser's
-/// own answer: a cascade has a train but no design ζ, and what the parser
-/// refuses is an error, never a shaper without a train.
+/// own answer: a cascade has a train but no design ζ, a TOTS shaper has
+/// neither, and what the parser refuses is an error.
 #[test]
 fn the_train_and_damping_readers_are_the_parser() {
     let zvd = impulse_shaper("ZVDShaper", 10.0, 0.1);
@@ -79,6 +90,10 @@ fn the_train_and_damping_readers_are_the_parser() {
     let cascade = cascaded_shaper(vec![zvd.clone()]);
     assert!(matches!(build_train_for_shaper(&cascade), Ok(Some(_))));
     assert_eq!(shaper_damping_ratio(&cascade), Ok(None));
+
+    let tots = tots_shaper("TOTSShaper", 5.0, 50.0, 1.0, vec![]);
+    assert!(matches!(build_train_for_shaper(&tots), Ok(None)));
+    assert_eq!(shaper_damping_ratio(&tots), Ok(None));
 
     for (shaper, error) in [
         (

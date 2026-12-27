@@ -5,9 +5,10 @@ use reify_ir::Value;
 
 use super::super::impulse_shaper::ImpulseTrain;
 use super::super::test_support::{
-    cascaded_shaper, impulse_shaper, instance, with_field, without_field, zv_shaper,
+    cascaded_shaper, impulse_shaper, instance, one_dof_mode, tots_shaper, with_field,
+    without_field, zv_shaper,
 };
-use super::{ImpulseShaper, Shaper, ShaperError};
+use super::{ImpulseShaper, Shaper, ShaperError, TotsKind, TotsSpec};
 
 // ── builders ────────────────────────────────────────────────────────────────
 
@@ -20,8 +21,30 @@ fn ei_shaper(hz: f64, zeta: f64, v_tol: f64) -> Value {
     )
 }
 
-/// Every impulse-shaper structure, complete, with the fields it declares.
-fn complete_impulse_shapers() -> [(&'static str, Value, &'static [&'static str]); 4] {
+/// A TOTS-family shaper with one mode: 5 and 50 of its own kinematic units,
+/// a 0.02 vibration tolerance and a 1000-unit actuator limit on joint 0.
+fn tots(type_name: &str) -> Value {
+    tots_shaper(
+        type_name,
+        5.0,
+        50.0,
+        0.02,
+        vec![one_dof_mode(10.0, 0.05, 1.0)],
+    )
+}
+
+/// Every shaper structure, complete, with the declared fields that must be
+/// there. `actuator_limits` is not one of them: a list that is not there
+/// covers no joint (see [`actuator_limits_bound_the_joints_they_name`]).
+fn complete_shapers() -> [(&'static str, Value, &'static [&'static str]); 6] {
+    const TOTS_FIELDS: &[&str] = &[
+        "velocity_limit",
+        "acceleration_limit",
+        "vibration_tolerance",
+        "max_iters",
+        "tol",
+        "modes",
+    ];
     [
         (
             "ZVShaper",
@@ -43,6 +66,8 @@ fn complete_impulse_shapers() -> [(&'static str, Value, &'static [&'static str])
             cascaded_shaper(vec![zv_shaper(10.0, 0.05)]),
             &["shapers"],
         ),
+        ("TOTSShaper", tots("TOTSShaper"), TOTS_FIELDS),
+        ("RevoluteTOTSShaper", tots("RevoluteTOTSShaper"), TOTS_FIELDS),
     ]
 }
 
@@ -55,8 +80,17 @@ fn length() -> Value {
 }
 
 fn impulse(shaper: &Value) -> ImpulseShaper {
-    let Shaper::Impulse(parsed) = Shaper::from_value(shaper).expect("a complete impulse shaper");
-    parsed
+    match Shaper::from_value(shaper) {
+        Ok(Shaper::Impulse(parsed)) => parsed,
+        other => panic!("expected an impulse shaper, got {other:?}"),
+    }
+}
+
+fn tots_spec(shaper: &Value) -> TotsSpec {
+    match Shaper::from_value(shaper) {
+        Ok(Shaper::Tots(spec)) => spec,
+        other => panic!("expected a TOTS shaper, got {other:?}"),
+    }
 }
 
 fn refusal(shaper: &Value) -> ShaperError {
@@ -143,21 +177,105 @@ fn cascade_train_folds_its_children() {
 /// The design ζ of a single shaper; a cascade has none, whatever its children.
 #[test]
 fn damping_ratio_is_the_design_zeta_and_none_for_a_cascade() {
-    for (type_name, shaper, _) in complete_impulse_shapers() {
-        let want = (type_name != "CascadedShaper").then_some(0.05);
-        assert_eq!(impulse(&shaper).damping_ratio(), want, "{type_name}");
+    for (shaper, want) in [
+        (zv_shaper(10.0, 0.05), Some(0.05)),
+        (impulse_shaper("ZVDShaper", 10.0, 0.05), Some(0.05)),
+        (ei_shaper(10.0, 0.05, 0.05), Some(0.05)),
+        (cascaded_shaper(vec![zv_shaper(10.0, 0.05)]), None),
+    ] {
+        assert_eq!(impulse(&shaper).damping_ratio(), want, "{shaper:?}");
     }
+}
+
+// ── TOTS specs ──────────────────────────────────────────────────────────────
+
+/// Both members parse, each to its own joint kind and with every field read;
+/// `tots_shaper` spells each limit in that kind's dimension. The two kinematic
+/// limits also still take the legacy bare (SI) spelling, until #5847.
+#[test]
+fn both_tots_members_parse_in_their_own_dimensions() {
+    for (type_name, kind) in [
+        ("TOTSShaper", TotsKind::Linear),
+        ("RevoluteTOTSShaper", TotsKind::Revolute),
+    ] {
+        let spec = tots_spec(&tots(type_name));
+        assert_eq!(spec.kind, kind, "{type_name}");
+        assert_eq!(spec.velocity_limit, 5.0, "{type_name}");
+        assert_eq!(spec.acceleration_limit, 50.0, "{type_name}");
+        assert_eq!(spec.vibration_tolerance, 0.02, "{type_name}");
+        assert_eq!(spec.max_iters, 100, "{type_name}");
+        assert_eq!(spec.tol, 1e-6, "{type_name}");
+        assert_eq!(spec.modal.modes.len(), 1, "{type_name}");
+        assert_eq!(spec.max_force(0), Some(1000.0), "{type_name}");
+
+        let bare = with_field(tots(type_name), "velocity_limit", Value::Real(5.0));
+        let bare = with_field(bare, "acceleration_limit", Value::Real(50.0));
+        assert_eq!(tots_spec(&bare), spec, "{type_name}");
+    }
+}
+
+/// `max_force(j)` is the bound of the `actuator_limits` entry whose joint is
+/// `j`, and `None` when none covers `j`: an entry with an unresolved field
+/// covers no joint, and neither does a list that is not there. A bound of the
+/// wrong dimension is refused by name. (#7083 owns the keying and arity.)
+#[test]
+fn actuator_limits_bound_the_joints_they_name() {
+    let limit = |joint: Value, max_force: Value| {
+        instance(
+            "JointLimit",
+            vec![
+                ("joint".to_string(), joint),
+                ("max_force".to_string(), max_force),
+            ],
+        )
+    };
+    let newtons = |si_value| Value::Scalar {
+        si_value,
+        dimension: DimensionVector::FORCE,
+    };
+    let limited = |limits| with_field(tots("TOTSShaper"), "actuator_limits", Value::List(limits));
+
+    let spec = tots_spec(&limited(vec![
+        limit(Value::Real(1.0), newtons(20.0)),
+        limit(Value::Undef, newtons(30.0)),
+        limit(Value::Real(2.0), Value::Undef),
+    ]));
+    assert_eq!(
+        [0, 1, 2].map(|joint| spec.max_force(joint)),
+        [None, Some(20.0), None]
+    );
+
+    let without = without_field(tots("TOTSShaper"), "actuator_limits");
+    assert_eq!(tots_spec(&without).max_force(0), None);
+
+    let metres = limited(vec![limit(Value::Real(0.0), length())]);
+    assert_eq!(rejected_path(&metres), "JointLimit.max_force");
+}
+
+/// A TOTS shaper re-times the command and has no impulse train, so it cannot
+/// be a child of a cascade.
+#[test]
+fn a_tots_child_of_a_cascade_is_the_wrong_shape() {
+    let cascade = cascaded_shaper(vec![zv_shaper(10.0, 0.0), tots("TOTSShaper")]);
+    assert_eq!(
+        refusal(&cascade),
+        ShaperError::WrongShape {
+            path: "CascadedShaper.shapers[1]".to_string(),
+            expected: "an impulse shaper",
+        }
+    );
 }
 
 // ── fields the parser cannot read ───────────────────────────────────────────
 
-/// Every declared field, on every impulse shaper (S15 D1): absent is
-/// `Missing`, `Undef` is `Unresolved`, both naming `<Struct>.<field>`. No Rust
-/// value stands in for either: ZVShaper's `damping_ratio = 0.0` is the `.ri`
-/// constructor's default, which fills the field before the parser sees it.
+/// Every declared field, on every shaper (S15 D1): absent is `Missing`,
+/// `Undef` is `Unresolved`, both naming `<Struct>.<field>`. No Rust value
+/// stands in for either: a declared default (ZVShaper's `damping_ratio`, the
+/// TOTS solver settings) is the `.ri` constructor's, which fills the field
+/// before the parser sees it.
 #[test]
 fn an_absent_field_is_missing_and_an_undef_one_is_unresolved() {
-    for (type_name, shaper, fields) in complete_impulse_shapers() {
+    for (type_name, shaper, fields) in complete_shapers() {
         for field in fields {
             let path = format!("{type_name}.{field}");
             assert_eq!(
@@ -184,6 +302,13 @@ fn a_wrong_dimension_is_rejected_by_name() {
     for shaper in [zv.clone(), cascaded_shaper(vec![zv])] {
         assert_eq!(rejected_path(&shaper), "ZVShaper.target_frequency");
     }
+
+    let metres_per_s = Value::Scalar {
+        si_value: 5.0,
+        dimension: DimensionVector::VELOCITY,
+    };
+    let revolute = with_field(tots("RevoluteTOTSShaper"), "velocity_limit", metres_per_s);
+    assert_eq!(rejected_path(&revolute), "RevoluteTOTSShaper.velocity_limit");
 }
 
 /// Every field, and every child of a cascade, is read before any fault is
@@ -212,6 +337,28 @@ fn a_loud_fault_outranks_an_unresolved_sibling() {
             ),
             "EIShaper.vibration_tolerance",
         ),
+        (
+            refused(undef(tots("TOTSShaper"), "velocity_limit"), "tol"),
+            "TOTSShaper.tol",
+        ),
+        (
+            undef(refused(tots("TOTSShaper"), "acceleration_limit"), "modes"),
+            "TOTSShaper.acceleration_limit",
+        ),
+        (
+            with_field(
+                undef(tots("TOTSShaper"), "modes"),
+                "actuator_limits",
+                Value::List(vec![instance(
+                    "JointLimit",
+                    vec![
+                        ("joint".to_string(), Value::Real(0.0)),
+                        ("max_force".to_string(), length()),
+                    ],
+                )]),
+            ),
+            "JointLimit.max_force",
+        ),
     ] {
         assert_eq!(rejected_path(&shaper), path);
     }
@@ -237,16 +384,24 @@ fn a_loud_fault_outranks_an_unresolved_sibling() {
     );
 }
 
-/// A defined `shapers` that is not a list is the wrong shape; a child that
-/// has not resolved yet is `Unresolved`, never dropped from the cascade.
+/// A defined `shapers` or `modes` that is not a list is the wrong shape; a
+/// child that has not resolved yet is `Unresolved`, never dropped from the
+/// cascade.
 #[test]
-fn cascade_children_are_a_resolved_list() {
+fn a_list_field_holds_a_resolved_list() {
     let not_a_list = with_field(cascaded_shaper(vec![]), "shapers", Value::Int(3));
     assert_eq!(
         refusal(&not_a_list),
         ShaperError::WrongShape {
             path: "CascadedShaper.shapers".to_string(),
             expected: "a list of shapers",
+        }
+    );
+    assert_eq!(
+        refusal(&with_field(tots("TOTSShaper"), "modes", Value::Int(3))),
+        ShaperError::WrongShape {
+            path: "TOTSShaper.modes".to_string(),
+            expected: "a list of modes",
         }
     );
     assert_eq!(

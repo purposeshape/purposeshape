@@ -266,6 +266,45 @@ fn input_shape_dispatch_ir_contract() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Every shipped shaper is one the parser knows (PRD kinematics-typed-kinds T20)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Every stdlib structure that refines `Shaper` is a name
+/// `reify_stdlib::Shaper::from_value` knows. The names come from the compiled
+/// templates, so a shaper added to the `.ri` surface alone reds here.
+///
+/// The instances carry no fields, so a known name fails on its first field and
+/// only an unknown one is `NotAShaper`; the `Waypoint` control shows it.
+#[test]
+fn every_stdlib_shaper_structure_is_known_to_the_parser() {
+    use reify_ir::{PersistentMap, StructureInstanceData};
+    use reify_stdlib::{Shaper, ShaperError};
+
+    let is_unknown = |type_name: &str| {
+        let instance = StructureInstanceData::registry_free(type_name, PersistentMap::new());
+        matches!(
+            Shaper::from_value(&Value::StructureInstance(Box::new(instance))),
+            Err(ShaperError::NotAShaper { .. })
+        )
+    };
+
+    let shapers: Vec<&str> = reify_compiler::stdlib_loader::load_stdlib()
+        .iter()
+        .flat_map(|module| &module.templates)
+        .filter(|template| template.trait_bounds.iter().any(|bound| bound == "Shaper"))
+        .map(|template| template.name.as_str())
+        .collect();
+    assert!(!shapers.is_empty(), "the stdlib ships shapers");
+    let unknown: Vec<&str> = shapers.into_iter().filter(|name| is_unknown(name)).collect();
+    assert!(
+        unknown.is_empty(),
+        "Shaper::from_value does not know {unknown:?}"
+    );
+
+    assert!(is_unknown("Waypoint"));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // TOTS arm e2e guard (task λ — 3872)
 // ═══════════════════════════════════════════════════════════════════════════════
 //
