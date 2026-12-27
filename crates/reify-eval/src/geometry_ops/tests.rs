@@ -2906,8 +2906,7 @@
     /// `circle(10)` is a 10-metre-radius circle unless the chokepoint stops it.
     /// Extruded into a solid, that error is as expensive as any primitive's.
     ///
-    /// RED until step-12 routes `profile_rectangle` / `profile_circle` /
-    /// `profile_ellipse` through `required_length_value`.
+    /// The three `profile_*` fns read these slots through `required_lengths`.
     #[test]
     fn compile_geometry_op_profile_length_slots_follow_the_three_state_contract() {
         let values = ValueMap::new();
@@ -3034,7 +3033,7 @@
     }
 
     /// SCOPE BOUNDARY, INVERTED AT THE MERGE: `polygon`'s coordinate pairs are
-    /// gated — by task 5661's VARIADIC route, NOT by this leaf's raw-`Value`
+    /// gated — by task 5661's VARIADIC route, NOT by this leaf's named-arg
     /// one — and that rejection now carries THIS leaf's shared code.
     ///
     /// This assertion deliberately flipped. β authored it as negative space
@@ -3062,7 +3061,7 @@
     ///
     /// The NEGATIVE-SPACE half is kept, because the boundary β drew still
     /// holds — only its consequence changed. Polygon is gated by the ARITY-OPEN
-    /// variadic route, and must NOT be pulled into β's `required_length_value`
+    /// variadic route, and must NOT be pulled into β's `required_lengths`
     /// `ArgSpec` chokepoint, which reads args BY NAME. Two independent
     /// witness catches that over-broad edit: the message names the DISPLAY
     /// coordinate `x1`, which only the variadic renderer mints; the named-arg
@@ -3131,7 +3130,7 @@
             "NEGATIVE SPACE: polygon must stay on the VARIADIC route, whose \
              stride-2 renderer mints the DISPLAY name `x1`. The inert `c0` would \
              mean the arity-open vertex list had been pulled into β's \
-             `required_length_value` named-arg chokepoint: {:?}",
+             `required_lengths` named-arg chokepoint: {:?}",
             rej.message
         );
     }
@@ -3287,10 +3286,9 @@
     /// other args stay valid), so a gate applied to only some slots of a kind —
     /// say `chamfer_asymmetric`'s `d1` but not its `d2` — cannot pass.
     ///
-    /// RED until step-5 routes the seven `modify_*` fns other than
-    /// `modify_fillet` (step-2's) through `required_length_value`: before that
-    /// each bare value is stored in the `GeometryOp` field unchallenged and
-    /// read as SI METRES downstream, so `shell(solid, 2)` is a 2-METRE wall.
+    /// The `modify_*` fns read these slots through `required_length_arg` and
+    /// `required_lengths`. A bare value read as SI METRES instead would make
+    /// `shell(solid, 2)` a 2-METRE wall.
     #[test]
     fn compile_geometry_op_modify_magnitude_slots_follow_the_three_state_contract() {
         let values = ValueMap::new();
@@ -3436,12 +3434,10 @@
     ///
     /// The COUNT is the load-bearing half, exactly as in
     /// `assert_every_bare_position_reported`'s `reported == gated.len()` idiom:
-    /// a names-only check stays green if the group read is split back into
-    /// `?`-chained `required_length_value` calls, because the first call's `?`
+    /// a names-only check stays green if the single
+    /// `required_lengths(["d1","d2"], …)` group read is split back into
+    /// `?`-chained `required_length_arg` calls, because the first call's `?`
     /// returns before the second is ever attempted. Only `== 2` catches that.
-    ///
-    /// RED until step-5 reads both through ONE
-    /// `required_length_values(["d1","d2"], …)` call.
     #[test]
     fn compile_geometry_op_chamfer_asymmetric_reports_both_bare_distances_in_one_build() {
         let values = ValueMap::new();
@@ -3503,7 +3499,7 @@
 
     /// ALL-FAILURES-AT-ONCE for `thicken_asymmetric`: a bare `above` + `below`
     /// must report BOTH slots in ONE build, so `modify_thicken_asymmetric`'s
-    /// single `required_length_values(["above","below"], …)` group read cannot
+    /// single `required_lengths(["above","below"], …)` group read cannot
     /// be split back into `?`-chained single-slot reads (which would report
     /// only the first). The count is the load-bearing half, as in the
     /// `chamfer_asymmetric` test above.
@@ -3864,8 +3860,8 @@
     /// is a units mistake exactly like `extrude(profile, 20)`; being degenerate
     /// as well does not earn it an exemption.
     ///
-    /// RED until step-7 routes `sweep_extrude`, `sweep_extrude_symmetric` and
-    /// `sweep_pipe` through `required_length_value`.
+    /// `sweep_extrude`, `sweep_extrude_symmetric` and `sweep_pipe` read these
+    /// slots through `required_length_arg`.
     #[test]
     fn compile_geometry_op_sweep_magnitude_slots_follow_the_three_state_contract() {
         let values = ValueMap::new();

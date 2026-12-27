@@ -657,7 +657,7 @@ fn builtin_slot_and_ctor_conformance_length_hints_are_deliberately_different() {
 /// SIGNAL — a bare `box(20, 20, 10)` is rejected once PER AXIS.
 ///
 /// All three, not just the first: the eval layer reads a multi-slot builtin's
-/// whole set in ONE `required_length_values` call precisely so an author fixes
+/// whole set in ONE `required_lengths` call precisely so an author fixes
 /// `size_x`, `size_y` and `size_z` in a single edit rather than one per rebuild
 /// (`crates/reify-ir/src/arg_acceptance.rs`'s "all-at-once discipline"). The
 /// compile layer must not degrade that to a one-at-a-time drip, so the count is
@@ -758,7 +758,7 @@ fn sphere_dimensionless_real_radius_renders_got_real() {
 ///
 /// `missing_thing` is unresolved, so its `CompiledExpr` carries `Type::Error`
 /// and `check_builtin_arg_types` skips the slot by design. This is what makes
-/// the compile slot a COMPLEMENT to `required_length_values` rather than a
+/// the compile slot a COMPLEMENT to `required_lengths` rather than a
 /// replacement: removing the eval gate on the strength of this leaf would leave
 /// exactly this shape ungated.
 ///
@@ -1189,7 +1189,7 @@ fn dim_kinded_wrong_dimension_source() -> String {
 /// Build `compiled` against a mock kernel and return the build-layer
 /// diagnostics.
 ///
-/// The eval-layer LENGTH gate (`geometry_ops::required_length_value`, task
+/// The eval-layer LENGTH gate (`geometry_ops::required_lengths`, task
 /// 5743) runs on BUILD, not on `Engine::eval` — `engine_eval` mints symbolic
 /// handles and never reaches the kernel — so `BuildResult.diagnostics` is the
 /// only place its `DimensionedArgRejected` is observable. Same reasoning, same

@@ -15,7 +15,7 @@
 //! `crates/reify-eval/src/geometry_ops/tests.rs`, whose three-state tables
 //! cover every slot's accepted / rejected / undefined behaviour. That split is
 //! deliberate and safe because all twelve slots share ONE chokepoint —
-//! `required_length_value` over `accept_length_value` — so the per-slot risk is
+//! `required_length_arg` over `accept_length_value` — so the per-slot risk is
 //! "was this slot wired to the chokepoint at all", which the unit table answers
 //! directly, while what an e2e row uniquely adds (the source→kernel path, and
 //! that the op really does not reach the kernel) is a property of the path, not
@@ -356,8 +356,8 @@ fn bare_chamfer_distance_drops_the_op_with_a_coded_error() {
 
 /// The inseparable control for the row above: the SAME chamfer with a
 /// DIMENSIONED distance builds with ZERO Error diagnostics and exactly ONE
-/// `Chamfer` op whose SI distance is still 0.001 — the gate re-wraps the
-/// accepted f64 and must not re-scale it.
+/// `Chamfer` op whose SI distance is still 0.001 — the gate must not re-scale
+/// it.
 #[test]
 fn dimensioned_chamfer_distance_builds_one_op_with_unchanged_si_distance() {
     let (diagnostics, ops) = build_capturing_ops(
@@ -404,7 +404,7 @@ fn dimensioned_chamfer_distance_builds_one_op_with_unchanged_si_distance() {
 /// The COUNT is the load-bearing half, exactly as in the unit-level
 /// `compile_geometry_op_chamfer_asymmetric_reports_both_bare_distances_in_one_build`:
 /// a names-only check stays green if the single
-/// `required_length_values(["d1","d2"], …)` group read is split back into
+/// `required_lengths(["d1","d2"], …)` group read is split back into
 /// `?`-chained single-slot calls, because the first call's `?` returns before
 /// the second is ever attempted. Only `== 2` catches that regression, and only
 /// this row catches it through the real `.ri` → compile → build path.
@@ -565,7 +565,7 @@ fn bare_extrude_distance_drops_the_op_with_a_coded_error() {
 
 /// The inseparable control: the SAME extrude with a DIMENSIONED distance builds
 /// with ZERO Error diagnostics and exactly ONE `Extrude` op whose SI distance is
-/// still 0.02 — the gate re-wraps the accepted f64 and must not re-scale it.
+/// still 0.02 — the gate must not re-scale it.
 #[test]
 fn dimensioned_extrude_distance_builds_one_op_with_unchanged_si_distance() {
     let (diagnostics, ops) = build_capturing_ops(

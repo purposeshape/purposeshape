@@ -660,7 +660,9 @@ fn constructors_keep_their_fixed_kind() {
         ("RectangleProfile", square_face_op()),
         (
             "CircleProfile",
-            GeometryOp::CircleProfile { radius: metres(0.005) },
+            GeometryOp::CircleProfile {
+                radius: metres(0.005),
+            },
         ),
         (
             "PolygonProfile",

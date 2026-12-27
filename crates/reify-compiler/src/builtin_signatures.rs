@@ -754,7 +754,7 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
         // PRD `docs/prds/v0_6/units-length-gate-completion.md` leaf η, work
         // item 1. These mirror, at the compile layer, the primitive fields task
         // 5743 gated at eval: the positions `geometry_ops`'
-        // `required_length_values` already gates. The hazard they close is the
+        // `required_lengths` already gates. The hazard they close is the
         // silent one — `Value::as_f64` reads a bare `20` as 20 SI METRES, so
         // `box(20, 20, 10)` built a 20-metre part with no diagnostic at all
         // before task 5743.

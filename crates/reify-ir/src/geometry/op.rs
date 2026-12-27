@@ -657,7 +657,10 @@ pub enum GeometryOp {
     ///
     /// The resulting `BRep` face is consumable by `Extrude`, `Revolve`,
     /// `Loft`, and any other sweep that expects a `Surface`-dimension profile.
-    EllipseProfile { semi_major: Length, semi_minor: Length },
+    EllipseProfile {
+        semi_major: Length,
+        semi_minor: Length,
+    },
     /// Create a NURBS surface (free-form, non-planar, non-closed).
     ///
     /// `control_points` is a 2-D grid (n_u × n_v) of 3-D pole positions;

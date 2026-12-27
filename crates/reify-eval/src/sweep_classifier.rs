@@ -682,9 +682,10 @@ fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveErr
         GeometryOp::EllipseProfile {
             semi_major,
             semi_minor,
-        } => {
-            Ok(sample_ellipse_ring(semi_major.metres(), semi_minor.metres()))
-        }
+        } => Ok(sample_ellipse_ring(
+            semi_major.metres(),
+            semi_minor.metres(),
+        )),
         _ => Err(ProfileResolveError::NotAProfileOp),
     }
 }
@@ -1985,9 +1986,7 @@ mod tests {
     #[test]
     fn swept_kind_to_profile_boundary_circle_samples_on_radius() {
         let r = 0.03;
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: metres(r),
-        });
+        let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile { radius: metres(r) });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a CircleProfile-backed extrude must produce a ProfileBoundary");
         assert_eq!(
@@ -2236,10 +2235,11 @@ mod tests {
     #[test]
     fn swept_kind_to_profile_boundary_negative_semi_minor_ellipse_is_normalised_ccw() {
         // Exactly as reachable as the negative-width rectangle above: refused at
-        // eval, constructible at the IR layer. With semi_minor < 0 the ring is [a·cos θ, b·sin θ] with b
-        // negative, i.e. the θ=0..τ traversal runs clockwise. Pins that
-        // normalisation is total over ALL FOUR sampler arms, not just the two
-        // (polygon, rectangle) that were previously covered.
+        // eval, constructible at the IR layer. With semi_minor < 0 the ring is
+        // [a·cos θ, b·sin θ] with b negative, i.e. the θ=0..τ traversal runs
+        // clockwise. Pins that normalisation is total over ALL FOUR sampler
+        // arms, not just the two (polygon, rectangle) that were previously
+        // covered.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
             semi_major: metres(0.05),
             semi_minor: metres(-0.02),

@@ -130,17 +130,14 @@ enum LengthArg {
 /// Look up a named LENGTH-semantic argument, evaluate it with full context,
 /// and require a finite LENGTH-dimensioned `Value::Scalar`.
 ///
-/// This is the units chokepoint for the length-semantic args that reach an
-/// `f64` through a NAMED-ARG read: the pattern spacings and origins, the
-/// transform components and pivot, and the curve coordinates and radii. It is
-/// NOT the chokepoint for every length-semantic
-/// arg of a scalar-form geometry builtin — the modify + sweep MAGNITUDES
-/// (`fillet` radius, `extrude` distance, …) are placed into their `GeometryOp`
-/// field as a raw `Value` and coerced as SI metres only at the kernel boundary,
-/// so they never pass through here at all. The authoritative position table —
-/// and what stays un-gated, with the task that owns it — lives in the
-/// `arg_acceptance` module doc, and is deliberately NOT restated here: one
-/// list, one place to update when the next family is gated. Unlike a bare
+/// This is the units chokepoint for the length-semantic args read BY NAME,
+/// whether the accepted [`Length`] lands in a typed `GeometryOp` field
+/// (`fillet`'s radius, `extrude`'s distance, …) or in an `f64` (the pattern
+/// origins, the transform components and pivot, the curve coordinates and
+/// radii). The authoritative position table — and what stays un-gated, with the
+/// task that owns it — lives in the `arg_acceptance` module doc, and is
+/// deliberately NOT restated here: one list, one place to update when the next
+/// family is gated. Unlike a bare
 /// `Value::as_f64` read, which silently reads a BARE
 /// `Value::Real(10.0)` as **10 SI metres** and a `10mm` Scalar as `0.01` m —
 /// this helper REJECTS a bare `Real`/`Int` or a wrong-dimension `Scalar`
@@ -261,7 +258,7 @@ fn accept_length_value(
             // curve positions. VARIADIC route ([`accept_variadic_length_args`], task
             // 5658): the `interp` / `bezier` coordinate triples and the `nurbs` pole
             // span, joined by `polygon`'s 2-D vertex PAIRS when task 5661 landed.
-            // Task 5743 then gated the raw-`Value` primitive/profile fields on top of
+            // Task 5743 then gated the primitive/profile fields on top of
             // both. Picking the promotion up for the variadic route is a
             // BONUS of landing after 5658 rather than a cost: it is what makes
             // INV-SF-6 (a `DiagnosticCode` on every `ArgSpec`-backed rejection) hold

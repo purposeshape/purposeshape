@@ -90,9 +90,9 @@
 //!   this one.
 //!
 //! Every other family's quantity field is typed `Length` or `Angle`, or is a
-//! plain `f64`, and reaches neither extractor.  Fidget has no extraction site at all:
-//! the only fields it reads, `Sphere.radius` and `Box.size_x`/`size_y`/`size_z`,
-//! are typed `Length`.
+//! plain `f64`, and reaches neither extractor.  Fidget has no extraction site at
+//! all: the only fields it reads, `Sphere.radius` and
+//! `Box.size_x`/`size_y`/`size_z`, are typed `Length`.
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
 //! keeps a blanket conversion of every site from passing, and

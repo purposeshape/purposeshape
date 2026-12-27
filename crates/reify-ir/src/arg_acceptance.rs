@@ -84,21 +84,21 @@
 //! a PRESENT `iso` is gated; an ABSENT one keeps a deliberate un-gated `0.0`
 //! default (decision D12), so the absent branch is not a hole.
 //!
-//! # The raw-`Value` slots reach the same chokepoint, all at once
+//! # The op-field slots reach the same chokepoint, all at once
 //!
-//! The primitive / profile / modify / sweep fields are stored into their
-//! `GeometryOp` field as a `Value` and read by the kernel via `as_f64`, never
-//! through a named-arg `f64` helper. They reach the chokepoint through
-//! `geometry_ops`' `required_length_values` (and its `N == 1` wrapper
-//! `required_length_value`), which layers over the named-arg route
-//! (`required_length_args` → `required_length_arg` → `eval_named_arg_length`)
-//! and re-wraps each ACCEPTED SI f64 back into a dimensioned `Value` — so the
-//! stored representation is unchanged and the rejection wording is shared,
+//! The primitive, profile, modify and sweep fields of `GeometryOp` are typed
+//! `Length` (and `Draft`'s angle `Angle`), so what the gate minted is what the
+//! kernel reads. `geometry_ops`' `required_length_arg` reads one such slot,
+//! `required_lengths` a group and `required_angle` an angle, all over the
+//! named-arg route. Only the pattern family's four fields are still raw
+//! `Value`s, filled through `required_length_value` and `required_angle_value`,
+//! which re-wrap the same typed read — so the rejection wording is shared
 //! rather than forked for the kernel boundary.
 //!
-//! Every builtin with MORE THAN ONE gated slot reads its whole set in ONE
-//! `required_length_values` call, so a bare `box(20, 20, 10)` is diagnosed at
-//! `width`, `height` AND `depth` — and a bare `chamfer_asymmetric(solid, 1, 2)`
+//! A scalar-form builtin with MORE THAN ONE gated length field reads its whole
+//! set in ONE `required_lengths` call, so a bare `box(20, 20, 10)` is diagnosed
+//! at `size_x`, `size_y` AND `size_z` — and a bare
+//! `chamfer_asymmetric(solid, 1, 2)`
 //! at BOTH `d1` and `d2` — in a single build rather than one arg name per
 //! rebuild. The named-arg route's last `?`-chained group,
 //! `pattern_arbitrary`'s per-transform `t{i}_dx`/`t{i}_dy`/`t{i}_dz` offset

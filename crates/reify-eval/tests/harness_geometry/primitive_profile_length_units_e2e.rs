@@ -141,7 +141,7 @@ fn is_circle_profile(op: &GeometryOp) -> bool {
 /// written as one gesture, so a bare box is bare in every dimension. Reading
 /// the three fields through `?`-chained per-field calls would report only
 /// `size_x` and cost the author three edit-build cycles to fix one line — the
-/// UX `required_length_values` exists to prevent. Needling the ANCHORED
+/// UX `required_lengths` exists to prevent. Needling the ANCHORED
 /// `"{slot} argument expects"` shape rather than the bare slot name is what
 /// makes this test able to see the difference: a single `size_x` rejection plus
 /// the op-compile Error would satisfy a loose `contains("size_y")`.
