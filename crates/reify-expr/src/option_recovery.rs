@@ -51,7 +51,7 @@
 //! # Result recovery semantics (task result-fallback Layer-B γ #4037)
 //!
 //! `unwrap_or` and `or_else` are OVERLOADED: the same name also dispatches
-//! `Value::Enum { type_name: "Result", variant: "Ok"/"Err", .. }` subjects,
+//! stdlib `Result` subjects, read through [`Value::as_result`],
 //! disambiguated purely by the evaluated subject's Value tag (compiler-side
 //! overload head-match already picked the right static signature per call
 //! site by the subject's constructor head — `some`/`none` → `Option`,
@@ -197,8 +197,7 @@ pub fn eval_combinator(name: &str, args: &[Value]) -> Value {
 /// Extract-or-default: unwrap_or / or_default / fallback.
 ///
 /// Overloaded over `Result<T,E>` subjects too (task #4037): `Ok{value:x} ->
-/// x`, `Err{..} -> dflt`, disambiguated by the subject's `Value::Enum`
-/// `type_name` tag.
+/// x`, `Err{..} -> dflt`, read through [`Value::as_result`].
 #[inline]
 fn eval_extract_or_default(subject: &Value, dflt: &Value) -> Value {
     match subject {
@@ -206,32 +205,22 @@ fn eval_extract_or_default(subject: &Value, dflt: &Value) -> Value {
         Value::Option(Some(inner)) => *inner.clone(),
         // none -> dflt.
         Value::Option(None) => dflt.clone(),
-        // Result::Ok{value:x} -> x (unboxed), regardless of dflt.
-        Value::Enum {
-            type_name,
-            variant,
-            payload,
-        } if type_name == "Result" && variant == "Ok" => payload
-            .iter()
-            .find(|(field, _)| field == "value")
-            .map(|(_, v)| v.clone())
-            .unwrap_or(Value::Undef),
-        // Result::Err{..} -> dflt.
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Err" => dflt.clone(),
-        // undef subject -> Undef (INV-2).
-        Value::Undef => Value::Undef,
-        // Type error: subject is not an Option/Result — graceful degradation.
-        _ => Value::Undef,
+        _ => match subject.as_result() {
+            // Result::Ok{value:x} -> x (unboxed), regardless of dflt.
+            Some(Ok(value)) => value.clone(),
+            // Result::Err{..} -> dflt.
+            Some(Err(_)) => dflt.clone(),
+            // undef subject -> Undef (INV-2); a subject that is not an
+            // Option/Result is a type error — graceful degradation.
+            None => Value::Undef,
+        },
     }
 }
 
 /// or_else: return subject if some/Ok, else alt.
 ///
 /// Overloaded over `Result<T,E>` subjects too (task #4037): `Ok{..} ->`
-/// subject unchanged, `Err{..} -> alt`, disambiguated by the subject's
-/// `Value::Enum` `type_name` tag.
+/// subject unchanged, `Err{..} -> alt`, read through [`Value::as_result`].
 #[inline]
 fn eval_or_else(subject: &Value, alt: &Value) -> Value {
     match subject {
@@ -239,18 +228,14 @@ fn eval_or_else(subject: &Value, alt: &Value) -> Value {
         Value::Option(Some(_)) => subject.clone(),
         // none -> return alt (the alternative Option).
         Value::Option(None) => alt.clone(),
-        // Result::Ok{..} -> return the whole subject unchanged.
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Ok" => subject.clone(),
-        // Result::Err{..} -> return alt (the alternative Result).
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Err" => alt.clone(),
-        // undef subject -> Undef (INV-2).
-        Value::Undef => Value::Undef,
-        // Type error: graceful degradation.
-        _ => Value::Undef,
+        _ => match subject.as_result() {
+            // Result::Ok{..} -> return the whole subject unchanged.
+            Some(Ok(_)) => subject.clone(),
+            // Result::Err{..} -> return alt (the alternative Result).
+            Some(Err(_)) => alt.clone(),
+            // undef subject -> Undef (INV-2); type error: graceful degradation.
+            None => Value::Undef,
+        },
     }
 }
 
@@ -279,30 +264,18 @@ fn eval_is_none(subject: &Value) -> Value {
 /// is_ok: true if `Result::Ok`, false if `Result::Err`, Undef if undef.
 #[inline]
 fn eval_is_ok(subject: &Value) -> Value {
-    match subject {
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Ok" => Value::Bool(true),
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Err" => Value::Bool(false),
-        Value::Undef => Value::Undef,
-        _ => Value::Undef,
+    match subject.as_result() {
+        Some(result) => Value::Bool(result.is_ok()),
+        None => Value::Undef,
     }
 }
 
 /// is_err: false if `Result::Ok`, true if `Result::Err`, Undef if undef.
 #[inline]
 fn eval_is_err(subject: &Value) -> Value {
-    match subject {
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Ok" => Value::Bool(false),
-        Value::Enum {
-            type_name, variant, ..
-        } if type_name == "Result" && variant == "Err" => Value::Bool(true),
-        Value::Undef => Value::Undef,
-        _ => Value::Undef,
+    match subject.as_result() {
+        Some(result) => Value::Bool(result.is_err()),
+        None => Value::Undef,
     }
 }
 
@@ -334,20 +307,13 @@ fn eval_get_or(subject: &Value, key: &Value, dflt: &Value) -> Value {
 ///
 /// The subject here is an `Option`, not a `Result` — this is the one
 /// combinator in this module whose subject tag is `Value::Option` but whose
-/// return value is the OTHER enum's `Value::Enum` shape.
+/// return value is the OTHER enum, built by [`Value::result_ok`] /
+/// [`Value::result_err`].
 #[inline]
 fn eval_ok_or(subject: &Value, err: &Value) -> Value {
     match subject {
-        Value::Option(Some(inner)) => Value::Enum {
-            type_name: "Result".to_string(),
-            variant: "Ok".to_string(),
-            payload: vec![("value".to_string(), *inner.clone())],
-        },
-        Value::Option(None) => Value::Enum {
-            type_name: "Result".to_string(),
-            variant: "Err".to_string(),
-            payload: vec![("error".to_string(), err.clone())],
-        },
+        Value::Option(Some(inner)) => Value::result_ok(*inner.clone()),
+        Value::Option(None) => Value::result_err(err.clone()),
         Value::Undef => Value::Undef,
         _ => Value::Undef,
     }

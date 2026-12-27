@@ -599,13 +599,12 @@ pub(crate) fn compute_numerical_gradient_at_point(
     // gradient values with the declared (wrong) dimension rather than the runtime dimension.
     // This is intentional: changing to runtime-driven dimensioning would require propagating
     // dimension metadata through all arithmetic operations, which is architecturally expensive
-    // and error-prone. The two-tier validation strategy is:
-    //   - Dimensionless domains (domain_dim = None): hard assert_eq! below catches mismatches;
-    //     the lambda's return type is unambiguous (receives Real, must return Real or Scalar).
-    //   - Dimensioned domains (domain_dim = Some): soft eprintln! warning below catches
-    //     mismatches; hard assertions would produce false positives because arithmetic like
-    //     `Real * Scalar<LENGTH>` naturally returns `Scalar<LENGTH>` regardless of the
-    //     declared codomain.
+    // and error-prone. The one check is for dimensionless domains (domain_dim = None):
+    // a debug assert_eq! below catches a mismatch, because the lambda's return type is
+    // unambiguous there (it receives Real and must return Real or Scalar). Dimensioned
+    // domains are not checked: arithmetic like `Real * Scalar<LENGTH>` returns
+    // `Scalar<LENGTH>` whatever the declared codomain, so a check would give false
+    // positives.
     //
     // Extract per-component gradient dimension from codomain_type.
     // codomain_type is now the gradient field's codomain (already R/Q-divided by
@@ -675,25 +674,17 @@ pub(crate) fn compute_numerical_gradient_at_point(
             ctx,
         );
 
-        // On the first axis, validate the lambda's runtime return dimension against the
-        // declared codomain (via codomain_type). Two-tier strategy:
-        //
-        //   Tier 1 — hard assertion (dimensionless domains, domain_dim = None):
-        //     make_arg passes Real to the lambda, so the return type is unambiguous.
-        //     assert_eq! panics on mismatch — a clear misconfiguration.
-        //
-        //   Tier 2 — soft warning (dimensioned domains, domain_dim = Some):
-        //     make_arg passes Scalar<domain_dim>. Operations like
-        //     `Real * Scalar<LENGTH>` naturally return Scalar<LENGTH> regardless of
-        //     the declared codomain — the codomain_type is metadata, not a runtime
-        //     constraint. Hard assertions here produce false positives. A soft
-        //     eprintln! warns for genuine mismatches without blocking execution.
+        // On the first axis of a dimensionless domain (domain_dim = None), validate
+        // the lambda's runtime return dimension against the declared codomain (via
+        // codomain_type). make_arg passes Real to the lambda, so the return type is
+        // unambiguous, and assert_eq! panics on a mismatch: a clear misconfiguration.
+        // A dimensioned domain is not checked: make_arg passes Scalar<domain_dim>, and
+        // `Real * Scalar<LENGTH>` returns Scalar<LENGTH> whatever the declared
+        // codomain, so the codomain_type is metadata, not a runtime constraint.
         //
         // result_dim is the gradient's per-component dimension (codomain/domain).
         // f_plus comes from the original lambda, so its dimension is the ORIGINAL
-        // codomain's dimension. Reconstruct:
-        //   dimensionless domain: original_codomain = result_dim
-        //   dimensioned domain:   original_codomain = result_dim * domain_dim
+        // codomain's dimension, which for a dimensionless domain equals result_dim.
         #[cfg(debug_assertions)]
         if i == 0 && domain_dim.is_none() {
             let runtime_dim = f_plus.dimension();
@@ -704,22 +695,6 @@ pub(crate) fn compute_numerical_gradient_at_point(
                  declared codomain expects dimension {:?} but lambda returned {:?}",
                 expected_codomain_dim, runtime_dim,
             );
-        }
-        // Tier 2: soft warning for dimensioned-domain mismatches.
-        // original_codomain = result_dim * domain_dim; compare with f_plus dimension.
-        #[cfg(debug_assertions)]
-        if i == 0
-            && let Some(dom_dim) = domain_dim
-        {
-            let expected_original_codomain = result_dim.mul(&dom_dim);
-            let runtime_dim = f_plus.dimension();
-            if runtime_dim != expected_original_codomain {
-                eprintln!(
-                    "[reify-expr] gradient: codomain_type mismatch (non-fatal): \
-                     declared original codomain dimension {:?} but lambda returned {:?}",
-                    expected_original_codomain, runtime_dim,
-                );
-            }
         }
 
         // Swing to backward (−h from original = −2h from current), evaluate, recover work_point.

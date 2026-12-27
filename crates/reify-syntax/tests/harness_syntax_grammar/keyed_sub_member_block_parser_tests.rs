@@ -394,7 +394,8 @@ fn keyed_sub_entries_carry_param_overrides() {
             "entry[{i}] must carry exactly one param override, got {:?}",
             entry.param_overrides,
         );
-        let (name, value_expr) = &entry.param_overrides[0];
+        let name = &entry.param_overrides[0].name;
+        let value_expr = &entry.param_overrides[0].value;
         assert_eq!(
             name.to_string(),
             "area",
@@ -453,7 +454,7 @@ fn regression_specialization_body_has_empty_keyed_members() {
     );
 }
 
-/// A keyed entry's braces assignment keeps its `where` guard, one slot per
+/// A keyed entry's braces assignment keeps its `where` guard on its own
 /// override: `w = 2mm where thick` gives `Some`, `h = 1mm` gives `None`.
 #[test]
 fn keyed_entry_assignment_guard_is_kept() {
@@ -468,24 +469,25 @@ fn keyed_entry_assignment_guard_is_kept() {
     }"#;
     let vents = parse_first_sub(source);
 
-    let overrides: Vec<_> = vents.keyed_members[0].guarded_param_overrides().collect();
+    let overrides = &vents.keyed_members[0].param_overrides;
     assert_eq!(
         overrides
             .iter()
-            .map(|(name, _, _)| name.to_string())
+            .map(|o| o.name.to_string())
             .collect::<Vec<_>>(),
         vec!["w", "h"],
         "both assignments stay overrides, in source order"
     );
     let w_guard = overrides[0]
-        .2
+        .guard
+        .as_ref()
         .expect("`w = 2mm where thick` must keep its guard");
     match &w_guard.condition.kind {
         ExprKind::Ident(name) => assert_eq!(name, "thick"),
         other => panic!("expected the guard condition to be `thick`, got {other:?}"),
     }
     assert!(
-        overrides[1].2.is_none(),
-        "`h = 1mm` carries no guard, so its slot is None"
+        overrides[1].guard.is_none(),
+        "`h = 1mm` carries no guard"
     );
 }

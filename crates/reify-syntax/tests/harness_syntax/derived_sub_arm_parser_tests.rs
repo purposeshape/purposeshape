@@ -355,7 +355,7 @@ fn existing_sub_arms_lower_with_no_derivation() {
 /// it, so an override the source made CONDITIONAL must not reach A-beta (#6616)
 /// indistinguishable from an unconditional one — A-beta would then apply it
 /// unconditionally. The specialization arm keeps its assignment guards the
-/// same way, in `SubDecl::spec_param_override_guards`.
+/// same way, in each `SubDecl::spec_param_overrides` entry's `guard`.
 #[test]
 fn guarded_override_keeps_its_where_guard() {
     let sub = parse_first_sub(

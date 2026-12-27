@@ -161,3 +161,81 @@ fn cfg_before_a_refused_import_does_not_leak_to_the_next_import() {
         imports[0].cfg_predicates
     );
 }
+
+// ── unattached_cfg: the parser records every `#cfg` no import follows ─────────
+
+/// The span of the only `#cfg` pragma `module` collected.
+fn only_cfg_span(module: &ParsedModule) -> reify_core::SourceSpan {
+    let cfgs: Vec<&Pragma> = module.pragmas.iter().filter(|p| p.name == "cfg").collect();
+    assert_eq!(cfgs.len(), 1, "expected exactly one #cfg pragma, got {:?}", module.pragmas);
+    cfgs[0].span
+}
+
+/// A `#cfg` before a structure, at end of file, or before an `ERROR` node is
+/// recorded in `unattached_cfg` at exactly the pragma's span.
+#[test]
+fn cfg_followed_by_no_import_is_recorded_at_its_span() {
+    for source in [
+        "#cfg(linux)\nstructure S { param x: Real }",
+        "structure S { param x: Real }\n#cfg(linux)\n",
+        "#cfg(linux)\n} structure S { }",
+    ] {
+        let module = parse_module(source);
+        assert_eq!(
+            module.unattached_cfg,
+            vec![only_cfg_span(&module)],
+            "`{source}`: the #cfg no import follows must be recorded at its span"
+        );
+    }
+}
+
+/// A `#cfg` before an import is attached to it, so it is not recorded.
+#[test]
+fn cfg_before_import_is_not_recorded() {
+    let module = parse_module("#cfg(linux)\nimport a.b");
+    assert!(module.errors.is_empty(), "parse errors: {:?}", module.errors);
+    assert!(
+        module.unattached_cfg.is_empty(),
+        "a #cfg before an import must not be recorded, got {:?}",
+        module.unattached_cfg
+    );
+}
+
+/// A `#cfg` before an import the parser refuses is not recorded either: the
+/// refused import already fails the module with its own parse error.
+#[test]
+fn cfg_before_a_refused_import_is_not_recorded() {
+    let module = parse_module("#cfg(linux)\nimport a.b.{C D}");
+    assert!(
+        module
+            .errors
+            .iter()
+            .any(|e| e.message.starts_with("invalid import: ")),
+        "expected the malformed import to be refused, got errors: {:?}",
+        module.errors
+    );
+    assert!(
+        module.unattached_cfg.is_empty(),
+        "a #cfg before a refused import must not be recorded, got {:?}",
+        module.unattached_cfg
+    );
+}
+
+/// A `#cfg` before a `default` declaration is reported once, as a parse error
+/// naming the pragma, and is not recorded.
+#[test]
+fn cfg_before_a_default_declaration_is_one_parse_error() {
+    let module = parse_module("#cfg(linux)\ndefault Material = steel");
+    let messages: Vec<&str> = module.errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(messages.len(), 1, "expected exactly one parse error, got {messages:?}");
+    assert!(
+        messages[0].starts_with("pragma '#cfg' on a default declaration is not supported"),
+        "unexpected message: {:?}",
+        messages[0]
+    );
+    assert!(
+        module.unattached_cfg.is_empty(),
+        "a #cfg reported on a default declaration must not also be recorded, got {:?}",
+        module.unattached_cfg
+    );
+}

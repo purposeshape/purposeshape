@@ -1,0 +1,15 @@
+// index_out_of_range.ri — CLI eval fixture: a list read past its end.
+//
+// `xs[n]` reads position 5 of a three-element list, so `W.y` is undef, and
+// the note under it must say why: the index is not in the list.
+//
+// Lives in tests/fixtures/ (NOT examples/) since it intentionally reads
+// out of range.
+
+module index_out_of_range
+
+structure def W {
+    param n : Int = 5
+    let xs = [1, 2, 3]
+    let y = xs[n]
+}

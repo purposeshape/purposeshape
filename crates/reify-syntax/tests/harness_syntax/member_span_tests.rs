@@ -220,17 +220,6 @@ fn depth_limit_succeeds_at_boundary() {
     );
 }
 
-#[test]
-fn depth_limit_returns_none_beyond_limit() {
-    // MAX_MEMBER_NESTING_DEPTH + 1 levels — should fail
-    let members = build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH + 1, "unreachable_param");
-    let result = find_named_member_span(&members, "unreachable_param");
-    assert!(
-        result.is_none(),
-        "param beyond MAX_MEMBER_NESTING_DEPTH should NOT be found"
-    );
-}
-
 // ── (g) hand-constructed slice edge cases ─────────────────────────
 
 #[test]

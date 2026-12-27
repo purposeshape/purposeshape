@@ -167,15 +167,11 @@ impl Finder<'_> {
         if guarded {
             self.meet(MeaningTest::SubUnderGuard, sub.span);
         }
-        let guards = sub
-            .spec_param_override_guards
+        let overrides = sub
+            .spec_param_overrides
             .iter()
-            .chain(
-                sub.keyed_members
-                    .iter()
-                    .flat_map(|e| &e.param_override_guards),
-            )
-            .flatten();
+            .chain(sub.keyed_members.iter().flat_map(|e| &e.param_overrides));
+        let guards = overrides.clone().filter_map(|o| o.guard.as_ref());
         for guard in guards.clone() {
             self.expr(&guard.condition);
         }
@@ -184,12 +180,7 @@ impl Finder<'_> {
         if holds_members || guards.count() > 0 {
             self.meet(MeaningTest::BracesHoldMoreThanAssignments, sub.span);
         }
-        let assignments: Vec<&Expr> = sub
-            .spec_param_overrides
-            .iter()
-            .chain(sub.keyed_members.iter().flat_map(|e| &e.param_overrides))
-            .map(|(_, value)| value)
-            .collect();
+        let assignments: Vec<&Expr> = overrides.map(|o| &o.value).collect();
         if assignments.is_empty() {
             return;
         }

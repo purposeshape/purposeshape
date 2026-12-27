@@ -251,9 +251,9 @@ fn slc_spec_body_pragma_and_annotation_are_rejected_and_the_override_kept() {
         "{:?}",
         motor.spec_param_overrides
     );
-    let (name, value) = &motor.spec_param_overrides[0];
-    assert_eq!(name.to_string(), "shaft_diameter");
-    assert_is_mm(value, 8.0);
+    let shaft = &motor.spec_param_overrides[0];
+    assert_eq!(shaft.name.to_string(), "shaft_diameter");
+    assert_is_mm(&shaft.value, 8.0);
 }
 
 /// A keyed entry's override body is a specialization body too, so it rejects a pragma the same
@@ -287,8 +287,8 @@ fn keyed_entry_body_rejects_a_pragma_and_keeps_its_override() {
         "{:?}",
         intake.param_overrides
     );
-    assert_eq!(intake.param_overrides[0].0.to_string(), "area");
-    assert_is_mm(&intake.param_overrides[0].1, 5.0);
+    assert_eq!(intake.param_overrides[0].name.to_string(), "area");
+    assert_is_mm(&intake.param_overrides[0].value, 5.0);
 }
 
 /// Only params and lets carry annotations in a structure body; one drained onto a sub was

@@ -388,6 +388,7 @@ pub fn bracket_parsed_module() -> ParsedModule {
         content_hash,
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 

@@ -12,6 +12,7 @@ mod imaginary_literal_lowering_tests;
 mod joint_with_lowering_tests;
 mod leaf_refusal_lowering_tests;
 mod member_list_lowering_tests;
+mod member_nesting_bound_lowering_tests;
 mod method_call_rejection_lowering_tests;
 mod namespaced_ref_lowering_tests;
 mod numeric_separators_lowering_tests;

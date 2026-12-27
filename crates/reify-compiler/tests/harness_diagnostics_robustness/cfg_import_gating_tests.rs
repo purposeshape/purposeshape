@@ -459,3 +459,72 @@ fn no_cfg_no_w_cfg_no_import() {
         warns.iter().map(|d| &d.message).collect::<Vec<_>>()
     );
 }
+
+/// W_CFG_NO_IMPORT warnings `source` draws, compiled whatever its parse errors.
+fn w_cfg_no_import_despite_parse_errors(source: &str) -> Vec<reify_core::Diagnostic> {
+    let parsed = reify_syntax::parse(source, reify_core::ModulePath::single("test"));
+    assert!(
+        !parsed.errors.is_empty(),
+        "`{source}`: this fixture is meant to carry a parse error"
+    );
+    let module = reify_compiler::compile(&parsed);
+    warnings_containing(&module, "W_CFG_NO_IMPORT")
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// A `#cfg` before an import the parser refuses draws no W_CFG_NO_IMPORT: the
+/// refused import's parse error is the one report.
+#[test]
+fn cfg_before_a_refused_import_does_not_emit_w_cfg_no_import() {
+    let warns = w_cfg_no_import_despite_parse_errors("#cfg(linux)\nimport a.b.{C D}");
+    assert!(
+        warns.is_empty(),
+        "expected zero W_CFG_NO_IMPORT warnings before a refused import, got {:?}",
+        warns.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+}
+
+/// A `#cfg` before a `default` declaration draws no W_CFG_NO_IMPORT: the parser
+/// reports it once, as a parse error.
+#[test]
+fn cfg_before_a_default_declaration_does_not_emit_w_cfg_no_import() {
+    let warns = w_cfg_no_import_despite_parse_errors("#cfg(linux)\ndefault Material = steel");
+    assert!(
+        warns.is_empty(),
+        "expected zero W_CFG_NO_IMPORT warnings before a default declaration, got {:?}",
+        warns.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+}
+
+/// The warning is driven by the parser's record: a hand-built module whose
+/// `unattached_cfg` lists one span, and whose `pragmas` list no `#cfg`, draws
+/// exactly one W_CFG_NO_IMPORT labelled at that span.
+#[test]
+fn w_cfg_no_import_is_driven_by_unattached_cfg() {
+    let span = reify_core::SourceSpan::new(3, 14);
+    let parsed = reify_ast::ParsedModule {
+        path: reify_core::ModulePath::single("test"),
+        declarations: Vec::new(),
+        errors: Vec::new(),
+        content_hash: reify_core::ContentHash(0),
+        pragmas: Vec::new(),
+        declared_module_path: None,
+        unattached_cfg: vec![span],
+    };
+    let module = reify_compiler::compile(&parsed);
+    let warns = warnings_containing(&module, "W_CFG_NO_IMPORT");
+    assert_eq!(
+        warns.len(),
+        1,
+        "expected exactly 1 W_CFG_NO_IMPORT warning, got {:?}",
+        warns.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let label_spans: Vec<reify_core::SourceSpan> = warns[0].labels.iter().map(|l| l.span).collect();
+    assert_eq!(
+        label_spans,
+        vec![span],
+        "the warning must be labelled at the recorded span"
+    );
+}

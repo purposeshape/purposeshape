@@ -134,7 +134,7 @@ module.exports = grammar({
     // (e.g. match arms or guarded-block members).
     // tree-sitter generate error: "Add a conflict for these rules:
     //   `_primary_expression`, `variant_construction`".
-    // PRD §4.4 / task α (data-carrying-enums, step-6).
+    // PRD §4.4 (data-carrying-enums).
     [$._primary_expression, $.variant_construction],
     // import_path must stay live across a `.` so the parser can decide, on the
     // token AFTER it, whether the dot continues the path (`a.b.c`, `a.b.C`) or
@@ -145,7 +145,7 @@ module.exports = grammar({
     //    …  Add a conflict for these rules: `import_path`".
     // Required by the `.`-before-`{` terminal in import_declaration below; per
     // the convention noted at the foot of this file, it is present only because
-    // generate reported the conflict and named this rule.  Task #5931.
+    // generate reported the conflict and named this rule.
     [$.import_path],
   ],
 
@@ -189,7 +189,7 @@ module.exports = grammar({
 
     // A single variant in an enum body: either a bare name (`Point`) or a
     // named-field form (`Circle { radius: Length }`).
-    // PRD §4.4 / task α (data-carrying-enums).
+    // PRD §4.4 (data-carrying-enums).
     enum_variant: $ => seq(
       field('name', $.identifier),
       optional(seq(
@@ -202,7 +202,7 @@ module.exports = grammar({
     ),
 
     // A single `field: Type` pair inside an enum_variant payload.
-    // PRD §4.4 / task α.
+    // PRD §4.4 (data-carrying-enums).
     variant_field_decl: $ => seq(
       field('field', $.identifier),
       ':',
@@ -213,7 +213,7 @@ module.exports = grammar({
     // NOTE: optional('pub') is retained here because function_definition serves
     // both top-level and trait_member contexts.  In the trait_member arm, `pub`
     // is grammatically accepted but semantically vacuous — trait visibility is
-    // governed by the trait declaration itself.  The lowering pass (task γ)
+    // governed by the trait declaration itself.  The lowering pass
     // diagnoses `pub fn` inside a trait body.  function_signature (below) omits
     // `pub` because it is only reachable via trait_member.
     function_definition: $ => seq(
@@ -295,7 +295,7 @@ module.exports = grammar({
         // (corroborated by that spec's §7.3 "Import Forms" table, row
         // "Destructured import", and by the identical `import_path` production
         // in docs/initial-design/syntax-design-decisions.md §11 "Grammar
-        // summary").  Pinned by tests/import_items_grammar_tests.rs (#5931).
+        // summary").  Pinned by tests/import_items_grammar_tests.rs.
         //
         // The braces deliberately stay a SEPARATE `items` field on
         // import_declaration rather than being folded into import_path the way
@@ -511,11 +511,11 @@ module.exports = grammar({
     // and `identifier` are never both valid at one state. Everywhere else (param/let
     // names, expression operands, member access, args) `default` continues to lex
     // as `identifier`. This mirrors the proven pattern for `undef`, `unit`, and
-    // `type`. See task 4496 design decision for the full rationale.
+    // `type`.
     //
     // RHS is `$._expression` (NOT `_binding_value`; `auto` is meaningless for a
     // concrete default), mirroring `unit_declaration.conversion`.
-    // No `pub` prefix and no annotations in v1 (task B may add them later).
+    // No `pub` prefix and no annotations in v1.
     default_declaration: $ => seq(
       'default',
       field('type', $.type_expr),
@@ -585,13 +585,13 @@ module.exports = grammar({
     _member: $ => choice(
       // Shared alternatives: see commonMembers() above.
       ...commonMembers($),
-      // Associated-type binding in structure/occurrence bodies (task 3971 ιₐ).
+      // Associated-type binding in structure/occurrence bodies.
       // Mirrors the existing `$.associated_type` arm in `trait_member`; admits
       // `type X = Concrete` inside structure/occurrence bodies so conformers can
       // satisfy trait associated-type requirements.
       // NOTE: `_guard_member` intentionally excludes this via commonMembers().
       $.associated_type,
-      // Override fn body in structure/occurrence bodies (task 4752).
+      // Override fn body in structure/occurrence bodies.
       // Admits `fn name(self) -> T { … }` so a conformer can override a trait's
       // default-providing associated fn (FORK-D override semantics, PRD §7.2).
       // Only `function_definition` (with body) is admitted — NOT `function_signature`
@@ -679,7 +679,7 @@ module.exports = grammar({
 
     // ── Auto keyword (for solver-determined params) ───────
     // Accepts bare `auto`, `auto(free)`, or the parameterized
-    // `auto(name = value, …)` form (geometric-relations δ, task 4384).
+    // `auto(name = value, …)` form (geometric-relations).
     // The presence of the `modifier` field child indicates the `free` modifier;
     // an `auto_param_list` child carries the `seed`/component-fix params.
     //
@@ -692,8 +692,8 @@ module.exports = grammar({
     //     `identifier` and the required `=` distinguishes it from `auto(free)`.
     //   - bare `auto` (prec 0).
     //
-    // δ only PRESERVES the seed/component-fix params in the CST; consuming them
-    // (root selection, partial-fix) is ζ's relate-solve.
+    // The grammar only PRESERVES the seed/component-fix params in the CST;
+    // consuming them (root selection, partial-fix) is the relate solve's job.
     //
     // Uses $._auto_token (external scanner token) instead of the string
     // literal 'auto' so that the lexer-level reservation via the external
@@ -733,8 +733,8 @@ module.exports = grammar({
     // WHY A DISTINCT NODE RATHER THAN A FOURTH `auto_keyword` ARM.
     // `auto_keyword` includes the bare `$._auto_token` arm, so admitting
     // `auto_keyword` into `argument_list` would ALSO admit bare `auto` as a
-    // positional argument and thereby fully reverse task 3808's
-    // operand-position rejection. The OPTION B decision authorises only the
+    // positional argument and thereby fully reverse the rejection of bare
+    // `auto` at operand positions. The OPTION B decision authorises only the
     // parenthesized-seed form, so only that form gets a rule. The distinct
     // node kind is also what lets `lower_expr` route it on kind alone,
     // without re-inspecting children to tell a seed from a modifier.
@@ -744,20 +744,14 @@ module.exports = grammar({
     // `identifier ':'`; `auto_seed` starts AUTO_TOKEN; and `_expression` can
     // never start with AUTO_TOKEN, because the external scanner emits
     // AUTO_TOKEN regardless of valid_symbols (src/scanner.c's
-    // `auto_token_block` label — cited by LABEL, not by line range, because
-    // the previous `src/scanner.c:437-505` citation rotted within ten days:
-    // task 5784's U+00B7 unit-operator work shifted that block to 459-529) — the
-    // very mechanism that makes `auto` an ERROR at operand positions. So
-    // `auto` never lexes as an `identifier` here and the arms cannot collide.
-    // `tree-sitter generate` reports no new conflict for this rule (measured);
-    // if that ever changes, resolve it and record the ACTUAL cause here rather
-    // than leaving this claim stale.
+    // `auto_token_block` label) — the very mechanism that makes `auto` an
+    // ERROR at operand positions. So `auto` never lexes as an `identifier`
+    // here and the arms cannot collide.
     //
-    // PARTIAL-REVERSAL BREADCRUMB. Task 3808 rejected `auto` at operand
-    // positions. This widens ONLY `auto( <expr> )` in positional call args.
-    // Measured on the generated parser, positionally: bare `auto` stays a
-    // parse error (`f(auto)` → ERROR) and so does the named-parameter form
-    // (`f(auto(seed = 5mm))` → ERROR, since `seed = 5mm` is not an
+    // PARTIAL-REVERSAL BREADCRUMB. Bare `auto` is rejected at operand
+    // positions. This widens ONLY `auto( <expr> )` in positional call args:
+    // bare `auto` stays a parse error (`f(auto)` → ERROR) and so does the
+    // named-parameter form (`f(auto(seed = 5mm))` → ERROR, since `seed = 5mm` is not an
     // `_expression`); and `auto(<expr>)` is still NOT admitted at a binding
     // site in v1 (`_binding_value` is untouched, so `let x : Length =
     // auto(5mm)` → ERROR). Pinned by tests/sketch_grammar_tests.rs's
@@ -768,22 +762,21 @@ module.exports = grammar({
     // CONSEQUENCE OF THE GENERALITY, called out so no reader mistakes it for a
     // special case: `auto(free)` in POSITIONAL argument position does NOT stay
     // an error — it parses as an `auto_seed` whose `seed` is the plain
-    // identifier `free` (measured), NOT as `auto_keyword`'s free-modifier arm,
+    // identifier `free`, NOT as `auto_keyword`'s free-modifier arm,
     // which is unreachable there. The modifier reading is still the one that
     // wins wherever `auto_keyword` IS reachable — a binding site, and a NAMED
     // argument, which reaches `auto_keyword` through `_binding_value`
-    // (`f(x: auto(free))` → `named_argument` / `auto_keyword`, measured). So
+    // (`f(x: auto(free))` → `named_argument` / `auto_keyword`). So
     // the two readings are position-DISJOINT: no single token sequence
     // acquires two readings, which is what INV-SF-7 actually forbids.
     //
     // Admitting a form in the GRAMMAR is not accepting it in the LANGUAGE.
-    // Once `auto_seed` lowers to the existing `ExprKind::Auto` (α's lowering
-    // step), every one of these positional forms — seeded or `free` — hits
+    // `auto_seed` lowers to the existing `ExprKind::Auto`, so every one of
+    // these positional forms — seeded or `free` — hits
     // `reject_auto_in_arg_list` in reify-compiler/src/expr.rs, which emits the
     // coded E_AUTO_NOT_AT_BINDING_SITE diagnostic for the first offending arg.
     // That is what OPTION B's "typed semantic rejection outside sketch scope,
-    // loud + coded, never silent-accept" buys, and γ/η are what relax it
-    // INSIDE sketch scope.
+    // loud + coded, never silent-accept" buys.
     auto_seed: $ => seq(
       $._auto_token,
       '(',
@@ -830,9 +823,9 @@ module.exports = grammar({
     // ── Relate block (member-level) ─────────────────────────
     // `relate { concentric(a, b)  flush(c, d) }` — a member-level block of
     // geometric DRIVE relations (geometric-relations v0_6, PRD §1/§4/§7.3;
-    // design §4/§5; task δ 4384).  Each body member is a bare relation
-    // expression; the Relation-vs-Bool routing is enforced at type-check time
-    // (E_RELATE_EXPECTS_RELATION, step-14) — the block is the routing signal,
+    // design §4/§5).  Each body member is a bare relation expression; the
+    // Relation-vs-Bool routing is enforced at type-check time
+    // (E_RELATE_EXPECTS_RELATION) — the block is the routing signal,
     // not a name heuristic.
     //
     // `relate` is a PLAIN string token (contextual keyword), mirroring the
@@ -859,13 +852,13 @@ module.exports = grammar({
 
     // ── Inline sub relate-block (`at … where { }`) ──────────
     // The trailing inline form on a sub placement: `sub … at <pose> where {
-    // concentric(…)  flush(…) }` (geometric-relations v0_6, design §4/§5; task
-    // δ 4384).  Distinct from the sub's `where <expr>` guard (a where_clause,
+    // concentric(…)  flush(…) }` (geometric-relations v0_6, design §4/§5).
+    // Distinct from the sub's `where <expr>` guard (a where_clause,
     // positionally BEFORE `at`) and from a member-level `where <expr> { }`
     // guarded_block: a sub_relate_block has NO condition expression between
     // `where` and `{`.  Because guarded_block REQUIRES a condition, a
     // conditionless `where {` after a pose can ONLY be a sub_relate_block — the
-    // GLR keeps the error-free parse.  Body reuses relation_member (step-6).
+    // GLR keeps the error-free parse.  Body reuses relation_member.
     sub_relate_block: $ => seq(
       'where',
       '{',
@@ -876,7 +869,7 @@ module.exports = grammar({
     // ── Sketch block (member-level) ─────────────────────────
     // `sketch profile { aux let cl = line(…)  let a = point(…)  fix(a) }` — a
     // member-level constrained 2D sketch (constrained-2d-sketch v0_6, PRD §7
-    // C1; §5 D2/D11/D12; task α 5506).  The block binds `name` as a member
+    // C1; §5 D2/D11/D12).  The block binds `name` as a member
     // whose value is the assembled profile region, so `extrude(profile, …)`
     // consumes it through the ordinary member-reference path (D11) with no
     // new call surface.
@@ -910,8 +903,7 @@ module.exports = grammar({
     // ── INV-SF-7 `parse-is-value-faithful` ──
     // (docs/legibility/design-invariants.md:247-273.)  This body is the FIRST
     // place in the language where a `let_declaration` and a bare expression are
-    // siblings with no separator token, so the adjacency readings were MEASURED
-    // rather than assumed.  All five are pinned by
+    // siblings with no separator token.  Its adjacency readings are pinned by
     // `tests/sketch_grammar_tests.rs`; each inherits an existing precedent
     // rather than inventing a reading:
     //
@@ -932,13 +924,12 @@ module.exports = grammar({
     // The join above, and the `let d = 5mm` ⏎ `- 3mm` leading-operator
     // continuation, both reproduce with NO sketch block anywhere — they belong
     // to `let_declaration`'s `value:` being a full `$._expression`, which is
-    // the seam INV-SF-7's evidence task #5392 describes.  So they are NOT
+    // the seam INV-SF-7's evidence describes.  So they are NOT
     // narrowed here: doing so would fork this body away from every other member
     // body in the language.  Instead
     // `sketch_body_item_boundary_matches_a_plain_member_body` asserts this body
     // reads them IDENTICALLY to a plain member body, so a future fix at that
     // seam propagates here automatically and the test reds if the two diverge.
-    // Recorded at greater length in escalation esc-5506-1.
     sketch_block: $ => seq(
       'sketch',
       field('name', $.identifier),
@@ -950,8 +941,6 @@ module.exports = grammar({
     // ── Joint definition ─────────────────────────────────────
     // `joint revolute(a: Axis, b: Axis, stop: Plane) with angle: Angle in 0deg..120deg = { coaxial(a, b)  on(a.point, stop) }`
     // Top-level module-scope definition (not a structure/trait member).
-    // Grammar producer only (task α 4395); semantics (DOF self-check, body
-    // type-check) are deferred to task β.
     //
     // `joint` and `with` are PLAIN string tokens (contextual keywords), mirroring
     // the proven `relate`/`default`/`undef` pattern. No top-level declaration
@@ -990,7 +979,7 @@ module.exports = grammar({
     ),
 
     // The body of a joint definition, introduced by `=` in joint_definition.
-    // Block form: `{ relation_member* }` — reuses δ's relation_member node so
+    // Block form: `{ relation_member* }` — reuses the relation_member node so
     // each body expression lowers via lower_relation_members (same as relate_block).
     // Single-expr form: `result: _expression` — a single relation expression.
     // `{` unambiguously selects the block arm (no _expression starts with bare `{`).
@@ -1008,7 +997,7 @@ module.exports = grammar({
         'sub',
         field('name', $.identifier),
         // Indexer clause: `sub idlers[i in 0..4] = Pulley(…)`
-        // (indexed-sub-instantiation.md §3.1, task α). Accepted on THIS arm
+        // (indexed-sub-instantiation.md §3.1). Accepted on THIS arm
         // only — the collection and specialization arms below deliberately
         // omit it, pinned by the negative controls in
         // `tests/indexed_sub_grammar_tests.rs`.
@@ -1043,7 +1032,7 @@ module.exports = grammar({
         // `0..4` domain needs zero new grammar.
         optional(seq('[', field('binder', $.identifier), 'in', field('domain', $._expression), ']')),
         '=',
-        // `$.namespaced_name` admits `sub p = pp.Pulley()` (task 5495 μ).
+        // `$.namespaced_name` admits `sub p = pp.Pulley()`.
         field('structure_name', choice($.identifier, $.namespaced_name)),
         optional(field('type_args', seq('<', $.type_arg_list, '>'))),
         '(',
@@ -1071,7 +1060,7 @@ module.exports = grammar({
         ':',
         'List',
         '<',
-        // `$.namespaced_name` admits `sub i : List<pp.Pulley>` (task 5495 μ).
+        // `$.namespaced_name` admits `sub i : List<pp.Pulley>`.
         field('structure_name', choice($.identifier, $.namespaced_name)),
         '>',
         optional(field('guard', $.where_clause)),
@@ -1119,7 +1108,7 @@ module.exports = grammar({
         'sub',
         field('name', $.identifier),
         ':',
-        // `$.namespaced_name` admits `sub h : pp.Pulley` (task 5495 μ).  The
+        // `$.namespaced_name` admits `sub h : pp.Pulley`.  The
         // dotted form cannot collide with the `List<…>` collection arm above
         // (which requires `<` immediately after `List`), so the lexer rule-#1 /
         // rule-#2 discipline documented above is untouched — pinned by
@@ -1134,22 +1123,19 @@ module.exports = grammar({
       // Derived form: sub name = mirror of <proto> across <plane> { body }
       //              sub name = image  of <proto> under  <transform> { body }
       //
-      // Leaf A-alpha of `docs/prds/v0_6/assembly-derivation-toolbox.md`
-      // (task #6615). A-alpha is SYNTAX + LOWERING only; every compile-scope
-      // rejection (unknown / non-sibling / cyclic prototype, disposition-path
-      // resolution, let-override rules, auto-prototype) belongs to A-beta
-      // (#6616).
+      // `docs/prds/v0_6/assembly-derivation-toolbox.md`. The grammar owns
+      // SYNTAX only; every compile-scope rejection (unknown / non-sibling /
+      // cyclic prototype, disposition-path resolution, let-override rules,
+      // auto-prototype) belongs to the compiler.
       //
       // (i) CONTEXTUAL KEYWORDS, not reserved words. `mirror`, `image`, `of`,
       //     `across`, `under`, `keep`, `exclude` and `using` are plain
       //     anonymous string tokens. grammar.js declares NO `word:` rule, so
       //     none of them is reserved and `$.identifier` still matches them
       //     everywhere else — the same mechanism `relate`, `joint`, `priv`
-      //     and `default` already rely on. This is load-bearing: MEASURED
-      //     occurrences of each word in the 673 committed `.ri` files are
-      //     mirror 65, image 15, across 64, under 143, keep 21, symmetry 5,
-      //     exclude 0 (`of` 937). Reserving any of them would un-pin
-      //     committed source.
+      //     and `default` already rely on. This is load-bearing: committed
+      //     `.ri` source uses these words as identifiers, so reserving any of
+      //     them would un-pin it.
       //
       // (ii) UNLIKE `relate`, these two lead tokens sit at a state where
       //     `$.identifier` is ALSO valid: after `sub <name> =` the
@@ -1164,12 +1150,9 @@ module.exports = grammar({
       //       Rule #2 (string beats regex on an EQUAL-length match): on the
       //         exact text `mirror`, both `'mirror'` and $.identifier match 6
       //         chars, so `'mirror'` wins and this arm is taken.
-      //     MEASURED CONSEQUENCE, deliberate: `sub x = mirror(a: 1mm)` and
-      //     `sub y = image(a: 1mm)` parsed on the base commit and are a LOUD
-      //     parse error from here on. ZERO committed `.ri` is affected — the
-      //     only `sub <name> = mirror|image` occurrence in the tree is the
-      //     A-alpha target fixture itself. Pinned by the negative controls in
-      //     `tests/derived_sub_grammar_tests.rs`.
+      //     Deliberate consequence: `sub x = mirror(a: 1mm)` and
+      //     `sub y = image(a: 1mm)` are a LOUD parse error. Pinned by the
+      //     negative controls in `tests/derived_sub_grammar_tests.rs`.
       //
       // (iii) The body brace is REQUIRED (not `optional`), upholding
       //     INV-SF-7: a derivation clause ends in `field('plane'|'transform',
@@ -1182,7 +1165,7 @@ module.exports = grammar({
       // (iv) `at <pose>` is deliberately ACCEPTED here. Placement of a
       //     derived sub is DERIVED, so an explicit `at` is an error — but it
       //     is a COMPILE-scope error, `E_DERIVED_SUB_EXPLICIT_AT` (T8), owned
-      //     by A-beta per the D3-adversary ownership ruling. Same shape as
+      //     by the compiler per the D3-adversary ownership ruling. Same shape as
       //     the collection arm's `at` note above: the grammar accepts it for
       //     uniformity and the compiler rejects it with a good message.
       //
@@ -1192,7 +1175,8 @@ module.exports = grammar({
       //
       // (vi) `symmetry` is RESERVED as a future contextual keyword (PRD §8
       //     contract item ii). It gets NO production here on purpose — a
-      //     production would start capturing the 5 committed occurrences.
+      //     production would start capturing its committed occurrences as
+      //     identifiers.
       //     The reservation is documentation-only; that `symmetry` still
       //     lexes as an ordinary identifier is asserted at runtime by the
       //     contextual-keyword battery in `tests/derived_sub_grammar_tests.rs`.
@@ -1201,10 +1185,8 @@ module.exports = grammar({
       //     RESERVED (PRD §8 contract item iii) — no implementation here.
       //     `disposition_path` is a dotted identifier chain only.
       //
-      // Arm disambiguation costs NOTHING: MEASURED, `tree-sitter generate`
-      // reports zero new conflicts, so this arm adds no `conflicts:` entry
-      // and no `prec(...)`. The pre-existing `conflicts: [$.sub_declaration]`
-      // entry already covers the shared `priv? aux? sub <name>` prefix.
+      // This arm needs no `conflicts:` entry and no `prec(...)`. The
+      // pre-existing `conflicts: [$.sub_declaration]` entry already covers the shared `priv? aux? sub <name>` prefix.
       seq(
         optional('priv'),
         optional('aux'),
@@ -1229,7 +1211,7 @@ module.exports = grammar({
     // `prototype` is `$.identifier`, NOT `$.import_path` and not
     // `$._expression`: the PRD names a bare sibling-sub identifier. A dotted
     // `mirror of a.child across P` is therefore a loud parse error rather
-    // than a silently-accepted path that A-beta would have to reject later.
+    // than a silently-accepted path that the compiler would have to reject.
     sub_derivation: $ => choice(
       seq('mirror', 'of', field('prototype', $.identifier), 'across', field('plane', $._expression)),
       seq('image', 'of', field('prototype', $.identifier), 'under', field('transform', $._expression)),
@@ -1243,7 +1225,7 @@ module.exports = grammar({
     // body admits exactly param overrides, `keep`/`exclude` dispositions,
     // `let` and `constraint`. Reusing `specialization_body` would have
     // widened the derived surface to member kinds the PRD does not define
-    // and pushed their rejection into A-beta for no benefit.
+    // and pushed their rejection into the compiler for no benefit.
     //
     // `repeat` (not `repeat1`) so an empty `{ }` body is legal — the
     // derivation alone is a complete specification.
@@ -1316,15 +1298,15 @@ module.exports = grammar({
     // ── Specialization body ──────────────────────────────────
     // Body of a specialization-scope sub: `{ repeat(param_assignment | _member) }`.
     // Accepts both permitted (let, constraint, connect, where) and forbidden
-    // (param, port, sub) member kinds — rejection is deferred to the validator
-    // (task 3571/3573) per spec §8.7 and triage-log §B3.
+    // (param, port, sub) member kinds — rejection is the validator's, per
+    // spec §8.7 and triage-log §B3.
     specialization_body: $ => seq(
       '{',
       repeat(choice($.param_assignment, $._member)),
       '}',
     ),
 
-    // ── Keyed sub-member block (task 3929, PRD §2.2) ─────────────────────────
+    // ── Keyed sub-member block (PRD §2.2) ─────────────────────────
     // Keyed sub-member block: `{ "key" => { overrides }  ... }`.
     // Used as the body of `sub name : Keyed<T> { "k" => { overrides } }`.
     //
@@ -1340,7 +1322,7 @@ module.exports = grammar({
     //
     // Scope note: the grammar accepts a keyed block after ANY `structure_name<…>`,
     // not only after `Keyed<…>`.  Restricting the keyed block to the Keyed
-    // collection kind is a resolution/compiler concern (PRD task β), mirroring
+    // collection kind is a resolution/compiler concern, mirroring
     // the established pattern where `at <pose>` is grammatically accepted on
     // the collection form but semantically rejected by the compiler (PRD §10).
     keyed_member_block: $ => seq(
@@ -1476,7 +1458,7 @@ module.exports = grammar({
     ),
 
     // ── Types ───────────────────────────────────────────────
-    // type_expr admits three forms (task 3971 ιₐ adds qualified_type):
+    // type_expr admits three forms:
     //   - bare identifier:      `Steel`, `T`, `Int`
     //   - parameterized type:   `Box<T>`, `Tensor<2, 3, Force>`
     //   - qualified type:       `Beam::Material`, `T::Material`,
@@ -1489,11 +1471,10 @@ module.exports = grammar({
     // The existing [$.type_expr, $.parameterized_type] conflict (line 71) is
     // sufficient.  `qualified_type` uses '::' as its second token, which is
     // unambiguous from '<' and any identifier suffix, so tree-sitter does NOT
-    // request a new conflict entry for it.  (Confirmed: `tree-sitter generate`
-    // runs clean with no new unresolved-conflict errors after adding this rule.)
-    // The `$.namespaced_name` arm (task 5495 μ) adds the dotted qualified-ref
-    // form `pp.Pulley`.  Placing it here — rather than at each of the 23
-    // `$.type_expr` use sites — covers every type position plus `type_arg_list`
+    // request a new conflict entry for it.
+    // The `$.namespaced_name` arm adds the dotted qualified-ref
+    // form `pp.Pulley`.  Placing it here — rather than at each
+    // `$.type_expr` use site — covers every type position plus `type_arg_list`
     // (`List<pp.Pulley>`) with a single arm.  It is unambiguous against the
     // three arms above: `.` is not `<` (parameterized), not `::` (qualified),
     // and not `(` (function).
@@ -1505,7 +1486,7 @@ module.exports = grammar({
       $.identifier,
     ),
 
-    // Arrow / function type: `(T) -> U`, `(A, B) -> C`, `() -> U` (task 4595).
+    // Arrow / function type: `(T) -> U`, `(A, B) -> C`, `() -> U`.
     // The leading `(` is unique among the type forms (parameterized=`Name<`,
     // qualified=`Name::`, bare=identifier), so this production is unambiguous
     // and needs no precedence hacks.  Param types are positional `type_expr`
@@ -1525,14 +1506,13 @@ module.exports = grammar({
     // Type-side analogue of value-side `qualified_access` (grammar.js:1312-1329).
     // The parenthesized form encodes the FORK-G trait disambiguator (PRD §3.5 Phase 8).
     //
-    // Base is widened to `choice($.identifier, $.parameterized_type)` (task 4601 α)
+    // Base is widened to `choice($.identifier, $.parameterized_type)`
     // to support applied-base projection: `Coupling<Prismatic>::MotionValue` and
     // `Coupling<Prismatic>::(HasMotion::MotionValue)`.  The widening is controlled:
     // restricting to $.parameterized_type (not full $.type_expr) avoids recursive
-    // qualified_type-in-base ambiguity.  `tree-sitter generate` (v0.26.8) runs clean
-    // with NO new "Add a conflict" request — the pre-existing conflict
+    // qualified_type-in-base ambiguity.  The pre-existing conflict
     // [$.type_expr, $.parameterized_type] at grammar.js:107 already covers the
-    // shift-`::`-vs-reduce-parameterized_type ambiguity (confirmed by prototype).
+    // shift-`::`-vs-reduce-parameterized_type ambiguity.
     // Bare-base forms (`Beam::Material`, `T::Material`) are byte-identical in the
     // CST: the base still resolves to `(identifier)` since a bare identifier cannot
     // match `$.parameterized_type` (which requires the `<` token).
@@ -1553,7 +1533,7 @@ module.exports = grammar({
 
     // Namespaced (qualified) reference through an import binding: `pp.Pulley`,
     // where `pp` comes from `import parts as pp`.  PRD
-    // `docs/prds/v0_6/stdlib-namespace.md` §3.3 NS-Q2 / D-7 (task 5495 μ).
+    // `docs/prds/v0_6/stdlib-namespace.md` §3.3 NS-Q2 / D-7.
     //
     // ONE shared rule serves BOTH type position (via the `$.type_expr` arm
     // above) and `sub_declaration`'s `structure_name` (all three arms), so the
@@ -1561,14 +1541,14 @@ module.exports = grammar({
     // get a node of this kind: bare `pp.Pulley` is indistinguishable from
     // `self.width` at parse time (the `identifier` rule is a single
     // case-agnostic regex), so it keeps parsing as `member_access` and the
-    // resolution phase (task ν) performs the fixup — the same deferral the
+    // resolution phase performs the fixup — the same deferral the
     // `Foo.Bar` enum-access form already relies on (resolution-unification D-9).
     // The call form is handled separately by `namespaced_call`.
     //
     // Exactly two segments, and NO `optional(type_args)`: qualified GENERIC
-    // types (`pp.Box<T>`) are out of scope for μ.  Adding a `type_args` option
+    // types (`pp.Box<T>`) are out of scope.  Adding a `type_args` option
     // here is the one formulation that produces an unresolved LR conflict
-    // (`namespaced_name … • '<'`) — verified during planning; do not add it.
+    // (`namespaced_name … • '<'`); do not add it.
     namespaced_name: $ => seq(
       field('binding', $.identifier),
       '.',
@@ -1630,7 +1610,7 @@ module.exports = grammar({
     // Design invariant: `auto_keyword` is intentionally NOT a member of
     // `_expression`, so operand positions (arithmetic, function-call args,
     // constraint bodies, list literals, etc.) reject `auto` as a parse
-    // error once the external scanner reservation lands in step-12.
+    // error through the external scanner's reservation.
     _binding_value: $ => choice(
       $.auto_keyword,
       $._expression,
@@ -1664,7 +1644,7 @@ module.exports = grammar({
     //  11: postfix member access (.), function call
     //  12: namespaced call (`pp.Pulley()`) — one level above member access so
     //      the `(` SHIFTS into namespaced_call rather than reducing the
-    //      `pp.Pulley` prefix to a bare member_access (task 5495 μ)
+    //      `pp.Pulley` prefix to a bare member_access
 
     _expression: $ => choice(
       $.range_expression,
@@ -1762,7 +1742,7 @@ module.exports = grammar({
     // `Rect { width: w, height: h }`.  The variant name is followed by a
     // brace-delimited, comma-separated list of field_binding entries.
     // A trailing comma is permitted (optional(',')).
-    // PRD §4.4 / task β (data-carrying-enums).
+    // PRD §4.4 (data-carrying-enums).
     variant_binding_pattern: $ => seq(
       field('variant', $.identifier),
       '{',
@@ -1779,12 +1759,12 @@ module.exports = grammar({
       field('binder', $.identifier),
     ),
 
-    // ── Decl-level match block (B2, tasks 3563 + 3564) ──────────────────────
+    // ── Decl-level match block (B2) ──────────────────────
     // `match <discriminant> { Pattern => sub head : StructName, ... }` reachable
     // from `_member`. Parallel to `match_expression` (grammar.js above) but the
     // arm body is a declaration (sub form), not an expression. Lowering to
-    // `MemberDecl::MatchArmDeclGroup` is wired via `lower_match_arm_decl_group`
-    // in `crates/reify-syntax/src/ts_parser.rs` (task 3564).
+    // `MemberDecl::MatchArmDeclGroup` is done by `lower_match_arm_decl_group`
+    // in `crates/reify-syntax/src/ts_parser.rs`.
     match_arm_decl_block: $ => seq(
       'match',
       field('discriminant', $._expression),
@@ -1801,8 +1781,7 @@ module.exports = grammar({
 
     // Restricted arm-body form: `sub head : HexHead`. Audit M-006 (compiler
     // entity.rs:2506-2521) explicitly rejects bodies and where clauses inside
-    // match-arm sub decls today, so the grammar matches that constraint. Body
-    // form `sub head : T { ... }` is deferred to B3 chain (task 3569).
+    // match-arm sub decls, so the grammar matches that constraint.
     match_arm_sub_decl: $ => seq(
       'sub',
       field('name', $.identifier),
@@ -1849,7 +1828,7 @@ module.exports = grammar({
       //        but NOT rendered in the S-expression (tree-sitter's named-node-only convention;
       //        matches binary_expression's op: field treatment).
       // bound: named field for the bound expression — rendered in S-expression as bound: (...).
-      // Downstream ζ discriminates single-sided from two-sided by absence of lower/upper fields;
+      // Downstream lowering discriminates single-sided from two-sided by absence of lower/upper fields;
       // presence of 'bound' does not defeat that discriminator.
       prec.left(0, seq(field('op', choice('>', '>=', '<', '<=')), field('bound', $._expression))),
     ),
@@ -1877,7 +1856,7 @@ module.exports = grammar({
       // alias($._radix_literal, $.number_literal): makes hex/binary literals (0xFF,
       // 0b1010) appear as number_literal nodes in the CST.  number_literal is kept
       // as a plain token() rule so error recovery inserts a MISSING leaf (is_missing=true)
-      // rather than a degenerate rule node — preserving task-3725's auto_type_arg
+      // rather than a degenerate rule node — preserving the auto_type_arg
       // span-narrowing behaviour.  The standalone alias here handles expression context
       // (let x = 0xFF); the quantity_literal radix arm handles the unit-suffix case
       // (0xFFmm).
@@ -1897,7 +1876,7 @@ module.exports = grammar({
       // Named-field brace construction: `Name { field: value, ... }` (≥1 field).
       // Symmetric with variant_binding_pattern.  Disambiguated from
       // match/where bodies by GLR (see conflicts entry above).
-      // PRD §4.4 / task α (data-carrying-enums, step-6).
+      // PRD §4.4 (data-carrying-enums).
       $.variant_construction,
     ),
 
@@ -1905,7 +1884,7 @@ module.exports = grammar({
     // `Rect { width: 20mm, height: 10mm }` — named-field variant construction.
     // ≥1 field required (no empty-brace form).  Symmetric with variant_binding_pattern
     // (pattern side) and variant_field_decl (declaration side).
-    // PRD §4.4 / task α, F2-a (brace form, Leo-ratified 2026-05-27).
+    // PRD §4.4 (data-carrying-enums), F2-a (brace form).
     variant_construction: $ => seq(
       field('name', $.identifier),
       '{',
@@ -2011,7 +1990,7 @@ module.exports = grammar({
     )),
 
     // Call through an import binding: `pp.Pulley()`, `pp.compute(1)`
-    // (task 5495 μ; PRD docs/prds/v0_6/stdlib-namespace.md §3.3 NS-Q2 / D-7).
+    // (PRD docs/prds/v0_6/stdlib-namespace.md §3.3 NS-Q2 / D-7).
     //
     // `prec(12)` sits exactly one level above `member_access`'s `prec.left(11)`
     // so that on `pp.Pulley` followed by `(` the parser SHIFTS the `(` into
@@ -2023,27 +2002,24 @@ module.exports = grammar({
     // reasons: (1) restricting it to an inline `identifier '.' identifier`
     // collides with `member_access` as a reduce-reduce ambiguity, whereas
     // this generates conflict-free; (2) the callee node is then IDENTICAL to
-    // the call-less form, so ν's resolution-phase fixup sees one uniform base.
+    // the call-less form, so the resolution-phase fixup sees one uniform base.
     //
     // Consequence: a 3+-segment callee (`a.b.c()`) is syntactically accepted
     // here.  Bare full-path qualification is out of scope (D-7 / PRD §9) and is
     // rejected in LOWERING with a specific diagnostic — a far better message
-    // than a bare ERROR node, and the user-facing outcome is unchanged in kind
-    // (`a.b.c()` is an error before and after μ).
+    // than a bare ERROR node.
     //
     // `callTail($)` is reused verbatim so the argument syntax cannot drift from
     // `function_call`'s.
     //
-    // ITEM-BOUNDARY CONSEQUENCE, measured and pinned rather than left latent.
+    // ITEM-BOUNDARY CONSEQUENCE, pinned rather than left latent.
     // In a body whose repeat has NO separator — `constraint_def_predicate` and
     // `relate_block`'s `relation_member` — greedy shift joins an item ending in
     // `.name` with a following item opening `(`: `constraint def C { a.b ⏎ (x)
-    // > 0 }` is ONE predicate, not two. The hazard CLASS predates μ, because
+    // > 0 }` is ONE predicate, not two. The hazard CLASS is not new here:
     // `function_call`'s prec 11 already joins a BARE trailing `ident` with a
-    // following `(` the same way — so μ widens an accepted trade rather than
-    // inventing one — and it stays latent: no committed `.ri` under examples/
-    // or tests/prd-gate/fixtures/ has a line ending in `.ident` directly above
-    // a line opening with `(`. All three joined readings are pinned in
+    // following `(` the same way, so this rule widens an accepted trade
+    // rather than inventing one. All three joined readings are pinned in
     // test/corpus/namespaced_ref.txt ("item boundary") and mirrored on the
     // lezer surface in gui/src/__tests__/reifyGrammarQualifiedRef.test.ts.
     namespaced_call: $ => prec(12, seq(
@@ -2058,7 +2034,7 @@ module.exports = grammar({
     //
     // Deliberately NOT added to `_expression` / `_primary_expression` /
     // `_binding_value`: scoping the widening to this one rule is what keeps
-    // task 3808's operand-position rejection intact everywhere else. See the
+    // the operand-position rejection of bare `auto` intact everywhere else. See the
     // `auto_seed` rule for the full partial-reversal rationale and for why the
     // three arms need no `conflicts` entry (disjoint FIRST sets — only
     // `auto_seed` can begin with the external scanner's AUTO_TOKEN).
@@ -2140,7 +2116,7 @@ module.exports = grammar({
     // degenerate rule node.  A plain-token MISSING node has is_missing()=true
     // which is detectable by first_error_or_missing_descendant; a choice-rule
     // MISSING node gets has_error()=true but is_missing()=false with no children
-    // — invisible to that function — and breaks task-3725's auto_type_arg
+    // — invisible to that function — and breaks the auto_type_arg
     // span-narrowing test.
     //
     // Radix literals (hex/binary) are integrated via alias($._radix_literal,
@@ -2156,9 +2132,6 @@ module.exports = grammar({
     // inside this token via the `seq('\\', /./)` arm, but they are not escapes:
     // lowering (`ts_parser::literals`) rejects them as invalid escapes per spec
     // §2.4 (write `{{` / `}}` for a literal brace).
-    // REGRESSION SAFETY: a grep of all .ri files and corpus fixtures found ZERO
-    // string literals containing a bare brace, so the narrowing causes zero CST
-    // churn for the existing corpus (PRD §4.8 fast-path premise).
     string_literal: $ => token(seq(
       '"',
       repeat(choice(
@@ -2170,7 +2143,7 @@ module.exports = grammar({
 
     // Interpolated string: `"hello {name}!"` — produced by the external scanner
     // (scanner.c STRING_CONTENT block) and used by lower_interpolated_string in
-    // reify-syntax.  The grammar task α; render-then-concat fold is deferred to γ.
+    // reify-syntax.
     //
     // A string reaches this rule only when it contains at least one unescaped
     // `{` or `}` that caused the `string_literal` token() to fail.  Doubled
@@ -2198,7 +2171,7 @@ module.exports = grammar({
 
     bool_literal: $ => choice('true', 'false'),
 
-    // Undef literal: first-class `undef` expression token (task γ, §5.12).
+    // Undef literal: first-class `undef` expression token (§5.12).
     // Plain string token — beats same-length identifier by tree-sitter lexer
     // rule #2 (string token wins over regex of equal length).  Only reserves
     // `undef` where grammatically valid (expression positions via

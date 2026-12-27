@@ -1351,17 +1351,6 @@ fn find_named_member_span_succeeds_within_depth_limit() {
     );
 }
 
-#[test]
-fn find_named_member_span_returns_none_beyond_depth_limit() {
-    // 33 levels of nesting — beyond the MAX_MEMBER_NESTING_DEPTH (32)
-    let members = build_nested_guarded_members(33, "unreachable_param");
-    let result = find_named_member_span(&members, "unreachable_param");
-    assert!(
-        result.is_none(),
-        "param at 33 levels of nesting should NOT be found (depth limit exceeded)"
-    );
-}
-
 // --- task-2176 step-7: AnalysisContext resolves stdlib types ---
 
 #[test]

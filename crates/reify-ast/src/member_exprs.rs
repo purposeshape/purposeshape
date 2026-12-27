@@ -261,8 +261,6 @@ fn visit_sub<'a>(sub: &'a SubDecl, visit: &mut dyn FnMut(&'a Expr)) {
         // Child scope, reached through `MemberDecl::child_scopes`.
         body: _,
         spec_param_overrides,
-        // Walking a braces guard is owned by #10677.
-        spec_param_override_guards: _,
         keyed_members,
         is_aux: _,
         is_priv: _,
@@ -275,9 +273,8 @@ fn visit_sub<'a>(sub: &'a SubDecl, visit: &mut dyn FnMut(&'a Expr)) {
         content_hash: _,
     } = sub;
     args.iter().for_each(|(_, arg)| visit(arg));
-    spec_param_overrides
-        .iter()
-        .for_each(|(_, value)| visit(value));
+    // Walking a braces guard is owned by #10677.
+    spec_param_overrides.iter().for_each(|o| visit(&o.value));
     pose_expr.iter().for_each(&mut *visit);
     index_domain.iter().for_each(&mut *visit);
     relate_relations.iter().for_each(&mut *visit);
@@ -296,11 +293,10 @@ fn visit_keyed_entry<'a>(entry: &'a KeyedSubMemberEntry, visit: &mut dyn FnMut(&
         // Child scope, reached through `MemberDecl::child_scopes`.
         overrides: _,
         param_overrides,
-        // Walking a braces guard is owned by #10677.
-        param_override_guards: _,
         span: _,
     } = entry;
-    param_overrides.iter().for_each(|(_, value)| visit(value));
+    // Walking a braces guard is owned by #10677.
+    param_overrides.iter().for_each(|o| visit(&o.value));
 }
 
 /// The derivation operand, then each override's value and guard, then each

@@ -95,6 +95,7 @@ pub fn parse_with_prelude_enums<'a>(
         content_hash,
         pragmas: lowering.module_pragmas,
         declared_module_path: lowering.declared_module_path,
+        unattached_cfg: lowering.unattached_cfg,
     }
 }
 
@@ -125,6 +126,12 @@ struct Lowering<'a> {
     /// Structured module path from a top-of-file `module a.b.c` declaration.
     /// `None` if no module declaration was present in the source file.
     declared_module_path: Option<ModulePath>,
+    /// How many members enclose the member list being lowered: that list's members sit
+    /// at this reify-ast walker depth. [`Self::lower_member`] keeps it.
+    member_depth: usize,
+    /// The spans of the `#cfg` pragmas no import declaration follows:
+    /// [`ParsedModule::unattached_cfg`].
+    unattached_cfg: Vec<SourceSpan>,
 }
 
 impl<'a> Lowering<'a> {
@@ -147,6 +154,8 @@ impl<'a> Lowering<'a> {
             scope,
             module_pragmas: Vec::new(),
             declared_module_path: None,
+            member_depth: 0,
+            unattached_cfg: Vec::new(),
         }
     }
 
@@ -465,7 +474,12 @@ enum Guard {
 
 /// What a top-level declaration does with the annotations and `#cfg` pragmas before it.
 enum PendingAnnotations {
+    /// The annotations attach; each `#cfg` is recorded as one no import follows.
     Attach,
+    /// The annotations attach, and the `#cfg` pragmas fill the declaration's [`cfg_slot`].
+    /// They belong to it even when its lowering is refused, so none is recorded as
+    /// unattached.
+    AttachWithCfg,
     /// Each pending attachment is reported: `… on <target> is not supported; <reason>`.
     Reject {
         target: &'static str,
@@ -492,7 +506,7 @@ static DECLARATION_LOWERERS: &[DeclarationLowerer] = &[
                          annotations: PendingAnnotations::Attach,
                          lower: |s, n| s.lower_occurrence(n).map(Declaration::Occurrence) },
     DeclarationLowerer { kind: "import_declaration", guard: Guard::Leaf("import"),
-                         annotations: PendingAnnotations::Attach,
+                         annotations: PendingAnnotations::AttachWithCfg,
                          lower: |s, n| s.lower_import(n).map(Declaration::Import) },
     DeclarationLowerer { kind: "enum_declaration", guard: Guard::Leaf("enum declaration"),
                          annotations: PendingAnnotations::Attach,
@@ -591,6 +605,27 @@ fn annotation_slot(decl: &mut Declaration) -> Option<&mut Vec<Annotation>> {
     }
 }
 
+/// The `#cfg` slot of a top-level declaration, or `None` when it carries none. Every
+/// [`PendingAnnotations::AttachWithCfg`] row lowers to a declaration that has one.
+fn cfg_slot(decl: &mut Declaration) -> Option<&mut Vec<Pragma>> {
+    match decl {
+        Declaration::Import(d) => Some(&mut d.cfg_predicates),
+        Declaration::Structure(_)
+        | Declaration::Occurrence(_)
+        | Declaration::Enum(_)
+        | Declaration::Function(_)
+        | Declaration::Trait(_)
+        | Declaration::Field(_)
+        | Declaration::Purpose(_)
+        | Declaration::Constraint(_)
+        | Declaration::Unit(_)
+        | Declaration::TypeAlias(_)
+        | Declaration::Joint(_)
+        | Declaration::Default(_)
+        | Declaration::Module(_) => None,
+    }
+}
+
 impl<'a> Lowering<'a> {
     /// Lower every top-level declaration of `node`, returning its recovery debris: the
     /// non-extra children of an `ERROR` root that were not dispatched (empty for any other
@@ -604,7 +639,8 @@ impl<'a> Lowering<'a> {
         // Annotations immediately before a declaration are accumulated in
         // `pending.annotations` and drained into the declaration's `annotations` field.
         // `#cfg(...)` pragmas immediately before an import are accumulated in
-        // `pending.cfg` and drained into the import's `cfg_predicates` field.
+        // `pending.cfg` and drained into the import's `cfg_predicates` field; any other
+        // `#cfg` is recorded as unattached wherever it is discarded.
         let mut pending = Pending::default();
         let root_is_error = node.is_error();
         let mut debris: Vec<tree_sitter::Node> = Vec::new();
@@ -630,7 +666,7 @@ impl<'a> Lowering<'a> {
                 }
                 MODULE_DECLARATION => {
                     // Top-of-file `module a.b.c` declaration.
-                    pending.cfg.clear();
+                    self.unattach_cfg(&mut pending.cfg);
                     if let Some(dotted) = self.lower_guarded(child, "module declaration", |s| {
                         s.module_declaration_path(child)
                     }) {
@@ -669,7 +705,7 @@ impl<'a> Lowering<'a> {
                     // Consume any pending annotations and pending cfg so they don't
                     // leak past a syntax error to the next successfully-parsed declaration.
                     pending.annotations.clear();
-                    pending.cfg.clear();
+                    self.unattach_cfg(&mut pending.cfg);
                     if root_is_error {
                         debris.push(child);
                     } else {
@@ -687,14 +723,20 @@ impl<'a> Lowering<'a> {
                 },
             }
         }
+        self.unattach_cfg(&mut pending.cfg);
         if root_is_error {
             self.diagnose_error_root(node, &debris);
         }
         debris
     }
 
+    /// Record each of `cfg` as a `#cfg` no import follows, leaving `cfg` empty.
+    fn unattach_cfg(&mut self, cfg: &mut Vec<Pragma>) {
+        self.unattached_cfg.extend(cfg.drain(..).map(|pragma| pragma.span));
+    }
+
     /// Lower one top-level declaration through its [`DECLARATION_LOWERERS`] row, draining
-    /// `pending` into it.
+    /// `pending` into it as the row's [`PendingAnnotations`] says.
     fn lower_declaration(
         &mut self,
         child: tree_sitter::Node,
@@ -702,7 +744,10 @@ impl<'a> Lowering<'a> {
         pending: &mut Pending,
     ) {
         let annotations = std::mem::take(&mut pending.annotations);
-        let cfg = std::mem::take(&mut pending.cfg);
+        let mut cfg = std::mem::take(&mut pending.cfg);
+        if let PendingAnnotations::Attach = row.annotations {
+            self.unattach_cfg(&mut cfg);
+        }
         if let PendingAnnotations::Reject { target, reason } = row.annotations {
             for ann in &annotations {
                 self.errors.push_error(
@@ -716,7 +761,7 @@ impl<'a> Lowering<'a> {
             for cfg in &cfg {
                 self.errors.push_error(
                     format!(
-                        "'#[{}]' attribute on {target} is not supported; {reason}",
+                        "pragma '#{}' on {target} is not supported; {reason}",
                         cfg.name
                     ),
                     cfg.span,
@@ -730,13 +775,21 @@ impl<'a> Lowering<'a> {
         let Some(mut decl) = lowered else {
             return;
         };
-        if let PendingAnnotations::Attach = row.annotations
+        if let PendingAnnotations::Attach | PendingAnnotations::AttachWithCfg = row.annotations
             && let Some(slot) = annotation_slot(&mut decl)
         {
             *slot = annotations;
         }
-        if let Declaration::Import(import) = &mut decl {
-            import.cfg_predicates = cfg;
+        if let PendingAnnotations::AttachWithCfg = row.annotations {
+            let slot = cfg_slot(&mut decl);
+            debug_assert!(
+                slot.is_some(),
+                "a `{}` row takes `#cfg` pragmas, so its declaration has a cfg slot",
+                row.kind
+            );
+            if let Some(slot) = slot {
+                *slot = cfg;
+            }
         }
         self.declarations.push(decl);
     }
@@ -2328,7 +2381,17 @@ impl<'a> Lowering<'a> {
     ///
     /// Every member kind is a leaf, lowered through [`Self::lower_guarded`], except the
     /// guarded block, a container whose faulty members are refused one by one.
+    ///
+    /// The member's own child scopes are lowered one level deeper than it.
     fn lower_member(&mut self, child: tree_sitter::Node, context: &str) -> Option<MemberDecl> {
+        self.member_depth += 1;
+        let member = self.lower_member_kind(child, context);
+        self.member_depth -= 1;
+        member
+    }
+
+    /// [`Self::lower_member`]'s per-kind dispatch.
+    fn lower_member_kind(&mut self, child: tree_sitter::Node, context: &str) -> Option<MemberDecl> {
         match child.kind() {
             "param_declaration" => self.lower_guarded(child, "param", |s| {
                 s.lower_param(child).map(MemberDecl::Param)
@@ -2456,12 +2519,25 @@ impl<'a> Lowering<'a> {
     /// cannot carry is dropped silently. A pending annotation survives comments (extras are
     /// not body members) and pragmas. An `ERROR` clears it, since the `ERROR` already fails
     /// the module, and a refused member takes its annotations with it.
+    ///
+    /// A body holding a member that would sit deeper than [`MAX_MEMBER_NESTING_DEPTH`] is
+    /// refused whole, its caller-owned items included: [`Self::refuse_too_deep`]. Its
+    /// caller-owned items, pragmas and annotations are not members, so a body holding only
+    /// those is lowered at any depth.
     fn lower_member_list<'t>(
         &mut self,
         body: MemberBody<'t>,
         spec: &MemberListSpec,
     ) -> MemberList<'t> {
         let mut list = MemberList::default();
+        let members = body
+            .members()
+            .iter()
+            .filter_map(|&item| spec.member_of(item))
+            .filter(|child| spec.members.contains(&child.kind()));
+        if self.refuse_too_deep(members) {
+            return list;
+        }
         let mut pending_annotations: Vec<Annotation> = Vec::new();
         for child in body.members().iter().filter_map(|&item| spec.member_of(item)) {
             match child.kind() {
@@ -2514,6 +2590,33 @@ impl<'a> Lowering<'a> {
         }
         self.reject_unattached(pending_annotations, spec);
         list
+    }
+
+    /// Whether `members`, lowered at the current `member_depth`, would sit deeper than
+    /// [`MAX_MEMBER_NESTING_DEPTH`] in reify-ast's walkers; if so, reports it once over their
+    /// merged span. No member, no refusal; and within the bound `members` is not read. The
+    /// parser refuses such members, so every walker over the AST can assert the bound.
+    fn refuse_too_deep<'t>(
+        &self,
+        members: impl IntoIterator<Item = tree_sitter::Node<'t>>,
+    ) -> bool {
+        if self.member_depth <= MAX_MEMBER_NESTING_DEPTH {
+            return false;
+        }
+        let Some(span) = members
+            .into_iter()
+            .map(|member| self.span(member))
+            .reduce(SourceSpan::merge)
+        else {
+            return false;
+        };
+        self.errors.push_error(
+            format!(
+                "member nesting deeper than {MAX_MEMBER_NESTING_DEPTH} levels is not supported"
+            ),
+            span,
+        );
+        true
     }
 
     /// Report the `ERROR` child of a body by the body's [`ErrorNodeReport`].
@@ -2956,9 +3059,7 @@ impl<'a> Lowering<'a> {
         // collected into `spec_param_overrides` (PRD §4.2) so an overridden
         // auto-binding resolves identically to a param-default auto. Populated in
         // the specialization_body arm of the match below.
-        let mut spec_param_overrides: Vec<(AssignmentPath, Expr)> = Vec::new();
-        // One guard slot per override, aligned with it by `lower_param_assignments`.
-        let mut spec_param_override_guards: Vec<Option<WhereClause>> = Vec::new();
+        let mut spec_param_overrides: Vec<SubParamOverride> = Vec::new();
         // The two body kinds are mutually exclusive by construction:
         //   specialization_body → body: Some(_), keyed_members: empty
         //   keyed_member_block  → body: None,    keyed_members: non-empty
@@ -3000,32 +3101,27 @@ impl<'a> Lowering<'a> {
                         caller_owned: assignments,
                         ..
                     } = self.lower_container_members(overrides_node, &SPECIALIZATION_BODY);
-                    let (param_overrides, param_override_guards) =
-                        self.lower_param_assignments(&assignments);
+                    let param_overrides = self.lower_param_assignments(&assignments);
                     let span = self.span(entry);
                     entries.push(KeyedSubMemberEntry {
                         key,
                         overrides,
                         param_overrides,
-                        param_override_guards,
                         span,
                     });
                 }
                 (None, entries)
             }
             Some(body_node) => {
-                // specialization_body: `{ repeat(param_assignment | _member) }`
-                // γ = task 3806: each param_assignment becomes a (name, value_expr)
-                // entry of `spec_param_overrides` (PRD §4.2). Both auto and non-auto
-                // values are captured so the AST is complete; the compiler acts only
-                // on ExprKind::Auto entries this task (ε handles non-auto resolution).
+                // specialization_body: `{ repeat(param_assignment | _member) }`. Each
+                // param_assignment becomes one SubParamOverride (name, value, guard) of
+                // `spec_param_overrides` (PRD §4.2), auto or not.
                 let MemberList {
                     members,
                     caller_owned: assignments,
                     ..
                 } = self.lower_container_members(body_node, &SPECIALIZATION_BODY);
-                (spec_param_overrides, spec_param_override_guards) =
-                    self.lower_param_assignments(&assignments);
+                spec_param_overrides = self.lower_param_assignments(&assignments);
                 (Some(members), Vec::new())
             }
         };
@@ -3166,7 +3262,6 @@ impl<'a> Lowering<'a> {
             where_clause,
             body,
             spec_param_overrides,
-            spec_param_override_guards,
             keyed_members,
             is_aux,
             is_priv: self.has_priv_keyword(node),
@@ -3238,7 +3333,6 @@ impl<'a> Lowering<'a> {
             is_collection: false,
             body: None,
             spec_param_overrides: Vec::new(),
-            spec_param_override_guards: Vec::new(),
             keyed_members: Vec::new(),
             // ── fields the derived arm genuinely carries ──
             where_clause: None,
@@ -3335,37 +3429,26 @@ impl<'a> Lowering<'a> {
         for child in caller_owned {
             match child.kind() {
                 "derived_param_assignment" => {
-                    let Some(param) = child
-                        .child_by_field_name("name")
-                        .and_then(|name_node| self.lower_assignment_name(name_node))
-                    else {
-                        continue;
-                    };
-                    let Some(value_node) = child.child_by_field_name("value") else {
-                        continue;
-                    };
-                    if value_node.kind() == "default_reset" {
+                    let is_reset = child
+                        .child_by_field_name("value")
+                        .is_some_and(|value_node| value_node.kind() == "default_reset");
+                    if is_reset {
                         // `<param> = default` RESETS to the prototype's
                         // declared default. It carries no expression at
                         // all, so it goes to `param_resets`, not to
                         // `param_overrides` under a sentinel value.
-                        param_resets.push(param);
-                    } else if let Some(value) = self.lower_binding_value(value_node) {
-                        // `lower_binding_value`, not `lower_expr`, so
+                        if let Some(param) = child
+                            .child_by_field_name("name")
+                            .and_then(|name_node| self.lower_assignment_name(name_node))
+                        {
+                            param_resets.push(param);
+                        }
+                    } else if let Some(param_override) = self.lower_param_override(child) {
+                        // The same lowering as the specialization arm's, so
                         // `auto` / `auto(free)` overrides lower to
-                        // `ExprKind::Auto` exactly as on the
-                        // specialization arm.
-                        param_overrides.push(SubParamOverride {
-                            name: param,
-                            value,
-                            // The grammar's `optional(field('guard', …))`
-                            // tail, lowered through the SAME helper every
-                            // other guarded declaration uses. Stored, never
-                            // dropped: an override the source made
-                            // CONDITIONAL must not reach A-beta looking
-                            // unconditional.
-                            guard: self.lower_where_clause(child),
-                        });
+                        // `ExprKind::Auto`, and a guard the source wrote is
+                        // stored, never dropped.
+                        param_overrides.push(param_override);
                     }
                 }
                 "keep_disposition" => {
@@ -3508,27 +3591,30 @@ impl<'a> Lowering<'a> {
         relations
     }
 
-    /// The `(name, value)` override of each `param_assignment` in `assignments`, and beside
-    /// it, slot for slot, its `where` guard (task 3806, PRD §4.2). Values go through
-    /// [`Self::lower_binding_value`], so `auto` / `auto(free)` lower to `ExprKind::Auto`.
-    fn lower_param_assignments(
-        &self,
-        assignments: &[tree_sitter::Node],
-    ) -> (Vec<(AssignmentPath, Expr)>, Vec<Option<WhereClause>>) {
-        let mut overrides = Vec::new();
-        let mut guards = Vec::new();
-        for &assignment in assignments {
-            if let Some(name) = assignment
-                .child_by_field_name("name")
-                .and_then(|name_node| self.lower_assignment_name(name_node))
-                && let Some(value_node) = assignment.child_by_field_name("value")
-                && let Some(expr) = self.lower_binding_value(value_node)
-            {
-                overrides.push((name, expr));
-                guards.push(self.lower_where_clause(assignment));
-            }
-        }
-        (overrides, guards)
+    /// The override of each `param_assignment` in `assignments` (task 3806, PRD
+    /// §4.2), in source order; see [`Self::lower_param_override`].
+    fn lower_param_assignments(&self, assignments: &[tree_sitter::Node]) -> Vec<SubParamOverride> {
+        assignments
+            .iter()
+            .filter_map(|&assignment| self.lower_param_override(assignment))
+            .collect()
+    }
+
+    /// The override a `param_assignment` or `derived_param_assignment` writes:
+    /// its name, its value, and its `where` guard when it has one. The value goes
+    /// through [`Self::lower_binding_value`], so `auto` / `auto(free)` lower to
+    /// `ExprKind::Auto`. `None` when the name or the value is missing or does
+    /// not lower, so the assignment is skipped.
+    fn lower_param_override(&self, assignment: tree_sitter::Node) -> Option<SubParamOverride> {
+        let name = assignment
+            .child_by_field_name("name")
+            .and_then(|name_node| self.lower_assignment_name(name_node))?;
+        let value = self.lower_binding_value(assignment.child_by_field_name("value")?)?;
+        Some(SubParamOverride {
+            name,
+            value,
+            guard: self.lower_where_clause(assignment),
+        })
     }
 
     /// The `name` of a `param_assignment` or `derived_param_assignment`: an
@@ -4371,9 +4457,21 @@ impl<'a> Lowering<'a> {
             None
         })?;
 
-        let mut arms = Vec::new();
+        // Each arm's member is a one-member child scope of the group, built inline here
+        // rather than through `lower_member_list`, so it gets the same depth check. The
+        // group is lowered inside `lower_member`, so `member_depth` is already its arms'.
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
+        let children: Vec<_> = node.children(&mut cursor).collect();
+        let too_deep = self.refuse_too_deep(
+            children
+                .iter()
+                .copied()
+                .filter(|child| child.kind() == "match_arm_decl_arm"),
+        );
+        let children = if too_deep { Vec::new() } else { children };
+
+        let mut arms = Vec::new();
+        for child in children {
             if child.kind() == "match_arm_decl_arm" {
                 match self.lower_match_arm_decl_arm(child) {
                     Some(arm) => arms.push(arm),
@@ -4469,7 +4567,6 @@ impl<'a> Lowering<'a> {
             where_clause: None,
             body: None,
             spec_param_overrides: vec![],
-            spec_param_override_guards: vec![],
             keyed_members: Vec::new(),
             is_aux: false,
             is_priv: false,

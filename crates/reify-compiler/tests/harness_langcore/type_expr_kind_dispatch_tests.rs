@@ -72,6 +72,7 @@ fn module_with_alias(alias_name: &str, type_expr: TypeExpr) -> ParsedModule {
         content_hash: dummy_hash("dispatch_test_module"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 
@@ -244,6 +245,7 @@ fn module_with_structure_param(type_expr: TypeExpr) -> ParsedModule {
         content_hash: dummy_hash("test_module_struct"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 
@@ -276,6 +278,7 @@ fn module_with_trait_param(type_expr: TypeExpr) -> ParsedModule {
         content_hash: dummy_hash("test_module_trait"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 
@@ -320,6 +323,7 @@ fn module_with_field_domain(domain_type: TypeExpr) -> ParsedModule {
         content_hash: dummy_hash("test_module_field"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 
@@ -372,6 +376,7 @@ fn module_with_trait_bound_type_arg(type_arg: TypeExpr) -> ParsedModule {
         content_hash: dummy_hash("test_module_bound"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 

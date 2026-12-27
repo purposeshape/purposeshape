@@ -357,7 +357,6 @@ fn match_arm_sub_pose_is_lowered() {
             where_clause: None,
             body: None,
             spec_param_overrides: vec![],
-            spec_param_override_guards: vec![],
             keyed_members: vec![],
             is_aux: false,
             pose_expr: Some(ident_expr("kind")),
@@ -434,6 +433,7 @@ fn match_arm_sub_pose_is_lowered() {
         content_hash: ContentHash(0),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
 
     let compiled = reify_compiler::compile(&parsed);

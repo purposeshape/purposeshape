@@ -58,6 +58,7 @@ fn reject_unresolved_type_names() {
         content_hash: ContentHash::of_str("bad module"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
 
     let compiled = reify_compiler::compile(&module);
@@ -281,6 +282,7 @@ fn handle_parse_errors_gracefully() {
         content_hash: ContentHash::of_str("partial module"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
 
     // Should not panic; should produce output for valid parts
@@ -374,6 +376,7 @@ fn reject_unresolved_type_in_trait_conformance() {
         content_hash: ContentHash::of_str("bad conformance module"),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
 
     let compiled = reify_compiler::compile(&module);

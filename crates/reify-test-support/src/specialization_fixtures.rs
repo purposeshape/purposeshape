@@ -114,7 +114,6 @@ pub fn make_sub_bare(name: &str, span: SourceSpan) -> MemberDecl {
         where_clause: None,
         body: None,
         spec_param_overrides: Vec::new(),
-        spec_param_override_guards: Vec::new(),
         keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
@@ -142,7 +141,6 @@ pub fn make_sub_with_body(name: &str, span: SourceSpan, body: Vec<MemberDecl>) -
         where_clause: None,
         body: Some(body),
         spec_param_overrides: Vec::new(),
-        spec_param_override_guards: Vec::new(),
         keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
@@ -217,6 +215,7 @@ pub fn parsed_module_with_structure_members(
         content_hash: dummy_hash(),
         pragmas: Vec::new(),
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     }
 }
 

@@ -737,11 +737,11 @@ fn register_selector_let_types(
 /// order. An assignment written by path (`leaf.t = auto`) is skipped here: the
 /// module pre-pass `compile_builder::assignment_path_check` refuses it.
 fn one_name_assignments(
-    assignments: &[(reify_ast::AssignmentPath, reify_ast::Expr)],
+    assignments: &[reify_ast::SubParamOverride],
 ) -> impl Iterator<Item = (&str, &reify_ast::Expr)> {
     assignments
         .iter()
-        .filter_map(|(path, value)| Some((path.as_name()?.name.as_str(), value)))
+        .filter_map(|o| Some((o.name.as_name()?.name.as_str(), &o.value)))
 }
 
 /// Compile a single entity definition (structure or occurrence) into a topology template.

@@ -41,9 +41,8 @@ structure def Asm {
 /// The guards `FIXTURE` writes in the three kept positions.
 const FIXTURE_KEPT_GUARDS: usize = 4;
 
-/// Empties every kept guard slot of the module's structures and returns how
-/// many held a guard. The slots themselves stay, so each override still has
-/// exactly one.
+/// Empties every kept guard of the module's structures and returns how many
+/// held a guard. Each override stays, now unguarded.
 fn clear_kept_guards(module: &mut ParsedModule) -> usize {
     let mut cleared = 0;
     let mut clear = |slot: &mut Option<WhereClause>| {
@@ -56,11 +55,13 @@ fn clear_kept_guards(module: &mut ParsedModule) -> usize {
         for member in &mut structure.members {
             match member {
                 MemberDecl::Sub(sub) => {
-                    sub.spec_param_override_guards
-                        .iter_mut()
-                        .for_each(&mut clear);
+                    for o in &mut sub.spec_param_overrides {
+                        clear(&mut o.guard);
+                    }
                     for entry in &mut sub.keyed_members {
-                        entry.param_override_guards.iter_mut().for_each(&mut clear);
+                        for o in &mut entry.param_overrides {
+                            clear(&mut o.guard);
+                        }
                     }
                 }
                 MemberDecl::Port(port) => clear(&mut port.where_clause),

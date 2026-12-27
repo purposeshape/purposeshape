@@ -268,12 +268,12 @@ fn where_guard_before_body_preserves_both_fields() {
         sub_decl
             .spec_param_overrides
             .iter()
-            .any(|(name, _)| name.to_string() == "depth"),
+            .any(|o| o.name.to_string() == "depth"),
         "spec_param_overrides should contain an entry for 'depth'; got: {:?}",
         sub_decl
             .spec_param_overrides
             .iter()
-            .map(|(n, _)| n)
+            .map(|o| &o.name)
             .collect::<Vec<_>>()
     );
 }

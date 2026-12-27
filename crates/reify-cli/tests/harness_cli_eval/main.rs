@@ -18,6 +18,7 @@ mod cli_eval_fea_cg_cap;
 mod cli_eval_fea_load_kind_unsupported;
 mod cli_eval_generic_enum;
 mod cli_eval_geometry;
+mod cli_eval_index_out_of_range;
 mod cli_eval_joint_direction_axis;
 mod cli_eval_joint_position_enum;
 mod cli_eval_local_variant_shadow;

@@ -11,6 +11,7 @@ mod keyed_member;
 mod sampled_field;
 mod selector;
 mod set_members;
+mod stdlib_result;
 #[cfg(test)]
 mod test_fixtures;
 mod value_type;

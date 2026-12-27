@@ -68,6 +68,7 @@ fn parsed_module_flat_and_module_path_cross_assign() {
         content_hash: ContentHash(0),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
     // Cross-assign module-path → flat proves same type.
     let _same: ParsedModule = m;
@@ -145,6 +146,7 @@ fn parsed_module_with_structure_declaration() {
         content_hash: ContentHash(0),
         pragmas: vec![],
         declared_module_path: None,
+        unattached_cfg: Vec::new(),
     };
     assert_eq!(module.declarations.len(), 1);
     assert!(module.errors.is_empty());
@@ -199,6 +201,7 @@ fn parsed_module_with_declared_module_path() {
         content_hash: ContentHash(0),
         pragmas: vec![],
         declared_module_path: Some(ModulePath::from_dotted("a.b.c").unwrap()),
+        unattached_cfg: Vec::new(),
     };
     assert!(m.declared_module_path.is_some());
     assert_eq!(m.declarations.len(), 1);

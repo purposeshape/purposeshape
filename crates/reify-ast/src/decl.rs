@@ -37,6 +37,8 @@ pub struct ParsedModule {
     /// Left untouched for task γ (path-vs-location enforcement); `ParsedModule.path`
     /// (the resolver-derived path) is the authoritative module identity (PRD D-6).
     pub declared_module_path: Option<ModulePath>,
+    /// The spans of the `#cfg` pragmas that no import declaration follows.
+    pub unattached_cfg: Vec<SourceSpan>,
 }
 
 impl ParsedModule {
@@ -89,9 +91,6 @@ pub enum Declaration {
     Unit(UnitDecl),
     TypeAlias(TypeAliasDecl),
     /// `default Material = steel` — ambient-default declaration.
-    ///
-    /// Grammar producer only (task A). Semantics (scope resolution, injection
-    /// into structures) are deferred to task B.
     Default(DefaultDecl),
     /// A `module a.b.c` declaration at the top of a file.
     ///
@@ -100,9 +99,6 @@ pub enum Declaration {
     /// parse ERROR. No enforcement semantics here — task γ reads `declared_module_path`.
     Module(ModuleDecl),
     /// `joint revolute(a: Axis, b: Axis) with angle: Angle in 0deg..120deg = { … }`
-    ///
-    /// Grammar producer only (task α 4395). Semantics (DOF self-check, body
-    /// type-check against Type::Relation, validate_range) are deferred to task β.
     Joint(JointDef),
 }
 
@@ -190,8 +186,7 @@ pub enum MemberDecl {
     ///
     /// Represents a cluster of same-name declarations produced by an exhaustive
     /// `match` block. See PRD `docs/prds/match-block-decls.md` task 1 and spec §6.4.
-    /// Tree-sitter grammar (task 3563) and ts_parser lowering (task 3564) are both
-    /// wired; integration tests covering the parse → AST → compile pipeline live in
+    /// Integration tests covering the parse → AST → compile pipeline live in
     /// `crates/reify-compiler/tests/harness_patterns/match_block_decl_lowering_tests.rs`.
     /// Some legacy hand-built tests remain in `match_arm_decl_group_compile_tests.rs`
     /// for AST-shape granularity.
@@ -242,7 +237,7 @@ pub struct PurposeApplicationDecl {
 #[derive(Debug, Clone)]
 pub struct RelateDecl {
     /// The relation expressions, in source order. Each must type to
-    /// `Type::Relation` (compiler enforcement, task δ step-14).
+    /// `Type::Relation`; the compiler enforces it.
     pub relations: Vec<Expr>,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
@@ -362,8 +357,8 @@ pub struct LetDecl {
     pub is_pub: bool,
     /// Whether this binding is marked `priv` (PRD §4 D-3; task 4755).
     /// `let` members are already default-private (not importable), so `priv let` is
-    /// syntactically redundant — `is_priv == true` is consumed by task δ (#3978) to
-    /// emit E_PRIV_REDUNDANT. Default-visible (non-`priv`) bindings have `is_priv == false`.
+    /// syntactically redundant: `is_priv == true` draws E_PRIV_REDUNDANT.
+    /// Default-visible (non-`priv`) bindings have `is_priv == false`.
     pub is_priv: bool,
     /// Whether this binding is marked `aux` (PRD §2.1: auxiliary geometry).
     /// `aux let` declares a derived binding that is not surfaced in the public
@@ -382,8 +377,8 @@ pub struct LetDecl {
 pub struct ConstraintDecl {
     /// Whether this constraint is marked `priv` (PRD §4 D-3; task 4755).
     /// `constraint` members are already default-private (not importable), so `priv constraint`
-    /// is syntactically redundant — `is_priv == true` is consumed by task δ (#3978) to
-    /// emit E_PRIV_REDUNDANT. Default-visible constraints have `is_priv == false`.
+    /// is syntactically redundant: `is_priv == true` draws E_PRIV_REDUNDANT.
+    /// Default-visible constraints have `is_priv == false`.
     pub is_priv: bool,
     pub label: Option<String>,
     pub expr: Expr,
@@ -416,52 +411,30 @@ pub struct ConstraintInstDecl {
 /// `key = "intake"` here, with the surrounding double-quotes stripped).
 /// `overrides` reuses the same `Vec<MemberDecl>` shape as a specialization
 /// body (PRD §2.2/§9-Q4 — no new override grammar).
-///
-/// Keyed TYPE kind recognition, NodeId identity, E_DUP_MEMBER_KEY,
-/// resolution, eval, connect, and structural-classifier are deferred to
-/// downstream tasks (PRD tasks β/γ/δ/ε); only the grammar + AST shape +
-/// lowering are in scope here.
 #[derive(Debug, Clone)]
 pub struct KeyedSubMemberEntry {
     pub key: String,
     pub overrides: Vec<MemberDecl>,
-    /// Per-key parameter overrides from the entry's `{ param = value }` block
-    /// (task 3931 γ).  E.g. `"intake" => { area = 5mm }` →
-    /// `[("area", Expr { kind: QuantityLiteral { value: 5.0, unit: mm }, .. })]`.
+    /// The `param = value` assignments in the entry's braces, in source order,
+    /// each with its own `where` guard. E.g. `"intake" => { area = 5mm }`
+    /// holds one override named `area`.
     ///
-    /// Mirrors `SubDecl.spec_param_overrides`: the entry's `overrides`
-    /// specialization-body carries `param_assignment` nodes that
-    /// `lower_specialization_body_members` drops (it returns only `_member`
-    /// decls), so they are collected here separately via `lower_binding_value`.
-    /// Empty when the entry's body has no `param = value` assignments. The
-    /// compiler compiles these in the parent scope into
-    /// `SubComponentDecl.keyed_member_overrides` and applies them as per-key
-    /// elaboration args. The name is a parameter's name, or a path through
-    /// subs (`leaf.t = auto`).
-    pub param_overrides: Vec<(AssignmentPath, Expr)>,
-    /// The `where` guard of each entry of `param_overrides`: one slot per
-    /// override, in the same order, as on
-    /// [`SubDecl::spec_param_override_guards`]. Read the pair through
-    /// [`KeyedSubMemberEntry::guarded_param_overrides`]. The old compile's
-    /// lowering ignores it, so there the assignment applies unconditionally.
-    pub param_override_guards: Vec<Option<WhereClause>>,
+    /// Mirrors `SubDecl.spec_param_overrides`: assignments are not members, so
+    /// they live here rather than in `overrides`. The name is a parameter's
+    /// name, or a path through subs (`leaf.t = auto`). Empty when the entry's
+    /// braces hold no assignment. The old compile's lowering ignores the
+    /// guard, so there the assignment applies unconditionally.
+    pub param_overrides: Vec<SubParamOverride>,
     pub span: SourceSpan,
 }
 
 impl KeyedSubMemberEntry {
     /// Each assignment in this entry's braces as `(name, value, guard)`, in
     /// source order.
-    ///
-    /// Panics if `param_overrides` and `param_override_guards` differ in
-    /// length.
     pub fn guarded_param_overrides(
         &self,
     ) -> impl Iterator<Item = (&AssignmentPath, &Expr, Option<&WhereClause>)> {
-        zip_override_guards(
-            &format_args!("keyed entry \"{}\"", self.key),
-            ("param_overrides", &self.param_overrides),
-            ("param_override_guards", &self.param_override_guards),
-        )
+        self.param_overrides.iter().map(SubParamOverride::as_parts)
     }
 }
 
@@ -490,34 +463,27 @@ pub struct SubDecl {
     /// bare instantiation, collection, and bare-colon-no-body forms — so
     /// `is_none()` does not mean "opens no specialization scope".
     ///
-    /// Both the grammar (task 3569) and the CST→AST lowering (task 3571) are
-    /// wired. `param_assignment` nodes are not members: they lower into
-    /// `spec_param_overrides` (task 3806) instead.
+    /// `param_assignment` nodes are not members: they lower into
+    /// `spec_param_overrides` instead.
     pub body: Option<Vec<MemberDecl>>,
-    /// Parameter overrides from the specialization-body (`specialization_body`
-    /// grammar rule).  E.g. `sub b : Bearing { bore = auto }` →
-    /// `[("bore", Expr { kind: Auto { free: false }, .. })]`.
+    /// The `param = value` assignments in the specialization body
+    /// (`specialization_body` grammar rule), in source order, each with its
+    /// own `where` guard. E.g. `sub b : Bearing { bore = auto }` holds one
+    /// override named `bore`.
     ///
     /// Named `spec_param_overrides` to tie it to the `specialization_body`
     /// grammar term and disambiguate from the unrelated runtime
-    /// `Engine::param_overrides` (task 4123 S5).  Mirrors `args` (named
-    /// constructor arguments) but for the colon-form specialization body's
-    /// `param_assignment` nodes.  All values — both `auto`/`auto(free)` and
-    /// non-auto expressions — are collected here so the AST is a complete
-    /// representation of the source.  The compiler acts only on
-    /// `ExprKind::Auto` entries in this task (γ = task 3806); non-auto
-    /// resolution is deferred to task ε.  Empty for bare instantiation, the
-    /// paren-arg form, or any sub with no param_assignment overrides. The
-    /// name is a parameter's name, or a path through subs (`leaf.t = auto`).
-    pub spec_param_overrides: Vec<(AssignmentPath, Expr)>,
-    /// The `where` guard of each entry of `spec_param_overrides`: one slot per
-    /// override, in the same order. `t = 6mm where thick` gives `Some`,
-    /// `t = 6mm` gives `None`. Read the pair through
-    /// [`SubDecl::guarded_spec_param_overrides`]. The old compile's lowering
-    /// ignores it, so there the assignment applies unconditionally.
-    pub spec_param_override_guards: Vec<Option<WhereClause>>,
+    /// `Engine::param_overrides`. Mirrors `args` (named constructor
+    /// arguments) but for the colon-form body. Every value, `auto` or not, is
+    /// kept, so the AST is a complete representation of the source. Empty for
+    /// bare instantiation, the paren-arg form, or any sub whose body holds no
+    /// assignment. The name is a parameter's name, or a path through subs
+    /// (`leaf.t = auto`). `t = 6mm where thick` gives a `Some` guard,
+    /// `t = 6mm` gives `None`. The old compile's lowering ignores the guard,
+    /// so there the assignment applies unconditionally.
+    pub spec_param_overrides: Vec<SubParamOverride>,
     /// Keyed sub-member entries when this `sub` uses a keyed block
-    /// `{ "k" => { overrides } }` (task 3929, PRD §2.2).
+    /// `{ "k" => { overrides } }` (PRD §2.2).
     ///
     /// Empty when the sub is NOT a keyed block (instantiation, collection,
     /// bare-colon-no-body, or specialization-body forms). Non-empty only when
@@ -529,9 +495,6 @@ pub struct SubDecl {
     /// Whether this sub-component is marked `aux` (PRD §2.1: auxiliary placement).
     /// `aux sub` declares a sub-component used for internal geometry only,
     /// not surfaced in the public component interface.
-    ///
-    /// Parsed and stored here (task 3899); first consumed by the T2
-    /// sub-placement compiler lowering task.
     pub is_aux: bool,
     /// Whether this sub-component is marked `priv` (PRD §D-3/D-4: private to the structure).
     /// `priv sub` is hidden from importers; default-visible subs have `is_priv == false`.
@@ -540,11 +503,9 @@ pub struct SubDecl {
     /// `None` when no `at` clause is present; `Some(expr)` when the sub-component
     /// carries an explicit placement frame or transform.
     ///
-    /// Parsed and stored here (task 3899); first consumed by the T2
-    /// sub-placement compiler lowering task. Note: `pose_expr.is_some()` on a
-    /// collection-form `SubDecl` (`is_collection == true`) is grammatically
-    /// accepted but semantically invalid — the compiler (T2) must reject it
-    /// with a diagnostic (PRD §10).
+    /// `pose_expr.is_some()` on a collection-form `SubDecl`
+    /// (`is_collection == true`) is grammatically accepted but semantically
+    /// invalid; the compiler must reject it with a diagnostic (PRD §10).
     pub pose_expr: Option<Expr>,
     /// Binder of the indexer clause — the `i` in `sub idlers[i in 0..4] = …`
     /// (indexed-sub-instantiation.md §3.1, task α). The CST field is named
@@ -567,9 +528,6 @@ pub struct SubDecl {
     /// the binder token ALONE for an unused-binder (`W_UNUSED`-conventions)
     /// diagnostic to underline exactly it.
     ///
-    /// Parsed and stored here (task α); binder scoping is first consumed by
-    /// task β.
-    ///
     /// A populated pair always travels with an interim `#5482` diagnostic —
     /// rationale at the `TODO(#5482)` site in `ts_parser::lower_sub`.
     pub index_binder: Option<SpannedIdent>,
@@ -578,12 +536,10 @@ pub struct SubDecl {
     /// The CST field is named `domain`.
     ///
     /// `Some(_)` only for the indexed instantiation form; see `index_binder`
-    /// for the pairing invariant. α stores this **syntactically only** — it is
-    /// any `$._expression`, not yet checked to be a range. Typing it as
-    /// `Range<Int>` and deriving the collection count cell from it are task β's
-    /// job; α deliberately leaves `is_collection == false` so an indexed sub
-    /// cannot reach the existing collection-sub compile path with no count cell
-    /// and no element template.
+    /// for the pairing invariant. It is stored **syntactically only**: any
+    /// `$._expression`, not checked here to be a range. An indexed sub keeps
+    /// `is_collection == false`, so it cannot reach the collection-sub compile
+    /// path with no count cell and no element template.
     pub index_domain: Option<Expr>,
     /// Inline relate-block relations from the trailing `at … where { }` form
     /// (geometric-relations v0_6, design §4/§5; task δ 4384). Empty unless the
@@ -603,8 +559,7 @@ pub struct SubDecl {
     ///
     /// When `derivation.is_some()`, every specialization-scope field is empty:
     /// `structure_name.is_empty()`, `body.is_none()`,
-    /// `spec_param_overrides.is_empty()`, `spec_param_override_guards.is_empty()`,
-    /// `keyed_members.is_empty()`,
+    /// `spec_param_overrides.is_empty()`, `keyed_members.is_empty()`,
     /// `args.is_empty()`, `type_args.is_empty()`, `is_collection == false`.
     ///
     /// This is enforced at the single producer (`ts_parser::lower_sub`) rather
@@ -620,19 +575,6 @@ pub struct SubDecl {
     /// explicit `at` on a derived sub parses and lowers here, and is rejected
     /// one layer down as `E_DERIVED_SUB_EXPLICIT_AT` (T8) — a compile-scope
     /// diagnostic, per the D3-adversary ownership ruling.
-    ///
-    /// Parsed and stored here (A-alpha); first consumed by A-beta (#6616),
-    /// which owns every compile-scope rejection for the derived arm.
-    ///
-    /// # Why this is boxed
-    ///
-    /// `SubDerivation` is 232 bytes, and `SubDecl` is the largest
-    /// `MemberDecl` variant, so storing it inline grew `MemberDecl` from 536
-    /// to 768 bytes — past `clippy::large_enum_variant`'s 200-byte gap over
-    /// the second-largest variant (`ForallConstraint`, 384). Boxing costs one
-    /// pointer on the common (`None`) path, which every non-derived sub takes,
-    /// instead of 232 bytes on every `MemberDecl` in the AST. Consumers reach
-    /// the fields through auto-deref unchanged.
     pub derivation: Option<Box<SubDerivation>>,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
@@ -655,20 +597,12 @@ impl SubDecl {
     }
 
     /// Each braces assignment as `(name, value, guard)`, in source order.
-    ///
-    /// Panics if `spec_param_overrides` and `spec_param_override_guards`
-    /// differ in length.
     pub fn guarded_spec_param_overrides(
         &self,
     ) -> impl Iterator<Item = (&AssignmentPath, &Expr, Option<&WhereClause>)> {
-        zip_override_guards(
-            &format_args!("sub `{}`", self.name),
-            ("spec_param_overrides", &self.spec_param_overrides),
-            (
-                "spec_param_override_guards",
-                &self.spec_param_override_guards,
-            ),
-        )
+        self.spec_param_overrides
+            .iter()
+            .map(SubParamOverride::as_parts)
     }
 
     /// Every name this sub's braces assign: the specialization body's, then
@@ -678,11 +612,11 @@ impl SubDecl {
         let derivation = self.derivation.as_deref();
         self.spec_param_overrides
             .iter()
-            .map(|(name, _)| name)
+            .map(|o| &o.name)
             .chain(
                 self.keyed_members
                     .iter()
-                    .flat_map(|entry| entry.param_overrides.iter().map(|(name, _)| name)),
+                    .flat_map(|entry| entry.param_overrides.iter().map(|o| &o.name)),
             )
             .chain(
                 derivation
@@ -691,30 +625,6 @@ impl SubDecl {
             )
             .chain(derivation.into_iter().flat_map(|d| d.param_resets.iter()))
     }
-}
-
-/// Pairs each `(name, value)` override with its guard slot.
-///
-/// The two lists are parallel by contract: one guard slot per override, in the
-/// same order. The parser keeps them aligned by pushing both in one step; this
-/// checks it again at every read, so a misaligned pair panics naming the owner
-/// and both lengths instead of handing a guard to the wrong override.
-fn zip_override_guards<'a>(
-    owner: &dyn std::fmt::Display,
-    (overrides_field, overrides): (&str, &'a [(AssignmentPath, Expr)]),
-    (guards_field, guards): (&str, &'a [Option<WhereClause>]),
-) -> impl Iterator<Item = (&'a AssignmentPath, &'a Expr, Option<&'a WhereClause>)> + use<'a> {
-    assert!(
-        overrides.len() == guards.len(),
-        "{owner} has {} {overrides_field} but {} {guards_field}: \
-         each override needs exactly one guard slot, in the same order",
-        overrides.len(),
-        guards.len(),
-    );
-    overrides
-        .iter()
-        .zip(guards)
-        .map(|((name, value), guard)| (name, value, guard.as_ref()))
 }
 
 /// The derivation clause of a derived sub: which prototype, under which
@@ -737,11 +647,10 @@ pub struct SubDerivation {
     /// Param overrides from the derived body: `z = 55mm`, `w = auto(free)`,
     /// `z = 55mm where hinged`.
     ///
-    /// Shares `SubDecl::spec_param_overrides`' lowering path — both route
-    /// through `lower_binding_value`, so an `auto` override in a derived body
-    /// resolves identically to one in a specialization body — but NOT its
-    /// `(AssignmentPath, Expr)` shape, because the derived surface carries a
-    /// `where` guard that a pair cannot hold. See [`SubParamOverride`].
+    /// Shares `SubDecl::spec_param_overrides`' lowering path and shape — both
+    /// route through `lower_binding_value`, so an `auto` override in a derived
+    /// body resolves identically to one in a specialization body. See
+    /// [`SubParamOverride`].
     ///
     /// Ordinary overrides only — a `<param> = default` RESET goes to
     /// `param_resets` instead.
@@ -794,30 +703,35 @@ pub enum SubDerivationKind {
     Image { transform: Expr },
 }
 
-/// One param override in a derived body: `z = 55mm`, `w = auto(free)`,
-/// `z = 55mm where hinged`.
+/// One braces param override, `name = value [where guard]`: `z = 55mm`,
+/// `w = auto(free)`, `z = 55mm where hinged`.
 ///
-/// A struct rather than the `(AssignmentPath, Expr)` pair
-/// `SubDecl::spec_param_overrides` uses, because the derived surface carries a
-/// `where` guard that pair cannot hold: the grammar admits one
-/// (`derived_param_assignment` ends in `optional(field('guard', …))`) and the
-/// spec documents it, so discarding it would silently hand A-beta a
-/// CONDITIONAL override indistinguishable from an unconditional one. The name
-/// is spanned, as on that pair, so A-beta's "overrides a param the prototype
-/// does not declare" diagnostic underlines the param token ALONE — the same
-/// reasoning that makes [`SubDerivation::prototype`] and
+/// The one shape all three sub arms share: a specialization body
+/// ([`SubDecl::spec_param_overrides`]), a keyed entry
+/// ([`KeyedSubMemberEntry::param_overrides`]) and a derived body
+/// ([`SubDerivation::param_overrides`]). The guard travels with its override,
+/// so an override can never be read with another override's guard, and a
+/// CONDITIONAL override is never indistinguishable from an unconditional one.
+/// The name is spanned so a diagnostic about the override (such as "overrides
+/// a param the prototype does not declare") underlines the param token ALONE —
+/// the same reasoning that makes [`SubDerivation::prototype`] and
 /// [`SubDerivation::param_resets`] spanned.
 #[derive(Debug, Clone)]
 pub struct SubParamOverride {
     /// The overridden param's name, spanned: `z` in `z = 55mm`; or a path
     /// through subs, `leaf.t` in `leaf.t = 1mm`.
     pub name: AssignmentPath,
-    /// The override value. `auto` / `auto(free)` reach `ExprKind::Auto` here,
-    /// exactly as on the specialization arm.
+    /// The override value. `auto` / `auto(free)` reach `ExprKind::Auto` here.
     pub value: Expr,
-    /// The `where` guard, when the source carries one. Parsed and stored here
-    /// (A-alpha); evaluated by A-beta (#6616) together with the override.
+    /// The `where` guard, when the source carries one.
     pub guard: Option<WhereClause>,
+}
+
+impl SubParamOverride {
+    /// This override as `(name, value, guard)`.
+    pub fn as_parts(&self) -> (&AssignmentPath, &Expr, Option<&WhereClause>) {
+        (&self.name, &self.value, self.guard.as_ref())
+    }
 }
 
 /// One `keep` / `exclude` item in a derived body.
@@ -894,9 +808,12 @@ pub struct MemberSpanInfo<'a> {
     pub doc: Option<&'a str>,
 }
 
-/// Maximum nesting depth for recursive member lookups. Prevents stack
-/// overflow on pathological input with deeply nested guarded groups or ports.
-/// 32 is generous for any realistic Reify source (typical nesting is 2-3 levels).
+/// Maximum member nesting depth. A declaration body's members sit at depth 0,
+/// and each child scope a member opens ([`MemberDecl::child_scopes`]) holds
+/// members one level deeper. The parser refuses a member deeper than this with
+/// a parse error, and the member walkers in this module assert it, so no walk
+/// recurses without bound. 32 is generous for any realistic Reify source
+/// (typical nesting is 2-3 levels).
 pub const MAX_MEMBER_NESTING_DEPTH: usize = 32;
 
 /// Recursively search a member list for a named param or let declaration.
@@ -905,8 +822,8 @@ pub const MAX_MEMBER_NESTING_DEPTH: usize = 32;
 /// `GuardedGroup.members`, `GuardedGroup.else_members`, `Port.members`,
 /// and each arm's `member` inside `MatchArmDeclGroup` so that declarations
 /// inside `where cond { ... } else { ... }` blocks, port bodies, and
-/// match-arm clusters are found. Recursion is bounded by
-/// [`MAX_MEMBER_NESTING_DEPTH`] to prevent stack overflow on pathological input.
+/// match-arm clusters are found. Panics on a member deeper than
+/// [`MAX_MEMBER_NESTING_DEPTH`], which the parser refuses.
 pub fn find_named_member_span<'a>(
     members: &'a [MemberDecl],
     name: &str,
@@ -928,10 +845,10 @@ pub fn find_named_member_span<'a>(
 /// helper only locates it.
 ///
 /// **Contract:** returns `Some(span)` if and only if EXACTLY ONE matching
-/// `Param` is reachable within [`MAX_MEMBER_NESTING_DEPTH`] AND that param's
-/// `default` is `Some`. `None` in every other case — the name is absent, the
-/// member found is not a `Param`, the `Param` has no `default`, or the name is
-/// declared more than once.
+/// `Param` is reachable AND that param's `default` is `Some`. `None` in every
+/// other case — the name is absent, the member found is not a `Param`, the
+/// `Param` has no `default`, or the name is declared more than once. Panics on
+/// a member deeper than [`MAX_MEMBER_NESTING_DEPTH`], which the parser refuses.
 ///
 /// **Matches [`MemberDecl::Param`] ONLY**, unlike the sibling
 /// [`find_named_member_span`], which matches both `Param` and `Let`. A `let`
@@ -1057,9 +974,9 @@ fn sub_override_bodies(sub: &SubDecl) -> impl Iterator<Item = &[MemberDecl]> {
 ///
 /// The walker does NOT recurse into `PortDecl.members`; port bodies have
 /// their own grammar and are themselves forbidden inside a specialization
-/// scope (the rejection rule lives in task 2369). Recursion is bounded by
-/// [`MAX_MEMBER_NESTING_DEPTH`] to prevent stack overflow on pathological
-/// input — same convention as [`find_named_member_span`].
+/// scope (the rejection rule lives in task 2369). Panics on a member deeper
+/// than [`MAX_MEMBER_NESTING_DEPTH`], which the parser refuses — same
+/// convention as [`find_named_member_span`].
 ///
 /// **Asymmetry note:** [`find_named_member_span`] DOES recurse into
 /// `PortDecl.members` but does NOT recurse into a sub's overrides. These two
@@ -1096,7 +1013,8 @@ where
 
 /// Visit every member reachable under `members`, using the widest recursion
 /// set in the `MemberRecursionSet` table (module-private, so not linkable from
-/// here) and bounded by [`MAX_MEMBER_NESTING_DEPTH`].
+/// here). Panics on a member deeper than [`MAX_MEMBER_NESTING_DEPTH`], which
+/// the parser refuses.
 ///
 /// `visitor` sees each member parent-before-children, and the walk never exits
 /// early. Takes a `&[MemberDecl]` rather than the `&SubDecl` its sibling
@@ -1375,8 +1293,11 @@ impl MemberDecl {
 /// uninhabited `Infallible` break type to make "never exits early" a
 /// static property) and an early-exit caller (`Break` on a match); a `Break`
 /// unwinds out of every nesting level via `?`, not just the innermost loop.
-/// Recursion is bounded by [`MAX_MEMBER_NESTING_DEPTH`] to prevent stack
-/// overflow on pathological input.
+///
+/// Asserts that no member sits deeper than [`MAX_MEMBER_NESTING_DEPTH`]: the
+/// parser refuses such members, so meeting one means an AST built some other
+/// way broke the bound. The assert is per member, so an EMPTY list one level
+/// beyond the bound (what the parser leaves for a refused body) walks cleanly.
 fn walk_members<'a, B, F>(
     members: &'a [MemberDecl],
     set: MemberRecursionSet,
@@ -1386,10 +1307,12 @@ fn walk_members<'a, B, F>(
 where
     F: FnMut(&'a MemberDecl) -> ControlFlow<B>,
 {
-    if depth > MAX_MEMBER_NESTING_DEPTH {
-        return ControlFlow::Continue(());
-    }
     for member in members {
+        assert!(
+            depth <= MAX_MEMBER_NESTING_DEPTH,
+            "a member at depth {depth} is deeper than MAX_MEMBER_NESTING_DEPTH \
+             ({MAX_MEMBER_NESTING_DEPTH}); the parser refuses deeper nesting"
+        );
         visitor(member)?;
         // The `?` keeps a `Break` unwinding out of every scope AND every
         // nesting level.
@@ -1504,11 +1427,8 @@ fn collect_param_default_candidates<'a>(
     depth: usize,
     out: &mut ParamDefaultCandidates<'a>,
 ) {
-    // The depth bound lives in `walk_members`, which returns `Continue` at the
-    // bound: a subtree cut off there contributes ZERO candidates, so a param
-    // that is only reachable past the bound leaves `count == 0` and the caller
-    // returns `None` — same observable outcome as the pre-consolidation early
-    // `return`.
+    // The depth bound lives in `walk_members`, which asserts it: the parser
+    // refuses deeper nesting.
     //
     // The `if let` below is a name-matching predicate over `Param`, not a
     // recursion-set decision; only `MemberDecl::kinded_child_scopes`'s match is
@@ -1881,8 +1801,7 @@ pub struct TypeAliasDecl {
 /// Valid at two positions: file top-level (`Declaration::Default`) and directly
 /// inside a `purpose` body (`PurposeDef.defaults`).
 ///
-/// Grammar producer only (task A); semantics (scope resolution, injection into
-/// structures) are deferred to task B. No `pub` prefix and no annotations in v1.
+/// No `pub` prefix and no annotations in v1.
 #[derive(Debug, Clone)]
 pub struct DefaultDecl {
     /// The type name this default applies to (e.g., `Material`).
@@ -1897,10 +1816,8 @@ pub struct DefaultDecl {
 ///
 /// `joint revolute(a: Axis, b: Axis, stop: Plane) with angle: Angle in 0deg..120deg = { coaxial(a, b)  on(a.point, stop) }`
 ///
-/// Grammar producer only (task α 4395). Semantics — DOF self-check
-/// (E_JOINT_DOF_MISMATCH), body type-check against `Type::Relation`,
-/// `validate_range` call — are deferred to task β. Mirrors `FnDef`/`RelateDecl`
-/// field conventions (span, content_hash, annotations).
+/// Mirrors `FnDef`/`RelateDecl` field conventions (span, content_hash,
+/// annotations).
 #[derive(Debug, Clone)]
 pub struct JointDef {
     pub name: String,
@@ -1926,7 +1843,7 @@ pub struct JointDef {
 /// A single DOF field inside a `joint … with` clause.
 ///
 /// `name: TypeExpr` with an optional `in <range>` bound expression.
-/// `range` is carried as `Option<Expr>` and is NOT validated here (deferred to β).
+/// `range` is carried as `Option<Expr>` and is NOT validated here.
 #[derive(Debug, Clone)]
 pub struct JointDofField {
     pub name: String,
@@ -2155,6 +2072,7 @@ mod parsed_module_error_tests {
             content_hash: ContentHash(0),
             pragmas: vec![],
             declared_module_path: None,
+            unattached_cfg: Vec::new(),
         };
 
         let let_offset = source.find("let x").expect("fixture must contain 'let x'");
@@ -2473,7 +2391,6 @@ mod member_test_fixtures {
             where_clause: None,
             body,
             spec_param_overrides: Vec::new(),
-            spec_param_override_guards: Vec::new(),
             keyed_members: Vec::new(),
             is_aux: false,
             is_priv: false,
@@ -2506,7 +2423,6 @@ mod member_test_fixtures {
                     key: key.to_string(),
                     overrides,
                     param_overrides: Vec::new(),
-                    param_override_guards: Vec::new(),
                     span: SourceSpan::new(0, 1),
                 })
                 .collect(),
@@ -2541,10 +2457,11 @@ mod member_test_fixtures {
 }
 
 #[cfg(test)]
-mod override_guard_alignment_tests {
+mod guarded_override_tests {
     use super::member_test_fixtures::{dummy_expr, sub_with_body, sub_with_keyed_members};
-    use super::{SubDecl, WhereClause};
+    use super::{SubDecl, SubParamOverride, WhereClause};
     use crate::AssignmentPath;
+    use crate::ast::Expr;
     use reify_core::{SourceSpan, SpannedIdent};
 
     fn name(name: &str) -> AssignmentPath {
@@ -2562,45 +2479,76 @@ mod override_guard_alignment_tests {
         }
     }
 
-    #[test]
-    fn guarded_spec_param_overrides_pairs_each_override_with_its_own_guard() {
-        let sub = SubDecl {
-            spec_param_overrides: vec![(name("t"), dummy_expr()), (name("w"), dummy_expr())],
-            spec_param_override_guards: vec![Some(guard()), None],
-            ..sub_with_body("p", None)
-        };
-        let pairs: Vec<_> = sub
-            .guarded_spec_param_overrides()
-            .map(|(path, _, guard)| {
-                let name = path.as_name().expect("a one-name override");
+    /// `t = … where …` and `w = …`: one guarded override, one unguarded.
+    fn t_guarded_w_not() -> Vec<SubParamOverride> {
+        vec![
+            SubParamOverride {
+                name: name("t"),
+                value: dummy_expr(),
+                guard: Some(guard()),
+            },
+            SubParamOverride {
+                name: name("w"),
+                value: dummy_expr(),
+                guard: None,
+            },
+        ]
+    }
+
+    /// Assert that an accessor over [`t_guarded_w_not`] yields `t` guarded and
+    /// then `w` unguarded, and that each yielded name, value and guard is the
+    /// one stored on the override at the same position of `stored`.
+    fn assert_yields_each_override_with_its_own_guard<'a>(
+        yielded: impl Iterator<Item = (&'a AssignmentPath, &'a Expr, Option<&'a WhereClause>)>,
+        stored: &'a [SubParamOverride],
+    ) {
+        let yielded: Vec<_> = yielded.collect();
+        let names_and_guards: Vec<(&str, bool)> = yielded
+            .iter()
+            .map(|(name, _, guard)| {
+                let name = name.as_name().expect("a one-name override");
                 (name.name.as_str(), guard.is_some())
             })
             .collect();
-        assert_eq!(pairs, [("t", true), ("w", false)]);
+        assert_eq!(names_and_guards, [("t", true), ("w", false)]);
+        for (position, ((name, value, guard), stored)) in yielded.iter().zip(stored).enumerate() {
+            assert!(
+                std::ptr::eq(*name, &stored.name),
+                "override {position}: the yielded name is not the stored one"
+            );
+            assert!(
+                std::ptr::eq(*value, &stored.value),
+                "override {position}: the yielded value is not the stored one"
+            );
+            assert_eq!(
+                guard.map(std::ptr::from_ref),
+                stored.guard.as_ref().map(std::ptr::from_ref),
+                "override {position}: the yielded guard is not the stored one"
+            );
+        }
     }
 
     #[test]
-    #[should_panic(
-        expected = "sub `p` has 1 spec_param_overrides but 0 spec_param_override_guards"
-    )]
-    fn guarded_spec_param_overrides_refuses_misaligned_lists() {
+    fn a_spec_param_override_carries_its_own_guard() {
         let sub = SubDecl {
-            spec_param_overrides: vec![(name("t"), dummy_expr())],
+            spec_param_overrides: t_guarded_w_not(),
             ..sub_with_body("p", None)
         };
-        for _ in sub.guarded_spec_param_overrides() {}
+        assert_yields_each_override_with_its_own_guard(
+            sub.guarded_spec_param_overrides(),
+            &sub.spec_param_overrides,
+        );
     }
 
     #[test]
-    #[should_panic(
-        expected = "keyed entry \"a\" has 0 param_overrides but 1 param_override_guards"
-    )]
-    fn guarded_param_overrides_refuses_misaligned_lists() {
+    fn a_keyed_entry_param_override_carries_its_own_guard() {
         let mut sub = sub_with_keyed_members("vents", vec![("a", Vec::new())]);
-        sub.keyed_members[0]
-            .param_override_guards
-            .push(Some(guard()));
-        for _ in sub.keyed_members[0].guarded_param_overrides() {}
+        sub.keyed_members[0].param_overrides = t_guarded_w_not();
+        let entry = &sub.keyed_members[0];
+        assert_yields_each_override_with_its_own_guard(
+            entry.guarded_param_overrides(),
+            &entry.param_overrides,
+        );
     }
 }
 
@@ -2625,6 +2573,14 @@ mod assignment_names_tests {
         )
     }
 
+    fn unguarded(name: AssignmentPath) -> SubParamOverride {
+        SubParamOverride {
+            name,
+            value: dummy_expr(),
+            guard: None,
+        }
+    }
+
     fn names(sub: &SubDecl) -> Vec<String> {
         sub.assignment_names().map(ToString::to_string).collect()
     }
@@ -2632,8 +2588,7 @@ mod assignment_names_tests {
     #[test]
     fn a_specialization_body_yields_its_assignments_in_source_order() {
         let sub = SubDecl {
-            spec_param_overrides: vec![(path("leaf.t"), dummy_expr()), (path("w"), dummy_expr())],
-            spec_param_override_guards: vec![None, None],
+            spec_param_overrides: vec![unguarded(path("leaf.t")), unguarded(path("w"))],
             ..sub_with_body("m", None)
         };
         assert_eq!(names(&sub), ["leaf.t", "w"]);
@@ -2648,8 +2603,7 @@ mod assignment_names_tests {
             .zip([vec!["leaf.t"], vec!["w", "mid.leaf.w"]])
         {
             for name in written {
-                entry.param_overrides.push((path(name), dummy_expr()));
-                entry.param_override_guards.push(None);
+                entry.param_overrides.push(unguarded(path(name)));
             }
         }
         assert_eq!(names(&sub), ["leaf.t", "w", "mid.leaf.w"]);
@@ -2660,11 +2614,7 @@ mod assignment_names_tests {
         let mut sub = derived_sub("m2", Vec::new());
         let derivation = sub.derivation.as_mut().expect("a derived sub");
         for name in ["leaf.t", "w"] {
-            derivation.param_overrides.push(SubParamOverride {
-                name: path(name),
-                value: dummy_expr(),
-                guard: None,
-            });
+            derivation.param_overrides.push(unguarded(path(name)));
         }
         derivation.param_resets = vec![path("z"), path("mid.leaf.w")];
         assert_eq!(names(&sub), ["leaf.t", "w", "z", "mid.leaf.w"]);
@@ -2922,13 +2872,6 @@ mod find_param_default_span_tests {
             find_param_default_span(&members, "deep_param"),
             Some(SourceSpan::new(10, 14))
         );
-    }
-
-    #[test]
-    fn param_beyond_depth_limit_returns_none() {
-        // 33 levels — past MAX_MEMBER_NESTING_DEPTH (32), so the subtree is cut off.
-        let members = build_nested_guarded_members(33, "unreachable_param", (10, 14));
-        assert_eq!(find_param_default_span(&members, "unreachable_param"), None);
     }
 
     // ── step-5: refuse to guess when the name is declared more than once ─────
@@ -3408,11 +3351,9 @@ mod member_recursion_set_tests {
     // ── shared cross-cutting contract: depth bound ────────────────────────
 
     #[test]
-    fn depth_bound_applies_identically_to_all_four_entry_points() {
+    fn all_four_entry_points_reach_a_member_at_exactly_the_bound() {
         let at_limit =
             build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH, "deep_param", (10, 14));
-        let beyond_limit =
-            build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH + 1, "deep_param", (10, 14));
 
         let mut names_at_limit = Vec::new();
         walk_specialization_scope_members(
@@ -3428,24 +3369,9 @@ mod member_recursion_set_tests {
             "walk_specialization_scope_members: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
         );
 
-        let mut names_beyond_limit = Vec::new();
-        walk_specialization_scope_members(
-            &sub_with_body("s", Some(beyond_limit.clone())),
-            &mut |m| {
-                if let MemberDecl::Param(p) = m {
-                    names_beyond_limit.push(p.name.clone());
-                }
-            },
-        );
-        assert!(
-            !names_beyond_limit.contains(&"deep_param".to_string()),
-            "walk_specialization_scope_members: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
-        );
-
         // A KEYED root is bounded identically. Each keyed entry is its own
         // scope root, so the depth counter resets per entry exactly as it does
-        // for a body root — existing semantics, and the keyed shape must not
-        // change it.
+        // for a body root.
         let mut keyed_at_limit = Vec::new();
         walk_specialization_scope_members(
             &sub_with_keyed_members("s", vec![("a", at_limit.clone())]),
@@ -3461,39 +3387,15 @@ mod member_recursion_set_tests {
              inside a keyed entry must be reached"
         );
 
-        let mut keyed_beyond_limit = Vec::new();
-        walk_specialization_scope_members(
-            &sub_with_keyed_members("s", vec![("a", beyond_limit.clone())]),
-            &mut |m| {
-                if let MemberDecl::Param(p) = m {
-                    keyed_beyond_limit.push(p.name.clone());
-                }
-            },
-        );
-        assert!(
-            !keyed_beyond_limit.contains(&"deep_param".to_string()),
-            "walk_specialization_scope_members: a param beyond MAX_MEMBER_NESTING_DEPTH \
-             inside a keyed entry must be cut off"
-        );
-
         assert!(
             find_named_member_span(&at_limit, "deep_param").is_some(),
             "find_named_member_span: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
-        );
-        assert!(
-            find_named_member_span(&beyond_limit, "deep_param").is_none(),
-            "find_named_member_span: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
         );
 
         assert_eq!(
             find_param_default_span(&at_limit, "deep_param"),
             Some(SourceSpan::new(10, 14)),
             "find_param_default_span: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
-        );
-        assert_eq!(
-            find_param_default_span(&beyond_limit, "deep_param"),
-            None,
-            "find_param_default_span: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
         );
 
         let mut all_bodies_at_limit = Vec::new();
@@ -3506,16 +3408,54 @@ mod member_recursion_set_tests {
             all_bodies_at_limit.contains(&"deep_param".to_string()),
             "walk_all_member_bodies: a param at exactly MAX_MEMBER_NESTING_DEPTH must be reached"
         );
+    }
 
-        let mut all_bodies_beyond_limit = Vec::new();
-        walk_all_member_bodies(&beyond_limit, &mut |m| {
-            if let MemberDecl::Param(p) = m {
-                all_bodies_beyond_limit.push(p.name.clone());
-            }
-        });
-        assert!(
-            !all_bodies_beyond_limit.contains(&"deep_param".to_string()),
-            "walk_all_member_bodies: a param beyond MAX_MEMBER_NESTING_DEPTH must be cut off"
+    /// A member one level beyond the bound: the parser refuses such source, so
+    /// a walker that meets one panics rather than skipping it silently.
+    fn beyond_limit() -> Vec<MemberDecl> {
+        build_nested_guarded_members(MAX_MEMBER_NESTING_DEPTH + 1, "deep_param", (10, 14))
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn walk_specialization_scope_members_panics_beyond_the_bound() {
+        walk_specialization_scope_members(&sub_with_body("s", Some(beyond_limit())), &mut |_| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn walk_all_member_bodies_panics_beyond_the_bound() {
+        walk_all_member_bodies(&beyond_limit(), &mut |_| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn find_named_member_span_panics_beyond_the_bound() {
+        let _ = find_named_member_span(&beyond_limit(), "deep_param");
+    }
+
+    #[test]
+    #[should_panic(expected = "MAX_MEMBER_NESTING_DEPTH")]
+    fn find_param_default_span_panics_beyond_the_bound() {
+        let _ = find_param_default_span(&beyond_limit(), "deep_param");
+    }
+
+    /// The shape the parser leaves when it refuses a body one level beyond the
+    /// bound: a guarded group at depth exactly MAX_MEMBER_NESTING_DEPTH whose
+    /// own branches are EMPTY lists at depth MAX_MEMBER_NESTING_DEPTH + 1. No
+    /// member sits beyond the bound, so the walk completes.
+    #[test]
+    fn empty_branches_one_level_beyond_the_bound_walk_without_panicking() {
+        let mut members = vec![guarded(vec![], vec![])];
+        for _ in 0..MAX_MEMBER_NESTING_DEPTH {
+            members = vec![guarded(members, vec![])];
+        }
+        let mut visited = 0;
+        walk_all_member_bodies(&members, &mut |_| visited += 1);
+        assert_eq!(
+            visited,
+            MAX_MEMBER_NESTING_DEPTH + 1,
+            "every guarded group, depth 0 through MAX_MEMBER_NESTING_DEPTH, is visited once"
         );
     }
 

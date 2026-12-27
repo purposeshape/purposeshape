@@ -16,7 +16,7 @@
 //! (2369: diagnostic emission; 2370: comprehensive forbidden/permitted
 //! coverage) build on this AST contract.
 
-use reify_ast::{ConstraintDecl, Declaration, Expr, ExprKind, GuardedGroupDecl, LetDecl, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParamDecl, SubDecl, walk_specialization_scope_members};
+use reify_ast::{ConstraintDecl, Declaration, Expr, ExprKind, GuardedGroupDecl, LetDecl, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParamDecl, SubDecl, SubParamOverride, walk_specialization_scope_members};
 use reify_core::{ContentHash, ModulePath, SourceSpan};
 
 // ── (a) AST regression: parsed sub forms have body == None ───────────────
@@ -97,7 +97,6 @@ fn make_sub_with_body(name: &str, body: Option<Vec<MemberDecl>>) -> SubDecl {
         where_clause: None,
         body,
         spec_param_overrides: Vec::new(),
-        spec_param_override_guards: Vec::new(),
         keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
@@ -259,33 +258,34 @@ fn build_nested_sub_chain(depth: usize) -> SubDecl {
 }
 
 #[test]
-fn walker_terminates_at_max_depth() {
-    // Pathologically deep chain — `MAX_MEMBER_NESTING_DEPTH * 2` levels
-    // ensures we exceed the guard. The walker must NOT stack-overflow,
-    // AND must respect `MAX_MEMBER_NESTING_DEPTH` precisely (one visit
-    // at each depth in `0..=MAX_MEMBER_NESTING_DEPTH` before the next
-    // recursion bails out).
-    //
+fn walker_visits_every_member_of_a_chain_at_max_depth() {
     // The chain produced by `build_nested_sub_chain(N)` is `N` outer Sub
     // levels wrapping a leaf Sub whose body holds a single Param. The
-    // walker enters at depth 0 (visiting the outermost Sub's only child)
-    // and recurses one level per inner Sub. With the chain deeper than
-    // the guard, the leaf Param is unreachable: at every visited depth
-    // `d ∈ 0..=MAX_MEMBER_NESTING_DEPTH` exactly one Sub child is
-    // visited, then `walk_members_depth` is called at depth `d+1` and
-    // returns immediately at `MAX_MEMBER_NESTING_DEPTH + 1`. Total =
-    // `MAX_MEMBER_NESTING_DEPTH + 1`.
-    let depth = MAX_MEMBER_NESTING_DEPTH * 2;
-    let chain = build_nested_sub_chain(depth);
+    // walker enters at depth 0 (the outermost Sub's only child) and
+    // descends one level per inner Sub, so it visits one member at each
+    // depth in `0..=N`, the Param last at depth `N`. With
+    // `N == MAX_MEMBER_NESTING_DEPTH` every member is within the bound,
+    // so all `N + 1` are visited, the Param included.
+    let chain = build_nested_sub_chain(MAX_MEMBER_NESTING_DEPTH);
 
     let mut count = 0usize;
-    walk_specialization_scope_members(&chain, &mut |_m| count += 1);
+    let mut reached_inner = false;
+    walk_specialization_scope_members(&chain, &mut |m| {
+        count += 1;
+        if matches!(m, MemberDecl::Param(p) if p.name == "inner") {
+            reached_inner = true;
+        }
+    });
 
     let expected = MAX_MEMBER_NESTING_DEPTH + 1;
     assert_eq!(
         count, expected,
-        "walker must visit exactly one member per allowed depth level \
+        "walker must visit one member per depth level \
          (0..=MAX_MEMBER_NESTING_DEPTH), giving {expected} visits"
+    );
+    assert!(
+        reached_inner,
+        "the Param at depth exactly MAX_MEMBER_NESTING_DEPTH must be visited"
     );
 }
 
@@ -329,22 +329,23 @@ fn braces_assignment_guard_is_kept() {
     );
     let sub = first_sub(&members);
 
-    let overrides: Vec<_> = sub.guarded_spec_param_overrides().collect();
+    let overrides = &sub.spec_param_overrides;
     assert_eq!(
         overrides
             .iter()
-            .map(|(name, _, _)| name.to_string())
+            .map(|o| o.name.to_string())
             .collect::<Vec<_>>(),
         vec!["t", "w"],
         "both assignments stay overrides, in source order"
     );
     let t_guard = overrides[0]
-        .2
+        .guard
+        .as_ref()
         .expect("`t = 6mm where thick` must keep its guard");
     assert_eq!(ident_name(&t_guard.condition), "thick");
     assert!(
-        overrides[1].2.is_none(),
-        "`w = 1mm` carries no guard, so its slot is None"
+        overrides[1].guard.is_none(),
+        "`w = 1mm` carries no guard"
     );
     assert!(
         sub.where_clause.is_none(),
@@ -390,7 +391,9 @@ fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
     const SRC: &str = "structure S { sub m : Mid { leaf.t = auto } }";
     let sub = parse_clean_first_sub(SRC);
     assert_eq!(sub.spec_param_overrides.len(), 1);
-    let (path, value) = &sub.spec_param_overrides[0];
+    let SubParamOverride {
+        name: path, value, ..
+    } = &sub.spec_param_overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("leaf", "leaf"), ("t", "t")]
@@ -406,7 +409,7 @@ fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
 }
 
 #[test]
-fn a_path_assignment_keeps_its_guard_slot_aligned() {
+fn a_path_assignment_keeps_its_guard() {
     const SRC: &str = "structure S {
     param k : Bool = true
     sub s : Outer {
@@ -414,9 +417,12 @@ fn a_path_assignment_keeps_its_guard_slot_aligned() {
     }
 }";
     let sub = parse_clean_first_sub(SRC);
-    let overrides: Vec<_> = sub.guarded_spec_param_overrides().collect();
-    assert_eq!(overrides.len(), 1);
-    let (path, value, guard) = overrides[0];
+    assert_eq!(sub.spec_param_overrides.len(), 1);
+    let SubParamOverride {
+        name: path,
+        value,
+        guard,
+    } = &sub.spec_param_overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("mid", "mid"), ("leaf", "leaf"), ("w", "w")]
@@ -426,7 +432,9 @@ fn a_path_assignment_keeps_its_guard_slot_aligned() {
         "got {:?}",
         value.kind
     );
-    let guard = guard.expect("`mid.leaf.w = 7mm where k` must keep its guard");
+    let guard = guard
+        .as_ref()
+        .expect("`mid.leaf.w = 7mm where k` must keep its guard");
     assert_eq!(ident_name(&guard.condition), "k");
 }
 
@@ -437,7 +445,9 @@ fn a_keyed_entry_assignment_named_by_a_path_lowers_its_hops() {
     assert_eq!(sub.keyed_members.len(), 1);
     let entry = &sub.keyed_members[0];
     assert_eq!(entry.param_overrides.len(), 1);
-    let (path, value) = &entry.param_overrides[0];
+    let SubParamOverride {
+        name: path, value, ..
+    } = &entry.param_overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("leaf", "leaf"), ("t", "t")]
@@ -455,7 +465,7 @@ fn a_one_name_braces_assignment_lowers_to_a_one_hop_path() {
     const SRC: &str = "structure S { sub m : Mid { t = 6mm } }";
     let sub = parse_clean_first_sub(SRC);
     assert_eq!(sub.spec_param_overrides.len(), 1);
-    let (path, _) = &sub.spec_param_overrides[0];
+    let path = &sub.spec_param_overrides[0].name;
     assert_eq!(path.hops().len(), 1);
     assert_eq!(path.as_name().map(|n| n.name.as_str()), Some("t"));
     assert_eq!(hops_with_text(path, SRC), vec![("t", "t")]);

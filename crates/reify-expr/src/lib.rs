@@ -1070,7 +1070,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             if let Some(datum) = probe_feature_datum(&obj, method, mark, ctx) {
                 return datum;
             }
-            eval_method_call(&obj, method, &expr.result_type)
+            eval_method_call(&obj, method, &expr.result_type, mark, ctx)
         }
 
         CompiledExprKind::OptionNone => Value::Option(None),
@@ -1675,13 +1675,15 @@ fn eval_index_access(
     }
     match (&obj, &idx) {
         (Value::List(items), Value::Int(i)) => {
-            if *i < 0 {
-                return Value::Undef;
+            match usize::try_from(*i).ok().and_then(|i| items.get(i)) {
+                Some(item) => item.clone(),
+                None => refuse_absent_index(ctx, mark),
             }
-            let i = *i as usize;
-            items.get(i).cloned().unwrap_or(Value::Undef)
         }
-        (Value::Map(entries), key) => entries.get(key).cloned().unwrap_or(Value::Undef),
+        (Value::Map(entries), key) => match entries.get(key) {
+            Some(entry) => entry.clone(),
+            None => refuse_absent_index(ctx, mark),
+        },
         (Value::StructureInstance(data), Value::String(k)) => match data.fields.get(k) {
             Some(field) => field.clone(),
             None if !ctx.pending_since(mark) => opening::open_member(node, &obj, k, ctx),
@@ -1689,6 +1691,16 @@ fn eval_index_access(
         },
         _ => Value::Undef,
     }
+}
+
+/// Refuse a read of a list position, map key or tensor component the
+/// collection does not have: `Value::Undef`, with an `IndexOutOfRange`
+/// contract failure unless a read since `mark` was answered "not here yet".
+fn refuse_absent_index(ctx: &EvalContext, mark: PendingMark) -> Value {
+    if !ctx.pending_since(mark) {
+        push_op_contract_failure(ctx, DiagnosticCode::IndexOutOfRange);
+    }
+    Value::Undef
 }
 
 /// Evaluate an ad-hoc selector expression (`@point(x,y,z)`, `@face("n")`, `@edge("n")`).
@@ -3048,12 +3060,14 @@ fn push_eval_error(ctx: &EvalContext, msg: &str, code: DiagnosticCode) {
 /// [`is_undetermined`]), so a site refusing a field-shaped input goes through
 /// [`refuse_input`].
 ///
-/// The generic code is `OpContractViolation`. The one SPECIFIC cause is
-/// `DimensionedArgRejected` (PRD-5 §7 I5, task 6922), pushed by
+/// The generic code is `OpContractViolation`. There are two SPECIFIC causes.
+/// `DimensionedArgRejected` (PRD-5 §7 I5, task 6922) is pushed by
 /// [`record_classified_cause`] when a classifier hook rejects an argument's
 /// dimension; every hook runs before the `eval_builtin` fallthrough, and the
 /// engine keeps the first `OpContractFailed` per cell, so the specific code
-/// wins.
+/// wins. `IndexOutOfRange` is pushed by [`refuse_absent_index`] when a read
+/// names a list position, map key or tensor component the collection does not
+/// have.
 ///
 /// Uses an **empty placeholder span** (`SourceSpan::default()`) because
 /// `CompiledExpr` carries no span (spans are lost at compile). The engine's
@@ -3226,10 +3240,10 @@ fn eval_map_or(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) ->
 /// behaviour lives entirely here (same convention as the sibling combinators
 /// in `option_recovery.rs`).
 ///
-/// Payload rebuild constructs a fresh single-field `vec![("error", mapped)]`,
-/// mirroring `eval_ok_or`'s `Err` construction in `option_recovery.rs` — the
-/// `Err { error: E }` shape only ever carries that one field, so there is no
-/// other-fields case to preserve.
+/// The subject is read through [`Value::as_result`], and the mapped `Err` is
+/// rebuilt with [`Value::result_err`], as `eval_ok_or` in `option_recovery.rs`
+/// builds it: the `Err { error: E }` shape only ever carries that one field, so
+/// there is no other-fields case to preserve.
 ///
 /// Evaluation is LAZY: `f` (args[1]) is only evaluated in the `Err` arm,
 /// mirroring `eval_map_or`'s laziness convention (the Ok-case never evaluates
@@ -3246,52 +3260,17 @@ fn eval_map_err(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) -
     if ctx.pending_since(mark) {
         return Value::Undef;
     }
-    match subject {
+    match subject.as_result() {
         // Ok{..} -> the subject unchanged
-        Value::Enum {
-            ref type_name,
-            ref variant,
-            ..
-        } if type_name == "Result" && variant == "Ok" => subject,
+        Some(Ok(_)) => subject,
         // Err{error:e} -> apply f to the error payload, rebuild Err with the mapped value.
-        Value::Enum {
-            ref type_name,
-            ref variant,
-            ref payload,
-        } if type_name == "Result" && variant == "Err" => {
+        Some(Err(error)) => {
             let f = f.into_value(ctx);
-            // The compiler (variant_construct.rs) guarantees every `Err`
-            // payload carries exactly one field named "error" — surface a
-            // violation via debug_assert (a wiring bug, not a user-reachable
-            // state) while still degrading gracefully to `Undef` for the
-            // mapped-over value in release builds, matching the eval
-            // anti-cascade convention used elsewhere in this module (cf. the
-            // `PurposeReflectiveAggregation` arm above).
-            debug_assert!(
-                payload.iter().any(|(field, _)| field == "error"),
-                "Result::Err payload should carry a single \"error\" field \
-                 (compiler-guaranteed by variant_construct.rs); got {:?}",
-                payload
-            );
-            let error_val = payload
-                .iter()
-                .find(|(field, _)| field == "error")
-                .map(|(_, v)| v.clone())
-                .unwrap_or(Value::Undef);
-            let mapped = making::apply_at_site(call, &f, &[error_val], ctx);
-            // Fresh single-field payload, mirroring `eval_ok_or`'s Err
-            // construction — the `Err { error: E }` shape only ever carries
-            // that one field, so there is no other-fields case to preserve.
-            Value::Enum {
-                type_name: type_name.clone(),
-                variant: variant.clone(),
-                payload: vec![("error".to_string(), mapped)],
-            }
+            let mapped = making::apply_at_site(call, &f, std::slice::from_ref(error), ctx);
+            Value::result_err(mapped)
         }
-        // undef subject (Kleene INV-2) -> Undef
-        Value::Undef => Value::Undef,
-        // non-Result subject (type error) -> Undef
-        _ => Value::Undef,
+        // undef subject (Kleene INV-2), or a non-Result subject (type error) -> Undef
+        None => Value::Undef,
     }
 }
 
@@ -3641,7 +3620,17 @@ fn as_printed_zone_params(params: &Value) -> Option<reify_fdm::ZoneProcessParams
 /// tensor, or datum — see [`eval_datum_projection`]). Reify has no method-call
 /// syntax (GR-040), so the compiler never emits an argument-bearing `MethodCall`,
 /// and the `eval_expr` site refuses one before calling this.
-fn eval_method_call(obj: &Value, method: &str, result_type: &Type) -> Value {
+///
+/// `mark` is the pending mark taken before `obj` was evaluated: a missing
+/// tensor component records an `IndexOutOfRange` cause only when no read since
+/// it was answered "not here yet".
+fn eval_method_call(
+    obj: &Value,
+    method: &str,
+    result_type: &Type,
+    mark: PendingMark,
+    ctx: &EvalContext,
+) -> Value {
     // Datum-projection member access (task 4382 β): the Value-bound rows of
     // the table in `reify_ir::datum_projection`. (`self.<datum>` is answered
     // before its receiver is evaluated, by `eval_self_datum_projection` in
@@ -3745,7 +3734,10 @@ fn eval_method_call(obj: &Value, method: &str, result_type: &Type) -> Value {
                 _ => unreachable!(),
             };
             match obj {
-                Value::Tensor(components) => components.get(index).cloned().unwrap_or(Value::Undef),
+                Value::Tensor(components) => match components.get(index) {
+                    Some(component) => component.clone(),
+                    None => refuse_absent_index(ctx, mark),
+                },
                 _ => Value::Undef,
             }
         }

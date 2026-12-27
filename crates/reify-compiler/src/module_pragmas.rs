@@ -9,9 +9,9 @@
 //! ([`crate::compile_builder::pre_pass`]) only warns on UNKNOWN module-pragma names;
 //! the two passes run at different phases and emit non-overlapping diagnostic sets.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use reify_ast::{Declaration, ParsedModule, Pragma, PragmaArg, PragmaValue};
+use reify_ast::{ParsedModule, Pragma, PragmaArg, PragmaValue};
 use reify_core::{Diagnostic, DiagnosticLabel, DimensionVector, KernelId, SourceSpan};
 use reify_ir::Value;
 
@@ -840,48 +840,19 @@ fn apply_cfg_pragma(parsed: &ParsedModule, module: &mut CompiledModule) {
 /// a malformed `#cfg` still triggers this warning if it is also unattached
 /// (placement and arg-shape are independent failure modes, per PRD D-4).
 ///
-/// **Implementation note:** `cfg_predicates` on each `ImportDecl` carry the
-/// same `SourceSpan` as the corresponding entry in `parsed.pragmas`, because
-/// they are clones of the same `Pragma` value (see ts_parser.rs dual-storage).
-/// We therefore identify "attached" cfg pragmas by span equality.
-///
-/// **Edge case — lowering failure:** if `lower_import` returns `None` for an
-/// import that immediately follows a `#cfg` (e.g. due to a parse error inside
-/// the import declaration), the predicate clone is discarded while the pragma
-/// remains in `parsed.pragmas`.  This causes the `#cfg` to appear unattached
-/// and to spuriously emit W_CFG_NO_IMPORT even though a parse error already
-/// exists for the same span region.  This is acceptable: the parse error is
-/// the primary signal, and the spurious warning is a secondary artifact on
-/// already-invalid input that does not affect correct input.
+/// The parser records the attachment decision: `parsed.unattached_cfg` holds
+/// the span of every `#cfg` no import follows. A `#cfg` before an import the
+/// parser refused, or before a declaration that rejects it with a parse error,
+/// is not in it, so that parse error stays the one report.
 fn apply_cfg_no_import_warning(parsed: &ParsedModule, module: &mut CompiledModule) {
-    // Collect the spans of every #cfg pragma that is attached to some import.
-    let attached: HashSet<SourceSpan> = parsed
-        .declarations
-        .iter()
-        .filter_map(|d| {
-            if let Declaration::Import(i) = d {
-                Some(i)
-            } else {
-                None
-            }
-        })
-        .flat_map(|i| i.cfg_predicates.iter().map(|p| p.span))
-        .collect();
-
-    // For each module-level #cfg whose span is NOT in the attached set, warn.
-    for pragma in &parsed.pragmas {
-        if pragma.name != "cfg" {
-            continue;
-        }
-        if !attached.contains(&pragma.span) {
-            module.diagnostics.push(
-                Diagnostic::warning(
-                    "W_CFG_NO_IMPORT: #cfg pragma has no following import; \
-                     it gates nothing and is ignored",
-                )
-                .with_label(DiagnosticLabel::new(pragma.span, "no following import")),
-            );
-        }
+    for &span in &parsed.unattached_cfg {
+        module.diagnostics.push(
+            Diagnostic::warning(
+                "W_CFG_NO_IMPORT: #cfg pragma has no following import; \
+                 it gates nothing and is ignored",
+            )
+            .with_label(DiagnosticLabel::new(span, "no following import")),
+        );
     }
 }
 
