@@ -19,6 +19,7 @@ mod demand;
 mod dependence;
 mod description;
 mod display;
+mod dropped_sections;
 mod engine;
 mod entry;
 mod erased_kind;

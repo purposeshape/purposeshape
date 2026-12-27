@@ -22,6 +22,7 @@ pub struct Counters {
     results_trimmed: u64,
     cheap_parts_nobody_came_for: u64,
     cheap_parts_run_twice: u64,
+    sections_started_again_after_a_request_ended: u64,
     bodies_dropped_for_want_of_a_demanded_path: BTreeMap<KindId, u64>,
     bookkeeping: Bookkeeping,
 }
@@ -193,6 +194,32 @@ impl Counters {
         self.cheap_parts_run_twice
     }
 
+    /// How many sections were started by a run standing at a key at which
+    /// an earlier run was dropped while its own section was running, where
+    /// that drop was made because a request ended: by the host
+    /// (`Core::end`), by its paths or store budget, or by a change of its
+    /// demand (`Core::replace_demand`). Each counts the costly part thrown
+    /// away and made again: what the second known limit of contract 10
+    /// costs.
+    ///
+    /// A drop for any other cause is not counted: a call dropped as it
+    /// declares the child its last waiter waited through; a run dropped when
+    /// the lookups joined to it are released at its request; a run withdrawn
+    /// because its view closed; a failure outside the inputs; work dropped
+    /// at a costly step it might not take (contract 4.4), which has no
+    /// section running; and a body dropped because no demanded path waits
+    /// on it any more for another reason, such as its reader having been
+    /// answered again and gone another way (contract 10). Nor is a dropped
+    /// run that had no section running, nor a section asked after a read
+    /// through a view. Each drop accounts for one section started again at
+    /// most, and what is remembered of the drops is bounded: one key per
+    /// path, a later drop at a path forgetting an earlier one's
+    /// (`DroppedSections`). It is not `cheap_parts_run_twice`, which counts
+    /// bodies started again after a drop for want of a demanded path.
+    pub fn sections_started_again_after_a_request_ended(&self) -> u64 {
+        self.sections_started_again_after_a_request_ended
+    }
+
     /// How many bodies of `kind` have been dropped for want of a demanded
     /// path (contract 4.4): withdrawn at a costly step that no demanded
     /// path waited on, with the node and everything waiting on it. A test
@@ -280,6 +307,10 @@ impl Counters {
 
     pub(crate) fn count_cheap_part_run_twice(&mut self) {
         self.cheap_parts_run_twice += 1;
+    }
+
+    pub(crate) fn count_section_started_again(&mut self) {
+        self.sections_started_again_after_a_request_ended += 1;
     }
 
     pub(crate) fn count_body_dropped_for_want_of_a_demanded_path(&mut self, kind: KindId) {

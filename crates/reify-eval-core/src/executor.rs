@@ -32,6 +32,7 @@ use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
 use crate::fingerprint::{self, Fingerprint};
+use crate::dropped_sections::DroppedSections;
 use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
@@ -100,6 +101,18 @@ impl Work {
             Work::Answered(key, _) | Work::Confirmed(key, _) | Work::Resolve(key) => *key,
         }
     }
+}
+
+/// Why a drop pass runs (`Executor::drop_loose_work`): a request ended, by
+/// the host (`Executor::end`), by its paths or store budget
+/// (`Executor::end_exhausted`) or by a change of its demand
+/// (`Executor::replace_demand`); or anything else. Only a drop a request's
+/// end made is remembered for the counter of sections started again after
+/// a request ended (contract 2.4).
+#[derive(Clone, Copy)]
+enum Cause {
+    RequestEnded,
+    Otherwise,
 }
 
 /// What taking a partial result did to the run that published it
@@ -174,6 +187,9 @@ pub(crate) struct Executor {
     /// The runs in flight, where each stands and what it asked on the way,
     /// and the lookups joined to each (contract 10).
     in_progress: InProgress,
+    /// Where runs dropped at a request's end while their section ran had
+    /// asked that section, for the counter of sections started again.
+    dropped_sections: DroppedSections,
     /// The read each body or lookup waiting on its reads has outstanding,
     /// kept until every node it awaits is answered and dropped with it.
     readings: BTreeMap<NodeKey, Reading>,
@@ -217,6 +233,7 @@ impl Executor {
             loose: BTreeSet::new(),
             unawaited_bodies: BTreeSet::new(),
             in_progress: InProgress::default(),
+            dropped_sections: DroppedSections::default(),
             readings: BTreeMap::new(),
             intermediates: Intermediates::default(),
             ready: ReadyQueue::default(),
@@ -331,7 +348,7 @@ impl Executor {
         if let Some(snapshot) = snapshot {
             self.let_go_ended(snapshot, demanded);
         }
-        self.drop_unawaited_work();
+        self.drop_unawaited_work(Cause::RequestEnded);
         self.prune();
     }
 
@@ -364,7 +381,7 @@ impl Executor {
         for key in replaced.added {
             self.demand(id, key);
         }
-        self.drop_unawaited_work();
+        self.drop_unawaited_work(Cause::RequestEnded);
         self.prune();
     }
 
@@ -481,6 +498,9 @@ impl Executor {
     /// withdraws follows from the waits and the work in progress, but how
     /// many bookkeeping steps it counts turns on `loose`, since it counts
     /// one for each node it takes out, a leftover too (contract 2.4).
+    /// `dropped_sections` is described too, though only the counter of
+    /// sections started again reads it: what it holds decides what a later
+    /// section start counts.
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         let Executor {
             core: _,
@@ -501,6 +521,7 @@ impl Executor {
             loose,
             unawaited_bodies,
             in_progress,
+            dropped_sections,
             readings,
             intermediates,
             ready,
@@ -535,6 +556,7 @@ impl Executor {
             canon.item(loose)?;
             canon.item(unawaited_bodies)?;
             canon.item(in_progress)?;
+            canon.item(dropped_sections)?;
             canon.item(readings)?;
             canon.item(ready)?;
             canon.item(in_flight)?;
@@ -1297,7 +1319,7 @@ impl Executor {
     fn drop_work_if_unwanted(&mut self, key: NodeKey) -> bool {
         let unwanted = self.unwanted(key);
         if unwanted {
-            self.drop_unawaited_work();
+            self.drop_unawaited_work(Cause::Otherwise);
         }
         unwanted
     }
@@ -1365,7 +1387,7 @@ impl Executor {
             self.hand_in(loosened);
             self.let_go_ended(snapshot, demanded);
         }
-        self.drop_unawaited_work();
+        self.drop_unawaited_work(Cause::RequestEnded);
     }
 
     /// Meets the store budgets of the live requests, tightest first, then
@@ -1777,11 +1799,12 @@ impl Executor {
     /// waiter waited through, or a run loses its last waiter as the lookups
     /// joined to it are released at its request. The nodes `break_rings`
     /// last started again are kept no longer unless something waits on
-    /// them: their marks go first.
-    fn drop_unawaited_work(&mut self) {
+    /// them: their marks go first. `cause` says whether a request's end
+    /// made the drop (`drop_loose_work`).
+    fn drop_unawaited_work(&mut self, cause: Cause) {
         let loosened = self.waits.set_marks(Mark::Restarted, []);
         self.hand_in(loosened);
-        self.drop_loose_work();
+        self.drop_loose_work(cause);
     }
 
     /// Withdraws, in key order, each node of `loose` still in progress that
@@ -1793,8 +1816,11 @@ impl Executor {
     /// A dropped body is abandoned, so a running section it started is
     /// told through `cancelled`. The cheap part of each walk's entry is
     /// spared (`spared_turns`) and stays in `loose`, to be taken at a later
-    /// drop once it has taken a costly step.
-    fn drop_loose_work(&mut self) {
+    /// drop once it has taken a costly step. Where `cause` is a request's
+    /// end, a body withdrawn while its section runs is remembered at the key
+    /// that section was asked at (`DroppedSections`), so that a section
+    /// started there again is counted (contract 2.4).
+    fn drop_loose_work(&mut self, cause: Cause) {
         self.sync_roots();
         self.check_loose();
         if self.loose.is_empty() {
@@ -1812,6 +1838,12 @@ impl Executor {
                 && !self.waits.is_demanded(key)
                 && let Some(task) = self.withdraw(key)
             {
+                if let Cause::RequestEnded = cause
+                    && task.in_section()
+                    && let Some(at) = task.section_asked_at()
+                {
+                    self.dropped_sections.remember(key.path, at);
+                }
                 task.abandon();
             }
         }
@@ -1902,7 +1934,7 @@ impl Executor {
                 task.abandon();
             }
         }
-        self.drop_loose_work();
+        self.drop_loose_work(Cause::Otherwise);
     }
 
     /// At rest, breaks every ring of waits a live request needs (contract
@@ -1984,7 +2016,7 @@ impl Executor {
                 }
             }
         }
-        self.drop_loose_work();
+        self.drop_loose_work(Cause::Otherwise);
         true
     }
 
@@ -2145,8 +2177,13 @@ impl Executor {
                 let cancel = task.cancel_flag();
                 match self.in_flight.start(&key, ask, cancel, &mut self.resources) {
                     Ok(serial) => {
-                        task.begin_section(serial);
+                        task.begin_section(serial, at);
                         self.counters.count_section();
+                        if let Some(at) = at
+                            && self.dropped_sections.started_again(at)
+                        {
+                            self.counters.count_section_started_again();
+                        }
                     }
                     Err(failure) => self.end_outside(key, failure),
                 }
@@ -2787,7 +2824,7 @@ impl Executor {
             queue.extend(failed.dropped);
         }
         if released_a_wait {
-            self.drop_unawaited_work();
+            self.drop_unawaited_work(Cause::Otherwise);
         }
     }
 
