@@ -35,10 +35,12 @@ thin wrapper tests/infra/test_test_programs_build.sh.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -49,6 +51,11 @@ BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-test-programs.py"
 DESCRIBE_SCRIPT = REPO_ROOT / "scripts" / "describe-test-programs.py"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import harness_layout  # noqa: E402
+
+# The fixture sits outside the repo, where rustup would pick each host's floating default. Cargo's
+# target layout and records are its version's own (1.98 builds test binaries in deps/, 1.100 does
+# not), so the fixture builds with the toolchain the gate's passes build with.
+PINNED_RUST_CHANNEL = tomllib.loads((REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
 
 LAUNCH_FILES = [".cargo/config.toml", ".cargo/run-with-occt.sh", "scripts/lib_native_ld_path.sh"]
 OPEN_ONLY_KEYS = {"path", "tests", "inputs", "input_dirs", "input_env"}
@@ -133,6 +140,7 @@ def fixture_env(root: Path) -> dict[str, str]:
         env.pop(name, None)
     env.pop("BETA_KNOB", None)
     env.update(
+        RUSTUP_TOOLCHAIN=PINNED_RUST_CHANNEL,
         CARGO_HOME=str(root / "cargo-home"),
         CARGO_TARGET_DIR=str(root / "ws" / "target"),
         CARGO_NET_OFFLINE="true",
@@ -328,6 +336,17 @@ class FixtureWorkspace(unittest.TestCase):
             outcome = self.cargo(["nextest", "list", *selection, "--message-format", "json"])
             Fixture.old_listings[key] = json.loads(outcome.stdout)
         return Fixture.old_listings[key]
+
+
+class TestFixtureToolchain(FixtureWorkspace):
+    """The premise of every test here: the fixture is built as the gate's passes are."""
+
+    def test_the_fixture_builds_with_the_pinned_toolchain(self):
+        for tool in ("cargo", "rustc"):
+            with self.subTest(tool=tool):
+                version = self.run_in_fixture([tool, "--version"])
+                self.assertEqual(version.returncode, 0, version.stderr)
+                self.assertRegex(version.stdout, rf"^{tool} {re.escape(PINNED_RUST_CHANNEL)}\b")
 
 
 class TestSplitListsWhatTheOldListingLists(FixtureWorkspace):
