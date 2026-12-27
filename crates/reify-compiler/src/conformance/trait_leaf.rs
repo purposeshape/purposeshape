@@ -11,7 +11,9 @@ use crate::conformance::call_promotion::{
 };
 use crate::conformance::realization_let_env::RealizationLetEnv;
 use crate::conformance::walk_ctx::{WalkCtx, diag_at};
-use crate::geometry_traits_inference::{GeometryTrait, infer_traits_for_expr_in_env};
+use crate::geometry_traits_inference::{
+    GeometryTrait, infer_traits_for_expr_in_env, is_geometry_operand,
+};
 use crate::trait_bounds::{satisfies_trait_bound, trait_satisfies};
 
 /// Emit `DiagnosticCode::GeometryUnbounded` for a geometry-typed argument
@@ -213,21 +215,7 @@ pub(super) fn check_leaf_trait_conformance(
     // missing `Connected`/`Convex` reuse the existing
     // [`DiagnosticCode::TypeNotConformingToTrait`] code (the PRD only allocates
     // `E_GEOMETRY_UNBOUNDED` for the Bounded case).
-    //
-    // The arg is treated as geometry-typed when **either**:
-    //   1. `result_type == Type::Geometry` (a value-ref to a `let g = box(...)`
-    //      previously registered as `Type::Geometry`), or
-    //   2. it is a `FunctionCall` whose callee is in
-    //      [`is_geometry_function`] — `box(...)` etc. compile to a
-    //      `Type::dimensionless_scalar()` *placeholder* in the expression
-    //      compiler (see the `is_geometry_function` arm of
-    //      `compile_expr_guarded_with_expected_inner` in `expr.rs`); without this
-    //      fallback the placeholder Scalar would route to the generic-cascade arm.
-    let is_geometry_arg = matches!(effective_arg_type, Type::Geometry)
-        || extract_function_call_name(compiled_arg)
-            .map(is_geometry_function)
-            .unwrap_or(false);
-    if is_geometry_arg {
+    if is_geometry_operand(compiled_arg) {
         let geom_trait = match required_trait {
             "Bounded" => Some(GeometryTrait::Bounded),
             "Connected" => Some(GeometryTrait::Connected),

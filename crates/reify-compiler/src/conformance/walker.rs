@@ -9,7 +9,9 @@ use crate::conformance::trait_leaf::{
     check_leaf_trait_conformance, emit_leaf_conformance_for_arg_type,
 };
 use crate::conformance::walk_ctx::{WalkCtx, diag_at};
-use crate::type_acceptance::{ArgVerdict, ParamFamily, conformance_accepts};
+use crate::expr::const_numeric_value;
+use crate::geometry_traits_inference::is_geometry_operand;
+use crate::type_acceptance::{ArgEvidence, ArgVerdict, ParamFamily, conformance_accepts};
 
 /// Walk `param_type` against `compiled_arg`, recursing into literal Option/List/Set/Map
 /// wrappers. Every other pair goes to [`walk_param_against_arg_type`] with the literal
@@ -351,7 +353,8 @@ fn judge_leaf(
     literal: Option<&CompiledExpr>,
     ctx: &mut WalkCtx<'_>,
 ) {
-    match conformance_accepts(param_type, arg_ty, ctx.registries.enum_defs) {
+    let evidence = arg_evidence(literal);
+    match conformance_accepts(param_type, arg_ty, evidence, ctx.registries.enum_defs) {
         ArgVerdict::Accept | ArgVerdict::Unverifiable => {}
         ArgVerdict::Reject(family) => emit_rejection(family, param_type, arg_ty, ctx),
         ArgVerdict::QuantityConflict { param_q, arg_q } => {
@@ -361,6 +364,14 @@ fn judge_leaf(
             Some(compiled_arg) => check_leaf_trait_conformance(required_trait, compiled_arg, ctx),
             None => check_type_level_trait_conformance(required_trait, arg_ty, ctx),
         },
+    }
+}
+
+fn arg_evidence(literal: Option<&CompiledExpr>) -> ArgEvidence {
+    match literal {
+        Some(expr) if is_geometry_operand(expr) => ArgEvidence::GeometryValue,
+        Some(expr) if const_numeric_value(expr).is_some() => ArgEvidence::ConstantNumber,
+        _ => ArgEvidence::Opaque,
     }
 }
 
@@ -406,7 +417,8 @@ fn emit_rejection(family: ParamFamily, param_type: &Type, arg_ty: &Type, ctx: &m
         | ParamFamily::Field
         | ParamFamily::Enum
         | ParamFamily::ScalarFamily
-        | ParamFamily::Datum => emit_arg_type_mismatch(param_type, arg_ty, ctx),
+        | ParamFamily::Datum
+        | ParamFamily::Geometry => emit_arg_type_mismatch(param_type, arg_ty, ctx),
     }
 }
 
