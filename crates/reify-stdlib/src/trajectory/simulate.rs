@@ -110,7 +110,7 @@ impl MechanismModel {
 }
 
 /// Per-mode descriptor for the modal model.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModeDesc {
     /// Natural frequency (Hz).
     pub(crate) freq_hz: f64,
@@ -196,7 +196,7 @@ pub(crate) struct EffectorLocation {
 }
 
 /// Modal model: a collection of SDOF modal oscillators.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModalModel {
     /// Ordered list of modes (ascending frequency recommended).
     pub(crate) modes: Vec<ModeDesc>,

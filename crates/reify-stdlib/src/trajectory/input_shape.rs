@@ -15,153 +15,41 @@
 use std::ops::RangeInclusive;
 
 use reify_core::DimensionVector;
-use reify_ir::arg_acceptance::{
-    ArgSpec, FieldRejection, acceleration_spec, angular_acceleration_spec, angular_velocity_spec,
-    dimensionless_spec, force_spec, read_field, read_field_or_bare, torque_spec, velocity_spec,
-};
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{PersistentMap, StructureInstanceData, Value};
 
 use super::fault::TrajectoryInputFault;
 use super::impulse_shaper::{ImpulseTrain, convolve_at};
 use super::marshal::{
-    read_real_list, value_to_mechanism_model, value_to_modal_model, value_to_multijoint_spline,
-    waypoint_times,
+    read_real_list, value_to_mechanism_model, value_to_multijoint_spline, waypoint_times,
 };
-use super::shaper::{Shaper, ShaperError};
+use super::shaper::{Shaper, ShaperError, TotsSpec};
 use super::tots::{
-    JointWaypoints, SqpConfig, TotsKind, TotsModel, TotsOutcome, TotsParams, solve_tots, tots_kind,
+    JointWaypoints, SqpConfig, TotsModel, TotsOutcome, TotsParams, solve_tots,
 };
 
 /// The impulse train of a `Shaper` `Value`: [`Shaper::from_value`], then its
-/// [`train`](super::shaper::ImpulseShaper::train).
+/// [`train`](super::shaper::ImpulseShaper::train). `Ok(None)` for a TOTS
+/// shaper, which has none.
 ///
 /// `reify-eval`'s band-sweep robustness metric
 /// (`worst_case_residual_fraction`) evaluates this train at the ζ
 /// [`shaper_damping_ratio`] reads. Both come from the one parser, so the train
 /// is always swept at the very ζ it was built from.
 pub fn build_train_for_shaper(shaper: &Value) -> Result<Option<ImpulseTrain>, ShaperError> {
-    let Shaper::Impulse(shaper) = Shaper::from_value(shaper)?;
-    Ok(Some(shaper.train()))
-}
-
-/// The design damping ratio ζ of a `Shaper` `Value`, or `Ok(None)` for a
-/// `CascadedShaper`, which has no ζ of its own.
-pub fn shaper_damping_ratio(shaper: &Value) -> Result<Option<f64>, ShaperError> {
-    let Shaper::Impulse(shaper) = Shaper::from_value(shaper)?;
-    Ok(shaper.damping_ratio())
-}
-
-/// The dimension each TOTS limit is declared in, for one joint kind.
-struct TotsLimitSpecs {
-    velocity: ArgSpec,
-    acceleration: ArgSpec,
-    force: ArgSpec,
-}
-
-fn tots_limit_specs(kind: TotsKind) -> TotsLimitSpecs {
-    match kind {
-        TotsKind::Linear => TotsLimitSpecs {
-            velocity: velocity_spec(),
-            acceleration: acceleration_spec(),
-            force: force_spec(),
-        },
-        TotsKind::Revolute => TotsLimitSpecs {
-            velocity: angular_velocity_spec(),
-            acceleration: angular_acceleration_spec(),
-            force: torque_spec(),
-        },
-    }
-}
-
-/// One resolved `actuator_limits` entry: the force (or torque) bound of the
-/// profile joint whose index is `joint`.
-struct ActuatorLimit {
-    joint: f64,
-    max_force: f64,
-}
-
-/// The solver-parameterising fields of a TOTS-family shaper, read by
-/// [`read_tots_shaper`].
-pub(super) struct TotsShaperParams {
-    pub(super) vel_limit: f64,
-    pub(super) acc_limit: f64,
-    pub(super) vib_tol: f64,
-    pub(super) max_iters: usize,
-    pub(super) tol: f64,
-    actuator_limits: Vec<ActuatorLimit>,
-}
-
-impl TotsShaperParams {
-    /// The force bound of profile joint `joint`: the `max_force` of the
-    /// actuator limit whose `joint` index is `joint`, or `None` when no limit
-    /// covers it — a joint that must not be solved, never one solved against a
-    /// substituted bound.
-    pub(super) fn max_force(&self, joint: usize) -> Option<f64> {
-        self.actuator_limits
-            .iter()
-            .find(|limit| limit.joint == joint as f64)
-            .map(|limit| limit.max_force)
-    }
-}
-
-/// The ONE reader of a TOTS-family shaper's parameters.
-///
-/// `kind` selects the dimension of the three limits (m·s⁻¹ / m·s⁻² / N for
-/// [`TotsKind::Linear`], rad·s⁻¹ / rad·s⁻² / N·m for [`TotsKind::Revolute`]);
-/// `vibration_tolerance`, `max_iters`, `tol` and each limit's `joint` index
-/// are dimensionless. A field absent or unresolved reads its default
-/// (velocity 100, acceleration 1000, vibration tolerance 0.02, 100
-/// iterations, tolerance 1e-6); an `actuator_limits` entry with an unresolved
-/// field covers no joint. `Err` names the first present field its declared
-/// dimension refuses, on the shaper or on one of its actuator limits.
-///
-/// The two kinematic limits still also take the legacy bare (SI) spelling,
-/// through α's transitional `read_field_or_bare`:
-/// `examples/trajectory/printer_print_envelope.ri` keeps `velocity_limit:
-/// 300.0` / `acceleration_limit: 5000.0` bare by Leo's esc-5758-4 ruling until
-/// #5847 dimensions them together with that file's waypoints (alone, the
-/// dimensioned spelling makes its TOTS solve infeasible). A limit of the wrong
-/// dimension is refused either way.
-pub(super) fn read_tots_shaper(
-    shaper: &StructureInstanceData,
-    kind: TotsKind,
-) -> Result<TotsShaperParams, FieldRejection> {
-    let specs = tots_limit_specs(kind);
-    let ratio = dimensionless_spec();
-    Ok(TotsShaperParams {
-        vel_limit: read_field_or_bare(shaper, "velocity_limit", &specs.velocity)?
-            .unwrap_or(100.0),
-        acc_limit: read_field_or_bare(shaper, "acceleration_limit", &specs.acceleration)?
-            .unwrap_or(1000.0),
-        vib_tol: read_field(shaper, "vibration_tolerance", &ratio)?.unwrap_or(0.02),
-        max_iters: read_field(shaper, "max_iters", &ratio)?.unwrap_or(100.0) as usize,
-        tol: read_field(shaper, "tol", &ratio)?.unwrap_or(1e-6),
-        actuator_limits: read_actuator_limits(shaper, &specs.force)?,
+    Ok(match Shaper::from_value(shaper)? {
+        Shaper::Impulse(shaper) => Some(shaper.train()),
+        Shaper::Tots(_) => None,
     })
 }
 
-/// Every `actuator_limits` entry whose `joint` and `max_force` (read against
-/// `force`) both resolve.
-fn read_actuator_limits(
-    shaper: &StructureInstanceData,
-    force: &ArgSpec,
-) -> Result<Vec<ActuatorLimit>, FieldRejection> {
-    let Some(Value::List(entries)) = shaper.fields.get("actuator_limits") else {
-        return Ok(Vec::new());
-    };
-    let mut limits = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let Value::StructureInstance(limit) = entry else {
-            continue;
-        };
-        let joint = read_field(limit, "joint", &dimensionless_spec())?;
-        let max_force = read_field(limit, "max_force", force)?;
-        if let (Some(joint), Some(max_force)) = (joint, max_force) {
-            limits.push(ActuatorLimit { joint, max_force });
-        }
-    }
-    Ok(limits)
+/// The design damping ratio ζ of a `Shaper` `Value`, or `Ok(None)` for one that
+/// has no ζ of its own: a `CascadedShaper` or a TOTS shaper.
+pub fn shaper_damping_ratio(shaper: &Value) -> Result<Option<f64>, ShaperError> {
+    Ok(match Shaper::from_value(shaper)? {
+        Shaper::Impulse(shaper) => shaper.damping_ratio(),
+        Shaper::Tots(_) => None,
+    })
 }
 
 /// Per-original-knot-interval oversample factor for the impulse arm's shaped
@@ -197,16 +85,12 @@ const MAX_SHAPED_SAMPLES: usize = 1024;
 /// shaped command while **every other field** (`mechanism` / `boundary` /
 /// `spline_kind`) is preserved verbatim.
 ///
-/// **TOTS FAMILY arm** (`TOTSShaper` / `RevoluteTOTSShaper`, one per joint
-/// kind — decided by `tots::tots_kind`, the single source of truth):
-/// Marshal the profile's waypoints into a per-joint point-to-point spec
+/// **TOTS arm** (`TOTSShaper` / `RevoluteTOTSShaper`, one per joint kind):
+/// marshal the profile's waypoints into a per-joint point-to-point spec
 /// ([`JointWaypoints`] — `start` / `interior…` / `end`), the shaper's
 /// `velocity_limit` / `acceleration_limit` and each joint's `actuator_limits`
-/// force bound into the per-joint constraints (all read by
-/// `read_tots_shaper` in the joint kind's dimensions), its
-/// `vibration_tolerance` into `vib_tol`, its `modes` into a
-/// [`ModalModel`](super::simulate::ModalModel) ([`value_to_modal_model`]), and its `max_iters` / `tol` into the
-/// [`SqpConfig`]; seed `t_initial` from the input profile's own duration (the
+/// force bound into the per-joint constraints, its `vibration_tolerance` into
+/// `vib_tol`, and its `max_iters` / `tol` into the [`SqpConfig`]; seed `t_initial` from the input profile's own duration (the
 /// un-optimised baseline). Run the time-optimal SQP loop ([`solve_tots`]) and
 /// re-emit the optimised `[start, interior…, end]` per joint at the input's
 /// first waypoint time plus uniform fractions of the solved `T` (mirroring
@@ -222,15 +106,13 @@ const MAX_SHAPED_SAMPLES: usize = 1024;
 /// shaper), a TOTS-arm profile joint no actuator limit covers, or a TOTS-arm
 /// shaper mode whose joint participation does not have one entry per
 /// mechanism DOF (a per-node `modal_analysis` shape, or an unreadable one).
-/// As in `trampoline::simulate_trajectory_value`, the TOTS arm checks the participation
-/// before it reads the profile's waypoints, so a degenerate profile with an
-/// incompatible modal is refused too, never mapped to `Undef`.
-/// Returns [`Value::Undef`]
-/// for: a non-`StructureInstance` profile or shaper; an impulse shaper with an
-/// unresolved (`Undef`) field; an impulse-arm profile that
-/// does not marshal to a spline, or a TOTS-arm profile with `< 2` /
-/// inconsistent waypoints; or a TOTS-family shaper whose problem is
-/// `ConstraintInfeasible`.
+/// As in `trampoline::simulate_trajectory_value`, the TOTS arm checks the
+/// participation before it reads the profile's waypoints, so a degenerate
+/// profile with an incompatible modal is refused too, never mapped to `Undef`.
+/// Returns [`Value::Undef`] for: a non-`StructureInstance` profile or shaper; a
+/// shaper with an unresolved (`Undef`) field; an impulse-arm profile that does
+/// not marshal to a spline, or a TOTS-arm profile with `< 2` / inconsistent
+/// waypoints; or a TOTS shaper whose problem is `ConstraintInfeasible`.
 ///
 /// New waypoints reuse the input waypoints' registered `type_id` / `type_name` /
 /// `version` so the shaped profile binds like the original; per-waypoint
@@ -242,19 +124,8 @@ pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, Traje
     let Value::StructureInstance(profile_data) = profile else {
         return Ok(Value::Undef);
     };
-    let Value::StructureInstance(shaper_data) = shaper else {
+    if !matches!(shaper, Value::StructureInstance(_)) {
         return Ok(Value::Undef);
-    };
-
-    // ── TOTS FAMILY arm — dispatch BEFORE the impulse-train path ────────────
-    // Real command re-timing (κ → π):
-    // infeasible ⇒ Undef, Converged / NonConvergence ⇒ the re-timed Profile.
-    //
-    // The family has two members, one per joint kind (`TOTSShaper` /
-    // `RevoluteTOTSShaper`); the kind selects the dimension each limit is read
-    // in.
-    if let Some(kind) = tots_kind(&shaper_data.type_name) {
-        return input_shape_tots(profile_data, shaper, kind);
     }
 
     let shaper = match Shaper::from_value(shaper) {
@@ -263,8 +134,10 @@ pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, Traje
         Err(ShaperError::Rejected(rejection)) => return Err(rejection.into()),
         Err(error) => return Err(TrajectoryInputFault::Malformed(error)),
     };
-    let Shaper::Impulse(shaper) = shaper;
-    let train = shaper.train();
+    let train = match shaper {
+        Shaper::Impulse(shaper) => shaper.train(),
+        Shaper::Tots(spec) => return input_shape_tots(profile_data, &spec),
+    };
     // Marshal the profile command; an unmarshallable profile cannot be shaped.
     let Some(spline) = value_to_multijoint_spline(profile)? else {
         return Ok(Value::Undef);
@@ -372,8 +245,8 @@ type ProfileJointWaypoints = (Vec<JointWaypoints>, RangeInclusive<f64>);
 ///
 /// Per joint `j`: `start = wp[0].values[j]`, `end = wp[last].values[j]`,
 /// `interior = [wp[1..last].values[j]]` (the optimisable waypoints). The
-/// shaper's `vel_limit` / `acc_limit` apply uniformly to every joint; the force
-/// bound is joint `j`'s own actuator limit ([`TotsShaperParams::max_force`]).
+/// shaper's kinematic limits apply uniformly to every joint; the force bound is
+/// joint `j`'s own actuator limit ([`TotsSpec::max_force`]).
 ///
 /// `Err` names a waypoint `t` that is present but not a TIME
 /// ([`waypoint_times`]), or the first joint no actuator limit covers.
@@ -382,7 +255,7 @@ type ProfileJointWaypoints = (Vec<JointWaypoints>, RangeInclusive<f64>);
 /// `values`, an empty or inconsistent joint count, or a non-positive duration.
 fn profile_to_joint_waypoints(
     profile_data: &StructureInstanceData,
-    shaper: &TotsShaperParams,
+    shaper: &TotsSpec,
 ) -> Result<Option<ProfileJointWaypoints>, TrajectoryInputFault> {
     let Some(Value::List(wps)) = profile_data.fields.get("waypoints") else {
         return Ok(None);
@@ -400,8 +273,8 @@ fn profile_to_joint_waypoints(
                 start: vals[0][j],
                 interior: (1..n_wp - 1).map(|i| vals[i][j]).collect(),
                 end: vals[n_wp - 1][j],
-                vel_limit: shaper.vel_limit,
-                acc_limit: shaper.acc_limit,
+                vel_limit: shaper.velocity_limit,
+                acc_limit: shaper.acceleration_limit,
                 max_force: shaper
                     .max_force(j)
                     .ok_or(TrajectoryInputFault::UncoveredJoint(j))?,
@@ -443,55 +316,45 @@ fn waypoint_values(wps: &[Value], ts: &[f64]) -> Option<(Vec<Vec<f64>>, RangeInc
     Some((vals, domain))
 }
 
-/// The TOTS-family arm (`TOTSShaper` / `RevoluteTOTSShaper`, per
-/// [`super::tots::tots_kind`]) of [`input_shape_value`] for a shaper of joint
-/// kind `kind`: marshal the profile + shaper into the [`solve_tots`] inputs, run
-/// the time-optimal SQP loop, and re-emit the optimised command as a re-timed
-/// `Profile` (or [`Value::Undef`] when the problem is infeasible / the profile
-/// cannot be marshalled). See [`input_shape_value`]'s docs for the full
-/// contract.
+/// The TOTS arm of [`input_shape_value`]: marshal the profile + `shaper` into
+/// the [`solve_tots`] inputs, run the time-optimal SQP loop, and re-emit the
+/// optimised command as a re-timed `Profile` (or [`Value::Undef`] when the
+/// problem is infeasible / the profile cannot be marshalled). See
+/// [`input_shape_value`]'s docs for the full contract.
 fn input_shape_tots(
     profile_data: &StructureInstanceData,
-    shaper: &Value,
-    kind: TotsKind,
+    shaper: &TotsSpec,
 ) -> Result<Value, TrajectoryInputFault> {
-    let Value::StructureInstance(shaper_data) = shaper else {
-        // Unreachable: the caller dispatches here only for a StructureInstance.
-        return Ok(Value::Undef);
-    };
-    let shaper_params = read_tots_shaper(shaper_data, kind)?;
-
-    // Modal model from the shaper's `modes` (value_to_modal_model reads the
-    // `modes` field — shared with ModalResult); mechanism from the profile's
-    // `mechanism` placeholder field (single-link unit-mass fallback).
-    let modal = value_to_modal_model(shaper);
+    // The mechanism comes from the profile's `mechanism` placeholder field
+    // (single-link unit-mass fallback).
     let fallback_mech = Value::Real(0.0);
     let mech_value = profile_data
         .fields
         .get(&"mechanism".to_string())
         .unwrap_or(&fallback_mech);
-    let (mechanism, effector_locations) = value_to_mechanism_model(mech_value, modal.modes.len());
+    let (mechanism, effector_locations) =
+        value_to_mechanism_model(mech_value, shaper.modal.modes.len());
     // The solve simulates through the same forcing as `simulate_trajectory`,
     // so the validating constructor refuses the same participation mismatch.
     // As there, it runs before the profile's waypoints are read, so a
     // degenerate profile cannot hide the mismatch behind an Undef.
-    let model = TotsModel::new(mechanism, modal, effector_locations)?;
+    let model = TotsModel::new(mechanism, shaper.modal.clone(), effector_locations)?;
 
     // Profile waypoints → per-joint P2P spec + time domain (its span is the
     // un-optimised baseline duration).
-    let Some((joints, domain)) = profile_to_joint_waypoints(profile_data, &shaper_params)? else {
+    let Some((joints, domain)) = profile_to_joint_waypoints(profile_data, shaper)? else {
         return Ok(Value::Undef);
     };
 
     let params = TotsParams {
         joints,
         t_initial: domain.end() - domain.start(),
-        vib_tol: shaper_params.vib_tol,
+        vib_tol: shaper.vibration_tolerance,
         n_grid: 30,
     };
     let config = SqpConfig {
-        max_iters: shaper_params.max_iters,
-        tol: shaper_params.tol,
+        max_iters: shaper.max_iters,
+        tol: shaper.tol,
         ..Default::default()
     };
 

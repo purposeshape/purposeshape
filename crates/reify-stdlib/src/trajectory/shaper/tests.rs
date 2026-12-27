@@ -67,7 +67,11 @@ fn complete_shapers() -> [(&'static str, Value, &'static [&'static str]); 6] {
             &["shapers"],
         ),
         ("TOTSShaper", tots("TOTSShaper"), TOTS_FIELDS),
-        ("RevoluteTOTSShaper", tots("RevoluteTOTSShaper"), TOTS_FIELDS),
+        (
+            "RevoluteTOTSShaper",
+            tots("RevoluteTOTSShaper"),
+            TOTS_FIELDS,
+        ),
     ]
 }
 
@@ -308,7 +312,10 @@ fn a_wrong_dimension_is_rejected_by_name() {
         dimension: DimensionVector::VELOCITY,
     };
     let revolute = with_field(tots("RevoluteTOTSShaper"), "velocity_limit", metres_per_s);
-    assert_eq!(rejected_path(&revolute), "RevoluteTOTSShaper.velocity_limit");
+    assert_eq!(
+        rejected_path(&revolute),
+        "RevoluteTOTSShaper.velocity_limit"
+    );
 }
 
 /// Every field, and every child of a cascade, is read before any fault is
