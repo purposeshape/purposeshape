@@ -596,6 +596,30 @@ mod tests {
         );
     }
 
+    /// A claim in each arm of a `where` block that declares its sub in both.
+    const CLAIMED_TWICE: &str = "structure def Leaf { param t : Length = auto }\n\
+                                 structure def Mid { sub leaf : Leaf }\n\
+                                 structure def TopB { param wide : Bool = true  where wide { \
+                                 sub m : Mid { leaf.t = auto } } else { sub m : Mid { leaf.t = \
+                                 auto } } }\n";
+
+    #[test]
+    fn a_claim_on_a_sub_declared_twice_is_not_built() {
+        let definitions = compiled(CLAIMED_TWICE);
+        assert_eq!(
+            listed_in(&definitions, "TopB", None),
+            vec![],
+            "a name whose declarations are not built writes no unknown"
+        );
+        let at = in_entry("TopB");
+        let table = &definitions.get(&at).expect("defines TopB").members;
+        assert_eq!(
+            problem_of(&at, table, None, None, &MemberKinds::built()),
+            Err(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
+            "its writer's problem is refused, as for a one-name `auto` there"
+        );
+    }
+
     /// One body writing a target twice, `auto` second and then first, by
     /// path and by name.
     const TWICE: &str = "structure def Leaf { param t : Length = auto }\n\

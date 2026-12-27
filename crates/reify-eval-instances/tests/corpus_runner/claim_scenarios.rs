@@ -2,13 +2,14 @@
 //! #12087): an `auto` a container writes by path (`sub m : Mid { leaf.t =
 //! auto }`) is the container's unknown, so its writer's `problem` lists it
 //! at its site and no problem below lists an unknown for the parameter it
-//! claims (scenario P2).
+//! claims (scenario P2). A claim written on a sub that is declared several
+//! times is not built, as a one-name `auto` there is not.
 
 use reify_core::InstancePath;
-use reify_eval_instances::HostAnswer;
+use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt};
 
 use crate::answer_check::listed_unknowns;
-use crate::ordered_answers::answers_on;
+use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm};
 use crate::scenario_builders::path;
 use crate::solving::{solve_host, solve_kinds};
 
@@ -71,5 +72,69 @@ fn scenario_p2_claimed_leaf_problem() {
         ],
         "`Root`, `Root.top`, `Root.top.m`, `Root.top.m.leaf`: no problem lists an unknown an \
          outer claim took"
+    );
+}
+
+/// `TopB` and `TopBoff` claim `Leaf`'s `t` in both arms of a `where` block
+/// that declares `m` in each; `OneName` writes the parameter's `auto` by
+/// name the same way.
+const DECLARED_TWICE: &str = "structure def Leaf { param t : Length = auto  constraint t >= 3mm  \
+                              constraint t <= 9mm }\n\
+                              structure def Mid { sub leaf : Leaf }\n\
+                              structure def TopB { param wide : Bool = true  where wide { sub m \
+                              : Mid { leaf.t = auto } } else { sub m : Mid { leaf.t = auto } } }\n\
+                              structure def TopBoff { param wide : Bool = false  where wide { \
+                              sub m : Mid { leaf.t = auto } } else { sub m : Mid { leaf.t = auto \
+                              } } }\n\
+                              structure def OneName { param wide : Bool = true  where wide { sub \
+                              p : Leaf { t = auto } } else { sub p : Leaf { t = auto } } }\n";
+
+/// A claim written on a sub that is declared several times is not built,
+/// whichever declaration holds: every declaration's claim would be a node
+/// at the one step `/auto[m.leaf.t]`, which the choice among them does not
+/// reach. Its writer's problem is refused, the instance on its path answers
+/// it is not built, and no unknown is at its site, as for an `auto` written
+/// there by name.
+#[test]
+fn a_claim_on_a_sub_declared_several_times_is_not_built() {
+    let refused = || {
+        HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(
+            Unbuilt::SeveralDeclarations,
+        )))
+    };
+    for root in ["TopB", "TopBoff", "OneName"] {
+        let (site, parameter) = match root {
+            "OneName" => ("OneName/auto[p.t]".to_owned(), "OneName.p.t".to_owned()),
+            _ => (format!("{root}/auto[m.leaf.t]"), format!("{root}.m.leaf.t")),
+        };
+        assert_in_both_orders(
+            DECLARED_TWICE,
+            root,
+            &solve_kinds(),
+            Some(&candidates(&[(site.as_str(), &[mm(4.0), mm(7.0)])])),
+            &[
+                (&format!("{root}/problem"), refused()),
+                (&site, HostAnswer::Absent),
+                (&parameter, refused()),
+            ],
+        );
+    }
+}
+
+/// What is not built for a sub declared several times is a claim alone: a
+/// plain value written by path in each declaration's braces is the chosen
+/// declaration's.
+#[test]
+fn a_plain_value_by_path_on_a_sub_declared_several_times_is_the_chosen_one_s() {
+    const SOURCE: &str = "structure def LeafP { param t : Length = 3mm }\n\
+                          structure def MidP { sub leaf : LeafP }\n\
+                          structure def TopP { param wide : Bool = false  where wide { sub m : \
+                          MidP { leaf.t = 4mm } } else { sub m : MidP { leaf.t = 5mm } } }\n";
+    assert_in_both_orders(
+        SOURCE,
+        "TopP",
+        &solve_kinds(),
+        None,
+        &[("TopP.m.leaf.t", HostAnswer::Value(mm(5.0)))],
     );
 }
