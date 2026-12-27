@@ -87,7 +87,7 @@ fn value_fields_in_geometry_op_within_baseline() {
         live <= VALUE_FIELD_BASELINE,
         "GeometryOp has {live} Value-typed fields, above the baseline of \
          {VALUE_FIELD_BASELINE}: {fields:?}. A new quantity field takes \
-         `Length`/`Angle` (docs/prds/v0_6/kernel-interface-typed-seam.md §4.5), not `Value`."
+         `Length`/`Angle` (kernel-interface PRD §4.5), not `Value`."
     );
     assert!(
         live >= VALUE_FIELD_BASELINE,
