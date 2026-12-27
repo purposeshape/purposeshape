@@ -142,7 +142,7 @@ fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
                     .filter(|&at| {
                         inputs_at(reaches[at], &below.steps)
                             .iter()
-                            .any(|input| class.contains(input.as_str()))
+                            .any(|input| class.inputs.contains(input.as_str()))
                     })
                     .collect(),
             );
@@ -252,7 +252,7 @@ pub(super) fn recorded_sources(
                         .into_iter()
                         .filter_map(|source| match source {
                             Source::Writer(name) => Some(Source::Member(name)),
-                            Source::Member(_) | Source::Auto(_) => None,
+                            Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
                         })
                         .collect()
                 })

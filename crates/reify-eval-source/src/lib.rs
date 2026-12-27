@@ -43,6 +43,7 @@ mod function_expressions;
 mod gap_places;
 mod group;
 mod guard;
+mod handed_paths;
 mod inherited_members;
 mod instance_making;
 pub mod let_frame;
@@ -125,9 +126,9 @@ pub use refusal::SourceRefusal;
 pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowReach, BelowTies, ClaimHops, GapPlace, GuardAffects, HopGuard, HopGuards,
-    InputsReached, ObjectiveAffects, PlaceAffects, Reach, Reached, Source, SourceAffects,
-    TableAffects, TermAffects, UnknownsRead, WrittenValue,
+    ArgumentReads, BelowReach, BelowTies, ClaimHops, EmptyHandedPath, GapPlace, GuardAffects,
+    HandedPath, HopGuard, HopGuards, InputsReached, ObjectiveAffects, PlaceAffects, Reach, Reached,
+    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

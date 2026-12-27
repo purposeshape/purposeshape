@@ -20,19 +20,22 @@
 use crate::affect_closures::AffectClosures;
 use crate::affect_sources::{Sources, ordered};
 use crate::member_table::{CollectionMember, MemberTable};
-use crate::table_affects::{GapPlace, PlaceAffects, Source};
+use crate::table_affects::{ClaimHops, GapPlace, PlaceAffects, Source};
 use crate::table_walk::{Frame, walk};
 
 /// Each place of `table`, standing in `frame`, where an undetermined
 /// verdict's cause can start, with the sources that can affect it, listed
 /// in `order`: the named members and list collections' elements in walk
 /// order, then the constraints by number, then the `auto` sites of
-/// `order`.
+/// `order`. A claim's site, one of `claims`, is affected by the claim and by
+/// what can affect each of its hops' guards (leaf ψ₄ #12087), which say
+/// whether the instance it claims exists.
 pub(crate) fn places<'d>(
     closures: &AffectClosures<'d>,
     frame: Frame<'d>,
     table: &'d MemberTable,
     order: &[Source],
+    claims: &[ClaimHops],
 ) -> Vec<PlaceAffects> {
     let mut found: Vec<(GapPlace, Sources)> = Vec::new();
     if frame.writer.is_none() {
@@ -46,11 +49,18 @@ pub(crate) fn places<'d>(
     );
     if frame.writer.is_none() {
         found.extend(order.iter().filter_map(|source| match source {
-            Source::Auto(site) => Some((
-                GapPlace::Auto(site.clone()),
-                Sources::from([source.clone()]),
-            )),
-            Source::Member(_) | Source::Writer(_) => None,
+            Source::Auto(site) => {
+                let mut sources = Sources::from([source.clone()]);
+                for claim in claims.iter().filter(|claim| &claim.site == site) {
+                    for hop in &claim.hops {
+                        for test in hop.declarations.iter().flatten() {
+                            sources.extend(test.sources.iter().cloned());
+                        }
+                    }
+                }
+                Some((GapPlace::Auto(site.clone()), sources))
+            }
+            Source::Member(_) | Source::Handed(_) | Source::Writer(_) => None,
         }));
     }
     found

@@ -15,7 +15,9 @@
 //! objective's terms and what it reads directly; each guard's sources; and
 //! what each written argument reads of unknowns. Each table also records
 //! where an undetermined verdict's cause can start, and what can affect each
-//! such place ([`crate::gap_places`], leaf γ₂ #11837). What each unknown's own
+//! such place ([`crate::gap_places`], leaf γ₂ #11837), and, for each `auto`
+//! it writes by path, each hop's guard tests with what can affect each in
+//! its own terms (leaf ψ₄ #12087). What each unknown's own
 //! solve is given, and the tie classes of the definition's own inputs, stay
 //! in the settled closures: the pass reads them there when it records an
 //! owner, and nothing reads a copy.
@@ -31,7 +33,7 @@ use std::collections::BTreeSet;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::{
-    Sources, claims, named_sources, numbers_holding, ordered, own_sources,
+    BelowKey, Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
 };
 use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;
@@ -41,8 +43,8 @@ use crate::let_frame::LetFrame;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::names::Names;
 use crate::table_affects::{
-    BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached, Source,
-    SourceAffects, TableAffects, TermAffects,
+    BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached, ObjectiveAffects,
+    Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
 };
 use crate::table_walk::{Frame, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
@@ -96,14 +98,23 @@ fn recorded<'d>(
         .map(|read| closures.through_solves(definition, read))
         .collect();
     let below = closures.below_instances(definition);
-    let order = own_sources(definition);
+    let mut order = own_sources(definition);
+    order.extend(
+        closures
+            .handed_of(definition)
+            .iter()
+            .cloned()
+            .map(Source::Handed),
+    );
+    let claims = claims_record(closures, definition, &order);
     let own = TableAffects {
         sources: order
             .iter()
             .map(|source| {
-                let constraints = match source {
-                    Source::Member(name) if closures.is_parameter(definition, name) => &through,
-                    _ => &constraints,
+                let constraints = if closures.is_input(definition, source) {
+                    &through
+                } else {
+                    &constraints
                 };
                 SourceAffects {
                     reach: reach_of(source, constraints, &below),
@@ -131,14 +142,14 @@ fn recorded<'d>(
         ),
         guards: guards_record(closures, frame, &definition.members, &[], &order),
         arguments: argument_reads(direct, definition, &order),
-        places: places(closures, frame, &definition.members, &order),
+        places: places(closures, frame, &definition.members, &order, &claims),
         instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
             if !listed.contains(&instance.steps) {
                 listed.push(instance.steps.clone());
             }
             listed
         }),
-        claims: claims(definition, |name| closures.target(name)),
+        claims,
     };
     let braces = braces_tables(&definition.members)
         .into_iter()
@@ -155,6 +166,13 @@ fn recorded<'d>(
             let frame = Frame::braces(target, definition, Some(table));
             let constraints = closures.table_constraints(frame, table, None);
             let mut sources = named_sources(target);
+            sources.extend(
+                closures
+                    .handed_of(target)
+                    .iter()
+                    .cloned()
+                    .map(Source::Handed),
+            );
             walk(&definition.members, &mut Vec::new(), &mut |member, _| {
                 if let Some(name) = &member.name {
                     let writer = Source::Writer(name.clone());
@@ -184,7 +202,7 @@ fn recorded<'d>(
                 ),
                 guards: guards_record(closures, frame, table, written.arguments, &sources),
                 arguments: Vec::new(),
-                places: places(closures, frame, table, &sources),
+                places: places(closures, frame, table, &sources, &[]),
                 instances_below: Vec::new(),
                 claims: Vec::new(),
             }
@@ -193,25 +211,98 @@ fn recorded<'d>(
     Recorded { own, braces }
 }
 
-/// The tie classes of `definition`'s parameters, a class of one included,
-/// by their first name.
-fn classes_record(closures: &AffectClosures<'_>, definition: &Definition) -> Vec<Names> {
-    let mut ties: Vec<Names> = closures
+/// The tie classes of `definition`'s inputs, a class of one included, by
+/// their first parameter, then their first handed path.
+fn classes_record(closures: &AffectClosures<'_>, definition: &Definition) -> Vec<TieClass> {
+    let mut ties: Vec<TieClass> = closures
         .classes(definition)
         .into_iter()
         .map(|class| {
-            let mut names = Names::default();
-            for name in &class {
-                names.insert(name);
+            let mut tie = TieClass::default();
+            for input in &class {
+                match input {
+                    Source::Member(name) => {
+                        tie.inputs.insert(name);
+                    }
+                    Source::Handed(path) => tie.handed.push(path.clone()),
+                    Source::Auto(_) | Source::Writer(_) => {}
+                }
             }
-            names
+            tie.handed.sort();
+            tie
         })
         .collect();
     ties.sort_by(|a, b| {
-        let first = |names: &Names| names.iter().next().map(|name| name.as_str().to_owned());
+        let first = |tie: &TieClass| {
+            (
+                tie.inputs
+                    .iter()
+                    .next()
+                    .map(|name| name.as_str().to_owned()),
+                tie.handed.first().cloned(),
+            )
+        };
         first(a).cmp(&first(b))
     });
     ties
+}
+
+/// Each claim `definition`'s table writes, each hop guard test with the
+/// sources that can affect it, in `definition`'s terms, listed in `order`:
+/// the guard's own sources in the definition declaring the hop, lifted
+/// through each instance on the path.
+fn claims_record<'d>(
+    closures: &AffectClosures<'d>,
+    definition: &'d Definition,
+    order: &[Source],
+) -> Vec<ClaimHops> {
+    claims(definition, |name| closures.target(name))
+        .into_iter()
+        .map(|claim| {
+            let Claim {
+                mut record,
+                key,
+                declaring,
+            } = claim;
+            let names: Vec<_> = record.hops.iter().map(|hop| hop.name.clone()).collect();
+            for (at, hop) in record.hops.iter_mut().enumerate() {
+                for test in hop.declarations.iter_mut().flatten() {
+                    let mut read = guard_sources(closures, declaring[at], test.index);
+                    for below in (1..=at).rev() {
+                        read = closures.lifted(
+                            declaring[below - 1],
+                            declaring[below],
+                            &BelowKey::sub(&names[below - 1]),
+                            &read,
+                        );
+                    }
+                    read = closures.lifted(definition, declaring[0], &key, &read);
+                    test.sources = ordered(&read, order);
+                }
+            }
+            record
+        })
+        .collect()
+}
+
+/// What can affect the guard numbered `index` of `definition`'s own table,
+/// in its terms: its unit's sources, or every source where it has none.
+fn guard_sources<'d>(
+    closures: &AffectClosures<'d>,
+    definition: &'d Definition,
+    index: u64,
+) -> Sources {
+    let frame = Frame::own(definition);
+    let mut found = None;
+    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+        if let Some(guard) = member.guard.filter(|guard| guard.index == index) {
+            found = Some(guard);
+        }
+    });
+    match found.and_then(|guard| guard.unit) {
+        Some(unit) => closures.units_sources(frame, [unit], None, None),
+        None => closures.everything(frame),
+    }
 }
 
 /// Each objective of `table`, standing in `frame`: its terms, and what
@@ -314,17 +405,27 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
         return Some(Reached::Whole);
     }
     let mut inputs = Names::default();
+    let mut handed: Vec<HandedPath> = Vec::new();
     let mut constraints = BTreeSet::new();
-    for (parameter, sources, reach) in &instance.inputs {
+    for (input, sources, reach) in &instance.inputs {
         if sources.contains(source) {
-            inputs.insert(parameter);
+            match input {
+                Source::Member(parameter) => {
+                    inputs.insert(parameter);
+                }
+                Source::Handed(path) => handed.push(path.clone()),
+                Source::Auto(_) | Source::Writer(_) => continue,
+            }
             constraints.extend(reach.iter().copied());
         }
     }
+    handed.sort();
+    handed.dedup();
     let braces_constraints = numbers_holding(&instance.braces, source);
-    (!inputs.is_empty() || !braces_constraints.is_empty()).then(|| {
+    (!inputs.is_empty() || !handed.is_empty() || !braces_constraints.is_empty()).then(|| {
         Reached::Inputs(InputsReached {
             inputs,
+            handed,
             constraints: constraints.into_iter().collect(),
             braces_constraints,
         })

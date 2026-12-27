@@ -61,6 +61,16 @@ impl BelowKey {
     }
 }
 
+impl BelowKey {
+    /// The key of the single sub `sub`, which a handed path passes through.
+    pub(crate) fn sub(sub: &PathName) -> Self {
+        BelowKey::Written(Holder {
+            sub: sub.clone(),
+            key: None,
+        })
+    }
+}
+
 /// An instance a member writes, with what is written for it.
 pub(crate) struct WrittenBelow<'d> {
     pub(crate) key: BelowKey,
@@ -268,6 +278,17 @@ pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
     sources
 }
 
+/// A claim `definition`'s table writes, with where its hops are declared.
+pub(crate) struct Claim<'d> {
+    /// Its record, each hop guard's sources still empty.
+    pub(crate) record: ClaimHops,
+    /// The instance the braces are written on.
+    pub(crate) key: BelowKey,
+    /// Per hop, the definition declaring it: the first hop's is that
+    /// instance's, each other's the previous hop's first declaration's.
+    pub(crate) declaring: Vec<&'d Definition>,
+}
+
 /// Each `auto` `definition`'s own table writes by path whose path resolves,
 /// in the order of its sources, with each hop's guard tests; `target`
 /// answers a definition by its name. A path that does not resolve, a
@@ -275,8 +296,8 @@ pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
 pub(crate) fn claims<'d>(
     definition: &'d Definition,
     target: impl Fn(&DefinitionName) -> Option<&'d Definition>,
-) -> Vec<ClaimHops> {
-    let mut found = Vec::new();
+) -> Vec<Claim<'d>> {
+    let mut found: Vec<Claim<'d>> = Vec::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         for below in written_below(member) {
             for path in below
@@ -287,12 +308,17 @@ pub(crate) fn claims<'d>(
                 let Source::Auto(site) = AutosAt::path(&below.key, path).whole() else {
                     unreachable!("a whole argument's `auto` is sited");
                 };
-                if found.iter().any(|claim: &ClaimHops| claim.site == site) {
+                if found.iter().any(|claim| claim.record.site == site) {
                     continue;
                 }
                 let first = below.target.and_then(&target);
-                if let Some(hops) = path_hops(below.key.steps(), first, path, &target) {
-                    found.push(ClaimHops { site, hops });
+                if let Some((hops, declaring)) = path_hops(below.key.steps(), first, path, &target)
+                {
+                    found.push(Claim {
+                        record: ClaimHops { site, hops },
+                        key: below.key.clone(),
+                        declaring,
+                    });
                 }
             }
         }
@@ -301,18 +327,21 @@ pub(crate) fn claims<'d>(
 }
 
 /// The hops of `path`, written on the instance at `steps` of `definition`,
-/// each with where it is declared and its declarations' guard tests; `None`
-/// where a hop is no single sub, not `priv`, of a definition with a table,
-/// or the last name no parameter.
+/// each with where it is declared and its declarations' guard tests, and
+/// the definition declaring each; `None` where a hop is no single sub, not
+/// `priv`, of a definition with a table, or the last name no parameter.
 fn path_hops<'d>(
     mut steps: Vec<PathStep>,
     mut definition: Option<&'d Definition>,
     path: &PathArgument,
     target: &impl Fn(&DefinitionName) -> Option<&'d Definition>,
-) -> Option<Vec<HopGuards>> {
+) -> Option<(Vec<HopGuards>, Vec<&'d Definition>)> {
     let mut hops = Vec::new();
+    let mut declaring = Vec::new();
     for hop in &path.through {
-        let declared = declarations(&definition?.members, hop);
+        let declarer = definition?;
+        declaring.push(declarer);
+        let declared = declarations(&declarer.members, hop);
         let mut next = None;
         for (member, _) in &declared {
             let DeclaredType::Definition(name) = &member.declared_type else {
@@ -337,7 +366,7 @@ fn path_hops<'d>(
     definition?
         .members
         .declares_parameter(path.argument.parameter.as_str())
-        .then_some(hops)
+        .then_some((hops, declaring))
 }
 
 /// Each member of `table` named `name`, in table order into branches, with
@@ -355,6 +384,7 @@ fn declarations<'t>(table: &'t MemberTable, name: &PathName) -> Vec<(&'t Member,
                 let own = member.guard.map(|guard| HopGuard {
                     index: guard.index,
                     condition: BranchCondition::GuardTrue,
+                    sources: Vec::new(),
                 });
                 found.push((member, under.iter().cloned().chain(own).collect()));
             }
@@ -365,6 +395,7 @@ fn declarations<'t>(table: &'t MemberTable, name: &PathName) -> Vec<(&'t Member,
                 under.push(HopGuard {
                     index: guard.index,
                     condition: member.branch_condition(at),
+                    sources: Vec::new(),
                 });
                 visit(branch, name, under, found);
                 under.pop();
@@ -392,7 +423,7 @@ pub(crate) fn unknown_sources(definition: &Definition) -> Sources {
         .filter(|source| match source {
             Source::Member(name) => names.contains(name),
             Source::Auto(_) => true,
-            Source::Writer(_) => false,
+            Source::Handed(_) | Source::Writer(_) => false,
         })
         .collect()
 }

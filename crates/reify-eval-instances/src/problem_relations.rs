@@ -206,7 +206,7 @@ impl Names {
             .flat_map(|braced| &braced.sources)
             .filter_map(|held| match &held.source {
                 Source::Writer(name) => Some((held.source.clone(), Input::Writer(name.clone()))),
-                Source::Member(_) | Source::Auto(_) => None,
+                Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
             });
         Self {
             unknowns,
@@ -352,7 +352,7 @@ impl Names {
                                 let step = match source {
                                     Source::Member(name) => step_map::member(name),
                                     Source::Auto(site) => step_map::auto(site),
-                                    Source::Writer(_) => return None,
+                                    Source::Handed(_) | Source::Writer(_) => return None,
                                 };
                                 Some(UnknownName::below_owner(
                                     at.iter().cloned().chain([step]).collect(),

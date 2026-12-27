@@ -217,7 +217,7 @@ fn writes_claim(table: &MemberTable) -> bool {
                         .iter()
                         .all(|segment| matches!(segment, AutoSiteSegment::Argument(_)))
             }
-            Source::Member(_) | Source::Writer(_) => false,
+            Source::Member(_) | Source::Handed(_) | Source::Writer(_) => false,
         })
 }
 

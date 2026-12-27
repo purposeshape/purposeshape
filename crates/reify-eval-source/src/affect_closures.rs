@@ -22,6 +22,17 @@
 //! B). Where it cannot tell, the constraint counts: a constraint with no
 //! unit is affected by every source of its table.
 //!
+//! A value handed into a definition by path ([`Source::Handed`], leaf ψ₄
+//! #12087) is an input of it as a parameter is: it feeds what the definition
+//! gives the sub the path passes through first, as that sub's parameter
+//! where the path ends there and as a path one hop shorter otherwise; an
+//! argument a table writes by path feeds that same input of the sub its
+//! braces are written on; and a read lifted from below maps a child's
+//! handed path through what its owner gives it, as it maps a parameter. So
+//! a claim is followed one level at a time, and the solves, links and tie
+//! classes treat a handed input as they treat a parameter. Which paths
+//! each definition is handed comes from [`crate::handed_paths`].
+//!
 //! A link is a constraint that counts, or one term of an objective
 //! (specification 1, "Link"): the table's own, and, one level below, each
 //! tie class of an instance's inputs lifted onto what is written for them,
@@ -45,6 +56,7 @@ use crate::affect_sources::{
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
+use crate::handed_paths::handed_paths;
 use crate::let_frame::LetFrame;
 use crate::link_groups::link_groups;
 use crate::located_term::{Located, Term, TermUnits};
@@ -54,12 +66,12 @@ use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::objective_terms;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
-use crate::table_affects::Source;
+use crate::table_affects::{HandedPath, Source};
 use crate::table_walk::{
     Absorb, Frame, Settling, argument_units, braces_tables, definitions_by_name, named, own_units,
     parameters, reachable, settle, walk, written_instances,
 };
-use crate::unit::{Argument, ArgumentScope, Unit};
+use crate::unit::{Argument, ArgumentScope, PathArgument, Unit};
 use crate::unit_id::UnitId;
 
 /// What one definition's sources affect, in its own terms.
@@ -72,8 +84,9 @@ pub(crate) struct Closures {
     /// the enclosing groups', and a collection's count.
     presence: HashMap<PathName, Sources>,
     /// What can affect what each instance below is given for each of its
-    /// parameters.
-    given: HashMap<BelowKey, HashMap<PathName, Sources>>,
+    /// inputs, by the input as a source of that instance's: a parameter
+    /// (`Source::Member`), or a path it is handed (`Source::Handed`).
+    given: HashMap<BelowKey, HashMap<Source, Sources>>,
     /// Every source: what a read the pass does not see into, or a
     /// constraint with no unit, is affected by.
     everything: Sources,
@@ -81,10 +94,10 @@ pub(crate) struct Closures {
     /// the links of its group: a read from above of the unknown passes
     /// through that solve to these (the pass that follows solves only).
     solved: HashMap<Source, Sources>,
-    /// For each parameter some link inside the instance can be affected
-    /// by, at any depth, the parameters that link's group can be affected
-    /// by.
-    tied: HashMap<PathName, HashSet<PathName>>,
+    /// For each input some link inside the instance can be affected by, at
+    /// any depth, the inputs that link's group can be affected by: its
+    /// parameters and the paths it is handed.
+    tied: HashMap<Source, HashSet<Source>>,
     /// For each instance below written with braces, and each of its
     /// unknowns a constraint or an objective of those braces reads, what
     /// else, in this instance's terms, can affect that link: what that
@@ -150,9 +163,10 @@ pub(crate) struct BelowInstance<'d> {
     pub(crate) target: Option<&'d Definition>,
     /// The sources that reach it whole.
     pub(crate) whole: Sources,
-    /// Per parameter given: the sources that can affect it, and the
-    /// instance's own constraints that parameter can affect.
-    pub(crate) inputs: Vec<(PathName, Sources, Vec<u64>)>,
+    /// Per input given, a parameter or a handed path, as a source of the
+    /// instance's: the sources that can affect it, and the instance's own
+    /// constraints that input can affect.
+    pub(crate) inputs: Vec<(Source, Sources, Vec<u64>)>,
     /// Per constraint its braces write: the sources, in the owner's terms,
     /// that can affect it.
     pub(crate) braces: Vec<Sources>,
@@ -171,6 +185,8 @@ pub(crate) struct AffectClosures<'d> {
     by_text: HashMap<String, &'d Definition>,
     /// Each definition's parameters.
     parameters: HashMap<&'d DefinitionName, HashSet<PathName>>,
+    /// The paths each definition is handed, ordered.
+    handed: HashMap<&'d DefinitionName, Vec<HandedPath>>,
     /// Each definition's unknowns, as sources of its own.
     unknowns: HashMap<&'d DefinitionName, Sources>,
     closures: HashMap<&'d DefinitionName, Closures>,
@@ -182,7 +198,7 @@ pub(crate) struct AffectClosures<'d> {
     /// the settled closures' own. A written or made instance reads its
     /// target's from here, so a round builds each target's constraints
     /// once, however many instances it has.
-    reaches: HashMap<&'d DefinitionName, HashMap<PathName, Vec<u64>>>,
+    reaches: HashMap<&'d DefinitionName, HashMap<Source, Vec<u64>>>,
 }
 
 impl<'d> AffectClosures<'d> {
@@ -212,11 +228,13 @@ impl<'d> AffectClosures<'d> {
             .values()
             .map(|definition| (&definition.name, unknown_sources(definition)))
             .collect();
+        let handed = handed_paths(&definitions);
         let mut pass = AffectClosures {
             through_solves,
             definitions,
             by_text,
             parameters,
+            handed,
             unknowns,
             closures: HashMap::new(),
             none: Closures::default(),
@@ -273,6 +291,21 @@ impl<'d> AffectClosures<'d> {
         self.parameters
             .get(&definition.name)
             .is_some_and(|parameters| parameters.contains(name))
+    }
+
+    /// The paths `definition` is handed, ordered.
+    pub(crate) fn handed_of(&self, definition: &Definition) -> &[HandedPath] {
+        self.handed.get(&definition.name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `source` is an input of `definition`'s: a parameter, or a
+    /// path it is handed.
+    pub(crate) fn is_input(&self, definition: &Definition, source: &Source) -> bool {
+        match source {
+            Source::Member(name) => self.is_parameter(definition, name),
+            Source::Handed(path) => self.handed_of(definition).contains(path),
+            Source::Auto(_) | Source::Writer(_) => false,
+        }
     }
 }
 
@@ -345,13 +378,38 @@ impl<'d> Settling for AffectClosures<'d> {
                     for argument in below.arguments {
                         let read = self.argument_sources(frame, braces, &below.key, argument);
                         given
-                            .entry(argument.parameter.clone())
+                            .entry(Source::Member(argument.parameter.clone()))
+                            .or_default()
+                            .extend(read);
+                    }
+                    for path in below.path_arguments {
+                        let Ok(handed) =
+                            HandedPath::new(path.through.clone(), path.argument.parameter.clone())
+                        else {
+                            continue;
+                        };
+                        let read = self.path_argument_sources(braces, &below.key, path);
+                        given
+                            .entry(Source::Handed(handed))
                             .or_default()
                             .extend(read);
                     }
                 }
             },
         );
+        for path in self.handed_of(definition) {
+            let input = match path.below() {
+                Some(below) => Source::Handed(below),
+                None => Source::Member(path.parameter().clone()),
+            };
+            fresh
+                .given
+                .entry(BelowKey::sub(path.first()))
+                .or_default()
+                .entry(input)
+                .or_default()
+                .insert(Source::Handed(path.clone()));
+        }
         let mut everything = Sources::new();
         for sources in fresh.members.values() {
             everything.extend(sources.iter().cloned());
@@ -394,6 +452,26 @@ impl<'d> AffectClosures<'d> {
         sources
     }
 
+    /// What can affect the argument `path`, written by path in the braces of
+    /// the instance `key` names, in the writer's terms: its units, standing
+    /// in `braces`, and the `auto`s written in it, the whole one a claim at
+    /// its path site.
+    fn path_argument_sources(
+        &self,
+        braces: Frame<'d>,
+        key: &BelowKey,
+        path: &PathArgument,
+    ) -> Sources {
+        let mut sources =
+            self.units_sources(braces, argument_units(&path.argument), None, Some(key));
+        let autos = AutosAt::path(key, path);
+        sources.extend(autos.constructor_sources());
+        if path.argument.unknown {
+            sources.insert(autos.whole());
+        }
+        sources
+    }
+
     /// What can affect what the units of `argument` read, in `own`'s terms.
     fn argument_units_sources(
         &self,
@@ -412,13 +490,14 @@ impl<'d> AffectClosures<'d> {
 
     /// `read`, in the terms of an instance of `target` that `owner` writes
     /// at `key`, and of `owner` as the writer of its braces, in `owner`'s
-    /// terms: a writer name is what affects that member of `owner`, and a
-    /// parameter of `target` what affects the argument written for it. An
+    /// terms: a writer name is what affects that member of `owner`, and an
+    /// input of `target`, a parameter or a handed path, what affects what is
+    /// given for it. An
     /// unknown of `target` is followed through the solve that decides it,
     /// in the pass that follows solves: to its group's inputs, and to what
     /// the braces written at `key` give that solve. The sources of
     /// `target`'s own are its own, and are dropped.
-    fn lifted(
+    pub(crate) fn lifted(
         &self,
         owner: &Definition,
         target: &Definition,
@@ -438,16 +517,16 @@ impl<'d> AffectClosures<'d> {
                 Source::Writer(name) => {
                     lifted.extend(closures.members.get(name).into_iter().flatten().cloned());
                 }
-                Source::Member(parameter) if self.is_parameter(target, parameter) => {
+                _ if self.is_input(target, source) => {
                     lifted.extend(
                         given
-                            .and_then(|given| given.get(parameter))
+                            .and_then(|given| given.get(source))
                             .into_iter()
                             .flatten()
                             .cloned(),
                     );
                 }
-                Source::Member(_) | Source::Auto(_) => {}
+                Source::Member(_) | Source::Auto(_) | Source::Handed(_) => {}
             }
             if let Some(found) = braces_given.and_then(|given| given.get(source)) {
                 lifted.extend(found.iter().cloned());
@@ -728,7 +807,7 @@ impl<'d> AffectClosures<'d> {
             let target = self.target(name)?;
             let (key, rest) = entry_read(rest);
             let inner = if whole || rest.is_empty() {
-                self.every_parameter(target)
+                self.every_input(target)
             } else {
                 self.classified(target, rest, false)
             };
@@ -764,13 +843,20 @@ impl<'d> AffectClosures<'d> {
         Some(sources)
     }
 
-    /// Each parameter of `definition`, as a source of its own.
-    fn every_parameter(&self, definition: &Definition) -> Sources {
+    /// Each input of `definition`, as a source of its own: its parameters
+    /// and the paths it is handed.
+    fn every_input(&self, definition: &Definition) -> Sources {
         self.parameters
             .get(&definition.name)
             .into_iter()
             .flatten()
             .map(|parameter| Source::Member(parameter.clone()))
+            .chain(
+                self.handed_of(definition)
+                    .iter()
+                    .cloned()
+                    .map(Source::Handed),
+            )
             .collect()
     }
 
@@ -855,43 +941,42 @@ impl<'d> AffectClosures<'d> {
         }
     }
 
-    /// [`Self::parameter_reach`] of each of `order`.
+    /// [`Self::input_reach`] of each of `order`.
     fn reaches_of(
         &self,
         order: &[&'d Definition],
-    ) -> HashMap<&'d DefinitionName, HashMap<PathName, Vec<u64>>> {
+    ) -> HashMap<&'d DefinitionName, HashMap<Source, Vec<u64>>> {
         order
             .iter()
-            .map(|definition| (&definition.name, self.parameter_reach(definition)))
+            .map(|definition| (&definition.name, self.input_reach(definition)))
             .collect()
     }
 
-    /// The own constraints of `definition` each of its parameters can
-    /// affect, as last refreshed; built afresh for a definition the pass did
-    /// not reach.
-    fn reach_of(&self, definition: &'d Definition) -> Cow<'_, HashMap<PathName, Vec<u64>>> {
+    /// The own constraints of `definition` each of its inputs can affect,
+    /// as last refreshed; built afresh for a definition the pass did not
+    /// reach.
+    fn reach_of(&self, definition: &'d Definition) -> Cow<'_, HashMap<Source, Vec<u64>>> {
         match self.reaches.get(&definition.name) {
             Some(reach) => Cow::Borrowed(reach),
-            None => Cow::Owned(self.parameter_reach(definition)),
+            None => Cow::Owned(self.input_reach(definition)),
         }
     }
 
-    /// The own constraints of `definition` each of its parameters can
-    /// affect: by reading it, or, in the pass that follows solves, by
-    /// reading an unknown of the instance whose solve it is given.
-    fn parameter_reach(&self, definition: &'d Definition) -> HashMap<PathName, Vec<u64>> {
+    /// The own constraints of `definition` each of its inputs, a parameter
+    /// or a handed path, can affect: by reading it, or, in the pass that
+    /// follows solves, by reading an unknown of the instance whose solve it
+    /// is given.
+    fn input_reach(&self, definition: &'d Definition) -> HashMap<Source, Vec<u64>> {
         let constraints: Vec<Sources> = self
             .table_constraints(Frame::own(definition), &definition.members, None)
             .iter()
             .map(|read| self.through_solves(definition, read))
             .collect();
-        self.parameters
-            .get(&definition.name)
+        self.every_input(definition)
             .into_iter()
-            .flatten()
-            .map(|parameter| {
-                let source = Source::Member(parameter.clone());
-                (parameter.clone(), numbers_holding(&constraints, &source))
+            .map(|input| {
+                let reach = numbers_holding(&constraints, &input);
+                (input, reach)
             })
             .collect()
     }
@@ -967,9 +1052,9 @@ impl<'d> AffectClosures<'d> {
         let inputs = given
             .into_iter()
             .flatten()
-            .map(|(parameter, sources)| {
-                let constraints = reach.get(parameter).cloned().unwrap_or_default();
-                (parameter.clone(), sources.clone(), constraints)
+            .map(|(input, sources)| {
+                let constraints = reach.get(input).cloned().unwrap_or_default();
+                (input.clone(), sources.clone(), constraints)
             })
             .collect();
         let braces = below
@@ -1036,8 +1121,9 @@ impl<'d> AffectClosures<'d> {
                 for tree in given {
                     sources.extend(self.tree_sources(frame, unit, tree, Some(&autos), None));
                 }
-                let constraints = reach.get(parameter).cloned().unwrap_or_default();
-                (parameter.clone(), sources, constraints)
+                let input = Source::Member(parameter.clone());
+                let constraints = reach.get(&input).cloned().unwrap_or_default();
+                (input, sources, constraints)
             })
             .collect();
         let mut found = vec![BelowInstance {
@@ -1089,14 +1175,10 @@ impl<'d> AffectClosures<'d> {
                     .or_default()
                     .extend(group.iter().cloned());
             }
-            let inputs: HashSet<PathName> = group
+            let inputs: HashSet<Source> = group
                 .iter()
-                .filter_map(|source| match source {
-                    Source::Member(name) if self.is_parameter(definition, name) => {
-                        Some(name.clone())
-                    }
-                    _ => None,
-                })
+                .filter(|source| self.is_input(definition, source))
+                .cloned()
                 .collect();
             for input in &inputs {
                 fresh
@@ -1194,8 +1276,8 @@ impl<'d> AffectClosures<'d> {
             links.push(below.whole.clone());
             for class in self.classes(target) {
                 let mut link = below.whole.clone();
-                for (parameter, sources, _) in &below.inputs {
-                    if class.contains(parameter) {
+                for (input, sources, _) in &below.inputs {
+                    if class.contains(input) {
                         link.extend(sources.iter().cloned());
                     }
                 }
@@ -1229,10 +1311,10 @@ impl<'d> AffectClosures<'d> {
         links
     }
 
-    /// The tie classes of `definition`'s parameters, one-member classes
-    /// included: each parameter some link inside can be affected by, with
-    /// those it shares a group with.
-    pub(crate) fn classes(&self, definition: &Definition) -> Vec<HashSet<PathName>> {
+    /// The tie classes of `definition`'s inputs, one-member classes
+    /// included: each input, a parameter or a handed path, some link inside
+    /// can be affected by, with those it shares a group with.
+    pub(crate) fn classes(&self, definition: &Definition) -> Vec<HashSet<Source>> {
         link_groups(self.closures(&definition.name).tied.values().cloned())
     }
 

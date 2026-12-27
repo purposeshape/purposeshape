@@ -8,6 +8,12 @@
 //! goes deeper through each instance's own relation, so a collection or a
 //! recursive definition stays finite.
 //!
+//! A value handed into an instance by path (`sub m : Mid { leaf.t = auto
+//! }` hands `Mid` the path `leaf.t`) is a source of that instance's own,
+//! [`Source::Handed`], and an input of it as a parameter is: the relation
+//! follows a claim one level at a time, each instance on the way naming
+//! the handed path one hop shorter (leaf ψ₄ #12087).
+//!
 //! Where the pass cannot tell, the constraint counts: a constraint with no
 //! unit is affected by every source of its table, and an instance whose
 //! existence a source can affect (a guard, a count), or which a unit makes
@@ -121,6 +127,99 @@ pub struct HopGuard {
     pub index: u64,
     /// What the guard is read as.
     pub condition: BranchCondition,
+    /// The sources that can affect the guard, by any route, in the
+    /// claimer's terms: the guard's own sources lifted through each instance
+    /// on the path, in the claimer's table's order of sources.
+    pub sources: Vec<Source>,
+}
+
+/// A value handed into an instance by path: the subs it passes through
+/// below that instance, outermost first, never none, then the parameter it
+/// is for. `sub m : Mid { leaf.t = auto }` hands `Mid` the path `leaf.t`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HandedPath {
+    through: Vec<PathName>,
+    parameter: PathName,
+}
+
+/// A handed path built through no sub: a value for an instance's own
+/// parameter is an argument, never a handed path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyHandedPath {
+    pub parameter: PathName,
+}
+
+impl std::fmt::Display for EmptyHandedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a handed path for `{}` passes through no sub",
+            self.parameter.as_str()
+        )
+    }
+}
+
+impl HandedPath {
+    pub fn new(through: Vec<PathName>, parameter: PathName) -> Result<Self, EmptyHandedPath> {
+        if through.is_empty() {
+            return Err(EmptyHandedPath { parameter });
+        }
+        Ok(Self { through, parameter })
+    }
+
+    /// The subs it passes through, outermost first; never empty.
+    pub fn through(&self) -> &[PathName] {
+        &self.through
+    }
+
+    pub fn parameter(&self) -> &PathName {
+        &self.parameter
+    }
+
+    /// The sub of the instance it is handed to that it passes through
+    /// first.
+    pub fn first(&self) -> &PathName {
+        &self.through[0]
+    }
+
+    /// The path it continues as in that sub: one hop shorter, or `None`
+    /// where it ends at that sub's parameter.
+    pub fn below(&self) -> Option<HandedPath> {
+        (self.through.len() > 1).then(|| HandedPath {
+            through: self.through[1..].to_vec(),
+            parameter: self.parameter.clone(),
+        })
+    }
+
+    /// The path text: the hops, then the parameter, joined by `.`.
+    pub fn text(&self) -> String {
+        self.through
+            .iter()
+            .chain([&self.parameter])
+            .map(PathName::as_str)
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+}
+
+/// Handed paths by their names, hop by hop, then the parameter.
+impl Ord for HandedPath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let names = |path: &HandedPath| -> Vec<String> {
+            path.through
+                .iter()
+                .chain([&path.parameter])
+                .map(|name| name.as_str().to_owned())
+                .collect()
+        };
+        names(self).cmp(&names(other))
+    }
+}
+
+impl PartialOrd for HandedPath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// A place where an undetermined verdict's cause can start, and the
@@ -152,8 +251,19 @@ pub struct BelowTies {
     /// The instance, by typed steps below the table's instance, as
     /// [`BelowReach::steps`] names it.
     pub steps: Vec<PathStep>,
-    /// Its classes, each ordered by name, ordered by their first name.
-    pub classes: Vec<Names>,
+    /// Its classes, ordered by their first parameter, then their first
+    /// handed path.
+    pub classes: Vec<TieClass>,
+}
+
+/// One tie class of an instance's inputs: its parameters and the paths it
+/// is handed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct TieClass {
+    /// Its parameters, ordered by name.
+    pub inputs: Names,
+    /// Its handed paths, ordered.
+    pub handed: Vec<HandedPath>,
 }
 
 /// One objective, split into its terms (specification 2.6).
@@ -249,27 +359,32 @@ pub enum Source {
     /// keyed entry or a connector, a sub's placement written `at auto`, or a
     /// constructor call's `auto` that rule F anchors.
     Auto(AutoSite),
+    /// A value handed into the instance by path, which a writer above may
+    /// give: an input, as a parameter is (leaf ψ₄ #12087).
+    Handed(HandedPath),
     /// A name of the scope that wrote the braces the table is written in,
     /// read through `self`; only a braces table holds one.
     Writer(PathName),
 }
 
 /// Sources are ordered by their structure: a member, then an `auto`, then a
-/// writer's name; names by their text; an `auto` by its anchor, then its
-/// segments in turn. The pass lists sources its table's order does not hold
+/// handed path, then a writer's name; names by their text; an `auto` by its
+/// anchor, then its segments in turn; a handed path by its names. The pass lists sources its table's order does not hold
 /// in this order, so what it records never depends on how a source prints.
 impl Ord for Source {
     fn cmp(&self, other: &Self) -> Ordering {
         let rank = |source: &Source| match source {
             Source::Member(_) => 0,
             Source::Auto(_) => 1,
-            Source::Writer(_) => 2,
+            Source::Handed(_) => 2,
+            Source::Writer(_) => 3,
         };
         match (self, other) {
             (Source::Member(a), Source::Member(b)) | (Source::Writer(a), Source::Writer(b)) => {
                 a.as_str().cmp(b.as_str())
             }
             (Source::Auto(a), Source::Auto(b)) => site_order(a, b),
+            (Source::Handed(a), Source::Handed(b)) => a.cmp(b),
             _ => rank(self).cmp(&rank(other)),
         }
     }
@@ -325,8 +440,9 @@ pub struct BelowReach {
     /// entry `[xs, ["k"]]`, a connector `[connect[k]]`, a made instance
     /// `[d, made[c]]`; or a member `[m]`, whole, for every instance at or
     /// below it (a list collection's elements, the instances a unit makes
-    /// through what the pass does not see into). Several steps, so that a
-    /// claim followed down a path (leaf ψ₄, #12087) can name a deeper one.
+    /// through what the pass does not see into). A claim is followed one
+    /// level at a time, through the handed inputs of the instance below
+    /// (leaf ψ₄ #12087), so no reach names an instance deeper than these.
     pub steps: Vec<PathStep>,
     pub reached: Reached,
 }
@@ -347,6 +463,9 @@ pub enum Reached {
 pub struct InputsReached {
     /// The instance's parameters whose arguments it can affect.
     pub inputs: Names,
+    /// The paths handed into the instance whose values it can affect,
+    /// ordered (leaf ψ₄ #12087).
+    pub handed: Vec<HandedPath>,
     /// The instance's own constraints those inputs can affect, by their
     /// number among its constraints, ascending.
     pub constraints: Vec<u64>,

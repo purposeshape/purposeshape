@@ -209,6 +209,7 @@ fn the_groups_agree_with_the_tie_classes_the_pass_records() {
             .flat_map(|below| &below.classes)
             .map(|class| {
                 class
+                    .inputs
                     .iter()
                     .map(|member| member.as_str())
                     .filter(|member| listed.contains(member))

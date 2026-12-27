@@ -429,7 +429,12 @@ fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
             .unwrap_or_else(|| panic!("`{definition}` records `{sub}`'s classes: {owner:#?}"))
             .classes
             .iter()
-            .map(|class| names(class).into_iter().map(str::to_owned).collect())
+            .map(|class| {
+                names(&class.inputs)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
             .collect()
     };
     assert_eq!(ties("Mid", "x"), vec![vec!["c"], vec!["p", "q"]]);
@@ -458,7 +463,11 @@ fn an_instance_below_records_its_inputs_tie_classes() {
         .map(|below| {
             (
                 below.steps.clone(),
-                below.classes.iter().map(names).collect(),
+                below
+                    .classes
+                    .iter()
+                    .map(|class| names(&class.inputs))
+                    .collect(),
             )
         })
         .collect();
@@ -656,7 +665,13 @@ fn a_recursive_definition_settles() {
         .below_ties
         .iter()
         .find(|below| below.steps == [step("next")])
-        .map(|below| below.classes.iter().map(names).collect())
+        .map(|below| {
+            below
+                .classes
+                .iter()
+                .map(|class| names(&class.inputs))
+                .collect()
+        })
         .unwrap_or_default();
     assert_eq!(next, vec![vec!["n"]], "one input ties nothing to another");
     let guard = table(&output, "Chain")
