@@ -401,9 +401,12 @@ fn a_paths_budget_that_ends_the_last_request_while_its_snapshot_is_confirmed_lea
     );
     resized.core.end(resized.earlier);
     resized.core.drain();
-    let watch = resized.watch.clone();
-    drop(resized);
-    assert_eq!(watch.live_boxes(), 0, "the kernel holds no box once the core is gone");
+    drop((resized.core, resized._first, resized.second));
+    assert_eq!(
+        resized.watch.live_boxes(),
+        0,
+        "the kernel holds no box once the core is gone"
+    );
 }
 
 /// The control: under a paths budget of 3 the request is answered, s2's
