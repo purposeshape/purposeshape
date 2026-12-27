@@ -7,6 +7,7 @@ mod answer_check;
 mod bookkeeping;
 mod carried_check;
 mod children_limit;
+mod claim_scenarios;
 mod compile_step;
 mod connection_scenarios;
 mod corpus_tree;
