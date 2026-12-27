@@ -1415,38 +1415,9 @@ pub(crate) fn run_modal_analysis(
         }
     };
 
-    // ── (1b) the damping plan, INCLUDING its conformance rejection ───────────
-    // Task #6878, PRD leaf β §C6. `modal_analysis(material : ElasticMaterial, …)`
-    // does NOT require `Damped`, so a material with no `loss_factor` reaches this
-    // trampoline and the compiler cannot catch it. Declaring `MaterialDamping`
-    // over such a material is an author error with no honest answer: the
-    // modal-strain-energy ratio it selects is undefined without η, and reporting
-    // ζ = 0 would be indistinguishable from a genuinely undamped model.
-    //
-    // SINGLE DECISION POINT. [`plan_modal_damping`] owns BOTH the plan and that
-    // rejection — its `Err` arm IS the missing-η case — so no second site can
-    // reconstruct ζ = 0 from an absent loss factor. An earlier shape split the
-    // two (a damping classification + `extract_loss_factor` guard here, and an
-    // `unwrap_or(0.0)` floor inside the planner) and was only correct so long as
-    // the two stayed ordered; folding them removes that cross-site invariant
-    // along with a duplicate classification per solve.
-    //
-    // ORDERING. Placed AFTER the density guard (1) so a material missing BOTH a
-    // density and a loss factor still reports `E_ModalNoMassMatrix` first — that
-    // is the more fundamental failure (without M there is no eigenproblem at all,
-    // damped or not), matching how the transient path orders its guards by
-    // root-cause depth. Placed BEFORE the mesh build, the cache lookup and the
-    // assembly because the rejection is a genuine SHORT-CIRCUIT: no eigensolve is
-    // run for a solve whose declared damping intent cannot be honoured. Mirrors
-    // `no_mass_matrix_outcome`'s placement. The call is pure and O(1) — it reads
-    // only the decoded damping and `value_inputs[0]` — so it costs nothing here.
-    //
-    // Nothing downstream changes for a pre-#6878 descriptor: the eigensolve, the
-    // assembly cache key (which deliberately EXCLUDES damping) and the
-    // `ModalResult.damping` echo are all untouched.
-    //
     // The `ModalOptions` decode (S15 β #8679) is the one read of `value_inputs[4]`,
-    // placed here because the damping plan is its first consumer.
+    // placed here because the damping plan, at the head of
+    // [`solve_checked_modal_analysis`], is its first consumer.
     let options = match ModalOptions::decode(&value_inputs[4]) {
         Ok(options) => options,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
@@ -1487,6 +1458,36 @@ fn solve_checked_modal_analysis(
     prior_warm_state: Option<&OpaqueState>,
     cancellation: &CancellationHandle,
 ) -> ModalTrampolineRun {
+    // ── (1b) the damping plan, INCLUDING its conformance rejection ───────────
+    // Task #6878, PRD leaf β §C6. `modal_analysis(material : ElasticMaterial, …)`
+    // does NOT require `Damped`, so a material with no `loss_factor` reaches this
+    // trampoline and the compiler cannot catch it. Declaring `MaterialDamping`
+    // over such a material is an author error with no honest answer: the
+    // modal-strain-energy ratio it selects is undefined without η, and reporting
+    // ζ = 0 would be indistinguishable from a genuinely undamped model.
+    //
+    // SINGLE DECISION POINT. [`plan_modal_damping`] owns BOTH the plan and that
+    // rejection — its `Err` arm IS the missing-η case — so no second site can
+    // reconstruct ζ = 0 from an absent loss factor. An earlier shape split the
+    // two (a damping classification + `extract_loss_factor` guard here, and an
+    // `unwrap_or(0.0)` floor inside the planner) and was only correct so long as
+    // the two stayed ordered; folding them removes that cross-site invariant
+    // along with a duplicate classification per solve.
+    //
+    // ORDERING. Placed AFTER the density guard (1), which runs in
+    // [`run_modal_analysis`], so a material missing BOTH a density and a loss
+    // factor still reports `E_ModalNoMassMatrix` first — that is the more
+    // fundamental failure (without M there is no eigenproblem at all, damped or
+    // not), matching how the transient path orders its guards by root-cause
+    // depth. Placed BEFORE the mesh build, the cache lookup and the assembly
+    // because the rejection is a genuine SHORT-CIRCUIT: no eigensolve is run for
+    // a solve whose declared damping intent cannot be honoured. Mirrors
+    // `no_mass_matrix_outcome`'s placement. The call is pure and O(1) — it reads
+    // only the decoded damping and `value_inputs[0]` — so it costs nothing here.
+    //
+    // Nothing downstream changes for a pre-#6878 descriptor: the eigensolve, the
+    // assembly cache key (which deliberately EXCLUDES damping) and the
+    // `ModalResult.damping` echo are all untouched.
     let (plan, damping_diagnostics) = match plan_modal_damping(&options.damping, &value_inputs[0]) {
         Ok(planned) => planned,
         Err(outcome) => {
