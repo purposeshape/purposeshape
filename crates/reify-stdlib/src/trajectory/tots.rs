@@ -407,14 +407,15 @@ pub(crate) struct TotsParams {
 /// Aggregated model for TOTS evaluation.
 ///
 /// Invariant: every mode of `modal` has one joint-participation entry per DOF
-/// of `mechanism` ([`ModalModel::check_participation`]). [`TotsModel::new`]
-/// is the validating constructor every production path uses; `evaluate`
-/// treats a violation as a broken invariant.
+/// of `mechanism` ([`ModalModel::check_participation`]). The fields are
+/// private, so outside this module [`TotsModel::new`], the validating
+/// constructor, is the only way to build one; `evaluate` treats a violation
+/// as a broken invariant.
 #[derive(Clone)]
 pub(crate) struct TotsModel {
-    pub(crate) mechanism: MechanismModel,
-    pub(crate) modal: ModalModel,
-    pub(crate) effector_locations: Vec<EffectorLocation>,
+    mechanism: MechanismModel,
+    modal: ModalModel,
+    effector_locations: Vec<EffectorLocation>,
 }
 
 impl TotsModel {
@@ -545,7 +546,7 @@ struct Evaluation {
 ///
 /// # Panics
 /// If `model` breaks the [`TotsModel`] joint-participation invariant, which
-/// [`TotsModel::new`] rules out.
+/// [`TotsModel::new`], the only constructor outside this module, rules out.
 fn evaluate(params: &TotsParams, model: &TotsModel) -> Option<Evaluation> {
     let spline = build_spline(params)?;
     let n_joints = params.joints.len();
