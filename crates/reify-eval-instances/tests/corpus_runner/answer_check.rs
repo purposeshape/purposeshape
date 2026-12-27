@@ -1129,12 +1129,10 @@ mod tests {
 
     #[test]
     fn each_form_of_the_objectives_rulings_names_the_leaf_that_compares_it() {
-        for (body, leaf) in [(
-            r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
+        names_leaf(
+            &form(r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#),
             "#12089",
-        )] {
-            names_leaf(&form(body), leaf);
-        }
+        );
     }
 
     /// A problem answer listing an unknown at each of `at`, written as a

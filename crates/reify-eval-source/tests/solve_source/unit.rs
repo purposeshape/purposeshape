@@ -176,7 +176,7 @@ fn an_auto_written_by_path_compiles_and_is_an_unknown_of_its_writer() {
 fn claim_site(anchor: &str, key: Option<&str>, hops: &[&str], parameter: &str) -> AutoSite {
     let anchor = AutoAnchor::Member {
         name: name(anchor),
-        key: key.map(|key| PathKey::new(key)),
+        key: key.map(PathKey::new),
     };
     let segments = hops
         .iter()

@@ -442,7 +442,8 @@ pub struct BelowReach {
     /// below it (a list collection's elements, the instances a unit makes
     /// through what the pass does not see into). A claim is followed one
     /// level at a time, through the handed inputs of the instance below
-    /// (leaf ψ₄ #12087), so no reach names an instance deeper than these.
+    /// (leaf ψ₄, introduced by #12087), so no reach names an instance
+    /// deeper than these.
     pub steps: Vec<PathStep>,
     pub reached: Reached,
 }
