@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan, Type};
-use reify_eval_source::{Member, MemberKind, MemberTable, SourceOutput};
+use reify_eval_source::{DeclaredType, Member, MemberKind, MemberTable, SourceOutput};
 
 mod common;
 #[path = "common/imports.rs"]
@@ -115,6 +115,177 @@ fn a_representation_within_constraint_is_a_bool_and_keeps_its_unit() {
     assert!(
         constraint[0].unit.is_some(),
         "the RepresentationWithin constraint keeps its unit"
+    );
+}
+
+/// The design shared by the `present` tests: a part an assembly may hold.
+const FAN: &str = "structure def Fan { param w : Length = 3mm }\n";
+
+/// `output` reports no error and does not call `present` unresolved.
+fn reports_no_error_and_present_resolves(output: &SourceOutput) {
+    assert!(
+        error_codes(output).is_empty(),
+        "nothing is reported: {:#?}",
+        output.diagnostics
+    );
+    assert!(
+        !output
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::UnresolvedFunction)),
+        "`present` is not an unresolved function: {:#?}",
+        output.diagnostics
+    );
+}
+
+/// A `let` bound to the test `present(...)` is a `Bool` to every reader in
+/// its definition: untyped or typed, and read before or after it is
+/// written, so a constraint reading it under `and` keeps its unit.
+#[test]
+fn a_constraint_reading_a_let_bound_to_present_is_a_bool_and_keeps_its_unit() {
+    let asm = |members: &str| {
+        format!(
+            "{FAN}structure def Asm {{ param on : Bool = true  param u : Length = 5mm  \
+             sub fan : Fan where on  {members} }}\n"
+        )
+    };
+    for members in [
+        "let pf = present(self.fan)  constraint u >= 2mm  constraint pf and u <= 9mm",
+        "let pf : Bool = present(self.fan)  constraint u >= 2mm  constraint pf and u <= 9mm",
+        "constraint pf and u <= 9mm  let pf = present(self.fan)  constraint u >= 2mm",
+    ] {
+        let output = accepted(&asm(members));
+        reports_no_error_and_present_resolves(&output);
+        let asm = table(&output, "Asm");
+        assert_eq!(
+            member(asm, "pf").declared_type,
+            DeclaredType::Value(Type::Bool),
+            "`pf` is a Bool: {members}"
+        );
+        for constraint in constraints(asm) {
+            assert!(
+                constraint.unit.is_some(),
+                "every constraint keeps its unit: {members}: {constraint:#?}"
+            );
+        }
+    }
+}
+
+/// A `let` bound to `present(...)` is a `Bool` read from another definition
+/// too.
+#[test]
+fn a_let_bound_to_present_is_read_as_a_bool_from_another_definition() {
+    let output = accepted(&format!(
+        "{FAN}structure def Case {{ param on : Bool = true  sub fan : Fan where on  \
+         pub let pf = present(self.fan) }}\n\
+         structure def Top {{ param u : Length = 5mm  sub c : Case  \
+         constraint c.pf and u <= 9mm }}\n"
+    ));
+    reports_no_error_and_present_resolves(&output);
+    let top = table(&output, "Top");
+    let constraint = constraints(top);
+    assert_eq!(constraint.len(), 1, "`Top` writes one constraint");
+    assert!(
+        constraint[0].unit.is_some(),
+        "the constraint reading `c.pf` keeps its unit"
+    );
+}
+
+/// Every constraint of the entry definition `definition` in `output` keeps
+/// its unit.
+fn every_constraint_keeps_its_unit(output: &SourceOutput, definition: &str) {
+    let constraints = constraints(table(output, definition));
+    assert!(
+        !constraints.is_empty(),
+        "`{definition}` writes a constraint"
+    );
+    for constraint in constraints {
+        assert!(
+            constraint.unit.is_some(),
+            "every constraint of `{definition}` keeps its unit: {constraint:#?}"
+        );
+    }
+}
+
+/// A `let` bound to `present(...)` in a guarded group is a `Bool` to a
+/// constraint of its definition that reads it.
+#[test]
+fn a_guarded_let_bound_to_present_is_a_bool() {
+    let output = accepted(&format!(
+        "{FAN}structure def Asm {{ param on : Bool = true  param g : Bool = true  \
+         param u : Length = 5mm  sub fan : Fan where on  \
+         where g {{ let pf = present(self.fan) }}  constraint pf and u <= 9mm }}\n"
+    ));
+    reports_no_error_and_present_resolves(&output);
+    every_constraint_keeps_its_unit(&output, "Asm");
+}
+
+/// A `let` bound to `present(...)` in a port's body is a `Bool` read from
+/// another definition as `port.cell`.
+#[test]
+fn a_port_let_bound_to_present_is_read_as_a_bool_from_another_definition() {
+    let output = accepted(&format!(
+        "trait Flow {{}}\n\
+         {FAN}structure def Case {{ param on : Bool = true  sub fan : Fan where on  \
+         port vent : out Flow {{ let pf = present(self.fan) }} }}\n\
+         structure def Top {{ param u : Length = 5mm  sub c : Case  \
+         constraint c.vent.pf and u <= 9mm }}\n"
+    ));
+    reports_no_error_and_present_resolves(&output);
+    every_constraint_keeps_its_unit(&output, "Top");
+}
+
+/// `present` of an argument that is not a path is not the test: a `let` bound
+/// to it keeps the type the existing compile gives it, its argument's, so a
+/// constraint reading it under `and` is refused as the same call written in
+/// place is.
+#[test]
+fn a_let_bound_to_present_of_a_non_path_keeps_its_arguments_type() {
+    let asm =
+        |members: &str| format!("structure def Asm {{ param u : Length = 5mm  {members} }}\n");
+    let output = accepted(&asm("let pf = present(1 + 2)  constraint pf and u <= 9mm"));
+    assert!(
+        error_codes(&output).contains(&Some(DiagnosticCode::LogicalOperandNotBool)),
+        "`pf` is no Bool: {:#?}",
+        output.diagnostics
+    );
+    assert_eq!(
+        member(table(&output, "Asm"), "pf").declared_type,
+        DeclaredType::Value(Type::Int),
+        "`pf` is its argument's Int"
+    );
+    let in_place = accepted(&asm("constraint present(1 + 2) and u <= 9mm"));
+    assert!(
+        !error_codes(&in_place).is_empty(),
+        "the call written in place is refused too: {:#?}",
+        in_place.diagnostics
+    );
+}
+
+/// A user function named `present` shadows the test: a `let` bound to its
+/// call keeps the function's own type.
+#[test]
+fn a_users_function_named_present_keeps_its_own_type() {
+    let output = accepted(
+        "fn present(x : Length) -> Length { x }\n\
+         structure def A { param u : Length = 5mm  let q = present(u)  constraint q <= 9mm }\n",
+    );
+    assert!(
+        error_codes(&output).is_empty(),
+        "nothing is reported: {:#?}",
+        output.diagnostics
+    );
+    let a = table(&output, "A");
+    assert_eq!(
+        member(a, "q").declared_type,
+        DeclaredType::Value(Type::length()),
+        "`q` is the function's Length"
+    );
+    let constraint = constraints(a);
+    assert_eq!(constraint.len(), 1, "`A` writes one constraint");
+    assert!(
+        constraint[0].unit.is_some(),
+        "the constraint keeps its unit"
     );
 }
 

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reify_compiler::{
     CompilationScope, CompiledField, CompiledFunction, CompiledModule, CompiledPort, EnumTable,
     GuardedDeclGroup, ModuleEnvView, ModuleEnvs, ModuleProvider, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, source_unit_cell_type,
 };
 use reify_core::{DefinitionName, ModulePath, SourceSpan, Type};
 
@@ -498,9 +498,10 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .chain(groups)
 }
 
-/// The type the existing compile gave the cell `name` of `template`, from its
-/// value cells, its guarded groups' members, its ports' members, which it
-/// names `port.cell`, or its match-arm groups.
+/// The type a source unit reads for the cell `name` of `template`, as
+/// [`source_unit_cell_type`] gives it, from its value cells, its guarded
+/// groups' members, its ports' members, which it names `port.cell`, or its
+/// match-arm groups.
 pub(crate) fn template_cell_type<'t>(
     template: &'t TopologyTemplate,
     name: &str,
@@ -510,7 +511,7 @@ pub(crate) fn template_cell_type<'t>(
         .chain(template.ports.iter().flat_map(|port| &port.members));
     cells
         .filter(|cell| cell.id.member == name)
-        .map(|cell| &cell.cell_type)
+        .map(source_unit_cell_type)
         .next()
         .or_else(|| {
             template
@@ -566,9 +567,11 @@ fn scope_over<'u>(
     scope.set_unit_registry(names.units);
     for member in registered(own) {
         match member {
-            Registered::Cell(cell) => scope.register(&cell.id.member, cell.cell_type.clone()),
+            Registered::Cell(cell) => {
+                scope.register(&cell.id.member, source_unit_cell_type(cell).clone());
+            }
             Registered::GuardedCell(cell) => {
-                scope.register_if_absent(&cell.id.member, cell.cell_type.clone());
+                scope.register_if_absent(&cell.id.member, source_unit_cell_type(cell).clone());
             }
             Registered::Sub(sub) => {
                 let key = sub_keys.get(&(sub.span, sub.name.clone()));
@@ -640,7 +643,7 @@ fn member_types(child: &TopologyTemplate) -> BTreeMap<String, Type> {
         .value_cells
         .iter()
         .filter(|c| !c.id.member.starts_with("__"))
-        .map(|c| (c.id.member.clone(), c.cell_type.clone()))
+        .map(|c| (c.id.member.clone(), source_unit_cell_type(c).clone()))
         .collect()
 }
 
@@ -677,6 +680,28 @@ mod tests {
             provider
                 .compiled_module(&ModulePath::single("absent"))
                 .is_none()
+        );
+    }
+
+    /// A sub's member facts give a `let` bound to `present(...)` the type a
+    /// source unit reads for it, a `Bool`, not the existing compile's guess.
+    #[test]
+    fn a_subs_member_facts_read_a_let_bound_to_present_as_a_bool() {
+        let parsed = reify_syntax::parse(
+            "structure def Fan { param w : Length = 3mm }\n\
+             structure def Case { param on : Bool = true  sub fan : Fan where on  \
+             pub let pf = present(self.fan) }\n",
+            ModulePath::single("main"),
+        );
+        let compiled = reify_compiler::compile(&parsed);
+        let case = compiled
+            .templates
+            .iter()
+            .find(|template| template.name == "Case")
+            .expect("`Case` compiles to a template");
+        assert_eq!(
+            super::member_types(case).get("pf"),
+            Some(&reify_core::Type::Bool)
         );
     }
 }
