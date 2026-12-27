@@ -67,10 +67,10 @@ use crate::compute_targets::shift_diagnostics::{
 };
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, FREE_VIBRATION_MODAL_OPTIONS_HONORED_SET,
-    FaceSupportSpec, InputDecodeError, MechanismModalOptions, ModalOptions, PartitionedSupports,
-    Target, check_honored_set, partition_supports, positional, read_direction, read_list,
-    read_positional, required_direction, required_field, required_value, structure_fields,
-    support_structure_name, with_honored_set_warnings,
+    FaceSupportSpec, InputDecodeError, MECHANISM_MODAL_HONORED_SET, MechanismModalOptions,
+    ModalOptions, PartitionedSupports, Target, check_honored_set, partition_supports, positional,
+    read_direction, read_list, read_positional, required_direction, required_field, required_value,
+    structure_fields, support_structure_name, with_honored_set_warnings,
 };
 use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
@@ -2044,22 +2044,6 @@ fn get_sparse_diag(mat: &SparseRowMat<usize, f64>, i: usize) -> f64 {
     0.0
 }
 
-/// The lumped path's `W_ModalOptionUnsupported` Warning for a non-zero
-/// `ModalOptions.shift_frequency` (Hz) — `None` at the `0Hz` default. The
-/// lumped model always returns its lowest modes, so a requested shift would
-/// otherwise be dropped silently.
-fn mechanism_shift_unsupported_diagnostic(shift_hz: f64) -> Option<Diagnostic> {
-    (shift_hz != 0.0).then(|| {
-        Diagnostic::warning(format!(
-            "W_ModalOptionUnsupported: ModalOptions.shift_frequency = {shift_hz} Hz is \
-             declared but not yet honored by the mechanism_modal_analysis (lumped) \
-             trampoline (the lumped model always returns its lowest modes; #7263); \
-             solve falls back to the default 0 Hz",
-        ))
-        .with_code(DiagnosticCode::ModalOptionUnsupported)
-    })
-}
-
 /// The Warning [`run_mechanism_modal`] pushes when the dense eigensolve returns
 /// fewer eigenvalues (`n_physical`) than the lumped model's `n_dof` physical
 /// modes, so a truncated modes list never reads as a healthy solve.
@@ -2116,16 +2100,12 @@ const MECHANISM_MODAL_ANALYSIS: &str = "mechanism_modal_analysis";
 /// Fails with an `Error` diagnostic when the mechanism has no spanning-tree
 /// bodies or a body mass is unresolvable.
 ///
-/// **`ModalOptions.n_modes` is respected**: the returned modes list is
-/// truncated to `n_modes` when `n_modes < n_physical_modes`.
-/// `ModalOptions.shift_frequency` is read and WARNED, not honored: a non-zero
-/// value carries [`mechanism_shift_unsupported_diagnostic`]'s Warning and the
-/// solve still returns the lowest modes (honoring it is #7263's).
-/// `ModalOptions.boundary_conditions` and `reference_direction` are unused
-/// (they are FEA-mesh concepts without meaning in the lumped model), so
-/// `ModalResult.boundary_conditions` is `Undef` rather than an echo. Any
-/// input-side warning for the two belongs to INV-PD-1
-/// (`docs/prds/v0_6/trampoline-param-drop-closure.md`).
+/// **`ModalOptions` params**: [`MECHANISM_MODAL_HONORED_SET`] states which
+/// `ModalOptions` params this solve honors, and it is checked right after the
+/// decode, once assembly has succeeded and before the eigensolve. The full
+/// lumped spectrum is always solved, and the returned modes list is then
+/// truncated to `n_modes` when `n_modes < n_physical_modes`. With no Support
+/// list to echo, `ModalResult.boundary_conditions` is `Undef`.
 ///
 /// **Multi-body advisory**: for `n_dof ≥ 2` the model uses a strictly diagonal
 /// M and K (one uncoupled DOF per body), which ignores inertial cross-coupling.
@@ -2208,6 +2188,25 @@ fn run_mechanism_modal(
              for multi-DOF serial chains it is an approximation.",
         ))
         .with_code(DiagnosticCode::MechanismModalUncoupledEstimate));
+    }
+
+    // ── (1d) read the caller's ModalOptions and enforce its C1 declaration ───
+    // `damping` is classified at step (4c), `n_modes` truncates at step (5b),
+    // and step (6) echoes the descriptor.
+    //
+    // Placement: after assembly succeeded and before the eigensolve. A
+    // mechanism that cannot be solved (closed chain, unresolvable mass) fails
+    // above with its own `E_MechanismModal*` Error, which is the louder and
+    // correct signal there. A refused param fails here, before the eigensolve,
+    // so a refusal never pays for a solve whose result it throws away.
+    let raw_options = value_inputs.get(1).unwrap_or(&Value::Undef);
+    let options = match MechanismModalOptions::decode(raw_options) {
+        Ok(options) => options,
+        Err(err) => return err.into_failed(MECHANISM_MODAL_ANALYSIS),
+    };
+    match check_honored_set(raw_options, &MECHANISM_MODAL_HONORED_SET) {
+        Ok(warnings) => diagnostics.extend(warnings),
+        Err(err) => return err.into_failed(MECHANISM_MODAL_ANALYSIS),
     }
 
     // ── (2) anchor-pad when n_dof < 2 (faer dense QZ requires n ≥ 2) ─────────
@@ -2297,10 +2296,9 @@ fn run_mechanism_modal(
         }
     }
 
-    // ── (4c) read the caller's ModalOptions ──────────────────────────────────
-    // Hoisted above the Mode construction below because step (5) needs the
-    // `damping` descriptor per mode; step (5b) reuses the same binding for
-    // `n_modes` and step (6) for the descriptor echo.
+    // ── (4c) classify the caller's damping descriptor ────────────────────────
+    // Ahead of the Mode construction below because step (5) needs the
+    // `damping` descriptor per mode.
     //
     // This path CLASSIFIES rather than flattening the descriptor to an (α, β)
     // pair: such a view maps an unimplemented descriptor to (0, 0), which is
@@ -2310,16 +2308,6 @@ fn run_mechanism_modal(
     // deliberately exhaustive with no `_` catch-all, so adding a fourth
     // `DampingKind` variant fails to compile HERE rather than defaulting to
     // silence.
-    //
-    // Placement: after assembly succeeded and before the modes are shaped.  A
-    // mechanism that cannot be solved (closed chain, unresolvable mass) fails
-    // above with its own `E_MechanismModal*` Error and has no modes to damp, so
-    // the Error is the louder and correct signal there.
-    let raw_options = value_inputs.get(1).unwrap_or(&Value::Undef);
-    let options = match MechanismModalOptions::decode(raw_options) {
-        Ok(options) => options,
-        Err(err) => return err.into_failed(MECHANISM_MODAL_ANALYSIS),
-    };
     let (alpha, beta) = match options.damping {
         DampingKind::Rayleigh { alpha, beta } => (alpha, beta),
         DampingKind::Unsupported(type_name) => {
@@ -2397,12 +2385,9 @@ fn run_mechanism_modal(
         .collect();
 
     // ── (5b) honour ModalOptions.n_modes — truncate if caller requests fewer ──
-    // `n_modes` is the decoded count (step (4c)); truncate only when it is
+    // `n_modes` is the decoded count (step (1d)); truncate only when it is
     // fewer than the modes computed.
     let requested_n_modes = options.n_modes;
-    diagnostics.extend(mechanism_shift_unsupported_diagnostic(
-        options.shift_frequency_hz,
-    ));
     if requested_n_modes < modes.len() {
         diagnostics.push(
             Diagnostic::info(format!(
@@ -4793,9 +4778,8 @@ mod tests {
         );
     }
 
-    /// The mechanism solve's read set is `n_modes`, `shift_frequency` and
-    /// `damping`: a malformed `tol`, `reference_direction` or `element_order`,
-    /// which only the FEA solve reads, does not fail it.
+    /// `tol`, `reference_direction` and `element_order` are read by the FEA
+    /// solve only, so a malformed one does not fail the mechanism solve.
     #[test]
     fn mechanism_modal_does_not_read_the_fea_only_modal_options() {
         for (key, malformed) in [
@@ -4819,6 +4803,151 @@ mod tests {
                 other => panic!("a malformed {key} must not fail the mechanism solve: {other:?}"),
             }
         }
+    }
+
+    /// The first `Mode.frequency` (Hz) of a Completed mechanism `ModalResult`.
+    fn first_mode_frequency(outcome: &ComputeOutcome) -> f64 {
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let Value::StructureInstance(mode) = &modal_result_modes(result)[0] else {
+            panic!("modes[0] must be a Mode StructureInstance");
+        };
+        match mode.fields.get("frequency") {
+            Some(Value::Scalar { si_value, .. }) => *si_value,
+            other => panic!("modes[0].frequency must be a Scalar; got {other:?}"),
+        }
+    }
+
+    /// The diagnostics of `outcome` carrying `code`.
+    fn coded_diagnostics(outcome: &ComputeOutcome, code: DiagnosticCode) -> Vec<&Diagnostic> {
+        let (ComputeOutcome::Completed { diagnostics, .. }
+        | ComputeOutcome::Failed { diagnostics, .. }) = outcome
+        else {
+            panic!("expected a Completed or Failed outcome, got {outcome:?}");
+        };
+        diagnostics.iter().filter(|d| d.code == Some(code)).collect()
+    }
+
+    /// `MECHANISM_MODAL_HONORED_SET`'s not-applicable params, each set off its
+    /// declared default, warn once apiece, and the lumped result is the one
+    /// the defaults give, bit for bit: none of them can change it.
+    #[test]
+    fn mechanism_modal_warns_each_inapplicable_param_set_off_its_default_and_solves_the_same() {
+        let defaults = run_one_body_mechanism(modal_options(vec![]));
+        let spelled = run_one_body_mechanism(modal_options(vec![
+            ("tol".to_string(), Value::Real(1e-7)),
+            ("max_iters".to_string(), Value::Int(50)),
+            (
+                "element_order".to_string(),
+                Value::enum_unit("ElementOrder", "P2"),
+            ),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(1.0, 0.0, 0.0),
+            ),
+            (
+                "boundary_conditions".to_string(),
+                Value::List(vec![fixed_support("x_min")]),
+            ),
+        ]));
+        assert!(
+            matches!(spelled, ComputeOutcome::Completed { .. }),
+            "a not-applicable param is advisory: {spelled:?}"
+        );
+        let warnings = coded_diagnostics(&spelled, DiagnosticCode::ParamNotApplicable);
+        assert_eq!(warnings.len(), 5, "{warnings:#?}");
+        for param in [
+            "tol",
+            "max_iters",
+            "element_order",
+            "reference_direction",
+            "boundary_conditions",
+        ] {
+            let path = format!("ModalOptions.{param} = ");
+            let naming: Vec<_> = warnings
+                .iter()
+                .filter(|w| w.message.contains(&path))
+                .collect();
+            let [warning] = naming.as_slice() else {
+                panic!("exactly one warning must name {path:?}: {warnings:#?}");
+            };
+            assert_eq!(warning.severity, Severity::Warning, "{warning:?}");
+            assert!(
+                warning.message.contains("modal::mechanism_modal"),
+                "{}",
+                warning.message
+            );
+        }
+        assert_eq!(
+            first_mode_frequency(&spelled).to_bits(),
+            first_mode_frequency(&defaults).to_bits()
+        );
+    }
+
+    /// The C3 control: the declared defaults, absent or spelled, are silent.
+    /// They are the stdlib's `ModalOptions()` values, not
+    /// `EigenSolverOptions::default()`'s.
+    #[test]
+    fn mechanism_modal_is_silent_at_the_declared_defaults() {
+        for options in [
+            modal_options(vec![]),
+            modal_options(vec![
+                ("tol".to_string(), Value::Real(0.000000001)),
+                ("max_iters".to_string(), Value::Int(200)),
+                (
+                    "element_order".to_string(),
+                    Value::enum_unit("ElementOrder", "P1"),
+                ),
+            ]),
+        ] {
+            let outcome = run_one_body_mechanism(options);
+            assert!(
+                matches!(outcome, ComputeOutcome::Completed { .. }),
+                "{outcome:?}"
+            );
+            for code in [DiagnosticCode::ParamNotApplicable, DiagnosticCode::ParamNotHonored] {
+                let coded = coded_diagnostics(&outcome, code);
+                assert!(coded.is_empty(), "{code:?}: {coded:#?}");
+            }
+        }
+    }
+
+    /// The lumped model always returns its lowest modes, so a non-zero
+    /// `shift_frequency` is refused naming #7263, which owns honoring it.
+    #[test]
+    fn mechanism_modal_refuses_a_nonzero_shift_naming_its_owner() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let outcome = run_one_body_mechanism(modal_options(vec![(
+            "shift_frequency".to_string(),
+            Value::Scalar {
+                si_value: 100.0,
+                dimension: DimensionVector::FREQUENCY,
+            },
+        )]));
+        let refusal = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::ParamNotHonored,
+            "ModalOptions.shift_frequency",
+        );
+        for needle in ["#7263", "modal::mechanism_modal"] {
+            assert!(
+                refusal.message.contains(needle),
+                "{needle:?}: {}",
+                refusal.message
+            );
+        }
+    }
+
+    /// An unresolved `shift_frequency` leaves the solve unresolved: it reports
+    /// no frequency, and an undetermined shift is not yet a refused one.
+    #[test]
+    fn mechanism_modal_fails_an_unresolved_shift_quietly() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_quiet_failure;
+        assert_quiet_failure(&run_one_body_mechanism(modal_options(vec![(
+            "shift_frequency".to_string(),
+            Value::Undef,
+        )])));
     }
 
     /// Number of `Mode`s in a `Completed` `ModalResult` outcome (panics if the

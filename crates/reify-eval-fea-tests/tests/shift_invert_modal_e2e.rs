@@ -236,15 +236,14 @@ fn shift_changes_the_mode_set_and_warns_once() {
     );
 
     // (4b) NOT CLAIMED UN-HONORED. This path honors the shift, so the lumped
-    //      path's W_ModalOptionUnsupported warning (#6097) would be a
-    //      false message here.
+    //      path's E_PARAM_NOT_HONORED refusal would be a false message here.
     assert!(
         shifted
-            .with_code(DiagnosticCode::ModalOptionUnsupported)
+            .with_code(DiagnosticCode::ParamNotHonored)
             .is_empty(),
         "the FEA path honors shift_frequency, so the shifted run must carry NO \
-         ModalOptionUnsupported diagnostic, got: {:?}",
-        shifted.with_code(DiagnosticCode::ModalOptionUnsupported),
+         ParamNotHonored diagnostic, got: {:?}",
+        shifted.with_code(DiagnosticCode::ParamNotHonored),
     );
 
     // (5) INV-SF-2 severity-hygiene corollary. This is `cmd_eval`'s exact
