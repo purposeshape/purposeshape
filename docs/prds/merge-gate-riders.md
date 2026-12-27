@@ -104,6 +104,28 @@ The skip may only activate (yaml `REIFY_RELEASE_DELTA_SKIP=1`) once the backgrou
 
 The activation leaf's verification protocol re-checks (a)+(b) live before flipping, and observes both G2 signals post-flip (a real delta-clean merge landing with the marker; a release-sensitive-touching merge with the pass present). If (b) turns out not to be fully delivered by 2821+2831 (alerting is downstream of honest classification), the leaf **escalates back to the merge-gate-health seam** rather than activating.
 
+### 5.4 Backstop ruling (esc-13097-1, 2026-12-26)
+
+This section replaces the main-tip sweep wherever §§1–9 name it as rider 3's backstop. Those sentences stay as the design approved on 2026-07-19.
+
+**What changed.**
+
+- 2026-07-19: rider 3 approved as "Include, sweep-gated".
+- 2026-07-24: task 5280 landed the activation, after its §5.3 pre-flight.
+- 2026-09-23: Leo kept the knob at 1 (esc-7423-8), because the sweep was proven live.
+- 2026-11-29: Leo ruled the sweep off for every project (esc-10458-1 ruling 4). dark-factory task 12492 removed its code on 2026-12-26.
+- 2026-12-26: Leo ruled on esc-13097-1 (task #13097) that `REIFY_RELEASE_DELTA_SKIP` stays at `"1"`, with the backstops below in the sweep's place.
+
+**The accepted backstops.**
+
+1. **The next release-sensitive merge.** Every merge whose delta meets `scripts/release-sensitive-crates.txt` (§5.1 item 3) runs the release pass in full, so a wrong list or a wrong skip surfaces at the next such merge.
+2. **dark-factory's periodic review checkpoint** (`review_checkpoint.py::_run_phase1`, `role=background`, due every 5 landings by default). Its plan always includes the release-sensitive set: the background row of `scripts/reify_verify/policy.py::ROLE_TABLE` has `release_delta_skip_eligible=False` and `release_selector=RELEASE_SENSITIVE`. The release pass comes after the infra pool and the debug pass, and a run stops at its first failing step, so the set runs only when both are green. Failures land in a review report, not a red-main alarm.
+3. **The sweep-less list Leo accepted for the narrow merge gate** on 2026-12-13 (esc-11729-3; `docs/notes/narrow-merge-gate.md` "Backstops"): later code merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify shadow cold leg and the task-role verify.
+
+**What still holds.** The coverage claim is conditional, never absolute. A release-only breakage from a delta-clean merge is not caught at the gate. §5.3's precondition was met at activation and is now history.
+
+**Measured 2026-12-27**, from the main checkout's `data/verify-logs/verify-runs.jsonl`. From 2026-12-03 to 2026-12-27, 92 merge test runs on that host ran the release pass green (backstop 1). The review checkpoint's eight test runs from 2026-12-10 to 2026-12-26 all failed before the release pass, so backstop 2 did not run the release-sensitive set in that time. Its last run that did was on 2026-12-01. One known cause is a merge landing in the main checkout during the run (dark_factory:11085).
+
 ## 6. Contract section (H)
 
 | # | Invariant | Enforced by |
