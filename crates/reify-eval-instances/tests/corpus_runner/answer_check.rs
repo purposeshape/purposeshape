@@ -50,11 +50,16 @@
 //! report node of each group of each solve the row names (leaf η,
 //! #11843). A `display` or `export_set` row is met as
 //! display_forms.rs compares it (geometry-on-the-core 5.8, leaf ι, #12303).
+//! A `problem` row, asked at its instance's `problem`, is met by a problem
+//! listing exactly the row's unknowns, each by its path, in any order
+//! ([`listed_unknowns`]; leaf ψ₄, #12087).
+
+use std::collections::HashSet;
 
 use reify_core::{DimensionVector, InstancePath, PathStep};
 use reify_eval_instances::{
     AnswerFailure, Class, DecisionAnswer, DemandError, GroupAnswer, HostAnswer, InstanceFailure,
-    KernelKind, SolveFailure, Totals, VerdictAnswer,
+    KernelKind, ProblemAnswer, SolveFailure, Totals, VerdictAnswer,
 };
 use reify_ir::Value;
 
@@ -64,7 +69,7 @@ use crate::display_forms;
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
-use crate::relation_forms::Check;
+use crate::relation_forms::{Check, ProblemUnknowns};
 use crate::value_match::{Closeness, in_si, value_mismatch_by};
 
 /// Where the failure of a blocked answer starts, as the host answers it
@@ -219,7 +224,10 @@ fn mismatch_by(
             ));
         }
         Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
-        Form::Problem(_) => return not_yet(Need::Claim.owner()),
+        Form::Problem(expected) => match answer {
+            HostAnswer::Problem(answered) => return problem_mismatch(at, expected, answered),
+            _ => false,
+        },
         Form::Identity { .. } => {
             return Some(format!(
                 "a {form:?} row is not one answer's to meet: identity_check compares it by the \
@@ -228,6 +236,50 @@ fn mismatch_by(
         }
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
+}
+
+/// Each unknown `problem`, the problem of the instance at `at`, lists, by
+/// its path: `at` joined with the unknown's steps below it (`Top` and
+/// `/auto[m.leaf.t]` give `Top/auto[m.leaf.t]`), in the problem's order.
+/// What a `problem` row is compared with, and what scenario P2 reads (leaf
+/// ψ₄, #12087), so the two read a listing alike.
+pub fn listed_unknowns(at: &InstancePath, problem: &ProblemAnswer) -> Vec<InstancePath> {
+    problem
+        .unknowns
+        .iter()
+        .map(|unknown| {
+            let steps = at.steps().iter().chain(&unknown.at).cloned().collect();
+            InstancePath::from_steps(at.root().clone(), steps)
+                .unwrap_or_else(|error| panic!("an unknown below `{at}` is a path: {error}"))
+        })
+        .collect()
+}
+
+/// How `answered`, the problem of the instance at `at`, misses a `problem`
+/// row listing `expected`: the unknowns it lists, by path
+/// ([`listed_unknowns`]), must be the row's, as a set.
+fn problem_mismatch(
+    at: &InstancePath,
+    expected: &ProblemUnknowns,
+    answered: &ProblemAnswer,
+) -> Option<String> {
+    let listed = listed_unknowns(at, answered);
+    let as_set =
+        |paths: &[InstancePath]| -> HashSet<InstancePath> { paths.iter().cloned().collect() };
+    (as_set(&listed) != as_set(&expected.unknowns)).then(|| {
+        let shown = |paths: &[InstancePath]| {
+            paths
+                .iter()
+                .map(|path| format!("`{path}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "expected `{at}`'s problem to list the unknowns [{}], it lists [{}]",
+            shown(&expected.unknowns),
+            shown(&listed)
+        )
+    })
 }
 
 /// How `answer` misses a `description` row: a description printed other
