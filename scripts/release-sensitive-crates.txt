@@ -46,10 +46,10 @@ reify-gui
 # hosts release-only check_mesh_contract_welded tests exercising the elided
 # debug_assert length/remap fallbacks (task 5166, kernel-seam γ by-ref contract API)
 reify-ir
-# host the release-only tripwire boundary-row-14 tests: with the assert armed, a
+# hosts the release-only tripwire boundary-row-14 tests: with the assert armed, a
 # bare (non-LENGTH) value for a length-semantic field must NOT panic in release,
 # must still emit the diagnostic naming op kind and field, and must return the same
-# disposition as the dimensioned control (task 5751, units-length tripwire θ)
-reify-kernel-fidget
+# disposition as the dimensioned control (task 5751, units-length tripwire θ).
+# reify-kernel-fidget left the set when task 8980 deleted its tripwire tests.
 reify-kernel-occt
 reify-solver-elastic
