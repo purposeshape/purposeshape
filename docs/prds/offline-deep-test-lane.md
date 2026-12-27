@@ -574,15 +574,21 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `the_default_bounds` alone then took 14.3 CPU-seconds and 14.4s of wall time, and
   `the_sibling_s_designs` alone 10.8 CPU-seconds and 10.9s, in release on 2026-12-26, through
   cargo, the build not included, at a loadavg1 of about 25 and 23 (24.9 and 19.2 CPU-seconds in a
-  first run on a busier host), so the nearest three are still unchanged. A test walks its cases as written under every order of
+  first run on a busier host), so the nearest three are still unchanged. Task 13047 added a fifth
+  case to the `default` family's `where_it_does_not_choose`; `the_default_where_it_does_not_choose`
+  alone then took 31.1 CPU-seconds and 36.8s of wall time in release on 2026-12-27, through cargo,
+  the build not included, at a loadavg1 of 75 to 85, so the nearest three are still unchanged, and
+  the sixteen together took 322.2 CPU-seconds and 59.0s of wall time in one run of `wider::`, at a
+  loadavg1 of 92 to 135. A test walks its cases as written under every order of
   candidates and of requests (past a bound, the gate's orders of candidates), then with every list
   widened under the gate's orders, so its cost grows with the number of cases, of unknowns in a
   design and of values in a list; if one comes near the floor, walk its family in more groups of
   cases, as the nesting and default families are walked, or narrow the widening, and do not raise
-  the ceiling. The binary's five other ignored tests, `disputed::*`, are ignored for task 13047 and
-  for gate 11844, and are outside the atom, so the lane does not run them (task 13046 released an
-  eighth into the gate's `shows_nothing` family, task 13048 a seventh into the gate's `ranks`
-  family, and task 13060 a sixth into the gate's `default` family).
+  the ceiling. The binary's four other ignored tests, `disputed::*`, are ignored for gate 11844
+  alone, and are outside the atom, so the lane does not run them (task 13046 released an eighth
+  into the gate's `shows_nothing` family, task 13048 a seventh into the gate's `ranks` family, task
+  13060 a sixth into the gate's `default` family, and task 13047 a fifth into the gate's `default`
+  family).
   Per-test times: "Run it" in `.claude/skills/solve-answers-true/SKILL.md`.
 
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
