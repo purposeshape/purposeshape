@@ -1,13 +1,6 @@
 use super::*;
 use crate::geometry::{BRepKind, MeshContractMode, StepSchema};
-use crate::quantity::Length;
-
-/// A test-fixture `Length` of `m` metres. reify-ir cannot dev-depend on
-/// reify-test-support (`tests/dag_invariant.rs`), so this is the crate-local
-/// stand-in for `reify_test_support::quantities::metres`.
-fn metres(m: f64) -> Length {
-    Length::from_metres(m).expect("a finite test length")
-}
+use crate::quantity::metres;
 
 #[test]
 fn geometry_kernel_query_many_default_forwards_to_query() {

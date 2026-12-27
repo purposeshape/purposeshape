@@ -51,6 +51,7 @@ impl Length {
     }
 
     /// A `Length` of `m` metres, or `None` unless `m` is finite.
+    // G-allow: production SI sources (engine posing, decode_plane, AffineMap decode) are admitted by θ₄ #8983
     pub fn from_metres(m: f64) -> Option<Length> {
         m.is_finite().then_some(Length(m))
     }
@@ -68,6 +69,7 @@ impl Angle {
     }
 
     /// An `Angle` of `r` radians, or `None` unless `r` is finite.
+    // G-allow: production SI sources (engine posing, decode_plane, AffineMap decode) are admitted by θ₄ #8983
     pub fn from_radians(r: f64) -> Option<Angle> {
         r.is_finite().then_some(Angle(r))
     }
@@ -83,6 +85,15 @@ impl From<Length> for Value {
     fn from(l: Length) -> Value {
         Value::length(l.metres())
     }
+}
+
+/// A test-fixture `Length` of `m` metres, shared by reify-ir's own unit
+/// tests. reify-ir cannot dev-depend on reify-test-support
+/// (`tests/dag_invariant.rs`), so this is the crate-local stand-in for
+/// `reify_test_support::quantities::metres`.
+#[cfg(test)]
+pub(crate) fn metres(m: f64) -> Length {
+    Length::from_metres(m).expect("a finite test length")
 }
 
 #[cfg(test)]
