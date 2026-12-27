@@ -10,10 +10,13 @@ The PTODO, PDIAG and PDOCCOVER derivations read the same definitions
 tests/infra/test_verify_scope.sh's PT-DRIFT and
 tests/infra/test_verify_scope_branch.sh's PDIAG-DRIFT and PDOCCOVER-DRIFT
 scrape, so every copy of a predicate is probed against the one Rust source.
-PDROP's derivation (task 13055) has no bash DRIFT twin: this module is its one
-reader of stdlib_census.rs, declaration_scope.rs, source_shape.rs and
-pdrop_baseline.rs. A derivation that finds nothing returns an empty corpus or
-""; the caller asserts it is not.
+PDROP's derivation and test_path_corpus (task 13055) have no bash DRIFT twin:
+this module is the one reader of stdlib_census.rs, declaration_scope.rs,
+pdrop_baseline.rs and source_shape.rs. source_shape.rs::is_test_path is called
+by both pdiag.rs::is_swept_path and declaration_scope.rs::in_scope, so its
+corpus is a derivation of its own, which the PDIAG and PDROP probes share. A
+derivation that finds nothing returns an empty corpus or ""; the caller asserts
+it is not.
 """
 
 import re
@@ -42,6 +45,11 @@ _STDLIB_SUFFIX = re.compile(r'starts_with\(STDLIB_PREFIX\) && path\.ends_with\("
 
 def _lines(root: Path, path: str) -> list[str]:
     return (root / path).read_text(encoding="utf-8").splitlines()
+
+
+def _live_lines(root: Path, path: str) -> list[str]:
+    """The file's lines less every `//` comment line (doc comments included)."""
+    return [line for line in _lines(root, path) if not line.lstrip().startswith("//")]
 
 
 def _block(lines: list[str], start: str, end: str) -> list[str]:
@@ -78,17 +86,16 @@ class PolarityCorpus:
     read_calls: int
 
 
-def _polarity_corpus(lines: list[str], predicate: str) -> PolarityCorpus:
+def _polarity_corpus(live: list[str], predicate: str) -> PolarityCorpus:
     """A `for path in [...]` array, closed on its own line or a later one, takes the polarity of
     the `assert!(<predicate>(path)` or `assert!(!<predicate>(path)` after it; a literal assert, its
-    own. Only the test module (`mod tests {` onward) is read, and only its live lines: a `//`
-    comment line never is. test_calls counts the module's `<predicate>(` lines; read_calls the
-    asserts this reader recorded, an array assert only when a path list was pending. An assert
-    the reader swallowed, or could not attach to a path list, counts in the first and not the
-    second, so a reshaped test cannot drop out unseen."""
-    lines = [line for line in lines if not line.lstrip().startswith("//")]
-    starts = [n for n, line in enumerate(lines) if line.startswith("mod tests {")]
-    tests = lines[starts[0]:] if starts else []
+    own. `live` is a file's _live_lines, so a `//` comment line is never read, and only its test
+    module (`mod tests {` onward) is. test_calls counts the module's `<predicate>(` lines;
+    read_calls the asserts this reader recorded, an array assert only when a path list was
+    pending. An assert the reader swallowed, or could not attach to a path list, counts in the
+    first and not the second, so a reshaped test cannot drop out unseen."""
+    starts = [n for n, line in enumerate(live) if line.startswith("mod tests {")]
+    tests = live[starts[0]:] if starts else []
     name = re.escape(predicate)
     literal_assert = re.compile(rf'assert!\((!?){name}\("([^"]*)"')
     any_call = re.compile(rf"\b{name}\(")
@@ -130,28 +137,26 @@ def _polarity_corpus(lines: list[str], predicate: str) -> PolarityCorpus:
 
 @dataclass(frozen=True)
 class PdiagCorpus:
-    """is_swept_path's own unit-test corpus, by the polarity its asserts state."""
+    """What the PDIAG probe reads: is_swept_path's own unit-test corpus and SCOPE_EXCLUDE_PREFIXES."""
 
-    swept: tuple[str, ...]
-    not_swept: tuple[str, ...]
-    test_calls: int
-    read_calls: int
+    swept: PolarityCorpus
     excluded_prefixes: tuple[str, ...]
 
 
 def pdiag_corpus(root: Path) -> PdiagCorpus:
     """is_swept_path's corpus (_polarity_corpus) and SCOPE_EXCLUDE_PREFIXES."""
-    lines = _lines(root, PDIAG_RS)
-    corpus = _polarity_corpus(lines, "is_swept_path")
-    live = [line for line in lines if not line.lstrip().startswith("//")]
+    live = _live_lines(root, PDIAG_RS)
     excluded = _block(live, "const SCOPE_EXCLUDE_PREFIXES", "];")
     return PdiagCorpus(
-        swept=corpus.accepted,
-        not_swept=corpus.refused,
-        test_calls=corpus.test_calls,
-        read_calls=corpus.read_calls,
+        swept=_polarity_corpus(live, "is_swept_path"),
         excluded_prefixes=tuple(match[1] for match in map(_EXCLUDE_ENTRY.match, excluded) if match),
     )
+
+
+def test_path_corpus(root: Path) -> PolarityCorpus:
+    """source_shape.rs::is_test_path's own unit-test corpus: is_swept_path and in_scope both end
+    in `!is_test_path`, so it is the PDIAG and PDROP probes' shared test-path line."""
+    return _polarity_corpus(_live_lines(root, SOURCE_SHAPE_RS), "is_test_path")
 
 
 @dataclass(frozen=True)
@@ -189,28 +194,25 @@ def pdoccover_inputs(root: Path) -> PdoccoverInputs:
 @dataclass(frozen=True)
 class PdropInputs:
     """What the PDROP scanner reads: the stdlib census (prefix, suffix), the ledger, and the
-    declaration scope, with in_scope's and is_test_path's own corpora."""
+    declaration scope, with in_scope's own corpus. Its test-path line is test_path_corpus."""
 
     stdlib_prefix: str
     stdlib_suffix: str
     baseline: str
     self_crate: str
     declaration_scope: PolarityCorpus
-    test_path: PolarityCorpus
 
 
 def pdrop_inputs(root: Path) -> PdropInputs:
     """stdlib_census.rs's STDLIB_PREFIX and read_census's suffix filter; pdrop_baseline.rs's
-    BASELINE_PATH; declaration_scope.rs's SELF_CRATE and in_scope corpus; source_shape.rs's
-    is_test_path corpus."""
+    BASELINE_PATH; declaration_scope.rs's SELF_CRATE and in_scope corpus."""
     census = _lines(root, STDLIB_CENSUS_RS)
     suffixes = [suffix for line in census for suffix in _STDLIB_SUFFIX.findall(line)]
-    scope = _lines(root, DECLARATION_SCOPE_RS)
+    scope = _live_lines(root, DECLARATION_SCOPE_RS)
     return PdropInputs(
         stdlib_prefix=_const(census, "STDLIB_PREFIX"),
         stdlib_suffix=suffixes[0] if suffixes else "",
         baseline=_const(_lines(root, PDROP_BASELINE_RS), "BASELINE_PATH"),
         self_crate=_const(scope, "SELF_CRATE"),
         declaration_scope=_polarity_corpus(scope, "in_scope"),
-        test_path=_polarity_corpus(_lines(root, SOURCE_SHAPE_RS), "is_test_path"),
     )

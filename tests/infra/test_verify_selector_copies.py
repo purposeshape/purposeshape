@@ -129,11 +129,10 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         cls.pdiag = reify_audit_inputs.pdiag_corpus(cls.clone.root)
         cls.pdoccover = reify_audit_inputs.pdoccover_inputs(cls.clone.root)
         cls.pdrop = reify_audit_inputs.pdrop_inputs(cls.clone.root)
+        cls.test_path = reify_audit_inputs.test_path_corpus(cls.clone.root)
 
     def test_premise_the_corpora_are_not_vacuous(self):
         self.assertTrue(self.extensions, "is_swept_ext yielded no extension")
-        self.assertTrue(self.pdiag.swept and self.pdiag.not_swept, self.pdiag)
-        self.assertEqual(self.pdiag.read_calls, self.pdiag.test_calls, "an is_swept_path test the scrape cannot read")
         self.assertTrue(self.pdiag.excluded_prefixes, self.pdiag)
         self.assertTrue(self.pdoccover.roots, self.pdoccover)
         self.assertEqual(len(self.pdoccover.exact), 2, self.pdoccover)
@@ -142,7 +141,11 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         )
         for field in ("stdlib_prefix", "stdlib_suffix", "baseline", "self_crate"):
             self.assertTrue(getattr(self.pdrop, field), f"pdrop_inputs found no {field}: {self.pdrop}")
-        for predicate, corpus in (("in_scope", self.pdrop.declaration_scope), ("is_test_path", self.pdrop.test_path)):
+        for predicate, corpus in (
+            ("is_swept_path", self.pdiag.swept),
+            ("in_scope", self.pdrop.declaration_scope),
+            ("is_test_path", self.test_path),
+        ):
             with self.subTest(predicate=predicate):
                 self.assertTrue(corpus.accepted and corpus.refused, corpus)
                 self.assertEqual(corpus.read_calls, corpus.test_calls, f"an {predicate} test the scrape cannot read")
@@ -174,11 +177,11 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         )
 
     def test_is_swept_path_corpus_selects_the_pdiag_ratchet(self):
-        for path in self.pdiag.swept:
+        for path in self.pdiag.swept.accepted:
             with self.subTest(swept=path):
                 self.assertIn(PDIAG_LEAF, self.clone.branch_leaves([path]))
         refused = [
-            *self.pdiag.not_swept,
+            *self.pdiag.swept.refused,
             *(f"{prefix}src/pdiag_drift_probe.rs" for prefix in self.pdiag.excluded_prefixes),
         ]
         self.assertNotIn(
@@ -232,16 +235,16 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
         selects both: it fired none of is_test_path's directory rules, and its
         basename rules survive the move.
         """
-        for batch in unnested_batches(self.pdrop.test_path.accepted):
+        for batch in unnested_batches(self.test_path.accepted):
             with self.subTest(test_paths=batch):
                 leaves = self.clone.branch_leaves(batch)
                 self.assertNotIn(PDIAG_LEAF, leaves, f"one of {batch} selected the PDIAG ratchet")
                 self.assertNotIn(PDROP_LEAF, leaves, f"one of {batch} selected the PDROP ratchet")
         home = self.pdrop.declaration_scope.accepted[0].rsplit("/", 1)[0]
         production = [
-            f"{home}/{path.rsplit('/', 1)[-1]}" for path in self.pdrop.test_path.refused if path.endswith(".rs")
+            f"{home}/{path.rsplit('/', 1)[-1]}" for path in self.test_path.refused if path.endswith(".rs")
         ]
-        self.assertTrue(production, f"is_test_path refuses no .rs path: {self.pdrop.test_path}")
+        self.assertTrue(production, f"is_test_path refuses no .rs path: {self.test_path}")
         for path in production:
             with self.subTest(production=path):
                 leaves = self.clone.branch_leaves([path])
