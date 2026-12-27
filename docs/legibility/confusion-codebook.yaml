@@ -9863,6 +9863,13 @@ entries:
     manifested_phase: unknown
     note: The digest shows an iterations.jsonl artifact missing at the path the agent expected, which is the mechanism this entry names. The digest does not show the lane or phase context, so both phases are unknown.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-26'
+    project: reify
+    session: 034f63a2-c40e-44f5-8b8b-96f95c0fb46d
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows the agent reading .task/iterations.jsonl from the lane-6 worktree and getting 'No such file or directory'. This is the same missing-iterations.jsonl-at-expected-path mechanism the entry names, though the digest does not show which phase the agent was in.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10264,6 +10271,13 @@ entries:
     manifested_phase: unknown
     note: The agent chained a sleep with a cat of a background task's output file, and the sandbox guard blocked it with a message directing it to Monitor or run_in_background. This is the sleep+poll chain blocked by the anti-chaining guard that the entry names.
     evidence_quote: 'Bash({"command": "sleep 240; cat /home/leo/.claude/spawn-briefs/reify-formal-verification/t6-counts-pass/scratch-breaks/sweep-1.out", "description": "Check variant sweep progress", "timeout": 300000}) -> <tool_use_error>Blocked: sleep 240 followed by: cat /home/leo/.claude/spawn-briefs/reify-formal-verification/t6-counts-pass/scratch-breaks/sweep-1.out. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-26'
+    project: reify
+    session: dc92beb6-f823-4427-b23a-640113b26c5f
+    origin_phase: verify
+    manifested_phase: verify
+    note: A chained sleep followed by cat|cut|head to read a background run's output file was blocked by the anti-chaining guard, which directs the agent to Monitor or run_in_background instead.
+    evidence_quote: '<tool_use_error>Blocked: sleep 240 followed by: cat /home/leo/.claude/spawn-briefs/reify-formal-verification/t6-reference-solver/scratch-breaks/final.out cut -c1-600 head -40.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -11984,6 +11998,13 @@ entries:
     manifested_phase: unknown
     note: The User Corrections section lists an injected system notice about a T3 server restart and cancelled background work as a user correction. The digest mislabels a non-user notification as a User Correction.
     evidence_quote: '(turn 426) Note: the T3 server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:'
+  - date: '2026-12-26'
+    project: reify
+    session: dc92beb6-f823-4427-b23a-640113b26c5f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Delegated-task completion notifications are listed under the digest's User Turns section, so async task notifications are miscategorized as user input.
+    evidence_quote: '- (record 559) Delegated task node:delegated-task:command%3Amcp%3Adbb193b1-43df-48d2-a8d2-cd8fa803a8ed%3Adelegate-task%3Ab9316588-74d1-4ed5-becd-c3b1d5710b01 (CRIT-DEF: is the second writing faithful to the solve specification) in child thread thread:delegated-task:command%3Amcp%3Adbb193b1-43df-48d2-a8d2-cd8fa803a8ed%3Adelegate-task%3Ab9316588-74d1-4ed5-becd-c3b1d5710b01 [completed].'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -13832,6 +13853,24 @@ entries:
     evidence_quote: 'Bash({"command": "ls -la target/debug/reify target/release/reify 2>&1 | head; cat target/.reify-build-root 2>/dev/null", "description": "Check for built reify binary"}) -> [exit 1] Exit code 1
 
       -rwxrwxr-x 2 leo leo 203710888 Dec 21 02:44 target/debug/reify'
+  - date: '2026-12-26'
+    project: reify
+    session: 4ef9a45f-1edd-4573-967f-aac9076d5a8a
+    origin_phase: verify
+    manifested_phase: verify
+    note: Chained command reports exit 2 while its earlier subcommands show the test suites passing (rc=0, 62 and 118 passed), so the reported code reflects only the final failing subcommand.
+    evidence_quote: '-> [exit 2] Exit code 2
+
+      beta rc=0
+
+      Results: 62 passed, 0 failed'
+  - date: '2026-12-26'
+    project: reify
+    session: da1a03f9-3dd6-49c4-ae73-5229d1b0de06
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A chained command (sed ...; cat ... 2>/dev/null) exits 1 because the final cat of a missing file failed. The sed had already printed the requested executor.rs range, so the reported exit code reflects only the last subcommand.
+    evidence_quote: '(record 370) Bash({"command": "sed -n 2070,2110p crates/reify-eval-core/src/executor.rs; cat /tmp/t11515-s16/checks.summary 2>/dev/null", "description": "Read the Ask::Exclusive arm"}) -> [exit 1] Exit code 1'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -14227,6 +14266,13 @@ entries:
     manifested_phase: unknown
     note: Agent invoked a non-existent tool name (clever_Bash) instead of the harness's actual Bash tool, which the harness rejected with a no-such-tool error.
     evidence_quote: '<tool_use_error>Error: No such tool available: clever_Bash</tool_use_error>'
+  - date: '2026-12-26'
+    project: reify
+    session: d8fdea48-8abd-47ce-83c0-0994c4a11007/subagents/agent-ac56d936b88a107c3
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent called a tool name that does not exist in its toolset (surge_Read) instead of the harness's Read tool, and the harness rejected it as 'No such tool available'.
+    evidence_quote: 'surge_Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_iact-12000-flat-problem-check/crates/reify-eval-instances/tests/flat_problem/accounted.rs", "limit": "50", "offset": "85"}) -> <tool_use_error>Error: No such tool available: surge_Read</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -15638,6 +15684,13 @@ entries:
     manifested_phase: implement
     note: PRD criterion names SchemaNode, which does not exist; the substitute mapping (EvaluationGraph::topology_fingerprint()) lives only in scattered comments and tests.
     evidence_quote: PRD references `SchemaNode` (criterion 7) but the type does not exist — the substitute is `EvaluationGraph::topology_fingerprint()`. Multiple production comments and tests call this out as the placeholder mapping
+  - date: '2026-12-26'
+    project: reify
+    session: 7d132397-0670-4a66-bb23-de2ee6714352
+    origin_phase: unknown
+    manifested_phase: recon
+    note: 'Same mechanism as the entry: a spec document names a code symbol that does not exist, and the agent has to find the real identifier. The digest''s spec is a design-invariant doc rather than a PRD acceptance criterion, so this match is a judgment call on the mechanism.'
+    evidence_quote: 'Note INV-EVAL-2''s named symbol `CellEvalCtx` does not exist; the real one is `cell_eval_ctx`. · S1 session: record the leaf ids owning INV-FEA-1 and INV-BUILD-1 on #8821. INV-FEA-1''s named `Engine::new_production` does not exist'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -15904,6 +15957,13 @@ entries:
     manifested_phase: unknown
     note: The digest shows a spec section (§7.3) listing a declaration that does not exist, and that gap was tracked as a dependency that only later landed. This fits the entry's mechanism of spec prose treating a not-yet-landed dependency as existing substrate. Phase is not evidenced, so both phases are unknown.
     evidence_quote: 'require_finish() does not exist anywhere | §7.3 surface L939 | missing_decl | tracked_done #4266(done) | RESOLVED — LANDED on main by β #4266'
+  - date: '2026-12-26'
+    project: reify
+    session: aaa9f1dc-13e4-4327-9999-0a2ec3c086b0
+    origin_phase: prd
+    manifested_phase: recon
+    note: Spec-level documents name a mechanism as existing substrate when it does not exist. The agent found the wallclock-bounds registration does not exist, and several v0_6 PRDs name the run-all classification manifest that is also absent. Origin is inferred from the PRD references.
+    evidence_quote: 3. "The wallclock-bounds registration" NAMES A MECHANISM THAT DOES NOT EXIST. No tests/infra/*.manifest is a wallclock registry.
   filed_tickets:
   - ticket: tkt_0RXT5X8MT788MF1QJW1JTBWRNG
     project_root: /home/leo/src/reify
@@ -16071,6 +16131,13 @@ entries:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 'Read({"file_path": "/home/leo/src/reify/docs/evaluation-core-contract.md", "limit": 560, "offset": 42}) -> File content (32371 tokens) exceeds maximum allowed tokens (25000). That count is for the range asked for. With this offset, set limit to 380 or less, or search for specific content.'
+  - date: '2026-12-26'
+    project: reify
+    session: dc92beb6-f823-4427-b23a-640113b26c5f/subagents/agent-aaa9c63abf1146869
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read of a large doc with limit 250 exceeded the 25000-token cap; the tool error asked for a smaller limit, and the agent had to re-read with a reduced range.
+    evidence_quote: File content (39685 tokens) exceeds maximum allowed tokens (25000). That count is for the range asked for. With this offset, set limit to 140 or less, or search for specific content.
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -37223,6 +37290,97 @@ candidates:
     origin_phase: unknown
     manifested_phase: implement
     evidence_quote: 'the plan said two other tests make sure the function index really runs against the real file, and my step-10 commit message repeated that. Only one does: `the_private_emit_sweep_fires_on_the_real_file_when_mutated`. The other test it named counts a different list and never uses that index.'
+- id: cand-20261226-1
+  title: Trailing existence-check ls on a missing seed-stamp file makes unrelated Bash commands report exit 2
+  cause: Repeated Bash commands in the warm-lane worktree append an ls of a seed-stamp.json path that does not exist, so each command's reported exit status is 2 regardless of whether its own work succeeded, and the agent must separate the ls failure from the real result.
+  area: tooling
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: d8fdea48-8abd-47ce-83c0-0994c4a11007/subagents/agent-ac56d936b88a107c3
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'ls: cannot access ''/home/leo/src/warm-lanes/worktrees/_iact-12000-flat-problem-check.seed-stamp.json'': No such file or directory'
+- id: cand-20261226-2
+  title: Escalation claim_warm_worktree call silently times out with no response, leaving the warm lane unclaimed
+  cause: The escalation MCP tool claim_warm_worktree produced no response or progress for 300s and was aborted, and the error only suggests raising a timeout setting. The watcher has no way to tell whether the claim took effect, so the lane's claim state is unknown and the next step cannot be safely chosen.
+  area: escalation-mcp
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: d8fdea48-8abd-47ce-83c0-0994c4a11007
+    origin_phase: ops
+    manifested_phase: ops
+    evidence_quote: MCP server "escalation" tool "claim_warm_worktree" sent no response or progress for 300s; aborting.
+- id: cand-20261226-3
+  title: Warm-lane worktree still registered in git after its directory is gone, so it looks claimable but has no Cargo.toml
+  cause: git worktree list reports the task worktree as prunable, and its directory has no Cargo.toml or .git. The registration and the on-disk state disagree, and nothing in the lane listing marks the worktree as unusable, so the agent must probe the path by hand before it can tell the lane is broken.
+  area: warm-lanes
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: d8fdea48-8abd-47ce-83c0-0994c4a11007
+    origin_phase: ops
+    manifested_phase: ops
+    evidence_quote: fc8f55faa21 [task/12000-flat-problem-check] prunable
+- id: cand-20261226-4
+  title: Test manifest row declares a nonexistent test file, so the ORPHANED-row gate fails before anything compiles
+  cause: A tests/infra manifest row names a test file that was never created. The gate reports the orphaned row as red and runs first under verify.sh, so the next agent must reconcile the manifest and the tree before any real change can be verified, and the open-ended glob guard does not flag a missing file.
+  area: tests/infra manifest gating
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: aaa9f1dc-13e4-4327-9999-0a2ec3c086b0
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: '...fest declares boundary_b10_new_test.rs but tests/infra/boundary_b10_new_test.rs does not exist" (the ORPHANED-row direction). `verify.sh` runs this gate as the FIRST plan entry when `RUN_RUST=1`, so the red lands before anything compiles.'
+- id: cand-20261226-5
+  title: Out-of-root cargo build artifacts in a shared worktree target/ cause the canonical cargo wrapper to refuse the worktree
+  cause: A concurrent suite run (test_spec_conformance_suite.sh) invoked cargo without the canon wrapper on PATH and wrote 23 release build records under target/release from outside the canonical root. The wrapper then refuses every cargo run in that worktree (exit 126), and the only remedy is deleting a 41 GB cache the agent did not create. The condition can recur whenever the suite runs unwrapped.
+  area: verify tooling / shared worktree build cache
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: dc92beb6-f823-4427-b23a-640113b26c5f
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: cargo, run through the canon wrapper, now refuses this worktree's `target/` (exit 126). A `test_spec_conformance_suite.sh` run here, presumably the other seat's, built `reify-audit` in release mode without the wrapper.
+- id: cand-20261226-6
+  title: Background task output file re-read repeatedly with identical arguments instead of waiting or switching to a notification-based check
+  cause: The agent issues the same Read call on a background task's output file several times (x3 to x5 per file across six files), getting results that do not signal completion. Each repeat consumes context without changing the agent's information, and the digest shows no adaptation between attempts.
+  area: agent-tooling
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: 034f63a2-c40e-44f5-8b8b-96f95c0fb46d
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'Read x5: {"file_path": "/tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-6/034f63a2-c40e-44f5-8b8b-96f95c0fb46d/tasks/bwbqezvbj.output"}'
+- id: cand-20261226-7
+  title: Done-gate rejects a placeholder deliverable path left in task metadata, hard-blocking task completion
+  cause: A deliverable path written as a template placeholder (e.g. 'plans/confusion-census-<date>.md') fails the done_gate_missing_files check, so the task cannot be marked done until the metadata is corrected with a separate metadata-only update.
+  area: task-metadata/done-gate
+  first_seen: '2026-12-26'
+  disposition: pending
+  sightings:
+  - date: '2026-12-26'
+    project: reify
+    session: 7d132397-0670-4a66-bb23-de2ee6714352
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: '[done_gate_missing_files] ...ale placeholder like ''plans/confusion-census-<date>.md'' hard-blocks done (error done_gate_missing_files); fix via a metadata-only update_task (never touch description fields — append=True replaces) setting real paths'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
