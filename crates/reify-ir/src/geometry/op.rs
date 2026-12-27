@@ -10,12 +10,6 @@ use crate::value::Value;
 /// Operations that can be sent to a geometry kernel.
 #[derive(Debug, Clone, strum::EnumDiscriminants)]
 #[strum_discriminants(name(GeometryOpDiscriminants), derive(strum::EnumIter, strum::EnumCount, Hash))]
-// HalfSpace carries 6 bare `Value` fields, making it the largest variant and
-// tripping clippy::large_enum_variant. Every sibling primitive variant holds
-// bare `Value`s by design, so boxing only HalfSpace would be inconsistent and
-// merely shift the lint to the next-largest; enum-wide boxing is a separate
-// optimization, out of scope for the half_space producer.
-#[allow(clippy::large_enum_variant)]
 pub enum GeometryOp {
     /// Create a box primitive centered at origin; the slots are its full X/Y/Z extents.
     Box {
@@ -72,13 +66,16 @@ pub enum GeometryOp {
     /// The boundary plane passes through `(px, py, pz)` with outward normal
     /// `(nx, ny, nz)` pointing toward the retained material side.
     /// Unbounded (Bounded = false) — the first Bounded=false producer.
+    ///
+    /// The normal components are those of a decoded `Direction`: unit-length
+    /// and finite, and dimensionless, hence bare `f64`.
     HalfSpace {
-        px: Value,
-        py: Value,
-        pz: Value,
-        nx: Value,
-        ny: Value,
-        nz: Value,
+        px: Length,
+        py: Length,
+        pz: Length,
+        nx: f64,
+        ny: f64,
+        nz: f64,
     },
     /// Boolean union.
     Union {

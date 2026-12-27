@@ -770,9 +770,9 @@ fn export_step_of_an_unbounded_half_space_still_succeeds() {
             px: metres(0.0),
             py: metres(0.0),
             pz: metres(0.0),
-            nx: Value::Real(0.0),
-            ny: Value::Real(0.0),
-            nz: Value::Real(1.0),
+            nx: 0.0,
+            ny: 0.0,
+            nz: 1.0,
         })
         .expect("a bare half_space must be constructible")
         .id;

@@ -7030,9 +7030,9 @@ structure Assembly {
                     px: metres(0.0),
                     py: metres(0.0),
                     pz: metres(0.0),
-                    nx: Value::Real(0.0),
-                    ny: Value::Real(0.0),
-                    nz: Value::Real(1.0),
+                    nx: 0.0,
+                    ny: 0.0,
+                    nz: 1.0,
                 },
                 expected: vec![],
                 label: "HalfSpace → empty (primitive, no parents)",
@@ -7363,7 +7363,7 @@ structure Assembly {
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles);
 
-        let mut op = GeometryOp::HalfSpace { px: metres(0.0), py: metres(0.0), pz: metres(0.0), nx: Value::Real(0.0), ny: Value::Real(0.0), nz: Value::Real(1.0) };
+        let mut op = GeometryOp::HalfSpace { px: metres(0.0), py: metres(0.0), pz: metres(0.0), nx: 0.0, ny: 0.0, nz: 1.0 };
         seen.insert(GeometryOpDiscriminants::from(&op));
         substitute_op_parents(&mut op, &no_handles); // HalfSpace has no parent handles (primitive)
 
@@ -7968,9 +7968,9 @@ structure Assembly {
                     px: metres(0.0),
                     py: metres(0.0),
                     pz: metres(0.0),
-                    nx: r(0.0),
-                    ny: r(0.0),
-                    nz: r(1.0),
+                    nx: 0.0,
+                    ny: 0.0,
+                    nz: 1.0,
                 },
                 expected: Operation::PrimitiveHalfSpace,
                 label: "HalfSpace → PrimitiveHalfSpace",

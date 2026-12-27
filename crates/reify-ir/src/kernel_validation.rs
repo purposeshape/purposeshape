@@ -7,7 +7,7 @@
 //!
 //! - Fidget production site: `crates/reify-kernel-fidget/src/kernel.rs` —
 //!   `execute(Sphere)` and `execute(Box)` arms.
-//! - OCCT production site: `crates/reify-kernel-occt/src/lib.rs` —
+//! - OCCT production site: `crates/reify-kernel-occt/src/execute.rs` —
 //!   `OcctKernel::execute` `Sphere` and `Box` arms.
 //!
 //! Every test that asserts the error message should `assert_eq!` against these
@@ -22,9 +22,10 @@
 //! [`non_length_kernel_field_message`] and
 //! [`non_numeric_kernel_field_message`].  They are a third member of the same
 //! single-source-of-truth family as the constants above, and are governed by
-//! the same rule — both kernels emit the *same* string, produced here, so a
-//! test can `assert_eq!` against one source rather than substring-matching two
-//! drifting literals.
+//! the same rule — every kernel that emits it emits the *same* string, produced
+//! here, so a test can `assert_eq!` against one source rather than
+//! substring-matching drifting literals.  Since kernel-interface θ₁ the OCCT
+//! kernel is the only emitter; Fidget's fields are typed `Length`.
 //!
 //! ## (a) It is a TRIPWIRE, not a gate
 //!
@@ -46,7 +47,8 @@
 //!
 //! ## (b) It is the SECOND, INDEPENDENT detection layer
 //!
-//! The first layer is the closure guard (leaf ι), which is **not yet landed**.
+//! The first layer is the closure guard, which has landed (leaf ι, #5752:
+//! `crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs`).
 //! The two are deliberately independent: the closure guard reasons about where
 //! a value came from, this tripwire observes what actually arrived at the
 //! kernel boundary.  Neither subsumes the other, and this one keeps working if
@@ -72,28 +74,30 @@
 //! ## (d) A fired tripwire means an EVAL-LAYER hole, not a kernel bug
 //!
 //! The gate that *should* have caught a bare value first is
-//! `required_length_value` / `required_length_values` at
-//! `crates/reify-eval/src/geometry_ops.rs:482`/`:523`.  Start a diagnosis
+//! `required_length_value` / `required_length_values` in
+//! `crates/reify-eval/src/geometry_ops/args/named.rs`.  Start a diagnosis
 //! there — the kernel is the *detector*, not the defect.
 //!
-//! ## (e) The five deliberately ungated OCCT fields
+//! ## (e) The two deliberately ungated OCCT fields
 //!
-//! `OcctKernel::execute` has 49 numeric-extraction sites, split 49 = 44 + 3 + 2.
-//! The 44 LENGTH-semantic ones go through the kernel's `extract_length_f64`;
-//! these five stay on the context-free `extract_f64`, each marked at its call
-//! site with a `// not length-semantic:` comment:
+//! After kernel-interface θ₁, `OcctKernel::execute` (in
+//! `crates/reify-kernel-occt/src/execute.rs`) has 25 `Value` extraction sites,
+//! split 25 = 23 + 2.  The 23 LENGTH-semantic ones go through the kernel's
+//! `extract_length_f64`; two stay on the context-free `extract_f64`, each
+//! explained by a comment at its call site:
 //!
-//! - `HalfSpace`'s `nx` / `ny` / `nz` — components of a **dimensionless unit
-//!   normal**, not lengths.  Gating them would fire on every correct call.
 //! - `CircularPattern.angle` and `Draft.angle` — **ANGLE**, which is the
 //!   surface of PRD 3, not this one.
 //!
-//! Fidget's four sites (`Sphere.radius`, `Box.size_x`/`size_y`/`size_z`) are all
-//! LENGTH-semantic, so it has no ungated site.
+//! The primitive family no longer reaches either extractor: Box through Torus
+//! and `HalfSpace`'s point are typed `Length`, read through `.metres()`, and
+//! `HalfSpace`'s normal is three plain `f64` components of a decoded
+//! `Direction`.  Fidget has no extraction site at all: the only fields it reads,
+//! `Sphere.radius` and `Box.size_x`/`size_y`/`size_z`, are typed `Length`.
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
-//! keeps a blanket conversion of all 49 sites from passing, and
-//! `occt_every_length_field_is_gated` is the completeness check over all 44
+//! keeps a blanket conversion of all 25 sites from passing, and
+//! `occt_every_length_field_is_gated` is the completeness check over all 23
 //! gated pairs.
 //!
 //! ## Contract
@@ -301,7 +305,8 @@ pub fn arm_length_tripwire_assert() -> LengthTripwireAssertGuard {
 /// inverted (documented in both kernel `Cargo.toml`s), so the code cannot be
 /// shared.
 ///
-/// Both kernels MUST emit exactly this string; tests `assert_eq!` against it.
+/// Every emitting kernel MUST emit exactly this string; tests `assert_eq!`
+/// against it.
 pub fn non_length_kernel_field_message(op_kind: &str, field: &str, got: &str) -> String {
     format!("kernel length tripwire: {op_kind}.{field} expects Length, got {got}")
 }
@@ -889,16 +894,16 @@ mod tests {
     ///
     /// This test pins ONLY what `reify-ir` can pin: the shared diagnostic
     /// carries no kernel identity and is a pure function of
-    /// `(op_kind, field, value)`, which is *why* "what fidget emits" and "what
-    /// occt emits" can be the same `String` by construction rather than by two
-    /// literals happening to agree.
+    /// `(op_kind, field, value)`, which is *why* every kernel that emits it
+    /// emits the same `String` by construction rather than by two literals
+    /// happening to agree. Since kernel-interface θ₁ the OCCT kernel is the
+    /// only emitter: Fidget's fields are typed `Length`, so it has no
+    /// extraction site.
     ///
     /// The byte-identity half itself is NOT assertable here — `reify-ir` cannot
-    /// depend on either kernel crate. It lives in
-    /// `fidget_length_field_enumeration_is_complete` and
-    /// `occt_every_length_field_is_gated`, each of which `assert_eq!`s the
-    /// message captured from the real kernel against `check_length_field`'s
-    /// return for the same `(op_kind, field, value)`.
+    /// depend on a kernel crate. It lives in `occt_every_length_field_is_gated`,
+    /// which `assert_eq!`s the message captured from the real kernel against
+    /// `check_length_field`'s return for the same `(op_kind, field, value)`.
     ///
     /// (An earlier draft opened by comparing two identical calls to this pure
     /// function against each other, as a stand-in for "the two kernels". That
@@ -912,7 +917,7 @@ mod tests {
             // No kernel identity leaks into the shared string — that is what
             // keeps the two emissions byte-identical. Kernel attribution is
             // carried by the `tracing` event's `target:`
-            // (`reify_kernel_{fidget,occt}::length_tripwire`), not by the text.
+            // (`reify_kernel_occt::length_tripwire`), not by the text.
             for kernel_token in ["fidget", "Fidget", "occt", "Occt", "OCCT"] {
                 assert!(
                     !msg.contains(kernel_token),

@@ -1106,6 +1106,9 @@ pub(in crate::geometry_ops) fn accept_variadic_length_args(
 /// rotate/rotate_around's axis (ι-a, task 9646), and the `revolve` /
 /// `extrude_infinite` direction (ι-b, task 9647) are each a `Value::Direction`
 /// read through [`reify_ir::decode_direction`].
+///
+/// This is the SI-metres adapter over [`accept_length_point3_typed`], which
+/// owns the shape check and the per-component gate.
 pub(in crate::geometry_ops) fn accept_length_point3<N: std::fmt::Display + Copy>(
     value: &reify_ir::Value,
     names: [N; 3],
@@ -1113,6 +1116,22 @@ pub(in crate::geometry_ops) fn accept_length_point3<N: std::fmt::Display + Copy>
     shape_err: impl FnOnce(&mut Vec<Diagnostic>) -> String,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<[f64; 3], String> {
+    accept_length_point3_typed(value, names, kind_label, shape_err, diagnostics)
+        .map(|point| point.map(Length::metres))
+}
+
+/// The TYPED core of [`accept_length_point3`]: the same shape check and the
+/// same per-component gate, each component coming back as the [`Length`] that
+/// `Length::accept` minted. [`accept_length_point3`] (SI metres) and
+/// [`required_length_point3`] are built on it, so there is one acceptance path
+/// for a point in space.
+fn accept_length_point3_typed<N: std::fmt::Display + Copy>(
+    value: &reify_ir::Value,
+    names: [N; 3],
+    kind_label: impl std::fmt::Display + Copy,
+    shape_err: impl FnOnce(&mut Vec<Diagnostic>) -> String,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<[Length; 3], String> {
     // SHAPE check: a 3-component `Point` or `Vector`. A mismatch returns the
     // caller's `shape_err` text and mints nothing here: whatever that closure
     // pushes is the whole of it.
@@ -1121,34 +1140,20 @@ pub(in crate::geometry_ops) fn accept_length_point3<N: std::fmt::Display + Copy>
         _ => return Err(shape_err(diagnostics)),
     };
 
-    let mut out = [0.0_f64; 3];
-    let mut first_err: Option<String> = None;
-    for (i, slot) in out.iter_mut().enumerate() {
+    // Every component is gated, in order, and the FIRST error wins — the
+    // precedence of `required_length_args`: an `Unresolved` member must not be
+    // masked by a later `Invalid` one.
+    required_args_with([0, 1, 2], |i: usize| {
         let name = names[i];
-        let err = match accept_length_value(name, kind_label, &comps[i], diagnostics) {
-            LengthArg::Length(length) => {
-                *slot = length.metres();
-                None
-            }
-            LengthArg::Unresolved => Some(unresolved_arg_message(name, kind_label)),
-            LengthArg::Invalid => Some(format!(
+        match accept_length_value(name, kind_label, &comps[i], diagnostics) {
+            LengthArg::Length(length) => Ok(length),
+            LengthArg::Unresolved => Err(unresolved_arg_message(name, kind_label)),
+            LengthArg::Invalid => Err(format!(
                 "missing or non-Length argument '{}' for {}",
                 name, kind_label
             )),
-        };
-        // FIRST error wins — same precedence as `required_length_args`: an
-        // `Unresolved` member must not be masked by a later `Invalid` one.
-        if let Some(e) = err
-            && first_err.is_none()
-        {
-            first_err = Some(e);
         }
-    }
-
-    match first_err {
-        Some(e) => Err(e),
-        None => Ok(out),
-    }
+    })
 }
 
 /// One coordinate of one NurbsSurface control point, rendered ON DEMAND as
@@ -1490,6 +1495,8 @@ pub(in crate::geometry_ops) fn required_direction_arg(
 ///   - a wrong SHAPE (not a 3-component `Point`/`Vector`) — a labelled shape
 ///     message and no diagnostic, because a wrong shape is not a units
 ///     rejection.
+///
+/// This is the SI-metres adapter over [`required_length_point3`].
 #[allow(clippy::too_many_arguments)]
 pub(in crate::geometry_ops) fn required_length_point3_arg<N: std::fmt::Display + Copy>(
     name: &str,
@@ -1499,6 +1506,21 @@ pub(in crate::geometry_ops) fn required_length_point3_arg<N: std::fmt::Display +
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<[f64; 3], String> {
+    required_length_point3(name, component_names, kind_label, args, env, diagnostics)
+        .map(|point| point.map(Length::metres))
+}
+
+/// The TYPED sibling of [`required_length_point3_arg`]: the same read and the
+/// same rejections, each component coming back as a [`Length`] through
+/// [`accept_length_point3_typed`].
+pub(in crate::geometry_ops) fn required_length_point3<N: std::fmt::Display + Copy>(
+    name: &str,
+    component_names: [N; 3],
+    kind_label: impl std::fmt::Display + Copy,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<[Length; 3], String> {
     let value = required_resolved_arg(
         name,
         kind_label,
@@ -1506,7 +1528,7 @@ pub(in crate::geometry_ops) fn required_length_point3_arg<N: std::fmt::Display +
         env,
         diagnostics,
     )?;
-    accept_length_point3(
+    accept_length_point3_typed(
         &value,
         component_names,
         kind_label,

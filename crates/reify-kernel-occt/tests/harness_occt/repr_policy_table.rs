@@ -598,9 +598,9 @@ fn constructors_keep_their_fixed_kind() {
                 px: metres(0.0),
                 py: metres(0.0),
                 pz: metres(0.0),
-                nx: Value::Real(0.0),
-                ny: Value::Real(0.0),
-                nz: Value::Real(1.0),
+                nx: 0.0,
+                ny: 0.0,
+                nz: 1.0,
             },
         ),
     ];

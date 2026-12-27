@@ -1087,7 +1087,6 @@ crates/reify-ir/src/expr.rs :: entity.rs:1140
 crates/reify-ir/src/expr.rs :: expr.rs:456
 crates/reify-ir/src/expr.rs :: expr.rs:513
 crates/reify-ir/src/kernel_validation.rs :: arg_acceptance.rs:152
-crates/reify-ir/src/kernel_validation.rs :: crates/reify-eval/src/geometry_ops.rs:482
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:126
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:135
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-manifold/src/kernel.rs:1159

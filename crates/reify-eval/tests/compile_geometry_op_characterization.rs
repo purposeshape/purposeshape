@@ -307,8 +307,9 @@ fn primitive_case(k: PrimitiveKind) -> CompiledGeometryOp {
         ],
         // The Point3 `origin` and the Direction `normal` of
         // `half_space(point3(0mm, 0mm, 0mm), dir(0, 0, 1))` (direction-typing
-        // ι-c), the shape `examples/half_space.ri` writes. The golden is the
-        // one the retired scalar form produced: LENGTH px..pz, Real nx..nz.
+        // ι-c), the shape `examples/half_space.ri` writes. The golden carries
+        // the values the retired scalar form produced, typed by
+        // kernel-interface θ₁: `Length` px..pz, plain `f64` nx..nz.
         PrimitiveKind::HalfSpace => vec![
             ("origin".to_string(), lit_raw(point3_len([0.0, 0.0, 0.0]))),
             ("normal".to_string(), lit_raw(direction_val(0.0, 0.0, 1.0))),
@@ -406,156 +407,18 @@ fn primitive_golden(k: PrimitiveKind) -> &'static str {
 )"#,
         PrimitiveKind::HalfSpace => r#"Ok(
     HalfSpace {
-        px: Scalar {
-            si_value: 0.0,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        py: Scalar {
-            si_value: 0.0,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        pz: Scalar {
-            si_value: 0.0,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
-        nx: Real(
+        px: Length(
             0.0,
         ),
-        ny: Real(
+        py: Length(
             0.0,
         ),
-        nz: Real(
-            1.0,
+        pz: Length(
+            0.0,
         ),
+        nx: 0.0,
+        ny: 0.0,
+        nz: 1.0,
     },
 )"#,
     }

@@ -714,9 +714,9 @@ fn every_execute_arm_rejection_names_the_offending_values() {
         px: metres(0.0),
         py: metres(0.0),
         pz: metres(0.0),
-        nx: Value::Real(nx),
-        ny: Value::Real(ny),
-        nz: Value::Real(nz),
+        nx,
+        ny,
+        nz,
     };
     let mut nan_linear = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     nan_linear[0][0] = nan;

@@ -435,12 +435,12 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "HalfSpace",
             GeometryOp::HalfSpace {
-                px: Value::Real(0.0),
-                py: Value::Real(0.0),
-                pz: Value::Real(0.0),
-                nx: Value::Real(0.0),
-                ny: Value::Real(0.0),
-                nz: Value::Real(1.0),
+                px: metres(0.0),
+                py: metres(0.0),
+                pz: metres(0.0),
+                nx: 0.0,
+                ny: 0.0,
+                nz: 1.0,
             },
         ),
         (

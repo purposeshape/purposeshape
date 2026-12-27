@@ -320,15 +320,8 @@ pub(crate) fn execute(
             ny,
             nz,
         } => {
-            let px = extract_length_f64(px, op, "px")?;
-            let py = extract_length_f64(py, op, "py")?;
-            let pz = extract_length_f64(pz, op, "pz")?;
-            // not length-semantic: dimensionless unit-normal component, not a length.
-            let nx = extract_f64(nx)?;
-            // not length-semantic: dimensionless unit-normal component, not a length.
-            let ny = extract_f64(ny)?;
-            // not length-semantic: dimensionless unit-normal component, not a length.
-            let nz = extract_f64(nz)?;
+            let (px, py, pz) = (px.metres(), py.metres(), pz.metres());
+            let (nx, ny, nz) = (*nx, *ny, *nz);
             // gp_Dir requires a finite, non-degenerate normal.
             validate_axis([nx, ny, nz], "half_space normal")?;
             let built = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)
