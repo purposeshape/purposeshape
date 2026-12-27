@@ -1511,7 +1511,11 @@ mod tests {
         let cases: [(Vec<CompiledExpr>, u32, &str); 7] = [
             (vec![cf(), pl()], 2, "(CylindricalFeature, Plane)"),
             (vec![pl(), cf()], 2, "(Plane, CylindricalFeature)"),
-            (vec![cf(), cf()], 1, "(CylindricalFeature, CylindricalFeature)"),
+            (
+                vec![cf(), cf()],
+                1,
+                "(CylindricalFeature, CylindricalFeature)",
+            ),
             (vec![sf(), pl()], 1, "(SphericalFeature, Plane)"),
             (vec![pl(), sf()], 1, "(Plane, SphericalFeature)"),
             (vec![sf(), sf()], 1, "(SphericalFeature, SphericalFeature)"),

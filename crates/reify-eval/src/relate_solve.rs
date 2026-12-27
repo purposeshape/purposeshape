@@ -444,7 +444,10 @@ fn resolve_operands(refs: &[OperandRef], realized: &RealizedStructures) -> Reali
                 .cloned()
                 .unwrap_or(Value::Undef)
         };
-        let datum = match realized.outcomes.get(&(r.structure.clone(), r.member.clone())) {
+        let datum = match realized
+            .outcomes
+            .get(&(r.structure.clone(), r.member.clone()))
+        {
             None => raw(),
             Some(CellOutcome::Attrs(attrs)) => {
                 resolved.attrs.insert(key.clone(), *attrs);
@@ -1883,9 +1886,9 @@ fn describe_demand(inst: &RelationInstance) -> String {
         // `tangent` is metric like distance/offset — its radii travel as trailing
         // scalar operands, written explicitly (task 5540) or carried by a
         // CylindricalFeature/SphericalFeature operand and appended by
-        // `carried_radius_operands` (task 5588), so the phrase must name them. The bare word
-        // "tangent" told an author whose tangency could not be satisfied nothing at
-        // all about WHAT separation was demanded. The centre-distance target the
+        // `carried_radius_operands` (task 5588), so the phrase must name them. The
+        // bare word "tangent" told an author whose tangency could not be satisfied
+        // nothing at all about WHAT separation was demanded. The centre-distance target the
         // residual actually drives is `|r1 + r2|`, so it is spelled out too: that is
         // the number a conflicting placement is being measured against, and under the
         // signed-radius convention (a negative radius = internal tangency) it is not

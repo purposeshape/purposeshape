@@ -94,8 +94,16 @@ fn a_spherical_feature_has_a_radius_but_no_axis() {
     let module = compile_calls("let b = needs_axis(sf)");
     let errors = conformance_errors(&module);
     assert_eq!(errors.len(), 1, "{:?}", module.diagnostics);
-    assert!(errors[0].message.contains("SphericalFeature"), "{}", errors[0].message);
-    assert!(errors[0].message.contains("HasAxis"), "{}", errors[0].message);
+    assert!(
+        errors[0].message.contains("SphericalFeature"),
+        "{}",
+        errors[0].message
+    );
+    assert!(
+        errors[0].message.contains("HasAxis"),
+        "{}",
+        errors[0].message
+    );
 }
 
 fn compile_let(rhs: &str) -> reify_compiler::CompiledModule {

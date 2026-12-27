@@ -1,4 +1,6 @@
-// The tangent-roller worked example — geometric-relations tangent (task 5540).
+// The tangent-roller worked example — geometric-relations tangent (task 5540),
+// in the explicit-radius form. tangent_roller_carried.ri is the same rig with
+// the radii carried by the operands.
 //
 // A `roller` sub placed `at auto` (a single 6-DOF Frame unknown) lying on a
 // grounded `base` plate and bearing against a grounded `idler` guide post — a
@@ -40,14 +42,12 @@
 // Simplifying either placement away makes the solve report a false conflict and
 // leave the roller unplaced.
 //
-// RADII TRAVEL AS TRAILING SCALAR OPERANDS. The surface-carried
-// `tangent(cyl: <HasAxis & HasRadius>, face: Plane)` form documented in
-// docs/design/geometric-relations.md §7 is sibling task #5588 — the kernel's
-// analytic-surface projection currently DISCARDS the radius (a cylinder face
-// projects to a bare `Axis`), so the radius cannot reach the solver off the
-// geometry. This task ships the trailing-scalar form instead:
-// `tangent(a, b, r)` / `tangent(a, b, r1, r2)`, reusing the same metric-operand
-// plumbing `distance`/`offset`/`angle` already run.
+// RADII TRAVEL AS TRAILING SCALAR OPERANDS here: `tangent(a, b, r)` /
+// `tangent(a, b, r1, r2)`. A bare `Axis` carries no radius, so the call names
+// it. On a `CylindricalFeature` operand this form is the explicit override, for
+// a radius the surface does not have, such as a gear's pitch circle or a rope's
+// centreline (docs/design/geometric-relations.md §7; the carried form was
+// introduced by #5588).
 //
 // SIGNED RADII select internal tangency: the centre-distance target is
 // `|r1 + r2|`, so two positive radii give external tangency (r1 + r2) and a
