@@ -2474,13 +2474,9 @@
                 _ => size_z,
             };
             assert_eq!(
-                stored,
-                reify_ir::Value::Scalar {
-                    si_value: 0.02,
-                    dimension: reify_core::DimensionVector::LENGTH,
-                },
-                "{slot}: the stored field must stay a LENGTH Scalar with a \
-                 byte-identical SI value"
+                stored.metres(),
+                0.02,
+                "{slot}: the stored `Length` must carry the byte-identical SI value"
             );
             assert!(
                 diagnostics.is_empty(),
@@ -2639,10 +2635,14 @@
     /// primitive.
     fn beta_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
         use reify_ir::GeometryOp as G;
+        // `Sphere.radius` is a typed `Length`; `Value::from` is the one
+        // Length -> Value bridge and yields the same LENGTH Scalar.
+        if let (G::Sphere { radius }, "radius") = (op, slot) {
+            return reify_ir::Value::from(*radius);
+        }
         let found = match (op, slot) {
             (G::Cylinder { radius, .. }, "radius") => Some(radius),
             (G::Cylinder { height, .. }, "height") => Some(height),
-            (G::Sphere { radius }, "radius") => Some(radius),
             (G::Tube { outer_r, .. }, "outer_r") => Some(outer_r),
             (G::Tube { inner_r, .. }, "inner_r") => Some(inner_r),
             (G::Tube { height, .. }, "height") => Some(height),

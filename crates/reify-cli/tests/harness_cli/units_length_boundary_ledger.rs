@@ -58,7 +58,6 @@ const CLOSURE_GUARD: &str =
     "crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs";
 const GEOMETRY_OPS: &str = "crates/reify-eval/src/geometry_ops/tests.rs";
 const OCCT_KERNEL: &str = "crates/reify-kernel-occt/tests/harness_occt_kernel/length_tripwire.rs";
-const FIDGET_KERNEL: &str = "crates/reify-kernel-fidget/src/kernel.rs";
 const GUI_ENGINE: &str = "gui/src-tauri/src/tests/engine_tests.rs";
 
 /// Every row of §6, bound. Populated from the map re-measured against this tree, not from
@@ -214,8 +213,9 @@ const SECTION_6_ROWS: &[BoundaryRow] = &[
         row: "13",
         scenario: "debug-build kernel receives a bare length for a gated field — the \
                    assertion fires naming op kind AND field name",
-        // Both shipped kernels carry the tripwire, so both are bound: a deletion on
-        // either side un-covers half of this row.
+        // Only the OCCT kernel still carries the tripwire. The Fidget kernel's only
+        // length fields, Box's and Sphere's, are typed `Length`, so it has no bare
+        // length left to detect and no tripwire tests to bind.
         discharged_by: &[
             Discharge {
                 file: OCCT_KERNEL,
@@ -225,34 +225,20 @@ const SECTION_6_ROWS: &[BoundaryRow] = &[
                 file: OCCT_KERNEL,
                 test_fn: "occt_armed_bare_length_panics_naming_the_field",
             },
-            Discharge {
-                file: FIDGET_KERNEL,
-                test_fn: "fidget_armed_bare_length_panics_naming_the_op_kind",
-            },
-            Discharge {
-                file: FIDGET_KERNEL,
-                test_fn: "fidget_armed_bare_length_panics_naming_the_field",
-            },
         ],
     },
     BoundaryRow {
         row: "14",
         scenario: "release-build same injection — the kernel reports naming op kind and \
                    field, behaviour otherwise unchanged",
-        // Both are `#[cfg(not(debug_assertions))]`, so neither EXECUTES in a debug run —
+        // It is `#[cfg(not(debug_assertions))]`, so it does not EXECUTE in a debug run —
         // only under the merge gate's `--profile both`. The binding below is a
         // source-text check and so holds in either profile, which is what keeps this row
-        // bound in the run where its tests cannot appear.
-        discharged_by: &[
-            Discharge {
-                file: OCCT_KERNEL,
-                test_fn: "occt_release_armed_bare_length_reports_without_panicking",
-            },
-            Discharge {
-                file: FIDGET_KERNEL,
-                test_fn: "fidget_release_armed_bare_length_reports_without_panicking",
-            },
-        ],
+        // bound in the run where its test cannot appear.
+        discharged_by: &[Discharge {
+            file: OCCT_KERNEL,
+            test_fn: "occt_release_armed_bare_length_reports_without_panicking",
+        }],
     },
     BoundaryRow {
         row: "15",
@@ -518,9 +504,8 @@ fn every_cited_file_resolves() {
 /// prose citation of it goes stale without any gate noticing. Here it reds.
 ///
 /// Definition alone is not enough, and the gap is not hypothetical: rows 13 and 14 cite
-/// `fn`s in the fidget kernel's `src/kernel.rs`, where a non-test `fn` is the norm, and in
-/// the OCCT kernel's `tests/harness_occt_kernel/length_tripwire.rs`, a test file that can
-/// hold helper `fn`s as easily. Dropping a `#[test]` in either, or adding an
+/// `fn`s in the OCCT kernel's `tests/harness_occt_kernel/length_tripwire.rs`, a test file
+/// that holds helper `fn`s beside its tests. Dropping a `#[test]` there, or adding an
 /// `#[ignore = "blocked on #NNNN"]`, un-covers the row at zero cost while leaving the
 /// identifier exactly where the ledger expects it. Both are rejected, and reported
 /// distinctly, because the fix differs.

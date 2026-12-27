@@ -1,5 +1,13 @@
 use super::*;
 use crate::geometry::{BRepKind, MeshContractMode, StepSchema};
+use crate::quantity::Length;
+
+/// A test-fixture `Length` of `m` metres. reify-ir cannot dev-depend on
+/// reify-test-support (`tests/dag_invariant.rs`), so this is the crate-local
+/// stand-in for `reify_test_support::quantities::metres`.
+fn metres(m: f64) -> Length {
+    Length::from_metres(m).expect("a finite test length")
+}
 
 #[test]
 fn geometry_kernel_query_many_default_forwards_to_query() {
@@ -265,7 +273,7 @@ fn geometry_kernel_execute_with_history_default_returns_none_history() {
 
     // Non-attributable op — expect None.
     let op = GeometryOp::Sphere {
-        radius: Value::Real(1.0),
+        radius: metres(1.0),
     };
     let (handle, history) = kernel
         .execute_with_history(&op)
@@ -335,7 +343,7 @@ fn geometry_kernel_execute_with_history_default_propagates_execute_error() {
 
     let mut kernel = AlwaysFailKernel;
     let op = GeometryOp::Sphere {
-        radius: Value::Real(1.0),
+        radius: metres(1.0),
     };
     let err = kernel
         .execute_with_history(&op)
@@ -473,7 +481,7 @@ impl GeometryKernel for HistoryOnlyKernel {
 fn execute_with_history_controlled_default_answers_as_execute_with_history() {
     let mut kernel = HistoryOnlyKernel;
     let op = GeometryOp::Sphere {
-        radius: Value::Real(1.0),
+        radius: metres(1.0),
     };
 
     let (handle, history) = kernel
@@ -489,7 +497,7 @@ fn execute_with_history_controlled_default_answers_as_execute_with_history() {
 fn execute_with_history_controlled_default_does_not_itself_refuse_a_cancelled_control() {
     let mut kernel = HistoryOnlyKernel;
     let op = GeometryOp::Sphere {
-        radius: Value::Real(1.0),
+        radius: metres(1.0),
     };
     let cancelled = crate::OpControl::new();
     cancelled.cancel.cancel();

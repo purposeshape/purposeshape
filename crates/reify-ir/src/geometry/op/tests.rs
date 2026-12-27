@@ -1,5 +1,12 @@
 use super::*;
 
+/// A test-fixture `Length` of `m` metres. reify-ir cannot dev-depend on
+/// reify-test-support (`tests/dag_invariant.rs`), so this is the crate-local
+/// stand-in for `reify_test_support::quantities::metres`.
+fn metres(m: f64) -> Length {
+    Length::from_metres(m).expect("a finite test length")
+}
+
 #[test]
 fn geometry_op_revolve_variant_exists() {
     let op = GeometryOp::Revolve {
@@ -375,9 +382,9 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "Box",
             GeometryOp::Box {
-                size_x: Value::Real(1.0),
-                size_y: Value::Real(1.0),
-                size_z: Value::Real(1.0),
+                size_x: metres(1.0),
+                size_y: metres(1.0),
+                size_z: metres(1.0),
             },
         ),
         (
@@ -390,7 +397,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "Sphere",
             GeometryOp::Sphere {
-                radius: Value::Real(1.0),
+                radius: metres(1.0),
             },
         ),
         (
