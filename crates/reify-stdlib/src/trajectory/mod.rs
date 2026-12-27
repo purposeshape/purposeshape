@@ -17,6 +17,9 @@ pub mod impulse_shaper;
 pub(crate) mod input_shape;
 mod marshal;
 mod sampling;
+// `pub(crate)` so the crate-root re-export of `Shaper` / `ShaperError` in
+// `lib.rs` can name the `shaper` path segment.
+pub(crate) mod shaper;
 mod simulate;
 mod spline;
 #[cfg(test)]

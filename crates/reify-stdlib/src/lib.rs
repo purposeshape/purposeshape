@@ -215,6 +215,9 @@ pub use trajectory::impulse_shaper;
 pub use trajectory::input_shape::{
     build_train_for_shaper, input_shape_value, shaper_damping_ratio,
 };
+/// Public re-export of the typed `Shaper` parser and its error, which
+/// [`build_train_for_shaper`] and [`shaper_damping_ratio`] return.
+pub use trajectory::shaper::{Shaper, ShaperError};
 /// Public re-export of the trajectory ComputeNode trampolines' pure content-hash
 /// cache keys (task π). `reify-eval/src/trajectory_ops.rs` keys its warm-state
 /// result cache on [`SimulateTrajectoryCacheKey`] (`simulate_trajectory`) and

@@ -94,7 +94,11 @@ fn assert_points_close(actual: &[(f64, f64)], expected: &[(f64, f64)], label: &s
 #[test]
 fn zv_train_is_in_rad_per_sec() {
     let train = impulse(&zv_shaper(10.0, 0.0)).train();
-    assert_points_close(&train.points(), &[(0.0, 0.5), (0.05, 0.5)], "ZV(10 Hz, ζ=0)");
+    assert_points_close(
+        &train.points(),
+        &[(0.0, 0.5), (0.05, 0.5)],
+        "ZV(10 Hz, ζ=0)",
+    );
 }
 
 /// ZVD and EI read `damping_ratio`, and EI `vibration_tolerance`: the ζ = 0

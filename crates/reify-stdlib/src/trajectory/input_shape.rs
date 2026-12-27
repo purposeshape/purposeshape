@@ -8,20 +8,16 @@
 //! `.ri` body reaches (through `input_shape_apply`), which is what an engine
 //! with no compute trampolines runs.
 //!
-//! [`build_train_for_shaper`] is the marshalling boundary from an impulse
-//! `Shaper` `Value` to its [`super::impulse_shaper::ImpulseTrain`], where the
-//! Hz→rad/s conversion (`ω_n = 2π·f`) happens: the `impulse_shaper` math is
-//! entirely in angular frequency. `reify-eval/src/trajectory_ops.rs` reuses it
-//! for the band-sweep robustness metric.
+//! The shaper is parsed by [`super::shaper`]. [`build_train_for_shaper`] and
+//! [`shaper_damping_ratio`] expose what that parser reads to
+//! `reify-eval/src/trajectory_ops.rs`'s band-sweep robustness metric.
 
-use std::f64::consts::PI;
 use std::ops::RangeInclusive;
 
 use reify_core::DimensionVector;
 use reify_ir::arg_acceptance::{
-    ArgSpec, FieldAcceptance, FieldRejection, acceleration_spec, accept_field,
-    angular_acceleration_spec, angular_velocity_spec, dimensionless_spec, force_spec,
-    frequency_spec, read_field, read_field_or_bare, torque_spec, velocity_spec,
+    ArgSpec, FieldRejection, acceleration_spec, angular_acceleration_spec, angular_velocity_spec,
+    dimensionless_spec, force_spec, read_field, read_field_or_bare, torque_spec, velocity_spec,
 };
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{PersistentMap, StructureInstanceData, Value};
@@ -32,158 +28,28 @@ use super::marshal::{
     read_real_list, value_to_mechanism_model, value_to_modal_model, value_to_multijoint_spline,
     waypoint_times,
 };
+use super::shaper::{Shaper, ShaperError};
 use super::tots::{
     JointWaypoints, SqpConfig, TotsKind, TotsModel, TotsOutcome, TotsParams, solve_tots, tots_kind,
 };
 
-/// The design damping ratio ζ of a `Shaper` `Value` — its `damping_ratio` field,
-/// a dimensionless ratio. `Err` names a present `damping_ratio` that is not a
-/// ratio.
+/// The impulse train of a `Shaper` `Value`: [`Shaper::from_value`], then its
+/// [`train`](super::shaper::ImpulseShaper::train).
 ///
-/// A declared default applies only to an ABSENT field (reify-ir's
-/// `FieldAcceptance` contract: `Absent` falls back to a declared default,
-/// `Undefined` degrades). Only `ZVShaper` declares one — `damping_ratio : Real
-/// = 0.0` in `trajectory.ri` — so its absent field reads 0. Every other case
-/// with no ratio to read is `Ok(None)`: an unresolved (`Undef`) field on any
-/// type, an absent field on a type that requires it (`ZVDShaper`, `EIShaper`),
-/// a type that declares no ζ (`CascadedShaper`), and a non-`StructureInstance`.
-///
-/// This is the **single source of truth** for a shaper's ζ. `build_train_for_shaper`
-/// constructs each impulse train with it, and `reify-eval`'s band-sweep robustness
-/// metric (`worst_case_residual_fraction`) evaluates the residual with the same
-/// value (via the `reify_stdlib::shaper_damping_ratio` re-export) — so the train is
-/// always swept at the very ζ it was built from, and the reading contract cannot
-/// drift between the two call sites.
-pub fn shaper_damping_ratio(shaper: &Value) -> Result<Option<f64>, FieldRejection> {
-    let Value::StructureInstance(data) = shaper else {
-        return Ok(None);
-    };
-    let spec = dimensionless_spec();
-    if matches!(
-        accept_field(data, "damping_ratio", &spec),
-        FieldAcceptance::Absent
-    ) {
-        return Ok(match data.type_name.as_str() {
-            "ZVShaper" => Some(0.0),
-            _ => None,
-        });
-    }
-    read_field(data, "damping_ratio", &spec)
+/// `reify-eval`'s band-sweep robustness metric
+/// (`worst_case_residual_fraction`) evaluates this train at the ζ
+/// [`shaper_damping_ratio`] reads. Both come from the one parser, so the train
+/// is always swept at the very ζ it was built from.
+pub fn build_train_for_shaper(shaper: &Value) -> Result<Option<ImpulseTrain>, ShaperError> {
+    let Shaper::Impulse(shaper) = Shaper::from_value(shaper)?;
+    Ok(Some(shaper.train()))
 }
 
-/// `ω_n = 2π·f` (rad/s) of an impulse shaper's `target_frequency` `f`, a
-/// FREQUENCY in Hz. `Ok(None)` when the field is absent or unresolved: every
-/// impulse shaper declares it required, so there is no default to read.
-///
-/// This is a **D4 rad/cycle crossing**: 2π rad·cycle⁻¹ is its own crossing
-/// class in the angle-dimension doctrine, distinct from the η = 1 rad
-/// SI-coherence identity. The typed layer forces the distinction (FREQUENCY ≠
-/// ANGULAR_VELOCITY as `DimensionVector`s) and `frequency_spec` refuses the
-/// other one here, so the `f64` returned is the only place the type
-/// distinction is dropped. The inverse crossing is
-/// `modal::free_vibration::eigenvalue_to_frequency_hz`. See
-/// `docs/prds/v0_6/angle-dimension-completion.md` D4 (#6184).
-fn natural_frequency_rad_s(data: &StructureInstanceData) -> Result<Option<f64>, FieldRejection> {
-    Ok(read_field(data, "target_frequency", &frequency_spec())?.map(|hz| 2.0 * PI * hz))
-}
-
-/// The `(ω_n, ζ)` design pair every impulse shaper (ZV, ZVD, EI) is built
-/// from: [`natural_frequency_rad_s`] and [`shaper_damping_ratio`].
-///
-/// Reads BOTH fields before checking that either is present, so a refusal of
-/// `damping_ratio` outranks an unresolved `target_frequency`. This is the one
-/// place [`build_train_for_shaper`]'s read-all-then-check-presence policy is
-/// applied to the pair; `Ok(None)` when either is absent or unresolved.
-fn impulse_design(
-    shaper: &Value,
-    data: &StructureInstanceData,
-) -> Result<Option<(f64, f64)>, FieldRejection> {
-    let omega = natural_frequency_rad_s(data)?;
-    let zeta = shaper_damping_ratio(shaper)?;
-    Ok(omega.zip(zeta))
-}
-
-/// Build the [`ImpulseTrain`] for a `Shaper` `Value::StructureInstance`.
-///
-/// Dispatches on the structure `type_name` (the eval path has no
-/// `StructureRegistry`, so the nominal tag is read directly):
-///
-/// - `ZVShaper`  → [`ImpulseTrain::zv`]`(2π·f, ζ)` — ζ reads 0 (ZVShaper's
-///   declared `.ri` default) when the `damping_ratio` field is absent, but an
-///   unresolved one builds no train.
-/// - `ZVDShaper` → [`ImpulseTrain::zvd`]`(2π·f, ζ)`.
-/// - `EIShaper`  → [`ImpulseTrain::ei`]`(2π·f, ζ, v_tol)`.
-/// - `CascadedShaper` → recurse over the `shapers` `List<Shaper>`, build each
-///   child train and fold via [`ImpulseTrain::cascade`]. **Every child must
-///   resolve**: a single unrecognised child fails the whole cascade
-///   (`Ok(None)`, surfacing as `Value::Undef`) rather than being silently
-///   dropped — silently weakening a requested shaper would be a robustness
-///   hazard on a safety-relevant signal. An empty / missing list is the
-///   identity unit-impulse train (a no-op shaping, per `CascadedShaper.ri`).
-///
-/// Every field is read in its declared dimension ([`natural_frequency_rad_s`]
-/// for `target_frequency`, a dimensionless ratio for `damping_ratio` and
-/// `vibration_tolerance`), and a present one its dimension refuses is the
-/// `Err` — a child's refusal included. A required field that is absent or
-/// unresolved builds no train (`Ok(None)`); ZVShaper's absent `damping_ratio`
-/// reads its declared 0 ([`shaper_damping_ratio`]). Every field of an arm is
-/// read before presence is checked, so a refusal outranks an unresolved
-/// sibling: the loud fault wins.
-///
-/// Returns `Ok(None)` for a non-`StructureInstance` argument, an
-/// unrecognised `type_name`, or a required field absent or unresolved. `pub`
-/// (re-exported at the crate root as `reify_stdlib::build_train_for_shaper`)
-/// so `reify-eval/src/trajectory_ops.rs` can reach it across the crate
-/// boundary.
-pub fn build_train_for_shaper(shaper: &Value) -> Result<Option<ImpulseTrain>, FieldRejection> {
-    let Value::StructureInstance(data) = shaper else {
-        return Ok(None);
-    };
-
-    let train = match data.type_name.as_str() {
-        "ZVShaper" => {
-            let Some((omega, zeta)) = impulse_design(shaper, data)? else {
-                return Ok(None);
-            };
-            ImpulseTrain::zv(omega, zeta)
-        }
-        "ZVDShaper" => {
-            let Some((omega, zeta)) = impulse_design(shaper, data)? else {
-                return Ok(None);
-            };
-            ImpulseTrain::zvd(omega, zeta)
-        }
-        "EIShaper" => {
-            // The pair and the third field are all read before presence is
-            // checked, as `impulse_design` does within the pair.
-            let design = impulse_design(shaper, data)?;
-            let v_tol = read_field(data, "vibration_tolerance", &dimensionless_spec())?;
-            let (Some((omega, zeta)), Some(v_tol)) = (design, v_tol) else {
-                return Ok(None);
-            };
-            ImpulseTrain::ei(omega, zeta, v_tol)
-        }
-        "CascadedShaper" => {
-            let trains = match data.fields.get("shapers") {
-                Some(Value::List(items)) => {
-                    // Build EVERY child before checking that each resolved, so
-                    // a refused child outranks an unresolved sibling.
-                    let children = items
-                        .iter()
-                        .map(build_train_for_shaper)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let Some(trains) = children.into_iter().collect::<Option<Vec<_>>>() else {
-                        return Ok(None);
-                    };
-                    trains
-                }
-                _ => Vec::new(),
-            };
-            ImpulseTrain::cascade(&trains)
-        }
-        _ => return Ok(None),
-    };
-    Ok(Some(train))
+/// The design damping ratio ζ of a `Shaper` `Value`, or `Ok(None)` for a
+/// `CascadedShaper`, which has no ζ of its own.
+pub fn shaper_damping_ratio(shaper: &Value) -> Result<Option<f64>, ShaperError> {
+    let Shaper::Impulse(shaper) = Shaper::from_value(shaper)?;
+    Ok(shaper.damping_ratio())
 }
 
 /// The dimension each TOTS limit is declared in, for one joint kind.
@@ -319,9 +185,9 @@ const MAX_SHAPED_SAMPLES: usize = 1024;
 /// Both arms keep the input's time origin: the shaped profile's first waypoint
 /// sits at the input's first waypoint time.
 ///
-/// **Impulse arm** (ZV / ZVD / EI / Cascaded): resolve the shaper to an
-/// [`ImpulseTrain`](super::impulse_shaper::ImpulseTrain)
-/// ([`build_train_for_shaper`]), marshal the profile command to a
+/// **Impulse arm** (ZV / ZVD / EI / Cascaded): build the shaper's
+/// [`ImpulseTrain`](super::impulse_shaper::ImpulseTrain), marshal the profile
+/// command to a
 /// [`MultiJointSpline`](super::spline::MultiJointSpline)
 /// ([`value_to_multijoint_spline`]), then resample the
 /// convolved command `f_shaped(t) = Σ Aᵢ·command(t − tᵢ)` ([`convolve_at`]) on a
@@ -329,13 +195,10 @@ const MAX_SHAPED_SAMPLES: usize = 1024;
 /// input's own time axis.
 /// The result is a fresh `PiecewisePolynomialProfile` whose `waypoints` carry the
 /// shaped command while **every other field** (`mechanism` / `boundary` /
-/// `spline_kind`) is preserved verbatim — real shaping changes ONLY the
-/// waypoints, so the landed echo-era assertions (which check those three fields
-/// are preserved) still hold.
+/// `spline_kind`) is preserved verbatim.
 ///
 /// **TOTS FAMILY arm** (`TOTSShaper` / `RevoluteTOTSShaper`, one per joint
 /// kind — decided by `tots::tots_kind`, the single source of truth):
-/// dispatched FIRST (the impulse path cannot resolve a TOTS-family shaper).
 /// Marshal the profile's waypoints into a per-joint point-to-point spec
 /// ([`JointWaypoints`] — `start` / `interior…` / `end`), the shaper's
 /// `velocity_limit` / `acceleration_limit` and each joint's `actuator_limits`
@@ -353,18 +216,18 @@ const MAX_SHAPED_SAMPLES: usize = 1024;
 /// `Undef`; `Converged` / `NonConvergence` (best-feasible iterate) ⇒ the re-timed
 /// `Profile`.
 ///
-/// `Err` is a [`TrajectoryInputFault`]: the first present field (on the
-/// shaper, an actuator limit, or a waypoint's `t`) its declared dimension
-/// refuses, a TOTS-arm profile joint no actuator limit covers, or a TOTS-arm
+/// `Err` is a [`TrajectoryInputFault`]: a present field (on the shaper, an
+/// actuator limit, or a waypoint's `t`) its declared dimension refuses, a
+/// malformed shaper (a declared field missing, a structure that is not a
+/// shaper), a TOTS-arm profile joint no actuator limit covers, or a TOTS-arm
 /// shaper mode whose joint participation does not have one entry per
 /// mechanism DOF (a per-node `modal_analysis` shape, or an unreadable one).
 /// As in `trampoline::simulate_trajectory_value`, the TOTS arm checks the participation
 /// before it reads the profile's waypoints, so a degenerate profile with an
 /// incompatible modal is refused too, never mapped to `Undef`.
 /// Returns [`Value::Undef`]
-/// for: a non-`StructureInstance` profile or shaper; an unrecognised shaper
-/// with no resolvable train (not in {ZV, ZVD, EI, Cascaded} and not a
-/// TOTS-family shaper, per `tots::tots_kind`); an impulse-arm profile that
+/// for: a non-`StructureInstance` profile or shaper; an impulse shaper with an
+/// unresolved (`Undef`) field; an impulse-arm profile that
 /// does not marshal to a spline, or a TOTS-arm profile with `< 2` /
 /// inconsistent waypoints; or a TOTS-family shaper whose problem is
 /// `ConstraintInfeasible`.
@@ -384,9 +247,7 @@ pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, Traje
     };
 
     // ── TOTS FAMILY arm — dispatch BEFORE the impulse-train path ────────────
-    // build_train_for_shaper returns None for every TOTS-family shaper (it
-    // only knows ZV/ZVD/EI/Cascaded), so the heavy time-optimal SQP solve must
-    // be reached here first. Real command re-timing (κ → π), not an echo:
+    // Real command re-timing (κ → π):
     // infeasible ⇒ Undef, Converged / NonConvergence ⇒ the re-timed Profile.
     //
     // The family has two members, one per joint kind (`TOTSShaper` /
@@ -396,12 +257,14 @@ pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, Traje
         return input_shape_tots(profile_data, shaper, kind);
     }
 
-    // Resolve the shaper to its impulse train. `build_train_for_shaper` returns
-    // Ok(None) for an unrecognised shaper AND for every TOTS-family shaper
-    // (whose arm is above) — either ⇒ Undef here.
-    let Some(train) = build_train_for_shaper(shaper)? else {
-        return Ok(Value::Undef);
+    let shaper = match Shaper::from_value(shaper) {
+        Ok(shaper) => shaper,
+        Err(ShaperError::Unresolved { .. }) => return Ok(Value::Undef),
+        Err(ShaperError::Rejected(rejection)) => return Err(rejection.into()),
+        Err(error) => return Err(TrajectoryInputFault::Malformed(error)),
     };
+    let Shaper::Impulse(shaper) = shaper;
+    let train = shaper.train();
     // Marshal the profile command; an unmarshallable profile cannot be shaped.
     let Some(spline) = value_to_multijoint_spline(profile)? else {
         return Ok(Value::Undef);

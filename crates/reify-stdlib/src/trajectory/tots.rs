@@ -199,6 +199,7 @@ mod shaper_family_guard {
             ),
             ("damping_ratio", Value::Real(0.0)),
             ("vibration_tolerance", Value::Real(0.05)),
+            ("shapers", Value::List(Vec::new())),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
