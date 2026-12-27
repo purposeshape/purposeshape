@@ -24,16 +24,26 @@ that would also build a same-named target that is no program, and a
 required-features target whose package another member enables features on
 (feature unification the table cannot see).
 
+It also holds the A8.4 programs document (task 12928): ProgramsDocument, the
+records it is made of, the per-pass selection hash and selection facts, and
+the inputs every program is built from. scripts/describe-test-programs.py
+writes a pass's begin and open documents from them; their rules are in
+docs/prds/v0_6/skip-unchanged-tests.md, "The programs of a verify".
+
 It holds frozen records and pure functions over a decoded `cargo metadata`
-dict, and imports nothing from the planner modules: plan.py and the two
-scripts that run the naming and build steps (scripts/name-test-programs.py,
-scripts/build-test-programs.py) import it. Importing it has no side effect.
+dict, and imports nothing from the planner modules: plan.py and the
+scripts that run the naming, build and describe steps
+(scripts/name-test-programs.py, scripts/build-test-programs.py,
+scripts/describe-test-programs.py) import it. Importing it has no side effect.
 """
 
 import enum
-from collections.abc import Iterable, Mapping, Sequence
+import hashlib
+import json
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import ClassVar
 
 from . import atomicfile
@@ -86,6 +96,16 @@ class PassFiles:
     def tests(self) -> str:
         """The listing's JSON: the tests the run's filter selects."""
         return f"{self.directory}/tests.json"
+
+    @property
+    def begin_document(self) -> str:
+        """The A8.4 programs document for `begin`: each program's name, selection and facts, and the launch."""
+        return f"{self.directory}/begin.json"
+
+    @property
+    def open_document(self) -> str:
+        """The A8.4 programs document for `open`: the begin document plus what the build made of each program."""
+        return f"{self.directory}/open.json"
 
 
 class ProgramKind(enum.Enum):
@@ -337,6 +357,275 @@ def read_programs(path: Path) -> tuple[Program, ...]:
         seen.add(program.binary_id)
         found.append(program)
     return tuple(found)
+
+
+# --- the A8.4 programs document (df.verify-programs/1) -------------------------------------------
+
+PROGRAMS_SCHEMA = "df.verify-programs/1"
+RUST_CLASS = "rust"
+PACKAGES_FACT = "packages"
+
+FIXED_BUILD_INPUTS = ("Cargo.lock", "Cargo.toml", "crates/reify-build-utils/native-deps.toml", "rust-toolchain.toml")
+"""Files every program is built from, whatever its dep-info names (with every member's Cargo.toml)."""
+FIXED_BUILD_INPUT_DIRS = (".cargo",)
+"""Directories every program is built from; the files under each are inputs too."""
+
+FILTER_KEYS = frozenset({"filter", "default-filter"})
+
+
+def _text_map(record: str, field: str, value: Mapping) -> MappingProxyType:
+    """A read-only copy of `value`, a map of non-empty str to str; a ValueError naming record and field otherwise."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{record}: {field} {value!r} is not a map")
+    for key, item in value.items():
+        if not isinstance(key, str) or not key or not isinstance(item, str):
+            raise ValueError(f"{record}: {field} entry {key!r}: {item!r} is not a non-empty name and a string")
+    return MappingProxyType(dict(value))
+
+
+def _texts(record: str, field: str, value: Iterable, *, ordered: bool) -> tuple[str, ...]:
+    """`value` as a tuple of non-empty, distinct strings (sorted, when `ordered`); a ValueError naming it otherwise."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise ValueError(f"{record}: {field} {value!r} is not a list of strings")
+    texts = tuple(value)
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            raise ValueError(f"{record}: {field} holds {text!r}, not a non-empty string")
+    if len(set(texts)) != len(texts):
+        duplicate = next(text for text in texts if texts.count(text) > 1)
+        raise ValueError(f"{record}: {field} names {duplicate!r} twice")
+    if ordered and list(texts) != sorted(texts):
+        raise ValueError(f"{record}: {field} {list(texts)!r} is not sorted")
+    return texts
+
+
+@dataclass(frozen=True)
+class Launch:
+    """A8.4 launch: the files read by content and the facts that decide how a pass's tests are started."""
+
+    files: tuple[str, ...]
+    facts: Mapping[str, str]
+
+    def __post_init__(self):
+        object.__setattr__(self, "files", _texts("Launch", "files", self.files, ordered=False))
+        object.__setattr__(self, "facts", _text_map("Launch", "facts", self.facts))
+
+    def to_json(self) -> dict:
+        return {"files": list(self.files), "facts": dict(self.facts)}
+
+
+@dataclass(frozen=True)
+class BuildInputs:
+    """What one build of a program was made from: files by content, directories by the names under them,
+    and variables (None: unset). Paths are repo-relative, or absolute outside the checkout."""
+
+    inputs: tuple[str, ...]
+    input_dirs: tuple[str, ...]
+    input_env: Mapping[str, str | None]
+
+    def __post_init__(self):
+        object.__setattr__(self, "inputs", _texts("BuildInputs", "inputs", self.inputs, ordered=True))
+        object.__setattr__(self, "input_dirs", _texts("BuildInputs", "input_dirs", self.input_dirs, ordered=True))
+        if not isinstance(self.input_env, Mapping):
+            raise ValueError(f"BuildInputs: input_env {self.input_env!r} is not a map")
+        for key, value in self.input_env.items():
+            if not isinstance(key, str) or not key or "=" in key or "\0" in key:
+                raise ValueError(f"BuildInputs: input_env name {key!r} is not a variable name")
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"BuildInputs: input_env {key!r} is {value!r}, neither a string nor None")
+        object.__setattr__(self, "input_env", MappingProxyType(dict(self.input_env)))
+
+    def to_json(self) -> dict:
+        return {"inputs": list(self.inputs), "input_dirs": list(self.input_dirs), "input_env": dict(self.input_env)}
+
+
+@dataclass(frozen=True)
+class Built:
+    """What `open` is told of a built program: its repo-relative path, its tests, and its inputs when read."""
+
+    path: str
+    tests: tuple[str, ...]
+    inputs: BuildInputs | None
+
+    def __post_init__(self):
+        if not isinstance(self.path, str) or not self.path or self.path.startswith("/"):
+            raise ValueError(f"Built: path {self.path!r} is not a non-empty repo-relative path")
+        object.__setattr__(self, "tests", _texts("Built", "tests", self.tests, ordered=False))
+        if self.inputs is not None and not isinstance(self.inputs, BuildInputs):
+            raise ValueError(f"Built: inputs {self.inputs!r} is no BuildInputs")
+
+
+@dataclass(frozen=True)
+class ProgramEntry:
+    """One program of a pass, named `<binary id>@<pass>`, with its selection and facts (and, for open, Built)."""
+
+    program: Program
+    pass_name: PassName
+    selection: str
+    facts: Mapping[str, str]
+    built: Built | None = None
+
+    def __post_init__(self):
+        if "$" in self.name:
+            raise ValueError(f"ProgramEntry: name {self.name!r} holds a '$', which A8.4 names refuse")
+        if not isinstance(self.selection, str) or not self.selection:
+            raise ValueError(f"ProgramEntry {self.name!r}: selection {self.selection!r} is empty")
+        object.__setattr__(self, "facts", _text_map(f"ProgramEntry {self.name!r}", "facts", self.facts))
+        if PACKAGES_FACT not in self.facts:
+            raise ValueError(f"ProgramEntry {self.name!r}: facts {dict(self.facts)!r} have no {PACKAGES_FACT!r}")
+        if self.built is not None and not isinstance(self.built, Built):
+            raise ValueError(f"ProgramEntry {self.name!r}: built {self.built!r} is no Built")
+
+    @property
+    def name(self) -> str:
+        return f"{self.program.binary_id}@{self.pass_name.value}"
+
+    def to_json(self) -> dict:
+        wire = {"program": self.name, "selection": self.selection, "facts": dict(self.facts)}
+        if self.built is not None:
+            wire["path"] = self.built.path
+            wire["tests"] = list(self.built.tests)
+            if self.built.inputs is not None:
+                wire.update(self.built.inputs.to_json())
+        return wire
+
+
+_DOCUMENT_KEYS = frozenset({"schema", "class", "launch", "programs"})
+_LAUNCH_KEYS = frozenset({"files", "facts"})
+_ENTRY_KEYS = frozenset({"program", "selection", "facts"})
+_BUILT_KEYS = frozenset({"path", "tests"})
+_INPUT_KEYS = frozenset({"inputs", "input_dirs", "input_env"})
+
+
+def _require_keys(where: str, wire: object, required: frozenset[str], optional: frozenset[str] = frozenset()) -> Mapping:
+    if not isinstance(wire, Mapping):
+        raise ValueError(f"ProgramsDocument.from_json: {where} {wire!r} is not an object")
+    unknown = sorted(set(wire) - required - optional)
+    if unknown:
+        raise ValueError(f"ProgramsDocument.from_json: {where}.{unknown[0]} is unknown")
+    missing = sorted(required - set(wire))
+    if missing:
+        raise ValueError(f"ProgramsDocument.from_json: {where}.{missing[0]} is missing")
+    return wire
+
+
+@dataclass(frozen=True)
+class ProgramsDocument:
+    """A8.4's df.verify-programs/1 document of one pass: for begin (no entry built) or open (every entry built)."""
+
+    launch: Launch
+    programs: tuple[ProgramEntry, ...]
+
+    def __post_init__(self):
+        if not isinstance(self.launch, Launch):
+            raise ValueError(f"ProgramsDocument: launch {self.launch!r} is no Launch")
+        object.__setattr__(self, "programs", tuple(self.programs))
+        names: set[str] = set()
+        for entry in self.programs:
+            if entry.name in names:
+                raise ValueError(f"ProgramsDocument: programs name {entry.name!r} twice")
+            names.add(entry.name)
+        if len({entry.built is None for entry in self.programs}) > 1:
+            raise ValueError("ProgramsDocument: programs mix built and unbuilt entries; a document is begin or open")
+
+    def to_json(self) -> dict:
+        return {
+            "schema": PROGRAMS_SCHEMA,
+            "class": RUST_CLASS,
+            "launch": self.launch.to_json(),
+            "programs": [entry.to_json() for entry in self.programs],
+        }
+
+    @classmethod
+    def from_json(cls, wire: object) -> "ProgramsDocument":
+        """The document `wire` (decoded JSON) holds; a ValueError naming the field for anything it does not know."""
+        top = _require_keys("document", wire, _DOCUMENT_KEYS)
+        if top["schema"] != PROGRAMS_SCHEMA:
+            raise ValueError(f"ProgramsDocument.from_json: schema {top['schema']!r} is not {PROGRAMS_SCHEMA!r}")
+        if top["class"] != RUST_CLASS:
+            raise ValueError(f"ProgramsDocument.from_json: class {top['class']!r} is not {RUST_CLASS!r}")
+        launch = _require_keys("launch", top["launch"], _LAUNCH_KEYS)
+        if not isinstance(top["programs"], list):
+            raise ValueError(f"ProgramsDocument.from_json: programs {top['programs']!r} is not a list")
+        return cls(
+            launch=Launch(files=launch["files"], facts=launch["facts"]),
+            programs=tuple(_entry_from_json(f"programs[{index}]", raw) for index, raw in enumerate(top["programs"])),
+        )
+
+
+def _entry_from_json(where: str, raw: object) -> ProgramEntry:
+    present = set(raw) if isinstance(raw, Mapping) else set()
+    required = _ENTRY_KEYS
+    if present & (_BUILT_KEYS | _INPUT_KEYS):
+        required |= _BUILT_KEYS
+    if present & _INPUT_KEYS:
+        required |= _INPUT_KEYS
+    fields = _require_keys(where, raw, required)
+    name = fields["program"]
+    if not isinstance(name, str):
+        raise ValueError(f"ProgramsDocument.from_json: {where}.program {name!r} is not a string")
+    binary_id, at, pass_value = name.rpartition("@")
+    try:
+        if not at:
+            raise ValueError("has no '@<pass>'")
+        program, pass_name = Program.parse(binary_id), PassName(pass_value)
+    except ValueError as error:
+        raise ValueError(f"ProgramsDocument.from_json: {where}.program {name!r}: {error}") from None
+    built = None
+    if "path" in fields:
+        inputs = None
+        if "inputs" in fields:
+            inputs = BuildInputs(fields["inputs"], fields["input_dirs"], fields["input_env"])
+        built = Built(path=fields["path"], tests=fields["tests"], inputs=inputs)
+    return ProgramEntry(program, pass_name, fields["selection"], fields["facts"], built)
+
+
+def write_document(path: Path, document: ProgramsDocument) -> None:
+    """Write `document` at `path` whole as sorted-key JSON and a newline, making its directory first."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomicfile.write_text(path, json.dumps(document.to_json(), sort_keys=True, indent=1) + "\n")
+
+
+def selection_hash(heavy_term: str | None, run_ignored: bool, config_filters: Iterable[tuple[str, str]]) -> str:
+    """A8.4 Selection: sha256 over canonical JSON of the heavy term, the run-ignored choice and the config's filters.
+
+    Package terms and retry ids never enter it: they choose among a pass's
+    programs, they do not change what a program's tests are.
+    """
+    canonical = json.dumps(
+        {"heavy": heavy_term, "run_ignored": bool(run_ignored), "filters": [[key, text] for key, text in config_filters]},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def config_filters(decoded: Mapping) -> tuple[tuple[str, str], ...]:
+    """Every string under a `filter` or `default-filter` key of a decoded nextest config, with its dotted key path."""
+    return tuple(_filter_strings(decoded, ""))
+
+
+def _filter_strings(value: object, key: str) -> Iterator[tuple[str, str]]:
+    if isinstance(value, Mapping):
+        for name, child in value.items():
+            path = f"{key}.{name}" if key else name
+            if name in FILTER_KEYS and isinstance(child, str):
+                yield path, child
+            else:
+                yield from _filter_strings(child, path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _filter_strings(child, f"{key}[{index}]")
+
+
+def selection_facts(selection: Selection) -> dict[str, str]:
+    """The facts a pass's cargo selection decides: profile, packages ('workspace' or the -p list) and features."""
+    return {
+        "profile": "release" if selection.release else "debug",
+        PACKAGES_FACT: "workspace" if selection.packages is None else ",".join(selection.packages),
+        "features": ",".join(selection.features),
+    }
 
 
 def _members(metadata: Mapping) -> dict[str, Mapping]:
