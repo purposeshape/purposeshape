@@ -400,4 +400,6 @@ manifest-reader-py | run-all-classification[.]manifest | tests/infra/*.py | 0 | 
 # raw-quantity-ctor: in reify-eval a Length/Angle is minted only by
 # Length::accept / Angle::accept (kernel-interface θ₁ #8980); the production SI
 # sources (engine posing, decode_plane, AffineMap decode) are θ₄'s to admit.
-raw-quantity-ctor | ^[^/]*(Length::from_metres|Angle::from_radians)[(] | crates/reify-eval/src/**/*.rs | 0 | θ₄ #8983
+# The optional group is an identifier boundary, so PrecisionLength::from_metres(
+# does not count.
+raw-quantity-ctor | ^([^/]*[^/A-Za-z0-9_])?(Length::from_metres|Angle::from_radians)[(] | crates/reify-eval/src/**/*.rs | 0 | θ₄ #8983
