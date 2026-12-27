@@ -61,7 +61,7 @@ use reify_ir::{
     DeterminacyState, Freshness, PersistentMap, StructureInstanceData, StructureTypeId, Value,
 };
 use reify_stdlib::impulse_shaper::ImpulseTrain;
-use reify_stdlib::{build_train_for_shaper, shaper_damping_ratio};
+use reify_stdlib::{ShaperError, build_train_for_shaper, shaper_damping_ratio};
 use reify_test_support::make_simple_engine;
 
 // ── Value fixture helpers ─────────────────────────────────────────────────────
@@ -715,23 +715,29 @@ fn impulse_shapers_refuse_an_angular_velocity_target_frequency() {
 }
 
 /// (b) The floor: a 50 Hz `ZVShaper` builds exactly `ImpulseTrain::zv(2π·50,
-/// 0)`, bit for bit, and an absent `damping_ratio` still reads its declared 0.
+/// 0)`, bit for bit. Without its `damping_ratio` it builds nothing: the 0.0
+/// default is the `.ri` constructor's, never the reader's.
 #[test]
 fn a_50_hz_zv_shaper_builds_exactly_the_2pi_50_train() {
-    let expected = ImpulseTrain::zv(2.0 * PI * 50.0, 0.0).points();
-    let absent_damping = without_field(zv_shaper(50.0, 0.0), "damping_ratio");
-    for (what, shaper) in [
-        ("damping_ratio: 0", zv_shaper(50.0, 0.0)),
-        ("damping_ratio absent", absent_damping.clone()),
-    ] {
-        let train = build_train_for_shaper(&shaper)
-            .unwrap_or_else(|rejection| {
-                panic!("{what}: a 50 Hz ZVShaper is accepted, got {rejection}")
-            })
-            .unwrap_or_else(|| panic!("{what}: ZVShaper is a recognised shaper"));
-        assert_eq!(train.points(), expected, "{what}");
-    }
-    assert_eq!(shaper_damping_ratio(&absent_damping), Ok(Some(0.0)));
+    let shaper = zv_shaper(50.0, 0.0);
+    let train = build_train_for_shaper(&shaper)
+        .expect("a complete ZVShaper is accepted")
+        .expect("an impulse shaper has a train");
+    assert_eq!(
+        train.points(),
+        ImpulseTrain::zv(2.0 * PI * 50.0, 0.0).points()
+    );
+    assert_eq!(shaper_damping_ratio(&shaper), Ok(Some(0.0)));
+
+    let absent_damping = without_field(shaper, "damping_ratio");
+    let missing = ShaperError::Missing {
+        path: "ZVShaper.damping_ratio".to_string(),
+    };
+    assert_eq!(
+        build_train_for_shaper(&absent_damping).map(|train| train.map(|t| t.points())),
+        Err(missing.clone())
+    );
+    assert_eq!(shaper_damping_ratio(&absent_damping), Err(missing));
 }
 
 /// (c) The TOTS limit and solver fields are read in their declared

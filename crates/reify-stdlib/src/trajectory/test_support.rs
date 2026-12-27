@@ -192,11 +192,30 @@ pub(super) fn modal_result(modes: Vec<Value>) -> Value {
     instance("ModalResult", vec![("modes".to_string(), Value::List(modes))])
 }
 
-/// A `ZVShaper(hz, zeta)` with both fields its declaration has, as the `.ri`
-/// constructor fills them.
-pub(super) fn zv_shaper(hz: f64, zeta: f64) -> Value {
+/// `instance` with field `key` set to `value` (inserted or replaced).
+pub(super) fn with_field(instance: Value, key: &str, value: Value) -> Value {
+    let Value::StructureInstance(mut data) = instance else {
+        panic!("with_field: {key} must be set on a StructureInstance");
+    };
+    data.fields.insert(key.to_string(), value);
+    Value::StructureInstance(data)
+}
+
+/// `instance` with field `key` removed.
+pub(super) fn without_field(instance: Value, key: &str) -> Value {
+    let Value::StructureInstance(mut data) = instance else {
+        panic!("without_field: {key} must be removed from a StructureInstance");
+    };
+    data.fields.remove(&key.to_string());
+    Value::StructureInstance(data)
+}
+
+/// An impulse shaper of structure `type_name` at `hz` Hz and damping ratio
+/// `zeta`: every field `ZVShaper` and `ZVDShaper` declare, as their `.ri`
+/// constructors fill them (`EIShaper` also declares `vibration_tolerance`).
+pub(super) fn impulse_shaper(type_name: &str, hz: f64, zeta: f64) -> Value {
     instance(
-        "ZVShaper",
+        type_name,
         vec![
             (
                 "target_frequency".to_string(),
@@ -207,6 +226,19 @@ pub(super) fn zv_shaper(hz: f64, zeta: f64) -> Value {
             ),
             ("damping_ratio".to_string(), Value::Real(zeta)),
         ],
+    )
+}
+
+/// `ZVShaper(hz, zeta)`.
+pub(super) fn zv_shaper(hz: f64, zeta: f64) -> Value {
+    impulse_shaper("ZVShaper", hz, zeta)
+}
+
+/// `CascadedShaper(shapers)`.
+pub(super) fn cascaded_shaper(shapers: Vec<Value>) -> Value {
+    instance(
+        "CascadedShaper",
+        vec![("shapers".to_string(), Value::List(shapers))],
     )
 }
 

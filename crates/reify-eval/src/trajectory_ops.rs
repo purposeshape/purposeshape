@@ -297,7 +297,10 @@ mod tests {
                 ),
             ],
         );
-        let zv = shaper("ZVShaper", vec![freq(10.0)]);
+        let zv = shaper(
+            "ZVShaper",
+            vec![freq(10.0), ("damping_ratio", Value::Real(0.0))],
+        );
         let shaped = reify_stdlib::input_shape_value(&profile, &zv)
             .expect("a well-dimensioned ZV shaping of a two-waypoint ramp");
 

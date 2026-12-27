@@ -1,472 +1,111 @@
 use super::*;
-use reify_core::DimensionVector;
-use std::f64::consts::PI;
+use reify_core::{DiagnosticCode, DimensionVector};
 
 use super::super::impulse_shaper::convolve_at;
 use super::super::marshal::value_to_multijoint_spline;
+use super::super::shaper::ShaperError;
 use super::super::test_support::{
-    TWO_NODE_SHAPE, instance, mode, natural_cubic_profile_from, one_dof_mode, pp_profile,
-    read_waypoints, single_waypoint_profile, spline_kind, tots_shaper, waypoint, zv_shaper,
+    TWO_NODE_SHAPE, cascaded_shaper, impulse_shaper, instance, mode, natural_cubic_profile_from,
+    one_dof_mode, pp_profile, read_waypoints, single_waypoint_profile, spline_kind, tots_shaper,
+    waypoint, with_field, without_field, zv_shaper,
 };
 
-// ── builders ───────────────────────────────────────────────────────────
+// ── what the composer reports for a shaper the parser refuses ───────────────
 
-/// A `Shaper` instance with exactly the given fields, for the tests whose
-/// subject is an absent, unresolved or refused field.
-fn shaper(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
-    let fields = fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    instance(type_name, fields)
-}
-
-/// A `target_frequency` field: a Frequency-dimensioned scalar at `hz` Hz
-/// (the SI magnitude of a `Frequency` is Hz; ζ converts to rad/s).
-fn freq(hz: f64) -> (&'static str, Value) {
-    (
-        "target_frequency",
-        Value::Scalar {
-            si_value: hz,
-            dimension: DimensionVector::FREQUENCY,
-        },
-    )
-}
-
-/// Assert two `(time, amplitude)` point-lists are equal within 1e-12.
-fn assert_points_close(actual: &[(f64, f64)], expected: &[(f64, f64)], label: &str) {
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "{label}: impulse count — got {actual:?}, want {expected:?}"
-    );
-    for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
-        assert!(
-            (a.0 - e.0).abs() < 1e-12,
-            "{label}: impulse[{i}] time {} vs {}",
-            a.0,
-            e.0
-        );
-        assert!(
-            (a.1 - e.1).abs() < 1e-12,
-            "{label}: impulse[{i}] amplitude {} vs {}",
-            a.1,
-            e.1
-        );
-    }
-}
-
-// ── ZVShaper → 2-impulse train (Hz→rad/s) ────────────────────────────────
-
-/// ZVShaper(10Hz, ζ=0) → 2 impulses at [0, π/ω_n] with amplitudes [0.5, 0.5]
-/// where ω_n = 2π·10. Asserting t₁ = π/(2π·10) = 0.05 s (NOT π/10 ≈ 0.314)
-/// pins the Hz→rad/s conversion at the marshalling boundary.
+/// An input that has not resolved is `Undef`, not a fault: an `Undef` shaper,
+/// an `Undef` field, an `Undef` field of a cascade child. So is a non-instance
+/// shaper (the stdlib bad-args convention).
 #[test]
-fn zv_shaper_builds_two_impulse_train_in_rad_per_sec() {
-    let zv = shaper(
-        "ZVShaper",
-        vec![freq(10.0), ("damping_ratio", Value::Real(0.0))],
-    );
-    let train = build_train_for_shaper(&zv)
-        .expect("a well-dimensioned shaper is accepted")
-        .expect("ZVShaper → Some(train)");
-    let omega_n = 2.0 * PI * 10.0;
-    assert_points_close(
-        &train.points(),
-        &[(0.0, 0.5), (PI / omega_n, 0.5)],
-        "ZVShaper(10Hz, ζ=0)",
-    );
-}
-
-/// ZVShaper's `damping_ratio` carries a `.ri` default (0.0); a marshalled
-/// value may omit the field, so `build_train_for_shaper` must default ζ→0
-/// rather than returning `Ok(None)`.
-#[test]
-fn zv_shaper_damping_ratio_defaults_to_zero_when_absent() {
-    let zv = shaper("ZVShaper", vec![freq(10.0)]);
-    let train = build_train_for_shaper(&zv)
-        .expect("a well-dimensioned shaper is accepted")
-        .expect("ZVShaper (no ζ field) → Some");
-    let omega_n = 2.0 * PI * 10.0;
-    assert_points_close(
-        &train.points(),
-        &[(0.0, 0.5), (PI / omega_n, 0.5)],
-        "ZVShaper default ζ→0",
-    );
-}
-
-// ── ZVDShaper → 3-impulse train (reads ζ) ────────────────────────────────
-
-/// ZVDShaper(10Hz, ζ=0.1) → 3 impulses matching `ImpulseTrain::zvd(2π·10,
-/// 0.1)`. A ζ=0 reference would NOT match, so this pins that
-/// `damping_ratio` is actually read from the field.
-#[test]
-fn zvd_shaper_builds_three_impulse_train_reading_damping_ratio() {
-    let zeta = 0.1;
-    let zvd = shaper(
-        "ZVDShaper",
-        vec![freq(10.0), ("damping_ratio", Value::Real(zeta))],
-    );
-    let train = build_train_for_shaper(&zvd)
-        .expect("a well-dimensioned shaper is accepted")
-        .expect("ZVDShaper → Some");
-    let pts = train.points();
-    assert_eq!(pts.len(), 3, "ZVD has exactly 3 impulses");
-    let reference = ImpulseTrain::zvd(2.0 * PI * 10.0, zeta).points();
-    assert_points_close(&pts, &reference, "ZVDShaper(10Hz, ζ=0.1)");
-}
-
-// ── EIShaper → 4-impulse train ────────────────────────────────────────────
-
-/// EIShaper(10Hz, ζ=0, vtol=0.05) → 4 impulses matching
-/// `ImpulseTrain::ei(2π·10, 0, 0.05)`.
-#[test]
-fn ei_shaper_builds_four_impulse_train() {
-    let ei = shaper(
-        "EIShaper",
-        vec![
-            freq(10.0),
-            ("damping_ratio", Value::Real(0.0)),
-            ("vibration_tolerance", Value::Real(0.05)),
-        ],
-    );
-    let train = build_train_for_shaper(&ei)
-        .expect("a well-dimensioned shaper is accepted")
-        .expect("EIShaper → Some");
-    let pts = train.points();
-    assert_eq!(pts.len(), 4, "EI (2-hump) has exactly 4 impulses");
-    let reference = ImpulseTrain::ei(2.0 * PI * 10.0, 0.0, 0.05).points();
-    assert_points_close(&pts, &reference, "EIShaper(10Hz, ζ=0, vtol=0.05)");
-}
-
-// ── CascadedShaper → fold ────────────────────────────────────────────────
-
-/// CascadedShaper([zv, zv]) folds to the ZVD train at the same (ω, ζ)
-/// (cascade(ZV, ZV) ≡ ZVD), exercising the recursive child-train dispatch.
-#[test]
-fn cascaded_zv_zv_folds_to_zvd() {
-    let zv = || {
-        shaper(
-            "ZVShaper",
-            vec![freq(10.0), ("damping_ratio", Value::Real(0.0))],
-        )
-    };
-    let cascade = shaper(
-        "CascadedShaper",
-        vec![("shapers", Value::List(vec![zv(), zv()]))],
-    );
-    let train = build_train_for_shaper(&cascade)
-        .expect("a well-dimensioned shaper is accepted")
-        .expect("CascadedShaper([zv,zv]) → Some");
-    let reference = ImpulseTrain::zvd(2.0 * PI * 10.0, 0.0).points();
-    assert_points_close(&train.points(), &reference, "CascadedShaper([zv,zv]) ≡ zvd");
-}
-
-/// CascadedShaper([]) is the identity: a single unit impulse {(0, 1)}
-/// (convolving with nothing is a no-op, per CascadedShaper.ri).
-#[test]
-fn cascaded_empty_is_identity_unit_impulse() {
-    let cascade = shaper("CascadedShaper", vec![("shapers", Value::List(vec![]))]);
-    let train = build_train_for_shaper(&cascade)
-        .expect("a well-dimensioned shaper is accepted")
-        .expect("CascadedShaper([]) → Some(identity)");
-    assert_points_close(&train.points(), &[(0.0, 1.0)], "CascadedShaper([]) identity");
-}
-
-/// A CascadedShaper with ANY unresolved child fails the whole cascade
-/// (→ `Ok(None)` → `eval_input_shape` `Undef`) rather than silently dropping the
-/// bad child and returning a weaker shaper — a requested shaper must not
-/// quietly degrade on this safety-relevant signal.
-#[test]
-fn cascaded_with_unresolved_child_is_none() {
-    let good = zv_shaper(10.0, 0.0);
-    let bad = shaper("FooShaper", vec![freq(10.0)]); // unknown type_name → None
-    let cascade = shaper(
-        "CascadedShaper",
-        vec![("shapers", Value::List(vec![good, bad]))],
-    );
-    assert!(
-        matches!(build_train_for_shaper(&cascade), Ok(None)),
-        "a cascade with any unresolved child → Ok(None) (not a silently-weakened shaper)"
-    );
-}
-
-/// `instance` with field `key` set to `value`.
-fn with_field(instance: Value, key: &str, value: Value) -> Value {
-    let Value::StructureInstance(mut data) = instance else {
-        panic!("with_field: {key} must be set on a StructureInstance");
-    };
-    data.fields.insert(key.to_string(), value);
-    Value::StructureInstance(data)
-}
-
-/// A present `target_frequency` of the wrong dimension is refused by name,
-/// a child's refusal propagating out of a `CascadedShaper`.
-#[test]
-fn angular_velocity_target_frequency_is_refused() {
-    let rad_per_s = Value::Scalar {
-        si_value: 50.0,
-        dimension: DimensionVector::ANGULAR_VELOCITY,
-    };
-    let zv = shaper("ZVShaper", vec![("target_frequency", rad_per_s)]);
-    let cascade = shaper(
-        "CascadedShaper",
-        vec![("shapers", Value::List(vec![zv.clone()]))],
-    );
-    for s in [zv, cascade] {
-        let rejection = build_train_for_shaper(&s).expect_err("a rad/s frequency is refused");
-        assert_eq!(rejection.path, "ZVShaper.target_frequency");
-    }
-}
-
-// ── required fields: absent or unresolved → no train ─────────────────────
-
-/// A required shaper field that is absent or unresolved builds NO train
-/// (`Ok(None)`, surfacing as `Value::Undef`) rather than a train built from
-/// a substituted 0 — an Undef `target_frequency` would otherwise give
-/// ω_n = 0 and a ZV impulse at t = π/0 = ∞.
-///
-/// trajectory.ri requires `target_frequency` on ZV/ZVD/EI,
-/// `vibration_tolerance` on EI, and `damping_ratio` on ZVD/EI. ZVShaper
-/// alone declares `damping_ratio = 0.0`, and that default covers only an
-/// ABSENT field: an unresolved (`Undef`) value is not an absent one.
-#[test]
-fn required_shaper_field_absent_or_unresolved_builds_no_train() {
-    let zeta = || ("damping_ratio", Value::Real(0.05));
-    let v_tol = || ("vibration_tolerance", Value::Real(0.05));
-    let undef_freq = || ("target_frequency", Value::Undef);
-    let rows: Vec<(&str, Value)> = vec![
-        (
-            "ZV target_frequency absent",
-            shaper("ZVShaper", vec![zeta()]),
-        ),
-        (
-            "ZVD target_frequency absent",
-            shaper("ZVDShaper", vec![zeta()]),
-        ),
-        (
-            "EI target_frequency absent",
-            shaper("EIShaper", vec![zeta(), v_tol()]),
-        ),
-        (
-            "ZV target_frequency Undef",
-            shaper("ZVShaper", vec![undef_freq(), zeta()]),
-        ),
-        (
-            "ZVD target_frequency Undef",
-            shaper("ZVDShaper", vec![undef_freq(), zeta()]),
-        ),
-        (
-            "EI target_frequency Undef",
-            shaper("EIShaper", vec![undef_freq(), zeta(), v_tol()]),
-        ),
-        (
-            "ZVD damping_ratio absent",
-            shaper("ZVDShaper", vec![freq(10.0)]),
-        ),
-        (
-            "EI damping_ratio absent",
-            shaper("EIShaper", vec![freq(10.0), v_tol()]),
-        ),
-        (
-            "ZVD damping_ratio Undef",
-            shaper(
-                "ZVDShaper",
-                vec![freq(10.0), ("damping_ratio", Value::Undef)],
-            ),
-        ),
-        (
-            "EI damping_ratio Undef",
-            shaper(
-                "EIShaper",
-                vec![freq(10.0), ("damping_ratio", Value::Undef), v_tol()],
-            ),
-        ),
-        (
-            "ZV damping_ratio Undef (not absent: no default)",
-            shaper(
-                "ZVShaper",
-                vec![freq(10.0), ("damping_ratio", Value::Undef)],
-            ),
-        ),
-        (
-            "EI vibration_tolerance absent",
-            shaper("EIShaper", vec![freq(10.0), zeta()]),
-        ),
-        (
-            "EI vibration_tolerance Undef",
-            shaper(
-                "EIShaper",
-                vec![freq(10.0), zeta(), ("vibration_tolerance", Value::Undef)],
-            ),
-        ),
-        (
-            "Cascaded over a ZV with Undef target_frequency",
-            shaper(
-                "CascadedShaper",
-                vec![(
-                    "shapers",
-                    Value::List(vec![shaper("ZVShaper", vec![undef_freq()])]),
-                )],
-            ),
-        ),
-    ];
-    for (label, s) in &rows {
-        assert!(
-            matches!(build_train_for_shaper(s), Ok(None)),
-            "{label}: a required field absent or unresolved → Ok(None), got {:?}",
-            build_train_for_shaper(s).map(|t| t.map(|t| t.points()))
-        );
-    }
-
-    // The dispatch surface the finding names: Undef, not a shaped profile.
-    let zv_undef_freq = shaper("ZVShaper", vec![undef_freq(), zeta()]);
-    assert_eq!(
-        eval_input_shape(&[ramp_profile(), zv_undef_freq]),
+fn an_unresolved_shaper_shapes_to_undef() {
+    let undef_frequency = with_field(zv_shaper(10.0, 0.0), "target_frequency", Value::Undef);
+    for shaper in [
         Value::Undef,
-        "input_shape over a ZVShaper with an Undef target_frequency → Value::Undef"
-    );
-
-    // Positive control: ZVShaper's ABSENT damping_ratio reads its declared 0.
-    let zv_absent_zeta = shaper("ZVShaper", vec![freq(10.0)]);
-    assert!(
-        matches!(build_train_for_shaper(&zv_absent_zeta), Ok(Some(_))),
-        "ZVShaper(10 Hz) with damping_ratio absent still builds a train"
-    );
-}
-
-/// `shaper_damping_ratio` falls back to a DECLARED default only, and only
-/// when the field is absent (reify-ir's FieldAcceptance contract: Absent
-/// takes a declared default, Undefined degrades). Only ZVShaper declares
-/// one (`damping_ratio : Real = 0.0` in trajectory.ri).
-#[test]
-fn shaper_damping_ratio_falls_back_only_to_a_declared_default() {
-    let rows: Vec<(&str, Value, Option<f64>)> = vec![
-        ("not a StructureInstance", Value::Real(1.0), None),
-        (
-            "ZV absent → declared 0",
-            shaper("ZVShaper", vec![freq(10.0)]),
-            Some(0.0),
-        ),
-        (
-            "ZV Undef → no default",
-            shaper(
-                "ZVShaper",
-                vec![freq(10.0), ("damping_ratio", Value::Undef)],
-            ),
-            None,
-        ),
-        (
-            "ZVD absent → required",
-            shaper("ZVDShaper", vec![freq(10.0)]),
-            None,
-        ),
-        (
-            "EI absent → required",
-            shaper("EIShaper", vec![freq(10.0)]),
-            None,
-        ),
-        (
-            "Cascaded declares no ζ",
-            shaper("CascadedShaper", vec![("shapers", Value::List(vec![]))]),
-            None,
-        ),
-        (
-            "ZVD present 0.1",
-            shaper(
-                "ZVDShaper",
-                vec![freq(10.0), ("damping_ratio", Value::Real(0.1))],
-            ),
-            Some(0.1),
-        ),
-    ];
-    for (label, s, want) in rows {
-        assert_eq!(shaper_damping_ratio(&s), Ok(want), "{label}");
+        Value::Real(0.0),
+        undef_frequency.clone(),
+        cascaded_shaper(vec![zv_shaper(10.0, 0.0), undef_frequency]),
+    ] {
+        assert_eq!(
+            input_shape_value(&ramp_profile(), &shaper),
+            Ok(Value::Undef),
+            "{shaper:?}"
+        );
     }
 }
 
-/// A present field its dimension refuses is named even when a sibling
-/// field — or a sibling child of a cascade — is unresolved: every field is
-/// read before presence is checked, so the loud fault wins over the quiet
-/// `Ok(None)`.
-///
-/// In every impulse row the refused field is read AFTER the unresolved one
-/// (`target_frequency` is read first), so an arm that stopped at the first
-/// unresolved field would return `Ok(None)` and red this test.
+/// A shaper the caller must fix is one coded Error naming what is wrong: a
+/// missing declared field or an unknown structure is `ComputeInputMalformed`,
+/// and a field of the wrong dimension stays `DimensionedArgRejected`.
 #[test]
-fn a_refused_field_outranks_an_unresolved_sibling() {
-    let rad_per_s = Value::Scalar {
-        si_value: 50.0,
-        dimension: DimensionVector::ANGULAR_VELOCITY,
+fn a_malformed_shaper_is_a_coded_error() {
+    let error = |shaper: Value| {
+        input_shape_value(&ramp_profile(), &shaper)
+            .expect_err("a malformed shaper is refused")
+            .to_error("input_shape")
     };
-    let length = || Value::Scalar {
-        si_value: 0.05,
+
+    let missing = error(without_field(zv_shaper(10.0, 0.0), "damping_ratio"));
+    assert_eq!(missing.code, Some(DiagnosticCode::ComputeInputMalformed));
+    assert_eq!(
+        missing.message,
+        "input_shape: ZVShaper.damping_ratio: missing"
+    );
+
+    let unknown = error(instance("FooShaper", vec![]));
+    assert_eq!(unknown.code, Some(DiagnosticCode::ComputeInputMalformed));
+    assert!(
+        unknown.message.contains("FooShaper"),
+        "the message names the structure, got {:?}",
+        unknown.message
+    );
+
+    let metres = Value::Scalar {
+        si_value: 10.0,
         dimension: DimensionVector::LENGTH,
     };
-    let zv_refused_zeta = shaper(
-        "ZVShaper",
-        vec![
-            ("target_frequency", Value::Undef),
-            ("damping_ratio", length()),
-        ],
-    );
-    let zvd_refused_zeta = shaper(
-        "ZVDShaper",
-        vec![
-            ("target_frequency", Value::Undef),
-            ("damping_ratio", length()),
-        ],
-    );
-    let ei_refused_tol = shaper(
-        "EIShaper",
-        vec![
-            ("target_frequency", Value::Undef),
-            ("damping_ratio", Value::Undef),
-            ("vibration_tolerance", length()),
-        ],
-    );
-    let unresolved_child = shaper("ZVDShaper", vec![freq(10.0)]);
-    let refused_child = shaper("ZVShaper", vec![("target_frequency", rad_per_s)]);
-    let cascade = shaper(
-        "CascadedShaper",
-        vec![(
-            "shapers",
-            Value::List(vec![unresolved_child, refused_child]),
-        )],
-    );
-    for (s, path) in [
-        (zv_refused_zeta, "ZVShaper.damping_ratio"),
-        (zvd_refused_zeta, "ZVDShaper.damping_ratio"),
-        (ei_refused_tol, "EIShaper.vibration_tolerance"),
-        (cascade, "ZVShaper.target_frequency"),
+    let refused = error(with_field(zv_shaper(10.0, 0.0), "target_frequency", metres));
+    assert_eq!(refused.code, Some(DiagnosticCode::DimensionedArgRejected));
+    assert!(refused.message.contains("ZVShaper.target_frequency"));
+}
+
+/// The two crate-root readers `reify-eval`'s band sweep uses give the parser's
+/// own answer: a cascade has a train but no design ζ, and what the parser
+/// refuses is an error, never a shaper without a train.
+#[test]
+fn the_train_and_damping_readers_are_the_parser() {
+    let zvd = impulse_shaper("ZVDShaper", 10.0, 0.1);
+    assert!(matches!(build_train_for_shaper(&zvd), Ok(Some(_))));
+    assert_eq!(shaper_damping_ratio(&zvd), Ok(Some(0.1)));
+
+    let cascade = cascaded_shaper(vec![zvd.clone()]);
+    assert!(matches!(build_train_for_shaper(&cascade), Ok(Some(_))));
+    assert_eq!(shaper_damping_ratio(&cascade), Ok(None));
+
+    for (shaper, error) in [
+        (
+            without_field(zvd.clone(), "damping_ratio"),
+            ShaperError::Missing {
+                path: "ZVDShaper.damping_ratio".to_string(),
+            },
+        ),
+        (
+            with_field(zvd, "damping_ratio", Value::Undef),
+            ShaperError::Unresolved {
+                path: "ZVDShaper.damping_ratio".to_string(),
+            },
+        ),
+        (
+            instance("FooShaper", vec![]),
+            ShaperError::NotAShaper {
+                type_name: Some("FooShaper".to_string()),
+            },
+        ),
     ] {
-        let rejection =
-            build_train_for_shaper(&s).expect_err("a refused field outranks Ok(None)");
-        assert_eq!(rejection.path, path);
+        assert_eq!(
+            build_train_for_shaper(&shaper).map(|train| train.map(|t| t.points())),
+            Err(error.clone())
+        );
+        assert_eq!(shaper_damping_ratio(&shaper), Err(error));
     }
-}
-
-// ── bad inputs → Ok(None) ──────────────────────────────────────────────────
-
-/// A non-`StructureInstance` argument is not a shaper → `None`.
-#[test]
-fn non_structure_instance_is_none() {
-    assert!(matches!(build_train_for_shaper(&Value::Int(5)), Ok(None)));
-    assert!(matches!(
-        build_train_for_shaper(&Value::Real(10.0)),
-        Ok(None)
-    ));
-    assert!(matches!(
-        build_train_for_shaper(&Value::String("ZVShaper".to_string())),
-        Ok(None)
-    ));
-}
-
-/// A `StructureInstance` whose `type_name` is not a recognised shaper → `None`.
-#[test]
-fn unknown_type_name_is_none() {
-    let bogus = shaper("FooShaper", vec![freq(10.0)]);
-    assert!(
-        matches!(build_train_for_shaper(&bogus), Ok(None)),
-        "unknown shaper type_name → Ok(None)"
-    );
 }
 
 // ── eval_input_shape: the value-eval arm ───────────────────────────────────
@@ -504,14 +143,8 @@ fn eval_input_shape_is_the_composer() {
         si_value: 5.0,
         dimension: DimensionVector::VELOCITY,
     };
-    let zvd = shaper(
-        "ZVDShaper",
-        vec![freq(20.0), ("damping_ratio", Value::Real(0.05))],
-    );
-    let cascade = shaper(
-        "CascadedShaper",
-        vec![("shapers", Value::List(vec![zv_shaper(10.0, 0.0), zvd]))],
-    );
+    let zvd = impulse_shaper("ZVDShaper", 20.0, 0.05);
+    let cascade = cascaded_shaper(vec![zv_shaper(10.0, 0.0), zvd]);
     let rows = [
         ("ZV", ramp_profile(), zv_shaper(10.0, 0.0), Answer::Shaped),
         ("ZV then ZVD", ramp_profile(), cascade, Answer::Shaped),
@@ -782,30 +415,12 @@ fn input_shape_value_impulse_arm_non_zero_origin_profile_is_time_translated_twin
     );
 }
 
-/// An unrecognised shaper — and non-`StructureInstance` args — yield
-/// `Value::Undef` (the bad-args convention; the impulse arm requires a
-/// resolvable train).
+/// A non-instance profile is `Undef` (the stdlib bad-args convention).
 #[test]
-fn input_shape_value_unknown_shaper_is_undef() {
-    let ramp = ramp_profile();
-    let unknown = instance("FooShaper", vec![]);
-    assert!(
-        matches!(input_shape_value(&ramp, &unknown), Ok(Value::Undef)),
-        "an unrecognised shaper → Undef"
-    );
-    assert!(
-        matches!(
-            input_shape_value(&Value::Real(0.0), &zv_shaper(10.0, 0.0)),
-            Ok(Value::Undef)
-        ),
-        "a non-instance profile → Undef"
-    );
-    assert!(
-        matches!(
-            input_shape_value(&ramp, &Value::Real(0.0)),
-            Ok(Value::Undef)
-        ),
-        "a non-instance shaper → Undef"
+fn input_shape_value_non_instance_profile_is_undef() {
+    assert_eq!(
+        input_shape_value(&Value::Real(0.0), &zv_shaper(10.0, 0.0)),
+        Ok(Value::Undef)
     );
 }
 
