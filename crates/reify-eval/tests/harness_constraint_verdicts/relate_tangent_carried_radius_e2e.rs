@@ -18,6 +18,7 @@ use reify_eval::relate_solve::{
     RelateSolution, collect_relate_scope, realize_operand_datums, solve_scopes,
 };
 use reify_ir::Value;
+use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
 
 const RIG: &str = "RollerRig";
 
@@ -80,13 +81,22 @@ fn errors(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
         .collect()
 }
 
-/// Compile `source`, which must compile with no error (the helper asserts it), and solve its relate
-/// scopes through the build pass's entry, returning `RollerRig`'s solution and
-/// the roller's local `roller_member` datum with the base's top plane.
+/// Check `source` as `reify check` would, asserting that it raises no error.
+fn checked(source: &str) -> FaithfulCheck {
+    let check = check_source_as("tangent_rig", source);
+    let check_errors = check.errors();
+    assert!(check_errors.is_empty(), "check errors: {check_errors:?}");
+    check
+}
+
+/// Compile `source`, which must check clean, and solve its relate scopes
+/// through the build pass's entry, returning `RollerRig`'s solution and the
+/// roller's local `roller_member` datum with the base's top plane.
 fn solve(source: &str, roller_member: &str) -> (RelateSolution, Value, Value) {
-    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(source);
+    let check = checked(source);
+    let module = check.entry();
     let mut engine = occt_engine();
-    let solution = solve_scopes(&module, &mut engine)
+    let solution = solve_scopes(module, &mut engine)
         .into_iter()
         .find(|(name, _)| name == RIG)
         .unwrap_or_else(|| panic!("`solve_scopes` returned no solution for `{RIG}`"))
@@ -98,7 +108,7 @@ fn solve(source: &str, roller_member: &str) -> (RelateSolution, Value, Value) {
         .find(|t| t.name == RIG)
         .expect("the rig template");
     let scope = collect_relate_scope(template);
-    let realized = realize_operand_datums(&scope, &module, &mut engine, &Default::default());
+    let realized = realize_operand_datums(&scope, module, &mut engine, &Default::default());
     let datum = |sub: &str, member: &str| {
         realized
             .get(sub, member)
@@ -314,8 +324,8 @@ fn a_box_bound_as_a_cylindrical_feature_is_refused() {
         "box(10mm, 10mm, 10mm)",
     );
     // The compiler only asks that the binding be a feature; a box is one.
-    let module = reify_test_support::bootstrap_parse_and_compile_with_stdlib(&source);
-    let solution = solve_scopes(&module, &mut occt_engine())
+    let check = checked(&source);
+    let solution = solve_scopes(check.entry(), &mut occt_engine())
         .into_iter()
         .find(|(name, _)| name == RIG)
         .unwrap_or_else(|| panic!("`solve_scopes` returned no solution for `{RIG}`"))
