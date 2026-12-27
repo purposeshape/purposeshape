@@ -24,9 +24,7 @@ use super::marshal::{
     read_real_list, value_to_mechanism_model, value_to_multijoint_spline, waypoint_times,
 };
 use super::shaper::{Shaper, ShaperError, TotsSpec};
-use super::tots::{
-    JointWaypoints, SqpConfig, TotsModel, TotsOutcome, TotsParams, solve_tots,
-};
+use super::tots::{JointWaypoints, SqpConfig, TotsModel, TotsOutcome, TotsParams, solve_tots};
 
 /// The impulse train of a `Shaper` `Value`: [`Shaper::from_value`], then its
 /// [`train`](super::shaper::ImpulseShaper::train). `Ok(None)` for a TOTS
@@ -172,49 +170,15 @@ pub fn input_shape_value(profile: &Value, shaper: &Value) -> Result<Value, Traje
 
     let waypoint = waypoint_template(profile_data);
 
-    let mut new_waypoints = Vec::with_capacity(n_out);
-    for i in 0..n_out {
-        let t = t_start + (i as f64) * step;
-        let values: Vec<Value> = (0..n_joints)
-            .map(|j| {
-                Value::Real(convolve_at(
-                    &train,
-                    &|tau: f64| spline.eval(tau)[j],
-                    &domain,
-                    t,
-                ))
-            })
-            .collect();
-        let fields: PersistentMap<String, Value> = [
-            (
-                "t".to_string(),
-                Value::Scalar {
-                    si_value: t,
-                    dimension: DimensionVector::TIME,
-                },
-            ),
-            ("values".to_string(), Value::List(values)),
-            ("vels".to_string(), Value::Option(None)),
-            ("accels".to_string(), Value::Option(None)),
-        ]
-        .into_iter()
+    let shaped = (0..n_out)
+        .map(|i| {
+            let t = t_start + (i as f64) * step;
+            let command = (0..n_joints)
+                .map(|j| convolve_at(&train, &|tau: f64| spline.eval(tau)[j], &domain, t));
+            shaped_waypoint(&waypoint, t, command)
+        })
         .collect();
-        new_waypoints.push(Value::StructureInstance(Box::new(StructureInstanceData {
-            fields,
-            ..waypoint.clone()
-        })));
-    }
-
-    // Preserve every profile field; replace only `waypoints`.
-    let new_fields = profile_data
-        .fields
-        .insert_functional("waypoints".to_string(), Value::List(new_waypoints));
-    Ok(Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: profile_data.type_id,
-        type_name: profile_data.type_name.clone(),
-        version: profile_data.version,
-        fields: new_fields,
-    })))
+    Ok(with_waypoints(profile_data, shaped))
 }
 
 /// The identity a shaped profile's waypoints carry, with empty fields: the
@@ -233,6 +197,49 @@ fn waypoint_template(profile_data: &StructureInstanceData) -> StructureInstanceD
         },
         _ => StructureInstanceData::registry_free("Waypoint", PersistentMap::new()),
     }
+}
+
+/// A shaped `Waypoint` of `template`'s identity: the per-joint `command` at
+/// time `t` (seconds). `vels` and `accels` are `none`, as
+/// [`INPUT_SHAPE_WAYPOINT_DISPOSITIONS`] declares.
+fn shaped_waypoint(
+    template: &StructureInstanceData,
+    t: f64,
+    command: impl Iterator<Item = f64>,
+) -> Value {
+    let fields = [
+        (
+            "t".to_string(),
+            Value::Scalar {
+                si_value: t,
+                dimension: DimensionVector::TIME,
+            },
+        ),
+        (
+            "values".to_string(),
+            Value::List(command.map(Value::Real).collect()),
+        ),
+        ("vels".to_string(), Value::Option(None)),
+        ("accels".to_string(), Value::Option(None)),
+    ]
+    .into_iter()
+    .collect();
+    Value::StructureInstance(Box::new(StructureInstanceData {
+        fields,
+        ..template.clone()
+    }))
+}
+
+/// `profile` with `waypoints` for its own, and every other field verbatim.
+fn with_waypoints(profile: &StructureInstanceData, waypoints: Vec<Value>) -> Value {
+    Value::StructureInstance(Box::new(StructureInstanceData {
+        type_id: profile.type_id,
+        type_name: profile.type_name.clone(),
+        version: profile.version,
+        fields: profile
+            .fields
+            .insert_functional("waypoints".to_string(), Value::List(waypoints)),
+    }))
 }
 
 /// A profile's per-joint TOTS spec and its time domain `[first.t, last.t]`.
@@ -401,40 +408,13 @@ fn tots_result_to_profile(
 
     let waypoint = waypoint_template(profile_data);
 
-    let mut new_waypoints = Vec::with_capacity(n_knots);
-    for i in 0..n_knots {
-        let ti = t_start + i as f64 / (n_knots - 1) as f64 * t;
-        let values: Vec<Value> = knot_values.iter().map(|kv| Value::Real(kv[i])).collect();
-        let fields: PersistentMap<String, Value> = [
-            (
-                "t".to_string(),
-                Value::Scalar {
-                    si_value: ti,
-                    dimension: DimensionVector::TIME,
-                },
-            ),
-            ("values".to_string(), Value::List(values)),
-            ("vels".to_string(), Value::Option(None)),
-            ("accels".to_string(), Value::Option(None)),
-        ]
-        .into_iter()
+    let retimed = (0..n_knots)
+        .map(|i| {
+            let ti = t_start + i as f64 / (n_knots - 1) as f64 * t;
+            shaped_waypoint(&waypoint, ti, knot_values.iter().map(|kv| kv[i]))
+        })
         .collect();
-        new_waypoints.push(Value::StructureInstance(Box::new(StructureInstanceData {
-            fields,
-            ..waypoint.clone()
-        })));
-    }
-
-    // Preserve every profile field; replace only `waypoints`.
-    let new_fields = profile_data
-        .fields
-        .insert_functional("waypoints".to_string(), Value::List(new_waypoints));
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: profile_data.type_id,
-        type_name: profile_data.type_name.clone(),
-        version: profile_data.version,
-        fields: new_fields,
-    }))
+    with_waypoints(profile_data, retimed)
 }
 
 /// Evaluate `input_shape(profile, shaper)` at the value-eval boundary (both the
