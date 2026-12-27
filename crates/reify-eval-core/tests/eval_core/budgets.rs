@@ -399,6 +399,14 @@ fn a_paths_budget_that_ends_the_last_request_while_its_snapshot_is_confirmed_lea
         [1, 2],
         "the box of side 2 that s1's section made while the request was live, and no other"
     );
+    assert_eq!(
+        resized
+            .core
+            .counters()
+            .sections_started_again_after_a_request_ended(),
+        0,
+        "no section starts after the budget's end"
+    );
     resized.core.end(resized.earlier);
     resized.core.drain();
     drop((resized.core, resized._first, resized.second));
@@ -428,7 +436,11 @@ fn a_paths_budget_that_allows_both_shapes_answers_them_with_one_box_of_side_two(
 
 /// After the budget's end, a request on snapshot 2 again is answered as a
 /// fresh core answers it: the walk takes up its entry again, and one box
-/// of side 2 is made for it.
+/// of side 2 is made for it. The budget's end dropped s1's run while its
+/// section ran, at the key at which this box's section is asked, so the
+/// counter of sections started again after a request ended reads 1: the
+/// box the budget's end threw away is made again. No live request needed
+/// it when it was dropped.
 #[test]
 fn a_request_on_a_snapshot_a_budget_left_is_answered_as_a_fresh_core_answers() {
     let mut resized = resized_under_a_paths_budget(1);
@@ -462,6 +474,14 @@ fn a_request_on_a_snapshot_a_budget_left_is_answered_as_a_fresh_core_answers() {
         resized.watch.sides_in_order()[made_before..],
         [2],
         "one box of side 2 made for the request"
+    );
+    assert_eq!(
+        resized
+            .core
+            .counters()
+            .sections_started_again_after_a_request_ended(),
+        1,
+        "the box the budget's end threw away, made again"
     );
     fresh.end(alone);
     fresh.drain();
