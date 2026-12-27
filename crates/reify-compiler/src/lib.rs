@@ -170,7 +170,7 @@ pub use types::*;
 // G-allow: reify-eval-source's ModuleContext types the lets of a sub's braces with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use written_types::WrittenTypes;
 #[doc(hidden)]
-// G-allow: the module environment (PRD cross-module-lexical-scoping ζ); its consumers are the new core's ModuleContext (#11206) and the compile scope (#11488)
+// G-allow: the module environment (PRD cross-module-lexical-scoping ζ); the compile scope reads it inside this crate, and its consumer outside it is the new core's ModuleContext (#11206)
 pub use compile_builder::module_env::{EnumBindings, ModuleEnv, OwnDefinitions, TypeNames};
 #[doc(hidden)]
 // G-allow: the module-environment provider (PRD cross-module-lexical-scoping ζ); its consumers are the Foreign::compile_with call sites of #11490, #11491, #11492 and #11494
