@@ -1,5 +1,6 @@
 //! The profile family: `rectangle`, `circle`, `polygon` and `ellipse`, each
-//! compiled by a `profile_*` fn registered in `PROFILE_COMPILERS`.
+//! compiled by a `profile_*` fn that [`compile_profile`]'s exhaustive match over
+//! `ProfileKind` dispatches to.
 
 use reify_core::Diagnostic;
 use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
@@ -8,15 +9,6 @@ use crate::op_env::OpEnv;
 use crate::geometry_ops::args::named::{
     CoordName, accept_variadic_length_args, eval_all_args_to_values, required_length_args,
 };
-
-use super::dispatch_table::lock_dispatch_table;
-
-type ProfileCompileFn = fn(
-    kind: &reify_compiler::ProfileKind,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 /// Read a GROUP of PROFILE DIMENSION slots — a rectangle's `width`/`height`, a
 /// circle's `radius`, an ellipse's `semi_major`/`semi_minor` — and require each
@@ -263,14 +255,25 @@ fn profile_ellipse(
     })
 }
 
-pub(super) static PROFILE_COMPILERS: &[(reify_compiler::ProfileKind, ProfileCompileFn)] = &[
-    (reify_compiler::ProfileKind::Rectangle, profile_rectangle),
-    (reify_compiler::ProfileKind::Circle, profile_circle),
-    (reify_compiler::ProfileKind::Polygon, profile_polygon),
-    (reify_compiler::ProfileKind::Ellipse, profile_ellipse),
-];
-lock_dispatch_table!(PROFILE_COMPILERS, reify_compiler::ProfileKind);
-
-pub(super) fn lookup_profile(kind: reify_compiler::ProfileKind) -> Option<ProfileCompileFn> {
-    PROFILE_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a profile op: one exhaustive match over `ProfileKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
+pub(super) fn compile_profile(
+    kind: &reify_compiler::ProfileKind,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::ProfileKind;
+    match kind {
+        ProfileKind::Rectangle => profile_rectangle(kind, args, env, diagnostics),
+        ProfileKind::Circle => profile_circle(kind, args, env, diagnostics),
+        ProfileKind::Polygon => profile_polygon(kind, args, env, diagnostics),
+        ProfileKind::Ellipse => profile_ellipse(kind, args, env, diagnostics),
+    }
 }

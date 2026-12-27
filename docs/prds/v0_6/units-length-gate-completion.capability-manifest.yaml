@@ -536,8 +536,9 @@ tasks:
   - name: rejection-rows-backed-by-captured-prestate
     binding: rejection-check — rows 1,3,4,5,7,8,18,19 each have a captured pre-state
       probe in the .md manifest plus a named producing leaf upstream; rows 11,12 are
-      the guard's seeded anti-vacuity self-tests; rows 13,15,16 are seeded/injected
-      demonstrations
+      the guard's seeded anti-vacuity self-tests; rows 13,16 are seeded/injected
+      demonstrations; row 15 is a compile-time exhaustive match (the sweep family's
+      dispatch), re-bound by task 9297
     verdict: PASS
   - name: row-20-corpus-greenness
     binding: capability→producer — producer:task-5760 upstream, wired at decompose

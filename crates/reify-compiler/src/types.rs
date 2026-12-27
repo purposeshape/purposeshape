@@ -1767,7 +1767,7 @@ impl CompiledGeometryOp {
 }
 
 /// Primitive geometry kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum PrimitiveKind {
     Box,
     Cylinder,
@@ -1796,9 +1796,6 @@ pub enum PrimitiveKind {
 
 impl PrimitiveKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
-    /// locks `ALL_PRIMITIVE.len() == PrimitiveKind::VARIANT_COUNT` at compile time.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -1818,7 +1815,7 @@ impl std::fmt::Display for PrimitiveKind {
 }
 
 /// Boolean geometry operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum BooleanOp {
     Union,
     Difference,
@@ -1827,11 +1824,6 @@ pub enum BooleanOp {
 
 impl BooleanOp {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify-eval/tests/compile_geometry_op_characterization.rs` locks
-    /// `ALL_BOOLEAN.len() == BooleanOp::VARIANT_COUNT` at compile time.  Booleans have
-    /// no `*_COMPILERS` fn-table (they dispatch by inline match), so that characterization
-    /// table is the whole registry surface for this family.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -1846,7 +1838,7 @@ impl std::fmt::Display for BooleanOp {
 }
 
 /// Modification operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum ModifyKind {
     Fillet,
     Chamfer,
@@ -1904,7 +1896,7 @@ impl std::fmt::Display for ModifyKind {
 }
 
 /// Transform operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum TransformKind {
     Translate,
     Rotate,
@@ -1921,9 +1913,6 @@ pub enum TransformKind {
 
 impl TransformKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
-    /// locks `ALL_TRANSFORM.len() == TransformKind::VARIANT_COUNT` at compile time.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -1942,7 +1931,7 @@ impl std::fmt::Display for TransformKind {
 }
 
 /// Pattern operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum PatternKind {
     Linear,
     Circular,
@@ -1953,9 +1942,6 @@ pub enum PatternKind {
 
 impl PatternKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
-    /// locks `ALL_PATTERN.len() == PatternKind::VARIANT_COUNT` at compile time.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -1983,7 +1969,7 @@ impl std::fmt::Display for PatternKind {
 }
 
 /// Sweep operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum SweepKind {
     Loft,
     Extrude,
@@ -2006,11 +1992,6 @@ pub enum SweepKind {
 
 impl SweepKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
-    /// locks `ALL_SWEEP.len() == SweepKind::VARIANT_COUNT` at compile time.  That lock
-    /// caught a real hole on its first application: `ALL_SWEEP` omitted `ExtrudeInfinite`
-    /// while `SWEEP_COMPILERS` registered it, so the loop below it never checked that row.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -2031,7 +2012,7 @@ impl std::fmt::Display for SweepKind {
 }
 
 /// Curve construction operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum CurveKind {
     LineSegment,
     Arc,
@@ -2043,9 +2024,6 @@ pub enum CurveKind {
 
 impl CurveKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
-    /// locks `ALL_CURVE.len() == CurveKind::VARIANT_COUNT` at compile time.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -2068,7 +2046,7 @@ impl std::fmt::Display for CurveKind {
 /// Used by [`CompiledGeometryOp::Profile`] and mapped to
 /// [`reify_ir::GeometryOp::RectangleProfile`] / [`reify_ir::GeometryOp::CircleProfile`]
 /// at eval time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum ProfileKind {
     /// Axis-aligned centred rectangle: `rectangle(width, height)`.
     Rectangle,
@@ -2082,9 +2060,6 @@ pub enum ProfileKind {
 
 impl ProfileKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify_eval::geometry_ops`'s `compile_geometry_op_registry_completeness`
-    /// locks `ALL_PROFILE.len() == ProfileKind::VARIANT_COUNT` at compile time.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 
@@ -2104,7 +2079,7 @@ impl std::fmt::Display for ProfileKind {
 /// Each variant produces a non-planar, non-closed Surface-dimension BRep face.
 /// Used by [`CompiledGeometryOp::Surface`] and mapped to the corresponding
 /// `reify_ir::GeometryOp` variant at eval time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumCount, strum::EnumIter)]
 pub enum SurfaceKind {
     /// NURBS surface: `nurbs_surface(control_points, weights, u_knots, v_knots, u_degree, v_degree)`.
     Nurbs,
@@ -2112,11 +2087,6 @@ pub enum SurfaceKind {
 
 impl SurfaceKind {
     /// Count of variants — derived by `strum::EnumCount`, not hand-maintained.
-    ///
-    /// Consumer: `reify-eval/tests/compile_geometry_op_characterization.rs` locks
-    /// `ALL_SURFACE.len() == SurfaceKind::VARIANT_COUNT` at compile time.  Surfaces have
-    /// no `*_COMPILERS` fn-table (they dispatch by inline match), so that characterization
-    /// table is the whole registry surface for this family.
     pub const VARIANT_COUNT: usize = <Self as strum::EnumCount>::COUNT;
 }
 

@@ -1,6 +1,6 @@
 //! The primitive family: `box`, `cylinder`, `sphere`, `tube`, `cone`, `wedge`,
-//! `torus` and `half_space`, each compiled by a `prim_*` fn registered in
-//! `PRIMITIVE_COMPILERS`.
+//! `torus` and `half_space`, each compiled by a `prim_*` fn that
+//! [`compile_primitive`]'s exhaustive match over `PrimitiveKind` dispatches to.
 
 use reify_core::Diagnostic;
 
@@ -9,15 +9,6 @@ use crate::geometry_ops::args::named::{
     required_direction_arg, required_length_point3_arg, required_length_value,
     required_length_values,
 };
-
-use super::dispatch_table::lock_dispatch_table;
-
-type PrimitiveCompileFn = fn(
-    kind: &reify_compiler::PrimitiveKind,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 fn prim_box(
     kind: &reify_compiler::PrimitiveKind,
@@ -188,18 +179,29 @@ fn prim_half_space(
     })
 }
 
-pub(super) static PRIMITIVE_COMPILERS: &[(reify_compiler::PrimitiveKind, PrimitiveCompileFn)] = &[
-    (reify_compiler::PrimitiveKind::Box, prim_box),
-    (reify_compiler::PrimitiveKind::Cylinder, prim_cylinder),
-    (reify_compiler::PrimitiveKind::Sphere, prim_sphere),
-    (reify_compiler::PrimitiveKind::Tube, prim_tube),
-    (reify_compiler::PrimitiveKind::Cone, prim_cone),
-    (reify_compiler::PrimitiveKind::Wedge, prim_wedge),
-    (reify_compiler::PrimitiveKind::Torus, prim_torus),
-    (reify_compiler::PrimitiveKind::HalfSpace, prim_half_space),
-];
-lock_dispatch_table!(PRIMITIVE_COMPILERS, reify_compiler::PrimitiveKind);
-
-pub(super) fn lookup_primitive(kind: reify_compiler::PrimitiveKind) -> Option<PrimitiveCompileFn> {
-    PRIMITIVE_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a primitive op: one exhaustive match over `PrimitiveKind` (no `_` arm),
+/// so a new variant is a compile error here until it is routed to its `prim_*` fn.
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
+pub(super) fn compile_primitive(
+    kind: &reify_compiler::PrimitiveKind,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::PrimitiveKind;
+    match kind {
+        PrimitiveKind::Box => prim_box(kind, args, env, diagnostics),
+        PrimitiveKind::Cylinder => prim_cylinder(kind, args, env, diagnostics),
+        PrimitiveKind::Sphere => prim_sphere(kind, args, env, diagnostics),
+        PrimitiveKind::Tube => prim_tube(kind, args, env, diagnostics),
+        PrimitiveKind::Cone => prim_cone(kind, args, env, diagnostics),
+        PrimitiveKind::Wedge => prim_wedge(kind, args, env, diagnostics),
+        PrimitiveKind::Torus => prim_torus(kind, args, env, diagnostics),
+        PrimitiveKind::HalfSpace => prim_half_space(kind, args, env, diagnostics),
+    }
 }

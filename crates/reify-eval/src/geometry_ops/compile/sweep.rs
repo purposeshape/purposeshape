@@ -1,6 +1,7 @@
 //! The sweep family: `loft`, `extrude`, `revolve`, `sweep`,
 //! `extrude_symmetric`, `extrude_infinite`, `sweep_guided`, `loft_guided` and
-//! `pipe`, each compiled by a `sweep_*` fn registered in `SWEEP_COMPILERS`.
+//! `pipe`, each compiled by a `sweep_*` fn that [`compile_sweep`]'s exhaustive
+//! match over `SweepKind` dispatches to.
 
 use std::collections::HashMap;
 
@@ -14,18 +15,7 @@ use crate::geometry_ops::args::named::{
     required_resolved_arg,
 };
 
-use super::dispatch_table::lock_dispatch_table;
 use super::geom_ref::resolve_geom_ref_impl;
-
-type SweepCompileFn = fn(
-    kind: &reify_compiler::SweepKind,
-    profiles: &[reify_compiler::GeomRef],
-    step_handles: &[GeometryHandleId],
-    named_steps: &HashMap<String, reify_ir::KernelHandle>,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 #[allow(clippy::too_many_arguments)]
 fn sweep_loft(
@@ -420,19 +410,45 @@ fn sweep_pipe(
     })
 }
 
-pub(super) static SWEEP_COMPILERS: &[(reify_compiler::SweepKind, SweepCompileFn)] = &[
-    (reify_compiler::SweepKind::Loft, sweep_loft),
-    (reify_compiler::SweepKind::Extrude, sweep_extrude),
-    (reify_compiler::SweepKind::Revolve, sweep_revolve),
-    (reify_compiler::SweepKind::Sweep, sweep_sweep),
-    (reify_compiler::SweepKind::ExtrudeSymmetric, sweep_extrude_symmetric),
-    (reify_compiler::SweepKind::ExtrudeInfinite, sweep_extrude_infinite),
-    (reify_compiler::SweepKind::SweepGuided, sweep_sweep_guided),
-    (reify_compiler::SweepKind::LoftGuided, sweep_loft_guided),
-    (reify_compiler::SweepKind::Pipe, sweep_pipe),
-];
-lock_dispatch_table!(SWEEP_COMPILERS, reify_compiler::SweepKind);
-
-pub(super) fn lookup_sweep(kind: reify_compiler::SweepKind) -> Option<SweepCompileFn> {
-    SWEEP_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a sweep op: one exhaustive match over `SweepKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+/// Every `sweep_*` fn shares this signature, so the arms coerce to one fn pointer,
+/// which is called once.
+#[allow(clippy::too_many_arguments)]
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
+pub(super) fn compile_sweep(
+    kind: &reify_compiler::SweepKind,
+    profiles: &[reify_compiler::GeomRef],
+    step_handles: &[GeometryHandleId],
+    named_steps: &HashMap<String, reify_ir::KernelHandle>,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::SweepKind;
+    let compile = match kind {
+        SweepKind::Loft => sweep_loft,
+        SweepKind::Extrude => sweep_extrude,
+        SweepKind::Revolve => sweep_revolve,
+        SweepKind::Sweep => sweep_sweep,
+        SweepKind::ExtrudeSymmetric => sweep_extrude_symmetric,
+        SweepKind::ExtrudeInfinite => sweep_extrude_infinite,
+        SweepKind::SweepGuided => sweep_sweep_guided,
+        SweepKind::LoftGuided => sweep_loft_guided,
+        SweepKind::Pipe => sweep_pipe,
+    };
+    compile(
+        kind,
+        profiles,
+        step_handles,
+        named_steps,
+        args,
+        env,
+        diagnostics,
+    )
 }

@@ -1,6 +1,6 @@
 //! The pattern family: `linear_pattern`, `circular_pattern`, `mirror`,
 //! `linear_pattern_2d` and `arbitrary_pattern`, each compiled by a `pattern_*`
-//! fn registered in `PATTERN_COMPILERS`.
+//! fn that [`compile_pattern`]'s exhaustive match over `PatternKind` dispatches to.
 
 use reify_core::Diagnostic;
 use reify_ir::GeometryHandleId;
@@ -12,16 +12,6 @@ use crate::geometry_ops::args::named::{
     required_direction_arg, required_length_args, required_length_point3_arg, required_length_value,
     required_resolved_arg,
 };
-
-use super::dispatch_table::lock_dispatch_table;
-
-type PatternCompileFn = fn(
-    kind: &reify_compiler::PatternKind,
-    target_id: GeometryHandleId,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 /// Validate and convert a pattern count from f64 to usize.
 ///
@@ -387,15 +377,27 @@ fn pattern_arbitrary(
     })
 }
 
-pub(super) static PATTERN_COMPILERS: &[(reify_compiler::PatternKind, PatternCompileFn)] = &[
-    (reify_compiler::PatternKind::Linear, pattern_linear),
-    (reify_compiler::PatternKind::Circular, pattern_circular),
-    (reify_compiler::PatternKind::Mirror, pattern_mirror),
-    (reify_compiler::PatternKind::Linear2D, pattern_linear2d),
-    (reify_compiler::PatternKind::Arbitrary, pattern_arbitrary),
-];
-lock_dispatch_table!(PATTERN_COMPILERS, reify_compiler::PatternKind);
-
-pub(super) fn lookup_pattern(kind: reify_compiler::PatternKind) -> Option<PatternCompileFn> {
-    PATTERN_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a pattern op: one exhaustive match over `PatternKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
+pub(super) fn compile_pattern(
+    kind: &reify_compiler::PatternKind,
+    target_id: GeometryHandleId,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::PatternKind;
+    match kind {
+        PatternKind::Linear => pattern_linear(kind, target_id, args, env, diagnostics),
+        PatternKind::Circular => pattern_circular(kind, target_id, args, env, diagnostics),
+        PatternKind::Mirror => pattern_mirror(kind, target_id, args, env, diagnostics),
+        PatternKind::Linear2D => pattern_linear2d(kind, target_id, args, env, diagnostics),
+        PatternKind::Arbitrary => pattern_arbitrary(kind, target_id, args, env, diagnostics),
+    }
 }

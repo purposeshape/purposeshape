@@ -234,7 +234,7 @@ would block. **No binding in this manifest resolves to a blocking value.**
 | rows 1–8, 18–19 (rejection rows) | each is backed by a captured pre-state probe in the table above plus the producing leaf's own gate | PASS |
 | rows 10–12 (guard rows) | `producer:task-5752` upstream; the anti-vacuity shape is contract C5 | PASS |
 | rows 13–14 (kernel rows) | `producer:task-5751` upstream | PASS |
-| row 15 (registry row) | `producer:task-5754` upstream | PASS |
+| row 15 (exhaustive sweep-dispatch row) | `producer:task-5754` upstream; re-bound by #9297 to the sweep family's exhaustive dispatch `match` (a new `SweepKind` variant fails `cargo check` there), which replaced the registry-completeness test | PASS |
 | rows 16–17 (GUI rows) | `producer:task-5757` upstream; `in` confirmed present in `unit_symbol_to_si` and absent from the GUI table | PASS |
 | row 20 (corpus row) | `producer:task-5760` upstream (added at decompose beyond the PRD's stated dep list, so the row cannot assert corpus greenness before ξ's new exemplar exists). Corpus re-census this session found **no** `.ri` migration owed by *this PRD's* gates | PASS |
 | no row depends on PRD 2 | D8 — phrased against `reify eval`; rows 9/9b additionally use `reify check`, which already works via compile slots (probed) | PASS |

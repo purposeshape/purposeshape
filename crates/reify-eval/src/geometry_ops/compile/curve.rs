@@ -1,6 +1,6 @@
 //! The curve family: `line_segment`, `arc`, `helix`, `interp_curve`,
-//! `bezier_curve` and `nurbs_curve`, each compiled by a `curve_*` fn registered
-//! in `CURVE_COMPILERS`.
+//! `bezier_curve` and `nurbs_curve`, each compiled by a `curve_*` fn that
+//! [`compile_curve`]'s exhaustive match over `CurveKind` dispatches to.
 
 use reify_core::Diagnostic;
 
@@ -10,15 +10,6 @@ use crate::geometry_ops::args::named::{
     eval_all_args_to_values, required_angle_args, required_direction_arg, required_length_arg,
     required_length_args, required_length_point3_arg, required_resolved_arg,
 };
-
-use super::dispatch_table::lock_dispatch_table;
-
-type CurveCompileFn = fn(
-    kind: &reify_compiler::CurveKind,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::GeometryOp, String>;
 
 fn curve_line_segment(
     kind: &reify_compiler::CurveKind,
@@ -357,16 +348,27 @@ fn curve_nurbs_curve(
     })
 }
 
-pub(super) static CURVE_COMPILERS: &[(reify_compiler::CurveKind, CurveCompileFn)] = &[
-    (reify_compiler::CurveKind::LineSegment, curve_line_segment),
-    (reify_compiler::CurveKind::Arc, curve_arc),
-    (reify_compiler::CurveKind::Helix, curve_helix),
-    (reify_compiler::CurveKind::InterpCurve, curve_interp_curve),
-    (reify_compiler::CurveKind::BezierCurve, curve_bezier_curve),
-    (reify_compiler::CurveKind::NurbsCurve, curve_nurbs_curve),
-];
-lock_dispatch_table!(CURVE_COMPILERS, reify_compiler::CurveKind);
-
-pub(super) fn lookup_curve(kind: reify_compiler::CurveKind) -> Option<CurveCompileFn> {
-    CURVE_COMPILERS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// Compile a curve op: one exhaustive match over `CurveKind` (no `_` arm), so a new
+/// variant is a compile error here until it is routed to its compile fn.
+/// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
+/// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
+pub(super) fn compile_curve(
+    kind: &reify_compiler::CurveKind,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    use reify_compiler::CurveKind;
+    match kind {
+        CurveKind::LineSegment => curve_line_segment(kind, args, env, diagnostics),
+        CurveKind::Arc => curve_arc(kind, args, env, diagnostics),
+        CurveKind::Helix => curve_helix(kind, args, env, diagnostics),
+        CurveKind::InterpCurve => curve_interp_curve(kind, args, env, diagnostics),
+        CurveKind::BezierCurve => curve_bezier_curve(kind, args, env, diagnostics),
+        CurveKind::NurbsCurve => curve_nurbs_curve(kind, args, env, diagnostics),
+    }
 }

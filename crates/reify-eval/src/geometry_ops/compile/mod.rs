@@ -3,10 +3,11 @@
 //! Free functions with no Engine coupling — they read their arguments through an
 //! `OpEnv` (values, functions, meta_map) passed as a plain argument.
 //!
-//! The family children, one op family per file, each with its `*_COMPILERS`
-//! dispatch table: `primitive`, `profile`, `curve`, `transform`, `pattern`,
-//! `modify`, `sweep`; plus `geom_ref` (GeomRef resolution) and
-//! `dispatch_table` (`lock_dispatch_table!`).
+//! The family children, one op family per file: `primitive`, `profile`, `curve`,
+//! `transform`, `pattern`, `modify`, `sweep`. Each exposes one `compile_<family>`
+//! fn whose exhaustive match over the family's kind enum is its whole dispatch,
+//! so a new kind variant is a compile error there and nowhere needs registering.
+//! Plus `geom_ref` (GeomRef resolution).
 
 use std::collections::HashMap;
 
@@ -23,7 +24,6 @@ use crate::geometry_ops::args::named::{
 use crate::op_env::OpEnv;
 use geom_ref::instance_member_not_yet_realized;
 
-mod dispatch_table;
 mod geom_ref;
 mod primitive;
 mod profile;
@@ -182,9 +182,9 @@ pub(crate) fn compile_geometry_op_in(
     };
 
     match op {
-        CompiledGeometryOp::Primitive { kind, args } => primitive::lookup_primitive(*kind)
-            .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-            (kind, args, env, diagnostics),
+        CompiledGeometryOp::Primitive { kind, args } => {
+            primitive::compile_primitive(kind, args, env, diagnostics)
+        }
         CompiledGeometryOp::Boolean { op, left, right } => {
             // Fail-fast: `?` on `left` short-circuits before `right` is resolved,
             // so at most one "unresolvable GeomRef::Step" Error surfaces per
@@ -221,40 +221,34 @@ pub(crate) fn compile_geometry_op_in(
         }
         CompiledGeometryOp::Modify { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
-            modify::lookup_modify(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, target_id, args, env, diagnostics)
+            modify::compile_modify(kind, target_id, args, env, diagnostics)
         }
         CompiledGeometryOp::Transform { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
-            transform::lookup_transform(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, target_id, args, env, diagnostics)
+            transform::compile_transform(kind, target_id, args, env, diagnostics)
         }
         CompiledGeometryOp::Pattern { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
-            pattern::lookup_pattern(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, target_id, args, env, diagnostics)
+            pattern::compile_pattern(kind, target_id, args, env, diagnostics)
         }
         CompiledGeometryOp::Sweep {
             kind,
             profiles,
             args,
-        } => {
-            sweep::lookup_sweep(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, profiles, step_handles, named_steps, args, env, diagnostics)
-        }
+        } => sweep::compile_sweep(
+            kind,
+            profiles,
+            step_handles,
+            named_steps,
+            args,
+            env,
+            diagnostics,
+        ),
         CompiledGeometryOp::Curve { kind, args } => {
-            curve::lookup_curve(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, args, env, diagnostics)
+            curve::compile_curve(kind, args, env, diagnostics)
         }
         CompiledGeometryOp::Profile { kind, args } => {
-            profile::lookup_profile(*kind)
-                .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, args, env, diagnostics)
+            profile::compile_profile(kind, args, env, diagnostics)
         }
         // u_degree, v_degree) and constructs reify_ir::GeometryOp::NurbsSurface.
         CompiledGeometryOp::Surface { kind, args } => {
@@ -640,9 +634,3 @@ pub(crate) fn compile_geometry_op_in(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod dispatch_table_uniqueness;
