@@ -8,7 +8,7 @@ use super::super::test_support::{
     cascaded_shaper, impulse_shaper, instance, one_dof_mode, tots_shaper, with_field,
     without_field, zv_shaper,
 };
-use super::{ImpulseShaper, Shaper, ShaperError, TotsKind, TotsSpec};
+use super::{ImpulseShaper, Shaper, ShaperError, TotsSpec};
 
 // ── builders ────────────────────────────────────────────────────────────────
 
@@ -193,17 +193,13 @@ fn damping_ratio_is_the_design_zeta_and_none_for_a_cascade() {
 
 // ── TOTS specs ──────────────────────────────────────────────────────────────
 
-/// Both members parse, each to its own joint kind and with every field read;
-/// `tots_shaper` spells each limit in that kind's dimension. The two kinematic
-/// limits also still take the legacy bare (SI) spelling, until #5847.
+/// Both members parse, with every field read; `tots_shaper` spells each limit
+/// in the dimension of that member's joint kind. The two kinematic limits also
+/// still take the legacy bare (SI) spelling, until #5847.
 #[test]
 fn both_tots_members_parse_in_their_own_dimensions() {
-    for (type_name, kind) in [
-        ("TOTSShaper", TotsKind::Linear),
-        ("RevoluteTOTSShaper", TotsKind::Revolute),
-    ] {
+    for type_name in ["TOTSShaper", "RevoluteTOTSShaper"] {
         let spec = tots_spec(&tots(type_name));
-        assert_eq!(spec.kind, kind, "{type_name}");
         assert_eq!(spec.velocity_limit, 5.0, "{type_name}");
         assert_eq!(spec.acceleration_limit, 50.0, "{type_name}");
         assert_eq!(spec.vibration_tolerance, 0.02, "{type_name}");

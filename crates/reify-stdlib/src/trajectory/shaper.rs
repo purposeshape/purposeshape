@@ -55,8 +55,7 @@ pub enum ImpulseShaper {
 /// The joint kind a TOTS-family shaper constrains: the per-joint-kind duality
 /// declared in `trajectory.ri`. It selects the dimension each limit is read in;
 /// the solver itself is kind-agnostic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TotsKind {
+enum TotsKind {
     /// `TOTSShaper`: prismatic (`Scalar<Velocity>` / `Scalar<Acceleration>`
     /// limits, `JointLimit` forces).
     Linear,
@@ -69,7 +68,6 @@ pub(crate) enum TotsKind {
 /// kinematic limits apply to every joint.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TotsSpec {
-    pub(crate) kind: TotsKind,
     pub(crate) velocity_limit: f64,
     pub(crate) acceleration_limit: f64,
     pub(crate) vibration_tolerance: f64,
@@ -278,7 +276,6 @@ impl TotsSpec {
             ((vibration_tolerance, modal), actuator_limits),
         ) = both(both(kinematic, solver), both(vibration, actuators))?;
         Ok(TotsSpec {
-            kind,
             velocity_limit,
             acceleration_limit,
             vibration_tolerance,
