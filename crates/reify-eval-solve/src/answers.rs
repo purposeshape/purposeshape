@@ -428,7 +428,10 @@ pub(crate) struct FinderRun<U> {
     /// trial read, in the order tried.
     pub(crate) tried: Vec<(Value, Vec<TrialVerdict>)>,
     /// Each value it checked (a value it would give) that fit, judged
-    /// whole: its candidate, closeness and the terms the part uses.
+    /// whole: its candidate, closeness and the terms the part uses, in the
+    /// order asked. Where the answer gives values it checked
+    /// ([`StretchAnswer::checked`]), one for each, which
+    /// [`DefaultAsk::standing`] asserts.
     pub(crate) checked: Vec<Fitting<U>>,
 }
 
@@ -488,9 +491,11 @@ impl<U: PartUnknown> DefaultAsk<U> {
                     stretch: Box::new(stretch),
                 },
             ),
-            StretchAnswer::NotUnique(shown) => Decision::NotDecided(Reason::NotUnique {
-                shown: Box::new(shown),
-            }),
+            StretchAnswer::TiedMidpoints(shown) | StretchAnswer::NotUnique(shown) => {
+                Decision::NotDecided(Reason::NotUnique {
+                    shown: Box::new(shown),
+                })
+            }
             StretchAnswer::NoneFound {
                 missing_bound,
                 edge,
@@ -527,27 +532,55 @@ impl<U: PartUnknown> DefaultAsk<U> {
             StretchAnswer::Midpoint { value, .. } | StretchAnswer::MostRoom { value, .. } => {
                 Some(value.clone())
             }
-            StretchAnswer::NotUnique(_)
+            StretchAnswer::TiedMidpoints(_)
+            | StretchAnswer::NotUnique(_)
             | StretchAnswer::NoneFound { .. }
             | StretchAnswer::MidpointDoesNotFit { .. } => None,
         }
     }
 
     /// The decision the values left give the default's unknown as they
-    /// stand, where `run` claims values it checked (the midpoint, or two
-    /// tied midpoints) and, put beside the candidates left, the `==`
-    /// comparison and the ranks do not keep every one of them, or a rank
-    /// stops (specification 2.2: the default chooses only among the values
-    /// the comparisons before it leave equally good). One value left is
-    /// decided as listed, pinned; several are not unique, the first two
-    /// shown. None where the run claims nothing it checked: a midpoint that
-    /// does not fit is "none found" whatever was checked before it.
+    /// stand, where `run`'s answer gives values it checked
+    /// ([`StretchAnswer::checked`]: the midpoint, or two tied midpoints)
+    /// and, put beside the candidates left, the `==` comparison and the
+    /// ranks do not keep every one of them, or a rank stops (specification
+    /// 2.2: the default chooses only among the values the comparisons
+    /// before it leave equally good). One value left is decided as listed,
+    /// pinned; several are not unique, the first two shown. None where the
+    /// answer gives no value it checked: most room gives listed values, and
+    /// a midpoint that does not fit is "none found" whatever was checked
+    /// before it.
+    ///
+    /// # Panics
+    ///
+    /// Where the run does not carry, in the order asked, one check judged
+    /// whole for each value its answer gives that it checked: the solve
+    /// keeps every check that fits, and the answer gives a checked value
+    /// only where it fit, so a missing check is a fault of the solve, never
+    /// a value to give unjudged.
     fn standing(&self, run: &FinderRun<U>) -> Option<Decision> {
-        let claims_checked = matches!(
+        let claimed = run.answer.checked();
+        if claimed.is_empty() {
+            return None;
+        }
+        let carried: Vec<Option<&Value>> = run
+            .checked
+            .iter()
+            .map(|fit| fit.values.get(self.at))
+            .collect();
+        assert!(
+            claimed.len() == carried.len()
+                && claimed.iter().zip(&carried).all(|(value, carried)| {
+                    carried.is_some_and(|at| at.content_hash() == value.content_hash())
+                }),
+            "the finder's answer {:?} gives {} value(s) it checked, and the run carries {} \
+             check(s) judged whole, at the default's unknown {:?}",
             run.answer,
-            StretchAnswer::Midpoint { .. } | StretchAnswer::NotUnique(_)
+            claimed.len(),
+            carried.len(),
+            carried,
         );
-        if !claims_checked || run.checked.is_empty() || self.keeps(&run.checked) {
+        if self.keeps(&run.checked) {
             return None;
         }
         Some(match &self.left[..] {

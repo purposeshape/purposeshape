@@ -411,9 +411,12 @@ async fn found_by_default(
     let mut finder = StretchFinder::new(ask.listed.clone(), &ask.left);
     let (mut tried, mut checked) = (Vec::new(), Vec::new());
     loop {
-        let (value, reading) = match finder.next() {
-            Next::Try(value) => (value, Terms::Skipped),
-            Next::Check(value) => (value, Terms::Read),
+        // Whether the trial checks a value the finder would give, which the
+        // part's answer puts beside the candidates left, so is judged whole;
+        // a halving trial needs only whether its value fits.
+        let (value, check) = match finder.next() {
+            Next::Try(value) => (value, false),
+            Next::Check(value) => (value, true),
             Next::End(answer) => {
                 return Ok(ByDefault::Found(Box::new(FinderRun {
                     answer: *answer,
@@ -422,6 +425,7 @@ async fn found_by_default(
                 })));
             }
         };
+        let reading = if check { Terms::Read } else { Terms::Skipped };
         let candidate = ask.candidate(value.clone());
         let trial = trials::trial(cx, problem, present, part, &candidate);
         let JudgedTrial {
@@ -430,7 +434,7 @@ async fn found_by_default(
         } = acceptance::judge(&trial, problem, &own, reading).await;
         let fits = match judgement {
             Judgement::Fits { closeness, terms } => {
-                if reading == Terms::Read {
+                if check {
                     checked.push(Fitting {
                         values: candidate,
                         closeness,
