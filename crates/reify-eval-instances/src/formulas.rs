@@ -42,6 +42,11 @@ pub(crate) enum Formula {
     /// The unknown of the instance's writer at this site, which the cell
     /// reads and passes on: an `auto` argument.
     WritersUnknown(AutoSite),
+    /// The unknown at `site` of the writer `writers_up` writers above the
+    /// instance, which the cell reads and passes on: an `auto` handed down
+    /// by path, a claim (leaf ψ₄, introduced by #12087), whose line's
+    /// braces were written `writers_up - 1` instances above.
+    HandedUnknown { writers_up: u32, site: AutoSite },
     /// The instance's own unknown at this site, read and passed on: a sub's
     /// placement written `at auto`.
     OwnSiteUnknown(AutoSite),

@@ -83,7 +83,7 @@ fn of_table(
                 at: member_step(member.name()),
                 formula: match member.is_guarded() {
                     true => Formula::Guarded,
-                    false => formula(member.evaluated_by()),
+                    false => formula(member.evaluated_by(), scope),
                 },
             }),
     );
@@ -101,10 +101,11 @@ fn of_table(
     );
 }
 
-/// The formula of a member evaluated as `evaluation`.
-fn formula(evaluation: &Evaluation) -> Formula {
+/// The formula of a member evaluated as `evaluation`, written where
+/// `scope` says.
+fn formula(evaluation: &Evaluation, scope: &Scope<'_>) -> Formula {
     match evaluation {
-        Evaluation::Cell(source) => cell_formula(source),
+        Evaluation::Cell(source) => cell_formula(source, scope),
         Evaluation::Unknown => Formula::OwnUnknown,
         Evaluation::Kind { .. }
         | Evaluation::Collection(_)
@@ -115,8 +116,9 @@ fn formula(evaluation: &Evaluation) -> Formula {
     }
 }
 
-/// The formula of a cell from `source`: its unit's, where it runs one.
-fn cell_formula(source: &CellSource) -> Formula {
+/// The formula of a cell from `source`, written where `scope` says: its
+/// unit's, where it runs one.
+fn cell_formula(source: &CellSource, scope: &Scope<'_>) -> Formula {
     match source {
         CellSource::Own(defaults) => match defaults.as_slice() {
             [OwnDefault::InDefinition { unit, .. } | OwnDefault::InBraces { unit }] => {
@@ -130,6 +132,15 @@ fn cell_formula(source: &CellSource) -> Formula {
         | CellSource::Handed { unit, .. } => Formula::Unit { unit: unit.clone() },
         CellSource::GuardedBraces { .. } => Formula::Guarded,
         CellSource::WritersUnknown { site } => Formula::WritersUnknown(site.clone()),
+        CellSource::HandedUnknown { line, site } => Formula::HandedUnknown {
+            writers_up: scope
+                .arguments
+                .and_then(GivenArguments::written)
+                .expect("a cell handed a line is given written arguments")
+                .line_up(*line)
+                + 1,
+            site: site.clone(),
+        },
         CellSource::OwnUnknown { site } => Formula::OwnSiteUnknown(site.clone()),
         CellSource::InPort { .. } => Formula::NotAnExpression,
         CellSource::Made(_) => Formula::Made,

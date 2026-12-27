@@ -30,6 +30,7 @@ use crate::export_set;
 use crate::failure::{CountFailure, InstanceFailure};
 use crate::given_arguments::GivenArguments;
 use crate::guards::GuardTest;
+use crate::handed_cells::{self, DeclaredHandedValue};
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::member_evaluation::{
@@ -53,8 +54,9 @@ pub(crate) struct InstanceKind;
 /// root, what its definition's table declares, what the table written in
 /// its braces declares, the guard cells of its arguments among the
 /// braces', the parameters its declarer gave an argument, its definition,
-/// its solve, for a purpose instance its subjects, and the cells of the
-/// terms of the objectives both tables write.
+/// its solve, for a purpose instance its subjects, the cells of the terms
+/// of the objectives both tables write, and those of the values handed on
+/// through it by path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     position: Position,
@@ -62,6 +64,7 @@ pub(crate) struct PresentInstance {
     own: Declared,
     braces: Declared,
     terms: Vec<DeclaredTerm>,
+    handed: Vec<DeclaredHandedValue>,
     given: Vec<Given>,
     definition: DefinitionName,
     solve: Solve,
@@ -117,7 +120,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 28;
+    const VERSION: u32 = 29;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -209,6 +212,9 @@ impl Kind for InstanceKind {
         if let Some(k) = step_map::braces_guard_index(step) {
             return out.braces.guard(k, &place);
         }
+        if let Some(path) = step_map::handed_path(step) {
+            return handed_cells::declaration(&out.handed, &path, &place);
+        }
         if let Some(site) = step_map::auto_site(step) {
             return out
                 .own
@@ -245,7 +251,10 @@ impl Kind for InstanceKind {
     /// argument ([`Declared::auto`]). `/term[o,j]` for each term of each
     /// objective its tables write ([`crate::term_cells`], leaf ε₁ #11838):
     /// a cell of the term's unit, under its objective's guards, which the
-    /// summary does not read.
+    /// summary does not read. `/handed[p]` for each path something is handed
+    /// on by through it to a sub ([`crate::handed_cells`], introduced by
+    /// #12087): a cell of the value, which its solve reads and the summary
+    /// does not.
     ///
     /// Then its fixed children: `summary`, handed what it reads
     /// ([`PresentInstance::summary_reads`]); `arguments`, the built-in
@@ -296,6 +305,7 @@ impl Kind for InstanceKind {
             .chain(out.guard_steps())
             .chain(out.auto_steps())
             .chain(term_cells::steps(&out.terms))
+            .chain(handed_cells::steps(&out.handed))
             .chain(fixed)
             .chain(step_map::structural_query_steps())
             .chain(constrained)
@@ -551,6 +561,7 @@ impl Written<'_> {
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
+            handed: handed_cells::declared(written),
             own,
             braces,
         }
@@ -561,7 +572,11 @@ impl Declared {
     /// What `table`, written where `scope` says, declares.
     fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
         let members = declared_members(table, member_kinds, scope);
-        let autos = argument_unknowns::of_table(table, scope.site);
+        let autos = argument_unknowns::of_table(
+            table,
+            scope.site,
+            scope.arguments.and_then(GivenArguments::written),
+        );
         Declared {
             writes_unknown_or_objective: writes_unknown_or_objective(
                 table,
@@ -582,12 +597,24 @@ impl Declared {
 
     /// The unknown written as an argument at `site`, at `place`: a cell of
     /// the unknown kind at `/auto[site]`, declared under the guards of the
-    /// member it is written for and its own braces guard
-    /// ([`crate::argument_unknowns`]). The parameter it is written for reads
-    /// it there, and the summary counts it where it fails.
+    /// member it is written for, then its own braces guard and, for a
+    /// claim, each hop's guard tests ([`crate::argument_unknowns`]); for a
+    /// claim not built, a cell answering that failure. The parameter it is
+    /// written for reads it there, and the summary counts it where it
+    /// fails.
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
-        let declaration = declarations::unknown(place, auto.written_under.as_deref());
+        let declaration = match &auto.hop_guards {
+            Ok(_) => {
+                let written_under: Vec<_> = auto
+                    .written_under_tests()
+                    .into_iter()
+                    .map(|guard| (guard.steps, guard.condition))
+                    .collect();
+                declarations::unknown(place, &written_under)
+            }
+            Err(unbuilt) => declarations::unsupplied(&InstanceFailure::NotBuilt(unbuilt.clone())),
+        };
         Some(declarations::under_choice(
             declaration,
             std::slice::from_ref(&auto.guards),

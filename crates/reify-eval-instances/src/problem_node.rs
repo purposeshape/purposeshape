@@ -14,17 +14,20 @@
 //! `no-kind-supplied`; and an unknown, an `auto` or a child written for a
 //! name whose several declarations the instance does not build
 //! ([`crate::name_declarations::unbuilt_names`]) answers
-//! `Unbuilt::SeveralDeclarations`, as the instance answers that name. An
-//! `auto` written by path is an unlisted unknown of its writer, so the
-//! writer's problem answers `Unbuilt::Unknown` too. A problem listing an
-//! unknown of its instance's own that a path argument can bear on answers
-//! `Unbuilt::PathArgumentRelation` (leaf ψ₃ #12085), since the relation is
-//! computed per definition and does not follow a path (#12087): where its
-//! table or braces reach a path argument, written in them or in a
-//! definition they use, or where its instance is given one, by its declarer
-//! or on a handed line, that continues below it. The instance a handed
-//! value reaches is given its parameter, as by an argument written by name,
-//! and is not refused for it. An
+//! `Unbuilt::SeveralDeclarations`, as the instance answers that name.
+//!
+//! An `auto` written by path, a claim (leaf ψ₄, introduced by #12087), is
+//! an unknown of its writer, listed at its site (`auto[m.leaf.t]`) under
+//! the guards of the member it is written for, its own braces guard and
+//! each hop's guard tests, wherever it holds; the instance a handed value
+//! reaches is given its parameter, as by an argument written by name, and
+//! the instances in between are handed the path as an input, so the
+//! relation follows a path one level at a time and no problem is refused
+//! for one. The one case left refused is a parameter whose own default is
+//! `auto`, handed an argument by path under a guard: while the guard is
+//! false it keeps its own unknown, given under a guard cell of an instance
+//! above it, which no problem can name
+//! (`Unbuilt::GuardedHandedArgumentToAutoParameter`, owned by #13092). An
 //! unknown, constraint, objective or child written in an else branch or a
 //! match arm is listed under its guard tests as any guarded one is, and a
 //! sub name built from several declarations is listed once per
@@ -65,7 +68,7 @@ use reify_eval_source::{
     CollectionMember, DeclaredType, Member, MemberKind, MemberTable, objective_text,
 };
 
-use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::argument_unknowns::{self, ArgumentUnknown, WrittenIn};
 use crate::constraint_form::ConstraintForm;
 use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, MEMBER_KINDS, TABLE};
@@ -95,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 20;
+    const VERSION: u32 = 23;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -184,9 +187,6 @@ pub(crate) fn problem_of(
             },
         )?;
     }
-    if !listing.problem.unknowns.is_empty() && path_bears_on(table, arguments, braces_table) {
-        return Err(InstanceFailure::NotBuilt(Unbuilt::PathArgumentRelation));
-    }
     listing.problem.outside = outside(table, arguments, braces);
     listing.problem.read_at_writer = read_at_writer(arguments);
     listing.problem.read_handed = read_handed(arguments);
@@ -199,32 +199,16 @@ pub(crate) fn problem_of(
     Ok(listing.problem)
 }
 
-/// Whether an argument written by path can bear on the relation of an
-/// instance whose member table is `table`, given `arguments`, with the
-/// braces table `braces`: one is written in its table or its braces, or in
-/// a definition either reaches (reify-eval-source's
-/// `TableReads::reaches_path_argument`), or one its declarer wrote or a line
-/// handed to it continues below it. The final receiver of a handed value is
-/// not borne on: its parameter is given, as by an argument written by name.
-fn path_bears_on(
-    table: &MemberTable,
-    arguments: Option<GivenArguments<'_>>,
-    braces: Option<&MemberTable>,
-) -> bool {
-    table.reads().reaches_path_argument
-        || braces.is_some_and(|braces| braces.reads().reaches_path_argument)
-        || arguments
-            .and_then(GivenArguments::written)
-            .is_some_and(WrittenArguments::path_continues_below)
-}
-
 /// The content of what the instance's declarer wrote for it, `arguments`
 /// and `braces`, as its declarer's problem's child holds them; none where
 /// it wrote nothing, as for a root or an instance made with arguments. So
 /// a sub written nothing lists the problem its definition's root does,
 /// and a node reused at that second place costs no body run (scenario H6,
 /// contract 5.3); such a sub reads nothing its writer wrote, so no loop
-/// closes through what was written for it.
+/// closes through what was written for it. A sub given only path arguments
+/// answers none too, though its solve can read what its writer wrote at
+/// `/handed[p]` and a loop can close through it: naming that read in the
+/// loop's report is owned by #13145.
 fn written_by_declarer(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
@@ -253,6 +237,11 @@ impl Listing<'_> {
     /// numbered among the table's own.
     fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
         let unbuilt = name_declarations::unbuilt_names(table, site);
+        let handed = self
+            .arguments
+            .and_then(GivenArguments::written)
+            .filter(|_| !site.in_braces());
+        let written_in = WrittenIn::of(table, handed);
         let mut constraints = 0;
         let mut failure = None;
         each_member(
@@ -261,8 +250,13 @@ impl Listing<'_> {
             &Placement::default(),
             &mut |member, placement| {
                 if failure.is_none()
-                    && let Err(found) =
-                        self.member(member, placement, site, &unbuilt, &mut constraints)
+                    && let Err(found) = self.member(
+                        member,
+                        placement,
+                        (site, &written_in),
+                        &unbuilt,
+                        &mut constraints,
+                    )
                 {
                     failure = Some(found);
                 }
@@ -271,22 +265,30 @@ impl Listing<'_> {
         failure.map_or(Ok(()), Err)
     }
 
-    /// Lists what `member`, written at `site` and `placement`, holds.
-    /// Where it is listed and declares a name of `unbuilt`, whose
-    /// declarations the instance does not build, the problem is refused,
-    /// as the instance answers that name.
+    /// Lists what `member`, written at `site` and `placement` in the table
+    /// `written_in` describes, holds. Where it is listed and declares a
+    /// name of `unbuilt`, whose declarations the instance does not build,
+    /// or writes a claim the instance answers not built, the problem is
+    /// refused, as the instance answers that name or claim.
     fn member(
         &mut self,
         member: &Member,
         placement: &Placement,
-        site: TableSite<'_>,
+        (site, written_in): (TableSite<'_>, &WrittenIn<'_>),
         unbuilt: &[PathName],
         constraints: &mut u64,
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
         let connection = member.connection.as_ref();
         let connector = connection.and_then(|connection| connection.connector.as_ref());
-        let written = argument_unknowns::of_member(member, placement, site);
+        let written = argument_unknowns::of_member(member, placement, site, written_in);
+        if let Some(Err(unbuilt)) = written
+            .iter()
+            .map(|written| &written.hop_guards)
+            .find(|hop_guards| hop_guards.is_err())
+        {
+            return Err(InstanceFailure::NotBuilt(unbuilt.clone()));
+        }
         if let Some(failure) = member
             .port
             .as_ref()
@@ -386,13 +388,16 @@ impl Listing<'_> {
                 WrittenArgument::Unit { .. }
                 | WrittenArgument::Unknown { guard: None }
                 | WrittenArgument::NoUnit { guard: None }
-                | WrittenArgument::Handed { guard: None, .. },
+                | WrittenArgument::Handed { guard: None, .. }
+                | WrittenArgument::HandedUnknown { guard: None, .. },
             ) => return Ok(()),
-            Some(WrittenArgument::HandedUnknown) => {
-                return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
-            }
-            Some(WrittenArgument::Handed { guard: Some(_), .. }) => {
-                return Err(InstanceFailure::NotBuilt(Unbuilt::PathArgumentRelation));
+            Some(
+                WrittenArgument::Handed { guard: Some(_), .. }
+                | WrittenArgument::HandedUnknown { guard: Some(_), .. },
+            ) => {
+                return Err(InstanceFailure::NotBuilt(
+                    Unbuilt::GuardedHandedArgumentToAutoParameter,
+                ));
             }
             Some(WrittenArgument::NoUnit { guard: Some(_) }) => {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
@@ -458,9 +463,9 @@ impl Listing<'_> {
 }
 
 /// The unknown `written` is, present under the guards of the member it is
-/// written in or for and its own braces guard.
+/// written in or for, its own braces guard, and, for a claim, each hop's
+/// guard tests, cells of the instances below that declare the hops.
 fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
-    let own_guard = written.written_under.clone().map(GuardAt::holding);
     ProblemUnknown {
         at: UnknownAt::Argument(written.site.clone()),
         guards: written
@@ -468,7 +473,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .iter()
             .cloned()
             .map(GuardAt::tested)
-            .chain(own_guard)
+            .chain(written.written_under_tests())
             .collect(),
         given_under: None,
         placement: written.placement.clone(),
@@ -504,7 +509,8 @@ fn read_handed(arguments: Option<GivenArguments<'_>>) -> Vec<HandedRead> {
         .parameters()
         .into_iter()
         .filter_map(|parameter| match written.for_parameter(&parameter)? {
-            WrittenArgument::Handed { line, guard, .. } => Some(HandedRead {
+            WrittenArgument::Handed { line, guard, .. }
+            | WrittenArgument::HandedUnknown { line, guard, .. } => Some(HandedRead {
                 up: written.line_up(line),
                 guarded: guard.is_some(),
                 parameter,

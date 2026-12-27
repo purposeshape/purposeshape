@@ -15,12 +15,22 @@
 //! ([`crate::handed_arguments`], leaf ψ₃ #12085). A parameter reads the
 //! argument written furthest out: a handed line's, outermost first, before
 //! its declarer's own ([`WrittenArguments::for_parameter`]).
+//!
+//! One rule says which argument holds for a target, a parameter written by
+//! name or by path ([`holding`]): the cell reads by it, and the enumeration
+//! of the unknowns arguments write lists only an `auto` that holds
+//! ([`own_argument_holds`]; leaf ψ₄, introduced by #12087), so no unknown
+//! is listed that no cell reads, but one. The lines handed down hold what
+//! was written further out, never what is written further in. So a claim is
+//! listed by its outer writer even where an argument further in is written
+//! for the same parameter under a guard; the parameter reads neither, and
+//! answers [`crate::failure::Unbuilt::SeveralGuardedArguments`].
 
 use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
-use reify_eval_source::{Argument, ArgumentScope, Guard, PathArgument, UnitId};
+use reify_eval_source::{Argument, ArgumentScope, Guard, HandedPath, PathArgument, UnitId};
 
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
@@ -66,9 +76,21 @@ impl WrittenFor {
 
     /// The site of the unknown an `auto` written here for `parameter` is.
     pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
-        self.autos_at(parameter)
+        self.path_site(&[], parameter)
+    }
+
+    /// The site of the unknown an `auto` written here by the path
+    /// `through` for `parameter` is, a claim: the anchor, one argument per
+    /// hop, then the parameter (`auto[m.leaf.t]`).
+    pub(crate) fn path_site(&self, through: &[PathName], parameter: &PathName) -> AutoSite {
+        AutosAt::of_path(&self.anchor, through, parameter)
             .whole_argument()
             .expect("an argument's own site")
+    }
+
+    /// What is written for: the anchor of the unknowns written here.
+    pub(crate) fn anchor(&self) -> &AutoAnchor {
+        &self.anchor
     }
 
     /// Where the unknowns the argument for `parameter` written here writes
@@ -114,17 +136,70 @@ pub(crate) enum WrittenArgument {
         unit: UnitId,
         guard: Option<Guard>,
     },
-    /// An argument written `auto` handed down by path: an unknown of its
-    /// writer that no instance declares a cell for yet
-    /// ([`crate::failure::Unbuilt::Unknown`], #12087).
-    HandedUnknown,
+    /// An argument written `auto` handed down by path on the line `line` of
+    /// the instance, a claim: an unknown of the line's writer at `site`
+    /// (leaf ψ₄, introduced by #12087); under the braces guard `guard` of
+    /// the instance the line's braces are written on, where it has one,
+    /// which has a unit.
+    HandedUnknown {
+        line: usize,
+        site: AutoSite,
+        guard: Option<Guard>,
+    },
 }
 
 /// One writer of a parameter: an argument handed down on the line at its
-/// index, or written by the declarer.
+/// index, with its claim's site where it is written `auto`, or written by
+/// the declarer.
 struct Writing<'a> {
     line: Option<usize>,
     argument: &'a Argument,
+    site: Option<&'a AutoSite>,
+}
+
+/// What holds among the writers of one target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// The first, outermost first, then in written order.
+    First,
+    /// None: there are several, and one or more is guarded, which no rule
+    /// yet chooses among ([`crate::failure::Unbuilt::SeveralGuardedArguments`]).
+    SeveralGuarded,
+}
+
+/// What holds among the writers of one target, a parameter by name or by
+/// path, `guarded` saying for each, outermost first and then in written
+/// order, whether it is written under a braces guard: the first ("the
+/// outermost line holds", ruled 2026-12-15; of two unguarded arguments in
+/// one braces body the first, decision D19 of docs/prds/solve-on-the-core.md,
+/// specification 4.9), unless there are several and any is guarded; none
+/// where nothing is written.
+pub(crate) fn holding(guarded: &[bool]) -> Option<Holding> {
+    match guarded {
+        [] => None,
+        [_] => Some(Holding::First),
+        several if several.iter().any(|guarded| *guarded) => Some(Holding::SeveralGuarded),
+        _ => Some(Holding::First),
+    }
+}
+
+/// Whether `argument`, one of `own`, the arguments a declarer wrote for
+/// one target in one braces body or call in written order, holds for that
+/// target ([`holding`]), `outer` saying for each writer of it from further
+/// out, outermost first, whether it is guarded
+/// ([`WrittenArguments::handed_guards`]): only where none is, it is the
+/// first of `own`, and that holds.
+pub(crate) fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
+    let guarded: Vec<bool> = outer
+        .iter()
+        .copied()
+        .chain(own.iter().map(|written| written.guard.is_some()))
+        .collect();
+    outer.is_empty()
+        && own
+            .first()
+            .is_some_and(|first| std::ptr::eq(*first, argument))
+        && holding(&guarded) == Some(Holding::First)
 }
 
 impl WrittenArguments {
@@ -136,12 +211,14 @@ impl WrittenArguments {
         arguments: Vec<Argument>,
         paths: Vec<PathArgument>,
     ) -> Self {
+        let path_auto = paths.iter().any(|path| path.argument.unknown);
         Self {
             writer,
-            written_for: arguments
-                .iter()
-                .any(|argument| argument.unknown || !argument.constructor_autos.is_empty())
-                .then_some(written_for),
+            written_for: (path_auto
+                || arguments
+                    .iter()
+                    .any(|argument| argument.unknown || !argument.constructor_autos.is_empty()))
+            .then_some(written_for),
             arguments,
             paths,
             handed: Vec::new(),
@@ -166,7 +243,31 @@ impl WrittenArguments {
     /// receives, outermost first, each with where its bindings come from
     /// ([`handed_arguments::handed_to`]).
     pub(crate) fn handed_to(&self, sub: &PathName) -> Vec<(HandedLine, LineFrom)> {
-        handed_arguments::handed_to(sub, &self.handed, &self.writer, &self.paths)
+        handed_arguments::handed_to(
+            sub,
+            &self.handed,
+            &self.writer,
+            self.written_for.as_ref().map(WrittenFor::anchor),
+            &self.paths,
+        )
+    }
+
+    /// For each argument the lines the sub `sub` of the instance given these
+    /// receives write for `parameter` below its subs `below` (by name where
+    /// `below` is empty), outermost first, whether it is guarded: the
+    /// writers of that target from further out than `sub`'s declarer.
+    pub(crate) fn handed_guards(
+        &self,
+        sub: &PathName,
+        below: &[PathName],
+        parameter: &PathName,
+    ) -> Vec<bool> {
+        self.handed_to(sub)
+            .iter()
+            .flat_map(|(line, _)| line.arguments())
+            .filter(|handed| handed.is_for(below, parameter))
+            .map(|handed| handed.argument.guard.is_some())
+            .collect()
     }
 
     /// The site of the unknown an `auto` written for `parameter` is: of
@@ -180,6 +281,20 @@ impl WrittenArguments {
             .as_ref()
             .expect("arguments with one written `auto` keep the member written for")
             .unknown_site(parameter)
+    }
+
+    /// The site of the claim an `auto` the declarer wrote by `path` in the
+    /// sub's braces is: of the writer, at the member these arguments are
+    /// written for.
+    ///
+    /// # Panics
+    ///
+    /// If no argument is written `auto`, so none is a claim.
+    pub(crate) fn claim_site(&self, path: &HandedPath) -> AutoSite {
+        self.written_for
+            .as_ref()
+            .expect("arguments with one written `auto` keep the member written for")
+            .path_site(path.through(), path.parameter())
     }
 
     /// Where the constructor `auto`s `argument`, one of these, writes are
@@ -208,14 +323,15 @@ impl WrittenArguments {
     /// arguments for it, in line order and then written order, then the
     /// declarer's own.
     fn writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
-        let mut writings = self.handed_writings(parameter);
+        let mut writings = self.handed_writings(&[], parameter);
         writings.extend(self.own_writings(parameter));
         writings
     }
 
-    /// Each handed line's arguments for `parameter`, in line order and then
+    /// Each handed line's arguments for `parameter` below the instance's
+    /// subs `below`, its own where that is empty, in line order and then
     /// written order.
-    fn handed_writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
+    fn handed_writings(&self, below: &[PathName], parameter: &PathName) -> Vec<Writing<'_>> {
         self.handed
             .iter()
             .enumerate()
@@ -223,10 +339,11 @@ impl WrittenArguments {
                 handed
                     .arguments()
                     .iter()
-                    .filter(|argument| argument.is_for(parameter))
+                    .filter(|argument| argument.is_for(below, parameter))
                     .map(move |argument| Writing {
                         line: Some(line),
                         argument: &argument.argument,
+                        site: argument.site.as_ref(),
                     })
             })
             .collect()
@@ -240,6 +357,7 @@ impl WrittenArguments {
             .map(|argument| Writing {
                 line: None,
                 argument,
+                site: None,
             })
     }
 
@@ -264,27 +382,49 @@ impl WrittenArguments {
         self.chosen(self.writings(parameter))
     }
 
-    /// What `written`, the writers of one parameter outermost first, give
-    /// it ([`WrittenArguments::for_parameter`]).
+    /// What was written for the parameter `path` ends at below the
+    /// instance: among the writers of that path, each handed line's, then
+    /// the declarer's own by path, what [`WrittenArguments::for_parameter`]
+    /// answers among those of a parameter of the instance itself; none where
+    /// nothing is handed by `path`.
+    pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
+        let mut writings = self.handed_writings(path.through(), path.parameter());
+        let own = self.paths.iter().filter(|written| {
+            written.through == path.through() && written.argument.parameter == *path.parameter()
+        });
+        writings.extend(own.map(|written| Writing {
+            line: None,
+            argument: &written.argument,
+            site: None,
+        }));
+        self.chosen(writings)
+    }
+
+    /// What `written`, the writers of one target outermost first, give it
+    /// ([`WrittenArguments::for_parameter`]).
     fn chosen(&self, written: Vec<Writing<'_>>) -> Option<WrittenArgument> {
+        let guarded: Vec<bool> = written
+            .iter()
+            .map(|writing| writing.argument.guard.is_some())
+            .collect();
+        if holding(&guarded)? == Holding::SeveralGuarded {
+            return Some(WrittenArgument::SeveralGuarded);
+        }
         let Writing {
             line,
             argument: first,
+            site,
         } = written.first()?;
-        if written.len() > 1
-            && written
-                .iter()
-                .any(|writing| writing.argument.guard.is_some())
-        {
-            return Some(WrittenArgument::SeveralGuarded);
-        }
         let guard = first.guard;
         if guard.is_some_and(|guard| guard.unit.is_none()) {
             return Some(WrittenArgument::NoUnit { guard });
         }
         if let Some(line) = *line {
             if first.unknown {
-                return Some(WrittenArgument::HandedUnknown);
+                let site = (*site)
+                    .expect("a line keeps the site of an argument written `auto`")
+                    .clone();
+                return Some(WrittenArgument::HandedUnknown { line, site, guard });
             }
             return Some(match first.unit {
                 Some(unit) => WrittenArgument::Handed {
@@ -328,16 +468,32 @@ impl WrittenArguments {
         &self.paths
     }
 
-    /// Whether an argument given by path continues below the instance given
-    /// these: one its declarer wrote by path, or a handed one with a sub
-    /// still to pass through.
-    pub(crate) fn path_continues_below(&self) -> bool {
-        !self.paths.is_empty()
-            || self.handed.iter().any(|line| {
-                line.arguments()
-                    .iter()
-                    .any(|argument| !argument.below.is_empty())
-            })
+    /// Each path handed into the instance given these that continues below
+    /// it, once: those its declarer wrote by path in its braces, in written
+    /// order, then each a handed line holds with a sub still to pass
+    /// through, outermost line first. The instance's problem lists each as
+    /// an input (leaf ψ₄ #12087), as [`WrittenArguments::parameters`] lists
+    /// the parameters given.
+    pub(crate) fn handed_paths(&self) -> Vec<HandedPath> {
+        let own = self
+            .paths
+            .iter()
+            .map(|path| (path.through.as_slice(), &path.argument.parameter));
+        let handed = self
+            .handed
+            .iter()
+            .flat_map(HandedLine::arguments)
+            .map(|argument| (argument.below.as_slice(), &argument.argument.parameter));
+        let mut paths: Vec<HandedPath> = Vec::new();
+        for (through, parameter) in own.chain(handed) {
+            let Ok(path) = HandedPath::new(through.to_vec(), parameter.clone()) else {
+                continue;
+            };
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths
     }
 
     /// Each parameter the declarer wrote an argument for by name, once, in
@@ -392,7 +548,7 @@ mod tests {
     use reify_eval_source::{Argument, DefinitionList};
 
     use super::{WrittenArgument, WrittenArguments, WrittenFor};
-    use crate::test_support::{arguments_changed, compiled, in_entry, member_of};
+    use crate::test_support::{arguments_changed, compiled, in_entry, member_of, written_by};
 
     /// Subs writing `len`: `auto` unguarded and guarded, then a length
     /// guarded and unguarded; then twice: two lengths, `auto` then a length,
@@ -548,6 +704,63 @@ mod tests {
         assert_eq!(
             changed_for_len(&definitions, "d", |argument| argument.unit = None),
             Some(WrittenArgument::NoUnit { guard: None })
+        );
+    }
+
+    /// Two claims by one writer, through `a` and `b` (leaf ψ₄ #12087).
+    const CLAIMS: &str = "structure def Leaf { param t : Length = auto }\n\
+                          structure def Mid { sub leaf : Leaf }\n\
+                          structure def TopAB { sub a : Mid { leaf.t = auto }  sub b : Mid { \
+                          leaf.t = auto } }\n";
+
+    /// The arguments of the leaf of `TopAB`'s sub `sub`: written nothing by
+    /// `Mid`, handed `TopAB`'s line.
+    fn leaf_of(definitions: &DefinitionList, sub: &str) -> WrittenArguments {
+        let (through, _) = written_by(definitions, "TopAB", sub);
+        let leaf = PathName::new("leaf").expect("an identifier");
+        let lines = through
+            .handed_to(&leaf)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        WrittenArguments::new(
+            in_entry("Mid"),
+            WrittenFor::member(leaf, None),
+            Vec::new(),
+            Vec::new(),
+        )
+        .handed(lines)
+    }
+
+    #[test]
+    fn a_handed_claim_names_its_line_and_its_writer_s_site() {
+        let definitions = compiled(CLAIMS);
+        let t = PathName::new("t").expect("an identifier");
+        let site = |sub: &str| {
+            AutoSite::new(
+                AutoAnchor::Member {
+                    name: PathName::new(sub).expect("an identifier"),
+                    key: None,
+                },
+                ["leaf", "t"]
+                    .into_iter()
+                    .map(|hop| AutoSiteSegment::Argument(PathName::new(hop).expect("a name")))
+                    .collect(),
+            )
+            .expect("argument segments are a whole site")
+        };
+        assert_eq!(
+            leaf_of(&definitions, "a").for_parameter(&t),
+            Some(WrittenArgument::HandedUnknown {
+                line: 0,
+                site: site("a"),
+                guard: None,
+            })
+        );
+        assert_ne!(
+            leaf_of(&definitions, "a").content(),
+            leaf_of(&definitions, "b").content(),
+            "the claimer's site is part of the line's content"
         );
     }
 }

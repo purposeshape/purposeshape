@@ -370,12 +370,21 @@ impl MemberTable {
     /// port's body are not looked in: their members are not the
     /// definition's.
     pub(crate) fn declares_parameter(&self, name: &str) -> bool {
-        self.iter().any(|member| {
-            (member.parameter && member.name.as_ref().is_some_and(|n| n.as_str() == name))
-                || member
-                    .branches
-                    .iter()
-                    .any(|branch| branch.declares_parameter(name))
+        self.parameter(name).is_some()
+    }
+
+    /// The parameter `name` this table declares, as
+    /// [`Self::declares_parameter`] finds it: the first declaration, in
+    /// table order into branches.
+    pub(crate) fn parameter(&self, name: &str) -> Option<&Member> {
+        self.iter().find_map(|member| {
+            if member.parameter && member.name.as_ref().is_some_and(|n| n.as_str() == name) {
+                return Some(member);
+            }
+            member
+                .branches
+                .iter()
+                .find_map(|branch| branch.parameter(name))
         })
     }
 

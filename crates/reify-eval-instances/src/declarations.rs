@@ -9,7 +9,7 @@
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
-use reify_eval_source::MeasureShape;
+use reify_eval_source::{BranchCondition, MeasureShape};
 use reify_ir::GeometryDescription;
 
 use crate::auto_sites::AutosAt;
@@ -142,8 +142,12 @@ pub(crate) const DECLARER_SOLVES: &str = "declarer_solves";
 pub(crate) const GIVEN_SOLVES: &str = "given_solves";
 /// What a solve decided for an unknown, below its instance's solve.
 pub(crate) const DECISION: &str = "decision";
-/// The steps, below its declarer, of the braces guard cell an unknown
-/// written as a guarded argument is written under.
+/// The guard tests an unknown written as an argument is present under
+/// beyond its member's, outermost first, each the steps below its
+/// declarer to a guard cell and the condition under which it holds: its
+/// braces guard, a cell of the instance it is written for, and for a
+/// claim each hop's guard tests, cells of the instances declaring the hops
+/// ([`crate::argument_unknowns::ArgumentUnknown::written_under_tests`]).
 pub(crate) const WRITTEN_UNDER: &str = "written_under";
 /// The site of the unknown of the writer that a parameter given an `auto`
 /// argument reads, below its writer.
@@ -234,22 +238,28 @@ pub(crate) fn solves(kind: Option<KindId>, given: bool) -> Declaration {
 /// An unknown, declared at `place` by its instance: a cell of the unknown
 /// kind, bound the decision at its own step below its instance's solve,
 /// and what an instance opened from its value is passed, as a cell holding
-/// a value is ([`holding_a_value`]); one written as an argument under a
-/// braces guard is bound that guard cell, at `written_under` below its
-/// instance.
-pub(crate) fn unknown(place: &UnitPlace<'_>, written_under: Option<&[Step]>) -> Declaration {
+/// a value is ([`holding_a_value`]); one written as an argument under
+/// guard tests beyond its member's, a braces guard or a claim's hop
+/// guards, is bound them, `written_under`, each the steps below its
+/// instance to a guard cell and its condition, outermost first. One under
+/// none binds none, so its declaration is the same as before any was
+/// written.
+pub(crate) fn unknown(
+    place: &UnitPlace<'_>,
+    written_under: &[(Vec<Step>, BranchCondition)],
+) -> Declaration {
     let declaration = holding_a_value(Declaration::new(kind_ids::UNKNOWN), place).bind(
         DECISION,
         Binding::Declarer(vec![step_map::solves(), place.step.clone()]),
     );
-    let Some(steps) = written_under else {
+    if written_under.is_empty() {
         return declaration;
-    };
-    let steps = steps.to_vec();
-    let content = content_of(&steps);
+    }
+    let tests = written_under.to_vec();
+    let content = content_of(&tests);
     declaration
         .bind(DECLARER, Binding::Declarer(Vec::new()))
-        .bind(WRITTEN_UNDER, Binding::Constant(Input::of(steps, content)))
+        .bind(WRITTEN_UNDER, Binding::Constant(Input::of(tests, content)))
 }
 
 /// The instance at the root of `definition`: its table, the table of
@@ -310,6 +320,11 @@ pub(crate) enum CellSource {
     /// `self` at that instance's writer, both the instance's bindings for
     /// the line passed on.
     Handed { line: usize, unit: InputKey },
+    /// An `auto` handed down by path on the instance's line `line`, a claim
+    /// (leaf ψ₄, introduced by #12087): the unknown of the line's writer at
+    /// `site`, read and passed on as `WritersUnknown` reads its writer's,
+    /// the writer the instance's binding for the line.
+    HandedUnknown { line: usize, site: AutoSite },
     /// A braces assignment under the braces guard `guard`, of the cell's
     /// instance: `argument` where the guard holds, else the default of the
     /// declaration rule E chooses among `defaults`, one per declaration of
@@ -368,6 +383,10 @@ pub(crate) enum GuardedArgument {
     Handed { line: usize, unit: InputKey },
     /// The unknown of the writer at this site, as `WritersUnknown` reads it.
     WritersUnknown(AutoSite),
+    /// An `auto` handed down by path on the instance's line `line`: the
+    /// unknown of the line's writer at `site`, as `HandedUnknown` reads it,
+    /// under a guard of the instance the line's braces are written on.
+    HandedUnknown { line: usize, site: AutoSite },
 }
 
 /// What a parameter given an argument under a braces guard evaluates where
@@ -543,6 +562,7 @@ pub(crate) fn geometry_member(
                 .bind(PLACED_SUB, Binding::Passed(Ref::binding(PLACED_SUB)))
         }
         CellSource::Handed { .. }
+        | CellSource::HandedUnknown { .. }
         | CellSource::Own(_)
         | CellSource::WritersUnknown { .. }
         | CellSource::OwnUnknown { .. }
@@ -674,21 +694,12 @@ fn bound_like_a_cell(
                 GuardedArgument::Unit(unit) => {
                     guarded.bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
                 }
-                GuardedArgument::Handed { line, unit } => guarded
-                    .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
-                    .bind(
-                        ARGUMENT_HANDED,
-                        Binding::Constant(Input::of((), content_of(&()))),
-                    )
-                    .bind(
-                        ARGUMENT_INSTANCE,
-                        Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, *line))),
-                    )
-                    .bind(
-                        ARGUMENT_WRITER,
-                        Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, *line))),
-                    ),
+                GuardedArgument::Handed { line, unit } => handed_argument(guarded, *line)
+                    .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone())),
                 GuardedArgument::WritersUnknown(site) => writers_unknown(guarded, site),
+                GuardedArgument::HandedUnknown { line, site } => {
+                    writers_unknown(handed_argument(guarded, *line), site)
+                }
             };
             defaults.iter().zip(Position::each(defaults.len())).fold(
                 guarded,
@@ -708,6 +719,12 @@ fn bound_like_a_cell(
         }
         CellSource::WritersUnknown { site } => {
             writers_unknown(holding_a_value(declaration, place), site).bind(WRITER, writer)
+        }
+        CellSource::HandedUnknown { line, site } => {
+            writers_unknown(holding_a_value(declaration, place), site).bind(
+                WRITER,
+                Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, *line))),
+            )
         }
         CellSource::OwnUnknown { site } => {
             writers_unknown(holding_a_value(declaration, place), site).bind(WRITER, own_instance)
@@ -763,6 +780,26 @@ fn writing_autos(
         ),
         None => declaration,
     }
+}
+
+/// `declaration`, of a cell under a guard of the instance its handed line
+/// `line`'s braces are written on, bound that instance and its writer, the
+/// instance's bindings for the line passed on, as what the guarded argument
+/// is read through.
+fn handed_argument(declaration: Declaration, line: usize) -> Declaration {
+    declaration
+        .bind(
+            ARGUMENT_HANDED,
+            Binding::Constant(Input::of((), content_of(&()))),
+        )
+        .bind(
+            ARGUMENT_INSTANCE,
+            Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, line))),
+        )
+        .bind(
+            ARGUMENT_WRITER,
+            Binding::Passed(Ref::binding(handed_binding(HANDED_WRITER, line))),
+        )
 }
 
 /// `declaration`, of a cell that reads the unknown of its writer at `site`.

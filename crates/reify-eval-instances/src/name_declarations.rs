@@ -80,9 +80,10 @@ pub(crate) fn guard_tests(
 /// Whether the evaluation of a name with `declarations` is built (rule E,
 /// PRD 5.4): always for one declaration; for several, where every one is a
 /// single sub whose definition resolved, written with no `at`, or every one
-/// is a cell that is no unknown, and none writes an `auto`. Each excluded
-/// form gives every declaration a node at one step, `/auto[site]` or
-/// `/at[name]`, that the choice among them does not reach.
+/// is a cell that is no unknown, and none writes an `auto`, by name or by
+/// path, a claim. Each excluded form gives every declaration a node at one
+/// step, `/auto[site]` or `/at[name]`, that the choice among them does not
+/// reach.
 pub(crate) fn is_built(declarations: &[(&Member, Placement)]) -> bool {
     if let [_] = declarations {
         return true;
@@ -97,12 +98,15 @@ pub(crate) fn is_built(declarations: &[(&Member, Placement)]) -> bool {
     (subs || cells) && members().all(writes_no_auto)
 }
 
-/// Whether `member` writes no `auto`: as an argument, or as a constructor
-/// call's argument rule F anchors, in its own expression or an argument.
+/// Whether `member` writes no `auto`: as an argument, by name or by path (a
+/// claim, leaf ψ₄, introduced by #12087), or as a constructor call's
+/// argument rule F anchors, in its own expression or an argument.
 fn writes_no_auto(member: &Member) -> bool {
+    let by_path = member.path_arguments.iter().map(|path| &path.argument);
     member.constructor_autos.is_empty()
         && member
             .arguments
             .iter()
+            .chain(by_path)
             .all(|argument| !argument.unknown && argument.constructor_autos.is_empty())
 }

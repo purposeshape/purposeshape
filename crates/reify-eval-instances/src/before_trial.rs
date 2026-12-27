@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use reify_core::{PathName, PathStep};
+use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
 use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
@@ -136,30 +136,48 @@ impl OwnProblem {
     /// The inputs given to the group of `unknowns` (decision D6;
     /// specification Part 5 point 11, per group): each input of the
     /// relation that reaches a constraint, or an instance below, that an
-    /// unknown of the group reaches; and each name of the braces' writer
+    /// unknown of the group reaches, or that affects a term of an objective
+    /// an unknown of the group affects too, the problem's own or one its
+    /// instance writes in the braces of an instance below; and each name of
+    /// the braces' writer
     /// that a braces constraint counting for no unknown of the problem
     /// reads, since whether an unknown reaches that name through the
     /// writer's cells is the writer's, which the problem cannot tell, and
     /// where the source cannot tell, it counts (specification 1,
     /// "Counts"); in the relation's order.
+    ///
+    /// A value handed on by path that reaches an instance below is given
+    /// only where something can read it: a constraint or an objective term
+    /// inside that instance, at any depth, or such a shared term. A claim is there only where the subs
+    /// on its path are, which the group can decide, so a solve that read
+    /// one nothing reads would wait on itself for nothing. One that is read
+    /// is given what depends on the group's own answer, a cycle (ruled
+    /// 2026-12-08).
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let reaches: Vec<&Reach> = unknowns
             .iter()
             .filter_map(|unknown| self.0.relation.of_unknown(unknown))
             .collect();
-        let shares = |reach: &Reach| {
-            reaches.iter().any(|group| {
-                reach
-                    .constraints
-                    .iter()
-                    .any(|constraint| group.constraints.contains(constraint))
-                    || reach.below.iter().any(|below| {
-                        group
-                            .below
-                            .iter()
-                            .any(|reached| reached.steps == below.steps)
-                    })
-            })
+        let shares = |given: &InputAffects| {
+            let read_there = |steps: &Vec<PathStep>| match given.input {
+                Input::Handed(_) => given.read_inside.contains(steps),
+                Input::Parameter(_) | Input::Writer(_) => true,
+            };
+            self.shares_a_term(&given.input, unknowns)
+                || reaches.iter().any(|group| {
+                    given
+                        .reach
+                        .constraints
+                        .iter()
+                        .any(|constraint| group.constraints.contains(constraint))
+                        || given.reach.below.iter().any(|below| {
+                            read_there(&below.steps)
+                                && group
+                                    .below
+                                    .iter()
+                                    .any(|reached| reached.steps == below.steps)
+                        })
+                })
         };
         let counted_by_none = |constraint: &ConstraintName| {
             !self
@@ -177,9 +195,25 @@ impl OwnProblem {
             .relation
             .inputs
             .iter()
-            .filter(|given| shares(&given.reach) || read_by_a_constraint_of_no_unknown(given))
+            .filter(|given| shares(given) || read_by_a_constraint_of_no_unknown(given))
             .map(|given| given.input.clone())
             .collect()
+    }
+
+    /// Whether a term of an objective of the problem, or of one its
+    /// instance writes in the braces of an instance below, can be affected
+    /// by both `input` and an unknown of the group of `unknowns`.
+    fn shares_a_term(&self, input: &Input, unknowns: &[UnknownName]) -> bool {
+        let relation = &self.0.relation;
+        relation
+            .objectives
+            .iter()
+            .flat_map(|objective| &objective.terms)
+            .map(|term| &term.affected_by)
+            .chain(&relation.braces_terms)
+            .any(|affected_by| {
+                affected_by.inputs.contains(input) && !affected_by.names_none_of(unknowns)
+            })
     }
 
     /// The constraint links of the group of `unknowns` read before its
@@ -342,39 +376,95 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 // G-allow: the solve seam's read of what a trial is given; its tests read it through the test-only walk probe (solve_probe), and reify-eval-solve reads `given_to`
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
-    read_given(cx, problem, outside.arguments.iter(), outside.writer.iter()).await
+    let arguments = outside.arguments.iter().cloned().map(Input::Parameter);
+    let writer = outside.writer.iter().cloned().map(Input::Writer);
+    read_given(cx, problem, arguments.chain(writer).collect()).await
 }
 
-/// Reads, in one request, the cells of `arguments` at the instance, but
-/// those of the problem's own unknowns, and the names `writer` at the
-/// writer. Failed where the first of them failed.
-async fn read_given<'n>(
-    cx: &Cx,
-    problem: &OwnProblem,
-    arguments: impl Iterator<Item = &'n PathName>,
-    writer: impl Iterator<Item = &'n PathName>,
-) -> Result<(), ReadFailed> {
-    let unknowns: Vec<Step> = problem
+/// Where a solve reads what an input gives, before its first trial.
+pub(crate) struct GivenRead {
+    pub(crate) input: Input,
+    pub(crate) at: Ref,
+    /// The typed steps, below the solve's instance, that name what is read;
+    /// none where no typed step does.
+    below: Option<Vec<PathStep>>,
+}
+
+impl GivenRead {
+    /// Where `input` is read: a parameter's argument at the parameter's
+    /// cell, a value handed on by path at the instance's cell of it,
+    /// `/handed[p]`, and a name of the braces' writer at the writer. The one
+    /// place each kind of input is mapped to where it is read.
+    ///
+    /// A plain value's cell is there whatever the subs on the path are
+    /// ([`crate::handed_cells`]), so a guard on the path the solve's own
+    /// unknowns decide does not make the read wait on the solve; it is named
+    /// by the typed steps of the parameter the path ends at, since none
+    /// names that cell.
+    fn of(input: Input) -> Self {
+        let (at, below) = match &input {
+            Input::Parameter(name) => (
+                below_instance([&step_map::member(name)]),
+                Some(vec![PathStep::Member(name.clone())]),
+            ),
+            Input::Handed(path) => (
+                below_instance([&step_map::handed(path)]),
+                Some(
+                    path.through()
+                        .iter()
+                        .chain([path.parameter()])
+                        .cloned()
+                        .map(PathStep::Member)
+                        .collect(),
+                ),
+            ),
+            Input::Writer(name) => (Ref::binding(WRITER).step(step_map::member(name)), None),
+        };
+        Self { input, at, below }
+    }
+
+    /// What it answers where the read failed.
+    fn failed(self) -> ReadFailed {
+        ReadFailed {
+            at: self.at,
+            below: self.below,
+        }
+    }
+}
+
+/// Where a solve reads each of `inputs`, given to unknowns of `problem`,
+/// before its first trial, in their order, but those that are the problem's
+/// own unknowns, whose cells read the solve itself.
+pub(crate) fn given_reads(problem: &OwnProblem, inputs: Vec<Input>) -> Vec<GivenRead> {
+    let own: Vec<Step> = problem
         .0
         .unknowns
         .iter()
         .map(ProblemUnknown::step)
         .collect();
-    let arguments = arguments
-        .map(step_map::member)
-        .filter(|step| !unknowns.contains(step))
-        .map(|step| ReadFailed::below(&[step]));
-    let writer =
-        writer.map(|name| ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name))));
-    let read: Vec<ReadFailed> = arguments.chain(writer).collect();
-    let at: Vec<Ref> = read.iter().map(|read| read.at.clone()).collect();
+    let is_own = |input: &Input| match input {
+        Input::Parameter(name) => own.contains(&step_map::member(name)),
+        Input::Handed(_) | Input::Writer(_) => false,
+    };
+    inputs
+        .into_iter()
+        .filter(|input| !is_own(input))
+        .map(GivenRead::of)
+        .collect()
+}
+
+/// Reads, in one request, what each of `inputs` gives ([`given_reads`]).
+/// Failed where the first of them failed.
+async fn read_given(cx: &Cx, problem: &OwnProblem, inputs: Vec<Input>) -> Result<(), ReadFailed> {
+    let reads = given_reads(problem, inputs);
+    let at: Vec<Ref> = reads.iter().map(|read| read.at.clone()).collect();
     let fates = core_seam::failures_at(cx, &at).await;
-    match read
+    match reads
         .into_iter()
         .zip(fates)
         .find(|(_, fate)| *fate == Fate::Failed)
     {
-        Some((failed, _)) => Err(failed),
+        Some((read, _)) => Err(read.failed()),
         None => Ok(()),
     }
 }
@@ -382,24 +472,16 @@ async fn read_given<'n>(
 /// Reads, in one request, what the group of `unknowns` is given
 /// (`OwnProblem::inputs_given_to`), as [`given`] reads what the whole
 /// instance is: an argument's cell at the instance, but that of an unknown
-/// of the problem, and a writer's name at the writer. Failed where the
-/// first of them failed.
+/// of the problem; a value handed on by path at the instance's own cell of
+/// it, `/handed[p]`, where something the group uses can read it; and a
+/// writer's name at the writer. Failed where the first of them failed.
 // G-allow: reify-eval-solve's before_first_trial reads what a group is given through it
 pub async fn given_to(
     cx: &Cx,
     problem: &OwnProblem,
     unknowns: &[UnknownName],
 ) -> Result<(), ReadFailed> {
-    let inputs = problem.inputs_given_to(unknowns);
-    let arguments = inputs.iter().filter_map(|input| match input {
-        Input::Parameter(name) => Some(name),
-        Input::Writer(_) => None,
-    });
-    let writer = inputs.iter().filter_map(|input| match input {
-        Input::Writer(name) => Some(name),
-        Input::Parameter(_) => None,
-    });
-    read_given(cx, problem, arguments, writer).await
+    read_given(cx, problem, problem.inputs_given_to(unknowns)).await
 }
 
 /// Whether each link of the group of `unknowns` read before its first
@@ -549,9 +631,9 @@ mod tests {
 
     use std::sync::Arc;
 
-    use reify_eval_source::DefinitionList;
+    use reify_eval_source::{DefinitionList, HandedPath};
 
-    use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
@@ -584,6 +666,27 @@ mod tests {
                     PathStep::Member(PathName::new("s").expect("a name")),
                     PathStep::Guard(1),
                 ],
+                constraints: Vec::new(),
+            })
+        );
+    }
+
+    /// A value handed on by path is read at the instance's own cell of it,
+    /// `/handed[leaf.t]`, which no typed step names, so a solve blocked by
+    /// it names the parameter the path ends at.
+    #[test]
+    fn a_failed_handed_value_is_read_at_its_own_cell_and_named_by_its_parameter() {
+        let name = |text: &str| PathName::new(text).expect("a name");
+        let path = HandedPath::new(vec![name("leaf")], name("t")).expect("a path through a sub");
+        let failed = GivenRead::of(Input::Handed(path.clone())).failed();
+        assert_eq!(
+            *failed.at(),
+            Ref::binding(INSTANCE).step(step_map::handed(&path))
+        );
+        assert_eq!(
+            failed.blocked(),
+            Some(SolveFailure::Blocked {
+                by: vec![PathStep::Member(name("leaf")), PathStep::Member(name("t"))],
                 constraints: Vec::new(),
             })
         );

@@ -220,20 +220,20 @@ pub(crate) async fn read_list(cx: &Cx, cells: Vec<GuardCell>) -> Guarded {
     Guarded::Holds
 }
 
-/// Whether the member whose kind is `kind` is present under the one guard,
-/// the guard `k`, whose cell is at `at`, read as a Bool. `Err` is what the
-/// body answers instead.
+/// Whether the member whose kind is `kind` is present under `test`, whose
+/// guard cell is at `at`, read as [`test_reading`] reads it. `Err` is what
+/// the body answers instead.
 ///
 /// # Panics
 ///
-/// As [`reading`] says.
-pub(crate) async fn hold_at<T: Value>(
+/// As [`test_reading`] says.
+pub(crate) async fn test_at<T: Value>(
     cx: &Cx,
     kind: KindId,
     at: Ref,
-    k: u64,
+    test: &GuardTest,
 ) -> Result<(), Produced<T>> {
-    let reading = reading(&at, k, read(cx, &at).await);
+    let reading = test_reading(&at, test, read(cx, &at).await);
     present(kind, Guarded::of(at, reading))
 }
 

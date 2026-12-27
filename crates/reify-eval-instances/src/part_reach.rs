@@ -10,12 +10,13 @@
 //!
 //! The relation is per level, so a reader composes it instance by
 //! instance: at the owner the part is its unknowns; one level below, the
-//! inputs of each instance it reaches, and the names of its writer it can
-//! affect, which that instance's braces read; an instance whose existence
-//! it can affect, or whose inputs the source does not show, is reached
-//! whole, and so is everything below it. Where it cannot tell, an unknown
-//! can affect: a place the relation does not list answers
-//! [`Affects::Unlisted`], never "no".
+//! inputs of each instance it reaches, a parameter or a path handed into it
+//! (a claim's, followed one level at a time, leaf ψ₄ #12087), and the names
+//! of its writer it can affect, which that instance's braces read; an
+//! instance whose existence it can affect, or whose inputs the source does
+//! not show, is reached whole, and so is everything below it. Where it
+//! cannot tell, an unknown can affect: a place the relation does not list
+//! answers [`Affects::Unlisted`], never "no".
 //!
 //! What reads an objective directly (specification 1, "Reads directly";
 //! leaf ζ #11842) is composed the same way, one unknown of the part at a
@@ -86,12 +87,11 @@ impl PartReach {
         for reached in self.reaches(relation).flat_map(|reach| &reach.below) {
             let reach = match &reached.reached {
                 Reached::Whole => PartReach::Whole,
-                Reached::Inputs(names) => PartReach::Moving {
+                Reached::Inputs(inputs) => PartReach::Moving {
                     unknowns: Vec::new(),
-                    inputs: names
+                    inputs: inputs
                         .iter()
                         .cloned()
-                        .map(Input::Parameter)
                         .chain(writer.iter().cloned())
                         .collect(),
                 },

@@ -1,5 +1,6 @@
 built = [
     "braces",
+    "claim",
     "collection",
     "compile-error",
     "connect",

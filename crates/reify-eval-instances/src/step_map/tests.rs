@@ -1,5 +1,5 @@
 use reify_eval_core::{Link, Space, Step, StepKey};
-use reify_eval_source::InstanceQuery;
+use reify_eval_source::{HandedPath, InstanceQuery};
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
@@ -12,9 +12,9 @@ use super::{
     braces_guard_index, braces_member, braces_member_name, brep, call, connect, connect_index,
     constrained, constrained_name, constraint, constraint_index, core_steps, count, count_name,
     definition, definition_name, defs, display, element, element_of, export_set, guard,
-    guard_index, is_made_or_opened, made, made_by, made_list, member, member_name, mesh, open,
-    open_chain, problem, purpose, purpose_index, root, solves, structural_query,
-    structural_query_of, structural_query_steps, summary, tolerance, typed,
+    guard_index, handed, handed_path, is_made_or_opened, made, made_by, made_list, member,
+    member_name, mesh, open, open_chain, problem, purpose, purpose_index, root, solves,
+    structural_query, structural_query_of, structural_query_steps, summary, tolerance, typed,
 };
 
 fn name(text: &str) -> PathName {
@@ -367,6 +367,29 @@ fn an_at_step_reads_back_as_its_sub_in_a_space_of_its_own() {
         }
         assert_eq!(member_name(&step), None, "{n:?}");
         assert_eq!(count_name(&step), None, "{n:?}");
+    }
+}
+
+/// The cell of a value handed on by path is in a space of its own, keyed by
+/// the path's text, so `/handed[leaf.t]` reads back as its hops and its
+/// parameter, and is no member called by either.
+#[test]
+fn a_handed_step_reads_back_as_its_path_in_a_space_of_its_own() {
+    for (through, text) in [
+        (vec![name("leaf")], "leaf.t"),
+        (vec![name("mid"), name("leaf")], "mid.leaf.t"),
+    ] {
+        let path = HandedPath::new(through, name("t")).expect("a path passes through a sub");
+        let step = handed(&path);
+        assert_eq!(step.space(), Space::Named("handed"), "{text}");
+        assert_eq!(*step.key(), StepKey::Name(text.into()));
+        assert_eq!(handed_path(&step), Some(path), "{text}");
+        assert_eq!(member_name(&step), None, "{text}");
+        assert_eq!(at_name(&step), None, "{text}");
+        assert_eq!(auto_site(&step), None, "{text}");
+    }
+    for other in [member(&name("t")), at(&name("leaf")), count(&name("leaf"))] {
+        assert_eq!(handed_path(&other), None, "{other:?}");
     }
 }
 

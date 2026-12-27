@@ -3,8 +3,9 @@
 //! owner's `solves` at the unknown's own step, or, where a writer above
 //! claimed the unknown by writing `auto` for the place the row names, at
 //! that writer's decision node, read from the planning nodes; a `check` row
-//! at its instance's summary; every other row at its path. evaluate_step
-//! asks the rows where this module says.
+//! at its instance's summary; a `problem` row at its instance's `problem`
+//! (leaf ψ₄, #12087); every other row at its path. evaluate_step asks the
+//! rows where this module says.
 
 use std::collections::HashMap;
 
@@ -18,13 +19,14 @@ use crate::expectation::Form;
 /// unknown's decision node, below its owner's `solves` at the unknown's own
 /// step (docs/prds/solve-on-the-core.md 5.4), which the host answers with
 /// the decision; a `check` row at its instance's summary, whose `check`
-/// meets it (leaf η #11843); every other row at its path. A decision row
-/// whose last step names no unknown is asked at its path, and its answer
-/// misses it.
+/// meets it (leaf η #11843); a `problem` row at its instance's `problem`
+/// (leaf ψ₄ #12087); every other row at its path. A decision row whose last
+/// step names no unknown is asked at its path, and its answer misses it.
 pub fn asked_at(path: &InstancePath, form: &Form) -> InstancePath {
     match form {
         Form::Decision(_) => decision_node(path).unwrap_or_else(|| path.clone()),
         Form::Check(_) => summary_below(path),
+        Form::Problem(_) => problem_below(path),
         _ => path.clone(),
     }
 }
@@ -163,7 +165,10 @@ fn passed_through(
     let mut from = problem.relation.inputs.iter().filter_map(|input| {
         let reaches = input.reach.below.iter().any(|below| {
             below.steps == [child.clone()]
-                && matches!(&below.reached, Reached::Inputs(inputs) if inputs.contains(parameter))
+                && matches!(
+                    &below.reached,
+                    Reached::Inputs(inputs) if inputs.contains(&Input::Parameter(parameter.clone()))
+                )
         });
         match &input.input {
             Input::Parameter(name) if reaches => Some(name.clone()),
@@ -208,6 +213,19 @@ fn summary_below(path: &InstancePath) -> InstancePath {
         .collect();
     InstancePath::from_steps(path.root().clone(), steps)
         .unwrap_or_else(|error| panic!("an instance's summary is a path: {error}"))
+}
+
+/// The problem of the instance at `path`, where a `problem` row is asked
+/// (leaf ψ₄, #12087).
+fn problem_below(path: &InstancePath) -> InstancePath {
+    let steps = path
+        .steps()
+        .iter()
+        .cloned()
+        .chain([PathStep::Problem])
+        .collect();
+    InstancePath::from_steps(path.root().clone(), steps)
+        .unwrap_or_else(|error| panic!("an instance's problem is a path: {error}"))
 }
 
 /// The decision node of the unknown at `path`: its owner's `solves`, then

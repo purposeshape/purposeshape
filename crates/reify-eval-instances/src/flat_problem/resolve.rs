@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use reify_core::{PathStep, ValueCellId};
+use reify_core::{AutoSite, PathStep, ValueCellId};
 use reify_eval_core::{Cx, InputKey, Step};
 use reify_eval_source::{MeasureShape, Reference, ReferenceRead, Unit, is_geometry_type};
 use reify_ir::CompiledExpr;
@@ -518,15 +518,13 @@ impl<'a> Resolver<'a> {
                         let unit = self.unit(&unit).await?;
                         self.references(steps, false, &problem, &unit).await
                     }
-                    Formula::WritersUnknown(site) => match cause_follow::writer_below(&holder) {
-                        Some(writer) => {
-                            let passed_on = joined(&writer, [&step_map::auto(&site)]);
-                            self.aliases
-                                .insert(steps.to_vec(), Key::Below(passed_on.clone()));
-                            self.place(passed_on).await
-                        }
-                        None => not_plain(NotPlainBecause::InnerSolve),
-                    },
+                    Formula::WritersUnknown(site) => {
+                        self.writers_unknown(steps, &holder, 1, &site).await
+                    }
+                    Formula::HandedUnknown { writers_up, site } => {
+                        self.writers_unknown(steps, &holder, writers_up, &site)
+                            .await
+                    }
                     Formula::OwnUnknown | Formula::OwnSiteUnknown(_) if below_owner => {
                         not_plain(NotPlainBecause::InnerSolve)
                     }
@@ -541,6 +539,32 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+
+    /// What the cell at `steps`, of the instance at `holder`, resolves to
+    /// where it passes on the unknown at `site` of the writer `writers_up`
+    /// writers above that instance: that unknown, aliased as the cell; not
+    /// plain where that writer is not below the owner, which the flat
+    /// problem cannot place.
+    async fn writers_unknown(
+        &mut self,
+        steps: &[Step],
+        holder: &[Step],
+        writers_up: u32,
+        site: &AutoSite,
+    ) -> Result<Resolution, FlatFailed> {
+        let writer =
+            (0..writers_up).try_fold(holder.to_vec(), |at, _| cause_follow::writer_below(&at));
+        let Some(writer) = writer else {
+            return Ok(Resolution::NotPlain(
+                NotPlainBecause::InnerSolve,
+                PlaceName::new(steps.to_vec(), Located::Below),
+            ));
+        };
+        let passed_on = joined(&writer, [&step_map::auto(site)]);
+        self.aliases
+            .insert(steps.to_vec(), Key::Below(passed_on.clone()));
+        self.place(passed_on).await
     }
 
     /// The unit at `key`, read once.

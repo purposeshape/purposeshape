@@ -23,12 +23,24 @@
 //! is `h`, then the line of `X`'s declarer's path arguments whose next hop
 //! is `h`. Each keeps only its arguments whose next hop is `h`, that hop
 //! stripped, and counts one more instance up.
+//!
+//! An argument written `auto` by path is a claim (leaf ψ₄, introduced by
+//! #12087): an unknown of its writer, at the site its braces' sub and its
+//! path make (`/auto[m.leaf.t]`, [`crate::auto_sites`]). Its line keeps
+//! that site, so the parameter it is handed to reads the writer's cell
+//! there; the site is part of the line's content, so two claims by one
+//! writer hand their leaves two lines that differ.
+//!
+//! An instance on the way also declares a cell of each value handed on
+//! through it, which its solve reads before its first trial
+//! ([`crate::handed_cells`]).
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathName};
 use reify_eval_source::{Argument, PathArgument};
 
+use crate::auto_sites::AutosAt;
 use crate::content::hash_argument;
 
 /// An argument a line hands down: the subs still to pass through below the
@@ -39,6 +51,9 @@ use crate::content::hash_argument;
 pub(crate) struct HandedArgument {
     pub(crate) below: Vec<PathName>,
     pub(crate) argument: Argument,
+    /// For an argument written `auto`, a claim, its site at its writer;
+    /// none for every other.
+    pub(crate) site: Option<AutoSite>,
 }
 
 impl HandedArgument {
@@ -48,13 +63,15 @@ impl HandedArgument {
         (next == sub).then(|| HandedArgument {
             below: rest.to_vec(),
             argument: self.argument.clone(),
+            site: self.site.clone(),
         })
     }
 
-    /// Whether the argument is for the parameter `parameter` of the
-    /// instance holding its line.
-    pub(crate) fn is_for(&self, parameter: &PathName) -> bool {
-        self.below.is_empty() && self.argument.parameter == *parameter
+    /// Whether the argument is for the parameter `parameter` below the subs
+    /// `below` of the instance holding its line: of that instance itself
+    /// where `below` is empty.
+    pub(crate) fn is_for(&self, below: &[PathName], parameter: &PathName) -> bool {
+        self.below == below && self.argument.parameter == *parameter
     }
 }
 
@@ -106,9 +123,15 @@ impl Hash for HandedLine {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.writer.hash(state);
         state.write_usize(self.arguments.len());
-        for HandedArgument { below, argument } in &self.arguments {
+        for HandedArgument {
+            below,
+            argument,
+            site,
+        } in &self.arguments
+        {
             below.hash(state);
             hash_argument(argument, state);
+            site.hash(state);
         }
         self.up.hash(state);
     }
@@ -130,11 +153,13 @@ pub(crate) enum LineFrom {
 /// with where its bindings come from: of `handed`, the lines that instance
 /// was handed, each one whose next hop is `sub`; then, of `paths`, the
 /// arguments its declarer, `writer`, wrote by path in its braces, those
-/// whose first hop is `sub`, as one line.
+/// whose first hop is `sub`, as one line, each written `auto` sited at
+/// `anchor`, what those braces are written for.
 pub(crate) fn handed_to(
     sub: &PathName,
     handed: &[HandedLine],
     writer: &DefinitionName,
+    anchor: Option<&AutoAnchor>,
     paths: &[PathArgument],
 ) -> Vec<(HandedLine, LineFrom)> {
     let passed_on = handed
@@ -148,6 +173,10 @@ pub(crate) fn handed_to(
             .map(|path| HandedArgument {
                 below: path.through.clone(),
                 argument: path.argument.clone(),
+                site: anchor.filter(|_| path.argument.unknown).and_then(|anchor| {
+                    AutosAt::of_path(anchor, &path.through, &path.argument.parameter)
+                        .whole_argument()
+                }),
             })
             .collect(),
         up: 0,
@@ -184,17 +213,17 @@ mod tests {
     fn a_sub_receives_the_arguments_whose_next_hop_it_is_one_instance_down() {
         let paths = paths();
         assert_eq!(paths.len(), 3, "{paths:#?}");
-        let to_m = handed_to(&name("m"), &[], &in_entry("Given"), &paths);
+        let to_m = handed_to(&name("m"), &[], &in_entry("Given"), None, &paths);
         let [(line, LineFrom::DeclarersBraces)] = to_m.as_slice() else {
             panic!("`m` receives one line from its declarer's braces: {to_m:#?}");
         };
         assert_eq!(line.up(), 1);
         assert_eq!(line.writer(), &in_entry("Given"));
         assert_eq!(line.arguments().len(), 3);
-        assert!(handed_to(&name("other"), &[], &in_entry("Given"), &paths).is_empty());
+        assert!(handed_to(&name("other"), &[], &in_entry("Given"), None, &paths).is_empty());
 
         let handed: Vec<_> = to_m.into_iter().map(|(line, _)| line).collect();
-        let to_leaf = handed_to(&name("leaf"), &handed, &in_entry("Holder"), &[]);
+        let to_leaf = handed_to(&name("leaf"), &handed, &in_entry("Holder"), None, &[]);
         let [(line, LineFrom::DeclarersLine(0))] = to_leaf.as_slice() else {
             panic!("`leaf` receives `m`'s line passed on: {to_leaf:#?}");
         };
@@ -208,13 +237,13 @@ mod tests {
             })
             .collect();
         assert_eq!(parameters, ["w", "v"], "written order, `other`'s left out");
-        assert!(line.arguments()[0].is_for(&name("w")));
+        assert!(line.arguments()[0].is_for(&[], &name("w")));
     }
 
     #[test]
     fn lines_handed_from_further_out_come_first() {
         let paths = paths();
-        let handed: Vec<_> = handed_to(&name("m"), &[], &in_entry("Given"), &paths)
+        let handed: Vec<_> = handed_to(&name("m"), &[], &in_entry("Given"), None, &paths)
             .into_iter()
             .map(|(line, _)| line)
             .collect();
@@ -225,7 +254,7 @@ mod tests {
                 argument: path.argument.clone(),
             })
             .collect::<Vec<_>>();
-        let lines = handed_to(&name("leaf"), &handed, &in_entry("Holder"), &own);
+        let lines = handed_to(&name("leaf"), &handed, &in_entry("Holder"), None, &own);
         let from: Vec<LineFrom> = lines.iter().map(|(_, from)| *from).collect();
         assert_eq!(
             from,

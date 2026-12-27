@@ -6,8 +6,11 @@
 //! `/auto[sub.parameter]`, a connector's at `/auto[connect[k].parameter]`, a
 //! `let`'s constructor `auto` at
 //! `/auto[let#chain.argument]`, and one in a sub's call-form argument at
-//! `/auto[sub.parameter#chain.argument]`. A sub's placement written
-//! `at auto` is no unit's: it is at `/auto[sub/at]`.
+//! `/auto[sub.parameter#chain.argument]`. An `auto` written by path in a
+//! sub's braces, a claim (leaf ψ₄, introduced by #12087), is at the sub,
+//! then one argument per hop, then the parameter: `/auto[m.leaf.t]`. A
+//! sub's placement written `at auto` is no unit's: it is at
+//! `/auto[sub/at]`.
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathName};
 use reify_eval_source::{ConstructorAuto, Member};
@@ -16,8 +19,10 @@ use reify_eval_source::{ConstructorAuto, Member};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AutosAt {
     anchor: AutoAnchor,
-    /// The argument the unit is written as, where it is one.
-    argument: Option<PathName>,
+    /// The argument the unit is written as, where it is one: its parameter,
+    /// after the hops of the path it is written by, where it is written by
+    /// one. Empty for a member's own expression.
+    argument: Vec<PathName>,
 }
 
 impl AutosAt {
@@ -36,23 +41,30 @@ impl AutosAt {
                 name: name.clone(),
                 key: None,
             },
-            argument: None,
+            argument: Vec::new(),
         }
     }
 
     /// Those of the argument for `parameter` written for what `anchor`
     /// names: a sub, a keyed collection's entry, or a connect's connector.
     pub(crate) fn of_argument(anchor: &AutoAnchor, parameter: &PathName) -> Self {
+        Self::of_path(anchor, &[], parameter)
+    }
+
+    /// Those of the argument for `parameter` written by the path `through`
+    /// in the braces of what `anchor` names, a sub or a keyed collection's
+    /// entry; by name where `through` is empty.
+    pub(crate) fn of_path(anchor: &AutoAnchor, through: &[PathName], parameter: &PathName) -> Self {
         Self {
             anchor: anchor.clone(),
-            argument: Some(parameter.clone()),
+            argument: through.iter().chain([parameter]).cloned().collect(),
         }
     }
 
     /// The site of an `auto` written as the whole argument; `None` for a
     /// member's own expression, which is no argument.
     pub(crate) fn whole_argument(&self) -> Option<AutoSite> {
-        self.argument.as_ref().map(|_| self.ending_in(Vec::new()))
+        (!self.argument.is_empty()).then(|| self.ending_in(Vec::new()))
     }
 
     /// The site of `auto`, written as a constructor call's argument in the

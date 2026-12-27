@@ -1,9 +1,9 @@
 //! Every combination of a level's listed values worked out, each on a
 //! fresh host given the source with a literal for each of the level's
 //! slots: what each shows, and which of the level's unknowns are there.
-//! An unknown written as a sub's argument (`sub a : Beam { len = auto }`)
-//! has no site in the literal form; it is there where the parameter it
-//! fills is.
+//! An unknown written as a sub's argument, by name (`sub a : Beam { len =
+//! auto }`) or by path (`sub m : Mid { leaf.t = auto }`), has no site in the
+//! literal form; it is there where the parameter it fills is.
 
 use reify_core::{AutoAnchor, AutoSiteSegment, InstancePath, PathStep};
 use reify_eval_instances::HostAnswer;
@@ -126,24 +126,46 @@ fn split_by_presence(
 }
 
 /// Where the unknown at `at` is in the literal form: the parameter a sub's
-/// argument `auto` fills, or `at` itself.
+/// argument `auto` fills, through each sub its path names, or `at` itself.
 fn literal_cell(at: &InstancePath) -> InstancePath {
     let Some((PathStep::Auto(site), owner)) = at.steps().split_last() else {
         return at.clone();
     };
-    let (AutoAnchor::Member { name, key: None }, [AutoSiteSegment::Argument(parameter)]) =
-        (site.anchor(), site.segments())
-    else {
+    let AutoAnchor::Member { name, key: None } = site.anchor() else {
+        return at.clone();
+    };
+    let arguments: Option<Vec<PathStep>> = site
+        .segments()
+        .iter()
+        .map(|segment| match segment {
+            AutoSiteSegment::Argument(name) => Some(PathStep::Member(name.clone())),
+            AutoSiteSegment::Chain(_) | AutoSiteSegment::Placement => None,
+        })
+        .collect();
+    let Some(arguments) = arguments else {
         return at.clone();
     };
     let steps = owner
         .iter()
         .cloned()
-        .chain([
-            PathStep::Member(name.clone()),
-            PathStep::Member(parameter.clone()),
-        ])
+        .chain([PathStep::Member(name.clone())])
+        .chain(arguments)
         .collect();
     InstancePath::from_steps(at.root().clone(), steps)
         .unwrap_or_else(|error| panic!("the parameter `{at}` fills is a path: {error}"))
+}
+
+/// An argument's unknown is read at the parameter it fills, whether it is
+/// written by name or by path; a named unknown at its own path.
+#[test]
+fn an_argument_s_unknown_is_read_at_the_parameter_it_fills() {
+    use crate::program::path;
+    for (at, cell) in [
+        ("Asm.u", "Asm.u"),
+        ("Asm/auto[d.t]", "Asm.d.t"),
+        ("Top/auto[m.leaf.t]", "Top.m.leaf.t"),
+        ("Asm.s/auto[top.m.leaf.t]", "Asm.s.top.m.leaf.t"),
+    ] {
+        assert_eq!(literal_cell(&path(at)), path(cell), "`{at}`");
+    }
 }

@@ -4,9 +4,14 @@
 //! as a cell.
 //!
 //! It reads its guards first ([`declaration_choice::choose`]); an unknown written as an
-//! argument under a guard of the braces that write it then reads that
-//! guard by the same rule ([`guards::hold_at`]): false, it is absent;
-//! undefined, its presence is undetermined; failed, it is blocked. Then it
+//! argument under guard tests beyond its member's then reads those, one at
+//! a time, outermost first, by the same rule ([`guards::test_at`]),
+//! stopping at the first that does not hold: false, it is absent;
+//! undefined, its presence is undetermined; failed, it is blocked. They are
+//! the braces guard it is written under, a cell of the instance it is
+//! written for, and, for a claim (an `auto` written by path, leaf ψ₄,
+//! introduced by #12087), each hop's guard tests, cells of the instances
+//! below that declare the hops. Then it
 //! reads its decision, below its instance's solve at its own step, and
 //! answers what a reader of a decision reads ([`Decision::cell_result`]):
 //! the decided value, or undefined with its solve's reason as its cause, of
@@ -24,6 +29,7 @@
 //! it at `/open`, as a cell does ([`open::declaration`]).
 
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
+use reify_eval_source::BranchCondition;
 use reify_ir::Value;
 
 use crate::adapter::open;
@@ -33,7 +39,7 @@ use crate::core_seam;
 use crate::decision::Decision;
 use crate::declaration_choice;
 use crate::declarations::{DECISION, DECLARER, WRITTEN_UNDER};
-use crate::guards;
+use crate::guards::{self, GuardTest};
 use crate::kind_ids;
 use crate::step_map;
 
@@ -42,7 +48,7 @@ pub(crate) struct UnknownKind;
 impl Kind for UnknownKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::UNKNOWN;
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
@@ -86,25 +92,36 @@ impl Kind for UnknownKind {
     }
 }
 
-/// Whether the unknown is present under the braces guard it is written
-/// under as an argument, where it is; `Err` is what the body answers
-/// instead.
+/// Whether the unknown is present under the guard tests it is written
+/// under as an argument beyond its member's, where it has any, read
+/// outermost first; `Err` is what the body answers instead, at the first
+/// that does not hold.
 ///
 /// # Panics
 ///
-/// If that guard is bound as no braces guard step, which no declaration
-/// binds; or as [`guards::reading`] says.
+/// If a test is bound with no step, which no declaration binds; or as
+/// [`guards::test_reading`] says.
 async fn written_under(cx: &Cx) -> Result<(), Produced<CellResult>> {
-    let Some(steps) = core_seam::optional::<Vec<Step>, _>(cx, &Ref::binding(WRITTEN_UNDER)).await?
+    let Some(tests) = core_seam::optional::<Vec<(Vec<Step>, BranchCondition)>, _>(
+        cx,
+        &Ref::binding(WRITTEN_UNDER),
+    )
+    .await?
     else {
         return Ok(());
     };
-    let k = steps
-        .last()
-        .and_then(step_map::braces_guard_index)
-        .expect("an argument's guard is bound as the steps to a braces guard cell");
-    let at = steps
-        .iter()
-        .fold(Ref::binding(DECLARER), |at, step| at.step(step.clone()));
-    guards::hold_at(cx, UnknownKind::ID, at, k).await
+    for (steps, condition) in tests.iter() {
+        let test = GuardTest {
+            guard: steps
+                .last()
+                .expect("a guard test is bound as the steps to its guard cell")
+                .clone(),
+            condition: condition.clone(),
+        };
+        let at = steps
+            .iter()
+            .fold(Ref::binding(DECLARER), |at, step| at.step(step.clone()));
+        guards::test_at(cx, UnknownKind::ID, at, &test).await?;
+    }
+    Ok(())
 }

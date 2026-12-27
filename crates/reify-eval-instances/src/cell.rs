@@ -79,9 +79,9 @@ use crate::core_seam::{self, Answered};
 use crate::decision::Decision;
 use crate::declaration_choice;
 use crate::declarations::{
-    ARGUMENT_GUARD, ARGUMENT_HANDED, ARGUMENT_INSTANCE, AT_ROOT, AUTOS_AT, AtRoot, DECISION,
-    DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN,
-    at_position,
+    ARGUMENT_GUARD, ARGUMENT_HANDED, ARGUMENT_INSTANCE, ARGUMENT_WRITER, AT_ROOT, AUTOS_AT, AtRoot,
+    DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, Position, UNIT, WRITER,
+    WRITERS_UNKNOWN, at_position,
 };
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
@@ -93,7 +93,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         body(cx, Self::ID).await
@@ -165,7 +165,7 @@ async fn without_a_unit(cx: &Cx, kind: KindId, position: Position) -> Produced<C
     match core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await {
         Ok(Some(k)) => under_argument_guard(cx, kind, *k, position).await,
         Ok(None) => match writers_unknown_site(cx).await {
-            Ok(Some(site)) => writers_unknown(cx, &site).await,
+            Ok(Some(site)) => writers_unknown(cx, WRITER, &site).await,
             Ok(None) => no_value_given(cx).await,
             Err(answered) => answered,
         },
@@ -180,14 +180,16 @@ async fn writers_unknown_site(cx: &Cx) -> Result<Option<AutoSite>, Produced<Cell
     Ok(site.map(|site| (*site).clone()))
 }
 
-/// The cell given the unknown of its writer at `site`: what that unknown
-/// answers, passed on.
+/// The cell given the unknown at `site` of the writer bound as `writer`:
+/// what that unknown answers, passed on. For a claim handed down by path
+/// the writer is the instance's binding for the line, [`WRITER`] for an
+/// unguarded one, [`ARGUMENT_WRITER`] under a guard.
 ///
 /// # Panics
 ///
 /// If that unknown is no cell, which the writer never declares it.
-async fn writers_unknown(cx: &Cx, site: &AutoSite) -> Produced<CellResult> {
-    let at = Ref::binding(WRITER).step(step_map::auto(site));
+async fn writers_unknown(cx: &Cx, writer: &str, site: &AutoSite) -> Produced<CellResult> {
+    let at = Ref::binding(writer).step(step_map::auto(site));
     let read = core_seam::read_cells(cx, std::slice::from_ref(&at))
         .await
         .pop()
@@ -231,15 +233,15 @@ async fn under_argument_guard(
         Ok(flag) => flag.is_some(),
         Err(answered) => return answered,
     };
-    let (guard_at, roots) = if handed {
-        (ARGUMENT_INSTANCE, Roots::HANDED_ARGUMENT)
+    let (guard_at, writer, roots) = if handed {
+        (ARGUMENT_INSTANCE, ARGUMENT_WRITER, Roots::HANDED_ARGUMENT)
     } else {
-        (INSTANCE, Roots::OWN)
+        (INSTANCE, WRITER, Roots::OWN)
     };
     let at = Ref::binding(guard_at).step(step_map::braces_guard(k));
     match guards::reading(&at, k, guards::read(cx, &at).await) {
         GuardReading::Holds => match writers_unknown_site(cx).await {
-            Ok(Some(site)) => writers_unknown(cx, &site).await,
+            Ok(Some(site)) => writers_unknown(cx, writer, &site).await,
             Ok(None) => from_unit(cx, kind, GUARDED_ARGUMENT, roots).await,
             Err(answered) => answered,
         },

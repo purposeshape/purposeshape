@@ -7,7 +7,7 @@
 //! mismatch rather than a row met by default.
 
 use reify_core::{InstancePath, PathStep};
-use reify_eval_instances::affect::{Input, ProblemRelation, Reach, Reached};
+use reify_eval_instances::affect::{ProblemRelation, Reach, Reached};
 use reify_eval_instances::{AnswerFailure, HostAnswer};
 
 use crate::evaluate_step::Answers;
@@ -348,7 +348,7 @@ fn counts_for(
         let child = joined(at, &reached.steps);
         let relation = relation_at(&child, answers)?;
         for input in inputs {
-            if let Some(inner) = relation.of_input(&Input::Parameter(input.clone()))
+            if let Some(inner) = relation.of_input(input)
                 && counts_for(inner, &child, constraint, answers)?
             {
                 return Ok(true);

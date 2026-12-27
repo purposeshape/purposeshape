@@ -40,7 +40,8 @@ use crate::unit::WrittenInstance;
 /// type is [`Type::Error`]. Whether a path is a fault is judged once every
 /// table exists ([`PathArguments::check`]), where a hop is looked for in
 /// every declaration of its name; a path this walk gives up on compiles its
-/// unit with no expected type.
+/// unit with no expected type. A claim is not solved as this type but as the
+/// one its record holds ([`crate::ClaimHops::value_type`]), from the tables.
 pub(crate) fn parameter_type(
     target: &SubTarget<'_>,
     names: &[&str],
@@ -127,7 +128,9 @@ impl PathArguments {
 
 /// What a definition's table declares under one name, as a path reads it:
 /// every member of that name at its top level, then in each branch, nested
-/// ones included; a sub's braces and a port's body are not looked in.
+/// ones included; a sub's braces and a port's body are not looked in. Which
+/// member is what is decided by `hop_declarations::declared`, the one rule
+/// every reader of a path follows it by.
 pub(crate) struct Declared<'t> {
     /// Whether a `param` declares the name, by `MemberTable::declares_parameter`.
     pub(crate) parameter: bool,

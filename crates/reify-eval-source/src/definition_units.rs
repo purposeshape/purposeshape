@@ -22,12 +22,11 @@ use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
+use crate::hop_declarations;
 use crate::member_kind::MemberKind;
-use crate::member_table::{
-    CollectionMember, DeclaredType, LoweredTable, Member, MemberTable, Visibility,
-};
+use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
-use crate::path_arguments::{Declaration, Declared, PathArguments};
+use crate::path_arguments::PathArguments;
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
 use crate::repeated_assignments::RepeatedAssignments;
@@ -241,7 +240,7 @@ impl TableChecks {
                 index
                     .tables
                     .get(definition)
-                    .map(|(table, _)| path_declared(table, name))
+                    .map(|(table, _)| hop_declarations::declared(table, name))
             },
             &mut found,
         );
@@ -488,65 +487,6 @@ fn held_cell_names(table: &MemberTable, into: &mut Vec<String>) {
         for branch in &member.branches {
             held_cell_names(branch, into);
         }
-    }
-}
-
-/// What `table` declares under `name`, as a path argument's hop or last
-/// name reads it ([`crate::path_arguments`]): each member of that name at
-/// the top level, then in each branch, nested ones included.
-fn path_declared<'t>(table: &'t MemberTable, name: &str) -> Declared<'t> {
-    let mut members = Vec::new();
-    path_declarations(table, name, &mut members);
-    Declared {
-        parameter: table.declares_parameter(name),
-        members,
-    }
-}
-
-fn path_declarations<'t>(table: &'t MemberTable, name: &str, into: &mut Vec<Declaration<'t>>) {
-    for member in table {
-        if member.name.as_ref().is_some_and(|n| n.as_str() == name) {
-            into.push(path_declaration(member));
-        }
-        for branch in &member.branches {
-            path_declarations(branch, name, into);
-        }
-    }
-}
-
-/// What `member` is, as a hop of a path.
-fn path_declaration(member: &Member) -> Declaration<'_> {
-    match member.kind {
-        MemberKind::Sub if member.visibility == Visibility::Private => Declaration::PrivateSub,
-        MemberKind::Sub => match &member.declared_type {
-            DeclaredType::Definition(definition) => Declaration::Sub(definition),
-            _ => Declaration::Unresolved,
-        },
-        MemberKind::Collection => Declaration::Collection(match member.collection {
-            Some(CollectionMember::Keyed(_)) => "a keyed collection",
-            _ => "a list collection",
-        }),
-        MemberKind::Cell | MemberKind::GeometryMember if member.parameter => {
-            Declaration::NotASub("a parameter")
-        }
-        MemberKind::Cell | MemberKind::GeometryMember => Declaration::Let,
-        MemberKind::Port => Declaration::NotASub("a port"),
-        MemberKind::AssociatedFunction => Declaration::NotASub("a `fn`"),
-        MemberKind::AssociatedType => Declaration::NotASub("an associated `type`"),
-        MemberKind::Sketch => Declaration::NotASub("a sketch"),
-        MemberKind::Constraint
-        | MemberKind::CountConstraint
-        | MemberKind::AppliedConstraintDefinition
-        | MemberKind::AppliedPurpose
-        | MemberKind::Objective
-        | MemberKind::GuardedGroup
-        | MemberKind::MatchGroup
-        | MemberKind::Connect
-        | MemberKind::Chain
-        | MemberKind::Relate
-        | MemberKind::Meta
-        | MemberKind::ForallConstraint
-        | MemberKind::ForallConnect => Declaration::NotASub("a member that is not a sub"),
     }
 }
 
