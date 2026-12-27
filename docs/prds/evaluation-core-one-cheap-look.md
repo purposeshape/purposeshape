@@ -309,7 +309,7 @@ Each is a session leaf γ lands as a test in the merge gate, unless another leaf
 14. Two rings at one rest, one of them waited on by no demanded path, under each naming of the rings: the same counts, and no body starts for that ring (Q3).
 15. The case of Q2, with one walk and with two going at once: the body is dropped when its last demanded path stops waiting on it, and runs again from the start when its reader comes.
 16. A cheap node read by a cheap part from below gets no re-check of its own: answers right; the entries touched pinned as a known cost (CL 4.5).
-17. Case B, a call that the core answers again: the counts as on main.
+17. Case B, a call that the core answers again: the counts as on main, except the index entries touched at step 6, which are 6, not main's 7, by Leo's ruling of 2026-12-25 (D4: an ordinary dirty entry is re-checked without a look at its kept readers).
 18. (Leaf β.) A ring of three lookups, one of them wanted, under every order of the three keys: each body starts once. Main's `cycles::breaking_a_ring_of_three_cells_through_its_lookups_runs_each_cell_s_body_once` is one of those orders.
 19. (Leaf ε.) The nine moves and closing probe printed in the ordering report's section 5.4, family "a picker beside a held shape", with the debug mode on: the debug mode re-derives every answer told.
 20. The node whose turn it is declares a child that a request wants, and the child's body must start: the child's body starts, the declarer is not dropped there, and it goes on when the child answers. The same declarer with a section of its own after that read: the section does not start.

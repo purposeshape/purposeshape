@@ -260,7 +260,7 @@ mod tests {
     use crate::snapshot::{Snapshot, SnapshotId};
     use crate::waits::{Loosened, Mark, Waits};
 
-    const MARKS: [Mark; 3] = [Mark::Wanted, Mark::Turn, Mark::Restarted];
+    const MARKS: [Mark; 2] = [Mark::Wanted, Mark::Restarted];
 
     /// `count` nodes, taken in turn from two snapshots, and the two.
     fn nodes(count: usize) -> (Vec<NodeKey>, [SnapshotId; 2]) {

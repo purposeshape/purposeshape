@@ -21,7 +21,7 @@
 //! The designs are built in `narrowed_designs`, which the timing harness
 //! builds them from too.
 
-use reify_eval_core::Path;
+use reify_eval_core::{Budget, Path};
 
 use super::bench::{self, Cost, Design, Expect, Figure, Kinds, NONE, Point, SIZES, growth};
 use super::narrowed_designs::{
@@ -366,4 +366,158 @@ fn the_end_of_a_tick_under_an_unchanged_demand_counts_nothing() {
     bench::expect_counts(&SIZES, &touched, ended, Meets(Is(NONE)));
     let ended = "bookkeeping steps of the end";
     bench::expect_counts(&SIZES, &bookkept, ended, Meets(Is(NONE)));
+}
+
+/// What opening S2's first request on `design` cost, before any turn:
+/// the index entries touched and the bookkeeping steps of `Core::evaluate`
+/// alone, S1's requests run to rest and left live. S2's request is then
+/// run to rest, and its answers are a fresh core's.
+fn opened(point: Point, design: &Design) -> (u64, u64) {
+    let kinds = Kinds::CELLS;
+    let (mut core, _) = kinds.core();
+    let s1 = core.snapshot(design.inputs.clone());
+    let live: Vec<_> = (design.first.iter())
+        .map(|paths| toy::evaluate_to_rest(&mut core, &s1, &bench::refs(paths)).0)
+        .collect();
+    let s2 = toy::edited(&s1, design.changed.iter().cloned());
+    let counters = core.counters();
+    let before = (
+        counters.index_entries_touched(),
+        counters.bookkeeping_steps(),
+    );
+    let request = core.evaluate(&s2, toy::demand(&design.second), Budget::unlimited());
+    let counters = core.counters();
+    let cost = (
+        counters.index_entries_touched() - before.0,
+        counters.bookkeeping_steps() - before.1,
+    );
+    core.run();
+    let told = bench::told(&core.take_events(), &request, &design.second);
+    let fresh_inputs = toy::with_changed(&design.inputs, &design.changed);
+    let fresh = bench::fresh_at(&kinds, fresh_inputs, &design.second);
+    bench::assert_as_fresh(point, &design.second, &told, &fresh);
+    core.end(request);
+    live.into_iter().for_each(|request| core.end(request));
+    cost
+}
+
+/// A first request whose demand covers the roots of what it inherited
+/// takes that kept set whole (`Kept::with_demand`), over N demanded paths:
+/// design (g)'s control, S1 and S2 each demanding the N readers of p. The
+/// definition of `Counters::bookkeeping_steps` counts each keeper added to
+/// a path, a live demand on it, outside the race of a narrowed demand, and
+/// "Looking at each path a first request demands is not a step": so
+/// opening S2's request takes N bookkeeping steps for the N demands it
+/// adds, none for looking at each of them to find that it drops no root
+/// (`Inherited::dropped_by`), and two for each demanded path wanted: its
+/// mark (`Mark::Wanted`) and the node it hangs as demanded, a node visited
+/// to keep track of what is awaited (task #11524's counting): 3N, touching
+/// no index entry. Answers as a fresh core's.
+#[test]
+fn a_first_request_taking_its_kept_set_whole_counts_each_demand_it_adds_and_no_look() {
+    let costs: Vec<(u64, u64)> = SIZES
+        .iter()
+        .map(|at| opened(*at, &readers_all_but_one(at.n, false)))
+        .collect();
+    let touched: Vec<u64> = costs.iter().map(|cost| cost.0).collect();
+    let bookkept: Vec<u64> = costs.iter().map(|cost| cost.1).collect();
+    let what = "index entries touched as S2's request is opened";
+    bench::expect_counts(&SIZES, &touched, what, Meets(Is(NONE)));
+    let what = "bookkeeping steps as S2's request is opened: N demands added, N marks, N hung";
+    let figure = Meets(Is(growth("3N", |at| 3 * at.n)));
+    bench::expect_counts(&SIZES, &bookkept, what, figure);
+}
+
+/// The steps one of the race's loops takes over the entry at `path`, read
+/// through `Core::reads` on S1 of `design`, its requests run to rest: one
+/// to remove or take it in, and one for each of its reads, its own
+/// declaration's among them, which a host is not told.
+fn entry_steps(design: &Design, path: &Path) -> u64 {
+    let (mut core, _) = Kinds::CELLS.core();
+    let s1 = core.snapshot(design.inputs.clone());
+    let live: Vec<_> = (design.first.iter())
+        .map(|paths| toy::evaluate_to_rest(&mut core, &s1, &bench::refs(paths)).0)
+        .collect();
+    let reads = u64::try_from(core.reads(&s1, path).len()).expect("a count of reads fits");
+    live.into_iter().for_each(|request| core.end(request));
+    2 + reads
+}
+
+/// Which loop of a race should win, and so finish its work first.
+#[derive(Debug, Clone, Copy)]
+enum Winner {
+    Removing,
+    Collecting,
+}
+
+/// The cost of opening S2's request on `totals` (`opened`), derived from
+/// the design: what its race takes (`kept_race::race`) and, beyond the
+/// race's steps, one bookkeeping step for each demand the removing loop's
+/// copy of the inherited set is given before it starts, and two for each
+/// demanded path wanted, its mark and the node it hangs as demanded
+/// (`a_first_request_taking_its_kept_set_whole_counts_each_demand_it_adds_and_no_look`).
+/// The removing loop takes S + L steps, one
+/// for each root dropped and one for each entry leaving and each of its
+/// reads; the collecting loop D + R, one for each path demanded and one
+/// for each entry staying, the root scope R among them, and each of its
+/// reads. They step in turn, the removing loop first: a removing loop that
+/// wins in k steps leaves the other k - 1, a collecting loop that wins in
+/// k leaves the other k. Each entry the winner removed or took in is an
+/// index entry touched, and every other step of either loop a bookkeeping
+/// step; no keeper, link or entry let go that a step of the race makes is
+/// a step besides. The index entries touched and the bookkeeping steps.
+fn race_figure(totals: &TwoTotals, winner: Winner) -> (u64, u64) {
+    let design = &totals.design;
+    let sum = |paths: &[Path]| {
+        paths
+            .iter()
+            .map(|path| entry_steps(design, path))
+            .sum::<u64>()
+    };
+    let demanded = u64::try_from(design.second.len()).expect("a count of paths fits");
+    let count = |paths: &[Path]| u64::try_from(paths.len()).expect("a count of paths fits");
+    let (touched, steps) = match winner {
+        Winner::Removing => {
+            let won_in = DROPPED_ROOTS + sum(&totals.leaves);
+            (count(&totals.leaves), 2 * won_in - 1)
+        }
+        Winner::Collecting => {
+            let root = entry_steps(design, &toy::below("R", &[]));
+            let won_in = demanded + sum(&totals.stays) + root;
+            (count(&totals.stays) + 1, 2 * won_in)
+        }
+    };
+    (touched, steps - touched + 3 * demanded)
+}
+
+/// A narrowed first request, decided by each of the race's two ways: two
+/// totals, A over two readers and B over N; S1 demands both, S2 one. Where
+/// S2 demands B, A's side leaves and the removing loop wins; where S2
+/// demands A, B's side leaves and the collecting loop wins. Opening S2's
+/// request costs exactly what the race and the demands come to
+/// (`race_figure`), at every size: the keepers the race's loops add and
+/// take, the links they make and forget and the entries they let go are
+/// the race's own steps, and none is counted again as keeping work. S2's
+/// answers are a fresh core's.
+#[test]
+fn a_narrowed_first_request_counts_no_keeping_step_for_what_its_race_keeps_or_lets_go() {
+    for (keep_a, winner) in [(false, Winner::Removing), (true, Winner::Collecting)] {
+        let mut touched = Vec::new();
+        let mut bookkept = Vec::new();
+        let mut figures = Vec::new();
+        for at in SIZES {
+            let totals = two_totals(0..2, 2..2 + at.n, keep_a);
+            let (entries, steps) = opened(at, &totals.design);
+            touched.push(entries);
+            bookkept.push(steps);
+            figures.push(race_figure(&totals, winner));
+        }
+        let expected: (Vec<u64>, Vec<u64>) = figures.into_iter().unzip();
+        assert_eq!(
+            (touched, bookkept),
+            expected,
+            "index entries touched and bookkeeping steps as S2's request is opened, the \
+             {winner:?} loop winning, at {SIZES:?}"
+        );
+    }
 }

@@ -20,7 +20,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::index::{Index, Indexes, NodeKey, StateId};
+use crate::index::{Cost, Index, Indexes, NodeKey, StateId};
 use crate::kept_set::Difference;
 use crate::path_table::PathId;
 use crate::path_table::PathTable;
@@ -46,7 +46,8 @@ pub(crate) fn inherits(source: &Source<'_>) -> bool {
 /// kept entry, which start dirty; how many index entries the take-over
 /// touched, each inherited entry its race removed or took in and each
 /// removed as left out or for its limit check; and the bookkeeping steps
-/// its race took beyond those.
+/// it took beyond those: its race's, and, outside the race's steps, each
+/// demand it added and what letting go of the entries removed so took.
 pub(crate) struct TakenOver {
     pub changed: Vec<Site>,
     pub orphans: BTreeSet<PathId>,
@@ -67,7 +68,9 @@ pub(crate) struct TakenOver {
 /// removing loop from the dropped roots works out what `demand` keeps of
 /// it (`kept_race`), the entries it does not keep leave the index,
 /// and the race's result is remembered on the source in place of what
-/// was. A covering demand's result is never remembered. Then each kept
+/// was. A covering demand's result is never remembered. Each of the
+/// three gives the new kept set a demand on each path of `demand`, each a
+/// bookkeeping step outside the race's own steps. Then each kept
 /// entry no snapshot inherits is removed, and so is the entry at each of
 /// `changed_checks`, the paths whose limit check may come out otherwise
 /// under the new snapshot's settings, where it is still there. With debug
@@ -95,12 +98,10 @@ pub(crate) fn take_over(
     // spread over turns) wait on the session layer's measure of which
     // views return (#10551).
     let dropped = indexes.dropped_roots(state, &demand);
-    let (mut touched, bookkeeping) = if dropped.is_empty() {
-        indexes.keep_whole(state, &demand);
-        (0, 0)
+    let mut cost: Cost = if dropped.is_empty() {
+        indexes.keep_whole(state, &demand)
     } else if indexes.has_remembered(edited.from, &demand) {
-        indexes.take_remembered(state, edited.from, &demand);
-        (0, 0)
+        indexes.take_remembered(state, edited.from, &demand)
     } else {
         indexes.take_by_race(state, edited.from, demand.clone(), dropped, paths)
     };
@@ -116,7 +117,7 @@ pub(crate) fn take_over(
     let left_out = indexes.of(state).left_out();
     let gone: BTreeSet<PathId> = left_out.into_iter().chain(changed_checks).collect();
     for path in gone {
-        touched += indexes.remove_unconfirmed(NodeKey { state, path }, paths);
+        cost += indexes.remove_unconfirmed(NodeKey { state, path }, paths);
         changed.extend(Site::of_node(path));
     }
     debug_assert!(
@@ -129,8 +130,8 @@ pub(crate) fn take_over(
     TakenOver {
         changed,
         orphans,
-        touched,
-        bookkeeping,
+        touched: cost.touched,
+        bookkeeping: cost.bookkeeping,
     }
 }
 

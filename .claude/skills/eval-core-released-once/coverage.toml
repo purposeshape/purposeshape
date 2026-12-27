@@ -51,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '8bc336bc7603bb830de7e956326724af8329d5e9'
+blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -69,15 +69,19 @@ before the resources are stopped; since #12070 `end` and `end_exhausted` by
 remembered result go in one step, and `trim` and `keep_store_within_budgets` by
 `Indexes::trim_keepers`; since #12077 the `Ask::Exclusive` arm of `advance`
 takes the run's section step and notes it (`noted_request_dropped_the_run`)
-before it starts the section, which can drop the run there as at a read
-request, releasing what it holds as any drop does'''
+before it starts the section, which can drop the run there as at a read request,
+releasing what it holds as any drop does; since #11515 `set_aside` and
+`drop_unawaited_bodies` let a holder go only by `withdraw` and `Task::abandon`,
+as `drop_loose_work` does, and `break_rings` sets the nodes of a ring no
+demanded path waits on aside so'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = '06137e78b5b8c3f4dd96ff5ab60ebac0325b6138'
+blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
 what = '''
 `Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`, `take_poll`;
-since #12077 `Task::ran_section`, which lets no holder go'''
+since #12077 `Task::ran_section`, which lets no holder go; since #11515
+`in_section`, read-only'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
@@ -88,12 +92,13 @@ returned again) is given no other run's product'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/trim.rs'
-blob = '74ec4ec27a4c560dd0fe5fd513c80d9bd75d0591'
+blob = '251f591f673fdcab2029cb2fb0bf7a341fbd084b'
 what = '''
 `trim::unkept` and `is_kept` (what keeps a result from `Core::trim`: a value
-while a holder beside the store shares its allocation; since #11996 a failure or
-an absent result while an entry of an open index was answered from its key,
-`Indexes::failure_and_absent_keys`)'''
+while a holder beside the store shares its allocation; since #11996 a failure
+or an absent result while an entry of an open index was answered from its key,
+`Indexes::failure_and_absent_keys`); since #11515 it counts the stored results
+it looks at, which lets no holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
@@ -104,7 +109,7 @@ a section step too, which holds no thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '1da6921f99890b94db14ff009063f58be8dc5a7c'
+blob = '122dd9b55b90671f4083d1ac5b503e34349c2576'
 what = '''
 `Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its
 request until its index is pruned); since #12070 `Indexes::let_go_kept` (the
@@ -117,7 +122,7 @@ thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept_set.rs'
-blob = '8bd02938d814cd822b7074a73eeb228cfa50135d'
+blob = '7be6b05de2991717b810f1ca93c7fe32fa628b28'
 what = '''
 since #12070: `Remembered`, a holder of entries, each with its result, and of
 clones of its source's maps, held on the source's index while that index lives:
@@ -143,7 +148,7 @@ back what that loosened, let no holder go themselves'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
-blob = '83b0c0a0aeaee670a67bc9e37638f6d348d93802'
+blob = '24cbc8526584c3b49bbbffdd490fca5ad99c64c5'
 what = '''
 since #11524: `Waits::is_demanded`, which decides which nodes
 `drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
@@ -151,7 +156,7 @@ as they let a holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits/demanded.rs'
-blob = '8816e5fed5989e96c8616576e9559fd480fdcaf3'
+blob = '805f98a5e0a392afb3a32dc380c68a510046197f'
 what = '''
 since #11524: `Waits::is_demanded`, which decides which nodes
 `drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
@@ -176,7 +181,7 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '71db0623e8169cd8e428bcf169a43f8c14a19075'
+blob = '28eab8f05d2a8cd7caf4439b249d7e49fa0229aa'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),

@@ -2054,14 +2054,24 @@ pub fn got(answer: Answer<Erased>) -> Got {
 /// two: the body runs of each kind counted, store lookups, index entries
 /// touched, paths resolved and sections started. The bookkeeping steps
 /// are not among them: only the bench's bounds read those
-/// (`adverse_designs::bench::Cost`).
+/// (`adverse_designs::bench::Cost`). Beside the body runs, the bodies of
+/// each kind counted that were dropped for want of a demanded path
+/// (`Counters::bodies_dropped_for_want_of_a_demanded_path`), which the
+/// run checks excuse and G1 does not read; and the two counters of
+/// contract 2.4 that say what became of a body a confirmation started for
+/// a node no demanded path waited on (`Counters::cheap_parts_run_twice`,
+/// `Counters::cheap_parts_nobody_came_for`), counted once the matter is
+/// settled.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,
+    set_aside: BTreeMap<KindId, u64>,
     pub lookups: u64,
     pub touched: u64,
     pub resolved: u64,
     pub sections: u64,
+    pub run_twice: u64,
+    pub nobody_came_for: u64,
 }
 
 impl Work {
@@ -2073,10 +2083,19 @@ impl Work {
                 .iter()
                 .map(|kind| (*kind, counters.body_runs(*kind)))
                 .collect(),
+            set_aside: kinds
+                .iter()
+                .map(|kind| {
+                    let dropped = counters.bodies_dropped_for_want_of_a_demanded_path(*kind);
+                    (*kind, dropped)
+                })
+                .collect(),
             lookups: counters.store_lookups(),
             touched: counters.index_entries_touched(),
             resolved: counters.paths_resolved(),
             sections: counters.sections(),
+            run_twice: counters.cheap_parts_run_twice(),
+            nobody_came_for: counters.cheap_parts_nobody_came_for(),
         }
     }
 
@@ -2087,12 +2106,20 @@ impl Work {
             .iter()
             .map(|(kind, runs)| (*kind, runs - before.runs_of(*kind)))
             .collect();
+        let set_aside = self
+            .set_aside
+            .iter()
+            .map(|(kind, dropped)| (*kind, dropped - before.set_aside_of(*kind)))
+            .collect();
         Work {
             runs,
+            set_aside,
             lookups: self.lookups - before.lookups,
             touched: self.touched - before.touched,
             resolved: self.resolved - before.resolved,
             sections: self.sections - before.sections,
+            run_twice: self.run_twice - before.run_twice,
+            nobody_came_for: self.nobody_came_for - before.nobody_came_for,
         }
     }
 
@@ -2102,9 +2129,31 @@ impl Work {
         runs.unwrap_or_else(|| panic!("{kind:?} is not among the kinds counted"))
     }
 
+    /// The bodies of `kind`, one of the kinds counted, dropped for want of
+    /// a demanded path.
+    pub fn set_aside_of(&self, kind: KindId) -> u64 {
+        let dropped = self.set_aside.get(&kind).copied();
+        dropped.unwrap_or_else(|| panic!("{kind:?} is not among the kinds counted"))
+    }
+
     /// The body runs of every kind counted.
     pub fn runs(&self) -> u64 {
         self.runs.values().sum()
+    }
+
+    /// The bodies of every kind counted dropped for want of a demanded
+    /// path: the instant count.
+    pub fn set_aside(&self) -> u64 {
+        self.set_aside.values().sum()
+    }
+
+    /// No work but `set_aside` bodies of `kind` dropped for want of a
+    /// demanded path, for a check's own unit tests.
+    pub fn set_aside_alone(kind: KindId, set_aside: u64) -> Work {
+        Work {
+            set_aside: BTreeMap::from([(kind, set_aside)]),
+            ..Work::default()
+        }
     }
 }
 

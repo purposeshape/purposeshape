@@ -100,13 +100,11 @@ pub enum Design {
     /// a fresh reference resolves for a demand is not what a core must, so
     /// the budget rules that need it and the work checks are not applied.
     NotPlain,
-    /// Only cells, scopes, guards, collections, shapes and measures, with a
-    /// node a reader can leave more than one read below that reader. The
-    /// core spares only what a reader that leaves reads directly, so the
-    /// boxes no demand needed are counted and no work is judged.
-    PlainWithADeepBranch,
-    /// Plain, and no node a reader can leave lies more than one read below
-    /// that reader: the work checks judge its walks.
+    /// Only cells, scopes, guards, collections, shapes and measures, at any
+    /// depth below a reader that can leave them: the work checks judge its
+    /// walks. The core starts a costly step only for a node a demanded path
+    /// waits on, at every depth (contract 4.4), so a box below a reader
+    /// that leaves is not made, however many reads below it lies.
     Plain,
 }
 

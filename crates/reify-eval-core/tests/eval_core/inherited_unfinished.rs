@@ -238,6 +238,17 @@ fn kinds() -> Builder {
         .expect("the kinds of this module have ids of their own")
 }
 
+/// Every kind `kinds` registers, so that the bodies a session sets aside
+/// are read whatever their kind.
+const EVERY_KIND: [KindId; 6] = [
+    toy::Cell::ID,
+    Shape::ID,
+    toy::Measure::ID,
+    Scope::ID,
+    ZeroMeasure::ID,
+    toy::Choose::ID,
+];
+
 /// `count` terms of the input `name`, which a cell sums to count times it.
 fn times(name: &str, count: usize) -> impl Iterator<Item = Binding> {
     (0..count).map(move |_| toy::input(name))
@@ -273,9 +284,10 @@ enum S1Request {
 /// Model (1): S0 at rest, live; S1 = S0.edit(a := 2, h := 2), whose walk
 /// waits on s's new section, held, with x not yet confirmed; S2 =
 /// S1.edit(b := 2), its first request made while S1's is live. S2's
-/// answers, with the paths resolved for S2 where S1's request was ended
-/// once S2's first was made, and the events.
-fn s2_after_a_held_walk(s1_request: S1Request) -> (Vec<i64>, Option<u64>, Vec<Event>) {
+/// answers; where S1's request was ended once S2's first was made, the
+/// paths resolved for S2 and the bodies set aside from S2's first request
+/// on; and the events.
+fn s2_after_a_held_walk(s1_request: S1Request) -> (Vec<i64>, Option<(u64, u64)>, Vec<Event>) {
     let watch = toy::Watch::default();
     let (mut core, keeper) = toy::gated(kinds().debug_mode(), &watch);
     let paths = [toy::below("R", &["x"]), toy::below("R", &["y"])];
@@ -295,6 +307,7 @@ fn s2_after_a_held_walk(s1_request: S1Request) -> (Vec<i64>, Option<u64>, Vec<Ev
     keeper.entered();
 
     let before = core.counters().paths_resolved();
+    let set_aside_before = Work::of(&core, &EVERY_KIND);
     let s2 = edited(&s1, [toy::named("b", 2_i64)]);
     let on_s2 = core.evaluate(&s2, toy::demand(&paths), Budget::unlimited());
     let on_s1 = match s1_request {
@@ -306,9 +319,9 @@ fn s2_after_a_held_walk(s1_request: S1Request) -> (Vec<i64>, Option<u64>, Vec<Ev
     };
     drop(keeper);
     core.run();
-    let resolved = on_s1
-        .is_none()
-        .then(|| core.counters().paths_resolved() - before);
+    let set_aside = Work::of(&core, &EVERY_KIND).since(&set_aside_before);
+    let resolved_for_s2 = core.counters().paths_resolved() - before;
+    let resolved = (on_s1.is_none()).then_some((resolved_for_s2, set_aside.set_aside()));
     let events = core.take_events();
     let told = told_i64(&events, &on_s2, &paths);
     for request in [Some(on_s0), on_s1, Some(on_s2)].into_iter().flatten() {
@@ -366,7 +379,10 @@ fn r_then_n(when: SecondOnS) -> (Vec<i64>, Vec<i64>, Vec<Event>) {
 /// The catalogue's two models (leaf ξ₁). (1) S2 is edited from S1 while
 /// S1's walk waits on s's held section, x not yet confirmed there: x is
 /// confirmed again in S2 before it is served, and S2 inherited, resolving
-/// fewer paths than a fresh core. The catalogue's "y is answered" after
+/// fewer paths than a fresh core once the one path resolved a second time
+/// is set apart: a node that waited, its cheap part having reached a
+/// costly step no demanded path waited on, and was then wanted, is
+/// resolved again (contract 4.4). The catalogue's "y is answered" after
 /// S1's one turn is not asserted: a walk confirms the entries it did not
 /// make dirty only at its end. (2) r, whose earlier read f changed, leaves
 /// n, which a second request on S then demands, before any turn on S and
@@ -381,10 +397,17 @@ fn entry_inherited_from_an_unfinished_walk_is_reconfirmed_before_it_is_served() 
         let disagreed = disagreements(&events);
         assert!(disagreed.is_empty(), "{s1_request:?}: {disagreed:?}");
         assert_eq!(told, fresh, "{s1_request:?}: x and y in S2");
-        if let Some(resolved) = resolved {
+        if let Some((resolved, set_aside)) = resolved {
             assert!(
-                resolved < fresh_resolved,
-                "S2 resolved {resolved} paths, a fresh core {fresh_resolved}: it inherited from S1"
+                set_aside <= 1,
+                "{s1_request:?}: at most one body waits for a demanded path and is then \
+                 wanted: {set_aside}"
+            );
+            let resolved_again = set_aside;
+            assert!(
+                resolved - resolved_again < fresh_resolved,
+                "S2 resolved {resolved} paths, {resolved_again} of them a second time, a fresh \
+                 core {fresh_resolved}: it inherited from S1"
             );
         }
     }

@@ -15,16 +15,18 @@
 //! picker that groups B and D both build on; narrowed.rs holds the
 //! narrowed-demand designs of task #12070, built in narrowed_designs.rs
 //! beside S3 of group A, which the timing harness shares; each
-//! other module holds the designs of one group of the designs file.
+//! other module holds the designs of one group of the designs file. The
+//! boundary scenarios of `cheap_look` build on bench.rs, kinds.rs and
+//! branch.rs too, none of which holds a test.
 
 pub(crate) mod bench;
 mod beside_a_wait;
 mod bookkeeping;
-mod branch;
+pub(crate) mod branch;
 mod branch_left;
 mod costly_waits;
 mod from_review;
-mod kinds;
+pub(crate) mod kinds;
 mod narrowed;
 pub(crate) mod narrowed_designs;
 mod nothing_costly;

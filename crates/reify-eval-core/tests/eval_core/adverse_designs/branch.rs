@@ -58,7 +58,13 @@ pub fn arms(branch: Declaration, more: Vec<(Step, Declaration)>) -> BTreeMap<Ste
 /// is a cell over arms/via1, each via a cell over the next, and the last
 /// over arms/costly.
 pub fn deep_arms(depth: u64) -> BTreeMap<Step, Declaration> {
-    assert!(depth >= 1, "the costly node lies at least one read below r");
+    deep_arms_over(depth, kinds::costly(toy::input("src")))
+}
+
+/// The arms with `bottom` `depth` reads below the picker, as `deep_arms`
+/// places its costly node.
+pub fn deep_arms_over(depth: u64, bottom: Declaration) -> BTreeMap<Step, Declaration> {
+    assert!(depth >= 1, "the bottom node lies at least one read below r");
     let mut way_down = vec![Step::index(0)];
     way_down.extend((1..depth - 1).map(|at| Step::named(format!("via{at}"))));
     if depth > 1 {
@@ -71,8 +77,8 @@ pub fn deep_arms(depth: u64) -> BTreeMap<Step, Declaration> {
             toy::cell_over([Binding::Declarer(vec![pair[1].clone()])]),
         );
     }
-    let bottom = way_down.last().expect("arms/[0] at least").clone();
-    arms.insert(bottom, kinds::costly(toy::input("src")));
+    let at_the_bottom = way_down.last().expect("arms/[0] at least").clone();
+    arms.insert(at_the_bottom, bottom);
     arms
 }
 

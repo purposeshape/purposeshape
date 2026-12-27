@@ -140,11 +140,13 @@ impl Names {
 
 /// The work a core did since a reading of its work, as an account holds
 /// it: the body runs of each kind counted, in the order `kinds_counted`
-/// gives them, the store lookups and the paths resolved. The index
-/// entries touched are left out: only a measure reads them.
+/// gives them, and of those the bodies dropped for want of a demanded
+/// path, which R7 reads; the store lookups and the paths resolved. The
+/// index entries touched are left out: only a measure reads them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Spent {
     runs: Vec<u64>,
+    set_aside: Vec<u64>,
     lookups: u64,
     resolved: u64,
 }
@@ -154,8 +156,12 @@ impl Spent {
     pub fn since(driver: &Driver, before: &toy::Work) -> Self {
         let spent = driver.counts().work.since(before);
         let runs = kinds_counted().into_iter().map(|kind| spent.runs_of(kind));
+        let set_aside = kinds_counted()
+            .into_iter()
+            .map(|kind| spent.set_aside_of(kind));
         Self {
             runs: runs.collect(),
+            set_aside: set_aside.collect(),
             lookups: spent.lookups,
             resolved: spent.resolved,
         }

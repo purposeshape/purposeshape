@@ -352,6 +352,11 @@ impl Task {
         self.section == Some(serial)
     }
 
+    /// Whether the body waits on a section it started: a costly step taken.
+    pub fn in_section(&self) -> bool {
+        self.section.is_some()
+    }
+
     /// Marks the body as owed a poll: `false` if it already was, so that it
     /// is queued once.
     pub fn owe_poll(&mut self) -> bool {

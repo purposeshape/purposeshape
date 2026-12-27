@@ -544,3 +544,66 @@ fn a_kept_solve_is_answered_again_when_a_depth_change_cuts_a_node_its_trials_rea
     );
     core.end(at_1);
 }
+
+/// Root scope R with the scope inner, whose members m_0 … m_{n-1} are
+/// cells over the input v, under the children setting 10n: inner declares
+/// n children, well within it.
+fn wide_scope(n: u64) -> Vec<(InputKey, Input)> {
+    let names: Vec<String> = (0..n).map(|k| format!("m{k}")).collect();
+    let cells = toy::members(names.iter().map(|name| (name.as_str(), toy::cell(&["v"]))));
+    let mut inputs = vec![
+        toy::named("v", 1_i64),
+        toy::named("inner.members", cells),
+        toy::limit(Limit::ChildrenPerNode, 10 * n),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("inner", toy::scope("inner.members"))]),
+    ));
+    inputs
+}
+
+/// A scope of n children (`wide_scope`), demanded by S1's request, left
+/// live; S2, S1 with the children setting 10n + 1, inherits R and inner,
+/// and to decide whether either check comes out otherwise counts the
+/// children each value declares (`limit_check::changed_by_settings`): R's
+/// one, inner, and inner's n, each step looked at though the two entries
+/// are two index entries touched whatever their number. Leo's ruling of
+/// 2026-12-23 (esc-11515-13, item 53) makes this task count those steps,
+/// each a bookkeeping step, so S2's bookkeeping steps less n are one
+/// figure at every size. S2's answer is a fresh core's.
+#[test]
+fn a_changed_children_setting_counts_a_bookkeeping_step_for_each_child_it_counts() {
+    let inner = toy::below("R", &["inner"]);
+    let demand = [&inner];
+    let sizes = [10_u64, 100, 1000];
+    let mut beyond = Vec::new();
+    for n in sizes {
+        let inputs = wide_scope(n);
+        let mut core = toy::with_scope().build();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _, _) = evaluated(&mut core, &s1, &demand);
+        let s2 = with_setting(&s1, Limit::ChildrenPerNode, 10 * n + 1);
+        let before = core.counters().bookkeeping_steps();
+        let (later, answers, _) = evaluated(&mut core, &s2, &demand);
+        let steps = core.counters().bookkeeping_steps() - before;
+        beyond.push(steps.checked_sub(n).unwrap_or_else(|| {
+            panic!("S2 takes {steps} bookkeeping steps at n = {n}, fewer than inner's n children")
+        }));
+        let setting = [toy::limit(Limit::ChildrenPerNode, 10 * n + 1)];
+        let (fresh_answers, _) = fresh(
+            toy::with_scope(),
+            &toy::with_changed(&inputs, &setting),
+            &demand,
+        );
+        assert_eq!(
+            i64s(answers),
+            i64s(fresh_answers),
+            "S2 as a fresh core, at n = {n}"
+        );
+        core.end(later);
+        core.end(earlier);
+    }
+    let what = "S2's bookkeeping steps less inner's n children counted";
+    toy::assert_same_figure(&sizes, &beyond, what);
+}

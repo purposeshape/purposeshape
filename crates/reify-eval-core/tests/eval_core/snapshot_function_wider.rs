@@ -42,6 +42,8 @@ use crate::snapshot_function::gate::{
     a_measure_over_a_shape_drained, a_member_reading_through_its_scope_s_binding_as_a_chain,
     a_picker_beside_a_held_shape_after_a_held_edit, a_picker_leaving_a_costly_arm_as_a_chain,
     a_picker_leaving_an_arm_over_a_shape_as_a_chain,
+    a_picker_leaving_an_arm_three_reads_over_a_shape_as_a_chain,
+    a_picker_leaving_an_arm_two_reads_over_a_shape_as_a_chain,
     a_reader_deferred_behind_an_earlier_read_as_a_chain, a_ring_that_an_input_opens_as_requests,
     a_slow_node_read_by_a_cell_as_a_chain, a_slow_node_read_by_a_cell_with_a_fault,
     a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain,
@@ -203,6 +205,22 @@ fn a_picker_leaving_a_costly_arm_walked_as_a_chain() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain() {
     a_picker_leaving_an_arm_over_a_shape_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_picker_leaving_an_arm_two_reads_over_a_shape_walked_as_a_chain() {
+    a_picker_leaving_an_arm_two_reads_over_a_shape_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_picker_leaving_an_arm_three_reads_over_a_shape_walked_as_a_chain() {
+    a_picker_leaving_an_arm_three_reads_over_a_shape_as_a_chain()
         .one_longer()
         .walked();
 }

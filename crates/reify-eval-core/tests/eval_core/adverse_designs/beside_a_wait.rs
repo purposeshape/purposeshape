@@ -3,17 +3,17 @@
 //! lost while an entry waits below the model, unless waiting entries may
 //! be left out of "everything unresolved" (leaf ε's open question); the
 //! last row is a cost of the rule itself that the same question removes.
-//! On main nothing waits: each test pins main's figure, owned by ε, or by
-//! γ where the designs file says γ pins, and names in `then` the columns
-//! of ε's open question. Main shows the plain walk's growth on every row,
-//! with a constant a few entries higher; the costly node runs once on
-//! every row, pinned as main shows it, owned by γ.
+//! Each test pins the figure the designs file's column "After γ" gives,
+//! owned by leaf ε (task #10926), and names in `then` the columns of ε's
+//! open question. The sections started and the costly kind's runs are
+//! pinned as γ shows them, owned by ε too: where the reader leaves, the
+//! costly node waits and starts no section.
 
 use reify_eval_core::{Declaration, Input, InputKey, Kind};
 
 use super::bench::{
-    self, Design, Expect, Figure, GAMMA_REPINS, ONCE, Owner, Point, chain, growth, inputs_each,
-    int, r, r_each, r_inputs, sib,
+    self, AS_GAMMA_SHOWS, Design, Expect, Figure, NONE, ONCE, Owner, Point, chain, growth,
+    inputs_each, int, r, r_each, r_inputs, sib,
 };
 use super::branch::{deep_arms, leaving, picker_inputs, picker_members, src, src_edited};
 use super::kinds::{self, Changing};
@@ -79,16 +79,24 @@ const WAIT_WIDE_THEN: &str = "18 with waiting entries left out, N + 18 kept in";
 const OTHER_FORMS_THEN: &str = "18 with waiting entries left out, 18 kept in";
 
 /// `wait_wide` at `lift`, the reader leaving, at N parts: touched pinned
-/// to ε, which brings it to `then`.
+/// to ε, which brings it to `then`; no section, the costly node under the
+/// branch left waiting.
 fn wait_wide_left(lift: u64, then: &'static str) {
     let measured = bench::on_bench(&bench::SIZES, |at: Point| wait_wide(at.n, lift, true));
+    bench::cheap_parts(&measured, bench::NONE, bench::ONCE, bench::ONCE);
     let pinned = Pinned {
         shown: Grows(growth("N", |at| at.n)),
         owner: Owner::Epsilon,
         then,
     };
     measured.expect("index entries touched", bench::touched, pinned);
-    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, GAMMA_REPINS);
+    bench::costly_runs(
+        &measured,
+        Changing::ID,
+        NONE,
+        Owner::Epsilon,
+        AS_GAMMA_SHOWS,
+    );
 }
 
 /// WAIT-WIDE: the waiting node lowest, below every part. Main shows
@@ -112,18 +120,26 @@ fn wait_wide_the_waiting_node_above_the_whole_model() {
     wait_wide_left(0, OTHER_FORMS_THEN);
 }
 
-/// WAIT-WIDE-wanted: the first row, the reader staying, at N parts. Main
-/// shows N + 22 (plain N + 18).
+/// WAIT-WIDE-wanted: the first row, the reader staying, at N parts: N + 21
+/// after γ (plain N + 18; main showed N + 22), pinned to ε. The costly node
+/// runs once.
 #[test]
 fn wait_wide_wanted_the_reader_stays() {
     let measured = bench::on_bench(&bench::SIZES, |at: Point| wait_wide(at.n, 2, false));
+    bench::cheap_parts(&measured, bench::ONCE, bench::NONE, bench::ONCE);
     let pinned = Pinned {
         shown: Grows(growth("N", |at| at.n)),
-        owner: Owner::Gamma,
-        then: "N + 21 after γ; after ε 19 with waiting entries left out, N + 19 kept in",
+        owner: Owner::Epsilon,
+        then: "19 with waiting entries left out, N + 19 kept in",
     };
     measured.expect("index entries touched", bench::touched, pinned);
-    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, GAMMA_REPINS);
+    bench::costly_runs(
+        &measured,
+        Changing::ID,
+        ONCE,
+        Owner::Epsilon,
+        AS_GAMMA_SHOWS,
+    );
 }
 
 /// READ-ALL: u over a; w over [u]; a costly node over src; x, which reads
@@ -177,17 +193,27 @@ fn read_all(n: u64, costly_first: bool) -> Design {
     }
 }
 
-/// READ-ALL in `costly_first`'s order, at N nodes: sentence R12. Main
-/// shows 13 at every N in both orders (plain 11).
+/// READ-ALL in `costly_first`'s order, at N nodes: sentence R12. 2N + 13
+/// after γ in both orders (plain 11; main showed 13 at every N), pinned to
+/// ε; the costly node, under the branch left, starts no section. Two
+/// cheap parts are set aside at a costly step, and nobody comes for
+/// either.
 fn read_all_test(costly_first: bool) {
     let measured = bench::on_bench(&bench::SIZES, |at: Point| read_all(at.n, costly_first));
+    bench::cheap_parts(&measured, bench::NONE, bench::TWO, bench::TWO);
     let pinned = Pinned {
-        shown: Grows(bench::NONE),
-        owner: Owner::Gamma,
-        then: "2N + 13 after γ; after ε 10 with waiting entries left out, 2N + 12 kept in",
+        shown: Grows(growth("2N", |at| 2 * at.n)),
+        owner: Owner::Epsilon,
+        then: "10 with waiting entries left out, 2N + 12 kept in",
     };
     measured.expect("index entries touched", bench::touched, pinned);
-    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, GAMMA_REPINS);
+    bench::costly_runs(
+        &measured,
+        Changing::ID,
+        NONE,
+        Owner::Epsilon,
+        AS_GAMMA_SHOWS,
+    );
 }
 
 /// READ-ALL, the entry at rest read first.

@@ -407,9 +407,10 @@ pub fn a_picker_leaving_a_costly_arm() -> Family {
 }
 
 /// The pickers over `arms { [0] = measure(box), box = shape(bs), [1] =
-/// cell[est] }`: the box is two reads below r, which the core rebuilds
-/// with its new side when r leaves the arm. Its boxes no demand needed are
-/// counted, not judged.
+/// cell[est] }`: the box is one read below the arm r leaves, two below r.
+/// A costly step waits for a demanded path at every depth: an edit of d
+/// and bs together turns r away from the arm, and the box is not made with
+/// its new side.
 pub fn a_picker_leaving_an_arm_over_a_shape() -> Family {
     let over_the_box = measure(declarer([step("box")]));
     let the_box = ("box", shape(input("bs")));
@@ -420,9 +421,67 @@ pub fn a_picker_leaving_an_arm_over_a_shape() -> Family {
         edits: picker_edits(),
         demands: vec![demand("[r]", &["r"])],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), the_box_path, arm(1)]),
-        design: Design::PlainWithADeepBranch,
+        design: Design::Plain,
         one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R0, Rule::R2, Rule::R3, Rule::R5]),
+        asserted: asserting(&R0_TO_R6),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// The pickers over `arms { [0] = cell[mid], mid = measure(box), box =
+/// shape(bs), [1] = cell[est] }`: the box is two reads below the arm r
+/// leaves, and, as one read below it, is not made with its new side when
+/// r leaves the arm.
+pub fn a_picker_leaving_an_arm_two_reads_over_a_shape() -> Family {
+    let over_mid = cell([declarer([step("mid")])]);
+    let mid = ("mid", measure(declarer([step("box")])));
+    let the_box = ("box", shape(input("bs")));
+    let below_the_arm = [
+        arm(0),
+        path("top", [step("arms"), step("mid")]),
+        path("top", [step("arms"), step("box")]),
+        arm(1),
+    ];
+    Family {
+        name: "a picker leaving an arm two reads over a shape",
+        inputs: pickers(arms(over_mid, [mid, the_box])),
+        edits: picker_edits(),
+        demands: vec![demand("[r]", &["r"])],
+        compared: compared_with_arms(&["f", "arms", "r", "ri"], &below_the_arm),
+        design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R6),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// The pickers over `arms { [0] = cell[upper], upper = cell[mid], mid =
+/// measure(box), box = shape(bs), [1] = cell[est] }`: the box is three
+/// reads below the arm r leaves, and is not made with its new side when r
+/// leaves the arm. arms/[0] and upper are twins, one reading the other: a
+/// cell over one term each, the same answer, so one computation.
+pub fn a_picker_leaving_an_arm_three_reads_over_a_shape() -> Family {
+    let over_upper = cell([declarer([step("upper")])]);
+    let upper = ("upper", cell([declarer([step("mid")])]));
+    let mid = ("mid", measure(declarer([step("box")])));
+    let the_box = ("box", shape(input("bs")));
+    let below_the_arm = [
+        arm(0),
+        path("top", [step("arms"), step("upper")]),
+        path("top", [step("arms"), step("mid")]),
+        path("top", [step("arms"), step("box")]),
+        arm(1),
+    ];
+    let twins = vec![arm(0), path("top", [step("arms"), step("upper")])];
+    Family {
+        name: "a picker leaving an arm three reads over a shape",
+        inputs: pickers(arms(over_upper, [upper, mid, the_box])),
+        edits: picker_edits(),
+        demands: vec![demand("[r]", &["r"])],
+        compared: compared_with_arms(&["f", "arms", "r", "ri"], &below_the_arm),
+        design: Design::Plain,
+        one_computation: vec![together(Cell::ID, twins)],
+        asserted: asserting(&R0_TO_R6),
         solve_runs: BTreeMap::new(),
     }
 }

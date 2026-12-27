@@ -2,11 +2,11 @@
 //! cost lies in the core's own bookkeeping between bodies, which no counter
 //! of main saw. Each test asserts that every answer told is a fresh core's,
 //! and index entries touched where that is meaningful; the bound on
-//! bookkeeping steps (`Counters::bookkeeping_steps`) is added by the leaf
-//! the designs file names, the first that can show it, and each test's doc
-//! comment says which: leaf β (task #11524), which adds the counter, for
-//! what main does today; leaf γ (task #11515) for what only the rule's test
-//! at a costly step exercises. Each design has a protocol of its own,
+//! bookkeeping steps (`Counters::bookkeeping_steps`) was added by the leaf
+//! the designs file names, the first that could show it, and each test's
+//! doc comment says which: leaf β (task #11524), which added the counter,
+//! for what main did before the rule; leaf γ (task #11515) for what only
+//! the rule's test at a costly step exercises. Each design has a protocol of its own,
 //! written in its test.
 //!
 //! The row "Nothing waits, N paths demanded" names group A's designs S4,
@@ -22,17 +22,14 @@ use reify_eval_core::{
 };
 
 use super::bench::{
-    self, Design, Expect, Figure, Kinds, Owner, Point, at, chain, growth, inputs_each, int, pair,
-    r, r_each, r_inputs, sib,
+    self, Design, Expect, Figure, Kinds, Point, at, chain, growth, inputs_each, int, pair, r,
+    r_each, r_inputs, sib,
 };
 use super::kinds::{self, Changing, Element};
 use crate::toy::{self, Got, Pair};
 
 use Expect::Meets;
 use Figure::{Grows, Is};
-
-/// What the leaf named in each test adds: the bound on bookkeeping steps.
-const BOOKKEEPING_BOUND: &str = "the bound on bookkeeping steps";
 
 /// Every answer told to `request` at each of `paths`, in the order told,
 /// rendered by `toy::got`: a path may be told more than once.
@@ -375,21 +372,23 @@ fn demanded_chain(d: u64, k: u64) -> Design {
 
 /// DEMANDED-CHAIN at (D, K): a chain of D waiters over K costly steps.
 /// Answers as a fresh core's; touched as main shows it (3D + K + 3); the K
-/// element
-/// bodies run, and nothing else costly. The bound on bookkeeping steps
-/// (linear in D and in K; 3D + 2K + 2 as scratched, where the walked test
-/// cost D squared over two) is added by leaf γ, task #11515.
+/// element bodies run, and nothing else costly. Bookkeeping steps are
+/// linear in D and in K (the designs file's row; 3D + 2K + 2 as scratched,
+/// where the walked test cost D squared over two), counted by the
+/// definition of `Counters::bookkeeping_steps`.
 #[test]
 fn demanded_chain_a_chain_of_d_waiters_over_k_costly_steps() {
-    bench::owned_by(Owner::Gamma, BOOKKEEPING_BOUND);
     let points = [pair(100, 100), pair(1000, 100), pair(1000, 1000)];
     let measured = bench::on_bench(&points, |at| demanded_chain(at.n, at.m()));
+    bench::cheap_parts(&measured, bench::ONCE, bench::NONE, bench::ONCE);
     let touched = Meets(Grows(growth("3D + K", |at| 3 * at.n + at.m())));
     measured.expect("index entries touched", bench::touched, touched);
     let elements = |cost: &bench::Cost| cost.work.runs_of(Element::ID);
     let k = growth("K", |at| at.m());
     measured.expect("element bodies", elements, Meets(Is(k)));
     measured.expect("sections started", bench::sections, Meets(Is(bench::NONE)));
+    let linear = Meets(Figure::Linear);
+    measured.expect("bookkeeping steps", bench::bookkeeping, linear);
 }
 
 /// FAN-IN: x, a call declaring T costly children, one over each of its T
@@ -438,16 +437,29 @@ fn fan_in(n: u64, t: u64) -> Design {
 }
 
 /// FAN-IN at (N, T): one node awaited by N waiters and one request.
-/// Answers as a fresh core's; touched as main shows it (T + 7, independent
-/// of N); the T costly children run. The bound on bookkeeping steps
-/// (independent of N; 2T + 8 as scratched) is added by leaf γ, task #11515.
+/// Answers as a fresh core's; touched grows with N + T, each b_i's cheap
+/// part reading x as the walk's turn: the cost the rule states, "A cheap
+/// part's reads are not bounded" (docs/prds/evaluation-core-one-cheap-look.md,
+/// 5.3); main showed T + 7, independent of N. The T costly children run.
+/// Bookkeeping steps, counted by the definition of
+/// `Counters::bookkeeping_steps`, are linear in N and in T at the rule's
+/// own cost (Leo's ruling of 2026-12-25): each b_i's cheap part is filed
+/// again, 14 steps per b_i, keeping work being counted (Leo's ruling of
+/// esc-11515-8), and its read of x waits on x's run, 13 steps per b_i in
+/// the wait relation. Main's walk showed 9T + c, independent of N. Making
+/// these costs smaller is milestone #12947, after the cutover. The b_i's
+/// cheap parts are re-checks, not bodies; one body S2's walk starts with no
+/// demanded path waiting runs to its end with top turned away, the one
+/// cheap part nobody came for, and none is set aside.
 #[test]
 fn fan_in_one_node_awaited_by_n_waiters_and_one_request() {
-    bench::owned_by(Owner::Gamma, BOOKKEEPING_BOUND);
     let points = [pair(100, 10), pair(1000, 10), pair(1000, 100)];
     let measured = bench::on_bench(&points, |at| fan_in(at.n, at.m()));
-    let touched = Meets(Grows(growth("T", |at| at.m())));
+    bench::cheap_parts(&measured, bench::NONE, bench::ONCE, bench::NONE);
+    let touched = Meets(Grows(growth("N + T", |at| at.n + at.m())));
     measured.expect("index entries touched", bench::touched, touched);
+    let at_the_rules_cost = Meets(Grows(growth("27N + 10T", |at| 27 * at.n + 10 * at.m())));
+    measured.expect("bookkeeping steps", bench::bookkeeping, at_the_rules_cost);
     let costly = |cost: &bench::Cost| cost.tally(Changing::ID);
     let t = growth("T", |at| at.m());
     measured.expect("sections of the costly kind", costly, Meets(Is(t)));
@@ -471,6 +483,15 @@ fn changing_chain(d: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// node answered leaves `loose` (Leo's ruling of esc-11524-8, S), so the
 /// end takes no step for any c_k: the bookkeeping steps from the end
 /// through the run after it do not grow with d. Leaf β's (task #11524).
+///
+/// Keeping and letting go of kept entries are bookkeeping steps (Leo's
+/// ruling of esc-11515-8, task #11515), but S2's request is its
+/// snapshot's last, and S2's walk has ended, so its end empties S2's kept
+/// set at once (`Executor::let_go_ended`, task #12070): "neither is
+/// emptying a kept set at once when its snapshot's last request ends" a
+/// step, by the definition of `Counters::bookkeeping_steps`. The end
+/// therefore takes no keeping step for the d + 1 entries S2's request
+/// kept, and no step for a node in `loose`: none at all, at every size.
 #[test]
 fn a_request_ended_after_an_edit_takes_no_step_for_the_nodes_its_walk_answered() {
     let mut taken = Vec::new();
@@ -491,6 +512,415 @@ fn a_request_ended_after_an_edit_takes_no_step_for_the_nodes_its_walk_answered()
         let fresh = bench::fresh_at(&Kinds::CELLS, toy::with_changed(&inputs, &changed), &top);
         bench::assert_as_fresh(point, &top, &told, &fresh);
     }
-    let flat = Meets(Grows(bench::NONE));
-    bench::expect_counts(&bench::SIZES, &taken, "bookkeeping steps of the end", flat);
+    let none = Meets(Is(bench::NONE));
+    let what = "bookkeeping steps of the end of S2's last request, its walk ended";
+    bench::expect_counts(&bench::SIZES, &taken, what, none);
+}
+
+/// The keeping work on an answer (Leo's ruling of esc-11515-8, that
+/// keeping and letting go of kept index entries are bookkeeping steps),
+/// derived from what the answer read as a host is told it (`Core::reads`)
+/// with its own declaration, which a host is not told: each read is a
+/// link between the kept entry and what it read, and each read that names
+/// a path, the node read or the declarer whose declaration was read, adds
+/// a keeper to that path. Every answer of these designs is a member of
+/// root scope R, whose own declaration is a read of R's answer, or is R,
+/// whose own declaration is a read of its root input; none is a child its
+/// parent's run declared, so none reads back. A back read counts as a
+/// link too, made and forgotten, and adds no keeper (`Index::keep`,
+/// `Index::unkeep`): design 6 of from_review.rs, whose children its
+/// declarer's run declares, counts them so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Keeping {
+    /// Links made or forgotten: one for each read.
+    links: u64,
+    /// Keepers added to or taken from what was read: one for each read
+    /// that names a path.
+    keepers: u64,
+}
+
+impl Keeping {
+    /// The keeping work on the answer at `path` in `snapshot`.
+    fn of(core: &reify_eval_core::Core, snapshot: &reify_eval_core::Snapshot, path: &Path) -> Self {
+        let reads = core.reads(snapshot, path);
+        assert!(
+            !reads.is_empty() || path.steps().is_empty(),
+            "{path:?} is answered"
+        );
+        let named = reads
+            .iter()
+            .filter(|read| !matches!(read, reify_eval_core::Read::Input(_)))
+            .count();
+        let own_declaration_names_r = u64::from(!path.steps().is_empty());
+        Self {
+            links: count(reads.len()) + 1,
+            keepers: count(named) + own_declaration_names_r,
+        }
+    }
+
+    /// The keeping work of keeping the entry (`Index::keep`), or of
+    /// letting it go (`Index::unkeep` and the keepers taken from what it
+    /// read): its links and its keepers.
+    fn steps(self) -> u64 {
+        self.links + self.keepers
+    }
+}
+
+/// `n` as a count.
+fn count(n: usize) -> u64 {
+    u64::try_from(n).expect("a count fits u64")
+}
+
+/// A chain of n cells c_1 … c_n in root scope R, c_1 over the input g and
+/// each other cell over the one below it; c_n demanded by one request, A,
+/// which is run to rest. Then a second request, B, demanding c_1, is run
+/// to rest; A is ended while B is live, and then B, and the core run.
+///
+/// Keeping the n + 1 entries of R, c_1 … c_n, and letting them go, is
+/// counted as bookkeeping steps (Leo's ruling of esc-11515-8), derived here
+/// from what each read (`Keeping`): A keeps c_n (one keeper) and so each
+/// entry, with one step for each link to what it read and one for each
+/// keeper that adds to a path. A's end, B being live, takes A's keeper and
+/// lets go c_n … c_2, which only A kept: for each, the keepers its reads
+/// took, the links it forgets, and the entry let go, one step each, the
+/// entry staying in the index. c_1 and R stay kept. Nothing else moves:
+/// A's steps beyond keeping are the figure main shows for this design
+/// before keeping was counted (5n + 5: each wait followed and each node
+/// visited as the request comes to rest, task #11524's counting), and its
+/// end's are none, A having no node in progress at rest. B's end is its
+/// snapshot's last, so it empties the kept set at once
+/// (`Executor::let_go_ended`, task #12070), which the definition of
+/// `Counters::bookkeeping_steps` makes no step: it takes none. Answers as
+/// a fresh core's.
+#[test]
+fn keeping_and_letting_go_of_a_chain_s_entries_count_a_step_for_each_keeper_link_and_entry() {
+    let mut first = Vec::new();
+    let mut end = Vec::new();
+    let mut last = Vec::new();
+    for point in bench::SIZES {
+        let n = point.n;
+        let mut inputs = vec![toy::named("g", 30_i64)];
+        inputs.extend(r_inputs(chain("c", n, toy::cell(&["g"]))));
+        let top = vec![r(&format!("c{n}"))];
+        let (mut core, _) = Kinds::CELLS.core();
+        let snapshot = core.snapshot(inputs.clone());
+        let before = core.counters().bookkeeping_steps();
+        let (request, events) = toy::evaluate_to_rest(&mut core, &snapshot, &bench::refs(&top));
+        first.push(core.counters().bookkeeping_steps() - before);
+        let told = bench::told(&events, &request, &top);
+        let mut kept = vec![toy::below("R", &[])];
+        kept.extend((1..=n).map(|k| r(&format!("c{k}"))));
+        let keeping: Vec<Keeping> = kept
+            .iter()
+            .map(|path| Keeping::of(&core, &snapshot, path))
+            .collect();
+        let links: u64 = keeping.iter().map(|kept| kept.links).sum();
+        let keepers: u64 = 1 + keeping.iter().map(|kept| kept.keepers).sum::<u64>();
+        let expected_first = (5 * n + 5) + keepers + links;
+        assert_eq!(
+            first.last().copied(),
+            Some(expected_first),
+            "the first request's bookkeeping steps at {point:?}: main's 5n + 5, the {keepers} \
+             keepers added and the {links} links made"
+        );
+        let bottom = vec![r("c1")];
+        let (staying, _) = toy::evaluate_to_rest(&mut core, &snapshot, &bench::refs(&bottom));
+        let only_a: Vec<Keeping> = keeping[2..].to_vec();
+        let a_links: u64 = only_a.iter().map(|kept| kept.links).sum();
+        let a_keepers: u64 = 1 + only_a.iter().map(|kept| kept.keepers).sum::<u64>();
+        let let_go = count(only_a.len());
+        let before = core.counters().bookkeeping_steps();
+        core.end(request);
+        core.run();
+        end.push(core.counters().bookkeeping_steps() - before);
+        assert_eq!(
+            end.last().copied(),
+            Some(a_keepers + a_links + let_go),
+            "A's end at {point:?}, B live: the {a_keepers} keepers taken, the {a_links} links \
+             forgotten and the {let_go} entries c_n … c_2 let go"
+        );
+        let before = core.counters().bookkeeping_steps();
+        core.end(staying);
+        core.run();
+        last.push(core.counters().bookkeeping_steps() - before);
+        let fresh = bench::fresh_at(&Kinds::CELLS, inputs, &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    let grows = |slope: u64, constant: u64| {
+        let growth = bench::SIZES.map(|point| slope * point.n + constant);
+        growth.to_vec()
+    };
+    assert_eq!(first, grows(9, 7), "the first request: 9n + 7 in all");
+    let a_end = bench::SIZES.map(|point| 5 * point.n - 4).to_vec();
+    assert_eq!(end, a_end, "A's end: 5n - 4 in all");
+    assert_eq!(
+        last, [0; 3],
+        "B's end, its snapshot's last: no step at any size"
+    );
+}
+
+/// top = if sel then a else b, a and b cells over inputs of their own, and
+/// beside them a chain p_1 … p_n over x that nothing demanded reads. S1
+/// (sel true) demands top and is run to rest and left live; S2, S1 with sel
+/// false, demands top and is run to rest; then S2's request is ended.
+///
+/// In S2, top's answer is filed again (`Index::file`) over the one it
+/// inherited: it stops reading a and reads b. Filing compares each read of
+/// the kept answer and of the new one, a bookkeeping step each (task
+/// #12070), and keeps or lets go only where the two differ. That keeping
+/// is counted as bookkeeping steps (Leo's ruling of esc-11515-8), derived
+/// from what each answer read (`Keeping`): the link to b made and the
+/// keeper it adds, b kept with its links and the keeper it adds to R; the
+/// link to a forgotten and the keeper it took; a let go, being its last
+/// keeper, with its links and the keeper it took from R. S2's first
+/// request takes the kept set S1's request left whole, its demand
+/// covering that set's root, and gives it the one demand on top, a
+/// keeper added (`Kept::with_demand`). The rest is the figure main shows
+/// for S2 before keeping and comparing were counted, 15. a is let go
+/// before S2's walk confirms it, so it leaves the index, an index entry
+/// touched; Leo's ruling of 2026-12-23 (esc-11515-13, item 53) counts
+/// "each kept entry let go that index entries touched does not count", so
+/// letting a go is no bookkeeping step: 32 in all.
+/// S2's request is its snapshot's last, and S2's walk has ended, so its
+/// end empties S2's kept set at once (`Executor::let_go_ended`, task
+/// #12070), which the definition of `Counters::bookkeeping_steps` makes
+/// no step: the end takes none. Nothing grows with n: the chain is kept by
+/// no demand. Answers as a fresh core's.
+#[test]
+fn an_answer_filed_again_reading_another_node_counts_its_keeping_and_the_entry_let_go() {
+    let mut second = Vec::new();
+    let mut ends = Vec::new();
+    for point in bench::SIZES {
+        let mut members = vec![
+            (String::from("a"), toy::cell(&["x"])),
+            (String::from("b"), toy::cell(&["y"])),
+            (
+                String::from("top"),
+                toy::choose(toy::input("sel"), sib("a"), sib("b")),
+            ),
+        ];
+        members.extend(chain("p", point.n, toy::cell(&["x"])));
+        let mut inputs = vec![
+            toy::named("sel", true),
+            toy::named("x", 1_i64),
+            toy::named("y", 2_i64),
+        ];
+        inputs.extend(r_inputs(members));
+        let top = vec![r("top")];
+        let (mut core, _) = Kinds::BENCH.core();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _) = toy::evaluate_to_rest(&mut core, &s1, &bench::refs(&top));
+        let old_top = Keeping::of(&core, &s1, &top[0]);
+        let a = Keeping::of(&core, &s1, &r("a"));
+        let old_reads = core.reads(&s1, &top[0]);
+        let changed = vec![toy::named("sel", false)];
+        let s2 = toy::edited(&s1, changed.iter().cloned());
+        let before = core.counters().bookkeeping_steps();
+        let (later, events) = toy::evaluate_to_rest(&mut core, &s2, &bench::refs(&top));
+        second.push(core.counters().bookkeeping_steps() - before);
+        let told = bench::told(&events, &later, &top);
+        let new_top = Keeping::of(&core, &s2, &top[0]);
+        let b = Keeping::of(&core, &s2, &r("b"));
+        let new_reads = core.reads(&s2, &top[0]);
+        let differing = |reads: &[reify_eval_core::Read], other: &[reify_eval_core::Read]| {
+            let only: Vec<_> = reads.iter().filter(|read| !other.contains(read)).collect();
+            let named = only
+                .iter()
+                .filter(|read| !matches!(read, reify_eval_core::Read::Input(_)))
+                .count();
+            count(only.len()) + count(named)
+        };
+        let compared = old_top.links + new_top.links;
+        let gained = differing(&new_reads, &old_reads);
+        let lost = differing(&old_reads, &new_reads);
+        let filed_again = compared + gained + b.steps() + lost + a.steps();
+        let expected = 15 + 1 + filed_again;
+        assert_eq!(
+            second.last().copied(),
+            Some(expected),
+            "S2's bookkeeping steps at {point:?}: main's 15, the demand's keeper, and \
+             {filed_again} for top's answer filed again: {compared} reads compared, {gained} for \
+             the read gained, {} for b kept, {lost} for the read lost and {} for a let go",
+            b.steps(),
+            a.steps(),
+        );
+        let before = core.counters().bookkeeping_steps();
+        core.end(later);
+        core.run();
+        ends.push(core.counters().bookkeeping_steps() - before);
+        core.end(earlier);
+        let fresh = bench::fresh_at(&Kinds::BENCH, toy::with_changed(&inputs, &changed), &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    assert_eq!(second, [32; 3], "15 + 17 at every size");
+    assert_eq!(
+        ends, [0; 3],
+        "the end, its snapshot's last: no step at any size"
+    );
+}
+
+/// R's members c_1 … c_n, each a cell over the input g, and top, a cell
+/// over all of them; beside them the input u, which nothing reads.
+fn top_over_cells(n: u64) -> (Vec<(InputKey, Input)>, Vec<Path>, Vec<Path>) {
+    let cells: Vec<Path> = (1..=n).map(|k| r(&format!("c{k}"))).collect();
+    let mut members: Vec<(String, _)> = (1..=n)
+        .map(|k| (format!("c{k}"), toy::cell(&["g"])))
+        .collect();
+    let over = (1..=n).map(|k| sib(&format!("c{k}")));
+    members.push((String::from("top"), toy::cell_over(over)));
+    let mut inputs = vec![toy::named("g", 1_i64), toy::named("u", 1_i64)];
+    inputs.extend(r_inputs(members));
+    (inputs, vec![r("top")], cells)
+}
+
+/// A top over n cells (`top_over_cells`): S1's request for top is run to
+/// rest and left live; S2, S1 with the unread input u edited, gets a
+/// request for top, which is ended before any turn, while the n + 2
+/// entries it kept, R, top and each c_k, are inherited and not yet
+/// confirmed. Each of them leaves the index as the end lets it go, and is
+/// an index entry touched: n + 2. Leo's ruling of 2026-12-23
+/// (esc-11515-13, item 53) counts as a bookkeeping step "each kept entry
+/// let go that index entries touched does not count", so none of those
+/// n + 2 is also a bookkeeping step; the keeper the demand was, and the
+/// keepers and links of each entry let go, still are (`Keeping`, derived
+/// from what each read in S1, whose entries S2 inherited). What the end
+/// takes beyond that keeping work, withdrawing the request's lookup of
+/// top, does not grow with n. A later request for top on S2 is told a
+/// fresh core's answer.
+#[test]
+fn entries_let_go_before_they_are_confirmed_are_index_entries_touched_and_no_bookkeeping_step() {
+    let mut touched = Vec::new();
+    let mut beyond = Vec::new();
+    for point in bench::SIZES {
+        let (inputs, top, cells) = top_over_cells(point.n);
+        let (mut core, _) = Kinds::CELLS.core();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _) = toy::evaluate_to_rest(&mut core, &s1, &bench::refs(&top));
+        let mut kept = vec![toy::below("R", &[]), top[0].clone()];
+        kept.extend(cells);
+        let keeping = kept
+            .iter()
+            .map(|path| Keeping::of(&core, &s1, path).steps());
+        let keeping = 1 + keeping.sum::<u64>();
+        let changed = vec![toy::named("u", 2_i64)];
+        let s2 = toy::edited(&s1, changed.iter().cloned());
+        let later = core.evaluate(&s2, toy::demand(&top), Budget::unlimited());
+        let before = core.counters().index_entries_touched();
+        let bookkept = core.counters().bookkeeping_steps();
+        core.end(later);
+        core.run();
+        touched.push(core.counters().index_entries_touched() - before);
+        let end = core.counters().bookkeeping_steps() - bookkept;
+        beyond.push(end.checked_sub(keeping).unwrap_or_else(|| {
+            panic!(
+                "the end at {point:?} takes {end} bookkeeping steps, fewer than the {keeping} of \
+                 the keepers and links of the entries it lets go"
+            )
+        }));
+        let (again, events) = toy::evaluate_to_rest(&mut core, &s2, &bench::refs(&top));
+        let told = bench::told(&events, &again, &top);
+        core.end(again);
+        core.end(earlier);
+        let fresh = bench::fresh_at(&Kinds::CELLS, toy::with_changed(&inputs, &changed), &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    let let_go = growth("n + 2", |at| at.n + 2);
+    let what = "index entries touched by the end: R, top and each c_k leave the index";
+    bench::expect_counts(&bench::SIZES, &touched, what, Meets(Is(let_go)));
+    let what = "bookkeeping steps of the end beyond the keepers and links of what it let go";
+    bench::expect_counts(&bench::SIZES, &beyond, what, Meets(Grows(bench::NONE)));
+}
+
+/// v, the hundredth of the input g, whose content the edit of g from 30
+/// to 31 leaves alike; R's members r_1 … r_n, each a cell over v; and top,
+/// a cell over all of them, demanded. S1's request is run to rest and left
+/// live; S2, S1 with g edited, gets a request for top, run to rest, whose
+/// answer is a fresh core's. In S2, v is re-checked for its kept readers,
+/// run again and filed again (`Index::file`), and every r_k, a kept reader
+/// of v already above it, is looked at to decide whether it is raised and
+/// is not (`Index::raise_readers`): n such looks, none an index entry
+/// touched, since none is raised. Leo's ruling of 2026-12-23 (esc-11515-13,
+/// item 53) makes this task count them, each a bookkeeping step, so S2's
+/// bookkeeping steps less n are one figure at every size. Nothing else in
+/// S2 grows with n: no r_k is made dirty, v's content being alike.
+#[test]
+fn an_answer_filed_again_counts_a_bookkeeping_step_for_each_kept_reader_it_does_not_raise() {
+    let mut steps = Vec::new();
+    let mut touched = Vec::new();
+    for point in bench::SIZES {
+        let n = point.n;
+        let mut members = vec![(String::from("v"), bench::hundredth("g"))];
+        members.extend((1..=n).map(|k| (format!("r{k}"), toy::cell_over([sib("v")]))));
+        let over = (1..=n).map(|k| sib(&format!("r{k}")));
+        members.push((String::from("top"), toy::cell_over(over)));
+        let mut inputs = vec![toy::named("g", 30_i64)];
+        inputs.extend(bench::divisors());
+        inputs.extend(r_inputs(members));
+        let top = vec![r("top")];
+        let (mut core, _) = Kinds::CELLS.core();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _) = toy::evaluate_to_rest(&mut core, &s1, &bench::refs(&top));
+        let changed = vec![toy::named("g", 31_i64)];
+        let s2 = toy::edited(&s1, changed.iter().cloned());
+        let before = core.counters().bookkeeping_steps();
+        let touched_before = core.counters().index_entries_touched();
+        let (later, events) = toy::evaluate_to_rest(&mut core, &s2, &bench::refs(&top));
+        steps.push(core.counters().bookkeeping_steps() - before);
+        touched.push(core.counters().index_entries_touched() - touched_before);
+        let told = bench::told(&events, &later, &top);
+        core.end(later);
+        core.end(earlier);
+        let fresh = bench::fresh_at(&Kinds::CELLS, toy::with_changed(&inputs, &changed), &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    let what = "S2's index entries touched: no r_k is raised";
+    bench::expect_counts(&bench::SIZES, &touched, what, Meets(Grows(bench::NONE)));
+    let looked = growth("n", |at| at.n);
+    let what = "S2's bookkeeping steps: one for each kept reader of v looked at and not raised";
+    bench::expect_counts(&bench::SIZES, &steps, what, Meets(Grows(looked)));
+}
+
+/// c, a cell over the input g, demanded; beside it the inputs u_1 … u_n
+/// and h, which nothing reads. S1's request is run to rest and left live.
+/// S2, S1 with g and every u_k edited, gets a request for c, and before any
+/// turn S3, S2 with h edited, gets one too: S2's walk has not ended, so
+/// S3's takes over what it still had to check (`Walk::start`), among it
+/// the n + 1 inputs S2's walk was walking from, each copied into S3's
+/// changed inputs. Leo's ruling of 2026-12-23 (esc-11515-13, item 53)
+/// makes this task count that union, each input copied a bookkeeping step,
+/// as each altered node copied already is: so the bookkeeping steps of
+/// S3's request as it is made, less n, are one figure at every size. S3's
+/// request, run to rest, is told a fresh core's answer.
+#[test]
+fn a_walk_taken_over_counts_a_bookkeeping_step_for_each_changed_input_it_copies() {
+    let mut taken = Vec::new();
+    for point in bench::SIZES {
+        let mut inputs = vec![toy::named("g", 1_i64), toy::named("h", 1_i64)];
+        inputs.extend(inputs_each("u", point.n, int));
+        inputs.extend(r_inputs(vec![(String::from("c"), toy::cell(&["g"]))]));
+        let top = vec![r("c")];
+        let (mut core, _) = Kinds::CELLS.core();
+        let s1 = core.snapshot(inputs.clone());
+        let (earlier, _) = toy::evaluate_to_rest(&mut core, &s1, &bench::refs(&top));
+        let mut changed = vec![toy::named("g", 2_i64)];
+        changed.extend(inputs_each("u", point.n, |i| int(i) + 1));
+        let s2 = toy::edited(&s1, changed.iter().cloned());
+        let second = core.evaluate(&s2, toy::demand(&top), Budget::unlimited());
+        let more = vec![toy::named("h", 2_i64)];
+        let s3 = toy::edited(&s2, more.iter().cloned());
+        let before = core.counters().bookkeeping_steps();
+        let third = core.evaluate(&s3, toy::demand(&top), Budget::unlimited());
+        taken.push(core.counters().bookkeeping_steps() - before);
+        core.run();
+        let told = bench::told(&core.take_events(), &third, &top);
+        core.end(third);
+        core.end(second);
+        core.end(earlier);
+        let inputs = toy::with_changed(&toy::with_changed(&inputs, &changed), &more);
+        let fresh = bench::fresh_at(&Kinds::CELLS, inputs, &top);
+        bench::assert_as_fresh(point, &top, &told, &fresh);
+    }
+    let copied = growth("n", |at| at.n);
+    let what = "bookkeeping steps of S3's request as it is made: each input copied";
+    bench::expect_counts(&bench::SIZES, &taken, what, Meets(Grows(copied)));
 }

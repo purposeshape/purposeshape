@@ -2,6 +2,9 @@
 //! of nodes in progress each of which needs, through what it awaits, its
 //! own answer. Rings are looked for only at rest, when every node in
 //! progress awaits another, so they do not depend on the order of work.
+//! Each ring is handed back on its own (`Ring`), so that the executor
+//! judges every ring before it acts on any: one a demanded path waits on
+//! is broken, and one none waits on waits whole (contract 4.4).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,46 +16,53 @@ use crate::index::NodeKey;
 use crate::outcome::Outcome;
 use crate::waits::Waits;
 
-/// How the rings at rest are broken: the lookups that miss, and the nodes
-/// that answer "cycle".
-pub(crate) struct Broken {
-    /// Every lookup of each ring that holds one. Each misses and its body
-    /// runs; nothing else on its ring is answered yet.
-    pub missed: Vec<NodeKey>,
-    /// Each ring that holds no lookup, a ring of running bodies and of
-    /// paths waiting on their parent, every node of which answers.
-    pub answered: Vec<BTreeSet<NodeKey>>,
+/// A ring of waits found at rest, with how it is broken where a demanded
+/// path waits on a node of it (4.1). One no demanded path waits on waits
+/// whole instead (4.4): nothing on it is made to miss and no body starts
+/// for it. So each ring is judged on its own, before any is acted on.
+pub(crate) enum Ring {
+    /// A ring that holds a lookup or a re-check. Each of `lookups`, in key
+    /// order, misses and its body runs; nothing else on it is answered
+    /// yet.
+    Through {
+        nodes: BTreeSet<NodeKey>,
+        lookups: Vec<NodeKey>,
+    },
+    /// A ring that holds no lookup, a ring of running bodies and of paths
+    /// waiting on their parent, every node of which answers "cycle".
+    Answered(BTreeSet<NodeKey>),
 }
 
-impl Broken {
-    pub fn is_empty(&self) -> bool {
-        self.missed.is_empty() && self.answered.is_empty()
+impl Ring {
+    /// Every node of the ring, in key order.
+    pub fn nodes(&self) -> &BTreeSet<NodeKey> {
+        match self {
+            Ring::Through { nodes, .. } | Ring::Answered(nodes) => nodes,
+        }
     }
 }
 
-/// How the rings reachable from `from` are broken, `is_lookup` telling
-/// which nodes are lookups. A chain of waits through a lookup is not a
-/// cycle: the lookup misses. A ring holding one is answered in no part,
-/// since the bodies of its lookups may join it, as a fresh evaluation,
-/// which has no lookup, finds the whole set as one ring.
-pub(crate) fn broken(
+/// Every ring of waits found at rest reachable from `from`, one by one in
+/// key order, `is_lookup` telling which nodes are lookups. Each is handed
+/// back with how it is broken if it is, but none is judged here: the
+/// caller breaks one a demanded path waits on and lets one none waits on
+/// wait whole (4.4). A chain of waits through a lookup is not a cycle: the
+/// lookup misses. A ring holding one is answered in no part, since the
+/// bodies of its lookups may join it, as a fresh evaluation, which has no
+/// lookup, finds the whole set as one ring.
+pub(crate) fn rings_at_rest(
     waits: &Waits,
     from: impl IntoIterator<Item = NodeKey>,
     is_lookup: impl Fn(&NodeKey) -> bool,
-) -> Broken {
-    let mut broken = Broken {
-        missed: Vec::new(),
-        answered: Vec::new(),
-    };
-    for ring in rings(waits, from) {
-        let lookups: Vec<_> = ring.iter().copied().filter(&is_lookup).collect();
-        if lookups.is_empty() {
-            broken.answered.push(ring);
-        } else {
-            broken.missed.extend(lookups);
+) -> Vec<Ring> {
+    let ring_of = |nodes: BTreeSet<NodeKey>| {
+        let lookups: Vec<_> = nodes.iter().copied().filter(&is_lookup).collect();
+        match lookups.is_empty() {
+            true => Ring::Answered(nodes),
+            false => Ring::Through { nodes, lookups },
         }
-    }
-    broken
+    };
+    rings(waits, from).into_iter().map(ring_of).collect()
 }
 
 /// Every ring of the wait relation reachable from `from`: a strongly

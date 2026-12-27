@@ -13,7 +13,7 @@ use reify_eval_core::{Budget, Core, Declaration, Input, InputKey, Kind, Path, Re
 use reify_eval_core::{Demand, Step, Turn};
 
 use super::bench::{
-    self, Design, Expect, Figure, Kinds, NONE, Owner, Point, growth, inputs_each, int, r, r_each,
+    self, Design, Expect, Figure, Kinds, Owner, Point, growth, inputs_each, int, r, r_each,
     r_inputs, sib,
 };
 use super::kinds::{self, Alike, Changing};
@@ -98,13 +98,24 @@ fn changed_then_waiting(m: u64) -> Design {
     }
 }
 
-/// Design 1, at M readers: answers as a fresh core's, and touched constant in M,
-/// which main meets (γ and δ assert it: constant in M after γ, and still
-/// after δ).
+/// Design 1, at M readers: answers as a fresh core's, and touched 2M + c,
+/// pinned to leaf δ (task #12118), which brings it back to constant in M
+/// (the designs file's cell for this design: "2M + c; constant after δ").
+/// The figure follows from the rule: r2's turn needs w's body, a costly
+/// step no demanded path waits on, so r2 waits, and its M readers re-check
+/// it in turn. Main met constant in M. Two cheap parts are set aside: one
+/// runs twice once a demanded path comes for it, and nobody comes for the
+/// other.
 #[test]
 fn a_reader_reads_a_changed_value_and_then_a_waiting_one() {
     let measured = bench::on_bench(&bench::SIZES, |at| changed_then_waiting(at.n));
-    measured.expect("index entries touched", bench::touched, Meets(Grows(NONE)));
+    bench::cheap_parts(&measured, bench::ONCE, bench::ONCE, bench::TWO);
+    let pinned = Pinned {
+        shown: Grows(growth("2M", |at| 2 * at.n)),
+        owner: Owner::Delta,
+        then: "constant in M",
+    };
+    measured.expect("index entries touched", bench::touched, pinned);
 }
 
 /// Design 2: A declaration that depends on a reader of a waiting value, in N
@@ -143,10 +154,12 @@ fn declared_from_a_waiting_value(n: u64) -> Design {
     }
 }
 
-/// Design 2, at N copies: answers only (γ and δ assert it).
+/// Design 2, at N copies: every answer a fresh core's, which γ asserts
+/// here and δ asserts again.
 #[test]
 fn a_declaration_depends_on_a_reader_of_a_waiting_value() {
-    bench::on_bench(&bench::SIZES, |at| declared_from_a_waiting_value(at.n));
+    let measured = bench::on_bench(&bench::SIZES, |at| declared_from_a_waiting_value(at.n));
+    bench::cheap_parts(&measured, bench::EACH, bench::NONE, bench::EACH);
 }
 
 /// Design 3: A reader of a waiting value that gains a second reason, in N copies:
@@ -260,19 +273,16 @@ fn changed_children(n: u64) -> Design {
     }
 }
 
-/// Design 5, at N children: answers as a fresh core's; touched as main shows it,
-/// pinned to γ, which asserts it within a constant per child of the plain
-/// walk's figure (PRD decision D4); each changed child runs its costly
-/// step once.
+/// Design 5, at N children: answers as a fresh core's; touched 3N + 6,
+/// within a constant per child of the plain walk's figure (2N + c), and no
+/// child or declarer re-checked or resolved twice beyond that (the designs
+/// file's row; PRD decision D4); each changed child runs its costly step
+/// once.
 #[test]
 fn n_changed_children_of_a_declarer_nobody_demands() {
     let measured = bench::on_bench(&bench::SIZES, |at| changed_children(at.n));
-    let touched = Pinned {
-        shown: Grows(growth("2N", |at| 2 * at.n)),
-        owner: Owner::Gamma,
-        then: "within a constant per child of the plain walk's figure, and no child or \
-               declarer re-checked or resolved twice beyond that (PRD decision D4)",
-    };
+    bench::cheap_parts(&measured, bench::ONCE, bench::NONE, bench::ONCE);
+    let touched = Meets(Grows(growth("3N", |at| 3 * at.n)));
     measured.expect("index entries touched", bench::touched, touched);
     let costly = |cost: &bench::Cost| cost.tally(Changing::ID);
     let n = growth("N", |at| at.n);
@@ -300,8 +310,10 @@ fn children_alike(n: u64) -> Design {
     }
 }
 
-/// Design 6, at N children: answers as a fresh core's, and touched as main shows
-/// it. The designs file expects main's test of a declarer to read the
+/// Design 6, at N children: answers as a fresh core's, and touched 3N + c,
+/// pinned to leaf δ (task #12118): each child answering alike is re-checked
+/// as the walk's turn, one entry per child more than main's 2N + c, which
+/// δ brings back. The designs file expects main's test of a declarer to read the
 /// declarer's earlier reads once per such child, about N squared over two
 /// steps that no counter saw. Leaf β (task #11524) counts bookkeeping
 /// steps and pins what main shows to the test of a declarer, task #11140,
@@ -320,13 +332,40 @@ fn children_alike(n: u64) -> Design {
 /// The figure also counts the comparison filing makes of what an answer
 /// filed again read with what the kept answer it replaces read: one step
 /// for each read of either (`Index::file`).
+///
+/// Since keeping and letting go of kept entries became bookkeeping steps
+/// (Leo's ruling of esc-11515-8, task #11515), and Leo's ruling of
+/// 2026-12-23 (esc-11515-13, item 53) made this task count each kept
+/// reader looked at and not raised as an answer it read is filed
+/// (`Index::raise_readers`), the figure is 11N + 19, measured at N = 10,
+/// 100 and 1,000: main's 10N + 17 and N + 2 more. N + 1 are those looks,
+/// one at the declarer as each of the N children is filed again below it,
+/// and one at top as the declarer is; one is the demand on top that S2's
+/// first request gives S1's kept set as it takes it whole
+/// (`Kept::with_demand`). Filing each answer again makes and forgets no
+/// link and adds and takes no keeper, each reading what the kept answer
+/// it replaces read, and no entry here is let go before it is confirmed.
+/// The pin moves by that and no more; it stays a measurement, not a bound.
+///
+/// Under the rule (task #11515, Leo's ruling of 2026-12-25) the figure is
+/// 15N + 29, measured at N = 10, 100 and 1,000: 4N more. Per child, 3 are
+/// the steps that keep the demanded forest as the child, the walk's turn
+/// and no root of demand, comes to be waited on by its declarer and that
+/// wait is cut (`Demanded::added`, `Demanded::repair` and
+/// `Demanded::unhang`), and 1 is a step of the walk. Making these costs
+/// smaller is milestone #12947, after the cutover.
 #[test]
 fn n_children_of_one_declarer_changed_each_answering_alike() {
     let measured = bench::on_bench(&bench::SIZES, |at| children_alike(at.n));
-    let touched = Meets(Grows(growth("2N", |at| 2 * at.n)));
+    bench::cheap_parts(&measured, bench::ONCE, bench::NONE, bench::ONCE);
+    let touched = Pinned {
+        shown: Grows(growth("3N", |at| 3 * at.n)),
+        owner: Owner::Delta,
+        then: "2N + c, the plain walk's figure",
+    };
     measured.expect("index entries touched", bench::touched, touched);
     let pinned = Pinned {
-        shown: Grows(growth("10N", |at| 10 * at.n)),
+        shown: Grows(growth("15N", |at| 15 * at.n)),
         owner: Owner::DeclarerTest,
         then: "Bookkeeping steps counted. Main's test of a declarer reads the declarer's \
                earlier reads once per such child, which is expected to cost about N squared \
