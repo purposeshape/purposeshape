@@ -54,9 +54,6 @@ START_OFFSET_BUDGET_SECONDS = 1079
 
 DURATION_RE = re.compile(r"([0-9]+)([smhd]?)")
 UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
-MERGE_OUTER_WALL_RE = re.compile(
-    r"^merge_verify_cold_command_timeout_secs:[ \t]*([0-9]+)[ \t]*$", re.MULTILINE
-)
 
 
 def gate_env(**overrides):
@@ -261,15 +258,13 @@ def merge_row(rows):
     raise AssertionError(f"no merge role among {sorted(row.role for row in rows)}")
 
 
-def merge_outer_wall_seconds(path):
-    """The top-level yaml key. Stdlib has no YAML parser, so it is read by the
+def outer_wall_seconds(path, key):
+    """The top-level yaml `key`. Stdlib has no YAML parser, so it is read by the
     anchored line test_merge_verify_cold_outer_timeout.sh also uses."""
-    matches = MERGE_OUTER_WALL_RE.findall(Path(path).read_text())
+    line = re.compile(rf"^{re.escape(key)}:[ \t]*([0-9]+)[ \t]*$", re.MULTILINE)
+    matches = line.findall(Path(path).read_text())
     if len(matches) != 1:
-        raise AssertionError(
-            f"{path}: want one top-level merge_verify_cold_command_timeout_secs line, "
-            f"found {len(matches)}"
-        )
+        raise AssertionError(f"{path}: want one top-level {key} line, found {len(matches)}")
     return int(matches[0])
 
 
@@ -357,8 +352,25 @@ class TestMergeOuterWall(unittest.TestCase):
         self.assertTrue(merge_row(self.rows).profiles)
 
     def test_outer_wall_covers_the_default_profiles_test_slot_walls(self):
-        shortfall = merge_outer_wall_shortfall(self.rows, merge_outer_wall_seconds(ORCH_YAML))
+        outer = outer_wall_seconds(ORCH_YAML, "merge_verify_cold_command_timeout_secs")
+        shortfall = merge_outer_wall_shortfall(self.rows, outer)
         self.assertIsNone(shortfall, shortfall and shortfall.render())
+
+
+class TestTaskColdWall(unittest.TestCase):
+    """A cold non-merge verify gets at least the warm wall. The key must be present:
+    dark-factory's defaults.yaml supplies a value when dark-factory-orchestrator.yaml
+    leaves it out."""
+
+    def test_a_cold_verify_gets_at_least_the_warm_wall(self):
+        warm = outer_wall_seconds(ORCH_YAML, "verify_command_timeout_secs")
+        cold = outer_wall_seconds(ORCH_YAML, "verify_cold_command_timeout_secs")
+        self.assertGreaterEqual(
+            cold,
+            warm,
+            f"verify_cold_command_timeout_secs ({cold}s) is below verify_command_timeout_secs "
+            f"({warm}s), but a cold verify has the most to build",
+        )
 
 
 class TestCheckersDiscriminate(unittest.TestCase):
@@ -371,7 +383,7 @@ class TestCheckersDiscriminate(unittest.TestCase):
         cls.heavy, cls.gate_resident = real_tiers()
         cls.max_heavy = max(cls.heavy.values())
         cls.max_gate_resident = max(cls.gate_resident.values())
-        cls.outer = merge_outer_wall_seconds(ORCH_YAML)
+        cls.outer = outer_wall_seconds(ORCH_YAML, "merge_verify_cold_command_timeout_secs")
 
     def debug_wall_rows(self, seconds):
         """Rows with every debug wall at `seconds`, witnessed: a bad knob falls back silently."""

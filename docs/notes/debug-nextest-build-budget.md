@@ -17,6 +17,9 @@ Sources, tagged inline:
   1 malformed line skipped) with the probe in appendix (g), over legs started
   from 2026-12-01T00:00Z and ended by 2026-12-25T12:50Z. Task 12907's outer-wall
   figures in (d); (g) defines each one.
+- **[ledger-13155]** the same file, read 2026-12-27 (6,386 records, 1 malformed
+  line skipped) with the probe in appendix (g) and window end
+  2026-12-27T14:50:00. Task 13155's task-leg figures in (d).
 - **[seed]** `lane_seed` blocks of those records, and `/home/leo/src/warm-lanes/base/`.
 - **[obs]** `data/verify-logs/build-cache-observations.jsonl`.
 - **[git]** this repository's history.
@@ -218,6 +221,33 @@ record.
     that Leo holds. The run's own pre-exec after a separate debug build, which
     bounds the listing, measured p50 17 s and max 92 s (n=26 debug runs after
     task 12901's split, [ledger] read 2026-12-26). No wall is raised here.
+  - **Cold task legs (task 13155).** On the workstation, the 7200 s above applied
+    to warm legs only. A leg is cold while its checkout's `.task/` has no
+    `verify_warmed` marker yet. Until task 13155 a cold leg run on the
+    workstation ran under dark-factory's own 5400 s default. There,
+    `verify_cold_command_timeout_secs` is now 7200, equal to the warm wall, so
+    this does not raise the wall Leo holds. Basis [ledger-13155]: task test legs
+    (n=378), net of admission waits, peaked at 6,409 s (task/12032: a 7,264 s
+    wall less an 855 s slot wait), with p99 5,329 s. Three legs were over
+    5,400 s, all passing, and none was over 7,200 s, so nothing recorded
+    supports a higher value. Probe (g) does not print those two counts: each is
+    the number of legs whose net wall, as (g) defines it, exceeds the bound.
+    The basis covers workstation legs only: the `lane` of all 378 is under
+    /home/leo/src/warm-lanes/worktrees. It has a second limit: a leg killed at
+    the outer wall leaves no ledger record. The killed test legs of task/12928
+    are absent from it; the orchestrator journal's failure line for one of them
+    reads "wall-clock budget (5400s), wall time 6736.2s".
+    It has a third: the ledger does not record whether a leg was cold, so the
+    378 mix warm and cold legs. The three over 5,400 s ran warm: a cold leg was
+    killed at 5,400 s, and the orchestrator journal has no "Cold-cache verify"
+    line at the start of any of the three. How long a cold leg runs past 5,400 s
+    is therefore unmeasured.
+    A leg dispatched to a remote host is always cold, but
+    `verify_cold_command_timeout_secs` in reify's yaml does not reach it. It
+    takes its wall from that host's own config, rendered from `host_config` in
+    the verify-host roster (dark-factory SETUP.md, "The per-host YAML"). On
+    2026-12-27 the roster set no timeout for reify, so remote legs still run
+    under dark-factory's 5400 s default.
   - **Why no build wall was lowered instead.** Passing debug pre-exec (the
     build plus listing) reached 2,751 s on task legs (17 of 297 over 30m) and
     2,549 s on merge legs (3 of 131 over 30m). A shorter build wall would kill
