@@ -88,19 +88,27 @@ fn vec3(c: [f64; 3]) -> Value {
     Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
 }
 
-/// A `Mode` `Value::StructureInstance` (frequency Hz; damping_ratio ζ;
-/// shape List<Vector3>) as the modal eval path emits it.
-pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
+/// A `Mode` `Value::StructureInstance` (frequency Hz; damping_ratio ζ) whose
+/// `shape` field is `shape` as given, well-formed or not: the one place the
+/// `Mode` field list is spelled. [`mode`] and [`one_dof_mode`] build on it.
+pub(super) fn mode_with_shape(freq_hz: f64, zeta: f64, shape: Value) -> Value {
     instance(
         "Mode",
         vec![
             ("frequency".to_string(), Value::Real(freq_hz)),
             ("damping_ratio".to_string(), Value::Real(zeta)),
-            (
-                "shape".to_string(),
-                Value::List(shape.iter().map(|&c| vec3(c)).collect()),
-            ),
+            ("shape".to_string(), shape),
         ],
+    )
+}
+
+/// A `Mode` `Value::StructureInstance` (frequency Hz; damping_ratio ζ;
+/// shape List<Vector3>) as the modal eval path emits it.
+pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
+    mode_with_shape(
+        freq_hz,
+        zeta,
+        Value::List(shape.iter().map(|&c| vec3(c)).collect()),
     )
 }
 
@@ -113,16 +121,10 @@ pub(super) fn mode(freq_hz: f64, zeta: f64, shape: &[[f64; 3]]) -> Value {
 /// participation a node↔joint mapping would supply. Use [`mode`] for a
 /// per-node shape.
 pub(super) fn one_dof_mode(freq_hz: f64, zeta: f64, participation: f64) -> Value {
-    instance(
-        "Mode",
-        vec![
-            ("frequency".to_string(), Value::Real(freq_hz)),
-            ("damping_ratio".to_string(), Value::Real(zeta)),
-            (
-                "shape".to_string(),
-                Value::List(vec![Value::Vector(vec![Value::Real(participation)])]),
-            ),
-        ],
+    mode_with_shape(
+        freq_hz,
+        zeta,
+        Value::List(vec![Value::Vector(vec![Value::Real(participation)])]),
     )
 }
 

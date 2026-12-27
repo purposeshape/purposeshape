@@ -3,8 +3,8 @@ use reify_ir::Value;
 use crate::eval_builtin;
 
 use super::super::test_support::{
-    as_real, instance, modal_result, mode, populated_track, pp_profile, reals, spline_kind, time,
-    waypoint, SPLINE_TOL,
+    as_real, instance, modal_result, mode, mode_with_shape, populated_track, pp_profile, reals,
+    spline_kind, time, waypoint, SPLINE_TOL,
 };
 
 // ── steps 5/6: value_to_multijoint_spline ───────────────────────────────────
@@ -242,18 +242,6 @@ fn value_to_modal_one_mode_maps_fields_and_flattens_shape() {
     );
 }
 
-/// A `Mode` with the given raw `shape` value (`frequency` 10 Hz, ζ 0.05).
-fn mode_with_raw_shape(shape: Value) -> Value {
-    instance(
-        "Mode",
-        vec![
-            ("frequency".to_string(), Value::Real(10.0)),
-            ("damping_ratio".to_string(), Value::Real(0.05)),
-            ("shape".to_string(), shape),
-        ],
-    )
-}
-
 /// (a2) A shape with a non-numeric component is unreadable as a whole: it
 /// supplies NO participation entries, so the simulator refuses the mode.
 /// Skipping the component would shorten the vector to `[1, 0, 0, 2, 0]` and
@@ -268,7 +256,7 @@ fn value_to_modal_shape_with_a_non_numeric_component_supplies_no_entries() {
         ]),
         Value::Vector(vec![Value::Real(0.0), Value::Real(2.0), Value::Real(0.0)]),
     ]);
-    let mm = value_to_modal_model(&modal_result(vec![mode_with_raw_shape(shape)]));
+    let mm = value_to_modal_model(&modal_result(vec![mode_with_shape(10.0, 0.05, shape)]));
     assert_eq!(mm.modes.len(), 1, "the mode itself is still marshalled");
     assert!(
         mm.modes[0].joint_participation.is_empty(),
@@ -285,7 +273,7 @@ fn value_to_modal_shape_with_a_non_vector_node_supplies_no_entries() {
         Value::Real(1.0),
         Value::Vector(vec![Value::Real(0.0), Value::Real(2.0), Value::Real(0.0)]),
     ]);
-    let mm = value_to_modal_model(&modal_result(vec![mode_with_raw_shape(shape)]));
+    let mm = value_to_modal_model(&modal_result(vec![mode_with_shape(10.0, 0.05, shape)]));
     assert_eq!(mm.modes.len(), 1, "the mode itself is still marshalled");
     assert!(
         mm.modes[0].joint_participation.is_empty(),
@@ -297,7 +285,8 @@ fn value_to_modal_shape_with_a_non_vector_node_supplies_no_entries() {
 /// (a3) An `Undef` shape (what `mechanism_modal` emits) supplies no entries.
 #[test]
 fn value_to_modal_undef_shape_supplies_no_entries() {
-    let mm = value_to_modal_model(&modal_result(vec![mode_with_raw_shape(Value::Undef)]));
+    let undef_shape = mode_with_shape(10.0, 0.05, Value::Undef);
+    let mm = value_to_modal_model(&modal_result(vec![undef_shape]));
     assert_eq!(mm.modes.len(), 1, "the mode itself is still marshalled");
     assert!(
         mm.modes[0].joint_participation.is_empty(),
