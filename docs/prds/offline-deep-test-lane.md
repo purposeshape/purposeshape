@@ -790,6 +790,9 @@ and **auditable** — the drift-guard lists exactly what is deferred.
     walls above ~3600s for `background` buys nothing unless that OUTER wall is also raised past the
     ceiling — which is exactly the "one hung heavy test stalls the cadence sweep for 13 hours" outcome
     (b) was rejected for, now with a second repo's config in the blast radius.
+    (Correction, task 13155: on the non-merge branch a cold checkout takes
+    `verify_cold_command_timeout_secs` instead, which was dark-factory's 5400 default until task 13155
+    set it to 7200. The bound is now 7200 either way.)
 
   The third path is the one DA6 named itself and ordered first, and it is strictly better than either:
   re-sizing under the existing wall dissolves the gap instead of answering it, and deletes the residual
