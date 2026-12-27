@@ -5,13 +5,17 @@
 //! what reads it directly; and what each written argument reads of
 //! unknowns. Built from source alone, as the rest of the problem is.
 
-use reify_core::{CallChain, InstancePath, PathName, PathStep};
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathName, PathStep,
+};
+use reify_eval_source::HandedPath;
 
 use super::models::{GAP_MODELS, SOURCE, answered_relation, frames, name, problem, root_problem};
 use crate::affect::{
     Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::part_reach::{PartReach, reach_at};
 use crate::step_map;
 use crate::test_support::{compiled, in_entry};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
@@ -59,20 +63,32 @@ fn counted(reach: &Reach) -> Vec<Vec<PathStep>> {
         .collect()
 }
 
-/// Each instance below `reach` reaches, with its inputs' names, or `None`
-/// where it is reached whole.
-fn below(reach: &Reach) -> Vec<(Vec<PathStep>, Option<Vec<&str>>)> {
+/// Each instance below `reach` reaches, with the inputs it reaches there,
+/// or `None` where it is reached whole.
+fn below(reach: &Reach) -> Vec<(Vec<PathStep>, Option<Vec<Input>>)> {
     reach
         .below
         .iter()
         .map(|below| {
             let inputs = match &below.reached {
                 Reached::Whole => None,
-                Reached::Inputs(inputs) => Some(inputs.iter().map(PathName::as_str).collect()),
+                Reached::Inputs(inputs) => Some(inputs.clone()),
             };
             (below.steps.clone(), inputs)
         })
         .collect()
+}
+
+/// The input the parameter `parameter` is.
+fn param(parameter: &str) -> Input {
+    Input::Parameter(name(parameter))
+}
+
+/// The input a value handed into the instance by `path` (`leaf.t`) is.
+fn handed(path: &str) -> Input {
+    let mut names: Vec<PathName> = path.split('.').map(name).collect();
+    let parameter = names.pop().expect("a path names its parameter last");
+    Input::Handed(HandedPath::new(names, parameter).expect("a handed path passes through a sub"))
 }
 
 fn made(chain: &[u64]) -> PathStep {
@@ -96,7 +112,7 @@ fn a_sub_and_a_made_value_list_the_same_relation_but_for_the_childs_name() {
             [at("/constraint[0]"), at("/constraint[1]")],
             "{definition}: {u:#?}"
         );
-        assert_eq!(below(u), [(child, Some(vec!["t"]))], "{definition}");
+        assert_eq!(below(u), [(child, Some(vec![param("t")]))], "{definition}");
         assert_eq!(problem.relation.unknowns.len(), 1, "{definition}");
         assert!(
             problem.relation.inputs.is_empty(),
@@ -118,7 +134,7 @@ fn a_value_made_behind_a_named_function_lists_the_constructor_forms_relation() {
         below(u),
         [(
             vec![PathStep::Member(name("d")), made(&[0, 0])],
-            Some(vec!["t"])
+            Some(vec![param("t")])
         )]
     );
 }
@@ -184,7 +200,10 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     assert!(counted_s.contains(&at(".asm/constraint[0]")), "{s:#?}");
     assert_eq!(
         below(s),
-        [(vec![PathStep::Member(name("asm"))], Some(vec!["span"]))]
+        [(
+            vec![PathStep::Member(name("asm"))],
+            Some(vec![param("span")])
+        )]
     );
 }
 
@@ -385,4 +404,116 @@ fn a_place_not_listed_is_none() {
     assert!(relation.place(&Place::Member(name("stress"))).is_some());
     assert_eq!(relation.place(&Place::Member(name("nowhere"))), None);
     assert_eq!(relation.place(&Place::Element(name("stress"))), None);
+}
+
+/// solve-claims/claim-by-path-lets-a-container-decide-at-any-depth: `Top`
+/// claims `Leaf`'s `t` through `Mid` (leaf ψ₄ #12087).
+const CLAIM_BY_PATH: &str = include_str!(
+    "../../../tests/corpus/solve-claims/claim-by-path-lets-a-container-decide-at-any-depth.ri"
+);
+
+/// The claim `auto[m.leaf.t]` its writer lists.
+fn claim_unknown() -> UnknownName {
+    let site = AutoSite::new(
+        AutoAnchor::Member {
+            name: name("m"),
+            key: None,
+        },
+        vec![
+            AutoSiteSegment::Argument(name("leaf")),
+            AutoSiteSegment::Argument(name("t")),
+        ],
+    )
+    .expect("a claim's site has a segment per hop and its parameter");
+    UnknownName::below_owner(vec![step_map::auto(&site)])
+}
+
+/// The relations of the problems of `root`, `root.m` and `root.m.leaf`,
+/// over the claim entry's source.
+fn claim_relations(root: &str) -> [ProblemRelation; 3] {
+    ["", ".m", ".m.leaf"]
+        .map(|below| answered_relation(CLAIM_BY_PATH, &[root], &format!("{root}{below}/problem")))
+}
+
+/// A claim is followed one level at a time: the writer lists it as an
+/// unknown reaching `m` through the handed input `leaf.t`; `Mid` lists
+/// that handed input as an input, not an unknown, reaching `leaf` through
+/// `t` and so the leaf's two constraints; and the leaf lists `t` as an
+/// input reaching them.
+#[test]
+fn a_claim_is_followed_one_level_at_a_time_through_handed_inputs() {
+    let [top, mid, leaf] = claim_relations("Top");
+    let claim = top
+        .of_unknown(&claim_unknown())
+        .unwrap_or_else(|| panic!("`Top` lists its claim: {top:#?}"));
+    assert!(counted(claim).is_empty(), "{claim:#?}");
+    assert_eq!(
+        below(claim),
+        [(
+            vec![PathStep::Member(name("m"))],
+            Some(vec![handed("leaf.t")])
+        )]
+    );
+
+    assert!(
+        mid.unknowns.is_empty(),
+        "`Mid` decides nothing for a claim passing through it: {mid:#?}"
+    );
+    let given: Vec<&Input> = mid.inputs.iter().map(|given| &given.input).collect();
+    assert_eq!(given, [&handed("leaf.t")]);
+    let passing = mid
+        .of_input(&handed("leaf.t"))
+        .unwrap_or_else(|| panic!("`Mid` is handed `leaf.t`: {mid:#?}"));
+    assert_eq!(
+        below(passing),
+        [(vec![PathStep::Member(name("leaf"))], Some(vec![param("t")]))]
+    );
+    assert_eq!(
+        counted(passing),
+        [at(".leaf/constraint[0]"), at(".leaf/constraint[1]")]
+    );
+
+    assert!(leaf.unknowns.is_empty(), "{leaf:#?}");
+    let t = leaf
+        .of_input(&param("t"))
+        .unwrap_or_else(|| panic!("the leaf is given `t`: {leaf:#?}"));
+    assert_eq!(counted(t), [at("/constraint[0]"), at("/constraint[1]")]);
+}
+
+/// What `reach` at the instance whose relation is `relation` reaches of the
+/// instance one level below at `steps`.
+fn down(reach: &PartReach, relation: &ProblemRelation, steps: &[PathStep]) -> PartReach {
+    let below = reach.below(relation);
+    reach_at(reach, &below, steps)
+        .unwrap_or_else(|| panic!("{reach:?} reaches {steps:?}: it reaches {below:#?}"))
+}
+
+fn constraint_named(k: u64) -> ConstraintName {
+    ConstraintName::below_owner(vec![step_map::constraint(k)])
+}
+
+/// Composed from the writer down, problem by problem, a part made of the
+/// claim counts the leaf's constraints and its writer's own on the leaf,
+/// and uses the leaf's own objective (`TopFollows`: `LeafMin`'s `minimize
+/// t`, used as a constraint inside is counted).
+#[test]
+fn a_part_made_of_a_claim_reaches_the_leaf_through_each_problem_on_the_way() {
+    let m = [PathStep::Member(name("m"))];
+    let leaf_steps = [PathStep::Member(name("leaf"))];
+    for (root, own) in [("Top", vec![]), ("TopFollows", vec![constraint_named(0)])] {
+        let [top, mid, leaf] = claim_relations(root);
+        let part = PartReach::of_part(&[claim_unknown()]);
+        assert_eq!(part.counting(&top), own, "{root}");
+        let at_m = down(&part, &top, &m);
+        assert!(at_m.counting(&mid).is_empty(), "{root}: {at_m:?}");
+        let at_leaf = down(&at_m, &mid, &leaf_steps);
+        assert_eq!(
+            at_leaf.counting(&leaf),
+            [constraint_named(0), constraint_named(1)],
+            "{root}: {at_leaf:?}"
+        );
+        if root == "TopFollows" {
+            assert_eq!(at_leaf.uses(&leaf), [(0, 0)], "{root}: {leaf:#?}");
+        }
+    }
 }

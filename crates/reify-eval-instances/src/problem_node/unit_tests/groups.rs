@@ -226,3 +226,38 @@ fn the_groups_agree_with_the_tie_classes_the_pass_records() {
         assert_eq!(grouped, classes, "`{model}`'s groups and its tie classes");
     }
 }
+
+/// The claim `auto[sub.hops.parameter]` written on the sub `sub`.
+fn claim(sub: &str, hops: &[&str], parameter: &str) -> UnknownName {
+    let site = AutoSite::new(
+        AutoAnchor::Member {
+            name: name(sub),
+            key: None,
+        },
+        hops.iter()
+            .chain([&parameter])
+            .map(|hop| AutoSiteSegment::Argument(name(hop)))
+            .collect(),
+    )
+    .expect("a claim's site has a segment per hop and its parameter");
+    UnknownName::below_owner(vec![step_map::auto(&site)])
+}
+
+/// solve-claims/claim-through-a-guarded-sub: `TopG3`'s claim is present
+/// under its hop's guard, `MidWide`'s `wide`, which `TopG3` writes from
+/// `u`; the constraint on `m.leaf.t` and `u` puts the two in one group, so
+/// the claim, whose presence `u` can affect, is marked (leaf ψ₄ #12087).
+/// `TopG1`'s hop guard reads nothing of its writer: its claim is alone and
+/// not marked.
+#[test]
+fn a_claim_whose_hop_guard_its_group_can_affect_is_marked() {
+    const SOURCE: &str =
+        include_str!("../../../tests/corpus/solve-claims/claim-through-a-guarded-sub.ri");
+    let claimed = claim("m", &["leaf"], "t");
+    let g3 = root_problem(SOURCE, "TopG3").relation;
+    assert_eq!(groups(&g3), [vec![member("u"), claimed.clone()]]);
+    assert_eq!(g3.groups[0].marked, std::slice::from_ref(&claimed));
+    let g1 = root_problem(SOURCE, "TopG1").relation;
+    assert_eq!(groups(&g1), [vec![claimed]]);
+    assert!(g1.groups[0].marked.is_empty(), "{:#?}", g1.groups);
+}
