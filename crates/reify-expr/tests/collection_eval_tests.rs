@@ -7,7 +7,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_expr::{EvalContext, eval_expr};
+use reify_expr::{
+    CallRequest, CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader,
+    UncalledFunction, eval_expr, eval_expr_or_pending,
+};
 use reify_core::{DiagnosticCode, Type, ValueCellId};
 use reify_ir::{BinOp, CompiledExpr, UndefCause, Value, ValueMap};
 
@@ -332,6 +335,132 @@ fn an_undef_index_propagates_without_a_cause() {
         causes.is_empty(),
         "[1, 2, 3][undef]: propagated undef records no cause, got {causes:?}"
     );
+}
+
+/// A store in which the one cell [`NOT_YET`] is not here yet and every other
+/// ref reads `Here(Undef)`, the trait's contract for a ref that names nothing.
+struct NotYetReader;
+
+const NOT_YET: (&str, &str) = ("S", "not_yet");
+
+impl PendingReader for NotYetReader {
+    fn read(&self, id: &ValueCellId) -> CellRead {
+        if *id == ValueCellId::new(NOT_YET.0, NOT_YET.1) {
+            CellRead::NotHereYet
+        } else {
+            CellRead::Here(Value::Undef)
+        }
+    }
+
+    fn make(&self, request: &MakeRequest) -> CellRead {
+        panic!("no expression of this file constructs an instance: {request:?}")
+    }
+
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        panic!("no expression of this file reads a member of a structure value: {request:?}")
+    }
+
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
+        panic!("no expression of this file calls a function: {function} ({why:?})")
+    }
+
+    fn call(&self, request: &CallRequest) -> CellRead {
+        panic!("no expression of this file calls a built-in given a shape: {request:?}")
+    }
+}
+
+/// A read of the cell [`NotYetReader`] answers "not here yet".
+fn not_yet_read(ty: Type) -> CompiledExpr {
+    CompiledExpr::value_ref(ValueCellId::new(NOT_YET.0, NOT_YET.1), ty)
+}
+
+/// Evaluate `expr` through the new engine's entry over [`NotYetReader`], with
+/// an undef-cause sink attached.
+fn pending_eval_with_cause_sink(expr: &CompiledExpr) -> (Evaluated, Vec<UndefCause>) {
+    let values = ValueMap::new();
+    let sink: RefCell<Vec<UndefCause>> = RefCell::new(Vec::new());
+    let ctx = EvalContext::simple(&values).with_undef_cause_sink(&sink);
+    let evaluated = eval_expr_or_pending(expr, &ctx, &NotYetReader);
+    (evaluated, sink.into_inner())
+}
+
+/// A collection whose evaluation read a cell not here yet may still gain the
+/// position, key or component read: the read is pending, and records no
+/// `IndexOutOfRange` cause.
+#[test]
+fn an_absent_index_into_a_collection_that_read_a_pending_cell_records_no_cause() {
+    let list = CompiledExpr::list_literal(
+        vec![
+            CompiledExpr::literal(Value::Int(1), Type::Int),
+            not_yet_read(Type::Int),
+        ],
+        Type::List(Box::new(Type::Int)),
+    );
+    let map = CompiledExpr::map_literal(
+        vec![(
+            CompiledExpr::literal(Value::String("a".to_string()), Type::String),
+            not_yet_read(Type::Int),
+        )],
+        Type::Map(Box::new(Type::String), Box::new(Type::Int)),
+    );
+    // `[<2-component tensor>, <not-yet read>][0].z`: the tensor is determined,
+    // but its receiver's evaluation read a cell not here yet.
+    let two_component_tensor = CompiledExpr::literal(
+        Value::Tensor(vec![Value::Real(1.0), Value::Real(2.0)]),
+        Type::dimensionless_scalar(),
+    );
+    let tensor_receiver = CompiledExpr::index_access(
+        CompiledExpr::list_literal(
+            vec![
+                two_component_tensor,
+                not_yet_read(Type::dimensionless_scalar()),
+            ],
+            Type::List(Box::new(Type::dimensionless_scalar())),
+        ),
+        CompiledExpr::literal(Value::Int(0), Type::Int),
+        Type::dimensionless_scalar(),
+    );
+    let table = [
+        (
+            "[1, <not yet>][5]",
+            CompiledExpr::index_access(
+                list,
+                CompiledExpr::literal(Value::Int(5), Type::Int),
+                Type::Int,
+            ),
+        ),
+        (
+            "{\"a\" => <not yet>}[\"z\"]",
+            CompiledExpr::index_access(
+                map,
+                CompiledExpr::literal(Value::String("z".to_string()), Type::String),
+                Type::Int,
+            ),
+        ),
+        (
+            "[<2-component tensor>, <not yet>][0].z",
+            CompiledExpr::method_call(
+                tensor_receiver,
+                "z".to_string(),
+                vec![],
+                Type::dimensionless_scalar(),
+            ),
+        ),
+    ];
+    for (label, expr) in &table {
+        let (evaluated, causes) = pending_eval_with_cause_sink(expr);
+        assert_eq!(evaluated, Evaluated::Pending, "{label}: expected Pending");
+        assert!(
+            !causes.iter().any(|cause| matches!(
+                cause,
+                UndefCause::OpContractFailed {
+                    code: DiagnosticCode::IndexOutOfRange,
+                    ..
+                }
+            )),
+            "{label}: a pending read records no IndexOutOfRange cause, got {causes:?}"
+        );
+    }
 }
 
 #[test]
