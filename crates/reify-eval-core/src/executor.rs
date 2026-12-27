@@ -1842,7 +1842,7 @@ impl Executor {
                     && task.in_section()
                     && let Some(at) = task.section_asked_at()
                 {
-                    self.dropped_sections.remember(key.path, at);
+                    self.dropped_sections.remember(at);
                 }
                 task.abandon();
             }

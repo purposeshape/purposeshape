@@ -1,80 +1,68 @@
 //! What the counter of sections started again after a request ended
 //! (`Counters::sections_started_again_after_a_request_ended`) remembers of
-//! the runs dropped while their section ran: for each path, the key at
-//! which the section of the last such run dropped there was asked (the
-//! `at` that `Task::ran_section` gave, contract 5.1), where that drop was
-//! made because a request ended.
+//! the runs dropped while their section ran, where that drop was made
+//! because a request ended: for each such drop, the key at which the
+//! section was asked (the `at` that `Task::ran_section` gave, contract
+//! 5.1).
 //!
-//! A section started at a remembered key, by a run at any path, takes that
-//! key out and is counted once: the costly part thrown away there is made
-//! again. So each drop accounts for at most one section, and keys match
-//! across paths, since two paths of one computation ask their section at
-//! one key.
+//! A section started at a remembered key, by a run at any path, takes out
+//! the oldest drop remembered there and is counted once: the costly part
+//! thrown away there is made again. So each drop accounts for at most one
+//! section, and two drops at one key account for two. Keys match across
+//! paths, since two paths of one computation ask their section at one key.
 //!
-//! The memory holds at most one key per path, a later such drop at a path
-//! replacing the key an earlier one left there. So over a session it is no
-//! larger than the paths the core has interned, which a slider whose every
-//! tick drops the last tick's section does not grow. The price of that
-//! bound: a path dropped at one key and then at another forgets the first,
-//! so a section started again later at the first key is not counted.
 //! Each drop remembered and each section started costs O(log n) in the
-//! keys and paths held.
+//! drops held.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::key::Key;
-use crate::path_table::PathId;
 
 #[derive(Default)]
 pub(crate) struct DroppedSections {
-    /// At each path, the key the section of the run last dropped there,
-    /// while it ran, was asked at.
-    at_path: BTreeMap<PathId, Key>,
-    /// The paths `at_path` holds each key for.
-    paths_at: BTreeMap<Key, BTreeSet<PathId>>,
+    /// Each drop remembered, by its place in the order the drops were made:
+    /// the key its section was asked at.
+    in_order: BTreeMap<u64, Key>,
+    /// The same drops by key: each key with the place of each drop there.
+    at_key: BTreeSet<(Key, u64)>,
 }
 
 impl DroppedSections {
-    /// Remembers that a run at `path` was dropped, because a request ended,
-    /// while its section, asked at `at`, ran: in place of any key remembered
-    /// for `path` before.
-    pub fn remember(&mut self, path: PathId, at: Key) {
-        if let Some(before) = self.at_path.insert(path, at) {
-            self.forget_path_at(before, path);
-        }
-        self.paths_at.entry(at).or_default().insert(path);
+    /// Remembers that a run was dropped, because a request ended, while its
+    /// section, asked at `at`, ran.
+    pub fn remember(&mut self, at: Key) {
+        let place = self
+            .in_order
+            .last_key_value()
+            .map_or(0, |(latest, _)| latest + 1);
+        self.in_order.insert(place, at);
+        self.at_key.insert((at, place));
     }
 
     /// Whether a section asked at `at` starts again what a drop threw away
-    /// there: if so, `at` is forgotten for every path that remembered it,
-    /// so that the drop is counted once.
+    /// there: if so, the oldest drop remembered there is forgotten, so that
+    /// each drop is counted once.
     pub fn started_again(&mut self, at: Key) -> bool {
-        let Some(paths) = self.paths_at.remove(&at) else {
+        let Some(&(_, place)) = self.at_key.range((at, 0)..=(at, u64::MAX)).next() else {
             return false;
         };
-        for path in paths {
-            self.at_path.remove(&path);
-        }
+        self.at_key.remove(&(at, place));
+        self.in_order.remove(&place);
         true
-    }
-
-    fn forget_path_at(&mut self, at: Key, path: PathId) {
-        if let Some(paths) = self.paths_at.get_mut(&at) {
-            paths.remove(&path);
-            if paths.is_empty() {
-                self.paths_at.remove(&at);
-            }
-        }
     }
 }
 
 /// Described in the state's fingerprint, not left out with the counters:
-/// what it holds decides what a later section start counts.
+/// what it holds decides what a later section start counts. The keys are
+/// described in the order the drops were made, not with their places, which
+/// decide nothing beyond that order; `at_key` follows from `in_order`.
 impl Fingerprinted for DroppedSections {
     fn describe(&self, canon: &mut Canon) -> Described {
-        let DroppedSections { at_path, paths_at } = self;
-        canon.item(at_path)?;
-        canon.item(paths_at)
+        let DroppedSections {
+            in_order,
+            at_key: _,
+        } = self;
+        canon.sequence(in_order.values(), Canon::item)
     }
 }
