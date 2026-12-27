@@ -87,12 +87,14 @@ struct ActuatorLimit {
     max_force: f64,
 }
 
-/// Why a `Value` is not a [`Shaper`].
+/// Why a `Value` is not a [`Shaper`]. Every variant's path says where:
+/// `<Struct>.<field>`, or `shaper` for the whole value. A fault inside a
+/// cascade child has that child's path in front.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShaperError {
-    /// An instance of a structure that is not a known shaper, or (`None`) a
-    /// value that is not a structure instance at all.
-    NotAShaper { type_name: Option<String> },
+    /// An instance of a structure that is not a known shaper; the path is that
+    /// structure's name.
+    NotAShaper { path: String },
     /// A declared field that is absent or `none`.
     Missing { path: String },
     /// A value that has not resolved yet (`Undef`): not a mistake.
@@ -109,17 +111,29 @@ pub enum ShaperError {
 impl fmt::Display for ShaperError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ShaperError::NotAShaper {
-                type_name: Some(name),
-            } => write!(f, "{name} is not a known shaper structure"),
-            ShaperError::NotAShaper { type_name: None } => {
-                f.write_str("the shaper is not a structure instance")
+            ShaperError::NotAShaper { path } => {
+                write!(f, "{path} is not a known shaper structure")
             }
             ShaperError::Missing { path } => write!(f, "{path}: missing"),
             ShaperError::Unresolved { path } => write!(f, "{path}: unresolved"),
             ShaperError::WrongShape { path, expected } => write!(f, "{path}: expected {expected}"),
             ShaperError::Rejected(rejection) => write!(f, "{rejection}"),
         }
+    }
+}
+
+impl ShaperError {
+    /// This fault of the cascade child at `child`, naming which child it is in.
+    fn in_child(mut self, child: &str) -> ShaperError {
+        let path = match &mut self {
+            ShaperError::NotAShaper { path }
+            | ShaperError::Missing { path }
+            | ShaperError::Unresolved { path }
+            | ShaperError::WrongShape { path, .. } => path,
+            ShaperError::Rejected(rejection) => &mut rejection.path,
+        };
+        *path = format!("{child}: {path}");
+        self
     }
 }
 
@@ -137,7 +151,12 @@ impl Shaper {
                     path: "shaper".to_string(),
                 });
             }
-            _ => return Err(ShaperError::NotAShaper { type_name: None }),
+            _ => {
+                return Err(ShaperError::WrongShape {
+                    path: "shaper".to_string(),
+                    expected: "a shaper",
+                });
+            }
         };
         let ratio = |key| declared_field(data, key, &dimensionless_spec());
         let design = || both(natural_frequency(data), ratio("damping_ratio"));
@@ -172,7 +191,7 @@ impl Shaper {
             }
             name => {
                 return Err(ShaperError::NotAShaper {
-                    type_name: Some(name.to_string()),
+                    path: name.to_string(),
                 });
             }
         };
@@ -323,19 +342,20 @@ fn natural_frequency(data: &StructureInstanceData) -> Result<f64, ShaperError> {
 
 /// Every child of a `CascadedShaper`, in order. One that cannot be read fails
 /// the cascade: dropping it would shape the command more weakly than asked.
+/// The fault names the child by its index.
 fn cascade_children(data: &StructureInstanceData) -> Result<Vec<ImpulseShaper>, ShaperError> {
     let children = list_field(data, "shapers", "a list of shapers")?;
     let mut read = Ok(Vec::with_capacity(children.len()));
     for (index, child) in children.iter().enumerate() {
-        let path = || format!("{}[{index}]", field_path(data, "shapers"));
-        let child = match child {
-            Value::Undef => Err(ShaperError::Unresolved { path: path() }),
-            child => Shaper::from_value(child).and_then(|child| match child {
-                Shaper::Impulse(child) => Ok(child),
-                Shaper::Tots(_) => Err(ShaperError::WrongShape {
-                    path: path(),
-                    expected: "an impulse shaper",
-                }),
+        let path = format!("{}[{index}]", field_path(data, "shapers"));
+        let child = match (child, Shaper::from_value(child)) {
+            (_, Ok(Shaper::Impulse(child))) => Ok(child),
+            (Value::Undef, _) => Err(ShaperError::Unresolved { path }),
+            (Value::StructureInstance(_), Err(fault)) => Err(fault.in_child(&path)),
+            // A TOTS shaper, or a value that is not a structure instance.
+            _ => Err(ShaperError::WrongShape {
+                path,
+                expected: "an impulse shaper",
             }),
         };
         read = both(read, child).map(|(mut children, child)| {

@@ -35,9 +35,9 @@ fn an_unresolved_shaper_shapes_to_undef() {
 }
 
 /// A shaper the caller must fix is one coded Error naming what is wrong: a
-/// missing declared field, an unknown structure or a TOTS child of a cascade is
-/// `ComputeInputMalformed`, and a field of the wrong dimension stays
-/// `DimensionedArgRejected`.
+/// missing declared field, an unknown structure or a cascade child that is no
+/// impulse shaper is `ComputeInputMalformed`, and a field of the wrong
+/// dimension stays `DimensionedArgRejected`.
 #[test]
 fn a_malformed_shaper_is_a_coded_error() {
     let error = |shaper: Value| {
@@ -62,12 +62,14 @@ fn a_malformed_shaper_is_a_coded_error() {
     );
 
     let tots = tots_shaper("TOTSShaper", 5.0, 50.0, 1.0, vec![]);
-    let nested = error(cascaded_shaper(vec![tots]));
-    assert_eq!(nested.code, Some(DiagnosticCode::ComputeInputMalformed));
-    assert_eq!(
-        nested.message,
-        "input_shape: CascadedShaper.shapers[0]: expected an impulse shaper"
-    );
+    for child in [tots, Value::Int(5)] {
+        let nested = error(cascaded_shaper(vec![child]));
+        assert_eq!(nested.code, Some(DiagnosticCode::ComputeInputMalformed));
+        assert_eq!(
+            nested.message,
+            "input_shape: CascadedShaper.shapers[0]: expected an impulse shaper"
+        );
+    }
 
     let metres = Value::Scalar {
         si_value: 10.0,
@@ -111,7 +113,7 @@ fn the_train_and_damping_readers_are_the_parser() {
         (
             instance("FooShaper", vec![]),
             ShaperError::NotAShaper {
-                type_name: Some("FooShaper".to_string()),
+                path: "FooShaper".to_string(),
             },
         ),
     ] {

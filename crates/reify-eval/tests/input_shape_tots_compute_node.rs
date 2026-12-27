@@ -682,7 +682,8 @@ fn profile_duration(profile: &Value) -> f64 {
 /// (a) `target_frequency` is a FREQUENCY (Hz). An ANGULAR_VELOCITY value
 /// (rad·s⁻¹) used to be stripped to its SI magnitude and multiplied by 2π —
 /// a silent 6.28× mis-design. Every impulse shaper, and a shaper nested in a
-/// `CascadedShaper` behind a valid sibling, now refuses it by name.
+/// `CascadedShaper` behind a valid sibling, now refuses it by name; the nested
+/// one also says which child it is.
 #[test]
 fn impulse_shapers_refuse_an_angular_velocity_target_frequency() {
     let rad_per_s = scalar(50.0, DimensionVector::ANGULAR_VELOCITY);
@@ -706,7 +707,7 @@ fn impulse_shapers_refuse_an_angular_velocity_target_frequency() {
     assert_rejected(
         &shape(ramp_profile(), cascaded),
         &canonical_rejection(
-            "ZVShaper",
+            "CascadedShaper.shapers[1]: ZVShaper",
             "target_frequency",
             &rad_per_s,
             &frequency_spec(),

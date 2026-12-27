@@ -256,17 +256,56 @@ fn actuator_limits_bound_the_joints_they_name() {
     assert_eq!(rejected_path(&metres), "JointLimit.max_force");
 }
 
-/// A TOTS shaper re-times the command and has no impulse train, so it cannot
-/// be a child of a cascade.
+// ── cascade children ────────────────────────────────────────────────────────
+
+/// Every child of a cascade is an impulse shaper. A TOTS shaper re-times the
+/// command and has no impulse train, and a value that is not a structure
+/// instance is no shaper at all.
 #[test]
-fn a_tots_child_of_a_cascade_is_the_wrong_shape() {
-    let cascade = cascaded_shaper(vec![zv_shaper(10.0, 0.0), tots("TOTSShaper")]);
+fn a_child_that_is_not_an_impulse_shaper_is_the_wrong_shape() {
+    for child in [tots("TOTSShaper"), Value::Int(5)] {
+        let cascade = cascaded_shaper(vec![zv_shaper(10.0, 0.0), child.clone()]);
+        assert_eq!(
+            refusal(&cascade),
+            ShaperError::WrongShape {
+                path: "CascadedShaper.shapers[1]".to_string(),
+                expected: "an impulse shaper",
+            },
+            "{child:?}"
+        );
+    }
+}
+
+/// A fault inside a child names which child, through nested cascades too: two
+/// children of one structure read the same otherwise.
+#[test]
+fn a_fault_of_a_cascade_child_names_the_child() {
+    let zv = || zv_shaper(10.0, 0.0);
+    let message = |children| refusal(&cascaded_shaper(children)).to_string();
+
+    let missing = without_field(zv(), "damping_ratio");
+    let missing_text = "CascadedShaper.shapers[1]: ZVShaper.damping_ratio: missing";
+    assert_eq!(message(vec![zv(), missing.clone(), zv()]), missing_text);
     assert_eq!(
-        refusal(&cascade),
-        ShaperError::WrongShape {
-            path: "CascadedShaper.shapers[1]".to_string(),
-            expected: "an impulse shaper",
-        }
+        message(vec![cascaded_shaper(vec![zv(), missing])]),
+        format!("CascadedShaper.shapers[0]: {missing_text}")
+    );
+
+    assert_eq!(
+        message(vec![zv(), instance("FooShaper", vec![])]),
+        "CascadedShaper.shapers[1]: FooShaper is not a known shaper structure"
+    );
+
+    let refused = with_field(zv(), "target_frequency", length());
+    assert_eq!(
+        rejected_path(&cascaded_shaper(vec![zv(), refused])),
+        "CascadedShaper.shapers[1]: ZVShaper.target_frequency"
+    );
+
+    let unresolved = with_field(zv(), "target_frequency", Value::Undef);
+    assert_eq!(
+        message(vec![zv(), unresolved]),
+        "CascadedShaper.shapers[1]: ZVShaper.target_frequency: unresolved"
     );
 }
 
@@ -294,8 +333,7 @@ fn an_absent_field_is_missing_and_an_undef_one_is_unresolved() {
     }
 }
 
-/// A present field of the wrong dimension is refused by name, out of a
-/// cascade as directly.
+/// A present field of the wrong dimension is refused by name.
 #[test]
 fn a_wrong_dimension_is_rejected_by_name() {
     let rad_per_s = Value::Scalar {
@@ -303,9 +341,7 @@ fn a_wrong_dimension_is_rejected_by_name() {
         dimension: DimensionVector::ANGULAR_VELOCITY,
     };
     let zv = with_field(zv_shaper(10.0, 0.0), "target_frequency", rad_per_s);
-    for shaper in [zv.clone(), cascaded_shaper(vec![zv])] {
-        assert_eq!(rejected_path(&shaper), "ZVShaper.target_frequency");
-    }
+    assert_eq!(rejected_path(&zv), "ZVShaper.target_frequency");
 
     let metres_per_s = Value::Scalar {
         si_value: 5.0,
@@ -372,14 +408,17 @@ fn a_loud_fault_outranks_an_unresolved_sibling() {
 
     let unresolved_child = undef(zvd(), "damping_ratio");
     let refused_child = refused(zv_shaper(10.0, 0.0), "target_frequency");
-    for children in [
-        vec![unresolved_child.clone(), refused_child.clone()],
-        vec![refused_child, unresolved_child],
+    for (children, path) in [
+        (
+            vec![unresolved_child.clone(), refused_child.clone()],
+            "CascadedShaper.shapers[1]: ZVShaper.target_frequency",
+        ),
+        (
+            vec![refused_child, unresolved_child],
+            "CascadedShaper.shapers[0]: ZVShaper.target_frequency",
+        ),
     ] {
-        assert_eq!(
-            rejected_path(&cascaded_shaper(children)),
-            "ZVShaper.target_frequency"
-        );
+        assert_eq!(rejected_path(&cascaded_shaper(children)), path);
     }
 
     let missing_zeta = without_field(undef(zvd(), "target_frequency"), "damping_ratio");
@@ -421,22 +460,25 @@ fn a_list_field_holds_a_resolved_list() {
 
 // ── values that are not shapers ─────────────────────────────────────────────
 
-/// An unknown structure name is `NotAShaper` naming it, alone and as a child:
-/// a cascade is never built weaker than asked. So is any defined value that is
-/// not a structure instance. An `Undef` shaper is one that has not resolved.
+/// An unknown structure is `NotAShaper` naming it, and a defined value that is
+/// not a structure instance is the wrong shape. An `Undef` shaper is one that
+/// has not resolved.
 #[test]
 fn an_unknown_structure_or_a_non_instance_is_not_a_shaper() {
-    let foo = instance("FooShaper", vec![]);
-    let unknown = ShaperError::NotAShaper {
-        type_name: Some("FooShaper".to_string()),
-    };
-    assert_eq!(refusal(&foo), unknown);
     assert_eq!(
-        refusal(&cascaded_shaper(vec![zv_shaper(10.0, 0.0), foo])),
-        unknown
+        refusal(&instance("FooShaper", vec![])),
+        ShaperError::NotAShaper {
+            path: "FooShaper".to_string()
+        }
     );
     for value in [Value::Int(5), Value::String("ZVShaper".to_string())] {
-        assert_eq!(refusal(&value), ShaperError::NotAShaper { type_name: None });
+        assert_eq!(
+            refusal(&value),
+            ShaperError::WrongShape {
+                path: "shaper".to_string(),
+                expected: "a shaper",
+            }
+        );
     }
     assert_eq!(
         refusal(&Value::Undef),
