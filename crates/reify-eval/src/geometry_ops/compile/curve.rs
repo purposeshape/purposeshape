@@ -352,7 +352,10 @@ fn curve_nurbs_curve(
 /// variant is a compile error here until it is routed to its compile fn.
 /// A catch-all arm fails clippy: `wildcard_enum_match_arm` catches one standing in for two
 /// or more variants, and `match_wildcard_for_single_variants` catches one standing in for one.
-#[deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
 pub(super) fn compile_curve(
     kind: &reify_compiler::CurveKind,
     args: &[(String, reify_ir::CompiledExpr)],

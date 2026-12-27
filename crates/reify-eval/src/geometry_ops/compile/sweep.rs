@@ -417,7 +417,10 @@ fn sweep_pipe(
 /// Every `sweep_*` fn shares this signature, so the arms coerce to one fn pointer,
 /// which is called once.
 #[allow(clippy::too_many_arguments)]
-#[deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
 pub(super) fn compile_sweep(
     kind: &reify_compiler::SweepKind,
     profiles: &[reify_compiler::GeomRef],
@@ -439,5 +442,13 @@ pub(super) fn compile_sweep(
         SweepKind::LoftGuided => sweep_loft_guided,
         SweepKind::Pipe => sweep_pipe,
     };
-    compile(kind, profiles, step_handles, named_steps, args, env, diagnostics)
+    compile(
+        kind,
+        profiles,
+        step_handles,
+        named_steps,
+        args,
+        env,
+        diagnostics,
+    )
 }
