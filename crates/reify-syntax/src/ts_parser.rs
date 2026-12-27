@@ -125,6 +125,9 @@ struct Lowering<'a> {
     /// Structured module path from a top-of-file `module a.b.c` declaration.
     /// `None` if no module declaration was present in the source file.
     declared_module_path: Option<ModulePath>,
+    /// How many members enclose the member list being lowered: that list's members sit
+    /// at this reify-ast walker depth. [`Self::lower_member`] keeps it.
+    member_depth: usize,
 }
 
 impl<'a> Lowering<'a> {
@@ -147,6 +150,7 @@ impl<'a> Lowering<'a> {
             scope,
             module_pragmas: Vec::new(),
             declared_module_path: None,
+            member_depth: 0,
         }
     }
 
@@ -2328,7 +2332,17 @@ impl<'a> Lowering<'a> {
     ///
     /// Every member kind is a leaf, lowered through [`Self::lower_guarded`], except the
     /// guarded block, a container whose faulty members are refused one by one.
+    ///
+    /// The member's own child scopes are lowered one level deeper than it.
     fn lower_member(&mut self, child: tree_sitter::Node, context: &str) -> Option<MemberDecl> {
+        self.member_depth += 1;
+        let member = self.lower_member_kind(child, context);
+        self.member_depth -= 1;
+        member
+    }
+
+    /// [`Self::lower_member`]'s per-kind dispatch.
+    fn lower_member_kind(&mut self, child: tree_sitter::Node, context: &str) -> Option<MemberDecl> {
         match child.kind() {
             "param_declaration" => self.lower_guarded(child, "param", |s| {
                 s.lower_param(child).map(MemberDecl::Param)
@@ -2456,12 +2470,24 @@ impl<'a> Lowering<'a> {
     /// cannot carry is dropped silently. A pending annotation survives comments (extras are
     /// not body members) and pragmas. An `ERROR` clears it, since the `ERROR` already fails
     /// the module, and a refused member takes its annotations with it.
+    ///
+    /// A non-empty body whose members would sit deeper than [`MAX_MEMBER_NESTING_DEPTH`]
+    /// is refused whole: [`Self::refuse_too_deep`].
     fn lower_member_list<'t>(
         &mut self,
         body: MemberBody<'t>,
         spec: &MemberListSpec,
     ) -> MemberList<'t> {
         let mut list = MemberList::default();
+        let too_deep = body
+            .members()
+            .iter()
+            .map(|member| self.span(*member))
+            .reduce(SourceSpan::merge)
+            .is_some_and(|body_span| self.refuse_too_deep(self.member_depth, body_span));
+        if too_deep {
+            return list;
+        }
         let mut pending_annotations: Vec<Annotation> = Vec::new();
         for child in body.members().iter().filter_map(|&item| spec.member_of(item)) {
             match child.kind() {
@@ -2514,6 +2540,22 @@ impl<'a> Lowering<'a> {
         }
         self.reject_unattached(pending_annotations, spec);
         list
+    }
+
+    /// Whether members at reify-ast walker depth `depth` are deeper than
+    /// [`MAX_MEMBER_NESTING_DEPTH`]; if so, reports it once at `span`. The parser refuses
+    /// such members, so every walker over the AST can assert the bound.
+    fn refuse_too_deep(&self, depth: usize, span: SourceSpan) -> bool {
+        if depth <= MAX_MEMBER_NESTING_DEPTH {
+            return false;
+        }
+        self.errors.push_error(
+            format!(
+                "member nesting deeper than {MAX_MEMBER_NESTING_DEPTH} levels is not supported"
+            ),
+            span,
+        );
+        true
     }
 
     /// Report the `ERROR` child of a body by the body's [`ErrorNodeReport`].
@@ -4356,9 +4398,21 @@ impl<'a> Lowering<'a> {
             None
         })?;
 
-        let mut arms = Vec::new();
+        // Each arm's member is a one-member child scope of the group, built inline here
+        // rather than through `lower_member_list`, so it gets the same depth check. The
+        // group is lowered inside `lower_member`, so `member_depth` is already its arms'.
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
+        let children: Vec<_> = node.children(&mut cursor).collect();
+        let too_deep = children
+            .iter()
+            .filter(|child| child.kind() == "match_arm_decl_arm")
+            .map(|arm| self.span(*arm))
+            .reduce(SourceSpan::merge)
+            .is_some_and(|arms_span| self.refuse_too_deep(self.member_depth, arms_span));
+        let children = if too_deep { Vec::new() } else { children };
+
+        let mut arms = Vec::new();
+        for child in children {
             if child.kind() == "match_arm_decl_arm" {
                 match self.lower_match_arm_decl_arm(child) {
                     Some(arm) => arms.push(arm),
