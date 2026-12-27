@@ -1,13 +1,14 @@
 //! The third comparison of 2.2, the default, over length unknowns and the
 //! shapes where it may not choose (specification 2.2, "Third, the
 //! default"; 2.3, "No bound on that side"). Every stretch in this family
-//! has a listed value that does not fit beyond each of its ends, and no
-//! `==` or objective tells apart values inside a stretch: the shapes where
-//! the reference is known to read 2.2 otherwise are in `disputed.rs`. The
-//! family varies how the bounds are written, what ends a stretch, how many
-//! stretches there are, and what else is in the part. The answers are the
-//! ones shown to Leo with the rules where one is (2.2, "Shown to Leo with
-//! these rules: 7.5 mm, 8 mm, ... 8.5 mm"; entry
+//! has a listed value that does not fit beyond each of its ends, no `==`
+//! tells apart values inside a stretch, and an objective does only where it
+//! leaves part of one (2.2, PROPOSED, the candidate left with the most
+//! room): the shapes where the reference is known to read 2.2 otherwise are
+//! in `disputed.rs`. The family varies how the bounds are written, what
+//! ends a stretch, how many stretches there are, and what else is in the
+//! part. The answers are the ones shown to Leo with the rules where one is
+//! (2.2, "Shown to Leo with these rules: 7.5 mm, 8 mm, ... 8.5 mm"; entry
 //! `default-is-the-middle-of-the-widest-stretch-that-fits`).
 //!
 //! - "the middle of one bounded stretch": 2.2, "the midpoint of the widest
@@ -34,7 +35,12 @@
 //!   the objective written by the owner): `minimize self.a.k` reads `len`
 //!   only through the answer of `k`'s own solve, leaves 10, 25 and 40 mm of
 //!   the stretch 10 to 100 mm, and 40 mm has most room. The entry's own
-//!   form, the objective `Beam`'s alone, is in `disputed.rs`.
+//!   form is the next case.
+//! - "a term below used through an inner solve": the entry
+//!   `default-where-an-objective-leaves-part-of-a-stretch` in its own
+//!   form, the objective `Beam`'s alone: `Beam`'s `minimize k` is used for
+//!   `len` only through the answer of `k`'s own solve (2.2, "Used": "the
+//!   answer of a solve below included"), and 40 mm has most room.
 //! - "a `!=` at the middle of a stretch no listed value shows": 2.2,
 //!   "Third", the midpoint of a stretch the listed values show unbroken
 //!   does not fit (`t != 7.5mm`, listed 2, 4, 10 and 14 mm): no value is
@@ -63,6 +69,15 @@ use crate::design::Literal::{self, Int, Mm, Real};
 
 /// One value below 3 mm, two inside 3 to 12 mm, one above.
 const AROUND_THREE_TO_TWELVE: [Literal; 4] = [Mm(2.0), Mm(4.0), Mm(11.0), Mm(13.0)];
+
+/// One value below 10 mm, four inside 10 to 100 mm, one above: what the
+/// reference tries for `len` in both forms of the entry
+/// `default-where-an-objective-leaves-part-of-a-stretch`.
+const AROUND_TEN_TO_A_HUNDRED: [Literal; 6] =
+    [Mm(5.0), Mm(10.0), Mm(25.0), Mm(40.0), Mm(55.0), Mm(105.0)];
+
+/// What the reference tries for `Beam`'s `k` in both forms of that entry.
+const BEAM_K: [Literal; 6] = [Mm(-10.0), Mm(0.0), Mm(15.0), Mm(60.0), Mm(65.0), Mm(110.0)];
 
 fn one_length(name: &'static str, constraints: &str, values: &[Literal]) -> Case {
     Case::new(
@@ -116,16 +131,18 @@ pub fn bounds() -> Vec<Case> {
              constraint self.a.len >= 10mm   constraint self.a.len <= 100mm   {goal} }",
         )
         .goal("minimize self.a.k", &["self.a.k"], Minimize)
-        .unknown(
+        .unknown("Asm", "len", "Asm/auto[a.len]", &AROUND_TEN_TO_A_HUNDRED)
+        .below("Asm.a.k", &BEAM_K),
+        Case::new(
+            "a term below used through an inner solve",
             "Asm",
-            "len",
-            "Asm/auto[a.len]",
-            &[Mm(5.0), Mm(10.0), Mm(25.0), Mm(40.0), Mm(55.0), Mm(105.0)],
+            "structure def Beam { param len : Length   param k : Length = auto   \
+             constraint k >= 0mm   constraint k >= len - 40mm   constraint k <= len   minimize k }\n\
+             structure def Asm { sub a : Beam { len = {len} }   \
+             constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }",
         )
-        .below(
-            "Asm.a.k",
-            &[Mm(-10.0), Mm(0.0), Mm(15.0), Mm(60.0), Mm(65.0), Mm(110.0)],
-        ),
+        .unknown("Asm", "len", "Asm/auto[a.len]", &AROUND_TEN_TO_A_HUNDRED)
+        .below("Asm.a.k", &BEAM_K),
     ]
 }
 

@@ -1,9 +1,12 @@
 //! What ties unknowns into one group: a term of an objective (specification
 //! 2.6), with a sum split into its terms, a constant factor distributed
-//! over a sum, and a product that is one term; and a constraint shared
-//! through a sub.
+//! over a sum, and a product that is one term; a constraint shared
+//! through a sub; and a term of an objective inside an instance below that
+//! the owner's unknown reaches only through the answer of that instance's
+//! own solve (specification 2.2, "Used": "the answer of a solve below
+//! included").
 
-use crate::design::{Design, Literal::Mm};
+use crate::design::{Design, Literal::Int, Literal::Mm};
 
 const VALUES: [crate::design::Literal; 2] = [Mm(5.0), Mm(10.0)];
 
@@ -46,5 +49,19 @@ pub fn designs() -> Vec<Design> {
         )
         .unknown("rail", "Asm.rail", &VALUES)
         .unknown("post", "Asm.post", &VALUES),
+        // `k`'s answer is 0 mm at n = 3 and 20 mm at n = 6, so the term
+        // varies. An `Int` owner keeps the design off the default's
+        // stretch questions in solve_answers' `shared` family, which walks
+        // it too; the inner list holds a fitting `k` for every n of the
+        // widened list, 2 to 7.
+        Design::new(
+            "a term inside an instance below, reached only through its inner solve's answer",
+            "Asm",
+            "structure def Beam { param len : Length   param k : Length = auto   \
+             constraint k >= 0mm   constraint k >= len - 40mm   constraint k <= len   minimize k }\n\
+             structure def Asm { let n : Int = {n}   sub a : Beam { len = n * 10mm } }",
+        )
+        .unknown("n", "Asm.n", &[Int(3), Int(6)])
+        .inner("Asm.a.k", &[Mm(0.0), Mm(20.0), Mm(40.0), Mm(60.0)]),
     ]
 }
