@@ -307,6 +307,9 @@ impl From<ParticipationMismatch> for TrajectoryInputFault {
 /// refuses, a TOTS-arm profile joint no actuator limit covers, or a TOTS-arm
 /// shaper mode whose joint participation does not have one entry per
 /// mechanism DOF (a per-node `modal_analysis` shape, or an unreadable one).
+/// As in [`simulate_trajectory_value`], the TOTS arm checks the participation
+/// before it reads the profile's waypoints, so a degenerate profile with an
+/// incompatible modal is refused too, never mapped to `Undef`.
 /// Returns [`Value::Undef`]
 /// for: a non-`StructureInstance` profile or shaper; an unrecognised shaper
 /// with no resolvable train (not in {ZV, ZVD, EI, Cascaded} and not a
@@ -546,12 +549,6 @@ fn input_shape_tots(
     };
     let shaper_params = read_tots_shaper(shaper_data, kind)?;
 
-    // Profile waypoints → per-joint P2P spec + time domain (its span is the
-    // un-optimised baseline duration).
-    let Some((joints, domain)) = profile_to_joint_waypoints(profile_data, &shaper_params)? else {
-        return Ok(Value::Undef);
-    };
-
     // Modal model from the shaper's `modes` (value_to_modal_model reads the
     // `modes` field — shared with ModalResult); mechanism from the profile's
     // `mechanism` placeholder field (single-link unit-mass fallback).
@@ -563,9 +560,16 @@ fn input_shape_tots(
         .unwrap_or(&fallback_mech);
     let (mechanism, effector_locations) = value_to_mechanism_model(mech_value, modal.modes.len());
     // The solve simulates through the same forcing as `simulate_trajectory`,
-    // so the validating constructor refuses the same participation mismatch
-    // before it runs.
+    // so the validating constructor refuses the same participation mismatch.
+    // As there, it runs before the profile's waypoints are read, so a
+    // degenerate profile cannot hide the mismatch behind an Undef.
     let model = TotsModel::new(mechanism, modal, effector_locations)?;
+
+    // Profile waypoints → per-joint P2P spec + time domain (its span is the
+    // un-optimised baseline duration).
+    let Some((joints, domain)) = profile_to_joint_waypoints(profile_data, &shaper_params)? else {
+        return Ok(Value::Undef);
+    };
 
     let params = TotsParams {
         joints,
@@ -1815,6 +1819,50 @@ mod tests {
             .expect_err("a six-component per-node shape must be refused for a one-DOF mechanism");
         assert_eq!(
             err.to_error("input_shape").code,
+            Some(reify_core::DiagnosticCode::ModalParticipationMismatch),
+        );
+    }
+
+    /// A one-waypoint profile: recognisable, but nothing to fit or re-time.
+    fn single_waypoint_profile() -> Value {
+        pp_profile(
+            vec![waypoint(0.0, &[0.0], None, None)],
+            instance("NaturalSpline", vec![]),
+            spline_kind("CubicSpline"),
+        )
+    }
+
+    /// (task 12411) Both composers check the participation before they read
+    /// the profile. With a per-node shape, a degenerate profile (one waypoint,
+    /// which alone gives an empty track or an `Undef`) is still refused with
+    /// the coded `ModalParticipationMismatch`, by `simulate_trajectory_value`
+    /// and by the TOTS arm alike.
+    #[test]
+    fn a_degenerate_profile_does_not_hide_a_per_node_shape_in_either_composer() {
+        let profile = single_waypoint_profile();
+
+        let simulated = simulate_trajectory_value(
+            &profile,
+            &Value::Real(1.0),
+            &modal_result(vec![mode(5.0, 0.05, &TWO_NODE_SHAPE)]),
+        )
+        .expect_err("simulate_trajectory_value: the mismatch wins over the degenerate profile");
+        assert_eq!(
+            simulated.to_error("simulate_trajectory").code,
+            Some(reify_core::DiagnosticCode::ModalParticipationMismatch),
+        );
+
+        let tots = tots_shaper(
+            "TOTSShaper",
+            5.0,
+            50.0,
+            1.0,
+            vec![mode(10.0, 0.05, &TWO_NODE_SHAPE)],
+        );
+        let shaped = input_shape_value(&profile, &tots)
+            .expect_err("the TOTS arm: the mismatch wins over the degenerate profile");
+        assert_eq!(
+            shaped.to_error("input_shape").code,
             Some(reify_core::DiagnosticCode::ModalParticipationMismatch),
         );
     }
