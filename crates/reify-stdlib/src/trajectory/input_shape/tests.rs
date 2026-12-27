@@ -5,8 +5,8 @@ use std::f64::consts::PI;
 use super::super::impulse_shaper::convolve_at;
 use super::super::marshal::value_to_multijoint_spline;
 use super::super::test_support::{
-    TWO_NODE_SHAPE, as_real, instance, mode, natural_cubic_profile_from, one_dof_mode, pp_profile,
-    single_waypoint_profile, spline_kind, tots_shaper, waypoint, zv_shaper,
+    TWO_NODE_SHAPE, instance, mode, natural_cubic_profile_from, one_dof_mode, pp_profile,
+    read_waypoints, single_waypoint_profile, spline_kind, tots_shaper, waypoint, zv_shaper,
 };
 
 // ── builders ───────────────────────────────────────────────────────────
@@ -188,25 +188,6 @@ fn cascaded_with_unresolved_child_is_none() {
     );
 }
 
-// ── TOTSShaper builders ───────────────────────────────────────────────────
-
-/// A `PiecewisePolynomialProfile` with no fields.
-fn profile() -> Value {
-    instance("PiecewisePolynomialProfile", vec![])
-}
-
-/// A TOTS-family shaper with slack limits and no modes.
-fn feasible_tots_shaper(type_name: &str) -> Value {
-    tots_shaper(type_name, 300.0, 5000.0, 0.02, vec![])
-}
-
-/// A TOTS-family shaper whose zero `velocity_limit` no nonzero move can meet.
-/// The `.ri` constructor's `velocity_limit > 0` constraint forbids it; a
-/// hand-built instance does not go through that constructor.
-fn infeasible_tots_shaper(type_name: &str) -> Value {
-    tots_shaper(type_name, 0.0, 5000.0, 0.02, vec![])
-}
-
 /// `instance` with field `key` set to `value`.
 fn with_field(instance: Value, key: &str, value: Value) -> Value {
     let Value::StructureInstance(mut data) = instance else {
@@ -214,135 +195,6 @@ fn with_field(instance: Value, key: &str, value: Value) -> Value {
     };
     data.fields.insert(key.to_string(), value);
     Value::StructureInstance(data)
-}
-
-// ── TOTSShaper arm ────────────────────────────────────────────────────────
-
-/// A feasible TOTSShaper causes `eval_input_shape` to take the λ arm:
-/// `run_tots` → `solve_tots` → `Converged` or `NonConvergence` → echo the
-/// input profile's `StructureInstanceData` as a shaped-profile stand-in.
-/// (Command re-waypointing is θ-deferred; the echo is the type-correct
-/// stand-in at this phase, mirroring the impulse-shaper arms.)
-#[test]
-fn tots_shaper_feasible_echoes_profile() {
-    let p = profile();
-    let s = feasible_tots_shaper("TOTSShaper");
-    let result = eval_input_shape(&[p, s]);
-    match result {
-        Value::StructureInstance(data) => {
-            assert_eq!(
-                data.type_name, "PiecewisePolynomialProfile",
-                "eval_input_shape with feasible TOTSShaper should echo the profile \
-                 (type_name = PiecewisePolynomialProfile), got: {:?}",
-                data.type_name
-            );
-        }
-        other => panic!(
-            "expected Value::StructureInstance(PiecewisePolynomialProfile) for feasible \
-             TOTSShaper, got {other:?}"
-        ),
-    }
-}
-
-/// (task 6096) The REVOLUTE member of the TOTS shaper family must take the
-/// same λ arm as the linear one.
-///
-/// This is one of TWO independent dispatch sites keyed on `type_name` (the
-/// other is `trampoline.rs::input_shape_value`), which is why each gets its
-/// own coverage: a `RevoluteTOTSShaper` that this arm does not recognise
-/// falls through to `build_train_for_shaper` — which knows only
-/// ZV/ZVD/EI/Cascaded — gets `Ok(None)`, and returns `Value::Undef` with ZERO
-/// diagnostics. Silent Undef, not a loud failure.
-#[test]
-fn revolute_tots_shaper_feasible_echoes_profile() {
-    let p = profile();
-    let s = feasible_tots_shaper("RevoluteTOTSShaper");
-    let result = eval_input_shape(&[p, s]);
-    match result {
-        Value::StructureInstance(data) => {
-            assert_eq!(
-                data.type_name, "PiecewisePolynomialProfile",
-                "eval_input_shape with a feasible RevoluteTOTSShaper should echo the \
-                 profile (type_name = PiecewisePolynomialProfile), got: {:?}",
-                data.type_name
-            );
-        }
-        other => panic!(
-            "expected Value::StructureInstance(PiecewisePolynomialProfile) for a feasible \
-             RevoluteTOTSShaper, got {other:?} — an Undef here means this dispatch arm \
-             does not recognise the revolute member of the TOTS shaper family (task 6096)"
-        ),
-    }
-}
-
-/// `velocity_limit = 0` on the canonical nonzero P2P model causes `solve_tots`
-/// to return `ConstraintInfeasible` (early-exit; see
-/// `tots.rs::sqp_infeasible_zero_velocity_limit`), which the λ arm maps to
-/// `Value::Undef` — there is no feasible shaped profile to return.
-///
-/// `velocity_limit = 0` is constructible directly as a `StructureInstance`
-/// (bypassing the `.ri` `velocity_limit > 0` ctor constraint), making it a
-/// valid test vector for the infeasible path.
-#[test]
-fn tots_shaper_infeasible_returns_undef() {
-    let p = profile();
-    // velocity_limit = 0 → canonical P2P (start=0, end=1, nonzero) is
-    // infeasible; all other params are slack positives.
-    let s = infeasible_tots_shaper("TOTSShaper");
-    assert_eq!(
-        eval_input_shape(&[p, s]),
-        Value::Undef,
-        "eval_input_shape with velocity_limit=0 TOTSShaper should return Value::Undef \
-         (ConstraintInfeasible → Undef)"
-    );
-}
-
-/// (task 6096) The revolute member reaches the SAME infeasibility path.
-///
-/// Paired with `revolute_tots_shaper_feasible_echoes_profile` above so the
-/// revolute Undef is pinned as coming from `ConstraintInfeasible` — not
-/// from the arm silently failing to recognise the type. Without both
-/// polarities, a completely unwired revolute dispatch would still satisfy
-/// the infeasible test.
-#[test]
-fn revolute_tots_shaper_infeasible_returns_undef() {
-    let p = profile();
-    let s = infeasible_tots_shaper("RevoluteTOTSShaper");
-    assert_eq!(
-        eval_input_shape(&[p, s]),
-        Value::Undef,
-        "eval_input_shape with a velocity_limit=0 RevoluteTOTSShaper should return \
-         Value::Undef (ConstraintInfeasible → Undef), same as the linear half"
-    );
-}
-
-/// A TOTS shaper this arm cannot solve honestly is `Value::Undef`, never
-/// solved against a default: a present limit of the wrong joint kind's
-/// dimension (a linear m·s⁻¹ velocity on the revolute member), and a
-/// stand-in joint 0 that no actuator limit covers.
-#[test]
-fn tots_shaper_refused_or_uncovered_returns_undef() {
-    let linear_velocity = Value::Scalar {
-        si_value: 300.0,
-        dimension: DimensionVector::VELOCITY,
-    };
-    let refused = with_field(
-        feasible_tots_shaper("RevoluteTOTSShaper"),
-        "velocity_limit",
-        linear_velocity,
-    );
-    let uncovered = with_field(
-        feasible_tots_shaper("TOTSShaper"),
-        "actuator_limits",
-        Value::List(vec![]),
-    );
-    for (what, s) in [("refused", refused), ("uncovered", uncovered)] {
-        assert_eq!(
-            eval_input_shape(&[profile(), s]),
-            Value::Undef,
-            "{what} TOTS shaper → Value::Undef"
-        );
-    }
 }
 
 /// A present `target_frequency` of the wrong dimension is refused by name,
@@ -467,7 +319,7 @@ fn required_shaper_field_absent_or_unresolved_builds_no_train() {
     // The dispatch surface the finding names: Undef, not a shaped profile.
     let zv_undef_freq = shaper("ZVShaper", vec![undef_freq(), zeta()]);
     assert_eq!(
-        eval_input_shape(&[profile(), zv_undef_freq]),
+        eval_input_shape(&[ramp_profile(), zv_undef_freq]),
         Value::Undef,
         "input_shape over a ZVShaper with an Undef target_frequency → Value::Undef"
     );
@@ -617,102 +469,153 @@ fn unknown_type_name_is_none() {
     );
 }
 
-/// INV-PD-2 C1′: the `.ri` `input_shape` body fallback (`input_shape_apply`
-/// → [`eval_input_shape`]) writes a `PiecewisePolynomialProfile` holding
-/// exactly the declared fields when shaping a declared-shape profile, and
-/// the declaration partitions the structure.
+// ── eval_input_shape: the value-eval arm ───────────────────────────────────
+
+/// What `eval_input_shape` must answer for one row of
+/// [`eval_input_shape_is_the_composer`].
+#[derive(Clone, Copy)]
+enum Answer {
+    /// A profile whose waypoints are not the caller's.
+    Shaped,
+    Undef,
+}
+
+/// The value-eval arm (the `.ri` body, which is what an engine without compute
+/// trampolines runs) and the registered ComputeNode are one implementation:
+/// `eval_input_shape` answers what `input_shape_value` answers, a fault being
+/// `Undef`. Each row also states the answer, so the two cannot agree on a
+/// wrong one.
+#[test]
+fn eval_input_shape_is_the_composer() {
+    let slow_p2p = || p2p_profile(5.0, 0.0, 1.0);
+    let tots = |type_name: &str, velocity: f64| {
+        let modes = vec![one_dof_mode(10.0, 0.05, 1.0)];
+        tots_shaper(type_name, velocity, 50.0, 1.0, modes)
+    };
+    let two_joints = pp_profile(
+        vec![
+            waypoint(0.0, &[0.0, 0.0], None, None),
+            waypoint(5.0, &[1.0, 1.0], None, None),
+        ],
+        instance("NaturalSpline", vec![]),
+        spline_kind("CubicSpline"),
+    );
+    let linear_velocity = Value::Scalar {
+        si_value: 5.0,
+        dimension: DimensionVector::VELOCITY,
+    };
+    let zvd = shaper(
+        "ZVDShaper",
+        vec![freq(20.0), ("damping_ratio", Value::Real(0.05))],
+    );
+    let cascade = shaper(
+        "CascadedShaper",
+        vec![("shapers", Value::List(vec![zv_shaper(10.0, 0.0), zvd]))],
+    );
+    let rows = [
+        ("ZV", ramp_profile(), zv_shaper(10.0, 0.0), Answer::Shaped),
+        ("ZV then ZVD", ramp_profile(), cascade, Answer::Shaped),
+        (
+            "a feasible TOTS move, the solve capped at 2 iterations",
+            slow_p2p(),
+            with_field(tots("TOTSShaper", 5.0), "max_iters", Value::Int(2)),
+            Answer::Shaped,
+        ),
+        (
+            "an actuator limit on joint 0 of a two-joint profile",
+            two_joints,
+            tots("TOTSShaper", 5.0),
+            Answer::Undef,
+        ),
+        (
+            "velocity_limit 0",
+            slow_p2p(),
+            tots("TOTSShaper", 0.0),
+            Answer::Undef,
+        ),
+        (
+            "a linear velocity on the revolute member",
+            slow_p2p(),
+            with_field(
+                tots("RevoluteTOTSShaper", 5.0),
+                "velocity_limit",
+                linear_velocity,
+            ),
+            Answer::Undef,
+        ),
+        (
+            "a non-instance profile",
+            Value::Real(0.0),
+            zv_shaper(10.0, 0.0),
+            Answer::Undef,
+        ),
+        (
+            "a non-instance shaper",
+            ramp_profile(),
+            Value::Real(0.0),
+            Answer::Undef,
+        ),
+    ];
+    for (what, profile, shaper, answer) in rows {
+        let composed = input_shape_value(&profile, &shaper).unwrap_or(Value::Undef);
+        let evaluated = eval_input_shape(&[profile.clone(), shaper]);
+        assert_eq!(evaluated, composed, "{what}");
+        match answer {
+            Answer::Shaped => assert_ne!(
+                read_waypoints(&evaluated),
+                read_waypoints(&profile),
+                "{what}: the caller's own waypoints are not a shaped command"
+            ),
+            Answer::Undef => assert_eq!(evaluated, Value::Undef, "{what}"),
+        }
+    }
+}
+
+/// Any arity but `(profile, shaper)` is `Undef`.
+#[test]
+fn eval_input_shape_wrong_arity_is_undef() {
+    let (profile, zv) = (ramp_profile(), zv_shaper(10.0, 0.0));
+    for args in [
+        vec![],
+        vec![profile.clone()],
+        vec![profile, zv, Value::Int(0)],
+    ] {
+        assert_eq!(eval_input_shape(&args), Value::Undef, "{} args", args.len());
+    }
+}
+
+/// INV-PD-2 C1′: the `input_shape` builtin (what the `.ri` body calls) writes
+/// a `PiecewisePolynomialProfile` whose every field, `waypoints` included, is
+/// populated, and shaped `Waypoint`s holding exactly their declared fields.
 #[test]
 fn input_shape_fallback_declaration_holds() {
-    let waypoint = |t: f64, q: f64| {
-        shaper(
-            "Waypoint",
-            vec![
-                (
-                    "t",
-                    Value::Scalar {
-                        si_value: t,
-                        dimension: DimensionVector::TIME,
-                    },
-                ),
-                ("values", Value::List(vec![Value::Real(q)])),
-                ("vels", Value::Option(None)),
-                ("accels", Value::Option(None)),
-            ],
-        )
+    use crate::disposition_test_support::assert_builtin_declaration_holds;
+
+    let decl = INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS;
+    assert!(decl.populated.contains(&"waypoints"));
+    assert!(decl.allowlisted.is_empty());
+
+    let shaped = crate::eval_builtin(decl.producer, &[ramp_profile(), zv_shaper(10.0, 0.0)]);
+    assert_builtin_declaration_holds(&decl, &shaped);
+
+    let Value::StructureInstance(data) = &shaped else {
+        panic!("the shaped profile is an instance, got {shaped:?}");
     };
-    let profile = shaper(
-        "PiecewisePolynomialProfile",
-        vec![
-            ("mechanism", Value::Real(0.0)),
-            (
-                "waypoints",
-                Value::List(vec![waypoint(0.0, 0.0), waypoint(1.0, 1.0)]),
-            ),
-            ("boundary", shaper("NaturalSpline", vec![])),
-            (
-                "spline_kind",
-                Value::Enum {
-                    type_name: "SplineKind".to_string(),
-                    variant: "CubicSpline".to_string(),
-                    payload: vec![],
-                },
-            ),
-        ],
-    );
-    let decl = super::INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS;
-    let zv = zv_shaper(10.0, 0.0);
-    let shaped = crate::eval_builtin(decl.producer, &[profile, zv]);
-    crate::disposition_test_support::assert_builtin_declaration_holds(&decl, &shaped);
+    let Some(Value::List(waypoints)) = data.fields.get("waypoints") else {
+        panic!("the shaped profile carries a waypoints list, got {data:?}");
+    };
+    assert!(!waypoints.is_empty());
+    for waypoint in waypoints {
+        assert_builtin_declaration_holds(&INPUT_SHAPE_WAYPOINT_DISPOSITIONS, waypoint);
+    }
 }
 
 // ── input_shape_value, impulse arm ──────────────────────────────────────────
 
-/// A 1-joint unit ramp `q(t) = t` over `[0, 1]` as a natural-cubic
-/// `PiecewisePolynomialProfile` (collinear knots → the natural cubic is the
-/// exact line, so the marshalled command waveform is `f(τ) = τ`). The
-/// impulse arm convolves this command against the shaper train.
+/// A 1-joint unit ramp `q(t) = t` over `[0, 1]`: the natural cubic through
+/// collinear knots is the exact line.
 fn ramp_profile() -> Value {
-    pp_profile(
-        vec![
-            waypoint(0.0, &[0.0], None, None),
-            waypoint(0.5, &[0.5], None, None),
-            waypoint(1.0, &[1.0], None, None),
-        ],
-        instance("NaturalSpline", vec![]),
-        spline_kind("CubicSpline"),
-    )
-}
-
-/// Read a profile `Value`'s waypoints as `(t, values)` pairs — `t` a `Scalar
-/// TIME`, `values` a `List<Real>`. Panics on any other shape: the impl must
-/// emit exactly the eval-path Waypoint encoding `value_to_multijoint_spline`
-/// reads back (so a shaped profile round-trips through the simulator).
-fn read_waypoints(v: &Value) -> Vec<(f64, Vec<f64>)> {
-    let Value::StructureInstance(data) = v else {
-        panic!("expected a Profile StructureInstance, got {v:?}");
-    };
-    let Some(Value::List(wps)) = data.fields.get(&"waypoints".to_string()) else {
-        panic!("waypoints must be a List");
-    };
-    wps.iter()
-        .map(|wp| {
-            let Value::StructureInstance(d) = wp else {
-                panic!("waypoint must be a StructureInstance");
-            };
-            let t = match d.fields.get(&"t".to_string()) {
-                Some(Value::Scalar { si_value, dimension }) => {
-                    assert_eq!(*dimension, DimensionVector::TIME, "waypoint t carries TIME");
-                    *si_value
-                }
-                other => panic!("waypoint t must be a Scalar TIME, got {other:?}"),
-            };
-            let vals = match d.fields.get(&"values".to_string()) {
-                Some(Value::List(xs)) => xs.iter().map(as_real).collect::<Vec<f64>>(),
-                other => panic!("waypoint values must be a List, got {other:?}"),
-            };
-            (t, vals)
-        })
-        .collect()
+    natural_cubic_profile_from(0.0, [0.0, 0.5, 1.0])
 }
 
 /// (impulse arm) A unit ramp shaped by `ZVShaper(10 Hz, ζ=0)` becomes a
@@ -1081,23 +984,10 @@ fn input_shape_value_tots_arm_infeasible_is_undef() {
     );
 }
 
-/// (task 6096, TOTS arm) The REVOLUTE member of the TOTS shaper family
-/// must take the same arm as the linear one and produce a genuinely
-/// re-timed Profile.
-///
-/// This is the SECOND of two independent `type_name`-keyed dispatch sites
-/// (the other is `input_shape.rs::eval_input_shape`), and it is the LIVE
-/// marshalling path — the one a real `.ri` design reaches once the compute
-/// fns are registered. A `RevoluteTOTSShaper` this arm does not recognise
-/// falls through to `build_train_for_shaper` (ZV/ZVD/EI/Cascaded only) ⇒
-/// `None` ⇒ `Value::Undef`, silently, with exit 0 and zero diagnostics.
-///
-/// The limits are the same SI magnitudes as the linear test's on purpose:
-/// each is read in the revolute member's own dimension (rad·s⁻¹ / rad·s⁻²
-/// / N·m), and its magnitude marshals into the canonical single-DOF
-/// stand-in model exactly as the linear ones do. Identical magnitudes ⇒
-/// identical assertions is the evidence that the widened dispatch changed
-/// nothing numeric.
+/// (TOTS arm) The revolute member takes the same arm as the linear one and
+/// re-times the move. Its limits are the linear test's SI magnitudes in the
+/// revolute member's own dimensions (rad·s⁻¹ / rad·s⁻² / N·m), so the
+/// assertions are the same.
 #[test]
 fn input_shape_value_revolute_tots_arm_shapes_profile() {
     let t_base = 5.0_f64;
@@ -1116,8 +1006,7 @@ fn input_shape_value_revolute_tots_arm_shapes_profile() {
     let Value::StructureInstance(data) = &shaped else {
         panic!(
             "a feasible RevoluteTOTSShaper must yield a Profile StructureInstance, got \
-             {shaped:?} — an Undef here means this dispatch arm does not recognise the \
-             revolute member of the TOTS shaper family (task 6096)"
+             {shaped:?}"
         );
     };
     assert_eq!(
@@ -1151,10 +1040,8 @@ fn input_shape_value_revolute_tots_arm_shapes_profile() {
     );
 }
 
-/// (task 6096, TOTS arm) The revolute member reaches the SAME
-/// infeasibility path. Paired with the feasible test above so the Undef is
-/// pinned as coming from `ConstraintInfeasible` rather than from the arm
-/// silently failing to recognise the type.
+/// (TOTS arm) An infeasible `RevoluteTOTSShaper` is `Undef`, as the linear
+/// member is.
 #[test]
 fn input_shape_value_revolute_tots_arm_infeasible_is_undef() {
     let base_profile = p2p_profile(5.0, 0.0, 1.0);

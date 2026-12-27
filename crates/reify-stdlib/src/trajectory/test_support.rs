@@ -96,6 +96,38 @@ pub(super) fn natural_cubic_profile_from(t0: f64, values: [f64; 3]) -> Value {
     )
 }
 
+/// Read a profile `Value`'s waypoints as `(t, values)` pairs — `t` a `Scalar
+/// TIME`, `values` a `List<Real>`. Panics on any other shape: the impl must
+/// emit exactly the eval-path Waypoint encoding `value_to_multijoint_spline`
+/// reads back (so a shaped profile round-trips through the simulator).
+pub(super) fn read_waypoints(v: &Value) -> Vec<(f64, Vec<f64>)> {
+    let Value::StructureInstance(data) = v else {
+        panic!("expected a Profile StructureInstance, got {v:?}");
+    };
+    let Some(Value::List(wps)) = data.fields.get(&"waypoints".to_string()) else {
+        panic!("waypoints must be a List");
+    };
+    wps.iter()
+        .map(|wp| {
+            let Value::StructureInstance(d) = wp else {
+                panic!("waypoint must be a StructureInstance");
+            };
+            let t = match d.fields.get(&"t".to_string()) {
+                Some(Value::Scalar { si_value, dimension }) => {
+                    assert_eq!(*dimension, DimensionVector::TIME, "waypoint t carries TIME");
+                    *si_value
+                }
+                other => panic!("waypoint t must be a Scalar TIME, got {other:?}"),
+            };
+            let vals = match d.fields.get(&"values".to_string()) {
+                Some(Value::List(xs)) => xs.iter().map(as_real).collect::<Vec<f64>>(),
+                other => panic!("waypoint values must be a List, got {other:?}"),
+            };
+            (t, vals)
+        })
+        .collect()
+}
+
 /// A one-waypoint profile: recognisable, but nothing to fit or re-time.
 pub(super) fn single_waypoint_profile() -> Value {
 pp_profile(
