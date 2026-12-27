@@ -170,7 +170,9 @@ fn holds(class: &TieClass, input: &Input) -> bool {
 /// with a tie class, which holds every input a link inside it reads, that
 /// holds an input it is reached through. One reached through named inputs
 /// is one whose definition the second output knows, so one `ties` does not
-/// list holds no link that reads an input.
+/// list holds no link that reads an input. A sub declared several times has
+/// an entry in `ties` for each declaration, and is read inside where any
+/// of them reads.
 pub(super) fn read_inside(reach: &Reach, ties: &[BelowTies]) -> Vec<Vec<PathStep>> {
     let read = |below: &BelowReach| {
         let Reached::Inputs(inputs) = &below.reached else {
@@ -182,12 +184,9 @@ pub(super) fn read_inside(reach: &Reach, ties: &[BelowTies]) -> Vec<Vec<PathStep
             .any(|constraint| constraint.typed().starts_with(&below.steps));
         let tied = ties
             .iter()
-            .find(|ties| ties.steps == below.steps)
-            .is_some_and(|ties| {
-                ties.classes
-                    .iter()
-                    .any(|class| inputs.iter().any(|input| holds(class, input)))
-            });
+            .filter(|ties| ties.steps == below.steps)
+            .flat_map(|ties| &ties.classes)
+            .any(|class| inputs.iter().any(|input| holds(class, input)));
         named || tied
     };
     reach
