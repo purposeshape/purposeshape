@@ -267,18 +267,6 @@ fn a_cheap_part_is_charged_to_no_request_and_a_second_resolution_is() {
     );
 }
 
-/// The member s1 and s2 of R, each a shape of the side the input side
-/// holds, side = 1: the family "two shapes of one side" of the
-/// snapshot-function check.
-fn two_shapes_of_one_side() -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![toy::named("side", 1_i64)];
-    inputs.extend(toy::root_scope(
-        "R",
-        toy::members([("s1", toy::shape("side")), ("s2", toy::shape("side"))]),
-    ));
-    inputs
-}
-
 /// Scenario 11, case A of the cheap-look report (D5): a budget ends a
 /// snapshot's last request while the walk works. Snapshot 1 is asked for
 /// s2 and left live; snapshot 2 sets side := 2 and asks for s1 and s2
@@ -298,7 +286,7 @@ fn two_shapes_of_one_side() -> Vec<(InputKey, Input)> {
 fn a_budget_that_ends_the_last_request_while_the_walk_works_leaves_no_costly_work() {
     let watch = Watch::default();
     let (mut core, _) = super::ungated(super::builder(), &watch);
-    let s1 = core.snapshot(two_shapes_of_one_side());
+    let s1 = core.snapshot(toy::two_shapes_of_one_side());
     let first = core.evaluate(&s1, toy::demand(&[r("s2")]), Budget::unlimited());
     core.run();
     core.take_events();

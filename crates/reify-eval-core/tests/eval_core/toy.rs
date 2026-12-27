@@ -1252,6 +1252,18 @@ pub fn shape(side: &str) -> Declaration {
     Declaration::new(Shape::ID).bind("side", Binding::Input(InputKey::named(side)))
 }
 
+/// The members s1 and s2 of R, each a shape of the side the input side
+/// holds, side = 1: the family "two shapes of one side" of the
+/// snapshot-function check.
+pub fn two_shapes_of_one_side() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![named("side", 1_i64)];
+    inputs.extend(root_scope(
+        "R",
+        members([("s1", shape("side")), ("s2", shape("side"))]),
+    ));
+    inputs
+}
+
 /// A shape in its non-deterministic mode whose side is the host-named
 /// input `side`.
 pub fn nondet_shape(side: &str) -> Declaration {

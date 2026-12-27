@@ -5,12 +5,13 @@
 //! the end.
 
 use reify_eval_core::{
-    Answer, Budget, Event, Failure, Input, InputKey, Kind, Outcome, Path, Request, RequestError,
-    Turn,
+    Answer, Budget, Core, Event, Failure, Input, InputKey, Kind, Outcome, Path, Request,
+    RequestError, Snapshot, Turn,
 };
 
+use crate::logged::{Logging, Runs, start_log};
 use crate::t_model::{self, Fold, Positive};
-use crate::toy::{self, Cell, Guard, Scope, Watch};
+use crate::toy::{self, BoxShape, Cell, Guard, Scope, Shape, Watch, Work};
 
 /// The tree model's inputs with root T, d = `d`, live.
 fn tree(d: i64) -> Vec<(InputKey, Input)> {
@@ -292,4 +293,173 @@ fn a_request_its_budget_ends_while_its_body_s_section_runs_leaves_the_kernel_hol
     assert_eq!(watch.live_boxes(), 0);
     let events = core.take_events();
     assert!(events.is_empty(), "{events:?}");
+}
+
+/// A host's four calls on `toy::two_shapes_of_one_side` (side = 1), and
+/// what they left: a request for [s2] on snapshot 1, run to rest; a
+/// request for [s1, s2] on snapshot 2, snapshot 1 edited by side := 2,
+/// under a paths budget of `budget`; and one turn. Snapshot 2 inherits,
+/// and its confirmation finds both shapes changed.
+struct Resized {
+    core: Core,
+    watch: Watch,
+    /// Held throughout, as a host holds what it may come back to.
+    _first: Snapshot,
+    second: Snapshot,
+    earlier: Request,
+    later: Request,
+    /// What was told in the turn.
+    events: Vec<Event>,
+    /// The work of the turn, counting shape bodies.
+    work: Work,
+    /// The shape bodies polled and neither completed nor dropped after it.
+    shapes_alive: u64,
+}
+
+fn resized_under_a_paths_budget(budget: u64) -> Resized {
+    start_log();
+    let watch = Watch::default();
+    let mut core = toy::ungated(toy::with_every_kind_as::<Logging>(), &watch);
+    let first = core.snapshot(toy::two_shapes_of_one_side());
+    let (s1, s2) = (toy::below("R", &["s1"]), toy::below("R", &["s2"]));
+    let earlier = core.evaluate(&first, toy::demand([&s2]), Budget::unlimited());
+    core.run();
+    core.take_events();
+    let second = toy::edited(&first, [toy::named("side", 2_i64)]);
+    let before = Work::of(&core, &[Shape::ID]);
+    let later = core.evaluate(&second, toy::demand([&s1, &s2]), Budget::paths(budget));
+    core.turn();
+    Resized {
+        events: core.take_events(),
+        work: Work::of(&core, &[Shape::ID]).since(&before),
+        shapes_alive: Runs::logged().of(Shape::ID).alive(),
+        core,
+        watch,
+        _first: first,
+        second,
+        earlier,
+        later,
+    }
+}
+
+/// The volume told to `request` at R/`name`.
+fn volume_at(events: &[Event], request: &Request, name: &str) -> i64 {
+    let at = toy::below("R", &[name]);
+    match toy::answer_at(events, request, &at).downcast::<BoxShape>() {
+        Answer::Final(Outcome::Value(shape)) => shape.volume,
+        other => panic!("a final shape at R/{name}, not {other:?}"),
+    }
+}
+
+/// A paths budget that ends a snapshot's last request while that
+/// snapshot's confirmation works: the charge for s2's path ends the
+/// request, its walk is paused, and nothing more is done for the snapshot
+/// (contract 4.1: "Nothing is evaluated that is not demanded or read by
+/// something demanded"; section 10: "Work for a snapshot nobody wants any
+/// more is dropped"). In the turn s1's path is resolved and charged, its
+/// lookup misses and its body starts its section, which makes the box of
+/// side 2; s2's path is resolved and its charge ends the request, and s1's
+/// body is dropped. s2's path is not then worked out: no lookup, no body.
+/// Since #11941 `Executor::unwanted` rests on the turn test of the rule
+/// "One cheap look", which leaves out the entry of a paused walk.
+#[test]
+fn a_paths_budget_that_ends_the_last_request_while_its_snapshot_is_confirmed_leaves_nothing_done_after_the_end()
+ {
+    let mut resized = resized_under_a_paths_budget(1);
+    let work = &resized.work;
+    assert_ended_by_budget(&resized.events, &resized.later, 1);
+    assert_eq!(
+        resized.shapes_alive, 0,
+        "no shape body alive that no live request waits on: {work:?}"
+    );
+    assert_eq!(work.sections, 1, "s1's section alone: {work:?}");
+    assert_eq!(
+        work.runs_of(Shape::ID),
+        1,
+        "s1's body, started while the request was live, and none after: {work:?}"
+    );
+    assert_eq!(
+        (work.resolved, work.lookups),
+        (2, 2),
+        "(paths resolved, store lookups): s1's path and its lookup at its two keys, then s2's \
+         path, whose charge ends the request, and nothing after: {work:?}"
+    );
+    let after_the_turn = Work::of(&resized.core, &[Shape::ID]);
+    resized.core.run();
+    let run = Work::of(&resized.core, &[Shape::ID]).since(&after_the_turn);
+    assert_eq!(
+        (run.runs_of(Shape::ID), run.sections, run.resolved, run.lookups),
+        (0, 0, 0, 0),
+        "(shape bodies, sections, paths resolved, store lookups) in the run to rest after \
+         the turn: {run:?}"
+    );
+    assert_eq!(
+        resized.watch.sides_in_order(),
+        [1, 2],
+        "the box of side 2 that s1's section made while the request was live, and no other"
+    );
+    resized.core.end(resized.earlier);
+    resized.core.drain();
+    assert_eq!(resized.watch.live_boxes(), 0);
+}
+
+/// The control: under a paths budget of 3 the request is answered, s2's
+/// lookup joining s1's run, so one box of side 2 is made.
+#[test]
+fn a_paths_budget_that_allows_both_shapes_answers_them_with_one_box_of_side_two() {
+    let mut resized = resized_under_a_paths_budget(3);
+    resized.core.run();
+    let events = resized.core.take_events();
+    let ended = endings(&events, &resized.later);
+    assert!(ended.is_empty(), "{ended:?}");
+    assert_eq!(volume_at(&events, &resized.later, "s1"), 8);
+    assert_eq!(volume_at(&events, &resized.later, "s2"), 8);
+    assert_eq!(resized.watch.sides_in_order(), [1, 2], "one box of side 2");
+    resized.core.end(resized.earlier);
+    resized.core.end(resized.later);
+    resized.core.drain();
+}
+
+/// After the budget's end, a request on snapshot 2 again is answered as a
+/// fresh core answers it: the walk takes up its entry again, and one box
+/// of side 2 is made for it.
+#[test]
+fn a_request_on_a_snapshot_a_budget_left_is_answered_as_a_fresh_core_answers() {
+    let mut resized = resized_under_a_paths_budget(1);
+    resized.core.run();
+    let made_before = resized.watch.sides_in_order().len();
+    let (s1, s2) = (toy::below("R", &["s1"]), toy::below("R", &["s2"]));
+    let again = resized.core.evaluate(
+        &resized.second,
+        toy::demand([&s1, &s2]),
+        Budget::unlimited(),
+    );
+    resized.core.run();
+    let events = resized.core.take_events();
+
+    let mut fresh = toy::ungated(toy::with_every_kind(), &Watch::default());
+    let edited = toy::edited(
+        &fresh.snapshot(toy::two_shapes_of_one_side()),
+        [toy::named("side", 2_i64)],
+    );
+    let alone = fresh.evaluate(&edited, toy::demand([&s1, &s2]), Budget::unlimited());
+    fresh.run();
+    let told_fresh = fresh.take_events();
+    for name in ["s1", "s2"] {
+        assert_eq!(
+            volume_at(&events, &again, name),
+            volume_at(&told_fresh, &alone, name),
+            "R/{name}"
+        );
+    }
+    assert_eq!(
+        resized.watch.sides_in_order()[made_before..],
+        [2],
+        "one box of side 2 made for the request"
+    );
+    fresh.end(alone);
+    fresh.drain();
+    resized.core.end(resized.earlier);
+    resized.core.end(again);
+    resized.core.drain();
 }
