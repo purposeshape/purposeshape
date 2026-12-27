@@ -10,7 +10,6 @@
 //! nested exemplar whose grandchildren (or nested scope) must not be yielded,
 //! which pins DIRECT.
 
-use reify_ast::AssignmentPath;
 use reify_ast::{
     Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
     ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
@@ -520,7 +519,6 @@ fn bare_sub(name: &str) -> SubDecl {
         where_clause: None,
         body: None,
         spec_param_overrides: Vec::new(),
-        spec_param_override_guards: Vec::new(),
         keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
@@ -551,7 +549,6 @@ fn keyed_sub(name: &str, entries: Vec<(&str, Vec<MemberDecl>)>) -> SubDecl {
                 key: key.to_string(),
                 overrides,
                 param_overrides: Vec::new(),
-                param_override_guards: Vec::new(),
                 span: no_span(),
             })
             .collect(),
@@ -716,11 +713,13 @@ fn named(values: &[(&str, u32)]) -> Vec<(String, Expr)> {
 }
 
 /// [`named`], for the braces' assignments, whose names are one-hop paths.
-fn assigned(values: &[(&str, u32)]) -> Vec<(AssignmentPath, Expr)> {
-    values
-        .iter()
-        .map(|&(name, start)| (ident(name).into(), leaf(name, start)))
-        .collect()
+/// The braces assignment `name = <leaf at start> [where guard]`.
+fn assignment(name: &str, start: u32, guard: Option<WhereClause>) -> SubParamOverride {
+    SubParamOverride {
+        name: ident(name).into(),
+        value: leaf(name, start),
+        guard,
+    }
 }
 
 fn real_type() -> TypeExpr {
@@ -805,8 +804,7 @@ fn derived_sub_yields_its_operand_override_values_and_guards_and_using_plane() {
 fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
     let specialization = MemberDecl::Sub(SubDecl {
         args: named(&[("a", 1), ("b", 2)]),
-        spec_param_overrides: assigned(&[("t", 3)]),
-        spec_param_override_guards: vec![where_at(90)],
+        spec_param_overrides: vec![assignment("t", 3, where_at(90))],
         pose_expr: Some(leaf("pose", 4)),
         index_binder: Some(ident("i")),
         index_domain: Some(leaf("domain", 5)),
@@ -830,10 +828,11 @@ fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
         ],
     );
     keyed.where_clause = where_at(1);
-    keyed.keyed_members[0].param_overrides = assigned(&[("area", 2)]);
-    keyed.keyed_members[0].param_override_guards = vec![where_at(93)];
-    keyed.keyed_members[1].param_overrides = assigned(&[("area", 3), ("depth", 4)]);
-    keyed.keyed_members[1].param_override_guards = vec![None, where_at(94)];
+    keyed.keyed_members[0].param_overrides = vec![assignment("area", 2, where_at(93))];
+    keyed.keyed_members[1].param_overrides = vec![
+        assignment("area", 3, None),
+        assignment("depth", 4, where_at(94)),
+    ];
     assert_eq!(
         direct_expr_spans(&MemberDecl::Sub(keyed)),
         spans(&[1, 2, 3, 4]),

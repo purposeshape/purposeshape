@@ -115,7 +115,7 @@ fn a_subs_braces_carry_the_line_beside_an_assignment() {
     let overridden: Vec<String> = sub
         .spec_param_overrides
         .iter()
-        .map(|(name, _)| name.to_string())
+        .map(|o| o.name.to_string())
         .collect();
     assert_eq!(overridden, ["t"]);
 }

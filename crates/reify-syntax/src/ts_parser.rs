@@ -2956,9 +2956,7 @@ impl<'a> Lowering<'a> {
         // collected into `spec_param_overrides` (PRD §4.2) so an overridden
         // auto-binding resolves identically to a param-default auto. Populated in
         // the specialization_body arm of the match below.
-        let mut spec_param_overrides: Vec<(AssignmentPath, Expr)> = Vec::new();
-        // One guard slot per override, aligned with it by `lower_param_assignments`.
-        let mut spec_param_override_guards: Vec<Option<WhereClause>> = Vec::new();
+        let mut spec_param_overrides: Vec<SubParamOverride> = Vec::new();
         // The two body kinds are mutually exclusive by construction:
         //   specialization_body → body: Some(_), keyed_members: empty
         //   keyed_member_block  → body: None,    keyed_members: non-empty
@@ -3000,14 +2998,12 @@ impl<'a> Lowering<'a> {
                         caller_owned: assignments,
                         ..
                     } = self.lower_container_members(overrides_node, &SPECIALIZATION_BODY);
-                    let (param_overrides, param_override_guards) =
-                        self.lower_param_assignments(&assignments);
+                    let param_overrides = self.lower_param_assignments(&assignments);
                     let span = self.span(entry);
                     entries.push(KeyedSubMemberEntry {
                         key,
                         overrides,
                         param_overrides,
-                        param_override_guards,
                         span,
                     });
                 }
@@ -3015,7 +3011,7 @@ impl<'a> Lowering<'a> {
             }
             Some(body_node) => {
                 // specialization_body: `{ repeat(param_assignment | _member) }`
-                // γ = task 3806: each param_assignment becomes a (name, value_expr)
+                // γ = task 3806: each param_assignment becomes a (name, value_expr, guard)
                 // entry of `spec_param_overrides` (PRD §4.2). Both auto and non-auto
                 // values are captured so the AST is complete; the compiler acts only
                 // on ExprKind::Auto entries this task (ε handles non-auto resolution).
@@ -3024,8 +3020,7 @@ impl<'a> Lowering<'a> {
                     caller_owned: assignments,
                     ..
                 } = self.lower_container_members(body_node, &SPECIALIZATION_BODY);
-                (spec_param_overrides, spec_param_override_guards) =
-                    self.lower_param_assignments(&assignments);
+                spec_param_overrides = self.lower_param_assignments(&assignments);
                 (Some(members), Vec::new())
             }
         };
@@ -3166,7 +3161,6 @@ impl<'a> Lowering<'a> {
             where_clause,
             body,
             spec_param_overrides,
-            spec_param_override_guards,
             keyed_members,
             is_aux,
             is_priv: self.has_priv_keyword(node),
@@ -3238,7 +3232,6 @@ impl<'a> Lowering<'a> {
             is_collection: false,
             body: None,
             spec_param_overrides: Vec::new(),
-            spec_param_override_guards: Vec::new(),
             keyed_members: Vec::new(),
             // ── fields the derived arm genuinely carries ──
             where_clause: None,
@@ -3335,37 +3328,26 @@ impl<'a> Lowering<'a> {
         for child in caller_owned {
             match child.kind() {
                 "derived_param_assignment" => {
-                    let Some(param) = child
-                        .child_by_field_name("name")
-                        .and_then(|name_node| self.lower_assignment_name(name_node))
-                    else {
-                        continue;
-                    };
-                    let Some(value_node) = child.child_by_field_name("value") else {
-                        continue;
-                    };
-                    if value_node.kind() == "default_reset" {
+                    let is_reset = child
+                        .child_by_field_name("value")
+                        .is_some_and(|value_node| value_node.kind() == "default_reset");
+                    if is_reset {
                         // `<param> = default` RESETS to the prototype's
                         // declared default. It carries no expression at
                         // all, so it goes to `param_resets`, not to
                         // `param_overrides` under a sentinel value.
-                        param_resets.push(param);
-                    } else if let Some(value) = self.lower_binding_value(value_node) {
-                        // `lower_binding_value`, not `lower_expr`, so
+                        if let Some(param) = child
+                            .child_by_field_name("name")
+                            .and_then(|name_node| self.lower_assignment_name(name_node))
+                        {
+                            param_resets.push(param);
+                        }
+                    } else if let Some(param_override) = self.lower_param_override(child) {
+                        // The same lowering as the specialization arm's, so
                         // `auto` / `auto(free)` overrides lower to
-                        // `ExprKind::Auto` exactly as on the
-                        // specialization arm.
-                        param_overrides.push(SubParamOverride {
-                            name: param,
-                            value,
-                            // The grammar's `optional(field('guard', …))`
-                            // tail, lowered through the SAME helper every
-                            // other guarded declaration uses. Stored, never
-                            // dropped: an override the source made
-                            // CONDITIONAL must not reach A-beta looking
-                            // unconditional.
-                            guard: self.lower_where_clause(child),
-                        });
+                        // `ExprKind::Auto`, and a guard the source wrote is
+                        // stored, never dropped.
+                        param_overrides.push(param_override);
                     }
                 }
                 "keep_disposition" => {
@@ -3508,27 +3490,30 @@ impl<'a> Lowering<'a> {
         relations
     }
 
-    /// The `(name, value)` override of each `param_assignment` in `assignments`, and beside
-    /// it, slot for slot, its `where` guard (task 3806, PRD §4.2). Values go through
-    /// [`Self::lower_binding_value`], so `auto` / `auto(free)` lower to `ExprKind::Auto`.
-    fn lower_param_assignments(
-        &self,
-        assignments: &[tree_sitter::Node],
-    ) -> (Vec<(AssignmentPath, Expr)>, Vec<Option<WhereClause>>) {
-        let mut overrides = Vec::new();
-        let mut guards = Vec::new();
-        for &assignment in assignments {
-            if let Some(name) = assignment
-                .child_by_field_name("name")
-                .and_then(|name_node| self.lower_assignment_name(name_node))
-                && let Some(value_node) = assignment.child_by_field_name("value")
-                && let Some(expr) = self.lower_binding_value(value_node)
-            {
-                overrides.push((name, expr));
-                guards.push(self.lower_where_clause(assignment));
-            }
-        }
-        (overrides, guards)
+    /// The override of each `param_assignment` in `assignments` (task 3806, PRD
+    /// §4.2), in source order; see [`Self::lower_param_override`].
+    fn lower_param_assignments(&self, assignments: &[tree_sitter::Node]) -> Vec<SubParamOverride> {
+        assignments
+            .iter()
+            .filter_map(|&assignment| self.lower_param_override(assignment))
+            .collect()
+    }
+
+    /// The override a `param_assignment` or `derived_param_assignment` writes:
+    /// its name, its value, and its `where` guard when it has one. The value goes
+    /// through [`Self::lower_binding_value`], so `auto` / `auto(free)` lower to
+    /// `ExprKind::Auto`. `None` when the name or the value is missing or does
+    /// not lower, so the assignment is skipped.
+    fn lower_param_override(&self, assignment: tree_sitter::Node) -> Option<SubParamOverride> {
+        let name = assignment
+            .child_by_field_name("name")
+            .and_then(|name_node| self.lower_assignment_name(name_node))?;
+        let value = self.lower_binding_value(assignment.child_by_field_name("value")?)?;
+        Some(SubParamOverride {
+            name,
+            value,
+            guard: self.lower_where_clause(assignment),
+        })
     }
 
     /// The `name` of a `param_assignment` or `derived_param_assignment`: an
@@ -4469,7 +4454,6 @@ impl<'a> Lowering<'a> {
             where_clause: None,
             body: None,
             spec_param_overrides: vec![],
-            spec_param_override_guards: vec![],
             keyed_members: Vec::new(),
             is_aux: false,
             is_priv: false,

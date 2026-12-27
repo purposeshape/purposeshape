@@ -727,10 +727,7 @@ impl Collector {
             is_collection: _,
             where_clause,
             body,
-            // Read as pairs through `guarded_spec_param_overrides`, which checks
-            // that the two lists line up.
-            spec_param_overrides: _,
-            spec_param_override_guards: _,
+            spec_param_overrides,
             keyed_members,
             is_aux: _,
             is_priv: _,
@@ -753,9 +750,8 @@ impl Collector {
         for (_, arg) in args {
             self.visit_expr(arg);
         }
-        for (_, value, guard) in sub.guarded_spec_param_overrides() {
-            self.visit_expr(value);
-            self.where_clause(guard);
+        for param_override in spec_param_overrides {
+            self.param_override(param_override);
         }
         self.where_clause(where_clause.as_ref());
         if let Some(body) = body {
@@ -765,16 +761,12 @@ impl Collector {
             let KeyedSubMemberEntry {
                 key: _,
                 overrides,
-                // Read as pairs through `guarded_param_overrides`, which checks
-                // that the two lists line up.
-                param_overrides: _,
-                param_override_guards: _,
+                param_overrides,
                 span: _,
             } = entry;
             self.members(overrides);
-            for (_, value, guard) in entry.guarded_param_overrides() {
-                self.visit_expr(value);
-                self.where_clause(guard);
+            for param_override in param_overrides {
+                self.param_override(param_override);
             }
         }
         if let Some(binder) = index_binder {
@@ -786,6 +778,18 @@ impl Collector {
         if let Some(derivation) = derivation {
             self.sub_derivation(derivation);
         }
+    }
+
+    /// A braces override's value and guard; its name is a param of the sub's
+    /// structure, never a top-level name.
+    fn param_override(&mut self, param_override: &SubParamOverride) {
+        let SubParamOverride {
+            name: _,
+            value,
+            guard,
+        } = param_override;
+        self.visit_expr(value);
+        self.where_clause(guard.as_ref());
     }
 
     fn sub_derivation(&mut self, derivation: &SubDerivation) {
@@ -803,14 +807,8 @@ impl Collector {
             SubDerivationKind::Mirror { plane } => self.visit_expr(plane),
             SubDerivationKind::Image { transform } => self.visit_expr(transform),
         }
-        for SubParamOverride {
-            name: _,
-            value,
-            guard,
-        } in param_overrides
-        {
-            self.visit_expr(value);
-            self.where_clause(guard.as_ref());
+        for param_override in param_overrides {
+            self.param_override(param_override);
         }
         for SubDisposition {
             kind: _,

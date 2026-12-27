@@ -394,7 +394,8 @@ fn keyed_sub_entries_carry_param_overrides() {
             "entry[{i}] must carry exactly one param override, got {:?}",
             entry.param_overrides,
         );
-        let (name, value_expr) = &entry.param_overrides[0];
+        let name = &entry.param_overrides[0].name;
+        let value_expr = &entry.param_overrides[0].value;
         assert_eq!(
             name.to_string(),
             "area",

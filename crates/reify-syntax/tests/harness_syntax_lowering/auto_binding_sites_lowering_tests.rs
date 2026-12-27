@@ -407,10 +407,10 @@ fn param_override_expr(source: &str, param_name: &str) -> ExprKind {
         MemberDecl::Sub(s) => s,
         other => panic!("expected Sub, got {:?}", other),
     };
-    let (_, expr) = sub_decl
+    let found = sub_decl
         .spec_param_overrides
         .iter()
-        .find(|(n, _)| n.to_string() == param_name)
+        .find(|o| o.name.to_string() == param_name)
         .unwrap_or_else(|| {
             panic!(
                 "expected a '{}' entry in spec_param_overrides; got: {:?}",
@@ -418,11 +418,11 @@ fn param_override_expr(source: &str, param_name: &str) -> ExprKind {
                 sub_decl
                     .spec_param_overrides
                     .iter()
-                    .map(|(n, _)| n.to_string())
+                    .map(|o| o.name.to_string())
                     .collect::<Vec<_>>()
             )
         });
-    expr.kind.clone()
+    found.value.kind.clone()
 }
 
 /// `sub b : Bearing { bore = auto }` — strict auto at the param_assignment site
