@@ -129,18 +129,27 @@ pub(crate) const PRESENCE_TEST: &str = "present";
 static PRESENCE_TEST_TYPE: Type = Type::Bool;
 
 /// The type a source unit reads for the existing compile's cell `cell`: its
-/// `cell_type`, except that a `let` whose value is the presence test is a
-/// `Bool` (spec 9.4). The existing compile does not know the test and types
-/// it as its argument, which instances-on-the-core D5 keeps until the switch.
+/// `cell_type`, except that a `let` whose value is the presence test of a
+/// reference is a `Bool` (spec 9.4). The existing compile does not know the
+/// test and types it as its argument, which instances-on-the-core D5 keeps
+/// until the switch. A let whose argument it compiles to anything but a
+/// reference keeps its `cell_type`: that argument is no path, and
+/// `compile_presence` leaves such a call to the existing compile.
 pub fn source_unit_cell_type(cell: &ValueCellDecl) -> &Type {
     let is_presence_test = cell.kind == ValueCellKind::Let
-        && cell.default_expr.as_ref().is_some_and(|value| {
-            matches!(
-                &value.kind,
-                CompiledExprKind::FunctionCall { function, args }
-                    if function.name == PRESENCE_TEST && args.len() == 1
-            )
-        });
+        && cell
+            .default_expr
+            .as_ref()
+            .is_some_and(|value| match &value.kind {
+                CompiledExprKind::FunctionCall { function, args } => {
+                    let reference = |argument: &CompiledExpr| {
+                        matches!(argument.kind, CompiledExprKind::ValueRef(_))
+                    };
+                    function.name == PRESENCE_TEST
+                        && matches!(args.as_slice(), [argument] if reference(argument))
+                }
+                _ => false,
+            });
     if is_presence_test {
         &PRESENCE_TEST_TYPE
     } else {
