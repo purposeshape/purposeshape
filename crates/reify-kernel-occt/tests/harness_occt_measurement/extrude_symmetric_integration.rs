@@ -5,7 +5,8 @@
 //! OcctKernel::execute(), verifying both the symmetry invariant
 //! (the extruded shape spans +/- distance/2 about the profile's plane,
 //! i.e. the z-centroid of the result aligns with the profile's z-centroid)
-//! and the standard degeneracy error paths (zero / NaN / infinity distance).
+//! and the zero-distance error path. (A non-finite distance cannot be built:
+//! the field is a `Length`.)
 //!
 //! The centroid-alignment invariant is verified via a BoundingBox query on
 //! a wire profile at z=0 extruded along Z: the resulting shell's z-extent
@@ -16,7 +17,7 @@
 
 use crate::common::{self, BBox};
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_test_support::quantities::metres;
 
 /// Helper: create a kernel with a horizontal line-segment wire at z=0 as
@@ -117,48 +118,6 @@ fn extrude_symmetric_zero_distance_returns_error() {
             );
         }
         Ok(_) => panic!("expected OperationFailed for zero distance, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
-}
-
-#[test]
-fn extrude_symmetric_non_finite_distance_returns_error_nan() {
-    let (mut kernel, profile_id) = kernel_with_line_profile_at_z0();
-
-    let result = kernel.execute(&GeometryOp::ExtrudeSymmetric {
-        profile: profile_id,
-        distance: Value::Real(f64::NAN),
-    });
-
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains("finite"),
-                "expected error message containing 'finite', got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected OperationFailed for NaN distance, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
-}
-
-#[test]
-fn extrude_symmetric_non_finite_distance_returns_error_infinity() {
-    let (mut kernel, profile_id) = kernel_with_line_profile_at_z0();
-
-    let result = kernel.execute(&GeometryOp::ExtrudeSymmetric {
-        profile: profile_id,
-        distance: Value::Real(f64::INFINITY),
-    });
-
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains("finite"),
-                "expected error message containing 'finite', got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected OperationFailed for Infinity distance, got Ok"),
         Err(other) => panic!("expected OperationFailed, got {:?}", other),
     }
 }

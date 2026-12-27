@@ -43,7 +43,7 @@
 
 use std::collections::HashMap;
 
-use reify_ir::{GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, Length};
 
 /// Tolerance for treating a [`GeometryOp::Revolve`]'s axis or angle as
 /// degenerate.
@@ -135,9 +135,9 @@ pub enum SweptKind {
         /// (or a kernel-aligned local frame) can populate it without a new
         /// variant.
         axis: [f64; 3],
-        /// Total swept length, dimension-tagged as `Type::length()`. Cloned
-        /// directly from the source op's `distance` field.
-        length: Value,
+        /// Total swept length in finite SI metres, copied from the source
+        /// op's `distance` field.
+        length: Length,
         /// Where the prism sits along `axis` relative to the profile plane.
         span: ExtrudeSpan,
         /// Handle of the 2-D profile op the sweep extrudes. Captured from the
@@ -278,13 +278,13 @@ pub fn classify_swept_body(ops: &[GeometryOp], handles: &[GeometryHandleId]) -> 
     match ops.last()? {
         GeometryOp::Extrude { profile, distance } => Some(SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: distance.clone(),
+            length: *distance,
             span: ExtrudeSpan::OneSided,
             profile: *profile,
         }),
         GeometryOp::ExtrudeSymmetric { profile, distance } => Some(SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: distance.clone(),
+            length: *distance,
             span: ExtrudeSpan::Symmetric,
             profile: *profile,
         }),
@@ -380,14 +380,14 @@ pub fn swept_kind_to_sweep_params(
 ) -> Option<reify_solver_elastic::SweepParams> {
     use reify_solver_elastic::SweepParams;
     match kind {
-        // Step-16: Extrude — forward axis verbatim, extract length as f64, and
-        // place layer 0 where the span puts the prism's start.
+        // Step-16: Extrude — forward axis and length verbatim, and place layer 0
+        // where the span puts the prism's start.
         SweptKind::Extrude {
             axis, length, span, ..
-        } => length.as_f64().map(|len| SweepParams::Extrude {
+        } => Some(SweepParams::Extrude {
             axis: *axis,
-            length: len,
-            start_offset: span.start_offset(len),
+            length: length.metres(),
+            start_offset: span.start_offset(length.metres()),
         }),
         // Step-18: Revolve — forward fields; rename angle_rad → angle.
         // SweepParams::Revolve.angle must be > 0 (validate_sweep_inputs rejects

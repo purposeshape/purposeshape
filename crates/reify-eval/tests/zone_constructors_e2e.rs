@@ -99,7 +99,7 @@ fn zone_cylinder_structural_lowers_to_line_segment_and_pipe() {
     );
     match &ops[1].op {
         GeometryOp::Pipe { radius, .. } => {
-            let r = radius.as_f64().expect("radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.004).abs() < 1e-9,
                 "Pipe radius should be 0.004 m (8mm/2 = width/2), got {}",
@@ -343,7 +343,7 @@ fn zone_annulus_structural_lowers_to_four_ops() {
     // op[1]: outer Pipe, radius = R + w/2 = 0.020 + 0.002 = 0.022m
     match &ops[1].op {
         GeometryOp::Pipe { radius, .. } => {
-            let r = radius.as_f64().expect("outer radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.022).abs() < 1e-9,
                 "outer Pipe radius should be 0.022 m (R+w/2 = 20mm+2mm), got {}",
@@ -358,7 +358,7 @@ fn zone_annulus_structural_lowers_to_four_ops() {
     // op[2]: inner Pipe, radius = R - w/2 = 0.020 - 0.002 = 0.018m
     match &ops[2].op {
         GeometryOp::Pipe { radius, .. } => {
-            let r = radius.as_f64().expect("inner radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.018).abs() < 1e-9,
                 "inner Pipe radius should be 0.018 m (R-w/2 = 20mm-2mm), got {}",

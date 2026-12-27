@@ -117,11 +117,11 @@ fn ungated_fixture_guard_reds_on_an_op_with_no_ungated_field() {
 
 /// The anti-over-reach control: the ONE deliberately ungated OCCT field.
 ///
-/// `execute()` reads 12 fields from a `Value`, split 12 = 11 + 1. The 1 is
+/// `execute()` reads 9 fields from a `Value`, split 9 = 8 + 1. The 1 is
 /// `CircularPattern.angle` — ANGLE, which is PRD 3's surface, not this one —
 /// and it must stay on the plain, context-free `extract_f64`.
 ///
-/// Without this control a blanket conversion of all 12 sites would pass
+/// Without this control a blanket conversion of all 9 sites would pass
 /// every other test in this module.
 ///
 /// Bareness of the fixture below is ENFORCED by
@@ -190,9 +190,8 @@ fn occt_every_length_field_is_gated() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
-    // Ops taking a target/profile/path handle get one real Box. The
-    // LinearPattern and LinearPattern2D arms resolve the handle BEFORE
-    // extraction, so it must be valid.
+    // The LinearPattern and LinearPattern2D arms resolve their target BEFORE
+    // extraction, so it must be a valid handle.
     let target = make_box_20_10_5(&mut kernel);
 
     let cases: Vec<(GeometryOp, &str, &str)> = vec![
@@ -205,30 +204,6 @@ fn occt_every_length_field_is_gated() {
             },
             "LinearPattern",
             "spacing",
-        ),
-        (
-            GeometryOp::Extrude {
-                    profile: target,
-                    distance: Value::Real(1.0),
-            },
-            "Extrude",
-            "distance",
-        ),
-        (
-            GeometryOp::Pipe {
-                    path: target,
-                    radius: Value::Real(0.5),
-            },
-            "Pipe",
-            "radius",
-        ),
-        (
-            GeometryOp::ExtrudeSymmetric {
-                    profile: target,
-                    distance: Value::Real(1.0),
-            },
-            "ExtrudeSymmetric",
-            "distance",
         ),
         (
             GeometryOp::LinearPattern2D {
@@ -298,9 +273,9 @@ fn occt_every_length_field_is_gated() {
     ];
     assert_eq!(
         cases.len(),
-        11,
+        8,
         "execute()'s LENGTH-semantic (op, field) pairs still read from a `Value`: \
-         the pattern spacings, the sweep magnitudes and the profile dimensions"
+         the pattern spacings and the profile dimensions"
     );
 
     for (op, op_kind, field) in cases {

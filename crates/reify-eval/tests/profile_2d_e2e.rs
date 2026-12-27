@@ -174,7 +174,7 @@ fn rectangle_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the RectangleProfile handle ({:?}), got {:?}",
                 rect_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.003).abs() < 1e-9,
                 "Extrude distance should be 0.003 m (3 mm SI), got {}",
@@ -258,7 +258,7 @@ fn circle_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the CircleProfile handle ({:?}), got {:?}",
                 circle_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.002).abs() < 1e-9,
                 "Extrude distance should be 0.002 m (2 mm SI), got {}",
@@ -443,7 +443,7 @@ fn polygon_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the PolygonProfile handle ({:?}), got {:?}",
                 poly_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.003).abs() < 1e-9,
                 "Extrude distance should be 0.003 m (3 mm SI), got {}",
@@ -540,7 +540,7 @@ fn ellipse_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the EllipseProfile handle ({:?}), got {:?}",
                 ellipse_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.002).abs() < 1e-9,
                 "Extrude distance should be 0.002 m (2 mm SI), got {}",

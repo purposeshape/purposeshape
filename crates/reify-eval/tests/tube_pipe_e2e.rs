@@ -150,7 +150,7 @@ fn pipe_through_mock_kernel_emits_geometry_op_pipe() {
                 "Pipe path should be handle from op 0 ({:?}), got {:?}",
                 path_handle, path
             );
-            let radius_si = radius.as_f64().expect("radius should be numeric");
+            let radius_si = radius.metres();
             assert!(
                 (radius_si - 0.002).abs() < 1e-9,
                 "Pipe radius should be 0.002 m (2 mm SI), got {}",

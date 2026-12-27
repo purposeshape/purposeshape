@@ -165,7 +165,7 @@ fn geometry_op_extrude_symmetric_variant_exists() {
     match &cloned {
         GeometryOp::ExtrudeSymmetric { profile, distance } => {
             assert_eq!(*profile, GeometryHandleId(1));
-            assert!((distance.as_f64().unwrap() - 0.01).abs() < 1e-15);
+            assert!((distance.metres() - 0.01).abs() < 1e-15);
         }
         _ => panic!("expected ExtrudeSymmetric variant"),
     }
@@ -252,7 +252,7 @@ fn geometry_op_pipe_variant_exists() {
     match &cloned {
         GeometryOp::Pipe { path, radius } => {
             assert_eq!(*path, GeometryHandleId(1));
-            assert!((radius.as_f64().unwrap() - 0.002).abs() < 1e-15);
+            assert!((radius.metres() - 0.002).abs() < 1e-15);
         }
         _ => panic!("expected Pipe variant"),
     }

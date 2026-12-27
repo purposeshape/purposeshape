@@ -289,7 +289,7 @@ pub enum GeometryOp {
     /// Extrude a 2D profile along Z axis by distance.
     Extrude {
         profile: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Create a revolved solid by rotating a profile around an axis.
     ///
@@ -329,7 +329,7 @@ pub enum GeometryOp {
     /// wire and is responsible for posing it.
     Pipe {
         path: GeometryHandleId,
-        radius: Value,
+        radius: Length,
     },
     /// Extrude a 2D profile symmetrically along Z axis — distance/2 each way.
     ///
@@ -339,7 +339,7 @@ pub enum GeometryOp {
     /// `translate_shape(result, 0, 0, -distance/2)`.
     ExtrudeSymmetric {
         profile: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Extrude a profile to (semi-)infinity along an axis direction, yielding
     /// an UNBOUNDED solid.  `both=true` means bi-infinite (both directions);

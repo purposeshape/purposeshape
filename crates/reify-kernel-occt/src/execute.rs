@@ -696,7 +696,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
         GeometryOp::Extrude { profile, distance } => {
-            let dist = extract_length_f64(distance, op, "distance")?;
+            let dist = distance.metres();
             ArmOutcome::Stored(history::extrude_with_history(store, *profile, dist)?.0)
         }
         GeometryOp::Revolve {
@@ -711,7 +711,7 @@ pub(crate) fn execute(
             ArmOutcome::Stored(history::sweep_with_history(store, *profile, *path)?.0)
         }
         GeometryOp::Pipe { path, radius } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             validate_positive_finite(r, "pipe radius")?;
             let path_shape = store.get(*path)?;
             // Orient the circular profile onto the path's start frame: build
@@ -735,7 +735,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::ExtrudeSymmetric { profile, distance } => {
-            let dist = extract_length_f64(distance, op, "distance")?;
+            let dist = distance.metres();
             validate_extrude_distance(dist, "extrude_symmetric")?;
             // Compose: prism the profile by the full distance, then
             // translate by -distance/2 along the extrusion axis so the
@@ -1180,7 +1180,7 @@ pub(crate) fn execute_with_history(
 ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
     match op {
         GeometryOp::Extrude { profile, distance } => {
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             history::extrude_with_history(store, *profile, d)
                 .map(|(h, recs)| (h, AttributeHistory::Extrude(recs)))
         }

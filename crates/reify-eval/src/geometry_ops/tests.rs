@@ -1254,7 +1254,7 @@
     }
 
     #[test]
-    fn compile_geometry_op_extrude_preserves_value_type() {
+    fn compile_geometry_op_extrude_stores_the_distance_in_si_metres() {
         let step_handles = vec![GeometryHandleId(10)];
         let values = ValueMap::new();
 
@@ -1278,24 +1278,10 @@
         match result {
             reify_ir::GeometryOp::Extrude { profile, distance } => {
                 assert_eq!(profile, GeometryHandleId(10));
-                // The distance must preserve Scalar type (not be converted to Value::Real)
-                match distance {
-                    reify_ir::Value::Scalar {
-                        si_value,
-                        dimension,
-                    } => {
-                        assert!((si_value - 0.05).abs() < 1e-12, "SI value should be 0.05m");
-                        assert_eq!(
-                            dimension,
-                            reify_core::DimensionVector::LENGTH,
-                            "dimension should be LENGTH"
-                        );
-                    }
-                    other => panic!(
-                        "expected Value::Scalar, got {:?} — Extrude distance must preserve SI unit info",
-                        other
-                    ),
-                }
+                assert!(
+                    (distance.metres() - 0.05).abs() < 1e-12,
+                    "SI value should be 0.05m"
+                );
             }
             other => panic!("expected GeometryOp::Extrude, got {:?}", other),
         }
@@ -1617,19 +1603,10 @@
         match result {
             reify_ir::GeometryOp::Extrude { profile, distance } => {
                 assert_eq!(profile, GeometryHandleId(77));
-                match distance {
-                    reify_ir::Value::Scalar {
-                        si_value,
-                        dimension,
-                    } => {
-                        assert!(
-                            (si_value - 0.03).abs() < 1e-12,
-                            "SI value should be 0.03m (30mm)"
-                        );
-                        assert_eq!(dimension, reify_core::DimensionVector::LENGTH);
-                    }
-                    other => panic!("expected Value::Scalar for distance, got {:?}", other),
-                }
+                assert!(
+                    (distance.metres() - 0.03).abs() < 1e-12,
+                    "SI value should be 0.03m (30mm)"
+                );
             }
             other => panic!("expected GeometryOp::Extrude, got {:?}", other),
         }
@@ -3860,10 +3837,10 @@
         }
     }
 
-    /// Helper: read the field named `slot` out of a compiled sweep
+    /// Helper: read the LENGTH field named `slot` out of a compiled sweep
     /// `GeometryOp`, keeping [`GAMMA_SWEEP_SLOTS`] the single source of truth
     /// for which names exist.
-    fn gamma_sweep_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn gamma_sweep_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::Extrude { distance, .. }, "distance") => Some(distance),
@@ -3871,9 +3848,7 @@
             (G::Pipe { radius, .. }, "radius") => Some(radius),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no LENGTH slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the THREE sweep LENGTH slots —
@@ -3928,14 +3903,10 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    gamma_sweep_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value (the gate must not rescale or \
-                     re-wrap)"
+                    gamma_sweep_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored field must hold the argument's own SI \
+                     value (the gate must not rescale)"
                 );
                 assert!(
                     diagnostics.is_empty(),

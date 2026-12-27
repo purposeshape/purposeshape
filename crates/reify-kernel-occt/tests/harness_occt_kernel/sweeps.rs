@@ -37,58 +37,6 @@ fn extrude_zero_distance_returns_error() {
 }
 
 #[test]
-fn extrude_nan_distance_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: metres(10.0),
-            size_y: metres(10.0),
-            size_z: metres(1.0),
-        })
-        .unwrap();
-    let result = kernel.execute(&GeometryOp::Extrude {
-        profile: box_h.id,
-        distance: Value::Real(f64::NAN),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains("finite"),
-                "expected error message containing 'finite', got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected OperationFailed for NaN distance, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
-}
-
-#[test]
-fn extrude_inf_distance_returns_error() {
-    let mut kernel = OcctKernel::new();
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: metres(10.0),
-            size_y: metres(10.0),
-            size_z: metres(1.0),
-        })
-        .unwrap();
-    let result = kernel.execute(&GeometryOp::Extrude {
-        profile: box_h.id,
-        distance: Value::Real(f64::INFINITY),
-    });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains("finite"),
-                "expected error message containing 'finite', got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected OperationFailed for Inf distance, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
-}
-
-#[test]
 fn revolve_zero_angle_returns_error() {
     let mut kernel = OcctKernel::new();
     let box_h = kernel

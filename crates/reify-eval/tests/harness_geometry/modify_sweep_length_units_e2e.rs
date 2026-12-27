@@ -595,9 +595,7 @@ fn dimensioned_extrude_distance_builds_one_op_with_unchanged_si_distance() {
     let GeometryOp::Extrude { distance, .. } = extrudes[0] else {
         unreachable!("filtered to Extrude above")
     };
-    let si = distance
-        .as_f64()
-        .unwrap_or_else(|| panic!("distance must carry a numeric SI value; got {distance:?}"));
+    let si = distance.metres();
     assert!(
         (si - 0.02).abs() < 1e-12,
         "the gate must not re-scale: distance should stay 0.02 SI metres, got {si}"

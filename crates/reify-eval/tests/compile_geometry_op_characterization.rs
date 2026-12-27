@@ -1229,53 +1229,9 @@ fn sweep_golden(k: SweepKind) -> &'static str {
         profile: GeometryHandleId(
             60,
         ),
-        distance: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        distance: Length(
+            0.02,
+        ),
     },
 )"#,
         SweepKind::Revolve => r#"Ok(
@@ -1311,53 +1267,9 @@ fn sweep_golden(k: SweepKind) -> &'static str {
         profile: GeometryHandleId(
             60,
         ),
-        distance: Scalar {
-            si_value: 0.02,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        distance: Length(
+            0.02,
+        ),
     },
 )"#,
         SweepKind::SweepGuided => r#"Ok(
@@ -1395,53 +1307,9 @@ fn sweep_golden(k: SweepKind) -> &'static str {
         path: GeometryHandleId(
             60,
         ),
-        radius: Scalar {
-            si_value: 0.005,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        radius: Length(
+            0.005,
+        ),
     },
 )"#,
         SweepKind::ExtrudeInfinite => r#"Ok(

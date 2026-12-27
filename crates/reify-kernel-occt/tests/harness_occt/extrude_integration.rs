@@ -1,10 +1,11 @@
 //! Integration tests for the extrude operation via the public OcctKernel API.
 //!
-//! These tests exercise GeometryOp::Extrude through OcctKernel::execute(),
-//! testing error-path validation (zero/NaN/Infinity distance).
+//! Error-path validation of the extrude distance: zero through
+//! `OcctKernel::execute`, and NaN and infinity through `extrude_with_history`,
+//! whose `f64` can hold what the op's `Length` cannot.
 
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp};
 use reify_test_support::quantities::metres;
 
 /// Helper: create a kernel with a Box profile to use as an extrude target.
@@ -45,10 +46,7 @@ fn extrude_zero_distance_returns_error() {
 fn extrude_non_finite_distance_returns_error_nan() {
     let (mut kernel, profile_id) = kernel_with_box_profile();
 
-    let result = kernel.execute(&GeometryOp::Extrude {
-        profile: profile_id,
-        distance: Value::Real(f64::NAN),
-    });
+    let result = kernel.extrude_with_history(profile_id, f64::NAN);
 
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -66,10 +64,7 @@ fn extrude_non_finite_distance_returns_error_nan() {
 fn extrude_non_finite_distance_returns_error_infinity() {
     let (mut kernel, profile_id) = kernel_with_box_profile();
 
-    let result = kernel.execute(&GeometryOp::Extrude {
-        profile: profile_id,
-        distance: Value::Real(f64::INFINITY),
-    });
+    let result = kernel.extrude_with_history(profile_id, f64::INFINITY);
 
     match result {
         Err(GeometryError::OperationFailed(msg)) => {

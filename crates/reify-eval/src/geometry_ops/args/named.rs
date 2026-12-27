@@ -424,14 +424,13 @@ pub(in crate::geometry_ops) fn optional_length_value(
 /// This is the **R7 raw-Value chokepoint**: the named-arg route to a
 /// length-semantic `reify_ir::GeometryOp` field that is still a `Value`. The
 /// fields read through it are the pattern spacings
-/// (`LinearPattern`/`LinearPattern2D`) and the sweep magnitudes
-/// (`Extrude`/`ExtrudeSymmetric` distance, `Pipe` radius). The profile
+/// (`LinearPattern`/`LinearPattern2D`). The profile
 /// dimensions (`Rectangle`, `Circle`, `Ellipse`) are `Value` fields too, but
 /// they do not pass through here: compile/profile.rs reads them through
 /// [`required_length_args`] and wraps them with `Value::length` itself, after
 /// its sign check.
 ///
-/// The primitive and modify families are not produced here. Their fields are
+/// The primitive, modify and sweep families are not produced here. Their fields are
 /// [`Length`]s, read by [`required_length_arg`], [`required_lengths`] and
 /// [`required_length_point3`], and the kernels read `.metres()`.
 ///

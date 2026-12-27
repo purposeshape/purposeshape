@@ -3,16 +3,15 @@
 //! `OcctKernel::execute_with_history` and the family's typed `*_with_history`
 //! primitive. Valid ones draw equal records from both of `OcctKernelHandle`'s
 //! kernel-thread routes: its typed wrappers, which carry the bare `f64` they
-//! were given, and `execute_with_history`, which decodes the op's `Value`
-//! fields. The contract is equality across entry points, not any particular
-//! wording or record content.
+//! were given, and `execute_with_history`, which reads the op's typed fields.
+//! The contract is equality across entry points, not any particular wording or
+//! record content.
 //!
 //! Validation precedes any handle lookup on every path, so unissued handles
 //! stand in for real geometry in the rejection cases.
 
 use reify_ir::{
     AttributeHistory, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery,
-    Value,
 };
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle};
 use reify_test_support::quantities::metres;
@@ -36,16 +35,14 @@ fn message(case: &str, entry: &str, result: Result<GeometryHandle, GeometryError
 fn cases() -> Vec<(String, GeometryOp, Primitive)> {
     let mut cases: Vec<(String, GeometryOp, Primitive)> = Vec::new();
 
-    for distance in [f64::NAN, f64::INFINITY, 0.0] {
-        cases.push((
-            format!("extrude distance {distance}"),
-            GeometryOp::Extrude {
-                profile: PROFILE,
-                distance: Value::length(distance),
-            },
-            Box::new(move |k| k.extrude_with_history(PROFILE, distance).map(|r| r.0)),
-        ));
-    }
+    cases.push((
+        "extrude distance 0".into(),
+        GeometryOp::Extrude {
+            profile: PROFILE,
+            distance: metres(0.0),
+        },
+        Box::new(|k| k.extrude_with_history(PROFILE, 0.0).map(|r| r.0)),
+    ));
 
     let unit_y = [0.0, 1.0, 0.0];
     let quarter = std::f64::consts::FRAC_PI_2;

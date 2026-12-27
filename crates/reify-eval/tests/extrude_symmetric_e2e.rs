@@ -70,9 +70,7 @@ fn extrude_symmetric_through_full_eval_pipeline() {
                 "ExtrudeSymmetric profile should be handle from op 0 ({:?}), got {:?}",
                 profile_handle, profile
             );
-            let dist_si = distance
-                .as_f64()
-                .expect("distance should be a numeric value");
+            let dist_si = distance.metres();
             assert!(
                 (dist_si - 0.01).abs() < 1e-9,
                 "ExtrudeSymmetric distance should be 0.01 m (10 mm SI), got {}",
@@ -391,7 +389,7 @@ fn extrude_symmetric_distance_negative_above_threshold_accepted() {
     let extsym = ops
         .iter()
         .find_map(|o| match &o.op {
-            GeometryOp::ExtrudeSymmetric { distance, .. } => Some(distance.clone()),
+            GeometryOp::ExtrudeSymmetric { distance, .. } => Some(*distance),
             _ => None,
         })
         .unwrap_or_else(|| {
@@ -401,7 +399,7 @@ fn extrude_symmetric_distance_negative_above_threshold_accepted() {
                 ops.iter().map(|o| &o.op).collect::<Vec<_>>()
             )
         });
-    let dist_si = extsym.as_f64().expect("distance should be a numeric value");
+    let dist_si = extsym.metres();
     assert!(
         (dist_si - (-0.01)).abs() < 1e-9,
         "ExtrudeSymmetric distance should preserve negative sign (-0.01 m), got {}",

@@ -536,7 +536,7 @@ fn mock_execute_extrude_records_op() {
     match &kernel.operations()[1].op {
         GeometryOp::Extrude { profile, distance } => {
             assert_eq!(*profile, GeometryHandleId(1));
-            assert_eq!(*distance, Value::length(0.05));
+            assert_eq!(*distance, metres(0.05));
         }
         other => panic!("expected Extrude, got {:?}", other),
     }

@@ -42,11 +42,11 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// boundary. Neither subsumes the other, so this one keeps working if the
 /// first is bypassed or has a hole.
 ///
-/// `OcctKernel::execute` has 12 `Value` extraction sites, split 12 = 11 + 1:
-/// the 11 LENGTH-semantic ones (the pattern spacings, the sweep magnitudes and
-/// the profile dimensions) come here, while `CircularPattern.angle` (ANGLE —
-/// PRD 3's surface) stays on the context-free [`extract_f64`]. The primitive
-/// and modify families' fields are typed `Length` or `Angle`, and `HalfSpace`'s
+/// `OcctKernel::execute` has 9 `Value` extraction sites, split 9 = 8 + 1:
+/// the 8 LENGTH-semantic ones (the pattern spacings and the profile
+/// dimensions) come here, while `CircularPattern.angle` (ANGLE — PRD 3's
+/// surface) stays on the context-free [`extract_f64`]. The primitive, modify
+/// and sweep families' fields are typed `Length` or `Angle`, and `HalfSpace`'s
 /// normal components are plain `f64`, so none of them is extracted.
 ///
 /// The warn is emitted HERE rather than from `reify-ir` because the house
