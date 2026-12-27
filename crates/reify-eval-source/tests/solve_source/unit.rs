@@ -7,10 +7,13 @@
 
 use std::path::Path;
 
-use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, Diagnostic, DiagnosticCode, PathElement, PathKey,
+    PathStep, Severity,
+};
 use reify_eval_source::{
-    ArgumentScope, CollectionMember, Member, MemberTable, PathArgument, SourceOutput,
-    UnlistedUnknown,
+    ArgumentScope, BranchCondition, ClaimHops, CollectionMember, HopGuard, Member, MemberTable,
+    PathArgument, Source, SourceOutput,
 };
 
 use crate::common::{accepted, entry_definition, name};
@@ -142,7 +145,7 @@ fn a_guarded_path_argument_keeps_its_guard_numbered_among_the_braces_guards() {
 }
 
 #[test]
-fn an_auto_written_by_path_compiles_and_is_an_unknown_the_writer_cannot_list() {
+fn an_auto_written_by_path_compiles_and_is_an_unknown_of_its_writer() {
     let output = accepted(Path::new("claim_by_path_surface.ri"), FIXTURE);
     assert_no_error(&output);
     let top = table(&output, "Top");
@@ -162,14 +165,161 @@ fn an_auto_written_by_path_compiles_and_is_an_unknown_the_writer_cannot_list() {
     );
     assert_eq!(path.argument.text.as_deref(), Some("leaf.t = auto"));
     assert!(
-        top.reads()
-            .unlisted
-            .contains(&UnlistedUnknown::PathArgument {
-                through: vec![name("m"), name("leaf")],
-                parameter: name("t"),
-            }),
-        "the writer cannot list the unknown: {:#?}",
+        top.reads().unlisted.is_empty(),
+        "the writer lists the claim: nothing is unlisted: {:#?}",
         top.reads().unlisted
+    );
+}
+
+/// The site of a claim written on the sub `anchor`, or on its keyed entry
+/// `key`, by the path `hops` then `parameter`: `auto[m.leaf.t]`.
+fn claim_site(anchor: &str, key: Option<&str>, hops: &[&str], parameter: &str) -> AutoSite {
+    let anchor = AutoAnchor::Member {
+        name: name(anchor),
+        key: key.map(|key| PathKey::new(key)),
+    };
+    let segments = hops
+        .iter()
+        .chain([&parameter])
+        .map(|hop| AutoSiteSegment::Argument(name(hop)))
+        .collect();
+    AutoSite::new(anchor, segments).expect("a path then its parameter is a whole site")
+}
+
+/// The claim record `definition`'s table keeps for `site`.
+fn claim<'o>(output: &'o SourceOutput, definition: &str, site: &AutoSite) -> &'o ClaimHops {
+    let affects = table(output, definition).affects();
+    affects
+        .claims
+        .iter()
+        .find(|claim| &claim.site == site)
+        .unwrap_or_else(|| panic!("`{definition}` records no claim {site:?}: {:#?}", affects.claims))
+}
+
+const CLAIMS: &str = "structure def Leaf { param t : Length = auto   constraint t >= 3mm   \
+                      constraint t <= 9mm   pub let mass = t * 2 }\n\
+                      structure def Mid { sub leaf : Leaf }\n\
+                      structure def Top { sub m : Mid { leaf.t = auto }   minimize \
+                      self.m.leaf.mass }\n\
+                      structure def TopK { sub xs : Keyed<Mid> { \"k\" => { leaf.t = auto } } }\n\
+                      structure def MidG { param has_leaf : Bool = true   sub leaf : Leaf where \
+                      has_leaf }\n\
+                      structure def TopG1 { sub m : MidG { leaf.t = auto } }\n\
+                      structure def MidE { param narrow : Bool = true   where narrow { param x : \
+                      Length = 1mm } else { sub leaf : Leaf } }\n\
+                      structure def TopE { sub m : MidE { leaf.t = auto } }\n\
+                      structure def MidTwice { param wide : Bool = true   where wide { sub leaf \
+                      : Leaf } else { sub leaf : Leaf } }\n\
+                      structure def TopTwice { sub m : MidTwice { leaf.t = auto } }\n\
+                      structure def TopD { sub m : Mid { leaf.t = auto } }\n\
+                      structure def Root { sub top : TopD { m.leaf.t = auto } }\n";
+
+/// An `auto` written by path is a source of its writer's table at its
+/// site, the sub (or keyed entry) the braces are written on, then one
+/// argument segment per hop, then the parameter (leaf ψ₄ #12087); it is no
+/// unlisted unknown.
+#[test]
+fn an_auto_written_by_path_is_a_source_of_its_writer_at_its_site() {
+    let output = accepted(Path::new("claims.ri"), CLAIMS);
+    assert_no_error(&output);
+    for (definition, site) in [
+        ("Top", claim_site("m", None, &["leaf"], "t")),
+        ("TopK", claim_site("xs", Some("k"), &["leaf"], "t")),
+        ("Root", claim_site("top", None, &["m", "leaf"], "t")),
+    ] {
+        let top = table(&output, definition);
+        assert!(
+            top.reads().unlisted.is_empty(),
+            "`{definition}` lists its claim: {:#?}",
+            top.reads().unlisted
+        );
+        let sources: Vec<&Source> = top.affects().sources.iter().map(|held| &held.source).collect();
+        assert!(
+            sources.contains(&&Source::Auto(site.clone())),
+            "`{definition}` holds its claim {site:?} as a source: {sources:#?}"
+        );
+    }
+}
+
+fn tests_of(declaration: &[HopGuard]) -> Vec<(u64, BranchCondition)> {
+    declaration
+        .iter()
+        .map(|test| (test.index, test.condition.clone()))
+        .collect()
+}
+
+/// The second output records, per claim, each hop the path passes through:
+/// the instance declaring it, below the claimer, and each declaration of
+/// its name there with the guard tests it is under, the enclosing groups'
+/// outermost first, then its own guard holding.
+#[test]
+fn a_claim_records_the_guard_tests_of_each_hop() {
+    let output = accepted(Path::new("claims.ri"), CLAIMS);
+    let guarded = claim(&output, "TopG1", &claim_site("m", None, &["leaf"], "t"));
+    assert_eq!(guarded.hops.len(), 1, "{guarded:#?}");
+    let hop = &guarded.hops[0];
+    assert_eq!(hop.name, name("leaf"));
+    assert_eq!(hop.steps, [PathStep::Member(name("m"))]);
+    assert_eq!(hop.declarations.len(), 1, "{hop:#?}");
+    assert_eq!(
+        tests_of(&hop.declarations[0]),
+        [(0, BranchCondition::GuardTrue)]
+    );
+
+    let plain = claim(&output, "Top", &claim_site("m", None, &["leaf"], "t"));
+    assert_eq!(plain.hops.len(), 1, "{plain:#?}");
+    assert_eq!(plain.hops[0].declarations.len(), 1, "{plain:#?}");
+    assert!(
+        plain.hops[0].declarations[0].is_empty(),
+        "an unguarded hop is under no test: {plain:#?}"
+    );
+
+    let keyed = claim(&output, "TopK", &claim_site("xs", Some("k"), &["leaf"], "t"));
+    assert_eq!(
+        keyed.hops[0].steps,
+        [
+            PathStep::Member(name("xs")),
+            PathStep::Element(PathElement::Key(PathKey::new("k"))),
+        ]
+    );
+
+    let in_else = claim(&output, "TopE", &claim_site("m", None, &["leaf"], "t"));
+    assert_eq!(
+        tests_of(&in_else.hops[0].declarations[0]),
+        [(0, BranchCondition::GuardFalse)],
+        "a hop declared in a where block's else branch is under its guard false"
+    );
+
+    let twice = claim(&output, "TopTwice", &claim_site("m", None, &["leaf"], "t"));
+    let declared: Vec<_> = twice.hops[0]
+        .declarations
+        .iter()
+        .map(|declaration| tests_of(declaration))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            vec![(0, BranchCondition::GuardTrue)],
+            vec![(0, BranchCondition::GuardFalse)],
+        ],
+        "a hop declared in both arms is recorded twice"
+    );
+
+    let deep = claim(&output, "Root", &claim_site("top", None, &["m", "leaf"], "t"));
+    let hops: Vec<(&str, &[PathStep])> = deep
+        .hops
+        .iter()
+        .map(|hop| (hop.name.as_str(), hop.steps.as_slice()))
+        .collect();
+    assert_eq!(
+        hops,
+        [
+            ("m", &[PathStep::Member(name("top"))][..]),
+            (
+                "leaf",
+                &[PathStep::Member(name("top")), PathStep::Member(name("m"))][..]
+            ),
+        ]
     );
 }
 
