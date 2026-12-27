@@ -293,9 +293,9 @@ C1-invariant `engine_constraints.rs:42-125`; neutral-scope defaults `functions.r
 6. **Zone-constructor ergonomics** (callout-struct-aware sugar once struct-arg lowering into
    geometry fns is verified substrate): revisit after θ.
 7. **Typed `DatumRef`** (recorded by ι): `datum_refs` stays the `Type::Geometry` alias. A
-   lattice datum (Axis / Plane / Point3 / Frame / Direction) passes because a Geometry ctor
-   field accepts any argument (known limitation #8101), and ι pins that acceptance per callout
-   family so a future Geometry value floor cannot silently reject it. Projections read off
-   `callout.datum_refs` are limited to the Geometry-receiver arm (`.axis`/`.plane`/`.point`/
-   `.dir`); read `.normal`/`.origin` off the let-bound datum. Typing `DatumRef` as the datum
-   lattice is follow-up scope, owned by #11653.
+   lattice datum (Axis / Plane / Point3 / Frame / Direction) passes because the Geometry value
+   floor (introduced by #8101) leaves datum types unjudged while `DatumRef` aliases `Geometry`,
+   and ι pins that acceptance per callout family so the floor cannot silently reject it.
+   Projections read off `callout.datum_refs` are limited to the Geometry-receiver arm
+   (`.axis`/`.plane`/`.point`/`.dir`); read `.normal`/`.origin` off the let-bound datum. Typing
+   `DatumRef` as the datum lattice is follow-up scope, owned by #11653.

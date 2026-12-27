@@ -1310,6 +1310,9 @@ structure def Fixture {
 | structure `S` | another structure, or a primitive | illegal |
 | `String` / `Int` / `Bool` | any type not compatible with it | illegal |
 | `Direction` / `Axis` / `Plane` / `Frame` | any other type, a `Vector3` and another datum type included | illegal: only the same datum type is accepted; a `Vector3` at a `Direction` field is written `dir(x, y, z)` |
+| `Geometry` | a geometry value: a geometry constructor or operation call such as `box(...)` or `translate(...)`, or a name of type `Geometry` / `Solid` | legal |
+| `Geometry` | a constant number (`42`, `-4.5`), or a value of another type: a `String`, a `Bool`, a quantity, an enum, a structure, a selector, a vector | illegal |
+| `Geometry` | any other `Real`-typed expression, such as an inline `if` over geometry calls; or a datum (`Axis`, `Plane`, `Frame`, `Direction`, `Point3`) | not checked (see Known limitations) |
 | any field | an argument whose type is unknown at compile time: the result of an earlier error, an unresolved generic `T`, a geometry value, or a trait-typed value | **skipped**, never rejected. The collection-shape check still applies: such a value at a `List`/`Set`/`Map` field is illegal |
 
 The table governs constructor arguments and parameter defaults only. A `let` annotation does not compare an enum's generic arguments: `let b : Result<Force, String> = a`, with `a` a `Result<Length, String>`, is accepted.
@@ -1347,7 +1350,8 @@ structure def Assembly {
 
 - **Known limitation (#7956).** A single selector given to a `List<Geometry>` field is rejected at construction sites, though the same argument to a `fn` parameter is accepted. At a `fn` parameter the selector resolves to the geometry it selects wherever the call is evaluated against realized geometry (§3.3.3); with no realization the parameter holds the selector itself.
 - **Known limitation (#7958).** These field types are not yet checked and accept any argument: `Transform3`, `Orientation`, `Complex`, `Range`, `BoundingBox`, function types, and generic structure types.
-- **Known limitation (#8101).** A `Geometry`-typed field accepts any argument, though a `Geometry` parameter default is checked.
+- **Known limitation (#8898).** At a `Geometry` field, a `Real`-typed argument is checked only when it is a constant number, because geometry constructor calls are typed `Real` at compile time. A `Real` parameter is therefore accepted.
+- **Known limitation (#11653).** A datum given to a `Geometry` field is accepted, because `DatumRef`, whose fields must accept datums, is an alias of `Geometry`.
 - **Known limitation (#11326).** A lambda's unannotated parameter is typed `Real` whatever field it fills, so at a `Field<D, C>` field a field value or lambda whose domain is `Real` is not checked.
 - **Known limitation (#11369).** At a `Matrix` or `Tensor` field, `matrix(…)` records only its column count, so a `matrix(…)` argument's row count is not checked: a 2×3 `matrix(…)` at `Matrix<3, 3, Q>` is accepted. Nor is its orientation: a 2×3 `matrix(…)` at `Matrix<3, 2, Q>` is accepted. Nor is rank: a vector or a rank-1 tensor is accepted at a `Matrix` field, and a matrix at a `Tensor` field of another rank, when the quantity matches.
 - **Known limitation (#11341).** At a `Field<D, C>` field, a lambda with no parameters or with more than one is not checked. Nor is a domain or codomain that is a trait type or an `Option`, or a `List`, `Set` or `Map` given the same kind of collection: a field value of type `Field<Point3<Length>, List<Mass>>` at `Field<Point3<Length>, List<Length>>` is accepted.
