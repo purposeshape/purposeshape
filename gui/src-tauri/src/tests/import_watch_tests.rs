@@ -12,16 +12,18 @@ use reify_core::DiagnosticInfo;
 use reify_test_support::MockGeometryKernel;
 
 use crate::commands::{
+    InitialFileLoadFailureSlot, begin_initial_file_load, close_document_evaluation,
     disk_reload_edit, editor_source_edit, get_initial_state_impl, open_file_engine_impl,
     open_file_evaluation,
 };
 use crate::engine::EngineSession;
 use crate::eval_queue::EditOrder;
 use crate::tests::test_helpers::{
-    ANTI_WEDGE, ManualQueue, UNPARSEABLE_SRC, is_watch_resource_exhaustion, settled,
+    ANTI_WEDGE, ManualQueue, UNPARSEABLE_SRC, Watch, WatchLog, is_watch_resource_exhaustion,
+    settled,
 };
 use crate::types::ValueData;
-use crate::watcher::{FileEvent, FileWatcher, repoint_watcher};
+use crate::watcher::{FileEvent, FileWatcher, WatchedFiles, repoint_watcher};
 
 const MAIN: &str =
     "import helper\nstructure Top { sub h = Helper()\nparam top_size: Length = 10mm }\n";
@@ -36,12 +38,13 @@ const HELPER_X: &str = "Helper.x";
 const TOP_SIZE: &str = "Top.top_size";
 
 /// A design's files in a canonical directory of their own, an engine to open it
-/// in, and the queue its requests run on.
+/// in, the queue its requests run on, and what they told the file watcher.
 struct Design {
     _dir: tempfile::TempDir,
     root: PathBuf,
     engine: Arc<Mutex<EngineSession>>,
     rig: ManualQueue,
+    watch: WatchLog,
 }
 
 impl Design {
@@ -57,6 +60,7 @@ impl Design {
                 Some(Box::new(MockGeometryKernel::new())),
             ))),
             rig: ManualQueue::new(),
+            watch: WatchLog::default(),
         };
         for (file, text) in files {
             design.write(file, text);
@@ -84,10 +88,11 @@ impl Design {
 
     /// Run the watcher's reload of `file` and give its reply.
     fn reload(&self, file: &str) -> Result<(), String> {
-        let ticket = self
-            .rig
-            .queue
-            .submit(disk_reload_edit(Arc::clone(&self.engine), self.path(file)));
+        let ticket = self.rig.queue.submit(disk_reload_edit(
+            Arc::clone(&self.engine),
+            self.path(file),
+            self.watch.follow(),
+        ));
         self.rig.executor.run_pending();
         settled(ticket)
     }
@@ -100,9 +105,29 @@ impl Design {
             self.path("main.ri").to_string_lossy().into_owned(),
             text.to_owned(),
             EditOrder { epoch: 1, seq: 1 },
+            self.watch.follow(),
         ));
         self.rig.executor.run_pending();
         settled(ticket)
+    }
+
+    /// The design's files with these `imports`, as the file watcher is handed
+    /// them.
+    fn files(&self, imports: &[&str]) -> WatchedFiles {
+        WatchedFiles {
+            entry: self.path("main.ri"),
+            imports: imports.iter().map(|file| self.path(file)).collect(),
+        }
+    }
+
+    /// Assert that the last thing the file watcher was told is to follow
+    /// `main.ri` and `imports`.
+    #[track_caller]
+    fn assert_followed(&self, imports: &[&str]) {
+        assert_eq!(
+            self.watch.told().last(),
+            Some(&Watch::Followed(self.files(imports)))
+        );
     }
 
     /// The newest published value of `cell`, as `(value, unit)`.
@@ -312,4 +337,133 @@ fn opening_a_design_watches_the_modules_it_imports() {
             .any(|event| event == changed);
         assert!(arrived, "no change to {file} was delivered");
     }
+}
+
+// ── Which files the watch is handed ──
+
+#[test]
+fn an_edit_that_changes_the_imports_changes_what_is_followed() {
+    let design = Design::opened(&[
+        ("main.ri", MAIN),
+        ("helper.ri", HELPER),
+        ("parts/bolt.ri", BOLT),
+    ]);
+
+    assert_eq!(design.sync_main(MAIN_WITH_BOLT), Ok(()));
+    design.assert_followed(&["helper.ri", "parts/bolt.ri"]);
+
+    assert_eq!(design.sync_main(MAIN), Ok(()));
+    design.assert_followed(&["helper.ri"]);
+}
+
+#[test]
+fn a_disk_reload_that_changes_the_imports_changes_what_is_followed() {
+    let design = Design::opened(&[
+        ("main.ri", MAIN),
+        ("helper.ri", HELPER),
+        ("parts/bolt.ri", BOLT),
+    ]);
+
+    design.write("main.ri", MAIN_WITH_BOLT);
+    assert_eq!(design.reload("main.ri"), Ok(()));
+    design.assert_followed(&["helper.ri", "parts/bolt.ri"]);
+
+    design.write("helper.ri", &format!("import parts.bolt\n{HELPER_99}"));
+    design.write("main.ri", MAIN);
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+    assert_eq!(design.reload("main.ri"), Ok(()));
+    design.assert_followed(&["helper.ri", "parts/bolt.ri"]);
+}
+
+#[test]
+fn an_entry_that_starts_importing_a_broken_file_is_followed_together_with_it() {
+    let design = Design::opened(&[
+        ("main.ri", MAIN),
+        ("helper.ri", HELPER),
+        ("broken.ri", UNPARSEABLE_SRC),
+    ]);
+
+    assert_eq!(design.sync_main(&format!("import broken\n{MAIN}")), Ok(()));
+
+    assert!(design.is_stale());
+    design.assert_followed(&["helper.ri", "broken.ri"]);
+}
+
+/// The import a user writes before the file it names.
+#[test]
+fn an_import_of_a_file_that_does_not_exist_yet_is_followed_until_it_does() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+
+    design.write("main.ri", &format!("import later\n{MAIN}"));
+    assert_eq!(design.reload("main.ri"), Ok(()));
+    assert!(design.is_stale());
+    design.assert_followed(&["helper.ri", "later.ri", "later/mod.ri"]);
+
+    design.write("later.ri", BOLT);
+    assert_eq!(design.reload("later.ri"), Ok(()));
+    design.assert_healthy();
+    design.assert_followed(&["later.ri", "helper.ri"]);
+}
+
+#[test]
+fn a_design_opened_while_its_import_is_broken_is_followed_together_with_it() {
+    let design = Design::on_disk(&[("main.ri", MAIN), ("helper.ri", UNPARSEABLE_SRC)]);
+
+    let open = design.rig.queue.submit(open_file_evaluation(
+        Arc::clone(&design.engine),
+        design.path("main.ri").to_string_lossy().into_owned(),
+        design.watch.follow(),
+    ));
+    design.rig.executor.run_pending();
+
+    settled(open).expect("a rejected source still opens");
+    design.assert_followed(&["helper.ri"]);
+}
+
+/// The load follows its files inside its own job, so a close queued behind it
+/// is the last thing the file watcher hears of.
+#[test]
+fn a_close_queued_behind_the_launch_file_stops_the_watch_the_load_started() {
+    let design = Design::on_disk(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+
+    let (_, load) = begin_initial_file_load(
+        &design.rig.queue,
+        Arc::clone(&design.engine),
+        Arc::new(InitialFileLoadFailureSlot::default()),
+        design.path("main.ri").to_str().expect("a UTF-8 path"),
+        design.watch.follow(),
+    )
+    .expect("main.ri is a .ri file");
+    let close = design.rig.queue.submit(close_document_evaluation(
+        Arc::clone(&design.engine),
+        design.watch.stop(),
+    ));
+    design.rig.executor.run_pending();
+
+    settled(load).expect("the load should succeed");
+    settled(close).expect("the close should succeed");
+    assert_eq!(
+        design.watch.told(),
+        [
+            Watch::Followed(design.files(&["helper.ri"])),
+            Watch::Stopped
+        ]
+    );
+}
+
+#[test]
+fn a_disk_reload_queued_behind_a_close_follows_nothing() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+    let close = design.rig.queue.submit(close_document_evaluation(
+        Arc::clone(&design.engine),
+        design.watch.stop(),
+    ));
+
+    design.write("helper.ri", HELPER_99);
+    design
+        .reload("helper.ri")
+        .expect_err("a reload with no document open is refused");
+
+    settled(close).expect("the close should succeed");
+    assert_eq!(design.watch.told(), [Watch::Stopped]);
 }

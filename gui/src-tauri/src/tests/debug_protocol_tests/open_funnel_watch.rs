@@ -7,16 +7,8 @@
 
 use super::*;
 
-use crate::tests::test_helpers::is_watch_resource_exhaustion;
-use crate::watcher::{FileWatcher, WatchedFiles, repoint_watcher};
-
-/// The files of an import-free design whose entry is `entry`.
-fn entry_only(entry: &std::path::Path) -> WatchedFiles {
-    WatchedFiles {
-        entry: entry.to_path_buf(),
-        imports: Vec::new(),
-    }
-}
+use crate::tests::test_helpers::{entry_only, is_watch_resource_exhaustion};
+use crate::watcher::{FileWatcher, repoint_watcher};
 
 /// An engine launched on `a.ri`, with a watcher slot pointed at it the way the
 /// launch's own `watch_file` points it, and `b.ri` written in another directory.

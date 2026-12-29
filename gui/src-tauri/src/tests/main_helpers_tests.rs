@@ -134,8 +134,14 @@ fn begin_initial_file_load_submits_nothing_for_an_argv_that_is_not_a_ri_file() {
 
     for argv in ["", "model.step"] {
         assert!(
-            begin_initial_file_load(&rig.queue, fresh_engine(), fresh_failure_slot(), argv)
-                .is_none(),
+            begin_initial_file_load(
+                &rig.queue,
+                fresh_engine(),
+                fresh_failure_slot(),
+                argv,
+                |_| {}
+            )
+            .is_none(),
             "argv {argv:?} must not start a load"
         );
     }
@@ -162,6 +168,7 @@ fn begin_initial_file_load_is_served_before_a_later_initial_state_request() {
         std::sync::Arc::clone(&engine),
         fresh_failure_slot(),
         file.to_str().unwrap(),
+        |_| {},
     )
     .expect("a .ri argv must start a load");
     let first_state = rig.queue.submit(initial_state_evaluation(engine));
@@ -198,9 +205,14 @@ fn begin_initial_file_load_of_a_missing_file_fails_its_ticket_and_leaves_the_que
     let missing = missing.to_str().unwrap();
     let rig = ManualQueue::new();
 
-    let (_, load) =
-        begin_initial_file_load(&rig.queue, fresh_engine(), fresh_failure_slot(), missing)
-            .expect("a missing .ri argv must still start a load, to report why it failed");
+    let (_, load) = begin_initial_file_load(
+        &rig.queue,
+        fresh_engine(),
+        fresh_failure_slot(),
+        missing,
+        |_| {},
+    )
+    .expect("a missing .ri argv must still start a load, to report why it failed");
     rig.executor.run_pending();
 
     let error = settled(load).expect_err("loading a missing file must fail");
@@ -231,6 +243,7 @@ fn begin_initial_file_load_failure_is_recorded_before_the_next_queued_request_ru
         fresh_engine(),
         Arc::clone(&failure_slot),
         missing.to_str().unwrap(),
+        |_| {},
     )
     .expect("a missing .ri argv must still start a load");
     let observed = rig.queue.submit(EvalRequest::engine_call({

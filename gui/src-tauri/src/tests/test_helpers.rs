@@ -796,6 +796,50 @@ pub(crate) fn is_watch_resource_exhaustion(error: &str) -> bool {
         || error.contains("No space left on device")
 }
 
+// ── What the file watcher is told, shared by the command, watcher and debug tests ──
+
+/// The files of an import-free design whose entry is `entry`.
+pub(crate) fn entry_only(entry: &std::path::Path) -> crate::watcher::WatchedFiles {
+    crate::watcher::WatchedFiles {
+        entry: entry.to_path_buf(),
+        imports: Vec::new(),
+    }
+}
+
+/// One thing a queued request told the file watcher.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Watch {
+    Followed(crate::watcher::WatchedFiles),
+    Stopped,
+}
+
+/// Stands in for the file watcher: records what queued requests tell it, in
+/// order.
+#[derive(Clone, Default)]
+pub(crate) struct WatchLog(std::sync::Arc<Mutex<Vec<Watch>>>);
+
+impl WatchLog {
+    pub(crate) fn told(&self) -> Vec<Watch> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// The `follow` of a request that opens or reloads a design.
+    pub(crate) fn follow(&self) -> impl FnOnce(&crate::watcher::WatchedFiles) + Send + 'static {
+        let log = self.clone();
+        move |files| log.push(Watch::Followed(files.clone()))
+    }
+
+    /// The `stop` of a close.
+    pub(crate) fn stop(&self) -> impl FnOnce() + Send + 'static {
+        let log = self.clone();
+        move || log.push(Watch::Stopped)
+    }
+
+    fn push(&self, told: Watch) {
+        self.0.lock().unwrap().push(told);
+    }
+}
+
 // ── Unparseable source, shared by the commands and engine tests ──────────────
 
 /// A source that fails to parse.

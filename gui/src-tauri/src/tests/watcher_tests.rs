@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind};
 use notify::{Event, EventKind};
 
-use crate::tests::test_helpers::is_watch_resource_exhaustion;
+use crate::tests::test_helpers::{entry_only, is_watch_resource_exhaustion};
 use crate::watcher::{
     ChangeKind, Clock, Debouncer, EventSink, EventSource, FileEvent, FileWatcher, WatchedFiles,
     repoint_watcher, reported_path,
@@ -172,9 +172,9 @@ fn wait_until_with_retry(
 }
 
 /// `entry` and `imports` as the files of one design.
-fn design_files(entry: impl Into<PathBuf>, imports: &[&str]) -> WatchedFiles {
+fn design_files(entry: &str, imports: &[&str]) -> WatchedFiles {
     WatchedFiles {
-        entry: entry.into(),
+        entry: PathBuf::from(entry),
         imports: imports.iter().map(PathBuf::from).collect(),
     }
 }
@@ -1233,7 +1233,7 @@ fn watcher_ignores_non_ri_file_changes() {
 fn a_change_to_a_ri_file_that_is_not_followed_is_never_delivered() {
     let clock = ManualClock::new();
     let (events, callback) = events_recorder();
-    let files = design_files("/scripted/project.ri", &[]);
+    let files = entry_only(Path::new("/scripted/project.ri"));
     let (watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
 
     sink.observe(modified("/scripted/other.ri"));
@@ -1291,7 +1291,7 @@ fn following_a_new_set_keeps_a_change_still_pending() {
 fn a_removal_is_delivered_for_a_ri_file_that_is_not_followed() {
     let clock = ManualClock::new();
     let (events, callback) = events_recorder();
-    let files = design_files("/scripted/target.ri", &[]);
+    let files = entry_only(Path::new("/scripted/target.ri"));
     let (_watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
 
     sink.observe(removed("/scripted/scratch.ri"));
@@ -1621,7 +1621,7 @@ fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
 #[test]
 fn watcher_construct_and_drop_in_a_loop_never_hangs() {
     let dir = tempfile::tempdir().unwrap();
-    let files = design_files(dir.path().join("main.ri"), &[]);
+    let files = entry_only(&dir.path().join("main.ri"));
 
     let mut constructed = 0;
     for _ in 0..20 {
@@ -1648,11 +1648,6 @@ fn written_and_canonical(dir: &std::path::Path, name: &str) -> PathBuf {
     let file = dir.join(name);
     std::fs::write(&file, "").unwrap();
     std::fs::canonicalize(&file).unwrap()
-}
-
-/// The files of an import-free design whose entry is `entry`.
-fn entry_only(entry: &Path) -> WatchedFiles {
-    design_files(entry, &[])
 }
 
 /// Re-point `slot` at `files`, reporting to `on_event`. Returns false, after a
