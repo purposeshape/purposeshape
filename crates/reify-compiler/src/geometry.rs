@@ -4466,9 +4466,8 @@ mod tests {
                 // `Vec<Expr>` chain; leak it so a drop-time overflow cannot
                 // contaminate the result on this small stack. The thread is about
                 // to exit and the process reclaims the memory regardless.
-                // Drop-time recursion is itself an unguarded surface, deferred to
-                // the follow-up filed from this task's amendment pass
-                // (fused-memory ticket `tkt_0RRPM0KWBRVFJRA82Q761N2HF9`).
+                // Drop-time recursion is itself an unguarded surface, owned by
+                // #5551.
                 std::mem::forget(nested);
                 outcome
             })
@@ -4504,9 +4503,7 @@ mod tests {
     /// Parse-time recursion (a deep source overflows the recursive-descent
     /// parser, which is why the parse below runs on its own big stack) and
     /// drop-time AST recursion are separate unguarded surfaces on this input
-    /// class, deferred to the follow-up filed from this task's amendment pass
-    /// (fused-memory ticket `tkt_0RRPM0KWBRVFJRA82Q761N2HF9`, escalation id
-    /// `agent-followup-5337-recursion-surfaces`), not fixed here.
+    /// class, owned by #5551.
     #[test]
     fn deeply_nested_geometry_source_compiles_via_public_api_on_2mb_stack() {
         use crate::recursion_guard::MAX_COMPILE_RECURSION_DEPTH;

@@ -690,9 +690,8 @@ structure S {
 /// Option<Length>` + `K(g: none)` fails identically ("expected
 /// Option<Scalar[m]>, got Option<Real>"). Task 6416 only makes `Option<Zq>`
 /// reach the check at all; before it, the def site emitted a spurious `unknown
-/// type 'Option'`. Contextual typing of `none` here is filed as follow-up
-/// ticket tkt_0RTT1BWK4518B7W6XX74XSE79D — flip the expected count to 0 when it
-/// lands.
+/// type 'Option'`. Contextual typing of `none` here is #7677 — flip the
+/// expected count to 0 when it lands.
 #[test]
 fn bare_none_arg_for_option_typed_enum_param_is_rejected_today() {
     assert_arg_type_mismatches(

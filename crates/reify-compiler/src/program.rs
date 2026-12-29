@@ -56,8 +56,7 @@ pub struct CompiledProgram {
     /// import unit's module (reify-eval's `stdlib_trait_identity` harness test
     /// edits its `trait_defs`) leaves this one as compiled, and the function
     /// table (`reify_eval::DefEnv::function_table`) reads this one. Holding
-    /// one shared module for both is follow-up work (ticket
-    /// tkt_0RYF9QN54RXJJA3CV4WM1B2983).
+    /// one shared module for both is #12756.
     pub modules: BTreeMap<ModulePath, CompiledModule>,
     /// The source of every user module compiled into the program from a
     /// file, in topological order (dependencies first), the entry last. A
