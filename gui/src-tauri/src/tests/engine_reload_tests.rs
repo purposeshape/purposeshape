@@ -567,3 +567,236 @@ fn opening_an_unreadable_file_leaves_the_loaded_document() {
         "the loaded document is untouched"
     );
 }
+
+// ── The files an open design's imports come from, and its recompile when one of
+// them changes (task 13162) ──
+
+const TWO_IMPORTS_SRC: &str = "import helper\nimport parts.bolt\n\
+    structure Top { sub h = Helper()\nsub b = Bolt() }\n";
+const BOLT_ONLY_SRC: &str = "import parts.bolt\nstructure Top { sub b = Bolt() }\n";
+/// [`TWO_IMPORTS_SRC`] with an import of `broken.ri`, which fails to parse.
+const BROKEN_IMPORT_SRC: &str = "import helper\nimport parts.bolt\nimport broken\n\
+    structure Top { sub h = Helper()\nsub b = Bolt() }\n";
+const HELPER_SRC: &str = "pub structure Helper { param x: Length = 10mm }\n";
+const HELPER_99_SRC: &str = "pub structure Helper { param x: Length = 99mm }\n";
+
+/// A project directory whose entry, `main.ri`, a session has loaded.
+struct LoadedProject {
+    dir: tempfile::TempDir,
+    session: EngineSession,
+}
+
+impl LoadedProject {
+    /// `main_src` beside `helper.ri`, `parts/bolt.ri` and an unparseable
+    /// `broken.ri`.
+    fn new(main_src: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("parts")).unwrap();
+        for (file, source) in [
+            ("main.ri", main_src),
+            ("helper.ri", HELPER_SRC),
+            (
+                "parts/bolt.ri",
+                "pub structure Bolt { param d: Length = 5mm }\n",
+            ),
+            ("broken.ri", UNPARSEABLE_SRC),
+        ] {
+            std::fs::write(dir.path().join(file), source).unwrap();
+        }
+        let mut session = mock_session();
+        session
+            .load_file(&dir.path().join("main.ri"))
+            .expect("load main.ri");
+        LoadedProject { dir, session }
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.dir.path().join(file)
+    }
+
+    fn update_main(&mut self, source: &str) -> Result<crate::types::GuiState, String> {
+        let main = self.path("main.ri");
+        self.session.update_source(main.to_str().unwrap(), source)
+    }
+
+    /// The session's import files, relative to the project directory.
+    fn import_files(&self) -> Vec<String> {
+        self.session
+            .import_files()
+            .iter()
+            .map(|file| {
+                let file = file.strip_prefix(self.dir.path()).expect("a project file");
+                file.to_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+}
+
+fn helper_x(state: &crate::types::GuiState) -> Option<&str> {
+    state
+        .values
+        .iter()
+        .find(|v| v.cell_id == "Helper.x")
+        .map(|v| v.value.as_str())
+}
+
+#[test]
+fn import_files_follow_the_accepted_source() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    assert_eq!(project.import_files(), ["helper.ri", "parts/bolt.ri"]);
+
+    project
+        .update_main(BOLT_ONLY_SRC)
+        .expect("drop the helper import");
+    assert_eq!(project.import_files(), ["parts/bolt.ri"]);
+}
+
+#[test]
+fn import_files_of_a_rejected_source_join_the_loaded_programs() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    let with_broken = ["helper.ri", "parts/bolt.ri", "broken.ri"];
+
+    project
+        .update_main(BROKEN_IMPORT_SRC)
+        .expect_err("an import that fails to parse rejects the entry");
+    assert_eq!(project.import_files(), with_broken);
+
+    project
+        .update_main(UNPARSEABLE_SRC)
+        .expect_err("the entry itself no longer parses");
+    assert_eq!(
+        project.import_files(),
+        with_broken,
+        "an unparseable entry names no imports, so it drops none already known"
+    );
+}
+
+#[test]
+fn import_files_of_a_design_opened_with_a_broken_import_are_its_own() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    let other = project.path("other.ri");
+    std::fs::write(&other, "import broken\nstructure Other {}\n").unwrap();
+
+    project
+        .session
+        .open_document_even_if_rejected(&other)
+        .expect("a rejected source still opens");
+
+    assert_eq!(project.import_files(), ["broken.ri"]);
+}
+
+/// The debug door refuses a file the engine rejects and keeps the open design,
+/// but the session records the refused file's text as a compile failure.
+#[test]
+fn a_refused_load_of_another_file_contributes_neither_its_imports_nor_its_text() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    let other = project.path("other.ri");
+    std::fs::write(&other, "import broken\nstructure Other {}\n").unwrap();
+
+    project
+        .session
+        .load_file(&other)
+        .expect_err("load_file refuses a rejected source");
+
+    assert_eq!(project.import_files(), ["helper.ri", "parts/bolt.ri"]);
+    let state = project
+        .session
+        .recompile_entry()
+        .expect("main.ri still compiles");
+    assert_eq!(helper_x(&state), Some("10"));
+}
+
+#[test]
+fn a_design_without_imports_or_a_closed_one_has_no_import_files() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+
+    project
+        .update_main("structure Top { param x: Length = 1mm }\n")
+        .expect("an import-free entry");
+    assert_eq!(project.session.import_files(), Vec::<PathBuf>::new());
+
+    project
+        .update_main(TWO_IMPORTS_SRC)
+        .expect("import them again");
+    project.session.close_document().expect("close");
+    assert_eq!(project.session.import_files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn recompiling_the_entry_brings_in_the_imports_as_they_are_on_disk() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    let edited = format!("{TWO_IMPORTS_SRC}structure Unsaved {{ param u: Length = 7mm }}\n");
+    project
+        .update_main(&edited)
+        .expect("an edit that is not on disk");
+    std::fs::write(project.path("helper.ri"), HELPER_99_SRC).unwrap();
+
+    let state = project.session.recompile_entry().expect("recompile");
+
+    assert_eq!(helper_x(&state), Some("99"));
+    assert!(
+        state.values.iter().any(|v| v.cell_id == "Unsaved.u"),
+        "the entry text is the session's, not the file's"
+    );
+}
+
+#[test]
+fn recompiling_the_entry_compiles_the_text_it_last_rejected() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    let renamed = "import helper\nstructure Top { sub a = Assist() }\n";
+    project
+        .update_main(renamed)
+        .expect_err("helper.ri declares no Assist yet");
+    std::fs::write(
+        project.path("helper.ri"),
+        "pub structure Assist { param x: Length = 10mm }\n",
+    )
+    .unwrap();
+
+    let state = project.session.recompile_entry().expect("recompile");
+
+    assert!(state.values.iter().any(|v| v.cell_id == "Assist.x"));
+    assert_eq!(state.files[0].content, renamed);
+}
+
+#[test]
+fn recompiling_the_entry_without_a_document_is_refused() {
+    mock_session()
+        .recompile_entry()
+        .expect_err("there is no entry to recompile");
+}
+
+#[test]
+fn an_import_reload_is_a_no_op_only_for_the_text_already_compiled_in() {
+    let mut project = LoadedProject::new(TWO_IMPORTS_SRC);
+    let helper = project.path("helper.ri");
+    let is_no_op = |project: &LoadedProject, file: &PathBuf, content: &str| {
+        project
+            .session
+            .import_reload_would_be_a_no_op(file, content)
+    };
+
+    assert!(is_no_op(&project, &helper, HELPER_SRC));
+    assert!(!is_no_op(&project, &helper, HELPER_99_SRC));
+    let broken = project.path("broken.ri");
+    assert!(
+        !is_no_op(&project, &broken, UNPARSEABLE_SRC),
+        "the program holds no such file"
+    );
+
+    project.session.record_reload_error("a panic".to_owned());
+    assert!(
+        !is_no_op(&project, &helper, HELPER_SRC),
+        "a recompile would clear the reload error"
+    );
+
+    project.update_main(TWO_IMPORTS_SRC).expect("recompile");
+    assert!(is_no_op(&project, &helper, HELPER_SRC));
+    project
+        .update_main(UNPARSEABLE_SRC)
+        .expect_err("a rejected entry");
+    assert!(
+        !is_no_op(&project, &helper, HELPER_SRC),
+        "a recompile would answer the rejection"
+    );
+}
