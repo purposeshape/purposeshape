@@ -458,13 +458,34 @@ impl Executor {
     }
 
     /// Takes the entry of the ready queue whose turn it is: of the highest
-    /// rank, the first to arrive. Each node whose rank changed since is
-    /// placed again first, which no counter counts.
+    /// rank, the first to arrive. The entries the walks work on are ranked
+    /// first (`rank_turns`), and each node whose rank changed since is
+    /// placed again, which no counter counts.
     fn next_ready(&mut self) -> Option<NodeKey> {
+        self.rank_turns();
         for key in self.waits.take_moved() {
             self.ready.place(key, self.waits.rank(key));
         }
         self.ready.pop()
+    }
+
+    /// Ranks the entry each walk that is not paused works on: at the
+    /// highest priority at which a live request still waits for an
+    /// inherited answer of its snapshot (Leo's ruling R4, 2026-12-14). The
+    /// one place that does: a turn is ranked as the next ready node is
+    /// taken, so no way an entry becomes the turn, or stops being it, need
+    /// say so.
+    fn rank_turns(&mut self) {
+        let requests = &self.requests;
+        let turns = if requests.any_raised_for_inherited() {
+            let current = self.confirming.current(requests);
+            current
+                .map(|key| (key, requests.priority_for_inherited(key.state.snapshot)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        self.waits.set_turns(turns);
     }
 
     /// The work of [`Core::wait`](crate::Core::wait).
@@ -695,12 +716,14 @@ impl Executor {
             let answer = Answer::Final(entry.outcome.clone());
             return self.tell(request, key, answer);
         }
-        self.requests.want(request, key, &mut self.waits);
+        let unconfirmed = self.confirming.is_unconfirmed(key, &self.indexes);
+        self.requests
+            .want(request, key, unconfirmed, &mut self.waits);
         if let Some(shown) = self.intermediates.of(key) {
             let answer = Answer::Intermediate(shown.clone());
             self.tell(request, key, answer);
         }
-        if !self.confirming.is_unconfirmed(key, &self.indexes) {
+        if !unconfirmed {
             self.ensure(key);
         }
     }

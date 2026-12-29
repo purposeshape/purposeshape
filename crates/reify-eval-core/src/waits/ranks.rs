@@ -2,6 +2,11 @@
 //! highest priority of a root that reaches it along the waits. The work
 //! ready at one time is taken in order of rank (`ready`).
 //!
+//! The roots of demand are roots here too, each at its priority; and so is
+//! the entry each walk works on (`Mark::Turn`), which is no root of demand
+//! (contract 4.4): its rank says when its work is taken, never whether a
+//! demanded path waits on it.
+//!
 //! How it is kept. For each priority above the lowest that some root is
 //! at, a level: one more `Demanded` over the same waits, whose roots are
 //! the roots at that priority or higher. A node's rank is the highest
@@ -28,7 +33,7 @@ use super::demanded::{Awaits, Demanded, Mark};
 pub(super) struct Ranks {
     /// The priority of each root that is above the lowest, for each kind
     /// of mark, by `Mark::at`.
-    roots: [BTreeMap<NodeKey, Priority>; 2],
+    roots: [BTreeMap<NodeKey, Priority>; Mark::ALL.len()],
     /// The levels, by priority.
     levels: BTreeMap<Priority, Level>,
     /// The nodes the levels now gone noted, not yet taken (`take_moved`).
@@ -154,6 +159,15 @@ impl Ranks {
         for (_, mut level) in gone {
             self.moved.extend(level.demanded.take_noted());
         }
+    }
+
+    /// Makes the nodes of `at`, each at its priority, those `mark` is on, in
+    /// place of those it was on.
+    pub fn replace(&mut self, awaits: &Awaits, mark: Mark, at: BTreeMap<NodeKey, Priority>) {
+        let were = self.roots[mark.at()].keys();
+        let mut now: BTreeMap<_, _> = were.map(|key| (*key, Priority::default())).collect();
+        now.extend(at);
+        self.set(awaits, mark, now);
     }
 
     /// The level of `priority`, made from the roots at that priority or

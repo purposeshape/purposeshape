@@ -10,6 +10,8 @@ use crate::fingerprint::{Canon, Described, Fingerprinted};
 pub struct Priority(u32);
 
 impl Priority {
+    pub(crate) const HIGHEST: Self = Self(u32::MAX);
+
     pub const fn new(priority: u32) -> Self {
         Self(priority)
     }

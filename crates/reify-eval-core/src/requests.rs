@@ -36,18 +36,32 @@ impl Request {
     }
 }
 
+/// How a live request wants a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Want {
+    /// The priority it demands the node at.
+    priority: Priority,
+    /// Whether the node was an inherited entry not yet confirmed as the
+    /// request came to want it: it waits for the confirmation of its
+    /// snapshot.
+    inherited: bool,
+}
+
 pub(crate) struct Requests {
     core: CoreId,
     on: BTreeMap<RequestId, SnapshotId>,
     /// How many live requests are on each snapshot that has one.
-    live_on: CountOn,
+    live_on: CountOn<SnapshotId>,
     /// How many live requests with a bounded budget are on each snapshot
     /// that has one.
-    bounded_on: CountOn,
+    bounded_on: CountOn<SnapshotId>,
     wants: BTreeMap<RequestId, BTreeSet<NodeKey>>,
-    /// The same relation seen from the node, each request with the priority
-    /// it demands the node at.
-    wanted_by: BTreeMap<NodeKey, BTreeMap<RequestId, Priority>>,
+    /// The same relation seen from the node, with how each request wants
+    /// it.
+    wanted_by: BTreeMap<NodeKey, BTreeMap<RequestId, Want>>,
+    /// How many wants above the lowest priority wait for an inherited
+    /// answer, on each snapshot at each priority that has one.
+    inherited_at: CountOn<(SnapshotId, Priority)>,
     /// The nodes each live request demands, answered or not, until it
     /// ends or its demand is replaced: what it keeps. Each with the
     /// priority it is demanded at.
@@ -74,6 +88,7 @@ impl Requests {
             bounded_on: CountOn::default(),
             wants: BTreeMap::new(),
             wanted_by: BTreeMap::new(),
+            inherited_at: CountOn::default(),
             demands: BTreeMap::new(),
             allowances: BTreeMap::new(),
             told_pending: BTreeMap::new(),
@@ -183,7 +198,11 @@ impl Requests {
                     self.unowe(id, *key);
                 }
                 Some(now) if now != before && self.wants[&id].contains(key) => {
-                    changed.extend(self.set_want(id, *key, Some(*now)));
+                    let want = Want {
+                        priority: *now,
+                        ..self.wanted_by[key][&id]
+                    };
+                    changed.extend(self.set_want(id, *key, Some(want)));
                 }
                 Some(_) => {}
             }
@@ -198,44 +217,58 @@ impl Requests {
 
     /// The live request `request` wants `key`, at the priority it demands
     /// it at; where no request did, `key` becomes a root of demand in
-    /// `waits`.
-    pub fn want(&mut self, request: RequestId, key: NodeKey, waits: &mut Waits) {
+    /// `waits`. `inherited` says whether `key` is an inherited entry not yet
+    /// confirmed.
+    pub fn want(
+        &mut self,
+        request: RequestId,
+        key: NodeKey,
+        inherited: bool,
+        waits: &mut Waits,
+    ) {
         let Some(demanded) = self.demands.get(&request) else {
             return;
         };
         let priority = demanded.get(&key).copied();
         let priority = priority.expect("a request wants only what it demands");
-        if let Some(changed) = self.set_want(request, key, Some(priority)) {
+        let want = Want {
+            priority,
+            inherited,
+        };
+        if let Some(changed) = self.set_want(request, key, Some(want)) {
             let loosened = waits.want(BTreeMap::from([changed]));
             debug_assert!(loosened.is_empty(), "wanting a node loosens nothing");
         }
     }
 
-    /// Makes the live request `request` want `key` at `priority`, or no
+    /// Makes the live request `request` want `key` as `want` says, or no
     /// longer where none is given, seen from either end; `key` with the
     /// highest priority a live request wants it at now, where that changed.
     fn set_want(
         &mut self,
         request: RequestId,
         key: NodeKey,
-        priority: Option<Priority>,
+        want: Option<Want>,
     ) -> Option<(NodeKey, Option<Priority>)> {
         let before = self.priority_wanted(key);
         let wanted = self.wants.entry(request).or_default();
         let wanting = self.wanted_by.entry(key).or_default();
-        match priority {
-            Some(priority) => {
+        let gone = match want {
+            Some(want) => {
                 wanted.insert(key);
-                wanting.insert(request, priority);
+                self.inherited_at.add_all(want.raising(key));
+                wanting.insert(request, want)
             }
             None => {
                 wanted.remove(&key);
-                wanting.remove(&request);
+                wanting.remove(&request)
             }
-        }
+        };
         if wanting.is_empty() {
             self.wanted_by.remove(&key);
         }
+        self.inherited_at
+            .remove_all(gone.and_then(|gone| gone.raising(key)));
         let now = self.priority_wanted(key);
         (now != before).then_some((key, now))
     }
@@ -243,7 +276,22 @@ impl Requests {
     /// The highest priority a live request wants `key` at; none where none
     /// wants it.
     fn priority_wanted(&self, key: NodeKey) -> Option<Priority> {
-        self.wanted_by.get(&key)?.values().max().copied()
+        highest(self.wanted_by.get(&key)?)
+    }
+
+    /// Whether a live request waits at a priority above the lowest for an
+    /// inherited answer.
+    pub fn any_raised_for_inherited(&self) -> bool {
+        !self.inherited_at.is_empty()
+    }
+
+    /// The highest priority at which a live request waits for an inherited
+    /// answer of `snapshot`, one not yet confirmed as the request came to
+    /// want it; the lowest where none waits for one.
+    pub fn priority_for_inherited(&self, snapshot: SnapshotId) -> Priority {
+        let last = self.inherited_at.last_up_to((snapshot, Priority::HIGHEST));
+        last.filter(|(on, _)| *on == snapshot)
+            .map_or(Priority::default(), |(_, priority)| priority)
     }
 
     /// Whether a live request is on `snapshot`.
@@ -264,10 +312,11 @@ impl Requests {
         let Some(wanting) = self.wanted_by.remove(key) else {
             return (BTreeSet::new(), Loosened::default());
         };
-        for request in wanting.keys() {
+        for (request, want) in &wanting {
             if let Some(wanted) = self.wants.get_mut(request) {
                 wanted.remove(key);
             }
+            self.inherited_at.remove_all(want.raising(*key));
         }
         let loosened = waits.want(BTreeMap::from([(*key, None)]));
         (wanting.into_keys().collect(), loosened)
@@ -325,9 +374,8 @@ impl Requests {
     /// Every node some live request wants, with the highest priority one
     /// wants it at.
     pub fn wanted_at(&self) -> impl Iterator<Item = (NodeKey, Priority)> + '_ {
-        let highest = |wanting: &BTreeMap<_, Priority>| wanting.values().max().copied();
         let wanted = self.wanted_by.iter();
-        wanted.map(move |(key, wanting)| (*key, highest(wanting).unwrap_or_default()))
+        wanted.map(|(key, wanting)| (*key, highest(wanting).unwrap_or_default()))
     }
 
     /// Each live request that still wants a node, with its snapshot and
@@ -402,28 +450,62 @@ pub(crate) struct Replaced {
     pub loosened: Loosened,
 }
 
-/// A count of live requests on each snapshot that has one.
-#[derive(Default)]
-struct CountOn(BTreeMap<SnapshotId, usize>);
+impl Want {
+    /// The snapshot of `key`, the node wanted, and the priority, where the
+    /// want waits for an inherited answer at one above the lowest.
+    fn raising(self, key: NodeKey) -> Option<(SnapshotId, Priority)> {
+        (self.priority.is_raised())
+            .then_some((key.state.snapshot, self.priority))
+    }
+}
 
-impl CountOn {
-    fn add(&mut self, snapshot: SnapshotId) {
-        *self.0.entry(snapshot).or_default() += 1;
+/// The highest priority among `wanting`.
+fn highest(wanting: &BTreeMap<RequestId, Want>) -> Option<Priority> {
+    wanting.values().map(|want| want.priority).max()
+}
+
+/// A count of live requests, or of their wants, at each place that has one.
+struct CountOn<K>(BTreeMap<K, usize>);
+
+impl<K> Default for CountOn<K> {
+    fn default() -> Self {
+        CountOn(BTreeMap::new())
+    }
+}
+
+impl<K: Copy + Ord> CountOn<K> {
+    fn add(&mut self, at: K) {
+        *self.0.entry(at).or_default() += 1;
     }
 
-    fn remove(&mut self, snapshot: SnapshotId) {
-        let count = self
-            .0
-            .get_mut(&snapshot)
-            .expect("a live request is counted on its snapshot");
+    fn add_all(&mut self, at: impl IntoIterator<Item = K>) {
+        at.into_iter().for_each(|at| self.add(at));
+    }
+
+    fn remove(&mut self, at: K) {
+        let count = self.0.get_mut(&at);
+        let count = count.expect("what is counted at a place was added there");
         *count -= 1;
         if *count == 0 {
-            self.0.remove(&snapshot);
+            self.0.remove(&at);
         }
     }
 
-    fn any(&self, snapshot: SnapshotId) -> bool {
-        self.0.contains_key(&snapshot)
+    fn remove_all(&mut self, at: impl IntoIterator<Item = K>) {
+        at.into_iter().for_each(|at| self.remove(at));
+    }
+
+    fn any(&self, at: K) -> bool {
+        self.0.contains_key(&at)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The last place that has one, in order, of those up to `at`.
+    fn last_up_to(&self, at: K) -> Option<K> {
+        self.0.range(..=at).next_back().map(|(place, _)| *place)
     }
 }
 
@@ -438,11 +520,11 @@ impl Fingerprinted for RequestId {
 }
 
 /// The live requests. The counts on each snapshot follow from where each
-/// request is and its allowance, which requests want each node, and at what
-/// priority, from what each wants and demands, the nodes each request was told pending at from the
-/// requests owed each node (its mirror keeps emptied sets, which only
-/// history decides and nothing reads), and the count of requests opened
-/// only numbers the next.
+/// request is, its allowance and how it wants each node, which nodes each
+/// request wants from the requests that want each node, the nodes each
+/// request was told pending at from the requests owed each node (its mirror
+/// keeps emptied sets, which only history decides and nothing reads), and
+/// the count of requests opened only numbers the next.
 impl Fingerprinted for Requests {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Requests {
@@ -450,8 +532,9 @@ impl Fingerprinted for Requests {
             on,
             live_on: _,
             bounded_on: _,
-            wants,
-            wanted_by: _,
+            wants: _,
+            wanted_by,
+            inherited_at: _,
             demands,
             allowances,
             told_pending: _,
@@ -459,9 +542,19 @@ impl Fingerprinted for Requests {
             opened: _,
         } = self;
         canon.item(on)?;
-        canon.item(wants)?;
+        canon.item(wanted_by)?;
         canon.item(demands)?;
         canon.item(allowances)?;
         canon.item(pending_to)
+    }
+}
+
+impl Fingerprinted for Want {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Want {
+            priority,
+            inherited,
+        } = self;
+        canon.flag(*inherited).item(priority)
     }
 }

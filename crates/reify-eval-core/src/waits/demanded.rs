@@ -57,8 +57,7 @@ use crate::snapshot::SnapshotId;
 /// holds them.
 pub(super) type Awaits = BTreeMap<NodeKey, BTreeSet<NodeKey>>;
 
-/// Why a node is a root of demand. A node is a root while any mark is on
-/// it.
+/// Why a node is a root. A node is a root while any mark is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Mark {
     /// A live request wants it.
@@ -80,10 +79,13 @@ pub(super) enum Mark {
     /// next ring-breaking, which answers the ring, with nothing dropped
     /// between.
     Restarted,
+    /// The entry a walk works on. It is a root of rank and never of demand
+    /// (contract 4.4): only the levels of `ranks` ever put it on a node.
+    Turn,
 }
 
 impl Mark {
-    pub const ALL: [Mark; 2] = [Mark::Wanted, Mark::Restarted];
+    pub const ALL: [Mark; 3] = [Mark::Wanted, Mark::Restarted, Mark::Turn];
 
     pub fn at(self) -> usize {
         self as usize
@@ -146,7 +148,7 @@ enum Support {
 /// The demanded nodes, kept as a forest of supports.
 pub(super) struct Demanded {
     /// The nodes each kind of mark is on, by `Mark::at`.
-    marked: [BTreeSet<NodeKey>; 2],
+    marked: [BTreeSet<NodeKey>; Mark::ALL.len()],
     /// Each demanded node, with what it hangs from. A node hangs from
     /// being a root exactly while a mark is on it.
     support: BTreeMap<NodeKey, Support>,
