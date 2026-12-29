@@ -32,8 +32,9 @@
 use std::collections::BTreeSet;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
+use crate::affect_forms::BelowKey;
 use crate::affect_sources::{
-    BelowKey, Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
+    Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
 };
 use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;

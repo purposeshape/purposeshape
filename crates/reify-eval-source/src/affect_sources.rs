@@ -12,6 +12,7 @@ use reify_core::{
     PathStep, Type,
 };
 
+use crate::affect_forms::BelowKey;
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
 use crate::hop_declarations::next_definitions;
@@ -19,57 +20,11 @@ use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::reference_table::Reference;
 use crate::sub_placement::At;
 use crate::table_affects::{ClaimHops, HopGuards, Source};
-use crate::table_walk::{Holder, walk, written_instances};
+use crate::table_walk::{walk, written_instances};
 use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
 pub(crate) type Sources = HashSet<Source>;
-
-/// An instance one level below that a member writes: a single sub, a keyed
-/// entry, or a typed connect's connector.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum BelowKey {
-    Written(Holder),
-    Connect(u64),
-}
-
-impl BelowKey {
-    pub(crate) fn steps(&self) -> Vec<PathStep> {
-        match self {
-            BelowKey::Written(holder) => [PathStep::Member(holder.sub.clone())]
-                .into_iter()
-                .chain(
-                    holder
-                        .key
-                        .iter()
-                        .map(|key| PathStep::Element(PathElement::Key(key.clone()))),
-                )
-                .collect(),
-            BelowKey::Connect(index) => vec![PathStep::Connect(*index)],
-        }
-    }
-
-    /// Where the unknowns written as its arguments are named (rule F).
-    fn anchor(&self) -> AutoAnchor {
-        match self {
-            BelowKey::Written(holder) => AutoAnchor::Member {
-                name: holder.sub.clone(),
-                key: holder.key.clone(),
-            },
-            BelowKey::Connect(index) => AutoAnchor::Connect(*index),
-        }
-    }
-}
-
-impl BelowKey {
-    /// The key of the single sub `sub`, which a handed path passes through.
-    pub(crate) fn sub(sub: &PathName) -> Self {
-        BelowKey::Written(Holder {
-            sub: sub.clone(),
-            key: None,
-        })
-    }
-}
 
 /// An instance a member writes, with what is written for it.
 pub(crate) struct WrittenBelow<'d> {

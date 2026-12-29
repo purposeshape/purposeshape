@@ -10,8 +10,9 @@ use reify_core::{PathName, PathStep};
 use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
+use crate::affect_forms::BelowKey;
 use crate::affect_sources::{
-    BelowKey, Sources, entry_read, ordered, own_sources, written_below, written_entries,
+    Sources, entry_read, ordered, own_sources, written_below, written_entries,
 };
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};

@@ -49,9 +49,10 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{DefinitionName, PathName, PathStep};
 use reify_ir::CompiledExpr;
 
+use crate::affect_forms::BelowKey;
 use crate::affect_sources::{
-    AutosAt, BelowKey, Sources, WrittenBelow, entry_read, numbers_holding, placement_source,
-    unknown_sources, written_below, written_entries,
+    AutosAt, Sources, WrittenBelow, entry_read, numbers_holding, placement_source, unknown_sources,
+    written_below, written_entries,
 };
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;

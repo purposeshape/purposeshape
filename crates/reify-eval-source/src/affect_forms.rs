@@ -180,6 +180,7 @@ impl<'d> Forms<'d> {
             plain: [HandedIn::default()],
         };
         forms.reached = forms.reached_from(program);
+        forms.sets = forms.each_set();
         forms
     }
 
@@ -201,6 +202,44 @@ impl<'d> Forms<'d> {
             }
             made
         })
+    }
+
+    /// [`Forms::sets`]: of the least set of `HandedIn`s that holds the empty
+    /// one and, for each reached definition handed each it holds, what each
+    /// instance it writes is handed, those that differ for the definition.
+    /// Finite, since each is made of suffixes of the paths written.
+    fn each_set(&self) -> HashMap<&'d DefinitionName, Vec<HandedIn>> {
+        let mut held = BTreeSet::from([HandedIn::default()]);
+        let mut pending = vec![HandedIn::default()];
+        while !self.replacing.is_empty()
+            && let Some(handed) = pending.pop()
+        {
+            for definition in &self.reached {
+                let cut = self.cut(definition, &handed);
+                if cut.is_empty() && !handed.is_empty() {
+                    continue;
+                }
+                walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+                    for written in written_instances(member) {
+                        let Some(target) = self.written_definition(written.target) else {
+                            continue;
+                        };
+                        let below = self.cut(target, &handed_below(&cut, &written));
+                        if held.insert(below.clone()) {
+                            pending.push(below);
+                        }
+                    }
+                });
+            }
+        }
+        self.replacing
+            .iter()
+            .map(|(name, paths)| {
+                let sets: BTreeSet<HandedIn> =
+                    held.iter().map(|handed| handed.among(paths)).collect();
+                (*name, sets.into_iter().collect())
+            })
+            .collect()
     }
 
     /// `handed`, cut to what replaces an argument in `definition`.
@@ -243,7 +282,7 @@ impl<'d> Forms<'d> {
         let at = self
             .sets_of(definition)
             .binary_search(&self.cut(definition, handed))
-            .unwrap_or_default();
+            .expect("a definition reached has a form for what each form that writes it hands it");
         Form { definition, at }
     }
 
