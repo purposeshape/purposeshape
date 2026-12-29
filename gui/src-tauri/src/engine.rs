@@ -1,11 +1,12 @@
 // EngineSession — wraps Engine + CompiledModule + source text
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tracing::warn;
 
+use reify_compiler::program::CompiledProgram;
 use reify_compiler::{CompiledModule, EntityKind, ValueCellKind};
 use reify_eval::cache::NodeId;
 use reify_eval::tolerance_combine::{
@@ -445,6 +446,14 @@ pub(crate) struct CompileFailure {
     /// Identifies which `source_map` entry `build_gui_state`'s LiveEdit branch
     /// should override with `source`.
     pub(crate) file_key: String,
+    /// The file `source` is the text of, `None` for a buffer with no file. It
+    /// is not the open document when [`EngineSession::load_file`] refused
+    /// another file.
+    file: Option<PathBuf>,
+    /// The files this attempt looked for imports in (see
+    /// `CompiledProgram::import_files`), or, when `source` did not get as far
+    /// as following an import, those of the attempt at the same file before it.
+    import_files: Vec<PathBuf>,
 }
 
 /// Session wrapping an Engine with its compiled module and source text.
@@ -484,6 +493,9 @@ pub struct EngineSession {
     /// `commit_check` (single-field `last_check`) or `adopt_uncompiled_file`
     /// (the file with no module compiled) to commit the invariant-bearing fields.
     core: CoreState,
+    /// The program the accepted document was compiled as, or `None` when none
+    /// is loaded or it compiled as a single file.
+    program: Option<Arc<CompiledProgram>>,
     /// In-memory cache for `get_def_preview` results.
     ///
     /// Keyed by `(definition_name, template.content_hash)` — the cache is
@@ -879,10 +891,18 @@ pub(crate) enum Compilation {
     /// A single-file compile.
     Module(Arc<CompiledModule>),
     /// The program of an entry that follows imports.
-    Program(Arc<reify_compiler::program::CompiledProgram>),
+    Program(Arc<CompiledProgram>),
 }
 
 impl Compilation {
+    /// The program, for an entry that follows imports.
+    fn program(&self) -> Option<&Arc<CompiledProgram>> {
+        match self {
+            Self::Module(_) => None,
+            Self::Program(program) => Some(program),
+        }
+    }
+
     /// The module `engine` evaluates this compile as. A program is loaded into
     /// `engine`, and only the module returned resolves in its environment.
     fn evaluated_in(self, engine: &mut Engine) -> Arc<CompiledModule> {
@@ -905,6 +925,10 @@ pub(crate) struct CompileRejection {
     /// The errors, then any Warning explaining them, in structured form, for
     /// the diagnostics panel.
     pub(crate) diags: Vec<DiagnosticInfo>,
+    /// The files the rejected program was compiled from (see
+    /// `CompiledProgram::import_files`); `None` when the compile stopped
+    /// before it followed an import.
+    import_files: Option<Vec<PathBuf>>,
 }
 
 impl CompileRejection {
@@ -937,6 +961,7 @@ fn build_err_payload(
     CompileRejection {
         message: format!("{}: {}", prefix, msgs.join("; ")),
         diags: diagnostics_to_info(diags, file_path, source),
+        import_files: None,
     }
 }
 
@@ -1151,11 +1176,16 @@ fn compile_entry_program(
         &gui_cfg(),
         &reify_constraints::SimpleConstraintChecker,
     );
-    reject_compile_errors(&program.entry().diagnostics, module_name, source)?;
-    Ok(CompiledSource {
-        parsed,
-        compiled: Compilation::Program(Arc::new(program)),
-    })
+    match reject_compile_errors(&program.entry().diagnostics, module_name, source) {
+        Ok(()) => Ok(CompiledSource {
+            parsed,
+            compiled: Compilation::Program(Arc::new(program)),
+        }),
+        Err(rejection) => Err(CompileRejection {
+            import_files: Some(program.import_files),
+            ..rejection
+        }),
+    }
 }
 
 impl EngineSession {
@@ -1214,6 +1244,7 @@ impl EngineSession {
 
         Self {
             core: CoreState::new(engine),
+            program: None,
             def_preview_cache: HashMap::new(),
             parsed_cache: None,
             line_offsets_cache: None,
@@ -3257,7 +3288,12 @@ impl EngineSession {
                 // nothing-compiled branch accepts.
                 self.core.adopt_uncompiled_file(path.to_path_buf());
                 self.reset_document_state();
-                self.record_compile_failure(rejection.diags, &source, module_name);
+                self.record_compile_failure(
+                    rejection,
+                    &source,
+                    module_name,
+                    Some(path.to_path_buf()),
+                );
                 self.build_gui_state()
             }
             accepted => self.reload(
@@ -3347,8 +3383,13 @@ impl EngineSession {
                 self.build_gui_state()
             }
             Err(rejection) => {
-                self.record_compile_failure(rejection.diags, source, module_name);
-                Err(rejection.message)
+                let message = rejection.message.clone();
+                let file = match file {
+                    FilePathUpdate::Set(path) => Some(path),
+                    FilePathUpdate::Preserve => self.core.file_path().map(Path::to_path_buf),
+                };
+                self.record_compile_failure(rejection, source, module_name, file);
+                Err(message)
             }
         }
     }
@@ -3372,9 +3413,11 @@ impl EngineSession {
         file: FilePathUpdate,
     ) {
         let CompiledSource { parsed, compiled } = compiled;
+        let program = compiled.program().map(Arc::clone);
         let evaluated = compiled.evaluated_in(self.core.engine_mut());
         let check_result = self.check_with_solve_slot(&evaluated);
         self.commit_state(parsed, evaluated, check_result, module_name, source, file);
+        self.program = program;
         self.post_engine_call_telemetry();
     }
 
@@ -3393,23 +3436,77 @@ impl EngineSession {
     /// to compute `diags` line/col positions).  `module_name` is the bare module name
     /// (without `.ri`); `module_key(module_name)` is stored as `file_key` so
     /// `build_gui_state`'s LiveEdit branch can locate the right `source_map` entry.
+    /// `file` is the file `source` is the text of.
     fn record_compile_failure(
         &mut self,
-        diags: Vec<DiagnosticInfo>,
+        rejection: CompileRejection,
         source: &str,
         module_name: &str,
+        file: Option<PathBuf>,
     ) {
         let kind = if self.core.compiled().is_none() {
             CompileFailureKind::ColdStart
         } else {
             CompileFailureKind::LiveEdit
         };
+        let import_files = rejection.import_files.unwrap_or_else(|| {
+            self.compile_failure
+                .take()
+                .filter(|replaced| replaced.file == file)
+                .map_or_else(Vec::new, |replaced| replaced.import_files)
+        });
         self.compile_failure = Some(CompileFailure {
-            diags,
+            diags: rejection.diags,
             kind,
             source: source.to_owned(),
             file_key: module_key(module_name),
+            file,
+            import_files,
         });
+    }
+
+    /// The recorded compile failure, when what it rejected is the open
+    /// document's own text and not that of a file [`Self::load_file`] refused.
+    fn document_failure(&self) -> Option<&CompileFailure> {
+        self.compile_failure
+            .as_ref()
+            .filter(|failure| failure.file.as_deref() == self.core.file_path())
+    }
+
+    /// The files a change to which can change the open design, its entry
+    /// aside: those the accepted program looked for its imports in, and those
+    /// the last rejected text of the entry did. Empty with no document.
+    pub fn import_files(&self) -> Vec<PathBuf> {
+        let mut files = self
+            .program
+            .as_ref()
+            .map_or_else(Vec::new, |program| program.import_files.clone());
+        for file in self.document_failure().map_or(&[][..], |f| &f.import_files) {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+        files
+    }
+
+    /// Recompile the entry against its imports as they are on disk now.
+    ///
+    /// It compiles the entry text the session last took in: the text it
+    /// rejected, when it holds one, since that is the text a repaired import
+    /// can make compile, and otherwise the committed text. An edit not saved
+    /// to disk is therefore kept.
+    ///
+    /// KNOWN LIMITATION: a text whose reload died in a `check()` panic is not
+    /// held, only the panic's message is ([`Self::record_reload_error`]), so
+    /// the text before it is recompiled.
+    pub fn recompile_entry(&mut self) -> Result<GuiState, String> {
+        let (path, source) = self
+            .document_failure()
+            .map(|failure| (failure.file_key.as_str(), failure.source.as_str()))
+            .or_else(|| self.resolve_source())
+            .ok_or_else(|| "no module loaded".to_string())?;
+        let (path, source) = (path.to_owned(), source.to_owned());
+        self.update_source(&path, &source)
     }
 
     /// Record a hot-reload failure message as the authoritative staleness signal.
@@ -3465,11 +3562,29 @@ impl EngineSession {
     /// the lock — a watcher-contract change, filed as follow-up work rather
     /// than smuggled in behind this predicate's name.
     pub fn reload_would_be_a_no_op(&self, content: &str) -> bool {
-        self.compile_failure.is_none()
-            && self.last_reload_error.is_none()
+        self.no_failure_is_recorded()
             && self
                 .resolve_source()
                 .is_some_and(|(_, source)| source == content)
+    }
+
+    /// [`Self::reload_would_be_a_no_op`] for an imported file: whether the
+    /// accepted program was compiled from exactly `content` at `file`, spelled
+    /// as [`Self::import_files`] spells it, with no failure a recompile would
+    /// lift.
+    pub fn import_reload_would_be_a_no_op(&self, file: &Path, content: &str) -> bool {
+        self.no_failure_is_recorded()
+            && self.program.as_ref().is_some_and(|program| {
+                program
+                    .sources
+                    .iter()
+                    .any(|module| module.path == file && module.source == content)
+            })
+    }
+
+    /// Whether neither failure banner is up, so a recompile has none to clear.
+    fn no_failure_is_recorded(&self) -> bool {
+        self.compile_failure.is_none() && self.last_reload_error.is_none()
     }
 
     /// Is the session holding source it FAILED to compile?
@@ -3552,6 +3667,9 @@ impl EngineSession {
     /// [`Self::open_document_even_if_rejected`]'s adoption of a rejected file
     /// and [`Self::close_document`] alike.
     fn reset_document_state(&mut self) {
+        // The program belongs to the previous document; a reload installs the
+        // new one after its commit.
+        self.program = None;
         // Invalidate def preview cache — new module may have different content hashes.
         self.def_preview_cache.clear();
         // Parse-derived caches describe the previous source; a commit installs
