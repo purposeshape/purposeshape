@@ -15,10 +15,9 @@ use crate::scope::CompilationScope;
 use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables, ModuleEnvView, ModuleProvider};
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
-    ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
-    resolve_type_with_aliases,
+    ResolutionCtx, lower_type_params, resolve_type_expr, resolve_type_with_aliases,
 };
-use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource};
+use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource, is_dimension_kinded};
 use crate::units::UnitRegistry;
 
 /// Push the appropriate unresolved-type diagnostic for a fn signature position.
@@ -2086,8 +2085,8 @@ mod tests {
         );
     }
 
-    // step-5: compile_field domain — DimOp (:589), IntegerLiteral (:600),
-    // Auto (:612), QualifiedAssoc (:625) must each resolve domain_type to Type::Error.
+    // step-5: compile_field's DimOp, IntegerLiteral, Auto and QualifiedAssoc domain
+    // arms must each resolve domain_type to Type::Error.
     #[test]
     fn ds_l1_field_domain_invalid_type_exprs_are_error() {
         for domain in [ds_dim_op(), ds_int_lit(), ds_auto(), ds_qual_assoc()] {
@@ -2130,8 +2129,8 @@ mod tests {
         }
     }
 
-    // step-7: compile_field codomain — DimOp (:666), IntegerLiteral (:680),
-    // Auto (:695), QualifiedAssoc (:711) must each resolve codomain_type to Type::Error.
+    // step-7: compile_field's DimOp, IntegerLiteral, Auto and QualifiedAssoc codomain
+    // arms must each resolve codomain_type to Type::Error.
     #[test]
     fn ds_l1_field_codomain_invalid_type_exprs_are_error() {
         for codomain in [ds_dim_op(), ds_int_lit(), ds_auto(), ds_qual_assoc()] {
@@ -2175,8 +2174,8 @@ mod tests {
     // field arms now return Type::Error (poison) rather than
     // Type::dimensionless_scalar(). The arrow type is parse-reachable (task
     // 4595) and is simply disallowed in field-domain/codomain position; returning
-    // Type::Error makes is_error() true so downstream checks (the analytical-
-    // source codomain gate at ~:961, gated on codomain_type.is_error()) already
+    // Type::Error makes is_error() true so downstream checks (compile_field's
+    // analytical-source codomain check, gated on codomain_type.is_error()) already
     // short-circuit — no secondary FieldCodomainMismatch cascades on top of the
     // root-cause "function type not allowed" diagnostic (esc-4646-36 resolved).
     // Behavioral coverage: ds_sentinel_l1_poison_tests.rs

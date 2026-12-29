@@ -7,6 +7,7 @@ use reify_core::{
 use reify_ir::CompiledExpr;
 
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
+use crate::derived_sub::instantiated_sub;
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
@@ -296,10 +297,9 @@ pub(super) fn check_phase_resolve_structure_members(
                         // path, not a language default. Return the Type::Error poison sentinel
                         // so phase 5's member-vs-requirement check is suppressed by the
                         // producer-side wildcard in type_compat.rs
-                        // (implicitly_converts_to(Error, _) => true), matching the canonical
-                        // error-path exemplar at :110-131/:151/:166 in this file.
-                        // The diagnostic is already pushed above, so we return Type::Error
-                        // directly (not via make_poison_type).
+                        // (implicitly_converts_to(Error, _) => true), as on every error path of
+                        // `resolve_member_annotation_type` above. The diagnostic is already
+                        // pushed, so we return Type::Error directly (not via make_poison_type).
                         Type::Error
                     }
                 };
@@ -1271,9 +1271,13 @@ pub(super) fn check_phase_check_members_against_requirements(
             RequirementKind::Param(expected) => (AvailableDefaultKind::Param, expected),
             RequirementKind::Let(expected) => (AvailableDefaultKind::Let, expected),
             RequirementKind::Sub(structure_name) => {
+                // A derived sub of no known structure counts: its refusal is the
+                // one error about it.
                 let has_sub = structure.members.iter().any(|m| {
                     if let reify_ast::MemberDecl::Sub(s) = m {
-                        s.name == req.name && s.structure_name == *structure_name
+                        s.name == req.name
+                            && instantiated_sub(s, structure.members)
+                                .is_none_or(|s| s.structure_name == *structure_name)
                     } else {
                         false
                     }

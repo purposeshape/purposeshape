@@ -9,7 +9,6 @@ use reify_ir::{
 };
 
 use crate::port_path::PortPath;
-use crate::type_resolution::is_dimension_kinded;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
 
@@ -279,6 +278,12 @@ pub(crate) fn default_fn_type_param_scope(
         .map(|tp| tp.name.clone())
         .collect();
     (names, dims)
+}
+
+/// Whether a written type parameter is dimension-kinded: declared with a
+/// `Dimension` bound (`Q: Dimension`).
+pub(crate) fn is_dimension_kinded(decl: &reify_ast::TypeParamDecl) -> bool {
+    decl.bounds.iter().any(|b| b == "Dimension")
 }
 
 /// The compiled source of a field.
@@ -971,7 +976,7 @@ impl TopologyTemplate {
     /// blast radius. See escalate_info esc-3540 (design_concern) for the
     /// deviation note.
     pub fn version(&self) -> u32 {
-        crate::annotations::annotation_version(&self.annotations)
+        reify_ir::annotation::annotation_version(&self.annotations)
     }
 
     /// Every guarded group's [`CompiledGuardedGroup::member_decls`], in group

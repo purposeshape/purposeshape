@@ -218,6 +218,8 @@ pub(crate) fn compile_trait(
                     });
                 }
             }
+            // Refused by `compile_builder::derived_sub_check`.
+            reify_ast::MemberDecl::Sub(sub_decl) if sub_decl.derivation.is_some() => {}
             reify_ast::MemberDecl::Sub(sub_decl) => {
                 required_members.push(TraitRequirement {
                     name: sub_decl.name.clone(),
@@ -1306,8 +1308,8 @@ mod tests {
 
     // ── ds-sentinel L1 (task #4646): trait-member invalid-type-expr poison. ────
     //
-    // A no-default trait `param p` whose annotation is a DimOp (:44) or an
-    // IntegerLiteral (:57) is PARSE-UNREACHABLE (the parser only yields
+    // A no-default trait `param p` whose annotation is a DimOp or an
+    // IntegerLiteral is PARSE-UNREACHABLE (the parser only yields
     // TypeExprKind::Named in annotation positions), so it is exercised here by
     // direct AST construction. The resulting requirement's Type must be
     // Type::Error (poison), not the silent dimensionless `Real` it was pre-fix.
@@ -1345,8 +1347,8 @@ mod tests {
         })
     }
 
-    // step-11: DimOp arm (:44) and IntegerLiteral arm (:57) — the resolved
-    // requirement Type must be Type::Error.
+    // step-11: `resolve_trait_member_type_annotation`'s DimOp and IntegerLiteral
+    // arms — the resolved requirement Type must be Type::Error.
     #[test]
     fn ds_l1_trait_member_invalid_type_exprs_are_error() {
         for te in [ds_dim_op_te(), ds_int_lit_te()] {

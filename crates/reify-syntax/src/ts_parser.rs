@@ -3292,17 +3292,9 @@ impl<'a> Lowering<'a> {
     /// diagnostic, per the D3-adversary ownership ruling. Rejecting it here
     /// would pre-empt T8 with a worse message.
     ///
-    /// No interim "not yet elaborated" rejection is emitted, deliberately
-    /// unlike the indexed-sub `#5482` case above. There is no silent-miscompile
-    /// window to close here: a derived `SubDecl` carries an EMPTY
-    /// `structure_name`, so the compiler's unknown-structure path rejects it
-    /// loudly rather than elaborating it to something wrong. MEASURED on
-    /// `tests/prd-gate/fixtures/adt_mirror_of_arm.ri`, that rejection reads
-    /// `error: sub-component "unit_b" references unknown structure ""` — no
-    /// panic and no miscompile, so the safety argument holds, but the empty
-    /// quotes point nowhere useful. Giving that path a derived-aware message is
-    /// COMPILE-scope work and therefore A-beta's (#6616), which deletes the
-    /// whole interval by elaborating the arm.
+    /// The compiler refuses a derived sub with
+    /// `DiagnosticCode::DerivedSubNotCompiled` until A-beta (#6616) lowers the
+    /// arm.
     fn lower_derived_sub(
         &mut self,
         node: tree_sitter::Node,

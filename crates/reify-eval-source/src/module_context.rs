@@ -558,7 +558,7 @@ fn unit_registry(compiled: &CompiledModule, prelude: &[&CompiledModule]) -> Unit
     for unit in &compiled.units {
         let _duplicate = registry.register(UnitEntry::from_compiled_for_prelude(
             unit,
-            compiled.path.to_string(),
+            compiled.path.clone(),
         ));
     }
     registry

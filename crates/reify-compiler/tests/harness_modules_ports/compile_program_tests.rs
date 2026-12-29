@@ -9,9 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use reify_compiler::cfg::CfgSet;
+use reify_compiler::import_unit::ImportReach;
 use reify_compiler::module_dag::{ModuleResolver, ModuleSource};
 use reify_compiler::program::{
-    CompiledProgram, ImportReach, compile_program, compile_program_with_parsed_entry,
+    CompiledProgram, compile_program, compile_program_with_parsed_entry,
 };
 use reify_compiler::program_scope::bind_program;
 use reify_compiler::{CompiledModule, TopologyTemplate, ValueCellDecl, check_module_path_decl};

@@ -13,8 +13,11 @@
 
 use std::collections::BTreeMap;
 
-use reify_compiler::{CompiledModule, ValueCellDecl, ValueCellKind, stdlib_loader};
-use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity, Type};
+use reify_compiler::{
+    CompiledModule, ValueCellDecl, ValueCellKind, compile_with_prelude, parse_with_stdlib,
+    stdlib_loader,
+};
+use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, ModulePath, Severity, Type};
 use reify_ir::CompiledExprKind;
 use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib};
 
@@ -389,4 +392,211 @@ fn constrained_dof_compliance_defaults_to_ideal_rigid_none() {
         errors.is_empty(),
         "every kind must still construct from its required args alone; got {errors:#?}"
     );
+}
+
+// ─── (f) a stiffness that is set is reported as unread ───────────────────────
+
+fn unread_warnings(module: &CompiledModule) -> Vec<&Diagnostic> {
+    module
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::JointComplianceNotHonored))
+        .collect()
+}
+
+/// Assert that `module` has no error and exactly one
+/// `JointComplianceNotHonored`, a warning naming `param` (`Kind.field`) and
+/// the task that will read it.
+fn assert_warns_once(module: &CompiledModule, param: &str) {
+    let errors = collect_errors(&module.diagnostics);
+    assert!(errors.is_empty(), "{param}: {errors:#?}");
+    let warnings = unread_warnings(module);
+    let [warning] = warnings[..] else {
+        panic!("{param}: expected one JointComplianceNotHonored, got {warnings:#?}");
+    };
+    assert_eq!(warning.severity, Severity::Warning, "{param}");
+    for needle in [format!("`{param}`"), "#7165".to_owned()] {
+        assert!(
+            warning.message.contains(&needle),
+            "{param}: the warning names {needle}: {}",
+            warning.message
+        );
+    }
+}
+
+const RADIAL_PRISMATIC: &str =
+    "Prismatic(axis: dir(1.0, 0.0, 0.0), radial_stiffness: some(200N/um))";
+
+#[test]
+fn setting_a_constrained_dof_stiffness_warns_that_nothing_reads_it() {
+    for kind in PARTITION {
+        for g in kind.groups {
+            let module = compile_probe(&[ctor_call(kind, &[(g.field, g.family.literal())])]);
+            assert_warns_once(&module, &format!("{}.{}", kind.name, g.field));
+        }
+    }
+}
+
+#[test]
+fn none_or_omitted_stiffness_is_silent() {
+    let calls: Vec<String> = PARTITION
+        .iter()
+        .flat_map(|kind| {
+            let all_none: Vec<(&str, &str)> =
+                kind.groups.iter().map(|g| (g.field, "none")).collect();
+            [ctor_call(kind, &all_none), ctor_call(kind, &[])]
+        })
+        .collect();
+    let module = compile_probe(&calls);
+    let warnings = unread_warnings(&module);
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+#[test]
+fn a_connector_block_stiffness_warns_too() {
+    let module = bootstrap_compile_source_with_stdlib(
+        "structure def Rail { port guide : MechanicalPort {} }
+structure def Carriage { port bore : MechanicalPort {} }
+structure def Slide {
+    sub rail = Rail()
+    sub carriage = Carriage()
+    connect carriage.bore -> rail.guide : Prismatic { axis = dir(1.0, 0.0, 0.0), radial_stiffness = some(280N/um) }
+}
+",
+    );
+    assert_warns_once(&module, "Prismatic.radial_stiffness");
+}
+
+#[test]
+fn a_sub_and_a_function_body_warn_too() {
+    for source in [
+        format!("structure def Slide {{ sub j = {RADIAL_PRISMATIC} }}\n"),
+        "structure def Slide {
+    sub j : Prismatic {
+        axis = dir(1.0, 0.0, 0.0)
+        radial_stiffness = some(200N/um)
+    }
+}
+"
+        .to_owned(),
+        format!("fn slide() -> Prismatic {{ {RADIAL_PRISMATIC} }}\n"),
+        format!(
+            "structure def Cell {{ param j : Prismatic = Prismatic(axis: dir(1.0, 0.0, 0.0)) }}
+structure def Slide {{ sub cells : Keyed<Cell> {{ \"a\" => {{ j = {RADIAL_PRISMATIC} }} }} }}
+"
+        ),
+    ] {
+        assert_warns_once(
+            &bootstrap_compile_source_with_stdlib(&source),
+            "Prismatic.radial_stiffness",
+        );
+    }
+}
+
+/// The name alone does not make a joint: this module's own `Prismatic` is
+/// another structure, whose params the warning says nothing about.
+#[test]
+fn a_local_structure_named_like_a_joint_is_not_flagged() {
+    let module = bootstrap_compile_source_with_stdlib(
+        "structure def Prismatic { param radial_stiffness : Option<TranslationalStiffness> = none }
+structure def Slide {
+    let j = Prismatic(radial_stiffness: some(200N/um))
+    sub k = Prismatic(radial_stiffness: some(200N/um))
+}
+",
+    );
+    let warnings = unread_warnings(&module);
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+/// A trait default is compiled into every conformer, but it is written once.
+#[test]
+fn one_written_setting_warns_once() {
+    let module = bootstrap_compile_source_with_stdlib(&format!(
+        "trait Guided {{ param j : Prismatic = {RADIAL_PRISMATIC} }}
+structure def Left : Guided {{ }}
+structure def Right : Guided {{ }}
+"
+    ));
+    assert_warns_once(&module, "Prismatic.radial_stiffness");
+}
+
+/// Compile `source` as the user module `name` against the stdlib and `imports`.
+fn compile_against(name: &str, source: &str, imports: &[CompiledModule]) -> CompiledModule {
+    let parsed = parse_with_stdlib(source, ModulePath::single(name));
+    assert!(parsed.errors.is_empty(), "{name}: {:?}", parsed.errors);
+    let prelude: Vec<CompiledModule> = stdlib_loader::load_stdlib()
+        .iter()
+        .chain(imports)
+        .cloned()
+        .collect();
+    compile_with_prelude(&parsed, &prelude)
+}
+
+/// Assert that `source`, compiled against `library`, draws no error and no
+/// `JointComplianceNotHonored`.
+fn assert_silent_against(library: CompiledModule, source: &str) {
+    let user = compile_against("user", source, &[library]);
+    let errors = collect_errors(&user.diagnostics);
+    assert!(errors.is_empty(), "{source}: {errors:#?}");
+    let warnings = unread_warnings(&user);
+    assert!(warnings.is_empty(), "{source}: {warnings:#?}");
+}
+
+/// A module whose trait `Guided`, refined by `Railed`, has the one `member`.
+fn guided_library(member: &str) -> CompiledModule {
+    compile_against(
+        "library",
+        &format!(
+            "pub fn slides(j : Prismatic) -> Bool {{ true }}
+pub trait Guided {{ {member} }}
+pub trait Railed : Guided {{ }}
+"
+        ),
+        &[],
+    )
+}
+
+/// A setting in a library structure's default is written in the library, so
+/// constructing that structure in another module reports nothing there.
+#[test]
+fn a_setting_in_an_imported_default_is_only_its_own_modules_to_report() {
+    let library = compile_against(
+        "library",
+        &format!("pub structure def Slide {{ param j : Prismatic = {RADIAL_PRISMATIC} }}\n"),
+        &[],
+    );
+    assert_warns_once(&library, "Prismatic.radial_stiffness");
+    assert_silent_against(library, "structure def Rig { let s = Slide() }\n");
+}
+
+/// A trait default is compiled into its conformer with the span it has in the
+/// trait's file, so a conformer in another module does not report it, whether
+/// it takes the default from the trait it names or from one that trait refines.
+#[test]
+fn a_setting_in_an_imported_trait_default_is_not_the_conformers_to_report() {
+    for member in [
+        format!("param j : Prismatic = {RADIAL_PRISMATIC}"),
+        format!("let j = {RADIAL_PRISMATIC}"),
+        format!("constraint slides({RADIAL_PRISMATIC})"),
+    ] {
+        for bound in ["Guided", "Railed"] {
+            assert_silent_against(
+                guided_library(&member),
+                &format!("structure def Rig : {bound} {{ }}\n"),
+            );
+        }
+    }
+}
+
+/// A conformer that overrides an imported default wrote its own setting.
+#[test]
+fn a_setting_in_an_override_of_an_imported_default_warns() {
+    let param = format!("param j : Prismatic = {RADIAL_PRISMATIC}");
+    let user = compile_against(
+        "user",
+        &format!("structure def Rig : Guided {{ {param} }}\n"),
+        &[guided_library(&param)],
+    );
+    assert_warns_once(&user, "Prismatic.radial_stiffness");
 }

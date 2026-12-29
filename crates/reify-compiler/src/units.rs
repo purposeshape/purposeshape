@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan,
+    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, ModulePath,
+    SourceSpan,
 };
 use reify_ir::Value;
 
@@ -41,18 +42,18 @@ pub struct UnitEntry {
     pub is_pub: bool,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
-    /// Display path of the module that introduced this unit via prelude seeding,
-    /// e.g. "std/units" or "dep". `None` for units declared in the current module.
-    pub source_module: Option<String>,
+    /// The prelude module that introduced this unit; `None` for a unit declared
+    /// in this module.
+    pub source_module: Option<ModulePath>,
 }
 
 impl UnitEntry {
     /// Construct a `UnitEntry` for prelude-seeded units.
     ///
     /// Bakes in `SourceSpan::prelude()` (so `is_prelude()` checks and
-    /// diagnostic labels behave correctly) and the originating module's
-    /// display path. The six shared fields are copied from `cu`.
-    pub fn from_compiled_for_prelude(cu: &CompiledUnit, source_module: String) -> UnitEntry {
+    /// diagnostic labels behave correctly) and the originating module. The six
+    /// shared fields are copied from `cu`.
+    pub fn from_compiled_for_prelude(cu: &CompiledUnit, source_module: ModulePath) -> UnitEntry {
         UnitEntry {
             name: cu.name.clone(),
             dimension: cu.dimension,

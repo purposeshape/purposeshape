@@ -33,6 +33,7 @@ mod builtin_signatures;
 mod call_table;
 mod datum_projection;
 mod datum_trait_let;
+mod derived_sub;
 mod determinacy_intrinsic;
 mod dfm_signatures;
 mod diagnostics;
@@ -58,6 +59,7 @@ mod guards;
 mod hoist_nested_selectors;
 mod ice;
 pub mod import_headers;
+pub mod import_unit;
 mod joint_self_check;
 mod joint_signatures;
 mod let_kind;
@@ -559,6 +561,7 @@ fn compile_module_body(
         &mut compile_ctx.diagnostics,
     );
     compile_builder::assignment_path_check::validate_module(parsed, &mut compile_ctx.diagnostics);
+    compile_builder::derived_sub_check::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::sketch_unsupported::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 
@@ -705,6 +708,11 @@ fn compile_module_body(
         prelude_refs,
         &rejected_param_defaults,
     );
+
+    // Runs here because it needs every sub the auto resolution and connect
+    // passes add, and ctx.functions before phase_register_instance_assoc_fns
+    // copies the assoc fns into it.
+    compile_builder::post_passes::phase_joint_compliance_check(&mut compile_ctx, prelude_refs);
 
     // Compile-time existence check: every sub's structure must resolve among
     // the templates this module can see (local, user imports' pub, stdlib).

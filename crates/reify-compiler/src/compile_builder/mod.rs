@@ -5,6 +5,7 @@ pub(crate) mod assignment_path_check;
 pub(crate) mod auto_type_param_phase;
 pub(crate) mod ctx;
 pub(crate) mod defs_phase;
+pub(crate) mod derived_sub_check;
 pub(crate) mod dot_chain_lint;
 pub(crate) mod entities_phase;
 pub(crate) mod enums_phase;

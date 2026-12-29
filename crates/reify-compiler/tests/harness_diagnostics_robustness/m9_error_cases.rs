@@ -1053,8 +1053,8 @@ structure def Widget {
 
 // ── Step 15: Duplicate unit name tests ───────────────────────────────────────
 
-/// Two module-local unit declarations with the same name should produce
-/// "duplicate unit declaration" diagnostic.
+/// Two module-local unit declarations with the same name should produce a
+/// `DuplicateUnitDeclaration` error.
 ///
 /// Exercises lib.rs line 291.
 #[test]
@@ -1073,16 +1073,12 @@ unit myunit : Length
         module.diagnostics
     );
 
-    let has_msg = errors
-        .iter()
-        .any(|d| d.message.contains("duplicate unit declaration") && d.message.contains("myunit"));
-    assert!(
-        has_msg,
-        "expected 'duplicate unit declaration' mentioning 'myunit', got: {:?}",
-        errors.iter().map(|d| &d.message).collect::<Vec<_>>()
-    );
-
     let first = errors[0];
+    assert!(
+        first.code == Some(DiagnosticCode::DuplicateUnitDeclaration)
+            && first.message.contains("myunit"),
+        "expected a DuplicateUnitDeclaration error naming 'myunit', got: {errors:?}"
+    );
     assert!(!first.labels.is_empty(), "expected at least one label");
     assert!(!first.labels[0].span.is_empty(), "expected non-empty span");
 }
@@ -1107,16 +1103,14 @@ unit mm : Length = 0.001
         module.diagnostics
     );
 
-    let has_msg = errors.iter().any(|d| {
-        d.message.contains("already defined in stdlib prelude") && d.message.contains("mm")
-    });
-    assert!(
-        has_msg,
-        "expected 'already defined in stdlib prelude' mentioning 'mm', got: {:?}",
-        errors.iter().map(|d| &d.message).collect::<Vec<_>>()
-    );
-
     let first = errors[0];
+    assert!(
+        first.code == Some(DiagnosticCode::DuplicateUnitDeclaration)
+            && first.message.contains("already defined in stdlib prelude")
+            && first.message.contains("mm"),
+        "expected a DuplicateUnitDeclaration error blaming the stdlib prelude for 'mm', got: \
+         {errors:?}"
+    );
     assert!(!first.labels.is_empty(), "expected at least one label");
     assert!(!first.labels[0].span.is_empty(), "expected non-empty span");
 }

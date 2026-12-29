@@ -262,6 +262,8 @@ pub enum DiagnosticCode {
     DefinitionCollision,
     /// Error: two modules of one program declare a field of the same name.
     DuplicateProgramField,
+    /// Error: a unit name is declared twice, against the stdlib prelude, an imported module or this module.
+    DuplicateUnitDeclaration,
     /// Warning: a declared geometry trait is taken as a user assertion, unchecked.
     TraitUserAsserted,
     /// Warning: a named topology selector resolves to the empty selection.
@@ -288,6 +290,8 @@ pub enum DiagnosticCode {
     SpecializationForbiddenDecl,
     /// Error: the old compiler meets an assignment by path in a sub's braces.
     AssignmentPathNotSupported,
+    /// Error: a derived sub (mirror of / image of) parses but is not compiled yet.
+    DerivedSubNotCompiled,
     /// Error: too many in-scope structures satisfy an auto type parameter's bound.
     AutoTypeParamPoolOverflow,
     /// Error: no candidate satisfies an auto type parameter's bound and constraints.
@@ -522,6 +526,8 @@ pub enum DiagnosticCode {
     MechanismModalNModesTruncated,
     /// Error: a declared option is not honored by the trampoline it reaches.
     ParamNotHonored,
+    /// Warning: a joint's constrained-DOF stiffness is set, but nothing reads it yet.
+    JointComplianceNotHonored,
     /// Warning: a declared option has no effect on the trampoline it reaches.
     ParamNotApplicable,
     /// Warning: a shifted modal solve skipped modes nearer zero than its window.

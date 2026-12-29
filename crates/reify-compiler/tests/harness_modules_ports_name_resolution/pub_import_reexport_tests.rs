@@ -12,8 +12,9 @@ use std::path::Path;
 
 use reify_compiler::TopologyTemplate;
 use reify_compiler::cfg::CfgSet;
+use reify_compiler::import_unit::ImportReach;
 use reify_compiler::module_dag::{ModuleResolver, compile_project};
-use reify_compiler::program::{CompiledProgram, ImportReach, compile_program};
+use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_compiler::program_scope::{module_surface, resolve_in_program};
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_ir::Satisfaction;

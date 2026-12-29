@@ -26,35 +26,13 @@ use reify_ir::ConstraintChecker;
 
 use crate::cfg::CfgSet;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag, header_span};
+use crate::import_unit::{CompiledImportUnit, ImportReach};
 use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, is_std_import_path, module_path_for_entry,
 };
 use crate::module_dir::ModuleDir;
+use crate::program_scope::ProgramRoot;
 use crate::types::{CompiledField, CompiledModule};
-
-/// One module of a program entry's import tier, compiled.
-#[derive(Debug, Clone)]
-pub struct CompiledImportUnit {
-    /// The dotted path that imports it: the entry's own import, or the
-    /// re-exporting `pub import`. It equals the module key.
-    pub import_path: String,
-    /// How the entry reaches it.
-    pub reach: ImportReach,
-    /// The compiled module.
-    pub module: CompiledModule,
-    /// The file it was compiled from; `None` for an embedded std module.
-    pub origin: Option<PathBuf>,
-}
-
-/// How a program's entry reaches one of its import units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImportReach {
-    /// The entry imports it.
-    Direct,
-    /// Reached only through a direct import's chain of `pub import` edges
-    /// (resolution-unification D-7).
-    ReExported,
-}
 
 /// A compiled program: an entry module plus everything it was compiled with.
 #[derive(Debug, Clone)]
@@ -78,8 +56,7 @@ pub struct CompiledProgram {
     /// import unit's module (reify-eval's `stdlib_trait_identity` harness test
     /// edits its `trait_defs`) leaves this one as compiled, and the function
     /// table (`reify_eval::DefEnv::function_table`) reads this one. Holding
-    /// one shared module for both is follow-up work (ticket
-    /// tkt_0RYF9QN54RXJJA3CV4WM1B2983).
+    /// one shared module for both is #12756.
     pub modules: BTreeMap<ModulePath, CompiledModule>,
     /// The source of every user module compiled into the program from a
     /// file, in topological order (dependencies first), the entry last. A
@@ -253,6 +230,12 @@ impl CompiledProgram {
             }
         }
         errors
+    }
+}
+
+impl<'a> From<&'a CompiledProgram> for ProgramRoot<'a> {
+    fn from(program: &'a CompiledProgram) -> Self {
+        Self::new(program.entry(), &program.imports)
     }
 }
 

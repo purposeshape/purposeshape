@@ -1,4 +1,4 @@
-//! A [`CompiledProgram`]'s definitions, bound by `name_env`'s rule over the
+//! A [`crate::program::CompiledProgram`]'s definitions, bound by `name_env`'s rule over the
 //! program's three scopes: the entry's own declarations, the entry's import
 //! tier (each direct import's `pub` surface, followed by the surfaces it
 //! re-exports, in declaration order), then the ambient prelude.
@@ -8,8 +8,8 @@ use std::borrow::Borrow;
 use reify_core::Diagnostic;
 use reify_ir::{CompiledFunction, EnumDef};
 
+use crate::import_unit::{CompiledImportUnit, ImportReach};
 use crate::name_env::{self, Bindings, Definition, Origin, Surface, Tier};
-use crate::program::{CompiledImportUnit, CompiledProgram, ImportReach};
 use crate::types::{
     CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, CompiledTypeAlias,
     CompiledUnit, TopologyTemplate,
@@ -29,7 +29,7 @@ pub struct ProgramRoot<'a> {
 impl<'a> ProgramRoot<'a> {
     /// The root whose entry is `entry` over the import tier `imports`, in
     /// precedence order.
-    fn new(entry: &'a CompiledModule, imports: &'a [CompiledImportUnit]) -> Self {
+    pub(crate) fn new(entry: &'a CompiledModule, imports: &'a [CompiledImportUnit]) -> Self {
         Self { entry, imports }
     }
 
@@ -42,12 +42,6 @@ impl<'a> ProgramRoot<'a> {
     /// by the surfaces it re-exports, in precedence order.
     pub fn imports(self) -> &'a [CompiledImportUnit] {
         self.imports
-    }
-}
-
-impl<'a> From<&'a CompiledProgram> for ProgramRoot<'a> {
-    fn from(program: &'a CompiledProgram) -> Self {
-        Self::new(program.entry(), &program.imports)
     }
 }
 
