@@ -173,7 +173,10 @@ mod tests {
             ..make_annotation("version")
         };
         assert_eq!(annotation_version(&[]), 1);
-        assert_eq!(annotation_version(&[version(AnnotationArgValue::Int(3))]), 3);
+        assert_eq!(
+            annotation_version(&[version(AnnotationArgValue::Int(3))]),
+            3
+        );
         assert_eq!(
             annotation_version(&[version(AnnotationArgValue::String("x".to_string()))]),
             1
