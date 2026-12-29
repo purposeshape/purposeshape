@@ -971,7 +971,7 @@ impl TopologyTemplate {
     /// blast radius. See escalate_info esc-3540 (design_concern) for the
     /// deviation note.
     pub fn version(&self) -> u32 {
-        crate::annotations::annotation_version(&self.annotations)
+        reify_ir::annotation::annotation_version(&self.annotations)
     }
 
     /// Every guarded group's [`CompiledGuardedGroup::member_decls`], in group

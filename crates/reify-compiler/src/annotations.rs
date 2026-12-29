@@ -213,30 +213,6 @@ pub(crate) fn deprecation_message(annotations: &[reify_ir::Annotation]) -> Optio
     None
 }
 
-/// Extract the structure-def version from a compiled annotation list.
-///
-/// Returns the integer argument of the first well-formed `@version(N)`
-/// annotation (with `N >= 1`), or `1` when `@version` is absent or malformed.
-/// Malformed `@version` annotations are separately diagnosed by
-/// [`validate_annotations`] (`E_VERSION_ARG_TYPE_MISMATCH`); this reader is
-/// deliberately total — it never panics and always yields a usable version —
-/// so the structure registry can be populated unconditionally even in the
-/// presence of a (already-diagnosed) malformed annotation.
-pub(crate) fn annotation_version(annotations: &[reify_ir::Annotation]) -> u32 {
-    for ann in annotations {
-        if ann.name == "version"
-            && let Some(reify_ir::AnnotationArg {
-                value: reify_ir::AnnotationArgValue::Int(n),
-                ..
-            }) = ann.args.first()
-            && *n >= 1
-        {
-            return *n as u32;
-        }
-    }
-    1
-}
-
 /// Extract the optimization target from a parsed annotation list.
 ///
 /// Returns `Some(target)` for the first `@optimized("target")` annotation with a
@@ -857,26 +833,5 @@ mod tests {
             "unexpected diagnostics: {:?}",
             diagnostics
         );
-    }
-
-    /// (d) Absent `@version` ⇒ default version `1`; a well-formed `@version(N)`
-    /// ⇒ `N`; a malformed arg falls back to the default rather than panicking.
-    #[test]
-    fn annotation_version_defaults_to_one_and_reads_int() {
-        assert_eq!(annotation_version(&[]), 1);
-        let v3 = vec![ann(
-            "version",
-            vec![reify_ir::AnnotationArg::positional(
-                reify_ir::AnnotationArgValue::Int(3),
-            )],
-        )];
-        assert_eq!(annotation_version(&v3), 3);
-        let bad = vec![ann(
-            "version",
-            vec![reify_ir::AnnotationArg::positional(
-                reify_ir::AnnotationArgValue::String("x".to_string()),
-            )],
-        )];
-        assert_eq!(annotation_version(&bad), 1);
     }
 }

@@ -37,6 +37,28 @@ pub fn has_allow_indeterminate_annotation(annotations: &[Annotation]) -> bool {
         .any(|a| a.name == ALLOW_INDETERMINATE_ANNOTATION)
 }
 
+/// Extract the structure-def version from a compiled annotation list.
+///
+/// Returns the integer argument of the first well-formed `@version(N)`
+/// annotation (with `N >= 1`), or `1` when `@version` is absent or malformed.
+/// A malformed `@version` is diagnosed separately, by reify-compiler's
+/// annotation validation; this reader is deliberately total, so the structure
+/// registry can be populated even in its presence.
+pub fn annotation_version(annotations: &[Annotation]) -> u32 {
+    for ann in annotations {
+        if ann.name == "version"
+            && let Some(AnnotationArg {
+                value: AnnotationArgValue::Int(n),
+                ..
+            }) = ann.args.first()
+            && *n >= 1
+        {
+            return *n as u32;
+        }
+    }
+    1
+}
+
 /// A lowered annotation argument: an optional name plus a value.
 ///
 /// `name: None` is a positional argument (`@shell(0.5)`, `@allow(shadowing)`);
@@ -140,6 +162,22 @@ mod tests {
             TEST_ANNOTATION
         )]));
         assert!(!has_allow_indeterminate_annotation(&[]));
+    }
+
+    /// Absent `@version` ⇒ default version `1`; a well-formed `@version(N)` ⇒
+    /// `N`; a malformed arg falls back to the default rather than panicking.
+    #[test]
+    fn annotation_version_defaults_to_one_and_reads_int() {
+        let version = |value| Annotation {
+            args: vec![AnnotationArg::positional(value)],
+            ..make_annotation("version")
+        };
+        assert_eq!(annotation_version(&[]), 1);
+        assert_eq!(annotation_version(&[version(AnnotationArgValue::Int(3))]), 3);
+        assert_eq!(
+            annotation_version(&[version(AnnotationArgValue::String("x".to_string()))]),
+            1
+        );
     }
 
     #[test]
