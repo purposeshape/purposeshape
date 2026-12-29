@@ -192,3 +192,97 @@ fn a_datum_trait_let_that_does_not_name_a_feature_is_refused() {
         }
     }
 }
+
+/// Datum-trait lets of both kinds, in the reading structure and on a sub, and
+/// one let that reads READ.
+const READ_SOURCE: &str = r#"
+structure Roller {
+    let body = cylinder(5mm, 40mm)
+    let roll : CylindricalFeature = body
+}
+
+structure S {
+    sub r : Roller
+    let body = cylinder(5mm, 40mm)
+    let roll : CylindricalFeature = body
+    let ball_body = sphere(4mm)
+    let ball : SphericalFeature = ball_body
+    let a = READ
+}
+"#;
+
+fn check_read(read: &str) -> FaithfulCheck {
+    faithful(&READ_SOURCE.replace("READ", read))
+}
+
+/// The message of the one error `read` draws, which must be the
+/// unavailable-projection one.
+fn sole_projection_error(read: &str) -> String {
+    let check = check_read(read);
+    let errors = check.errors();
+    assert_eq!(errors.len(), 1, "`{read}`: {:?}", check.diagnostics);
+    assert_eq!(
+        errors[0].code,
+        Some(DiagnosticCode::DatumProjectionUnavailable),
+        "`{read}`: {:?}",
+        errors[0]
+    );
+    errors[0].message.clone()
+}
+
+/// (d) A datum-trait let is a relation operand, not a datum receiver: a member
+/// read off it is an error that spells the read off the geometry let it names.
+#[test]
+fn a_member_read_off_a_datum_trait_let_is_refused_naming_the_geometry_let() {
+    for (read, feature, member) in [
+        ("roll.axis", "CylindricalFeature", "axis"),
+        ("self.roll.axis", "CylindricalFeature", "axis"),
+        ("self.r.roll.axis", "CylindricalFeature", "axis"),
+        ("ball.point", "SphericalFeature", "point"),
+    ] {
+        let message = sole_projection_error(read);
+        for needle in [
+            feature.to_string(),
+            format!("'.{member}'"),
+            format!("`body.{member}`"),
+        ] {
+            assert!(
+                message.contains(&needle),
+                "`{read}`: `{needle}` missing from: {message}"
+            );
+        }
+    }
+}
+
+/// (d) A geometry let has no such member either, so the error offers no
+/// spelling that would fail in turn.
+#[test]
+fn an_unknown_member_of_a_datum_trait_let_is_refused_without_a_remedy() {
+    for (read, member) in [("roll.nonsense", "nonsense"), ("roll.count", "count")] {
+        let message = sole_projection_error(read);
+        assert!(
+            message.contains(&format!("'.{member}'")),
+            "`{read}`: the member is missing from: {message}"
+        );
+        assert!(
+            !message.contains(&format!("body.{member}")),
+            "`{read}`: offers a spelling that does not resolve: {message}"
+        );
+    }
+}
+
+/// (d) The refused read poisons its value, so a further projection off it draws
+/// no second error.
+#[test]
+fn a_refused_member_read_does_not_cascade() {
+    sole_projection_error("ball.point.x");
+}
+
+/// (d) The control: the spelling the error teaches checks clean.
+#[test]
+fn the_geometry_let_a_datum_trait_let_names_still_projects() {
+    for read in ["body.axis", "ball_body.point"] {
+        let check = check_read(read);
+        assert!(check.errors().is_empty(), "`{read}`: {:?}", check.errors());
+    }
+}

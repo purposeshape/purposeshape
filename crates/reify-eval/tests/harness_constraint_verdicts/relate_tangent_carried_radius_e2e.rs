@@ -483,7 +483,7 @@ fn parametric(sub: &str, z: &str, call: &str) -> String {
 /// (v) A roller placed with its radius param overridden is never solved at the
 /// structure's default radius: the carried call is a coded error naming the
 /// sub, in every spelling of the override, and the explicit 9 mm call places it
-/// 9 mm off the plate (review finding on esc-5588-1).
+/// 9 mm off the plate. Reproduces defect `review:5588:320074997880`.
 #[test]
 fn a_carried_radius_on_an_overridden_sub_is_refused_by_the_solve() {
     if skip_without_occt("a_carried_radius_on_an_overridden_sub_is_refused_by_the_solve") {
