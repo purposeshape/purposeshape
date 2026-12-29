@@ -172,11 +172,13 @@ pub enum MeshInvariant {
     IndexValid,
     /// No triangle has a repeated welded vertex index or (near-)zero area.
     NonDegenerate,
-    /// On the position-welded quotient topology, every directed edge has its
-    /// reverse exactly once (no open boundary).
+    /// On the position-welded quotient topology, every directed edge's reverse
+    /// occurs (no open boundary).
     Closed,
-    /// On the position-welded quotient topology, no directed edge appears
-    /// twice in the same direction (consistent, orientable winding).
+    /// On the position-welded quotient topology, no directed edge occurs
+    /// more than once while outnumbering its reverse (consistent, orientable
+    /// winding). An edge may be shared by more than two faces, as where two
+    /// solids touch along it, if its two directions balance.
     ConsistentWinding,
 }
 
@@ -215,8 +217,8 @@ pub struct MeshViolationCounts {
     pub degenerate_tris: usize,
     /// Directed edges (on the welded quotient) missing their reverse.
     pub open_edges: usize,
-    /// Directed edges (on the welded quotient) that occur more than once in
-    /// the same direction.
+    /// Directed edges (on the welded quotient) that occur more than once and
+    /// more often than their reverse.
     pub reversed_edges: usize,
 }
 
@@ -625,20 +627,23 @@ fn check_non_degenerate(mesh: &Mesh, tol: f64) -> Result<(), MeshContractViolati
 }
 
 /// ConsistentWinding and Closed, on the position-welded quotient topology:
-/// every directed edge must have its reverse exactly once. Welding first is
+/// every directed edge must occur as often as its reverse. Welding first is
 /// essential: OCCT's per-face tessellation (`occt_wrapper.cpp:5847`) emits
 /// each corner once per incident face, so its raw index buffer is never
 /// closed by design; only the welded quotient is.
 ///
-/// One directed-edge occurrence map serves both obligations:
-/// `reversed_edges` counts edges occurring more than once in the same
-/// direction (a winding inconsistency), and `open_edges` counts edges whose
-/// reverse never occurs (a boundary hole). A same-direction duplicate also
-/// leaves its true reverse absent, so both counts populate together, but
-/// ConsistentWinding is reported first (PRD §11.1) as the more specific
-/// diagnosis. Totals are per-key sums and the witness is the first
-/// offending edge in triangle-emission order, so neither depends on
-/// hash-map iteration order.
+/// Balance, not "exactly once": two closed solids touching along an edge put
+/// four faces on it, twice in each direction, and that surface is still
+/// closed and consistently wound.
+///
+/// One directed-edge occurrence map serves both obligations. `open_edges`
+/// counts edges whose reverse never occurs (a boundary hole).
+/// `reversed_edges` counts edges that occur more than once and outnumber
+/// their reverse (a flipped or duplicated face). A flipped face trips both,
+/// and ConsistentWinding is reported first (PRD §11.1) as the more specific
+/// diagnosis. Every unbalanced edge falls in at least one count. Totals are
+/// per-key sums and the witness is the first offending edge in
+/// triangle-emission order, so neither depends on hash-map iteration order.
 ///
 /// Precondition: `welded.len() == mesh.vertices.len() / 3`, and every index
 /// is in bounds ([`check_index_bounds`] ran first).
@@ -651,19 +656,21 @@ fn check_closed_and_consistently_wound(
         .collect();
     let edge_count = count_directed_edges(&edges);
     let occurrences = |edge: (u32, u32)| edge_count.get(&edge).copied().unwrap_or(0);
+    let is_open = |(u, v): (u32, u32)| occurrences((v, u)) == 0;
+    let is_miswound = |(u, v): (u32, u32)| {
+        let uses = occurrences((u, v));
+        uses >= 2 && uses > occurrences((v, u))
+    };
     let counts = MeshViolationCounts {
-        reversed_edges: edge_count.values().filter(|&&n| n >= 2).count(),
-        open_edges: edge_count
-            .keys()
-            .filter(|&&(u, v)| occurrences((v, u)) == 0)
-            .count(),
+        reversed_edges: edge_count.keys().filter(|&&e| is_miswound(e)).count(),
+        open_edges: edge_count.keys().filter(|&&e| is_open(e)).count(),
         ..Default::default()
     };
     let (invariant, witness) = if counts.reversed_edges > 0 {
-        let doubled = edges.iter().find(|&&edge| occurrences(edge) >= 2);
-        (MeshInvariant::ConsistentWinding, doubled)
+        let miswound = edges.iter().find(|&&e| is_miswound(e));
+        (MeshInvariant::ConsistentWinding, miswound)
     } else if counts.open_edges > 0 {
-        let open = edges.iter().find(|&&(u, v)| occurrences((v, u)) == 0);
+        let open = edges.iter().find(|&&e| is_open(e));
         (MeshInvariant::Closed, open)
     } else {
         return Ok(());

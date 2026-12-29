@@ -25,8 +25,13 @@ use reify_ir::{
     ElementOrderTag, GeometryError, GeometryHandleId, Mesh, NodeAttachment, VolumeMeshing,
 };
 use reify_ir::geometry::{MeshContractMode, MeshInvariant};
+use reify_kernel_gmsh::fill_metrics::tet_fill_report;
 use reify_kernel_gmsh::{
     EntityAttribution, GmshKernel, MeshingOptions, mesh_surface_to_volume_with_attribution,
+};
+use reify_test_support::mesh_fixtures::{
+    CORNER_TOUCHING_HOLES_PLATE_VOLUME, F32_STORAGE_REL, assert_rel,
+    corner_touching_holes_plate_mesh,
 };
 use reify_test_support::validated;
 
@@ -530,4 +535,66 @@ fn mesh_surface_to_volume_with_attribution_leaves_every_size_option_at_gmsh_defa
         &format!("mesh_surface_to_volume_with_attribution(mesh_size: Some({REQUESTED}))"),
         "`OptionScope` in mesh_boundary.rs",
     );
+}
+
+/// The attributed producer fills a one-body plate whose two holes touch along
+/// an edge to its exact volume, and tells the four hole walls on that edge
+/// apart: each wall's handle owns only nodes lying on that wall.
+///
+/// Only those walls are anchored. An anchor matches a face on the mean of its
+/// node positions, and the plate's outer and top faces miss the 0.3 tolerance
+/// even on a plate with no holes.
+///
+/// Reproduces `review:13170:c53b0be32a05`.
+#[test]
+fn mesh_surface_to_volume_attributed_fills_a_plate_whose_holes_touch_along_an_edge() {
+    /// Each wall is a unit square, so a node on it lies within this distance
+    /// of the wall's centre along the two in-plane axes.
+    const HALF_WALL: f64 = 0.5;
+    // (handle, centre, axis the wall is perpendicular to)
+    let walls: [(GeometryHandleId, [f64; 3], usize); 4] = [
+        (h(201), [2.0, 1.5, 0.5], 0),
+        (h(202), [1.5, 2.0, 0.5], 1),
+        (h(203), [2.0, 2.5, 0.5], 0),
+        (h(204), [2.5, 2.0, 0.5], 1),
+    ];
+    let anchors = walls.map(|(handle, centre, _)| (handle, centre));
+
+    let kernel = GmshKernel::new();
+    let surface = validated(corner_touching_holes_plate_mesh());
+    for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+        let vm = kernel
+            .mesh_surface_to_volume_attributed(&surface, order, &anchors, 0.3)
+            .unwrap_or_else(|e| panic!("{order:?}: gmsh must mesh the plate: {e}"));
+        let fill = tet_fill_report(&vm).expect("a well-formed tet mesh");
+        assert_rel(
+            fill.abs_volume_sum,
+            CORNER_TOUCHING_HOLES_PLATE_VOLUME,
+            F32_STORAGE_REL,
+            &format!("{order:?} tet volume of the plate"),
+        );
+
+        let boundary = vm.boundary.as_ref().expect("the producer sets a boundary");
+        for (handle, centre, normal_axis) in walls {
+            let owned: Vec<[f64; 3]> = boundary
+                .iter()
+                .filter(|&(_, attachment)| attachment == NodeAttachment::OnFace(handle))
+                .map(|(node, _)| {
+                    std::array::from_fn(|axis| f64::from(vm.vertices[3 * node as usize + axis]))
+                })
+                .collect();
+            assert!(!owned.is_empty(), "{order:?}: {handle:?} owns no node");
+            for position in owned {
+                let on_wall = (0..3).all(|axis| {
+                    let reach = if axis == normal_axis { 0.0 } else { HALF_WALL };
+                    (position[axis] - centre[axis]).abs() <= reach + F32_STORAGE_REL
+                });
+                assert!(
+                    on_wall,
+                    "{order:?}: {handle:?} owns the node at {position:?}, which is off its \
+                     wall, centred on {centre:?}"
+                );
+            }
+        }
+    }
 }

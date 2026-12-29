@@ -24,7 +24,8 @@
 use reify_ir::Mesh;
 use reify_test_support::mesh_aabb;
 use reify_test_support::mesh_fixtures::{
-    F32_STORAGE_REL, assert_rel, prismatic_box_mesh, tessellated_cylinder_mesh,
+    CORNER_TOUCHING_HOLES_PLATE_VOLUME, F32_STORAGE_REL, assert_rel,
+    corner_touching_holes_plate_mesh, prismatic_box_mesh, tessellated_cylinder_mesh,
     tessellated_cylinder_volume, unwelded_prismatic_box_mesh,
 };
 
@@ -295,6 +296,37 @@ fn tessellated_cylinder_matches_its_closed_form_at_coarse_segment_counts() {
 #[should_panic(expected = "at least 3 segments")]
 fn tessellated_cylinder_rejects_fewer_than_three_segments() {
     let _ = tessellated_cylinder_mesh(0.5, 1.0, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Plate with two holes touching along an edge
+// ---------------------------------------------------------------------------
+
+/// The plate encloses its stated volume, and four triangles meet on the edge
+/// where its holes touch, two in each direction. Without that edge the gmsh
+/// tests on this plate would only repeat what an ordinary plate shows.
+#[test]
+fn corner_touching_holes_plate_has_four_faces_on_the_shared_edge_and_its_stated_volume() {
+    let mesh = corner_touching_holes_plate_mesh();
+
+    assert_rel(
+        enclosed_volume(&mesh),
+        CORNER_TOUCHING_HOLES_PLATE_VOLUME,
+        F32_STORAGE_REL,
+        "enclosed volume of the plate with corner-touching holes",
+    );
+
+    let node = |i: u32| -> [f32; 3] { std::array::from_fn(|k| mesh.vertices[3 * i as usize + k]) };
+    let uses = |from: [f32; 3], to: [f32; 3]| {
+        mesh.indices
+            .chunks_exact(3)
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .filter(|&(u, v)| node(u) == from && node(v) == to)
+            .count()
+    };
+    let (bottom, top) = ([2.0, 2.0, 0.0], [2.0, 2.0, 1.0]);
+    assert_eq!(uses(bottom, top), 2, "triangles running up the shared edge");
+    assert_eq!(uses(top, bottom), 2, "triangles running down the shared edge");
 }
 
 // ---------------------------------------------------------------------------

@@ -97,10 +97,11 @@ requires, which the producer is not obliged to provide).
 1. **Finite** — all vertex coordinates and normals are finite (no NaN/Inf).
 2. **Index-valid** — every triangle index is in `0..vertices.len()`.
 3. **Non-degenerate** — no triangle has a repeated index or zero area beyond tolerance.
-4. **Closed** — on the **position-welded quotient topology**, every directed edge has its reverse
-   exactly once (no open boundary).
-5. **Consistently wound** — same quotient: no directed edge appears twice in the same direction
-   (orientable, coherent winding).
+4. **Closed** — on the **position-welded quotient topology**, every directed edge's reverse occurs
+   (no open boundary).
+5. **Consistently wound** — same quotient: no directed edge occurs more than once while outnumbering
+   its reverse (orientable, coherent winding). Four faces on one edge, two in each direction (solids
+   touching along it), satisfy 4–5.
 
 **The critical content fact (why obligations 4–5 are checked on the *quotient*, not raw indices):**
 OCCT `tessellate_shape` emits **per-face vertex blocks — unwelded by design**

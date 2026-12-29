@@ -1,4 +1,4 @@
-//! Box / cube / cylinder mesh fixtures, the tolerance they share, and the `mesh_aabb` measure
+//! Box / cube / cylinder / holed-plate mesh fixtures, the tolerance they share, and the `mesh_aabb` measure
 //!
 //! Hoisted from `crates/reify-kernel-gmsh/tests/common/mod.rs` by task #6387,
 //! completing the dedup that #6200 deliberately deferred (that module's own doc
@@ -290,6 +290,54 @@ pub fn tessellated_cylinder_mesh(r: f32, h: f32, n: usize) -> Mesh {
 /// independent closed form rather than against itself.
 pub fn tessellated_cylinder_volume(r: f64, h: f64, n: usize) -> f64 {
     0.5 * (n as f64) * r * r * (2.0 * std::f64::consts::PI / n as f64).sin() * h
+}
+
+// --- Non-manifold-edge fixture ----------------------------------------------
+
+/// Exact volume of [`corner_touching_holes_plate_mesh`]: 16 unit cells less
+/// the two holes.
+pub const CORNER_TOUCHING_HOLES_PLATE_VOLUME: f64 = 14.0;
+
+/// The plate `[0,4] x [0,4] x [0,1]` with the unit cells at (1,1) and (2,2)
+/// cut through, so the two holes touch along the vertical edge at x = y = 2.
+///
+/// One connected body with four faces on that edge, two in each direction.
+/// Two boxes sharing an edge would also give it four faces, but as two
+/// separate shells, which gmsh refuses even when they do not touch.
+///
+/// Closed, outward-wound and unwelded: each quad carries its own four
+/// vertices, as OCCT tessellates a planar face.
+pub fn corner_touching_holes_plate_mesh() -> Mesh {
+    let is_solid = |x: i32, y: i32| {
+        (0..4).contains(&x) && (0..4).contains(&y) && (x, y) != (1, 1) && (x, y) != (2, 2)
+    };
+    let at = |(x, y): (i32, i32), z: f32| [x as f32, y as f32, z];
+    let mut quads: Vec<[[f32; 3]; 4]> = Vec::new();
+    for y in 0..4 {
+        for x in (0..4).filter(|&x| is_solid(x, y)) {
+            // Counter-clockwise from +Z; side `k` runs from corner `k` to the
+            // next and faces neighbour `k`.
+            let outline = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
+            let neighbours = [(x, y - 1), (x + 1, y), (x, y + 1), (x - 1, y)];
+            quads.push(outline.map(|corner| at(corner, 1.0)));
+            let [a, b, c, d] = outline.map(|corner| at(corner, 0.0));
+            quads.push([d, c, b, a]);
+            for (side, (nx, ny)) in neighbours.into_iter().enumerate() {
+                if !is_solid(nx, ny) {
+                    let (from, to) = (outline[side], outline[(side + 1) % 4]);
+                    quads.push([at(from, 0.0), at(to, 0.0), at(to, 1.0), at(from, 1.0)]);
+                }
+            }
+        }
+    }
+    let indices = (0..quads.len() as u32)
+        .flat_map(|quad| [0, 1, 2, 0, 2, 3].map(|slot| 4 * quad + slot))
+        .collect();
+    Mesh {
+        vertices: quads.into_iter().flatten().flatten().collect(),
+        indices,
+        normals: None,
+    }
 }
 
 /// Compute the axis-aligned bounding box of a tessellated [`reify_ir::Mesh`]

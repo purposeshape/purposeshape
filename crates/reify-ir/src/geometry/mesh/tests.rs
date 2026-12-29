@@ -150,12 +150,26 @@ fn reversed_winding_tetra_mesh() -> Mesh {
     }
 }
 
-/// Every contract fixture, labelled for assertion messages: two valid
-/// meshes, then at least one violation of each obligation.
+/// The welded tetra and its half turn about the z axis: two closed solids
+/// that meet only along their common edge V0-V3. On the welded quotient four
+/// triangles use that edge, two in each direction.
+fn edge_touching_tetras_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    let first = tetra_positions().len() as u32;
+    let half_turned = tetra_positions().map(|[x, y, z]| [-x, -y, z]);
+    mesh.vertices.extend(half_turned.into_iter().flatten());
+    mesh.indices
+        .extend(tetra_faces().into_iter().flatten().map(|i| i + first));
+    mesh
+}
+
+/// Every contract fixture, labelled for assertion messages: valid meshes,
+/// then at least one violation of each obligation.
 fn contract_fixtures() -> Vec<(&'static str, Mesh)> {
     vec![
         ("welded tetra", welded_tetra_mesh()),
         ("per-face-block tetra", per_face_block_tetra_mesh()),
+        ("edge-touching tetras", edge_touching_tetras_mesh()),
         ("NaN vertex", nan_vertex_mesh()),
         ("+Inf normal", inf_normal_mesh()),
         ("out-of-bounds index", oob_index_mesh()),
@@ -409,6 +423,27 @@ fn check_mesh_contract_rejects_reversed_winding() {
         MeshWitness::Edge { .. } => {}
         other => panic!("expected MeshWitness::Edge naming the offender, got {other:?}"),
     }
+}
+
+#[test]
+fn check_mesh_contract_accepts_solids_touching_along_an_edge() {
+    let witness = edge_touching_tetras_mesh()
+        .into_validated(0.0, MeshContractMode::Enforce)
+        .expect("two closed tetras sharing an edge are closed and consistently wound");
+    assert!(witness.waiver().is_none());
+}
+
+#[test]
+fn check_mesh_contract_rejects_duplicated_face() {
+    let mut mesh = welded_tetra_mesh();
+    mesh.indices.extend_from_within(..3);
+
+    let err = mesh
+        .check_mesh_contract(0.0)
+        .expect_err("a face emitted twice unbalances its three edges");
+    assert_eq!(err.invariant, MeshInvariant::ConsistentWinding);
+    assert_eq!(err.counts.reversed_edges, 3);
+    assert_eq!(err.counts.open_edges, 0);
 }
 
 /// Verdict-equivalence comparison shared by every `check_mesh_contract*`
