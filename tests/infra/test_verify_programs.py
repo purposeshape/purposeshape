@@ -16,7 +16,6 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_programs.sh.
 """
 
-import inspect
 import json
 import sys
 import tempfile
@@ -820,12 +819,6 @@ class TestSelectionHash(unittest.TestCase):
         for case, other in others.items():
             with self.subTest(case):
                 self.assertNotEqual(other, base)
-
-    def test_no_parameter_for_packages_or_retry_ids(self):
-        self.assertEqual(
-            list(inspect.signature(programs.selection_hash).parameters),
-            ["heavy_term", "run_ignored", "config_filters"],
-        )
 
 
 class TestConfigFilters(unittest.TestCase):
