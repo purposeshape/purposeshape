@@ -9,7 +9,10 @@ use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind};
 use notify::{Event, EventKind};
 
 use crate::tests::test_helpers::is_watch_resource_exhaustion;
-use crate::watcher::{ChangeKind, Clock, Debouncer, EventSink, FileEvent, FileWatcher};
+use crate::watcher::{
+    ChangeKind, Clock, Debouncer, EventSink, EventSource, FileEvent, FileWatcher, WatchedFiles,
+    repoint_watcher, reported_path,
+};
 
 /// Clock seam for the `wait_*` helpers below, so their retry/poll contract
 /// can be pinned deterministically instead of against the host scheduler.
@@ -168,6 +171,14 @@ fn wait_until_with_retry(
     wait_until_with_retry_on(&mut WallClock, attempt, retry_every, timeout, condition)
 }
 
+/// `entry` and `imports` as the files of one design.
+fn design_files(entry: impl Into<PathBuf>, imports: &[&str]) -> WatchedFiles {
+    WatchedFiles {
+        entry: entry.into(),
+        imports: imports.iter().map(PathBuf::from).collect(),
+    }
+}
+
 /// Try to create a FileWatcher, returning None if OS resources (e.g. inotify
 /// instances) are exhausted. Tests should skip rather than fail in that case.
 ///
@@ -176,15 +187,11 @@ fn wait_until_with_retry(
 /// `watcher_construct_and_drop_in_a_loop_never_hangs` guards against that as a
 /// suite-wide canary: it fails loudly, rather than skipping, if EVERY one of
 /// 20 quick attempts fails.
-fn try_watcher<F>(
-    dir: &std::path::Path,
-    target_file: Option<PathBuf>,
-    callback: F,
-) -> Option<FileWatcher>
+fn try_watcher<F>(files: &WatchedFiles, callback: F) -> Option<FileWatcher>
 where
     F: Fn(FileEvent) + Send + 'static,
 {
-    match FileWatcher::new(dir, target_file, callback) {
+    match FileWatcher::new(files, callback) {
         Ok(w) => Some(w),
         Err(e) if is_watch_resource_exhaustion(&e) => {
             eprintln!("SKIP: inotify resources exhausted: {e}");
@@ -202,9 +209,9 @@ where
 /// write issued before the watch is live produces no inotify event at all,
 /// not a late one.
 ///
-/// The caller must construct its `FileWatcher` BEFORE calling this, with no
-/// `target_file` filter (it would drop the probe's `Changed` events) and with
-/// a callback that sets `probe_seen` on a `Changed` event whose path ends with
+/// The caller must construct its `FileWatcher` BEFORE calling this, with
+/// `probe.ri` among the files it follows (the watcher drops the `Changed`
+/// events of any other) and with a callback that sets `probe_seen` on a `Changed` event whose path ends with
 /// `"probe.ri"`, returning early so probe content never reaches the caller's
 /// own checks.
 ///
@@ -915,23 +922,56 @@ impl Clock for ManualClock {
     }
 }
 
-/// A watcher whose only event source is the returned `EventSink`, timed by `clock`.
+/// An event source that reports nothing by itself and keeps the directories it
+/// is told to watch, one entry per `watch` not yet undone by an `unwatch`.
+#[derive(Clone, Default)]
+struct ScriptedSource(Arc<Mutex<Vec<PathBuf>>>);
+
+impl ScriptedSource {
+    /// The directories watched now, sorted.
+    fn watched(&self) -> Vec<PathBuf> {
+        let mut watched = self.0.lock().unwrap().clone();
+        watched.sort();
+        watched
+    }
+}
+
+impl EventSource for ScriptedSource {
+    fn watch(&mut self, dir: &Path) -> Result<(), String> {
+        self.0.lock().unwrap().push(dir.to_path_buf());
+        Ok(())
+    }
+
+    fn unwatch(&mut self, dir: &Path) -> Result<(), String> {
+        let mut watched = self.0.lock().unwrap();
+        let at = watched.iter().position(|watched| watched == dir);
+        watched.remove(at.expect("only a watched directory is unwatched"));
+        Ok(())
+    }
+}
+
+/// A watcher whose only event source is the returned `EventSink`, timed by
+/// `clock`. It follows `files`, or reports every `.ri` file when they are `None`.
 fn scripted_watcher(
-    target_file: Option<&str>,
+    files: Option<&WatchedFiles>,
     clock: &ManualClock,
     callback: impl Fn(FileEvent) + Send + 'static,
 ) -> (FileWatcher, EventSink) {
     let mut handed = None;
-    let watcher = FileWatcher::with_source(
+    let mut watcher = FileWatcher::with_source(
         |sink| {
             handed = Some(sink);
-            Ok(())
+            Ok(ScriptedSource::default())
         },
-        target_file.map(PathBuf::from),
         clock.clone(),
         callback,
     )
     .expect("a scripted source cannot fail to start");
+    if let Some(files) = files {
+        watcher
+            .follow(files)
+            .expect("a scripted source watches any directory");
+    }
     let sink = handed.expect("with_source hands the sink to the source starter");
     (watcher, sink)
 }
@@ -1091,12 +1131,17 @@ fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_w
 
 /// A watcher on the real notify backend over `dir`, recording every event it
 /// delivers except the probe's, returned once a probe write has confirmed its
-/// watch is live. `None` when the host's inotify resources are exhausted.
+/// watch is live. It follows `test.ri` and the probe. `None` when the host's
+/// inotify resources are exhausted.
 fn live_watcher(dir: &Path) -> Option<(FileWatcher, Arc<Mutex<Vec<FileEvent>>>)> {
     let (events, record) = events_recorder();
     let probe_seen = Arc::new(AtomicBool::new(false));
     let probe_seen_clone = probe_seen.clone();
-    let watcher = try_watcher(dir, None, move |event| {
+    let files = WatchedFiles {
+        entry: dir.join("test.ri"),
+        imports: vec![dir.join("probe.ri")],
+    };
+    let watcher = try_watcher(&files, move |event| {
         if matches!(&event, FileEvent::Changed(path) if path.ends_with("probe.ri")) {
             probe_seen_clone.store(true, Ordering::SeqCst);
             return;
@@ -1185,10 +1230,11 @@ fn watcher_ignores_non_ri_file_changes() {
 }
 
 #[test]
-fn watcher_with_target_file_only_fires_for_that_file() {
+fn a_change_to_a_ri_file_that_is_not_followed_is_never_delivered() {
     let clock = ManualClock::new();
     let (events, callback) = events_recorder();
-    let (watcher, sink) = scripted_watcher(Some("project.ri"), &clock, callback);
+    let files = design_files("/scripted/project.ri", &[]);
+    let (watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
 
     sink.observe(modified("/scripted/other.ri"));
     sink.observe(modified("/scripted/project.ri"));
@@ -1198,17 +1244,55 @@ fn watcher_with_target_file_only_fires_for_that_file() {
     assert_eq!(
         *events.lock().unwrap(),
         vec![FileEvent::Changed(PathBuf::from("/scripted/project.ri"))],
-        "with target_file set, a change to any other .ri file should never be delivered"
     );
 }
 
-/// The `target_file` filter applies to `Changed` only: the removal of another
-/// `.ri` file is still delivered.
 #[test]
-fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files() {
+fn a_followed_import_is_reported_and_a_file_of_the_same_name_elsewhere_is_not() {
     let clock = ManualClock::new();
     let (events, callback) = events_recorder();
-    let (_watcher, sink) = scripted_watcher(Some("target.ri"), &clock, callback);
+    let files = design_files("/scripted/main.ri", &["/scripted/parts/bolt.ri"]);
+    let (watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
+
+    sink.observe(modified("/scripted/bolt.ri"));
+    sink.observe(modified("/scripted/parts/bolt.ri"));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/parts/bolt.ri");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Changed(PathBuf::from("/scripted/parts/bolt.ri"))],
+    );
+}
+
+/// Two files saved together: the reload the first one causes follows the
+/// design's files anew while the second one is still in its quiet window.
+#[test]
+fn following_a_new_set_keeps_a_change_still_pending() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let files = design_files("/scripted/main.ri", &["/scripted/helper.ri"]);
+    let (mut watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
+
+    sink.observe(modified("/scripted/helper.ri"));
+    watcher
+        .follow(&design_files(
+            "/scripted/main.ri",
+            &["/scripted/helper.ri", "/scripted/bolt.ri"],
+        ))
+        .expect("follow one more import");
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/helper.ri");
+}
+
+/// What is followed restricts `Changed` only: an editor tab may show any `.ri`
+/// file of a watched directory, and its removal must reach that tab.
+#[test]
+fn a_removal_is_delivered_for_a_ri_file_that_is_not_followed() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let files = design_files("/scripted/target.ri", &[]);
+    let (_watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
 
     sink.observe(removed("/scripted/scratch.ri"));
     clock.advance(DEBOUNCE);
@@ -1219,9 +1303,107 @@ fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files(
 
     assert!(
         found,
-        "the removal of scratch.ri should be delivered even though \
-         target_file names target.ri; got: {:?}",
+        "the removal of scratch.ri should be delivered even though only \
+         target.ri is followed; got: {:?}",
         *events.lock().unwrap()
+    );
+}
+
+// ── Task 13162: which directories a followed design's files are watched in ──
+
+/// A watcher over a [`ScriptedSource`] that delivers nothing, and that source.
+fn directory_watcher() -> (FileWatcher, ScriptedSource) {
+    let source = ScriptedSource::default();
+    let watcher =
+        FileWatcher::with_source(|_sink| Ok(source.clone()), ManualClock::new(), |_event| {})
+            .expect("a scripted source cannot fail to start");
+    (watcher, source)
+}
+
+#[test]
+fn following_watches_each_directory_once_and_lets_go_of_the_ones_no_longer_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let parts = root.join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    let beside_the_entry = [root.join("helper.ri"), root.join("bracket.ri")];
+    let (mut watcher, source) = directory_watcher();
+
+    let mut files = WatchedFiles {
+        entry: root.join("main.ri"),
+        imports: beside_the_entry.to_vec(),
+    };
+    files.imports.push(parts.join("bolt.ri"));
+    watcher.follow(&files).expect("follow the design");
+    assert_eq!(source.watched(), [root.clone(), parts]);
+
+    files.imports.pop();
+    watcher.follow(&files).expect("follow without parts/");
+    assert_eq!(source.watched(), [root]);
+}
+
+#[test]
+fn an_import_in_a_directory_that_does_not_exist_is_followed_once_the_directory_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let parts = root.join("parts");
+    let files = WatchedFiles {
+        entry: root.join("main.ri"),
+        imports: vec![parts.join("bolt.ri")],
+    };
+    let (mut watcher, source) = directory_watcher();
+
+    watcher.follow(&files).expect("the entry can be watched");
+    assert_eq!(source.watched(), [root.clone()]);
+
+    std::fs::create_dir(&parts).unwrap();
+    watcher.follow(&files).expect("follow the same files again");
+    assert_eq!(source.watched(), [root, parts]);
+}
+
+/// A removed directory takes its watch with it, so one created again under the
+/// same name needs a new one.
+#[test]
+fn a_directory_that_went_away_is_watched_anew_when_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let parts = root.join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    let files = WatchedFiles {
+        entry: root.join("main.ri"),
+        imports: vec![parts.join("bolt.ri")],
+    };
+    let (mut watcher, source) = directory_watcher();
+    let watches_of_parts = || source.watched().iter().filter(|dir| **dir == parts).count();
+
+    watcher.follow(&files).expect("follow the design");
+    assert_eq!(watches_of_parts(), 1);
+    std::fs::remove_dir(&parts).unwrap();
+    watcher.follow(&files).expect("follow without parts/");
+    std::fs::create_dir(&parts).unwrap();
+    watcher.follow(&files).expect("follow with parts/ back");
+
+    assert_eq!(watches_of_parts(), 2, "watched a second time");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_is_reported_under_its_real_directory_whether_or_not_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let real = root.join("real");
+    let linked = root.join("linked");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    std::fs::write(real.join("there.ri"), "").unwrap();
+
+    assert_eq!(
+        reported_path(&linked.join("there.ri")),
+        real.join("there.ri")
+    );
+    assert_eq!(
+        reported_path(&linked.join("not_yet.ri")),
+        real.join("not_yet.ri")
     );
 }
 
@@ -1426,7 +1608,7 @@ fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
 /// always return -- a smoke test that `Drop` never hangs or leaks its
 /// worker thread across repeated rapid create/destroy cycles, as happens
 /// in the GUI when the user switches files and `repoint_watcher` runs again
-/// (main.rs re-creates the watcher on every open).
+/// for another entry.
 ///
 /// `try_watcher` returning `None` mid-loop (OS inotify resources exhausted)
 /// is a legitimate environment skip, same as every other test in this
@@ -1439,10 +1621,11 @@ fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
 #[test]
 fn watcher_construct_and_drop_in_a_loop_never_hangs() {
     let dir = tempfile::tempdir().unwrap();
+    let files = design_files(dir.path().join("main.ri"), &[]);
 
     let mut constructed = 0;
     for _ in 0..20 {
-        let Some(watcher) = try_watcher(dir.path(), None, |_event| {}) else {
+        let Some(watcher) = try_watcher(&files, |_event| {}) else {
             break;
         };
         drop(watcher);
@@ -1467,24 +1650,33 @@ fn written_and_canonical(dir: &std::path::Path, name: &str) -> PathBuf {
     std::fs::canonicalize(&file).unwrap()
 }
 
-/// Re-point `slot` at `file`. Returns false, after a SKIP line, when the host's
-/// inotify resources are exhausted.
-fn repoint_or_skip(slot: &Mutex<Option<FileWatcher>>, file: &std::path::Path) -> bool {
-    match crate::watcher::repoint_watcher(slot, file, |_| {}) {
+/// The files of an import-free design whose entry is `entry`.
+fn entry_only(entry: &Path) -> WatchedFiles {
+    design_files(entry, &[])
+}
+
+/// Re-point `slot` at `files`, reporting to `on_event`. Returns false, after a
+/// SKIP line, when the host's inotify resources are exhausted.
+fn repoint_or_skip(
+    slot: &Mutex<Option<FileWatcher>>,
+    files: &WatchedFiles,
+    on_event: impl Fn(FileEvent) + Send + 'static,
+) -> bool {
+    match repoint_watcher(slot, files, on_event) {
         Ok(()) => true,
         Err(e) if is_watch_resource_exhaustion(&e) => {
             eprintln!("SKIP: inotify resources exhausted: {e}");
             false
         }
-        Err(e) => panic!("re-pointing the watcher at {} failed: {e}", file.display()),
+        Err(e) => panic!("re-pointing the watcher at {files:?} failed: {e}"),
     }
 }
 
-fn slot_watched_file(slot: &Mutex<Option<FileWatcher>>) -> Option<PathBuf> {
+fn slot_followed_files(slot: &Mutex<Option<FileWatcher>>) -> Option<WatchedFiles> {
     slot.lock()
         .unwrap()
         .as_ref()
-        .and_then(FileWatcher::watched_file)
+        .and_then(FileWatcher::followed_files)
 }
 
 #[test]
@@ -1495,17 +1687,51 @@ fn repoint_watcher_points_the_slot_at_the_new_file_and_off_the_old_one() {
     let b = written_and_canonical(dir_b.path(), "b.ri");
     let slot = Mutex::new(None::<FileWatcher>);
 
-    if !repoint_or_skip(&slot, &a) {
+    if !repoint_or_skip(&slot, &entry_only(&a), |_| {}) {
         return;
     }
-    assert_eq!(slot_watched_file(&slot), Some(a.clone()));
+    assert_eq!(slot_followed_files(&slot), Some(entry_only(&a)));
 
-    if !repoint_or_skip(&slot, &b) {
+    if !repoint_or_skip(&slot, &entry_only(&b), |_| {}) {
         return;
     }
-    let watched = slot_watched_file(&slot);
-    assert_eq!(watched, Some(b));
-    assert_ne!(watched, Some(a));
+    assert_eq!(slot_followed_files(&slot), Some(entry_only(&b)));
+}
+
+/// Replacing a watcher discards the changes still in its quiet window, so only
+/// another entry does.
+#[test]
+fn repointing_at_the_same_entry_keeps_the_watcher_and_changes_what_it_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = written_and_canonical(dir.path(), "main.ri");
+    let helper = written_and_canonical(dir.path(), "helper.ri");
+    let other = written_and_canonical(dir.path(), "other.ri");
+    let slot = Mutex::new(None::<FileWatcher>);
+    // The slot's watcher holds a clone of `kept` until it is dropped.
+    let kept = Arc::new(());
+    let on_event = {
+        let held = Arc::clone(&kept);
+        move |_event| {
+            let _held = &held;
+        }
+    };
+    if !repoint_or_skip(&slot, &entry_only(&main), on_event) {
+        return;
+    }
+
+    let with_helper = WatchedFiles {
+        entry: main,
+        imports: vec![helper],
+    };
+    repoint_watcher(&slot, &with_helper, |_| {}).expect("follow the helper too");
+    assert_eq!(slot_followed_files(&slot), Some(with_helper));
+    assert_eq!(Arc::strong_count(&kept), 2, "still the first watcher");
+
+    if !repoint_or_skip(&slot, &entry_only(&other), |_| {}) {
+        return;
+    }
+    assert_eq!(slot_followed_files(&slot), Some(entry_only(&other)));
+    assert_eq!(Arc::strong_count(&kept), 1, "another entry replaces it");
 }
 
 #[test]
@@ -1514,11 +1740,11 @@ fn a_failed_repoint_leaves_the_slot_empty() {
     let a = written_and_canonical(dir.path(), "a.ri");
     let slot = Mutex::new(None::<FileWatcher>);
 
-    if !repoint_or_skip(&slot, &a) {
+    if !repoint_or_skip(&slot, &entry_only(&a), |_| {}) {
         return;
     }
     let missing = dir.path().join("missing_dir").join("c.ri");
-    let result = crate::watcher::repoint_watcher(&slot, &missing, |_| {});
+    let result = repoint_watcher(&slot, &entry_only(&missing), |_| {});
 
     assert!(
         result.is_err(),
@@ -1536,10 +1762,10 @@ fn a_repoint_at_a_path_naming_no_file_leaves_the_slot_empty() {
     let a = written_and_canonical(dir.path(), "a.ri");
     let slot = Mutex::new(None::<FileWatcher>);
 
-    if !repoint_or_skip(&slot, &a) {
+    if !repoint_or_skip(&slot, &entry_only(&a), |_| {}) {
         return;
     }
-    let result = crate::watcher::repoint_watcher(&slot, std::path::Path::new("/"), |_| {});
+    let result = repoint_watcher(&slot, &entry_only(Path::new("/")), |_| {});
 
     assert!(
         result.is_err(),
@@ -1559,7 +1785,7 @@ fn stopping_a_repointed_watcher_empties_its_slot() {
     let a = written_and_canonical(dir.path(), "a.ri");
     let slot = Mutex::new(None::<FileWatcher>);
 
-    if !repoint_or_skip(&slot, &a) {
+    if !repoint_or_skip(&slot, &entry_only(&a), |_| {}) {
         return;
     }
     assert!(
