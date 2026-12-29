@@ -22,8 +22,8 @@
 //! where its argument is under a braces guard that is false: an argument
 //! with no value is undefined of its own cause. So its instance read as a
 //! value reads the cell of a guarded argument to learn that nothing is given
-//! there, which the parameter's own cell, answering its default then, does
-//! not say ([`crate::as_value`], introduced by #13178).
+//! there: whatever the parameter's own cell answers then, a failure
+//! included, it does not say so ([`crate::as_value`], introduced by #13178).
 //!
 //! [`Cause::NoValueGiven`]: crate::cause::Cause::NoValueGiven
 //!

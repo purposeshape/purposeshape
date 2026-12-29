@@ -12,16 +12,24 @@
 //! the parameter's own cell answers there, read in the same batch and by the
 //! same rule: what a direct read of the parameter through the instance
 //! answers, so an instance opened from the value answers it alike. That cell
-//! is absent where a sub on the path is, and fails where the argument is not
-//! built, which blocks the value rather than let what is written further in
-//! answer. Where the argument is under a braces guard that is false, nothing
-//! is given: the parameter answers its own default, which is no part of the
-//! value, so the value carries nothing there and equals that of an instance
-//! given nothing. The parameter's cell does not say which, so for a guarded
-//! argument alone a second batch reads the cell of the value handed on,
-//! which has no value given exactly then ([`crate::handed_cells`]). An
-//! argument by path that reads the instance it is written on as a value is a
-//! cycle, as the same argument by name is.
+//! is absent where a sub on the path is, and fails where the argument given
+//! is not built, which blocks the value rather than let what is written
+//! further in answer.
+//!
+//! Where the argument is under a braces guard that is false, nothing is
+//! given, so the value carries nothing there and equals that of an instance
+//! given nothing. The parameter then answers what it has without the
+//! argument: its own default, which may fail, or what the part between
+//! writes, which is not built beside a guarded argument. None of that is
+//! part of the value, so none of it blocks the value either. The
+//! parameter's cell does not say that nothing was given, so a second batch
+//! asks before any answer is judged. For each guarded argument whose
+//! parameter is there or failed, and for no other, it reads the cell of the
+//! value handed on, which has no value given exactly then
+//! ([`crate::handed_cells`]).
+//!
+//! An argument by path that reads the instance it is written on as a value
+//! is a cycle, as the same argument by name is.
 //!
 //! A geometry parameter is a cell's result too, its geometry member's
 //! (docs/prds/geometry-on-the-core.md 5.5), so the value carries it as its
@@ -78,24 +86,32 @@ impl Kind for AsValueKind {
             .collect();
         let cells: Vec<Ref> = held.iter().map(|(_, at)| at.clone()).collect();
         let answers = core_seam::read_cells(cx, &cells).await;
-        let mut there: Vec<(Held<'_>, Value)> = Vec::new();
+        let guarded = held
+            .iter()
+            .zip(&answers)
+            .filter(|(_, answered)| !matches!(answered, Answered::Absent))
+            .filter_map(|((held, _), _)| held.guarded());
+        let not_given = not_given(cx, guarded).await;
+        let mut value = StructureValue::new(reads.definition.clone());
         for ((held, at), answered) in held.into_iter().zip(answers) {
-            match carried(answered) {
-                Ok(Some(value)) => there.push((held, value)),
-                Ok(None) => {}
-                Err(Unmade::Blocked) => return core_seam::blocked_by(at),
-                Err(Unmade::NotBuilt(unbuilt)) => {
+            if held
+                .guarded()
+                .is_some_and(|handed| not_given.contains(&handed))
+            {
+                continue;
+            }
+            value = match (carried(answered), held) {
+                (Ok(None), _) => value,
+                (Ok(Some(carried)), Held::Field(parameter)) => {
+                    value.with_field(parameter.clone(), carried)
+                }
+                (Ok(Some(carried)), Held::ByPath(handed)) => {
+                    value.with_settled(handed.path.clone(), carried)
+                }
+                (Err(Unmade::Blocked), _) => return core_seam::blocked_by(at),
+                (Err(Unmade::NotBuilt(unbuilt)), _) => {
                     return core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt));
                 }
-            }
-        }
-        let not_given = not_given(cx, there.iter().filter_map(|(held, _)| held.guarded())).await;
-        let mut value = StructureValue::new(reads.definition.clone());
-        for (held, carried) in there {
-            value = match held {
-                Held::Field(parameter) => value.with_field(parameter.clone(), carried),
-                Held::ByPath(handed) if not_given.contains(&handed) => value,
-                Held::ByPath(handed) => value.with_settled(handed.path.clone(), carried),
             };
         }
         core_seam::value(CellResult::new(value.into_value(), None, &[]))
