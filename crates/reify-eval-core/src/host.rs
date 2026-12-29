@@ -16,6 +16,7 @@ use crate::read::Read;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
+use crate::wake::WakeHandle;
 
 pub struct Core {
     executor: Executor,
@@ -56,7 +57,7 @@ impl Core {
     /// own: it reads the clock between the steps of its work, so a request
     /// can run over by the length of a section that cannot be interrupted,
     /// and a host blocked in `wait` learns of the end once a section is
-    /// delivered.
+    /// delivered or the wake handle is used.
     ///
     /// A store budget (`Budget::with_store_memory`) bounds the whole store
     /// while the request is live, whichever request filed what: when the
@@ -170,13 +171,24 @@ impl Core {
         self.executor.turn()
     }
 
-    /// Blocks until one running section is delivered to its body, then
-    /// takes a turn.
+    /// Blocks until one running section is delivered to its body or a wake
+    /// is taken (`wake_handle`), then takes a turn. A wake no `wait` has
+    /// taken makes this one return without blocking, with no section
+    /// delivered; several wakes before one `wait` are one. With no section
+    /// running there is nothing to block for.
     pub fn wait(&mut self) -> Turn {
         self.executor.wait()
     }
 
-    /// Turns and waits until no section is running.
+    /// A handle that makes a `wait` return, for another thread to use while
+    /// the host is blocked in one, so that the host can deliver an edit: it
+    /// opens a request on the edited snapshot and ends the older one.
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.executor.wake_handle()
+    }
+
+    /// Turns and waits until no section is running. A wake does not cut it
+    /// short, and stays owed to the next `wait`; so in `drain`.
     pub fn run(&mut self) {
         self.executor.run();
     }

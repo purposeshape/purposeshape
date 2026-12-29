@@ -74,6 +74,7 @@ use crate::substitution::Substitution;
 use crate::task::{self, Task};
 use crate::trim;
 use crate::waits::Waits;
+use crate::wake::WakeHandle;
 use crate::wanted::Wanted;
 use openers::Openers;
 
@@ -495,17 +496,29 @@ impl Executor {
         self.waits.set_turns(turns);
     }
 
-    /// The work of [`Core::wait`](crate::Core::wait).
+    /// The work of [`Core::wait`](crate::Core::wait). It asks whether a wake
+    /// is owed before it delivers a section and before it blocks, so that a
+    /// host that wakes and then waits is told the same whatever a section's
+    /// thread has done by then.
     pub fn wait(&mut self) -> Turn {
-        self.deliver_one();
-        self.turn()
+        loop {
+            let woken = self.resources.take_wake();
+            if woken || self.deliver_finished() || !self.await_report() {
+                return self.turn();
+            }
+        }
     }
 
-    /// The work of [`Core::run`](crate::Core::run).
+    /// The work of [`Core::wake_handle`](crate::Core::wake_handle).
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.resources.wake_handle()
+    }
+
+    /// The work of [`Core::run`](crate::Core::run). Like `drain`, it leaves
+    /// a wake owed to the next `wait`.
     pub fn run(&mut self) {
-        let mut turn = self.turn();
-        while turn != Turn::Idle {
-            turn = self.wait();
+        while self.turn() != Turn::Idle {
+            self.deliver_one();
         }
     }
 
@@ -3020,17 +3033,34 @@ impl Executor {
     /// Delivers the earliest finished section, blocking until one has
     /// finished; `false` if no section is running.
     fn deliver_one(&mut self) -> bool {
+        loop {
+            if self.deliver_finished() {
+                return true;
+            }
+            if !self.await_report() {
+                return false;
+            }
+        }
+    }
+
+    /// Delivers the earliest section reported finished; `false` if none is.
+    fn deliver_finished(&mut self) -> bool {
+        let Some(delivery) = self.in_flight.deliver(&mut self.resources) else {
+            return false;
+        };
+        self.hand_over(delivery);
+        true
+    }
+
+    /// Takes in the next report, blocking until there is one; `false`, with
+    /// nothing done, if no section is running.
+    fn await_report(&mut self) -> bool {
         if self.in_flight.running() == 0 {
             return false;
         }
-        loop {
-            if let Some(delivery) = self.in_flight.deliver(&mut self.resources) {
-                self.hand_over(delivery);
-                return true;
-            }
-            let report = self.resources.receive();
-            self.take_in(report);
-        }
+        let report = self.resources.receive();
+        self.take_in(report);
+        true
     }
 
     /// Gives a finished section's product to the re-run waiting on it, if
@@ -3098,6 +3128,7 @@ impl Executor {
             }
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
             Report::Released => self.resources.acknowledge_release(),
+            Report::Woken => {}
         }
     }
 }

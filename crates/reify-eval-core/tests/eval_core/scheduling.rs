@@ -17,9 +17,7 @@ use reify_eval_core::{
 
 use crate::logged::{self, Logged, Runs};
 use crate::slow::{self, Slow};
-use crate::toy::{
-    self, BoxShape, Cell, Contented, GateKeeper, Measure, Pair, Scope, Shape, Watch,
-};
+use crate::toy::{self, BoxShape, Cell, Contented, GateKeeper, Measure, Pair, Scope, Shape, Watch};
 
 /// Two priorities above the lowest, the second the higher.
 const HIGH: Priority = Priority::new(7);
@@ -454,10 +452,10 @@ fn a_second_thread_using_the_wake_handle_makes_a_blocked_wait_return() {
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
 
     let handle = core.wake_handle();
-    let returned = Barrier::new(2);
+    let returned = &Barrier::new(2);
     let in_section = &mut keeper;
     let turned = thread::scope(|scope| {
-        scope.spawn(|| {
+        scope.spawn(move || {
             in_section.entered();
             handle.wake();
             returned.wait();
@@ -541,7 +539,7 @@ fn a_host_woken_can_deliver_an_edit_while_a_section_runs() {
     let handle = core.wake_handle();
     let in_section = &mut keeper;
     let turned = thread::scope(|scope| {
-        scope.spawn(|| {
+        scope.spawn(move || {
             in_section.entered();
             handle.wake();
         });
@@ -705,7 +703,7 @@ fn a_request_ended_after_one_on_a_newer_snapshot_starts_no_further_bodies_and_wo
     let ended = older.id();
     core.end(older);
     let started = runs(&core);
-    assert_eq!(started, [1, 1, 0, 1], "q and v wait for p, and z has not started");
+    assert_eq!(started, [1, 1, 0, 1], "q and v wait for p, z not started");
 
     run_through(&mut core, &keeper);
     assert_eq!(runs(&core), started, "no further body");

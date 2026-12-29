@@ -82,6 +82,7 @@ mod trim;
 mod unrepeatable;
 mod view;
 mod waits;
+mod wake;
 mod wanted;
 
 pub use answer::Answer;
@@ -122,4 +123,5 @@ pub use step::{Link, Space, Step, StepKey};
 pub use store::{Store, StoredResult};
 pub use substitution::Substitution;
 pub use view::{View, Viewed};
+pub use wake::WakeHandle;
 pub use wanted::Wanted;
