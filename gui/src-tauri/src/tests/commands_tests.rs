@@ -1799,8 +1799,12 @@ fn entry_and_import() -> EntryAndImport {
     }
 }
 
-fn assert_refusal_names_both_files(refusal: &str, project: &EntryAndImport) {
-    for file in [&project.import, &project.entry] {
+fn assert_refusal_names_both_files(
+    refusal: &str,
+    refused: &std::path::Path,
+    entry: &std::path::Path,
+) {
+    for file in [refused, entry] {
         let file = file.to_string_lossy();
         assert!(
             refusal.contains(file.as_ref()),
@@ -1900,7 +1904,7 @@ fn update_source_impl_refuses_an_edit_for_an_imported_file_and_accepts_the_entry
 
     let refusal = update_source_impl(engine, &project.import.to_string_lossy(), HELPER_V2)
         .expect_err("an edit for the import must be refused");
-    assert_refusal_names_both_files(&refusal, &project);
+    assert_refusal_names_both_files(&refusal, &project.import, &project.entry);
     assert_not_stale(engine);
 
     let state = get_initial_state_impl(engine).expect("the current state");
@@ -4655,7 +4659,7 @@ mod queued_requests {
         rig.executor.run_pending();
 
         let refusal = settled(refused).expect_err("an edit for the import must be refused");
-        assert_refusal_names_both_files(&refusal, &project);
+        assert_refusal_names_both_files(&refusal, import, entry);
         assert!(
             rig.observer.deltas().is_empty(),
             "a refusal publishes nothing"
@@ -4675,24 +4679,21 @@ mod queued_requests {
     }
 
     #[test]
-    fn a_queued_disk_reload_of_an_imported_file_is_refused_and_publishes_nothing() {
+    fn a_queued_disk_reload_of_a_file_the_design_does_not_import_is_refused_and_publishes_nothing() {
         let project = entry_and_import();
-        let EntryAndImport {
-            engine,
-            entry,
-            import,
-            ..
-        } = &project;
+        let EntryAndImport { engine, entry, .. } = &project;
         let rig = ManualQueue::new();
 
-        std::fs::write(import, HELPER_V2).expect("rewrite helper.ri");
+        let other = entry.with_file_name("other.ri");
+        std::fs::write(&other, HELPER_V2).expect("write other.ri");
         let refused = rig
             .queue
-            .submit(disk_reload_edit(Arc::clone(engine), import.clone()));
+            .submit(disk_reload_edit(Arc::clone(engine), other.clone()));
         rig.executor.run_pending();
 
-        let refusal = settled(refused).expect_err("a reload of the import must be refused");
-        assert_refusal_names_both_files(&refusal, &project);
+        let refusal =
+            settled(refused).expect_err("a reload of a file outside the design must be refused");
+        assert_refusal_names_both_files(&refusal, &other, entry);
         assert!(
             rig.observer.deltas().is_empty(),
             "a refusal publishes nothing"
