@@ -4,12 +4,17 @@
 //! that stand at it with no request outstanding; and the lookups joined to
 //! each run.
 //!
-//! A lookup that reaches a key where nothing applies follows a request a
-//! run in flight made there, as it would one the store holds, or joins a
-//! run that stands there: it waits on that run until the run makes its
-//! request there or ends, however it ends, then resumes its own lookup
-//! from its own key, following that request itself where the run made
-//! one. Before that request is made nothing says whether the run reads
+//! A lookup that reaches a key where a run in flight stands, a run it may
+//! join, joins it where nothing is filed or made there, and, if that run
+//! is owed a poll with no section running, before it follows a request
+//! filed there or made there by another run in flight; the executor says
+//! which runs it admits (`joinable`'s `admit`). Otherwise, where nothing
+//! is filed, it follows a request a run in flight made there, as it would
+//! one the store holds. A joined lookup
+//! waits on the run until the run makes its request there or ends,
+//! however it ends, then resumes its own lookup from its own key,
+//! following that request itself where the run made one. Before that
+//! request is made nothing says whether the run reads
 //! what the lookup reads next, so a lookup never waits on a run past it:
 //! two nodes whose contents differ are not served one after the other. It
 //! never takes the run's result on trust (PRD 12.1, rule 1). A lookup
@@ -126,15 +131,21 @@ impl InProgress {
 
     /// A run the lookup at `lookup`, standing at `at`, may join: the least
     /// that stands at `at`, whose reads so far have the contents the
-    /// lookup's have, on whichever snapshot. Not one that waits on the
-    /// lookup, directly or through other waits (contract 10, "unless that
-    /// run is waiting on it").
-    pub fn joinable(&self, at: Key, lookup: NodeKey, waits: &Waits) -> Option<NodeKey> {
+    /// lookup's have, on whichever snapshot, and that `admit` admits. Not
+    /// one that waits on the lookup, directly or through other waits
+    /// (contract 10, "unless that run is waiting on it").
+    pub fn joinable(
+        &self,
+        at: Key,
+        lookup: NodeKey,
+        waits: &Waits,
+        admit: impl Fn(NodeKey) -> bool,
+    ) -> Option<NodeKey> {
         self.standing
             .get(&at)?
             .iter()
             .copied()
-            .find(|run| !waits.reaches(*run, lookup))
+            .find(|run| admit(*run) && !waits.reaches(*run, lookup))
     }
 
     /// The lookups joined to `run` now.

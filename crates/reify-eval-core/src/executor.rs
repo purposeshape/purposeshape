@@ -26,6 +26,7 @@ use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::display;
+use crate::dropped_sections::DroppedSections;
 use crate::engine::{EngineUse, OutsideEngine};
 use crate::entry::{self, Entry};
 use crate::event::{Event, RequestError, RequestId};
@@ -102,6 +103,19 @@ impl Work {
     }
 }
 
+/// Why a node is withdrawn (`Executor::withdraw`): a request ended, by the
+/// host (`Executor::end`), by its paths or store budget
+/// (`Executor::end_exhausted`) or by a change of its demand
+/// (`Executor::replace_demand`); or anything else. What a request's end
+/// withdraws under the views of a node it withdraws is by that end too.
+/// Only a drop a request's end made is remembered for the counter of
+/// sections started again after a request ended (contract 2.4).
+#[derive(Clone, Copy)]
+enum Cause {
+    RequestEnded,
+    Otherwise,
+}
+
 /// What taking a partial result did to the run that published it
 /// (`Executor::publish`).
 enum Published {
@@ -174,6 +188,9 @@ pub(crate) struct Executor {
     /// The runs in flight, where each stands and what it asked on the way,
     /// and the lookups joined to each (contract 10).
     in_progress: InProgress,
+    /// Where runs dropped at a request's end while their section ran had
+    /// asked that section, for the counter of sections started again.
+    dropped_sections: DroppedSections,
     /// The read each body or lookup waiting on its reads has outstanding,
     /// kept until every node it awaits is answered and dropped with it.
     readings: BTreeMap<NodeKey, Reading>,
@@ -217,6 +234,7 @@ impl Executor {
             loose: BTreeSet::new(),
             unawaited_bodies: BTreeSet::new(),
             in_progress: InProgress::default(),
+            dropped_sections: DroppedSections::default(),
             readings: BTreeMap::new(),
             intermediates: Intermediates::default(),
             ready: ReadyQueue::default(),
@@ -331,7 +349,7 @@ impl Executor {
         if let Some(snapshot) = snapshot {
             self.let_go_ended(snapshot, demanded);
         }
-        self.drop_unawaited_work();
+        self.drop_unawaited_work(Cause::RequestEnded);
         self.prune();
     }
 
@@ -364,7 +382,7 @@ impl Executor {
         for key in replaced.added {
             self.demand(id, key);
         }
-        self.drop_unawaited_work();
+        self.drop_unawaited_work(Cause::RequestEnded);
         self.prune();
     }
 
@@ -481,6 +499,9 @@ impl Executor {
     /// withdraws follows from the waits and the work in progress, but how
     /// many bookkeeping steps it counts turns on `loose`, since it counts
     /// one for each node it takes out, a leftover too (contract 2.4).
+    /// `dropped_sections` is described too, though only the counter of
+    /// sections started again reads it: what it holds decides what a later
+    /// section start counts.
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         let Executor {
             core: _,
@@ -501,6 +522,7 @@ impl Executor {
             loose,
             unawaited_bodies,
             in_progress,
+            dropped_sections,
             readings,
             intermediates,
             ready,
@@ -535,6 +557,7 @@ impl Executor {
             canon.item(loose)?;
             canon.item(unawaited_bodies)?;
             canon.item(in_progress)?;
+            canon.item(dropped_sections)?;
             canon.item(readings)?;
             canon.item(ready)?;
             canon.item(in_flight)?;
@@ -988,15 +1011,19 @@ impl Executor {
         }
     }
 
-    /// Whether no live request wants `key`, nothing awaits it and no
-    /// confirmation is working on it: a path its parent's answer released
-    /// after the reader that awaited it was dropped, a reader whose last
-    /// waiter was a path it has just taken over by declaring it, or a run
-    /// whose last waiters were the lookups released at its request.
+    /// Whether no live request wants `key`, nothing awaits it and it is not
+    /// the node whose turn it is (`is_turn`): a path its parent's answer
+    /// released after the reader that awaited it was dropped, a reader
+    /// whose last waiter was a path it has just taken over by declaring it,
+    /// a run whose last waiters were the lookups released at its request,
+    /// or the entry of a walk that has paused, its snapshot's last request
+    /// having ended. The entry of a paused walk is unwanted, as `is_turn`
+    /// says: nothing is done for it until a request comes on its snapshot
+    /// again, and the walk then takes it up (`walk_on_snapshot`).
     fn unwanted(&self, key: NodeKey) -> bool {
         self.requests.wanting(&key).next().is_none()
             && !self.waits.is_awaited(key)
-            && !self.confirming.is_current(key)
+            && !self.is_turn(key)
     }
 
     /// Works out what the path at `key` is: a root from its snapshot input,
@@ -1293,7 +1320,7 @@ impl Executor {
     fn drop_work_if_unwanted(&mut self, key: NodeKey) -> bool {
         let unwanted = self.unwanted(key);
         if unwanted {
-            self.drop_unawaited_work();
+            self.drop_unawaited_work(Cause::Otherwise);
         }
         unwanted
     }
@@ -1361,7 +1388,7 @@ impl Executor {
             self.hand_in(loosened);
             self.let_go_ended(snapshot, demanded);
         }
-        self.drop_unawaited_work();
+        self.drop_unawaited_work(Cause::RequestEnded);
     }
 
     /// Meets the store budgets of the live requests, tightest first, then
@@ -1409,21 +1436,22 @@ impl Executor {
     /// any, returning the body. The view a lookup checks a record in, and
     /// the views the body's run opened and still holds, close. A body's run
     /// has ended, however it ended: each lookup joined to it is released
-    /// (`release_joined`).
-    fn remove_reader(&mut self, key: NodeKey) -> Option<Task> {
+    /// (`release_joined`). `cause` is why the reader goes, and so why what is
+    /// under those views does (`close`).
+    fn remove_reader(&mut self, key: NodeKey, cause: Cause) -> Option<Task> {
         self.readings.remove(&key);
         self.confirming.end_recheck(key);
         if let Some(view) = self
             .remove_lookup(key)
             .and_then(|lookup| lookup.check_view())
         {
-            self.close(view);
+            self.close(view, cause);
         }
         let task = self.tasks.remove(&key)?;
         let joiners = self.in_progress.ended(key);
         self.release_joined(joiners);
         for view in task.views() {
-            self.close(view);
+            self.close(view, cause);
         }
         Some(task)
     }
@@ -1451,11 +1479,11 @@ impl Executor {
     }
 
     /// Closes `view`, whose opener's run has ended or dropped its handle:
-    /// every node in progress on it is withdrawn, each body abandoned, and
-    /// its index dropped.
-    fn close(&mut self, view: StateId) {
+    /// every node in progress on it is withdrawn, for the `cause` the view
+    /// closes, each body abandoned, and its index dropped.
+    fn close(&mut self, view: StateId, cause: Cause) {
         for key in self.nodes_on(view) {
-            if let Some(task) = self.withdraw(key) {
+            if let Some(task) = self.withdraw(key, cause) {
                 task.abandon();
             }
         }
@@ -1489,8 +1517,11 @@ impl Executor {
     /// parent, or the node deferring; and ends every wait of its own. What
     /// it read under a view is noted in its opener's record as a drop
     /// (contract 6). Returns the body, for the caller to discard or
-    /// abandon.
-    fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
+    /// abandon. Where `cause` is a request's end, a body withdrawn while its
+    /// section runs is remembered at the key that section was asked at
+    /// (`DroppedSections`), so that a section started there again is counted
+    /// (contract 2.4).
+    fn withdraw(&mut self, key: NodeKey, cause: Cause) -> Option<Task> {
         let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
         let engines = self.engines_so_far(key);
         let (indexes, paths) = (&self.indexes, &self.paths);
@@ -1501,8 +1532,14 @@ impl Executor {
         let loosened = self.waits.forget(key);
         self.hand_in(loosened);
         self.intermediates.forget(key);
-        let task = self.remove_reader(key);
+        let task = self.remove_reader(key, cause);
         self.confirming.dropped(key, &self.indexes);
+        if let (Cause::RequestEnded, Some(task)) = (cause, &task)
+            && task.in_section()
+            && let Some(at) = task.section_asked_at()
+        {
+            self.dropped_sections.remember(at);
+        }
         task
     }
 
@@ -1550,7 +1587,7 @@ impl Executor {
             .remove_lookup(key)
             .expect("a lookup that misses is in progress");
         if let Some(view) = lookup.check_view() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
         let reached = lookup.key();
         self.start(key, lookup.miss(), reached);
@@ -1773,11 +1810,12 @@ impl Executor {
     /// waiter waited through, or a run loses its last waiter as the lookups
     /// joined to it are released at its request. The nodes `break_rings`
     /// last started again are kept no longer unless something waits on
-    /// them: their marks go first.
-    fn drop_unawaited_work(&mut self) {
+    /// them: their marks go first. `cause` says whether a request's end
+    /// made the drop (`withdraw`).
+    fn drop_unawaited_work(&mut self, cause: Cause) {
         let loosened = self.waits.set_marks(Mark::Restarted, []);
         self.hand_in(loosened);
-        self.drop_loose_work();
+        self.drop_loose_work(cause);
     }
 
     /// Withdraws, in key order, each node of `loose` still in progress that
@@ -1789,8 +1827,9 @@ impl Executor {
     /// A dropped body is abandoned, so a running section it started is
     /// told through `cancelled`. The cheap part of each walk's entry is
     /// spared (`spared_turns`) and stays in `loose`, to be taken at a later
-    /// drop once it has taken a costly step.
-    fn drop_loose_work(&mut self) {
+    /// drop once it has taken a costly step. `cause` is why each is
+    /// withdrawn (`withdraw`).
+    fn drop_loose_work(&mut self, cause: Cause) {
         self.sync_roots();
         self.check_loose();
         if self.loose.is_empty() {
@@ -1806,7 +1845,7 @@ impl Executor {
             }
             if self.in_progress(key)
                 && !self.waits.is_demanded(key)
-                && let Some(task) = self.withdraw(key)
+                && let Some(task) = self.withdraw(key, cause)
             {
                 task.abandon();
             }
@@ -1861,12 +1900,10 @@ impl Executor {
         self.confirming.has_walk(key.state.snapshot) && !self.waits.is_demanded(key)
     }
 
-    /// Whether `key` is the entry a walk that is not paused is working on.
+    /// Whether `key` is the entry a walk that is not paused is working on
+    /// (`Confirming::is_turn`).
     fn is_turn(&self, key: NodeKey) -> bool {
-        self.confirming.is_current(key)
-            && !self
-                .confirming
-                .is_paused(key.state.snapshot, &self.requests)
+        self.confirming.is_turn(key, &self.requests)
     }
 
     /// Re-checks the entry at `key`, inherited and not yet confirmed, for a
@@ -1892,7 +1929,7 @@ impl Executor {
     /// and so is each wait followed.
     fn set_aside(&mut self, key: NodeKey) {
         for node in self.waits.reach_waiters(key) {
-            if let Some(task) = self.withdraw(node) {
+            if let Some(task) = self.withdraw(node, Cause::Otherwise) {
                 let kind = task.declaration().kind();
                 self.counters
                     .count_body_dropped_for_want_of_a_demanded_path(kind);
@@ -1900,7 +1937,7 @@ impl Executor {
                 task.abandon();
             }
         }
-        self.drop_loose_work();
+        self.drop_loose_work(Cause::Otherwise);
     }
 
     /// At rest, breaks every ring of waits a live request needs (contract
@@ -1968,7 +2005,7 @@ impl Executor {
             }
         }
         for (key, _) in &cycles {
-            if let Some(task) = self.withdraw(*key) {
+            if let Some(task) = self.withdraw(*key, Cause::Otherwise) {
                 task.discard();
             }
         }
@@ -1982,7 +2019,7 @@ impl Executor {
                 }
             }
         }
-        self.drop_loose_work();
+        self.drop_loose_work(Cause::Otherwise);
         true
     }
 
@@ -2055,7 +2092,7 @@ impl Executor {
             .get_mut(&key)
             .expect("publishing a partial that does not end the run leaves the body");
         for view in task.take_dropped_views() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
         let task = self
             .tasks
@@ -2143,8 +2180,13 @@ impl Executor {
                 let cancel = task.cancel_flag();
                 match self.in_flight.start(&key, ask, cancel, &mut self.resources) {
                     Ok(serial) => {
-                        task.begin_section(serial);
+                        task.begin_section(serial, at);
                         self.counters.count_section();
+                        if let Some(at) = at
+                            && self.dropped_sections.started_again(at)
+                        {
+                            self.counters.count_section_started_again();
+                        }
                     }
                     Err(failure) => self.end_outside(key, failure),
                 }
@@ -2248,7 +2290,7 @@ impl Executor {
             "a node defers only from its lookup or its body, and neither is held at {key:?}"
         );
         let reached = self.dependence_so_far(key);
-        if let Some(task) = self.remove_reader(key) {
+        if let Some(task) = self.remove_reader(key, Cause::Otherwise) {
             task.discard();
         }
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
@@ -2280,10 +2322,13 @@ impl Executor {
     /// every child item of the requests on the way to it, so those requests
     /// are one run's, and that run met no conflict among them. Where nothing
     /// is filed, a request a run in flight made there is followed as if it
-    /// were filed, and a run in flight that stands there is joined
-    /// (`join_or_miss`, contract 10); only with neither does the lookup
-    /// miss. At records of what a view-opener's trials rested on it checks
-    /// them (`step_check`). A lookup in a view decides there what its body
+    /// were filed. A run in flight that stands at a key the lookup reaches,
+    /// and that it may join, is joined where nothing is filed or made
+    /// (`join_or_miss`), and, if it is owed a poll with no section running,
+    /// before a request filed or made there is followed (`follow`; contract
+    /// 10); only with no request and no such run does the lookup miss. At
+    /// records of what a view-opener's trials rested on it checks them
+    /// (`step_check`). A lookup in a view decides there what its body
     /// would on opening its first view, which the filing run opened at that
     /// key (`serve::view_read::opens`, contract 6): where nothing it took in
     /// depended on that view's own substitution it defers to its node in
@@ -2321,9 +2366,34 @@ impl Executor {
     }
 
     /// Follows the store for the lookup at `key` from where it stands. At
-    /// a section step it moves on with the outside engine this core's
-    /// resource of that type states, and misses where this core states
-    /// none for it (contract 5.1).
+    /// each key where a request is filed, or a run in flight made one, it
+    /// first joins a run in flight that stands at that key, that it may
+    /// join (`InProgress::joinable`) and that is owed a poll with no section
+    /// running (`waited_for_before_following`), and resumes from its own key
+    /// when that run makes its request there or ends; only with none does
+    /// it follow the request (contract 10, fifth bullet: a lookup that finds
+    /// a run in progress whose reads so far have the same contents as its
+    /// own waits for that run). It does not wait there for a run that has a
+    /// section running, but follows the request the store or the other run
+    /// gives it (contract 10, the first known limit).
+    ///
+    /// Three facts that join rests on. A run owed a poll is polled in the
+    /// same turn: a lookup is followed only from a turn's ready queue, which
+    /// the turn empties before it returns. Such a run awaits nothing, since
+    /// a body is queued only once every node it awaited has answered
+    /// (`Waits::release`), so `joinable`'s check for a ring cannot refuse it
+    /// here; a ring formed later through the join is broken as for any join
+    /// (`break_rings`), and a lookup released from the run that then misses
+    /// starts a body only where `miss` allows (4.4). And a run started where
+    /// its lookup missed stands at that key while its body repeats its
+    /// earlier reads, and releases a joiner only at its request there
+    /// (`InProgress`). The join is a wait, not a costly step: a lookup joined
+    /// to a run is one of the waits through which a demanded path waits on
+    /// that run (4.1), and it starts nothing.
+    ///
+    /// At a section step it moves on with the outside engine this core's
+    /// resource of that type states, and misses where this core states none
+    /// for it (contract 5.1).
     fn follow(&mut self, key: NodeKey) {
         loop {
             let index = self.indexes.of(key.state);
@@ -2331,8 +2401,9 @@ impl Executor {
                 .lookups
                 .get_mut(&key)
                 .expect("a lookup followed is held");
+            let at = lookup.key();
             self.counters.count_store_lookup();
-            let next = match self.store.probe(lookup.key()) {
+            let next = match self.store.probe(at) {
                 Some(Stored::Next(next)) => next.clone(),
                 Some(Stored::RestedOn(_)) if key.state.view.is_some() => {
                     return match serve::view_read::opens(index, lookup.dependence()) {
@@ -2345,15 +2416,20 @@ impl Executor {
                     return self.step_check(key, None);
                 }
                 Some(Stored::Result(result)) => {
-                    let (result, at) = (result.clone(), lookup.key());
+                    let result = result.clone();
                     self.store.reached(at, key.state.view.is_none());
                     return self.found(key, result, at);
                 }
-                None => match self.in_progress.asked(lookup.key()) {
+                None => match self.in_progress.asked(at) {
                     Some(next) => next,
                     None => return self.join_or_miss(key),
                 },
             };
+            let tasks = &self.tasks;
+            let admit = |run| tasks.get(&run).is_some_and(waited_for_before_following);
+            if let Some(run) = self.in_progress.joinable(at, key, &self.waits, admit) {
+                return self.join(key, run);
+            }
             let wanted = match next {
                 Next::Read(wanted) => wanted,
                 Next::Section(resource) => match self.resources.engines().get(resource) {
@@ -2387,19 +2463,27 @@ impl Executor {
     }
 
     /// Makes the lookup at `key`, at a key where nothing it can follow or
-    /// apply is filed, wait on a run in flight that stands there and that
-    /// it may join (`InProgress::joinable`): once that run makes its
-    /// request there or ends, it resumes its own lookup from its own key.
-    /// Meanwhile, in a snapshot's own state, it shows the run's latest
-    /// partial (`Task::latest_partial`) from the moment it joins, as it is
-    /// told each later one (`progress::told_for`), whether the run's own
-    /// node shows it or, under a view, shows nothing. A lookup under a view
-    /// shows nothing. With no such run, it misses.
+    /// apply is filed, join a run in flight that stands there and that it
+    /// may join (`InProgress::joinable`; `join`), a run with a section
+    /// running too. With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
-        let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
+        let Some(run) = self.in_progress.joinable(at, key, &self.waits, |_| true) else {
             return self.miss(key);
         };
+        self.join(key, run);
+    }
+
+    /// Makes the lookup at `key` wait on `run`, a run in flight that stands
+    /// at the lookup's key and that it may join (`InProgress::joinable`):
+    /// once that run makes its request there or ends, it resumes its own
+    /// lookup from its own key (`release_joined`). Meanwhile, in a
+    /// snapshot's own state, it shows the run's latest partial
+    /// (`Task::latest_partial`) from the moment it joins, as it is told
+    /// each later one (`progress::told_for`), whether the run's own node
+    /// shows it or, under a view, shows nothing. A lookup under a view
+    /// shows nothing.
+    fn join(&mut self, key: NodeKey, run: NodeKey) {
         let loosened = self.waits.add(key, run);
         self.hand_in(loosened);
         self.in_progress.join(key, run);
@@ -2420,7 +2504,7 @@ impl Executor {
             .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
         let entry = lookup.found(result, stored_at, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
@@ -2554,7 +2638,7 @@ impl Executor {
             .get_mut(&key)
             .expect("a lookup checked is held");
         if let Some(view) = lookup.next_record() {
-            self.close(view);
+            self.close(view, Cause::Otherwise);
         }
     }
 
@@ -2659,7 +2743,7 @@ impl Executor {
         };
         let demanded = self.waits.is_demanded(key);
         self.confirming.body_ran_to_end(key, demanded);
-        let Some(mut task) = self.remove_reader(key) else {
+        let Some(mut task) = self.remove_reader(key, Cause::Otherwise) else {
             return;
         };
         let transcript = task.take_transcript();
@@ -2728,7 +2812,7 @@ impl Executor {
         let mut released_a_wait = self.waits.awaits(key).next().is_some();
         let mut queue = VecDeque::from([key]);
         while let Some(key) = queue.pop_front() {
-            if let Some(task) = self.withdraw(key) {
+            if let Some(task) = self.withdraw(key, Cause::Otherwise) {
                 task.discard();
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
@@ -2744,7 +2828,7 @@ impl Executor {
             queue.extend(failed.dropped);
         }
         if released_a_wait {
-            self.drop_unawaited_work();
+            self.drop_unawaited_work(Cause::Otherwise);
         }
     }
 
@@ -2960,6 +3044,17 @@ impl Executor {
             Report::Released => self.resources.acknowledge_release(),
         }
     }
+}
+
+/// Whether a lookup that reaches a key where a request is filed, or a run
+/// in flight made one, waits for `run`, a run standing at that key that it
+/// may join, before it follows that request (`Executor::follow`): only a
+/// run owed a poll, and never one with a section running (contract 10,
+/// fifth bullet). A run with a section running is not owed a poll, so the
+/// second test restates the first; it keeps the rule as stated should a
+/// body ever be queued in the middle of a section.
+fn waited_for_before_following(run: &Task) -> bool {
+    run.is_owed_poll() && !run.in_section()
 }
 
 /// The declaration of the node at `node`, in progress: its run's, or that

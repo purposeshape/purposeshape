@@ -1,0 +1,165 @@
+//! The counter of sections started again after a request ended
+//! (`Counters::sections_started_again_after_a_request_ended`, contract 2.4)
+//! on two sessions the wider walks reach and judge one move short
+//! (`snapshot_function_wider`): the box of F5, made twice, which the
+//! counter counts, and the measure of F4, which it does not. They play
+//! the walk's own moves on its driver, a real core with the toy kinds, so
+//! they live beside the walk.
+
+use reify_eval_core::Kind;
+
+use super::driver::Driver;
+use super::families::{a_measure_over_a_shape, a_picker_beside_a_held_shape};
+use super::family::{DemandId, Family, SnapshotNo};
+use super::moves::{Move, On, RequestNo, Step};
+use crate::toy::Measure;
+
+fn open(on: On, demand: DemandId) -> Move {
+    Move::Open {
+        on,
+        demand,
+        budget: None,
+    }
+}
+
+/// A core that has played `moves` and then run to rest.
+fn played<'f>(family: &'f Family, moves: &[Move]) -> Driver<'f> {
+    let mut driver = Driver::logged(family);
+    for step in moves.iter().chain(&[Move::Run]) {
+        driver.play(Step::Move(*step));
+    }
+    driver
+}
+
+fn started_again(driver: &Driver) -> u64 {
+    driver
+        .core()
+        .counters()
+        .sections_started_again_after_a_request_ended()
+}
+
+/// `top` with a picker `r`, a shape `s = shape(side)` and arms of which
+/// arms/[0] is a shape of side `bs`. Snapshot 1 is asked for [r, s] and run
+/// to rest. Snapshot 2 edits a, bs and side (side := 2) and is asked for
+/// [r, s]; a turn starts the side-2 box. Snapshot 3 is snapshot 2 with
+/// u := 1, which nothing reads, and is asked for [r, s] and for [arms/[0]];
+/// request 1 is ended; a turn is taken. Then request 2 is ended or not, and
+/// the core runs to rest.
+///
+/// Gives how many boxes of side 2 were made, and the sections started
+/// again after a request ended.
+fn boxes_of_side_two(end_the_second_request: bool) -> (usize, u64) {
+    let family = a_picker_beside_a_held_shape();
+    let r_and_s = family.demand_labelled("[r, s]");
+    let arm = family.demand_labelled("[arms/[0]]");
+    let (first, second, third) = (SnapshotNo(0), SnapshotNo(1), SnapshotNo(2));
+    let all_three = On::Edited {
+        from: first,
+        edit: family.edit_labelled("a := 1 and bs := 6 and side := 2"),
+    };
+    let u = On::Edited {
+        from: second,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let mut moves = vec![
+        open(On::Held(first), r_and_s),
+        Move::Run,
+        open(all_three, r_and_s),
+        Move::Turn,
+        open(u, r_and_s),
+        Move::End {
+            request: RequestNo(0),
+        },
+        open(On::Held(third), arm),
+        Move::Turn,
+    ];
+    if end_the_second_request {
+        moves.push(Move::End {
+            request: RequestNo(1),
+        });
+    }
+    let driver = played(&family, &moves);
+    let sides = driver.watch().sides_in_order();
+    let side_two = sides.iter().filter(|side| **side == 2).count();
+    (side_two, started_again(&driver))
+}
+
+/// F5, a ruled known limit (contract 10, the second; Leo's ruling of
+/// 2026-12-14 on esc-11668-1; #11941). Request 3 asks for the same shape
+/// on a snapshot alike that has had a turn, but its lookup first waits on
+/// an inherited entry still being re-checked, so nothing of request 3
+/// waits on the side-2 box's run when request 2 ends: the run is dropped
+/// while its section runs, and the box is made again for request 3, its
+/// section asked at the key the dropped run's was. The counter counts it.
+#[test]
+fn f5_a_box_dropped_at_the_end_of_the_request_that_started_it_is_made_again_and_counted() {
+    assert_eq!(
+        boxes_of_side_two(true),
+        (2, 1),
+        "(boxes of side 2 made, sections started again after a request ended), with \
+         request 2 ended while request 3, on a snapshot alike, has asked for the same shape"
+    );
+}
+
+/// The control: request 2 is not ended; one box of side 2, nothing
+/// counted.
+#[test]
+fn f5_control_where_the_request_that_started_the_box_is_not_ended() {
+    assert_eq!(boxes_of_side_two(false), (1, 0));
+}
+
+/// `top { s = shape(side), m = measure(s) }`, side = 1; a measure makes its
+/// number in a section of its own. Snapshot 2 is snapshot 1 with side := 2;
+/// snapshot 3 is snapshot 2 with u := 1, which nothing reads, so `m` on
+/// snapshots 2 and 3 is one computation. The moves: [m] asked on snapshots
+/// 1 and 2, a turn, a section waited for, [m] asked on snapshot 3, then
+/// request 1 ended, a section waited for, and a run to rest.
+///
+/// Gives the measure bodies completed, the measure results filed, and the
+/// sections started again after a request ended.
+fn measures() -> (u64, u64, u64) {
+    let family = a_measure_over_a_shape();
+    let m = family.demand_labelled("[m]");
+    let (first, second) = (SnapshotNo(0), SnapshotNo(1));
+    let side = On::Edited {
+        from: first,
+        edit: family.edit_labelled("side := 2"),
+    };
+    let u = On::Edited {
+        from: second,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let moves = [
+        open(On::Held(first), m),
+        open(side, m),
+        Move::Turn,
+        Move::Wait,
+        open(u, m),
+        Move::End {
+            request: RequestNo(0),
+        },
+        Move::Wait,
+    ];
+    let driver = played(&family, &moves);
+    let runs = driver.counts().runs.expect("the driver logs runs");
+    (
+        runs.of(Measure::ID).completed,
+        driver.filed().of(Measure::ID),
+        started_again(&driver),
+    )
+}
+
+/// F4, the passers' known limit (contract 10, the first; Leo's ruling of
+/// 2026-12-14 on esc-11667-1; #11941): the measure of the side-2 box runs
+/// twice, for requests 2 and 3, each with its own section, and files once.
+/// The measure request 1 ended was of the side-1 box, another computation
+/// at another key, so the counter reads 0.
+#[test]
+fn f4_a_measure_asked_on_two_snapshots_alike_runs_twice_and_counts_no_section_started_again() {
+    assert_eq!(
+        measures(),
+        (2, 1, 0),
+        "(measure bodies completed, measure results filed, sections started again after a \
+         request ended)"
+    );
+}

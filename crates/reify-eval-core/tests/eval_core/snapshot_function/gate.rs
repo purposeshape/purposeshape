@@ -62,7 +62,6 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::BoundOfNothing,
         Count::ExactSessionOverTwoSnapshots,
         Count::FoundAgainWithoutInheriting,
-        Count::RanTogether,
         Count::TickFromAnInheritingSource,
         Count::ReadersChecked,
     ];

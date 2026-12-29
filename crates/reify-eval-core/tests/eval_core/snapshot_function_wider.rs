@@ -59,6 +59,7 @@ use crate::snapshot_function::gate_runs::{
     a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain, a_trial_that_makes_a_box_as_a_chain,
     twins_asked_reader_first_as_a_chain, two_instances_of_one_solve_as_a_chain,
     two_instances_of_one_solve_as_requests, two_shapes_of_one_side_as_a_chain,
+    two_shapes_of_one_side_with_budgets,
 };
 use crate::snapshot_function::merging;
 use crate::snapshot_function::moves::Ends;
@@ -225,6 +226,11 @@ fn a_picker_leaving_an_arm_three_reads_over_a_shape_walked_as_a_chain() {
         .walked();
 }
 
+/// Its runs are judged one move short of its longest sessions because
+/// finding F5 fails R6 at its last move: a box dropped at the end of the
+/// request that started it is made again, a known limit of contract 10 by
+/// Leo's ruling of 2026-12-14 on esc-11668-1. The session is pinned and
+/// counted in `snapshot_function::started_again`.
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
@@ -303,6 +309,11 @@ fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
         .walked();
 }
 
+/// Its runs are judged one move short of its longest sessions because
+/// finding F4 fails R2 at its seventh move: one measure asked on two
+/// snapshots alike runs twice, a known limit of contract 10 by Leo's
+/// ruling of 2026-12-14 on esc-11667-1. The session is pinned in
+/// `snapshot_function::started_again`.
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_measure_over_a_shape_walked_as_a_chain() {
@@ -432,6 +443,12 @@ fn a_ring_that_an_input_opens_walked_as_requests_opening_nothing() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_shapes_of_one_side_walked_as_a_chain() {
     two_shapes_of_one_side_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_shapes_of_one_side_walked_with_budgets() {
+    two_shapes_of_one_side_with_budgets().one_longer().walked();
 }
 
 #[test]

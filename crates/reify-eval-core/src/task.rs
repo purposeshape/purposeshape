@@ -89,6 +89,11 @@ pub(crate) struct Task {
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
     section: Option<u64>,
+    /// The key that section was asked at, where its run's chain records
+    /// the section step (`ran_section`); none after a read through a view.
+    /// What a drop of the run while the section runs remembers
+    /// (`DroppedSections`).
+    section_asked_at: Option<Key>,
     /// The partial result the core last took from its run: what its node
     /// shows while the run lives, no display run taking its place, and
     /// what a lookup joining the run is shown (contract 9, 10).
@@ -144,6 +149,7 @@ impl Task {
             mailbox,
             cancel,
             section: None,
+            section_asked_at: None,
             latest_partial: None,
             owed_poll: false,
             transcript,
@@ -337,13 +343,23 @@ impl Task {
         at
     }
 
-    pub fn begin_section(&mut self, serial: u64) {
+    /// Notes that the body waits on the section `serial`, asked at
+    /// `asked_at`, the key `ran_section` gave.
+    pub fn begin_section(&mut self, serial: u64, asked_at: Option<Key>) {
         self.section = Some(serial);
+        self.section_asked_at = asked_at;
+    }
+
+    /// The key the section the body waits on was asked at, if it waits on
+    /// one and its run's chain records that step.
+    pub fn section_asked_at(&self) -> Option<Key> {
+        self.section_asked_at
     }
 
     /// Gives the body what its section returned; it no longer waits.
     pub fn resume(&mut self, product: Product) {
         self.section = None;
+        self.section_asked_at = None;
         self.products_given += 1;
         self.reply(Reply::Product(product));
     }
@@ -361,6 +377,12 @@ impl Task {
     /// is queued once.
     pub fn owe_poll(&mut self) -> bool {
         !mem::replace(&mut self.owed_poll, true)
+    }
+
+    /// Whether the body is owed a poll, leaving it so: it is queued, and
+    /// awaits nothing.
+    pub fn is_owed_poll(&self) -> bool {
+        self.owed_poll
     }
 
     /// Whether the body is owed a poll, which from then on it is not.
@@ -455,6 +477,7 @@ impl Fingerprinted for Task {
             mailbox,
             cancel,
             section,
+            section_asked_at,
             latest_partial: _,
             owed_poll,
             transcript,
@@ -473,6 +496,7 @@ impl Fingerprinted for Task {
         canon.item(last)?;
         canon.item(&**mailbox)?;
         canon.item(&section.map(Serial::Section))?;
+        canon.item(section_asked_at)?;
         canon.flag(cancel.is_set()).flag(*owed_poll);
         canon.number(*products_given);
         Ok(())

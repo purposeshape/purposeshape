@@ -51,7 +51,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
+blob = '4d811f810ae46db12d9fe316d0592460500160d4'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -73,15 +73,24 @@ before it starts the section, which can drop the run there as at a read request,
 releasing what it holds as any drop does; since #11515 `set_aside` and
 `drop_unawaited_bodies` let a holder go only by `withdraw` and `Task::abandon`,
 as `drop_loose_work` does, and `break_rings` sets the nodes of a ring no
-demanded path waits on aside so'''
+demanded path waits on aside so; since #11941 `follow` joins a run standing at
+its key before it follows a filed or asked request there, by `join` (a wait
+added, no holder let go); `unwanted` asks `is_turn`, so the work of a paused
+walk's entry can be dropped by `drop_unawaited_work`, releasing what it holds as
+any drop does; and `withdraw` remembers, where a request's end is the
+`Cause`, the key the withdrawn body's running section was asked at
+(`dropped_sections`), under a view `close` closes too, which lets no holder
+go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
+blob = '758a450545f677fc66b46962518452649fc87dc3'
 what = '''
 `Task::begin_section`, `waits_on`, `resume`, `abandon`, `discard`, `take_poll`;
 since #12077 `Task::ran_section`, which lets no holder go; since #11515
-`in_section`, read-only'''
+`in_section`, read-only; since #11941 `begin_section` keeps the key its section
+was asked at until `resume` (`section_asked_at`), and `is_owed_poll`, read-only:
+neither lets a holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rerun.rs'
@@ -181,12 +190,14 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '28eab8f05d2a8cd7caf4439b249d7e49fa0229aa'
+blob = '7bcaf1a76dfe0fa3d6f03e47cd2b3c08888befec'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
 `ungated_holding_releases_in`, `ToyKernel::die` and `Dies`; since #12077 the
-kernel's make returns it with the outside engine `toy.kernel` at version 1'''
+kernel's make returns it with the outside engine `toy.kernel` at version 1;
+since #11941 `two_shapes_of_one_side`, a design of the snapshot-function walk
+moved here, which no walk of this check uses'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/logged.rs'

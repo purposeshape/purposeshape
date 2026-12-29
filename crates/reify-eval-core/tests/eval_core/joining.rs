@@ -982,3 +982,262 @@ fn a_lookup_joined_to_a_run_is_released_at_the_run_s_section_request_and_follows
     core.end(request);
     core.drain();
 }
+
+/// Root scope `top`: `x` as given, `y = cell[x, b]`, with a = 1, b = 10,
+/// one = 1, and `u`, which nothing reads.
+fn x_and_a_cell_reading_it(x: Declaration) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("a", 1_i64),
+        toy::named("b", 10_i64),
+        toy::named("one", 1_i64),
+        toy::named("u", 0_i64),
+    ];
+    inputs.extend(toy::root_scope(
+        "top",
+        toy::members([
+            ("x", x),
+            ("y", toy::cell_over([toy::sibling(&["x"]), toy::input("b")])),
+        ]),
+    ));
+    inputs
+}
+
+/// The cell bodies a core starts for a host that asks for `y` on a
+/// snapshot of `x_and_a_cell_reading_it(x)` and for `x` and `y` on an
+/// edit of it that changes only `u`, which nothing reads, so that the two
+/// snapshots hold the same two computations: the second request opened
+/// before any turn (`Together`), or after the first has run to rest.
+fn cell_bodies_on_two_snapshots_alike(x: Declaration, asked: Asked) -> u64 {
+    let mut core = toy::with_scope().build();
+    let first = core.snapshot(x_and_a_cell_reading_it(x));
+    let (x, y) = (toy::below("top", &["x"]), toy::below("top", &["y"]));
+    let _earlier = core.evaluate(&first, toy::demand([&y]), Budget::unlimited());
+    if let Asked::OneAfterAnother = asked {
+        core.run();
+    }
+    let edited = toy::edited(&first, [toy::named("u", 1_i64)]);
+    let _later = core.evaluate(&edited, toy::demand([&x, &y]), Budget::unlimited());
+    core.run();
+    core.counters().body_runs(Cell::ID)
+}
+
+/// With `x = cell[a]`, `y`'s first read has the content of `x`'s first
+/// read, so `x`'s finished run files its requests at the keys `y`'s
+/// lookup passes first. Asked together, `y`'s run on the first snapshot
+/// stands at such a key, answered its first read and not yet polled
+/// again, when the lookup for `y` on the edit reaches it: the lookup
+/// waits for that run before following the request filed there, so `y`
+/// runs once (contract 10, fifth bullet: "The same computation is not
+/// run twice at once"; Leo's ruling of 2026-12-14 on esc-11607-1, "Change
+/// the core"). Two cell bodies either way: `x`'s and `y`'s.
+#[test]
+fn f3_two_snapshots_alike_asked_together_start_no_more_cell_bodies_than_one_after_the_other() {
+    let x = || toy::cell(&["a"]);
+    assert_eq!(
+        cell_bodies_on_two_snapshots_alike(x(), Asked::OneAfterAnother),
+        2,
+        "y on a snapshot, then x and y on an edit of it that changes nothing read, the first \
+         run to rest before the second is asked"
+    );
+    assert_eq!(
+        cell_bodies_on_two_snapshots_alike(x(), Asked::Together),
+        2,
+        "y on a snapshot and x and y on an edit of it that changes nothing read, both asked \
+         before any turn: y's lookup on the edit waits for y's run standing at its key"
+    );
+}
+
+/// The same with `x = cell[a, one]`, so that `x` answers 2 and `y`'s
+/// first read (of `x`) no longer has the content of `x`'s first read (of
+/// `a`): the two computations share no key past the cell's first
+/// request, and both orders start two cell bodies.
+#[test]
+fn f3_control_where_x_and_y_share_no_key_past_their_first_read() {
+    let x = || toy::cell(&["a", "one"]);
+    assert_eq!(
+        cell_bodies_on_two_snapshots_alike(x(), Asked::OneAfterAnother),
+        2
+    );
+    assert_eq!(cell_bodies_on_two_snapshots_alike(x(), Asked::Together), 2);
+}
+
+/// Runs a section on the toy kernel, held at its gate where the kernel is
+/// gated, and answers 1.
+struct GatedOne;
+
+impl Kind for GatedOne {
+    type Out = i64;
+    const ID: KindId = KindId("joining.gated_one");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let one = cx
+            .exclusive(|kernel: &mut ToyKernel, _| {
+                kernel.pass_gate();
+                1_i64
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(one))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Reads the i64 bound at "a", then runs a section on the toy kernel, held
+/// at its gate where the kernel is gated, then reads the i64 bound at "b",
+/// and answers a + b.
+struct ReadSectionRead;
+
+impl Kind for ReadSectionRead {
+    type Out = i64;
+    const ID: KindId = KindId("joining.read_section_read");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let a = match cx.read::<i64>(&Ref::binding("a")).await {
+            Outcome::Value(a) => *a,
+            other => return Produced::Deterministic(other),
+        };
+        cx.exclusive(|kernel: &mut ToyKernel, _| kernel.pass_gate())
+            .await;
+        match cx.read::<i64>(&Ref::binding("b")).await {
+            Outcome::Value(b) => Produced::Deterministic(Outcome::of(a + *b)),
+            other => Produced::Deterministic(other),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+fn with_read_section_read() -> Builder {
+    toy::with_scope()
+        .kind::<GatedOne>()
+        .expect("a kind of its own")
+        .kind::<ReadSectionRead>()
+        .expect("a kind of its own")
+}
+
+/// Root scope R, with the inputs one = 1 and b = 10: c, a `GatedOne`; r, a
+/// `ReadSectionRead` of c then b; q and s, each a `ReadSectionRead` of one
+/// then b. So r, q and s are one computation, each answering 11; r's first
+/// read is answered only once c's section has run, q's and s's at once.
+fn one_computation_read_late_and_at_once() -> Vec<(InputKey, Input)> {
+    let read_section_read = |a: Binding| {
+        Declaration::new(ReadSectionRead::ID)
+            .bind("a", a)
+            .bind("b", toy::input("b"))
+    };
+    let mut inputs = vec![toy::named("one", 1_i64), toy::named("b", 10_i64)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("c", Declaration::new(GatedOne::ID)),
+            ("r", read_section_read(toy::sibling(&["c"]))),
+            ("q", read_section_read(toy::input("one"))),
+            ("s", read_section_read(toy::input("one"))),
+        ]),
+    ));
+    inputs
+}
+
+/// The joining rule's restriction (Leo's ruling of 2026-12-14 on
+/// esc-11607-1): a lookup that reaches a key where a request is filed
+/// waits there for a run with the same reads so far only if that run is
+/// owed a poll; it does not wait for a run whose section is running, but
+/// follows the request filed there.
+///
+/// r's run asks for c, whose section the gate holds, so q's lookup passes
+/// it, misses past the first read and runs q's body: r and q are passers
+/// (a lookup never waits on a run past it). q's section runs, then q
+/// reads b and files its chain, while r's section, asked once c answered,
+/// is held at the gate with r's run standing past the section step, at
+/// the key where q's chain files the read of b. s's lookup, of the same
+/// computation as both, follows q's chain to that key and on to the
+/// result, and s is told 11 while r's section is still held: no body for
+/// s, and no section beyond c's, q's and r's.
+#[test]
+fn a_lookup_where_a_request_is_filed_does_not_wait_for_a_run_whose_section_is_running() {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(with_read_section_read(), &watch);
+    let snapshot = core.snapshot(one_computation_read_late_and_at_once());
+    let (r, q, s) = (
+        toy::below("R", &["r"]),
+        toy::below("R", &["q"]),
+        toy::below("R", &["s"]),
+    );
+    let first = core.evaluate(&snapshot, toy::demand([&r]), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "c's section, which r's first read awaits"
+    );
+    keeper.entered();
+    let second = core.evaluate(&snapshot, toy::demand([&q]), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(2),
+        "q's lookup passes r's run and q's body runs its section, behind c's"
+    );
+    assert_eq!(core.counters().body_runs(ReadSectionRead::ID), 2);
+
+    keeper.open();
+    assert_eq!(
+        core.wait(),
+        Turn::SectionsRunning(2),
+        "c answers, and r's section is asked behind q's"
+    );
+    keeper.let_one_through();
+    core.wait();
+    keeper.entered();
+    let told_q = toy::told_i64(&core.take_events(), &second, std::slice::from_ref(&q));
+    assert_eq!(told_q, [11], "q's run has ended and filed its chain");
+
+    let third = core.evaluate(&snapshot, toy::demand([&s]), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "r's section, still held"
+    );
+    let told_s = toy::told_i64(&core.take_events(), &third, std::slice::from_ref(&s));
+    assert_eq!(
+        told_s,
+        [11],
+        "s's lookup follows the read filed past the section step and finds q's result, \
+         without waiting for r's run, whose section is running there"
+    );
+    assert_eq!(
+        core.counters().body_runs(ReadSectionRead::ID),
+        2,
+        "none for s"
+    );
+    assert_eq!(core.counters().sections(), 3, "c's, q's and r's");
+
+    keeper.open();
+    drop(keeper);
+    core.run();
+    let told_r = toy::told_i64(&core.take_events(), &first, std::slice::from_ref(&r));
+    let paths = [r.clone(), q.clone(), s.clone()];
+    let (fresh, _) = toy::fresh_on_kernel(
+        with_read_section_read(),
+        one_computation_read_late_and_at_once(),
+        &paths,
+    );
+    assert_eq!(fresh, [11, 11, 11]);
+    assert_eq!(told_r, [fresh[0]]);
+    for request in [first, second, third] {
+        core.end(request);
+    }
+    core.drain();
+}

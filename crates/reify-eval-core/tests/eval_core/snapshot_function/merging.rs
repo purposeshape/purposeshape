@@ -569,7 +569,7 @@ fn narrowed() -> Vec<Walk> {
 /// The most moves after its setup the soundness check holds each gate
 /// walk to, by the name of the function that builds it (`gate::WALKS`,
 /// `gate_runs::WALKS`).
-const LONGEST: [(&str, usize); 41] = [
+const LONGEST: [(&str, usize); 42] = [
     ("two_cells_one_reading_the_other_as_a_chain", 2),
     ("two_cells_one_reading_the_other_four_snapshots_deep", 2),
     ("two_cells_one_reading_the_other_as_requests", 2),
@@ -620,6 +620,7 @@ const LONGEST: [(&str, usize); 41] = [
     ("a_slow_node_read_by_a_cell_with_a_fault", 2),
     ("two_shapes_of_one_side_as_a_chain", 2),
     ("two_shapes_of_one_side_as_requests", 1),
+    ("two_shapes_of_one_side_with_budgets", 1),
     ("a_sibling_no_demand_reaches_as_a_chain", 2),
     ("twins_asked_reader_first_as_a_chain", 3),
     (

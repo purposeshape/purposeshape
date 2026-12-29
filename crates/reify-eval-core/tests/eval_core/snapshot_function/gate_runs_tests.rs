@@ -53,6 +53,29 @@ fn the_two_shapes_requests_walk_ends_a_run_another_lookup_joined() {
     assert!(walk_of.enumerates(&after(&quiet)));
 }
 
+/// After [s2] on the first snapshot run to rest, [s1, s2] asked on
+/// side := 2 with a budget of 1 path, then a turn: the session in which
+/// the budget ends the request while that snapshot's confirmation works.
+#[test]
+fn the_two_shapes_budgets_walk_ends_a_request_by_its_budget_while_its_snapshot_is_confirmed() {
+    let walk_of = two_shapes_of_one_side_with_budgets().walk;
+    let family = &walk_of.family;
+    let both = family.demand_labelled("[s1, s2]");
+    let on_side = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("side := 2"),
+    };
+    let budget_ends = [
+        Move::Open {
+            on: on_side,
+            demand: both,
+            budget: Some(1),
+        },
+        Move::Turn,
+    ];
+    assert!(walk_of.enumerates(&[&walk_of.setup[..], &budget_ends[..]].concat()));
+}
+
 /// y answered, then z asked on a := 2 while y's request is live; and y
 /// asked on u := 1 after its request is ended, found in the store.
 #[test]

@@ -16,7 +16,7 @@ use super::families::{
 };
 use super::family::Rule;
 use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, open};
-use super::moves::{Alphabet, Move, On};
+use super::moves::{Alphabet, Ends, Move, On};
 use super::reached::Count;
 use super::sessions::{Merging, Walk};
 
@@ -72,6 +72,51 @@ pub(crate) fn two_shapes_of_one_side_as_requests() -> GateWalk {
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
         Count::QuietTurnWithSectionsRunning,
+    ];
+    GateWalk::of_the_gate(walk, &required)
+}
+
+/// After a request for [s2] run to rest: up to three more moves, requests
+/// with budgets of none and 0 to 3 paths on that snapshot and on side := 2
+/// of it, at most two live, the newest request ended, any demand replaced,
+/// with turns and waits. It reaches the session in which a paths budget
+/// ends the request on side := 2 while that snapshot's confirmation works,
+/// the request on the first snapshot staying live: open [s1, s2] on
+/// side := 2 with a budget of 1 path, then a turn, in which nothing may be
+/// done for the snapshot once the charge for s2's path has ended the
+/// request.
+///
+/// The host ends only the newest request. Ending the oldest, the walk
+/// reaches a session R6 fails, on this tree and before #11941 alike: [s2]
+/// on side := 2, the first request ended, [s1, s2] on side := 2 with a
+/// budget of 1 path, and a run to rest make two boxes of side 2, the
+/// budget's end having dropped s1's run while its section ran and before
+/// s2's lookup reached it (.claude/skills/eval-core-no-extra-work/SKILL.md,
+/// "Findings the walk records").
+pub(crate) fn two_shapes_of_one_side_with_budgets() -> GateWalk {
+    let family = two_shapes_of_one_side();
+    let s2 = family.demand_labelled("[s2]");
+    let alphabet = Alphabet {
+        most_live: 2,
+        ends: Ends::Newest,
+        ..Alphabet::budgets(&family)
+    };
+    let walk = Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), s2), Move::Run],
+        longest: 3,
+        merging: GATE_MERGING,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::NarrowedFirstRequest,
+        Count::PausedConfirmationResumed,
+        Count::BudgetEndBesideLiveRequest,
+        Count::BudgetEndInsideEvaluate,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::DroppedForACause,
     ];
     GateWalk::of_the_gate(walk, &required)
 }
@@ -250,6 +295,8 @@ macro_rules! gate_runs_walks {
                 => two_shapes_of_one_side_as_a_chain;
             two_shapes_of_one_side_walked_as_requests
                 => two_shapes_of_one_side_as_requests;
+            two_shapes_of_one_side_walked_with_budgets
+                => two_shapes_of_one_side_with_budgets;
             a_sibling_no_demand_reaches_walked_as_a_chain
                 => a_sibling_no_demand_reaches_as_a_chain;
             twins_asked_reader_first_walked_as_a_chain

@@ -104,16 +104,18 @@ core's lookups and records are judged against (since #12077)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'f46b8bf2bce790d27581ff93818a7f4d00612078'
+blob = '758a450545f677fc66b46962518452649fc87dc3'
 what = '''
 `Task::answer_read`: the dependence flags of a read through a view, hashed into
 the chain; `Task::filed_at`; since #12077 `Task::ran_section` (the step its
 chain takes at a section request, or, past its first read through a view, the
-engine noted in its own recording) and `Task::engines`'''
+engine noted in its own recording) and `Task::engines`; since #11941
+`begin_section` keeps the key its section was asked at, and `is_owed_poll`,
+read-only: neither changes a chain, a key or what is filed'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = 'b5cf47b4dd6b258662ee2c6d7e7ef6b2fde55101'
+blob = 'bb60eb89c77c90975909f82105d1e7eee93095be'
 what = '''
 `InProgress`, the runs in flight as the part of the store's tree of keys not
 filed yet: the request each run made at each key, which a lookup at a key where
@@ -124,7 +126,9 @@ it, `Waits::reaches`); a joiner released as its run makes its request there or
 ends, however it ends (`asks`, `ended`), to resume its own lookup; since #12077
 the request a run made at a key is a read or a section (`key::Next`), so a
 lookup follows a run's section request as a stored one (`asked`), and a joiner
-is released at it (`asks`)'''
+is released at it (`asks`); since #11941 `joinable` takes an `admit` predicate,
+so the executor says which standing runs a lookup may join; a join still takes
+no result on trust'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/recorder.rs'
@@ -240,7 +244,7 @@ check), which change no decision'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '386310324be382702c5b2242d2113fd177590439'
+blob = '72ad78884b0627f5324ac1ca7dc8318d596bc8f6'
 what = '''
 `Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
 entries that left the index, `Indexes::take_left_unconfirmed`, before each
@@ -253,7 +257,9 @@ remembered result's list with the entries noted since; since #11515
 `is_deferred` and `has_walk`, which `Executor::withheld` and `pull_unconfirmed`
 read to set a node aside in place of a costly step (its entries deferred by
 `dropped`), and the cheap-part records (`confirming/cheap_parts.rs`), which
-only count'''
+only count; since #11941 `is_turn`, from which `current` is derived, which
+decides which work is dropped, never what is kept, filed or found (`is_current`,
+which is true of a paused walk's entry too, is private to it)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -349,7 +355,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '2b83b95b6ced436205ab31b88ad23918c46e70dd'
+blob = '4d811f810ae46db12d9fe316d0592460500160d4'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -405,7 +411,12 @@ the section request, so a body set aside takes no section step),
 `pull_unconfirmed` and `set_aside`, which withdraws a node and its waiters
 through `withdraw` (so `recorder::dropped` notes each) and defers each inherited
 entry among them in its walk, and `drop_unawaited_bodies`: what is withdrawn so
-is never what is kept, filed or found'''
+is never what is kept, filed or found; since #11941 `follow` joins, at a key
+where a request is filed or a run in flight made one, a run standing there that
+is owed a poll with no section running, before it follows that request (`join`,
+shared with `join_or_miss`), which changes which work runs, never what is filed
+or found; `unwanted` asks `is_turn`; and the `Cause` of a drop, which only feeds
+a counter'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor/openers.rs'

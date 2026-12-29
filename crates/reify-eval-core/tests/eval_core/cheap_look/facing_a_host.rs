@@ -267,18 +267,6 @@ fn a_cheap_part_is_charged_to_no_request_and_a_second_resolution_is() {
     );
 }
 
-/// The member s1 and s2 of R, each a shape of the side the input side
-/// holds, side = 1: the family "two shapes of one side" of the
-/// snapshot-function check.
-fn two_shapes_of_one_side() -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![toy::named("side", 1_i64)];
-    inputs.extend(toy::root_scope(
-        "R",
-        toy::members([("s1", toy::shape("side")), ("s2", toy::shape("side"))]),
-    ));
-    inputs
-}
-
 /// Scenario 11, case A of the cheap-look report (D5): a budget ends a
 /// snapshot's last request while the walk works. Snapshot 1 is asked for
 /// s2 and left live; snapshot 2 sets side := 2 and asks for s1 and s2
@@ -286,19 +274,19 @@ fn two_shapes_of_one_side() -> Vec<(InputKey, Input)> {
 /// 2 is made by the section started for s1 while the request was live; it
 /// runs with no body waiting, and what it made is not filed. Once the
 /// request has ended no section starts and no shape body completes, so no
-/// shape result is filed for snapshot 2. What remains, until task #11941
-/// lands its part 5 (`Executor::unwanted` resting on the rule's test): s2's
-/// path is resolved and two store lookups made after the request ended,
-/// and s2's cheap part starts and stops at its section; with the path and
-/// the lookup done while the request was live, two paths and four lookups
-/// in all. Neither counter counts that cheap part: it starts while the
-/// walk is paused, so no confirmation started it, and once the snapshot
-/// is let go nothing else is left to settle.
+/// shape result is filed for snapshot 2. Nothing else is done for the
+/// snapshot after the charge for s2's path ends the request: s1's path is
+/// resolved and its lookup makes its two store lookups while the request
+/// is live, and s2's path is not worked out, so it is not counted as
+/// resolved, since #11941 rested `Executor::unwanted` on the rule's turn
+/// test, which leaves out the entry of a paused walk. Neither counter of
+/// cheap parts counts anything: no confirmation started a body for a node
+/// no demanded path waited on.
 #[test]
 fn a_budget_that_ends_the_last_request_while_the_walk_works_leaves_no_costly_work() {
     let watch = Watch::default();
     let (mut core, _) = super::ungated(super::builder(), &watch);
-    let s1 = core.snapshot(two_shapes_of_one_side());
+    let s1 = core.snapshot(toy::two_shapes_of_one_side());
     let first = core.evaluate(&s1, toy::demand(&[r("s2")]), Budget::unlimited());
     core.run();
     core.take_events();
@@ -319,12 +307,18 @@ fn a_budget_that_ends_the_last_request_while_the_walk_works_leaves_no_costly_wor
     assert_eq!(watch.sides_in_order(), [1, 2], "one box of side 2");
     assert_eq!(shapes_filed, 0, "no shape filed for snapshot 2: {work:?}");
     assert_eq!(
-        work.resolved, 2,
-        "what #11941 leaves: one path after the end: {work:?}"
+        work.resolved, 1,
+        "s1's path alone: the charge for s2's ends the request, and s2's path is not worked \
+         out: {work:?}"
     );
     assert_eq!(
-        work.lookups, 4,
-        "what #11941 leaves: two lookups after the end: {work:?}"
+        work.lookups, 2,
+        "s1's lookup alone, and none after the end: {work:?}"
+    );
+    assert_eq!(
+        work.runs_of(Shape::ID),
+        1,
+        "s1's body alone, and none after the end: {work:?}"
     );
     stop(&mut core, [first, second]);
     let settled = Work::of(&core, &super::COUNTED).since(&before);

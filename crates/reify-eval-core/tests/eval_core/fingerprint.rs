@@ -35,11 +35,16 @@ fn two_cells(a: i64) -> Vec<(InputKey, Input)> {
 
 /// `top { s = shape[side], m = measure[s] }`, side = 1.
 fn a_measure_over_a_shape() -> Vec<(InputKey, Input)> {
+    a_measure_over_a_shape_of_side(1)
+}
+
+/// `top { s = shape[side], m = measure[s] }`.
+fn a_measure_over_a_shape_of_side(side: i64) -> Vec<(InputKey, Input)> {
     let members = toy::members([
         ("s", toy::shape("side")),
         ("m", toy::measure(toy::sibling(&["s"]))),
     ]);
-    let mut inputs = vec![toy::named("side", 1_i64)];
+    let mut inputs = vec![toy::named("side", side)];
     inputs.extend(toy::root_scope("top", members));
     inputs
 }
@@ -1651,6 +1656,70 @@ fn a_section_in_flight_whose_body_was_dropped_is_in_the_fingerprint() {
         host.core.end(request);
         host.run();
     }
+}
+
+/// On a measure over a shape, with its toy kernel gated, the host having
+/// let go of its first snapshot: [s] asked on a snapshot of side `side`
+/// and turned, its section held at the gate; the snapshot let go and the
+/// request ended, which drops s's run while its section runs; then the
+/// section let through and waited out with no body to hand its product
+/// to, and the core run to rest. The core then holds no snapshot, no
+/// request and no work, and the scope `top`, worked out on the way to s,
+/// in its store.
+fn s_dropped_mid_section_on_side(side: i64) -> Host {
+    let (mut host, keeper) = Host::gated(a_measure_over_a_shape());
+    host.first = None;
+    let s = toy::below("top", &["s"]);
+    let on = host.core.snapshot(a_measure_over_a_shape_of_side(side));
+    let request = host
+        .core
+        .evaluate(&on, toy::demand([&s]), Budget::unlimited());
+    assert_eq!(host.core.turn(), Turn::SectionsRunning(1));
+    keeper.entered();
+    drop(on);
+    host.core.end(request);
+    keeper.open();
+    assert_eq!(host.core.wait(), Turn::Idle);
+    drop(keeper);
+    host.run();
+    host
+}
+
+/// Where runs dropped at a request's end while their section ran had
+/// asked that section (`DroppedSections`, since #11941). Each history
+/// dropped s's run at its request's end while its section ran, on a
+/// snapshot of side 1 or of side 2, and remembers the key that section
+/// was asked at, which the side read before it sets. The two give the host
+/// the same, and their fingerprints differ. The next request for [s] on a
+/// snapshot of side 1 starts s's section at the first history's key: the
+/// first counts it as a section started again after a request ended
+/// (`Counters::sections_started_again_after_a_request_ended`), the second
+/// counts none, and both are told s.
+#[test]
+fn where_a_run_was_dropped_at_a_request_s_end_while_its_section_ran_is_in_the_fingerprint() {
+    let s = toy::below("top", &["s"]);
+    let mut at_side_one = s_dropped_mid_section_on_side(1);
+    let mut at_side_two = s_dropped_mid_section_on_side(2);
+    assert_eq!(given(&at_side_one, &[&s]), given(&at_side_two, &[&s]));
+    assert_ne!(described(&at_side_one), described(&at_side_two));
+
+    let next = [&mut at_side_one, &mut at_side_two].map(|host| {
+        let before = host
+            .core
+            .counters()
+            .sections_started_again_after_a_request_ended();
+        host.answered_on_a_snapshot_let_go(a_measure_over_a_shape_of_side(1), &s);
+        let after = host
+            .core
+            .counters()
+            .sections_started_again_after_a_request_ended();
+        (after - before, host.core.last_final(&s).is_some())
+    });
+    assert_eq!(
+        next,
+        [(1, true), (0, true)],
+        "only the history that dropped s's run at the key the next run asks its section at counts the section started again"
+    );
 }
 
 /// Two hosts in one state but for the result a narrower first request

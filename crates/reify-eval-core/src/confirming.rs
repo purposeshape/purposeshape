@@ -244,19 +244,34 @@ impl Confirming {
             .is_some_and(|walk| walk.is_deferred(key.path))
     }
 
-    /// Whether the node at `key` is the dirty entry its snapshot's walk is
-    /// working on.
-    pub fn is_current(&self, key: NodeKey) -> bool {
+    /// Whether the node at `key` is the dirty entry its snapshot's walk,
+    /// going on or paused, is working on. Private to `is_turn`, the test
+    /// for every other caller, which also asks whether the walk is paused.
+    fn is_current(&self, key: NodeKey) -> bool {
         self.walk(key)
             .is_some_and(|walk| walk.current() == Some(key.path))
     }
 
-    /// The entry each walk that is not paused is working on.
+    /// Whether `key` is the node whose turn it is: the entry a walk that is
+    /// not paused is working on (contract 4.4). The one home of that test:
+    /// `current` lists what it holds for, and the executor asks it where a
+    /// body would start, where work is dropped and where a path is worked
+    /// out. The entry of a paused walk is not the turn: nothing is done for
+    /// it until a request comes on its snapshot again.
+    pub fn is_turn(&self, key: NodeKey, requests: &Requests) -> bool {
+        self.is_current(key) && !self.is_paused(key.state.snapshot, requests)
+    }
+
+    /// The entry each walk that is not paused is working on: each node for
+    /// which `is_turn` holds.
     pub fn current<'a>(&'a self, requests: &'a Requests) -> impl Iterator<Item = NodeKey> + 'a {
         self.walks.iter().filter_map(|(snapshot, walk)| {
             let path = walk.current()?;
-            let state = StateId::of(*snapshot);
-            (!self.is_paused(*snapshot, requests)).then_some(NodeKey { state, path })
+            let key = NodeKey {
+                state: StateId::of(*snapshot),
+                path,
+            };
+            self.is_turn(key, requests).then_some(key)
         })
     }
 
