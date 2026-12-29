@@ -150,30 +150,17 @@ fn reversed_winding_tetra_mesh() -> Mesh {
     }
 }
 
-/// Two closed unit boxes, `[0,1]^3` and the same box moved by (1, 1, 0),
-/// touching along the vertical edge at x = y = 1. On the welded quotient four
-/// triangles meet there, two in each direction.
-fn edge_touching_boxes_mesh() -> Mesh {
-    #[rustfmt::skip]
-    let corners: [[f32; 3]; 8] = [
-        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
-        [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
-    ];
-    let box_indices: Vec<u32> = include!("../../box_triangle_indices.rs").to_vec();
-    let vertices: Vec<f32> = [0.0, 1.0]
-        .into_iter()
-        .flat_map(|shift| corners.map(|[x, y, z]| [x + shift, y + shift, z]))
-        .flatten()
-        .collect();
-    let indices: Vec<u32> = [0, 8]
-        .into_iter()
-        .flat_map(|first| box_indices.iter().map(move |&i| i + first))
-        .collect();
-    Mesh {
-        vertices,
-        indices,
-        normals: None,
-    }
+/// The welded tetra and its half turn about the z axis: two closed solids
+/// that meet only along their common edge V0-V3. On the welded quotient four
+/// triangles use that edge, two in each direction.
+fn edge_touching_tetras_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    let first = tetra_positions().len() as u32;
+    let half_turned = tetra_positions().map(|[x, y, z]| [-x, -y, z]);
+    mesh.vertices.extend(half_turned.into_iter().flatten());
+    mesh.indices
+        .extend(tetra_faces().into_iter().flatten().map(|i| i + first));
+    mesh
 }
 
 /// Every contract fixture, labelled for assertion messages: valid meshes,
@@ -182,7 +169,7 @@ fn contract_fixtures() -> Vec<(&'static str, Mesh)> {
     vec![
         ("welded tetra", welded_tetra_mesh()),
         ("per-face-block tetra", per_face_block_tetra_mesh()),
-        ("edge-touching boxes", edge_touching_boxes_mesh()),
+        ("edge-touching tetras", edge_touching_tetras_mesh()),
         ("NaN vertex", nan_vertex_mesh()),
         ("+Inf normal", inf_normal_mesh()),
         ("out-of-bounds index", oob_index_mesh()),
@@ -440,9 +427,9 @@ fn check_mesh_contract_rejects_reversed_winding() {
 
 #[test]
 fn check_mesh_contract_accepts_solids_touching_along_an_edge() {
-    let witness = edge_touching_boxes_mesh()
+    let witness = edge_touching_tetras_mesh()
         .into_validated(0.0, MeshContractMode::Enforce)
-        .expect("two closed boxes sharing an edge are closed and consistently wound");
+        .expect("two closed tetras sharing an edge are closed and consistently wound");
     assert!(witness.waiver().is_none());
 }
 
