@@ -6,11 +6,19 @@
 //! a sub's follow what its declarer wrote. A parameter given one is a cell
 //! of that one value; the verdict on the made instance's arguments is given
 //! each such parameter, under no guard, since nothing was written.
+//!
+//! An instance opened from a structure value ([`crate::adapter`]) can also
+//! be given values by path ([`ValuesByPath`], introduced by #13178), each
+//! for a parameter below it: what the instance the value was read from was
+//! handed by path. Each is held as a constant, never as a line of a
+//! writer's ([`crate::handed_arguments`]), since a value says what it is
+//! and not where it was read, so an opened instance has no writer to read.
 
 use std::hash::{Hash, Hasher};
 
 use reify_core::PathName;
 use reify_eval_core::Hash128;
+use reify_eval_source::HandedPath;
 use reify_ir::Value;
 
 use crate::cause::{Class, Undefined};
@@ -18,9 +26,25 @@ use crate::cell_result::CellResult;
 use crate::content::content_of;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct MadeArguments(Vec<MadeArgument>);
+pub(crate) struct MadeArguments {
+    arguments: Vec<MadeArgument>,
+    by_path: ValuesByPath,
+}
 
-/// One argument of a constructor call, as its maker evaluated it.
+/// Values held as constants, each given to a parameter by the subs its path
+/// still passes through below the instance that holds them; one with no sub
+/// left is for that instance's own parameter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ValuesByPath(Vec<ValueByPath>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ValueByPath {
+    below: Vec<PathName>,
+    argument: MadeArgument,
+}
+
+/// One argument of a constructor call, as its maker evaluated it, or a
+/// value given by path.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MadeArgument {
     pub(crate) parameter: PathName,
@@ -40,36 +64,122 @@ pub(crate) enum MadeUndefined {
 }
 
 impl MadeArguments {
+    /// The `arguments` given by name, and none by path.
     pub(crate) fn new(arguments: Vec<MadeArgument>) -> Self {
-        Self(arguments)
+        Self {
+            arguments,
+            by_path: ValuesByPath::default(),
+        }
+    }
+
+    /// These arguments, with the values `by_path` given by path.
+    pub(crate) fn with_by_path(self, by_path: ValuesByPath) -> Self {
+        Self { by_path, ..self }
+    }
+
+    /// The values given by path, each for a parameter below the instance.
+    pub(crate) fn by_path(&self) -> &ValuesByPath {
+        &self.by_path
     }
 
     pub(crate) fn content(&self) -> Hash128 {
         content_of(self)
     }
 
-    /// The argument the instance was made with for `parameter`; none where
-    /// the call gave it none.
+    /// The argument the instance was made with for its own `parameter`; none
+    /// where the call gave it none.
     pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<&MadeArgument> {
-        self.0
+        self.arguments
             .iter()
             .find(|argument| argument.parameter == *parameter)
     }
 
     /// Each parameter the call gave an argument, in the call's order.
     pub(crate) fn parameters(&self) -> impl Iterator<Item = &PathName> {
-        self.0.iter().map(|argument| &argument.parameter)
+        self.arguments.iter().map(|argument| &argument.parameter)
     }
 
-    /// The class of the arguments that had no value, taken together; none
-    /// where every one had a value.
+    /// The class of the arguments and the values by path that had no value,
+    /// taken together; none where every one had a value.
     pub(crate) fn undefined_class(&self) -> Option<Class> {
+        let by_path = self.by_path.0.iter().map(|given| &given.argument);
         Class::of_all(
-            self.0
+            self.arguments
                 .iter()
+                .chain(by_path)
                 .filter_map(|argument| argument.undefined)
                 .map(|undefined| undefined.cause().class()),
         )
+    }
+}
+
+impl ValuesByPath {
+    /// The values `given`, each by the path to the parameter its argument
+    /// is for.
+    pub(crate) fn of(given: impl IntoIterator<Item = (HandedPath, MadeArgument)>) -> Self {
+        Self(
+            given
+                .into_iter()
+                .map(|(path, argument)| ValueByPath {
+                    below: path.through().to_vec(),
+                    argument,
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// What the sub `sub` of the instance holding these is given: each value
+    /// whose next hop is `sub`, that hop stripped, in order.
+    pub(crate) fn through(&self, sub: &PathName) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter_map(|given| {
+                    let (next, rest) = given.below.split_first()?;
+                    (next == sub).then(|| ValueByPath {
+                        below: rest.to_vec(),
+                        argument: given.argument.clone(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The value for the parameter `parameter` below the subs `below` of the
+    /// instance holding these, for its own parameter where `below` is empty.
+    pub(crate) fn for_target(
+        &self,
+        below: &[PathName],
+        parameter: &PathName,
+    ) -> Option<&MadeArgument> {
+        self.0
+            .iter()
+            .find(|given| given.below == below && given.argument.parameter == *parameter)
+            .map(|given| &given.argument)
+    }
+
+    /// The path of each value handed on below the instance holding these, in
+    /// order.
+    pub(crate) fn paths(&self) -> Vec<HandedPath> {
+        self.0
+            .iter()
+            .filter_map(|given| {
+                HandedPath::new(given.below.clone(), given.argument.parameter.clone()).ok()
+            })
+            .collect()
+    }
+
+    /// Each parameter of the instance itself that one of these is for, in
+    /// order.
+    pub(crate) fn own_parameters(&self) -> impl Iterator<Item = &PathName> {
+        self.0
+            .iter()
+            .filter(|given| given.below.is_empty())
+            .map(|given| &given.argument.parameter)
     }
 }
 
