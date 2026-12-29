@@ -3,13 +3,17 @@
 //! from that value. It is declared as a made instance is, of the definition
 //! the value's type names, made with the value's fields as its arguments
 //! ([`declarations::opened_instance`]), so its guards, its member lists and
-//! the verdict on its arguments follow the parameters the value carries. A
-//! field the value holds undefined is an argument of the class its opener
-//! gives (D10(h)). A value carrying the values decided at or below its
-//! instance opens to unsupplied until #11465 builds it, and so does one no
-//! instance can be opened from: its type text names no definition, or it
-//! carries a field that is no parameter's name, besides reify-ir's overlays
-//! and an empty map of decided values (#11460).
+//! the verdict on its arguments follow the parameters the value carries. The
+//! values the value carries by path, for parameters further down, are given
+//! to the opened instance by those paths ([`ValuesByPath`], introduced by
+//! #13178), so its subs take them over whatever the definition's own text
+//! writes there. A field or a value by path the value holds undefined is an
+//! argument of the class its opener gives (D10(h)). A value carrying a
+//! settled value at no such path, one decided at or below its instance,
+//! opens to unsupplied until #11465 builds it, and so does one no instance
+//! can be opened from: its type text names no definition, or it carries a
+//! field that is no parameter's name and no reserved one
+//! ([`crate::structure_value::is_reserved_field`]; #11460).
 //!
 //! A cell that holds a structure value declares it opened once, at `/open`
 //! below itself, a child of its result (`crate::cell`); an undefined field
@@ -21,18 +25,19 @@
 use reify_core::{CallChain, DefinitionName, PathName};
 use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::OpenRequest;
-use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureInstanceData, Value};
+use reify_ir::{StructureInstanceData, Value};
 
 use crate::cause::Class;
 use crate::declarations::{self, PLACE};
 use crate::failure::{InstanceFailure, Unbuilt};
-use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
+use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined, ValuesByPath};
 use crate::step_map;
-use crate::structure_value::DECIDED_VALUES_FIELD;
+use crate::structure_value::{is_reserved_field, settled_values};
 
 /// The declaration of the instance opened from `value`, its fields the
-/// arguments in name order, since a value keeps no order of its own, and
-/// each field it holds undefined an argument of class `undefined_fields`;
+/// arguments in name order, since a value keeps no order of its own, with
+/// the values it carries by path, and each of either it holds undefined an
+/// argument of class `undefined_fields`;
 /// unsupplied, naming why, where no such instance is built; none exactly
 /// where `value` is no structure value.
 pub(crate) fn declaration(value: &Value, undefined_fields: Class) -> Option<Declaration> {
@@ -53,35 +58,34 @@ fn opened(
 ) -> Result<(DefinitionName, MadeArguments), Unbuilt> {
     let definition =
         step_map::definition_of_text(&data.type_name).ok_or(Unbuilt::UnopenableValue)?;
-    match data.fields.get(DECIDED_VALUES_FIELD) {
-        None => {}
-        Some(Value::Map(decided)) if decided.is_empty() => {}
-        Some(_) => return Err(Unbuilt::OpeningDecidedValues),
-    }
-    let not_fields = [
-        DECIDED_VALUES_FIELD,
-        MATERIALIZED_ANNOTATIONS_KEY,
-        SOURCE_SPAN_KEY,
-    ];
+    let argument = |parameter: PathName, value: Value| MadeArgument {
+        parameter,
+        undefined: value
+            .is_undef()
+            .then_some(MadeUndefined::Of(undefined_fields)),
+        value,
+    };
+    let by_path = ValuesByPath::of(settled_values(data)?.into_iter().map(|(path, value)| {
+        let parameter = path.parameter().clone();
+        (path, argument(parameter, value))
+    }));
     let mut fields: Vec<_> = data
         .fields
         .iter()
-        .filter(|(name, _)| !not_fields.contains(&name.as_str()))
+        .filter(|(name, _)| !is_reserved_field(name))
         .collect();
     fields.sort_by_key(|(name, _)| *name);
     let arguments = fields
         .into_iter()
         .map(|(name, value)| {
-            Ok(MadeArgument {
-                parameter: PathName::new(name).map_err(|_| Unbuilt::UnopenableValue)?,
-                undefined: value
-                    .is_undef()
-                    .then_some(MadeUndefined::Of(undefined_fields)),
-                value: value.clone(),
-            })
+            let parameter = PathName::new(name).map_err(|_| Unbuilt::UnopenableValue)?;
+            Ok(argument(parameter, value.clone()))
         })
         .collect::<Result<_, _>>()?;
-    Ok((definition, MadeArguments::new(arguments)))
+    Ok((
+        definition,
+        MadeArguments::new(arguments).with_by_path(by_path),
+    ))
 }
 
 /// A member read a round asked of a value met in mid-expression and has no
@@ -159,8 +163,9 @@ mod tests {
     use crate::cause::Class;
     use crate::declarations;
     use crate::failure::{InstanceFailure, Unbuilt};
-    use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
-    use crate::structure_value::{DECIDED_VALUES_FIELD, StructureValue};
+    use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined, ValuesByPath};
+    use crate::structure_value::{SETTLED_VALUES_FIELD, StructureValue};
+    use crate::test_support::{handed_path, length};
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("a test name is an identifier")
@@ -194,17 +199,73 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_value_carrying_decided_values_opens_to_unsupplied() {
-        let value = StructureValue::new(plate())
-            .with_field(name("t"), Value::Int(1))
-            .with_decided("w", Value::Int(2))
-            .into_value();
-        let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
-        assert_eq!(
-            declaration(&value, Class::Other),
-            Some(declarations::unsupplied(&failure))
+    /// The value of a `Plate` of the field `t` = 1 and the settled values
+    /// `settled`, each by its key's text.
+    fn plate_with(settled: &[(&str, Value)]) -> Value {
+        let settled = Value::Map(
+            settled
+                .iter()
+                .map(|(key, value)| (Value::String((*key).to_owned()), value.clone()))
+                .collect(),
         );
+        minted(
+            "Plate",
+            &[("t", Value::Int(1)), (SETTLED_VALUES_FIELD, settled)],
+        )
+    }
+
+    /// The value a sub was handed by path is given to the opened instance by
+    /// that path, one with no value of the class its opener gives, as an
+    /// undefined field is.
+    #[test]
+    fn a_settled_value_by_path_opens_to_an_instance_given_it_by_that_path() {
+        let given = |value: Value, undefined: Option<MadeUndefined>| {
+            let t = MadeArgument {
+                parameter: name("t"),
+                value: Value::Int(1),
+                undefined: None,
+            };
+            let path = handed_path("leaf.t");
+            let handed = MadeArgument {
+                parameter: name("t"),
+                value,
+                undefined,
+            };
+            let arguments =
+                MadeArguments::new(vec![t]).with_by_path(ValuesByPath::of([(path, handed)]));
+            Some(declarations::opened_instance(&plate(), &arguments))
+        };
+        assert_eq!(
+            declaration(&plate_with(&[("leaf.t", length(5.0))]), Class::Partial),
+            given(length(5.0), None)
+        );
+        assert_eq!(
+            declaration(&plate_with(&[("leaf.t", Value::Undef)]), Class::Partial),
+            given(Value::Undef, Some(MadeUndefined::Of(Class::Partial)))
+        );
+    }
+
+    /// A key that is no path through subs to a parameter, an own `let`, an
+    /// unknown's site or an element's, is a value decided there, which
+    /// #11465 builds; so is a map that is none.
+    #[test]
+    fn a_value_carrying_a_settled_value_at_no_path_opens_to_unsupplied() {
+        let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
+        let unsupplied = Some(declarations::unsupplied(&failure));
+        for key in ["w", "auto[c.s]", "leaf/auto[c.s]", "xs[\"k\"].t", ""] {
+            for settled in [
+                vec![(key, Value::Int(2))],
+                vec![("leaf.t", Value::Int(1)), (key, Value::Int(2))],
+            ] {
+                assert_eq!(
+                    declaration(&plate_with(&settled), Class::Other),
+                    unsupplied,
+                    "{settled:?}"
+                );
+            }
+        }
+        let no_map = minted("Plate", &[(SETTLED_VALUES_FIELD, Value::Int(1))]);
+        assert_eq!(declaration(&no_map, Class::Other), unsupplied);
     }
 
     #[test]
@@ -241,17 +302,17 @@ mod tests {
         assert_eq!(declaration(&odd_field, Class::Other), Some(unopenable));
     }
 
-    /// reify-ir's overlays and an empty map of decided values are no
+    /// reify-ir's overlays and an empty map of settled values are no
     /// fields, so the value opens with its parameters alone.
     #[test]
-    fn overlays_and_an_empty_map_of_decided_values_are_no_arguments() {
+    fn overlays_and_an_empty_map_of_settled_values_are_no_arguments() {
         let value = minted(
             "Plate",
             &[
                 ("t", Value::Int(1)),
                 (MATERIALIZED_ANNOTATIONS_KEY, Value::Int(2)),
                 (SOURCE_SPAN_KEY, Value::Int(3)),
-                (DECIDED_VALUES_FIELD, Value::Map(Default::default())),
+                (SETTLED_VALUES_FIELD, Value::Map(Default::default())),
             ],
         );
         let arguments = MadeArguments::new(vec![MadeArgument {

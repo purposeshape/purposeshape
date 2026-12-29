@@ -98,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 24;
+    const VERSION: u32 = 25;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -237,10 +237,7 @@ impl Listing<'_> {
     /// numbered among the table's own.
     fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
         let unbuilt = name_declarations::unbuilt_names(table, site);
-        let handed = self
-            .arguments
-            .and_then(GivenArguments::written)
-            .filter(|_| !site.in_braces());
+        let handed = self.arguments.filter(|_| !site.in_braces());
         let written_in = WrittenIn::of(table, handed);
         let mut constraints = 0;
         let mut failure = None;
@@ -389,7 +386,8 @@ impl Listing<'_> {
                 | WrittenArgument::Unknown { guard: None }
                 | WrittenArgument::NoUnit { guard: None }
                 | WrittenArgument::Handed { guard: None, .. }
-                | WrittenArgument::HandedUnknown { guard: None, .. },
+                | WrittenArgument::HandedUnknown { guard: None, .. }
+                | WrittenArgument::HandedValue(_),
             ) => return Ok(()),
             Some(
                 WrittenArgument::Handed { guard: Some(_), .. }

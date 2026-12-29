@@ -53,24 +53,22 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
 use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
 use crate::step_map;
-use crate::written_arguments::WrittenArguments;
 use crate::written_braces::WrittenBraces;
 
 mod groups;
 
 /// What the second output records of an instance's sources, for the paths
 /// the instance is handed: of `table`, its definition's, and of the braces
-/// its declarer wrote. An instance handed none, a root or one a value makes,
-/// reads the plain records.
+/// its declarer wrote. An instance opened from a structure value is handed
+/// those the value carries, so what they replace counts for nothing in it
+/// either (introduced by #13178). An instance handed none, a root or one a
+/// constructor call makes, reads the plain records.
 fn records<'t>(
     table: &'t MemberTable,
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&'t WrittenBraces>,
 ) -> (&'t TableAffects, Option<&'t TableAffects>) {
-    let handed = arguments
-        .and_then(GivenArguments::written)
-        .map(WrittenArguments::handed_in)
-        .unwrap_or_default();
+    let handed = arguments.map(GivenArguments::handed_in).unwrap_or_default();
     (
         table.affects_by_handed().where_handed(&handed),
         braces.map(|braces| braces.table.affects_by_handed().where_handed(&handed)),
@@ -246,8 +244,7 @@ impl Names {
                 )
             });
         let handed = arguments
-            .and_then(GivenArguments::written)
-            .map(WrittenArguments::handed_paths)
+            .map(GivenArguments::handed_paths)
             .unwrap_or_default()
             .into_iter()
             .map(|path| (Source::Handed(path.clone()), Input::Handed(path)));

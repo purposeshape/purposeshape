@@ -34,13 +34,14 @@ use reify_eval_source::{
 
 use crate::auto_sites::AutosAt;
 use crate::failure::Unbuilt;
+use crate::given_arguments::GivenArguments;
 use crate::guards::GuardTest;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::problem::{GuardAt, PlacementAuto};
 use crate::step_map;
 use crate::table_site::TableSite;
-use crate::written_arguments::{WrittenArguments, WrittenFor};
+use crate::written_arguments::WrittenFor;
 
 /// An `auto` written as an argument, or as a constructor call's argument.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -92,18 +93,18 @@ impl ArgumentUnknown {
 
 /// What the unknowns the members of one table write are listed against:
 /// the claims the second output records for the table (reify-eval-source's
-/// `TableAffects::claims`), and the arguments its instance is given, whose
-/// lines say which of its own arguments an argument from further out
-/// replaces; none for a braces table, whose subs are handed no line.
+/// `TableAffects::claims`), and the arguments its instance is given, which
+/// say which of its own arguments an argument or a value from further out
+/// replaces; none for a braces table, whose subs are handed nothing.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WrittenIn<'a> {
     claims: &'a [ClaimHops],
-    arguments: Option<&'a WrittenArguments>,
+    arguments: Option<GivenArguments<'a>>,
 }
 
 impl<'a> WrittenIn<'a> {
     /// For `table`, whose instance is given `arguments`.
-    pub(crate) fn of(table: &'a MemberTable, arguments: Option<&'a WrittenArguments>) -> Self {
+    pub(crate) fn of(table: &'a MemberTable, arguments: Option<GivenArguments<'a>>) -> Self {
         Self {
             claims: &table.affects().claims,
             arguments,
@@ -157,7 +158,7 @@ impl<'a> WrittenIn<'a> {
 pub(crate) fn of_table(
     table: &MemberTable,
     site: TableSite<'_>,
-    arguments: Option<&WrittenArguments>,
+    arguments: Option<GivenArguments<'_>>,
 ) -> Vec<ArgumentUnknown> {
     let unbuilt = name_declarations::unbuilt_names(table, site);
     let written_in = WrittenIn::of(table, arguments);
@@ -326,6 +327,7 @@ mod tests {
 
     use super::{ArgumentUnknown, of_table};
     use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::given_arguments::GivenArguments;
     use crate::guards::GuardTest;
     use crate::member_kinds::MemberKinds;
     use crate::problem::GuardAt;
@@ -520,6 +522,7 @@ mod tests {
             .get(&at)
             .unwrap_or_else(|| panic!("defines {definition}"))
             .members;
+        let arguments = arguments.map(GivenArguments::Written);
         of_table(table, TableSite::Definition(&at), arguments)
     }
 

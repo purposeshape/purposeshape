@@ -562,6 +562,12 @@ pub(crate) fn handed_path(step: &Step) -> Option<HandedPath> {
     let (HANDED, StepKey::Name(text)) = (step.space(), step.key()) else {
         return None;
     };
+    handed_path_of_text(text)
+}
+
+/// The path whose [`HandedPath::text`] is `text`; none where `text` is no
+/// path through one sub or more to a parameter.
+pub(crate) fn handed_path_of_text(text: &str) -> Option<HandedPath> {
     let mut names = text
         .split('.')
         .map(|name| PathName::new(name).ok())

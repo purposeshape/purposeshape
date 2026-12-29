@@ -120,7 +120,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 29;
+    const VERSION: u32 = 30;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -144,9 +144,7 @@ impl Kind for InstanceKind {
             return Some(declarations::arguments_verdict(&out.given));
         }
         if *step == step_map::as_value() {
-            return Some(declarations::as_value(
-                &out.own.as_value_reads(&out.definition),
-            ));
+            return Some(declarations::as_value(&out.as_value_reads()));
         }
         if *step == step_map::problem() {
             return Some(declarations::problem(out.position));
@@ -259,7 +257,7 @@ impl Kind for InstanceKind {
     /// Then its fixed children: `summary`, handed what it reads
     /// ([`PresentInstance::summary_reads`]); `arguments`, the built-in
     /// verdict on its arguments ([`declarations::arguments_verdict`]);
-    /// `as-value`, itself read as a value ([`Declared::as_value_reads`]);
+    /// `as-value`, itself read as a value ([`PresentInstance::as_value_reads`]);
     /// `problem`, what it tells a solve, which the summary does not read;
     /// `solves`, the solve its unknowns read their decisions from
     /// ([`declarations::solves`]; PRD solve-on-the-core 5.4); `/tolerance`,
@@ -318,6 +316,24 @@ impl Kind for InstanceKind {
 }
 
 impl PresentInstance {
+    /// What the instance's value reads: its definition, each parameter of
+    /// its definition's own table, in declaration order, and each value
+    /// handed on through it by path. An instance opened from a value is
+    /// handed those the value carries, so its own value carries them again.
+    fn as_value_reads(&self) -> AsValueReads {
+        AsValueReads {
+            definition: self.definition.clone(),
+            parameters: self
+                .own
+                .members
+                .iter()
+                .filter(|member| member.is_parameter())
+                .map(|member| member.name().clone())
+                .collect(),
+            handed: handed_cells::handed_on(&self.handed).collect(),
+        }
+    }
+
     /// What the instance's summary reads, which it hands the summary: each
     /// constraint, each forall block, each member that declares a summary,
     /// each connector, every other named member, each guard, count and
@@ -561,7 +577,7 @@ impl Written<'_> {
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
-            handed: handed_cells::declared(written),
+            handed: handed_cells::declared(self.arguments),
             own,
             braces,
         }
@@ -572,11 +588,7 @@ impl Declared {
     /// What `table`, written where `scope` says, declares.
     fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
         let members = declared_members(table, member_kinds, scope);
-        let autos = argument_unknowns::of_table(
-            table,
-            scope.site,
-            scope.arguments.and_then(GivenArguments::written),
-        );
+        let autos = argument_unknowns::of_table(table, scope.site, scope.arguments);
         Declared {
             writes_unknown_or_objective: writes_unknown_or_objective(
                 table,
@@ -668,20 +680,6 @@ impl Declared {
                     .map(|contained| (member.name(), contained))
             }),
         )
-    }
-
-    /// What the value of an instance of `definition` with these members
-    /// reads: `definition`, and each parameter, in declaration order.
-    fn as_value_reads(&self, definition: &DefinitionName) -> AsValueReads {
-        AsValueReads {
-            definition: definition.clone(),
-            parameters: self
-                .members
-                .iter()
-                .filter(|member| member.is_parameter())
-                .map(|member| member.name().clone())
-                .collect(),
-        }
     }
 
     /// The member `name`, at `place`, under its guards. An instance declares
@@ -1202,6 +1200,7 @@ mod tests {
         let expected = declarations::as_value(&AsValueReads {
             definition: in_entry("C"),
             parameters: vec![name("a"), name("t"), name("rpm")],
+            handed: Vec::new(),
         });
         for at_root in [true, false] {
             let c = instance_of(&definitions, "C", at_root);
@@ -1214,6 +1213,7 @@ mod tests {
         let plate = declarations::as_value(&AsValueReads {
             definition: in_entry("Plate"),
             parameters: vec![name("t"), name("thin")],
+            handed: Vec::new(),
         });
         assert_eq!(
             InstanceKind::declares(&instance_of_p(), &step_map::as_value()),
@@ -1241,6 +1241,7 @@ mod tests {
         let expected = declarations::as_value(&AsValueReads {
             definition: in_entry("Top"),
             parameters: vec![name("on"), name("x"), name("y")],
+            handed: Vec::new(),
         });
         for (first, second) in [(param, let_x), (let_x, param)] {
             let definitions = compiled(&guarded_parameter_source(first, second));

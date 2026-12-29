@@ -73,6 +73,7 @@ mod two_places;
 mod unit_content_scenarios;
 mod v6_probe;
 mod validity;
+mod value_by_path_scenarios;
 mod value_match;
 mod whole_corpus;
 mod written_units;

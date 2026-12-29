@@ -16,6 +16,12 @@
 //! argument written furthest out: a handed line's, outermost first, before
 //! its declarer's own ([`WrittenArguments::for_parameter`]).
 //!
+//! Below an instance opened from a structure value they also hold the values
+//! that instance was given by path ([`ValuesByPath`], introduced by #13178).
+//! One differs from a line in that it is a constant: it has no text and no
+//! writer, so nothing of where the value was read enters the content of what
+//! it opens to. It is written further out than every line, under no guard.
+//!
 //! One rule says which argument holds for a target, a parameter written by
 //! name or by path ([`reify_eval_source::holding`]): the cell reads by it,
 //! and the enumeration of the unknowns arguments write lists only an `auto`
@@ -39,6 +45,7 @@ use reify_eval_source::{
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
 use crate::handed_arguments::{self, HandedLine, LineFrom};
+use crate::made_arguments::{MadeArgument, ValuesByPath};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WrittenArguments {
@@ -52,6 +59,9 @@ pub(crate) struct WrittenArguments {
     /// The lines handed down to the instance from further out, outermost
     /// first.
     handed: Vec<HandedLine>,
+    /// The values handed down to the instance from one opened from a
+    /// structure value above it.
+    values: ValuesByPath,
 }
 
 /// What a declarer wrote arguments for, as the anchor of the unknowns they
@@ -150,31 +160,39 @@ pub(crate) enum WrittenArgument {
         site: AutoSite,
         guard: Option<Guard>,
     },
+    /// A value handed down by path from an instance opened from a structure
+    /// value above, a constant under no guard.
+    HandedValue(MadeArgument),
 }
 
-/// One writer of a parameter: an argument handed down on the line at its
-/// index, with its claim's site where it is written `auto`, or written by
-/// the declarer.
-struct Writing<'a> {
-    line: Option<usize>,
-    argument: &'a Argument,
-    site: Option<&'a AutoSite>,
+/// One writer of a parameter.
+enum Writing<'a> {
+    /// A value handed down from an opened instance above.
+    Value(&'a MadeArgument),
+    /// An argument handed down on the line at its index, with its claim's
+    /// site where it is written `auto`.
+    Line {
+        line: usize,
+        argument: &'a Argument,
+        site: Option<&'a AutoSite>,
+    },
+    /// An argument written by the declarer.
+    Own(&'a Argument),
 }
 
-impl<'a> Writing<'a> {
-    /// `argument`, written by the declarer.
-    fn own(argument: &'a Argument) -> Self {
-        Self {
-            line: None,
-            argument,
-            site: None,
+impl Writing<'_> {
+    /// Whether it is written under a braces guard.
+    fn is_guarded(&self) -> bool {
+        match self {
+            Writing::Value(_) => false,
+            Writing::Line { argument, .. } | Writing::Own(argument) => argument.guard.is_some(),
         }
     }
 }
 
 impl WrittenArguments {
     /// The `arguments` and `paths` `writer` wrote for the member
-    /// `written_for`, handed no line.
+    /// `written_for`, handed no line and no value.
     pub(crate) fn new(
         writer: DefinitionName,
         written_for: WrittenFor,
@@ -192,6 +210,7 @@ impl WrittenArguments {
             arguments,
             paths,
             handed: Vec::new(),
+            values: ValuesByPath::default(),
         }
     }
 
@@ -201,6 +220,11 @@ impl WrittenArguments {
             handed: lines,
             ..self
         }
+    }
+
+    /// These arguments, handed `values` from an opened instance above.
+    pub(crate) fn handed_values(self, values: ValuesByPath) -> Self {
+        Self { values, ..self }
     }
 
     /// How many writers above the instance the braces of its handed line
@@ -222,22 +246,31 @@ impl WrittenArguments {
         )
     }
 
-    /// For each argument the lines the sub `sub` of the instance given these
-    /// receives write for `parameter` below its subs `below` (by name where
-    /// `below` is empty), outermost first, whether it is guarded: the
-    /// writers of that target from further out than `sub`'s declarer.
+    /// The values the sub `sub` of the instance given these arguments
+    /// receives.
+    pub(crate) fn values_to(&self, sub: &PathName) -> ValuesByPath {
+        self.values.through(sub)
+    }
+
+    /// For each writer of `parameter` below the subs `below` (by name where
+    /// `below` is empty) of the sub `sub` of the instance given these from
+    /// further out than `sub`'s declarer, outermost first, whether it is
+    /// guarded: the value `sub` receives for that target, which is not, then
+    /// each argument for it on the lines `sub` receives.
     pub(crate) fn handed_guards(
         &self,
         sub: &PathName,
         below: &[PathName],
         parameter: &PathName,
     ) -> Vec<bool> {
-        self.handed_to(sub)
+        let value = self.values.reaches(sub, below, parameter).then_some(false);
+        let lines = self.handed_to(sub);
+        let arguments = lines
             .iter()
             .flat_map(|(line, _)| line.arguments())
             .filter(|handed| handed.is_for(below, parameter))
-            .map(|handed| handed.argument.guard.is_some())
-            .collect()
+            .map(|handed| handed.argument.guard.is_some());
+        value.into_iter().chain(arguments).collect()
     }
 
     /// The site of the unknown an `auto` written for `parameter` is: of
@@ -289,47 +322,45 @@ impl WrittenArguments {
         &self.arguments
     }
 
-    /// Each writer of `parameter`, outermost first: each handed line's
-    /// arguments for it, in line order and then written order, then the
-    /// declarer's own.
+    /// Each writer of `parameter`, outermost first: those handed down
+    /// ([`WrittenArguments::handed_writings`]), then the declarer's own.
     fn writings(&self, parameter: &PathName) -> Vec<Writing<'_>> {
         let mut writings = self.handed_writings(&[], parameter);
         writings.extend(self.own_writings(parameter));
         writings
     }
 
-    /// Each handed line's arguments for `parameter` below the instance's
-    /// subs `below`, its own where that is empty, in line order and then
+    /// Each writer handed down for `parameter` below the instance's subs
+    /// `below`, its own where that is empty: the value from an opened
+    /// instance above, then each line's arguments, in line order and then
     /// written order.
     fn handed_writings(&self, below: &[PathName], parameter: &PathName) -> Vec<Writing<'_>> {
-        self.handed
-            .iter()
-            .enumerate()
-            .flat_map(|(line, handed)| {
-                handed
-                    .arguments()
-                    .iter()
-                    .filter(|argument| argument.is_for(below, parameter))
-                    .map(move |argument| Writing {
-                        line: Some(line),
-                        argument: &argument.argument,
-                        site: argument.site.as_ref(),
-                    })
-            })
-            .collect()
+        let value = self.values.for_target(below, parameter);
+        let lines = self.handed.iter().enumerate().flat_map(|(line, handed)| {
+            handed
+                .arguments()
+                .iter()
+                .filter(|argument| argument.is_for(below, parameter))
+                .map(move |argument| Writing::Line {
+                    line,
+                    argument: &argument.argument,
+                    site: argument.site.as_ref(),
+                })
+        });
+        value.map(Writing::Value).into_iter().chain(lines).collect()
     }
 
     /// The declarer's own arguments for `parameter`, in written order.
     fn own_writings(&self, parameter: &PathName) -> impl Iterator<Item = Writing<'_>> {
         own_by_name(&self.arguments, parameter)
             .into_iter()
-            .map(Writing::own)
+            .map(Writing::Own)
     }
 
     /// What the declarer itself wrote for `parameter`, by the rule of
     /// [`WrittenArguments::for_parameter`] over its own arguments alone:
     /// what the verdict on the instance's arguments judges, which never
-    /// judges a line handed down to it.
+    /// judges a line or a value handed down to it.
     pub(crate) fn own_for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
         self.chosen(self.own_writings(parameter).collect())
     }
@@ -348,39 +379,40 @@ impl WrittenArguments {
     }
 
     /// What was written for the parameter `path` ends at below the
-    /// instance: among the writers of that path, each handed line's, then
+    /// instance: among the writers of that path, those handed down, then
     /// the declarer's own by path, what [`WrittenArguments::for_parameter`]
     /// answers among those of a parameter of the instance itself; none where
     /// nothing is handed by `path`.
     pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
         let mut writings = self.handed_writings(path.through(), path.parameter());
         let own = own_by_path(&self.paths, path.through(), path.parameter());
-        writings.extend(own.into_iter().map(Writing::own));
+        writings.extend(own.into_iter().map(Writing::Own));
         self.chosen(writings)
     }
 
     /// What `written`, the writers of one target outermost first, give it
     /// ([`WrittenArguments::for_parameter`]).
     fn chosen(&self, written: Vec<Writing<'_>>) -> Option<WrittenArgument> {
-        let guarded: Vec<bool> = written
-            .iter()
-            .map(|writing| writing.argument.guard.is_some())
-            .collect();
+        let guarded: Vec<bool> = written.iter().map(Writing::is_guarded).collect();
         if holding(&guarded)? == Holding::SeveralGuarded {
             return Some(WrittenArgument::SeveralGuarded);
         }
-        let Writing {
-            line,
-            argument: first,
-            site,
-        } = written.first()?;
+        let (handed_on, first) = match *written.first()? {
+            Writing::Value(value) => return Some(WrittenArgument::HandedValue(value.clone())),
+            Writing::Line {
+                line,
+                argument,
+                site,
+            } => (Some((line, site)), argument),
+            Writing::Own(argument) => (None, argument),
+        };
         let guard = first.guard;
         if guard.is_some_and(|guard| guard.unit.is_none()) {
             return Some(WrittenArgument::NoUnit { guard });
         }
-        if let Some(line) = *line {
+        if let Some((line, site)) = handed_on {
             if first.unknown {
-                let site = (*site)
+                let site = site
                     .expect("a line keeps the site of an argument written `auto`")
                     .clone();
                 return Some(WrittenArgument::HandedUnknown { line, site, guard });
@@ -429,8 +461,8 @@ impl WrittenArguments {
 
     /// Each path handed into the instance given these that continues below
     /// it, once: those its declarer wrote by path in its braces, in written
-    /// order, then each a handed line holds with a sub still to pass
-    /// through, outermost line first. The instance's problem lists each as
+    /// order, then those of the values handed down to it and each a handed
+    /// line holds with a sub still to pass through, outermost first. The instance's problem lists each as
     /// an input (leaf ψ₄ #12087), as [`WrittenArguments::parameters`] lists
     /// the parameters given.
     pub(crate) fn handed_paths(&self) -> Vec<HandedPath> {
@@ -443,11 +475,15 @@ impl WrittenArguments {
             .iter()
             .flat_map(HandedLine::arguments)
             .map(|argument| (argument.below.as_slice(), &argument.argument.parameter));
+        let by_path = |(through, parameter): (&[PathName], &PathName)| {
+            HandedPath::new(through.to_vec(), parameter.clone()).ok()
+        };
         let mut paths: Vec<HandedPath> = Vec::new();
-        for (through, parameter) in own.chain(handed) {
-            let Ok(path) = HandedPath::new(through.to_vec(), parameter.clone()) else {
-                continue;
-            };
+        for path in own
+            .filter_map(by_path)
+            .chain(self.values.paths())
+            .chain(handed.filter_map(by_path))
+        {
             if !paths.contains(&path) {
                 paths.push(path);
             }
@@ -456,8 +492,8 @@ impl WrittenArguments {
     }
 
     /// The paths the instance given these is handed, each with whether an
-    /// argument written for it is under a guard: those of
-    /// [`WrittenArguments::handed_paths`]. The second output records what an
+    /// argument written for it is under a guard, as a value handed down is
+    /// not: those of [`WrittenArguments::handed_paths`]. The second output records what an
     /// instance's sources can affect by it
     /// (`MemberTable::affects_by_handed`), since it says which arguments the
     /// instance's definition writes are replaced.
@@ -471,7 +507,8 @@ impl WrittenArguments {
                 let path = HandedPath::new(handed.below.clone(), argument.parameter.clone());
                 Some((path.ok()?, argument.guard.is_some()))
             });
-        HandedIn::of(handed.chain(written_paths(&self.paths)))
+        let values = self.values.paths().into_iter().map(|path| (path, false));
+        HandedIn::of(values.chain(handed).chain(written_paths(&self.paths)))
     }
 
     /// Each parameter the declarer wrote an argument for by name, once, in
@@ -487,8 +524,8 @@ impl WrittenArguments {
     }
 
     /// Each parameter given an argument, once: those the declarer wrote by
-    /// name, in written order, then those a handed line ends at, outermost
-    /// line first.
+    /// name, in written order, then those a value handed down and a handed
+    /// line end at, outermost first.
     pub(crate) fn parameters(&self) -> Vec<PathName> {
         let mut parameters = self.own_parameters();
         let handed = self
@@ -497,7 +534,7 @@ impl WrittenArguments {
             .flat_map(HandedLine::arguments)
             .filter(|argument| argument.below.is_empty())
             .map(|argument| &argument.argument.parameter);
-        for parameter in handed {
+        for parameter in self.values.own_parameters().chain(handed) {
             if !parameters.contains(parameter) {
                 parameters.push(parameter.clone());
             }
@@ -517,6 +554,7 @@ impl Hash for WrittenArguments {
         hash_arguments(&self.arguments, state);
         hash_path_arguments(&self.paths, state);
         self.handed.hash(state);
+        self.values.hash(state);
     }
 }
 
