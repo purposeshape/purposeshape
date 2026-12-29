@@ -8,13 +8,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use reify_constraints::SimpleConstraintChecker;
+use reify_core::DiagnosticInfo;
 use reify_test_support::MockGeometryKernel;
 
 use crate::commands::{
-    disk_reload_edit, get_initial_state_impl, open_file_engine_impl, open_file_evaluation,
+    disk_reload_edit, editor_source_edit, get_initial_state_impl, open_file_engine_impl,
+    open_file_evaluation,
 };
 use crate::engine::EngineSession;
-use crate::tests::test_helpers::{ANTI_WEDGE, ManualQueue, is_watch_resource_exhaustion, settled};
+use crate::eval_queue::EditOrder;
+use crate::tests::test_helpers::{
+    ANTI_WEDGE, ManualQueue, UNPARSEABLE_SRC, is_watch_resource_exhaustion, settled,
+};
 use crate::types::ValueData;
 use crate::watcher::{FileEvent, FileWatcher, repoint_watcher};
 
@@ -87,6 +92,19 @@ impl Design {
         settled(ticket)
     }
 
+    /// Run the editor's sync of an unsaved `text` for `main.ri` and give its
+    /// reply.
+    fn sync_main(&self, text: &str) -> Result<(), String> {
+        let ticket = self.rig.queue.submit(editor_source_edit(
+            Arc::clone(&self.engine),
+            self.path("main.ri").to_string_lossy().into_owned(),
+            text.to_owned(),
+            EditOrder { epoch: 1, seq: 1 },
+        ));
+        self.rig.executor.run_pending();
+        settled(ticket)
+    }
+
     /// The newest published value of `cell`, as `(value, unit)`.
     fn published(&self, cell: &str) -> Option<(String, String)> {
         self.rig.observer.published_value(cell).map(value_and_unit)
@@ -105,6 +123,22 @@ impl Design {
     fn is_stale(&self) -> bool {
         crate::engine_lock::with_engine_lock(&self.engine, |session| session.is_stale())
             .expect("the engine lock")
+    }
+
+    /// The error diagnostics in the engine's current state.
+    fn errors(&self) -> Vec<DiagnosticInfo> {
+        get_initial_state_impl(&self.engine)
+            .expect("the current state")
+            .compile_diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == "Error")
+            .collect()
+    }
+
+    /// Assert that the design compiles: not stale, and no error diagnostic.
+    fn assert_healthy(&self) {
+        assert!(!self.is_stale(), "the design must not be stale");
+        assert_eq!(self.errors(), []);
     }
 }
 
@@ -132,7 +166,100 @@ fn a_disk_change_to_an_imported_module_recompiles_the_open_design() {
         mm("10"),
         "the entry was recompiled; the import's text was not compiled as the entry"
     );
-    assert!(!design.is_stale());
+    design.assert_healthy();
+}
+
+#[test]
+fn an_unsaved_entry_buffer_survives_a_change_to_an_import() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+    assert_eq!(design.sync_main(&MAIN.replace("10mm", "20mm")), Ok(()));
+
+    design.write("helper.ri", HELPER_99);
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+
+    assert_eq!(design.published(HELPER_X), mm("99"));
+    assert_eq!(design.current(TOP_SIZE), mm("20"));
+}
+
+#[test]
+fn breaking_then_repairing_an_import_leaves_no_failure() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+
+    design.write("helper.ri", UNPARSEABLE_SRC);
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+    assert!(design.is_stale());
+    assert_ne!(design.errors(), [], "the broken import is reported");
+    assert_eq!(design.current(HELPER_X), mm("10"), "the last good value");
+
+    design.write("helper.ri", HELPER_99);
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+    design.assert_healthy();
+    assert_eq!(design.published(HELPER_X), mm("99"));
+}
+
+#[test]
+fn saving_the_import_half_of_a_rename_clears_the_failure_the_entry_half_left() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+
+    design.write("main.ri", &MAIN.replace("Helper", "Assist"));
+    assert_eq!(design.reload("main.ri"), Ok(()));
+    assert!(design.is_stale(), "helper.ri declares no Assist yet");
+
+    design.write("helper.ri", &HELPER_99.replace("Helper", "Assist"));
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+    design.assert_healthy();
+    assert_eq!(design.published("Assist.x"), mm("99"));
+}
+
+#[test]
+fn repairing_an_import_that_was_broken_at_open_compiles_the_design() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", UNPARSEABLE_SRC)]);
+    assert_ne!(
+        design.errors(),
+        [],
+        "the design opened with its import broken"
+    );
+
+    design.write("helper.ri", HELPER_99);
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+
+    design.assert_healthy();
+    assert_eq!(design.published(HELPER_X), mm("99"));
+    assert_eq!(design.published(TOP_SIZE), mm("10"));
+}
+
+#[test]
+fn a_change_to_a_module_an_import_imports_recompiles_the_design() {
+    let design = Design::opened(&[
+        ("main.ri", MAIN),
+        (
+            "helper.ri",
+            "import deep\npub structure Helper { param x: Length = depth(1mm) }\n",
+        ),
+        ("deep.ri", "pub fn depth(d: Length) -> Length { d }\n"),
+    ]);
+    assert_eq!(design.current(HELPER_X), mm("1"));
+
+    design.write("deep.ri", "pub fn depth(d: Length) -> Length { d * 2.0 }\n");
+    assert_eq!(design.reload("deep.ri"), Ok(()));
+
+    assert_eq!(design.published(HELPER_X), mm("2"));
+}
+
+/// One gesture often writes several files, such as a rename across a design:
+/// the first reload reads them all, so the others have nothing left to do.
+#[test]
+fn an_import_already_compiled_in_recompiles_nothing() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+    design.write("main.ri", &MAIN.replace("10mm", "20mm"));
+    design.write("helper.ri", HELPER_99);
+    assert_eq!(design.reload("main.ri"), Ok(()));
+    assert_eq!(design.published(HELPER_X), mm("99"));
+    let published = design.rig.observer.deltas().len();
+
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+
+    assert_eq!(design.rig.observer.deltas().len(), published);
 }
 
 /// Reproduces defect explore:20261227T133259:2: `file-changed`, which flags an
