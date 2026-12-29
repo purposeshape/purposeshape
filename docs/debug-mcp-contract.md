@@ -187,6 +187,8 @@ present.
   param, a param declared in an imported module, a default that is not a
   literal (a formula, a name, a call, `auto`) or a literal in a unit the
   write-back cannot re-emit (a module-declared unit such as `200mil`). A
+  number or quantity literal may carry one leading `-`, so `-5mm` is a literal
+  and reads sign included, while `-width` is a formula and reads `null`. A
   non-null value is exactly the literal `reify_set_parameter`'s source splice
   would rewrite; the write also needs a compiled cell, which `kind` reports.
 - A malformed cell id, a session with nothing loaded, or a loaded session
