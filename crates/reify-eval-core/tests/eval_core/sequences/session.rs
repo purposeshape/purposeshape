@@ -32,7 +32,7 @@ use std::thread::ThreadId;
 use reify_eval_core::{
     Answer, Budget, ClaimFailure, Core, Demand, Erased, Event, Failure, Kind, KindId, Link,
     Outcome, Path, Priority, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space,
-    Step, StepKey, Store,
+    Step, StepKey, Store, StoredResult,
 };
 use reify_eval_kind_checks::{
     Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
@@ -252,7 +252,9 @@ pub type MakeCore = dyn Fn(Store, &toy::World, &toy::Faults) -> Core;
 #[derive(Clone, Copy)]
 enum FreshCheck {
     /// Check 2: handed the session core's results not claimed
-    /// deterministic, asked in the session's order.
+    /// deterministic, asked in the session's order; and, where requests on
+    /// two snapshots waited at once, those of the warm kinds, whatever they
+    /// claim.
     Selection,
     /// The order check: handed the session core's results of the warm
     /// kinds, whatever they claim, asked latest first.
@@ -267,6 +269,11 @@ impl FreshCheck {
             FreshCheck::Order => Shape::OrderCheckLeftOutFiledNowhere,
         }
     }
+}
+
+/// Whether `result` is of a kind that starts from what was there last time.
+fn is_of_a_warm_kind(result: &StoredResult) -> bool {
+    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
 }
 
 /// The session's first answers, split by what a store can carry. An answer
@@ -463,6 +470,10 @@ struct Session<'m> {
     finals_taken: Vec<(SnapshotId, Path, u64)>,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
+    /// Whether the core ever took a turn while live requests on two core
+    /// snapshots waited for an answer: runs at one path on both may then
+    /// have started before either answered.
+    two_snapshots_at_once: bool,
     /// Where the core's toy kernel keeps its boxes.
     world: toy::World,
     /// The switch of the core's toy kernel for transient faults.
@@ -505,6 +516,7 @@ impl<'m> Session<'m> {
             told_count: 0,
             finals_taken: Vec::new(),
             turned_at: None,
+            two_snapshots_at_once: false,
             world,
             faults,
             reach: Reach::default(),
@@ -535,8 +547,7 @@ impl<'m> Session<'m> {
             } => {
                 let opening = Opening::at_the_lowest(*on, paths, *budget);
                 let request = self.open(at, &opening, false);
-                self.core.run();
-                self.turned_at = Some(at);
+                self.run(at);
                 self.close(request, *then);
                 self.take_events(at)?;
                 self.complete(at, &[request])?;
@@ -560,6 +571,7 @@ impl<'m> Session<'m> {
                 let opening = Opening::at_the_lowest(*on, paths, None);
                 let request = self.open(at, &opening, *then == Then::Leave);
                 for _ in 0..*turns {
+                    self.note_turn();
                     self.core.turn();
                     self.turned_at = Some(at);
                 }
@@ -568,7 +580,7 @@ impl<'m> Session<'m> {
                 }
                 self.close(request, *then);
                 self.take_events(at)?;
-                if *then == Then::End && self.any_waits() {
+                if *then == Then::End && !self.waited_on().is_empty() {
                     self.reach.reached(Shape::EndedWhileAnotherWaits);
                 }
                 Ok(())
@@ -586,8 +598,7 @@ impl<'m> Session<'m> {
     /// the core until it is idle, and judges each as an Evaluate's is.
     fn together(&mut self, at: usize, both: [&Opening; 2], then: Then) -> Result<(), Mismatch> {
         let requests = both.map(|opening| self.open(at, opening, false));
-        self.core.run();
-        self.turned_at = Some(at);
+        self.run(at);
         for request in requests {
             self.close(request, then);
         }
@@ -629,14 +640,30 @@ impl<'m> Session<'m> {
         }
     }
 
-    /// Whether a live request still waits for an answer, final or pending,
-    /// at a path it demands.
-    fn any_waits(&self) -> bool {
-        let mut live = self.requests.values().filter(|opened| {
+    /// The core snapshot of each live request that still waits for an
+    /// answer, final or pending, at a path it demands.
+    fn waited_on(&self) -> BTreeSet<SnapshotId> {
+        let live = self.requests.values().filter(|opened| {
             let ended = opened.ended_by_budget;
             opened.handle.is_some() && !ended
         });
-        live.any(|opened| opened.told.len() < opened.demanded.len())
+        let waiting = live.filter(|opened| opened.told.len() < opened.demanded.len());
+        waiting
+            .map(|opened| self.snapshots[opened.snapshot].id())
+            .collect()
+    }
+
+    /// Runs the core until it is idle, at event `at`.
+    fn run(&mut self, at: usize) {
+        self.note_turn();
+        self.core.run();
+        self.turned_at = Some(at);
+    }
+
+    /// Notes, as the core is about to take a turn, whether requests on two
+    /// snapshots wait.
+    fn note_turn(&mut self) {
+        self.two_snapshots_at_once |= self.waited_on().len() > 1;
     }
 
     /// Trims the store and drains the core (contract 5.5); counts a trim
@@ -734,8 +761,7 @@ impl<'m> Session<'m> {
         self.core
             .replace_demand(handle, Demand::of(demanded.keys().cloned()));
         let gained = opened.replace_demand(demanded);
-        self.core.run();
-        self.turned_at = Some(at);
+        self.run(at);
         self.take_events(at)?;
         self.complete(at, &[])?;
         let told = &self.requests[&request].told;
@@ -777,6 +803,7 @@ impl<'m> Session<'m> {
     /// After the last event: runs what is left, checks it and what each
     /// told answer read, and ends every live request.
     fn finish(&mut self, at: usize) -> Result<(), Mismatch> {
+        self.note_turn();
         self.core.run();
         self.take_events(at)?;
         self.complete(at, &[])?;
@@ -822,7 +849,19 @@ impl<'m> Session<'m> {
     /// answers. Check 2 builds it on the session core's selection of the
     /// results not claimed deterministic (PRD 5.5 check 2) and asks in the
     /// session's order, so its answers are those of an evaluation handed the
-    /// results the session's run gave. The order check asks latest first, on
+    /// results the session's run gave.
+    ///
+    /// Such an evaluation is of one snapshot, and this core is asked for
+    /// them all, one path at a time. So it starts a warm run from the answer
+    /// it gave there on another snapshot, where the session may have started
+    /// both runs before either answered, each given nothing, and filed each
+    /// as the cold, deterministic result it is. Where requests on two
+    /// snapshots waited at once, the core is therefore handed every result
+    /// of the warm kinds, whatever it claims, as the order check's always
+    /// is. The debug mode's re-runs hold such a claim to a cold run, and
+    /// check 1 holds the answer to its kind's tolerance.
+    ///
+    /// The order check asks latest first, on
     /// a core handed only the session's results of the kinds that start from
     /// what was there last time, warm nodes' and warm-started solves',
     /// claimed deterministic or not: such a result depends on what was there
@@ -848,19 +887,23 @@ impl<'m> Session<'m> {
         let (mut seeded_shapes, mut seeded_solves, mut seeded_warm) = (0_u64, 0_u64, 0_u64);
         let core = match check {
             FreshCheck::Selection => {
+                let mut handed_cold = 0_u64;
+                let cold_too = self.two_snapshots_at_once;
                 let selected = self.core.selected_store(|result| {
                     let kept = !result.deterministic();
+                    let cold = cold_too && !kept && is_of_a_warm_kind(result);
+                    handed_cold += u64::from(cold);
                     seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
                     seeded_solves += u64::from(kept && result.kind() == toy::Solve::ID);
                     seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
-                    kept
+                    kept || cold
                 });
+                self.reach
+                    .reached_times(Shape::HandedColdWarmResult, handed_cold);
                 make_core(selected, world, &toy::Faults::default())
             }
             FreshCheck::Order => {
-                let warm_results = self.core.selected_store(|result| {
-                    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
-                });
+                let warm_results = self.core.selected_store(is_of_a_warm_kind);
                 make_core(warm_results, world, &toy::Faults::default())
             }
         };

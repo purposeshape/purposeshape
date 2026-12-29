@@ -4,8 +4,9 @@ use crate::fingerprint::{Canon, Described, Fingerprinted};
 
 /// The priority of a demanded path: of the work ready at the same time,
 /// what a path of a higher priority needs starts first. A larger number is
-/// a higher priority, and the default is the lowest. It orders the work
-/// and changes no answer.
+/// a higher priority, and the default is the lowest. It orders the work,
+/// and changes no answer except through a result that is not deterministic
+/// (contract 11, G0).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Priority(u32);
 

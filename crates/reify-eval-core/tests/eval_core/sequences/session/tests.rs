@@ -1,6 +1,6 @@
 use reify_eval_core::{
     Budget, Builder, Core, Cx, Demand, Kind, KindId, Outcome, OutsideEngine, OutsideFailure,
-    Produced, Ref, Store,
+    Produced, Ref, Step, Store,
 };
 
 use super::super::case::{Case, HostEvent, Opening, Then};
@@ -12,6 +12,7 @@ use super::super::reach::{Reach, Shape};
 use super::super::seen::Seen;
 use super::super::under_probe::{p, three_views};
 use super::super::under_r::{counts, evaluate_solve, len_k, warm_solve_meeting_no_view_opener};
+use super::super::warm_draws::warm_step;
 use super::{check, core_with_probe, toy_core};
 use crate::toy;
 
@@ -1602,6 +1603,49 @@ fn g0_case_from_seed_215() {
         ],
     };
     if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
+}
+
+/// G0 at seed 955 of REIFY_EVAL_CORE_SEQUENCES=1000, shrunk. A warm node of
+/// tolerance 1 at target 0, on an edit of it at target 1 and tolerance 0,
+/// each wanted by one of two requests live at once. Both runs start before
+/// either answers, so each is given nothing and answers cold, 0 and 1. A
+/// core asked for the same two answers one after the other starts the
+/// second from the first, and may answer 1 at target 0. That is check 2's
+/// core, whose own order of asking is no part of G0 (contract 11), so it is
+/// handed what the two runs answered, though each claims to be
+/// deterministic.
+#[test]
+fn g0_case_from_seed_955() {
+    let (node, reader) = (warm_step("node"), warm_step("reader"));
+    let opening = |on, at: &Step| Opening::at_the_lowest(on, &[path("r0", [at.clone()])], None);
+    let of_one = members([(node.clone(), decl(ToyKind::Warm, [("target", input("i4"))]))]);
+    let case = Case {
+        inputs: inputs([
+            (root("r0"), declaration(scope("s7"))),
+            (named("i2"), int(0)),
+            (named("i4"), int(1)),
+            (
+                named("s7"),
+                members([
+                    (node.clone(), warm(input("i2"), 1)),
+                    (reader.clone(), cell([declarer([node.clone()])])),
+                ]),
+            ),
+        ]),
+        events: vec![
+            HostEvent::Edit {
+                from: 0,
+                changes: vec![(named("s7"), Some(of_one))],
+            },
+            HostEvent::Together {
+                first: opening(0, &reader),
+                second: opening(1, &node),
+                then: Then::End,
+            },
+        ],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(reach.count(Shape::HandedColdWarmResult), 2, "{reach:?}");
 }
 
 /// Probe E1 of esc-11251-7 through the whole session: the len/k pattern
