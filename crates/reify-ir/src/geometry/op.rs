@@ -4,7 +4,7 @@ use super::capability::Operation;
 use super::error::GeometryError;
 use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
-use crate::quantity::Length;
+use crate::quantity::{Angle, Length};
 use crate::value::Value;
 
 /// Operations that can be sent to a geometry kernel.
@@ -116,7 +116,7 @@ pub enum GeometryOp {
     Fillet {
         target: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
-        radius: Value,
+        radius: Length,
     },
     /// Chamfer edges by distance.
     ///
@@ -127,7 +127,7 @@ pub enum GeometryOp {
     Chamfer {
         target: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
-        distance: Value,
+        distance: Length,
     },
     /// Chamfer edges with two distinct setbacks (asymmetric chamfer).
     ///
@@ -141,8 +141,8 @@ pub enum GeometryOp {
     ChamferAsymmetric {
         target: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
-        d1: Value,
-        d2: Value,
+        d1: Length,
+        d2: Length,
     },
     /// Translate by vector (dx, dy, dz in meters).
     Translate {
@@ -289,7 +289,7 @@ pub enum GeometryOp {
     /// Extrude a 2D profile along Z axis by distance.
     Extrude {
         profile: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Create a revolved solid by rotating a profile around an axis.
     ///
@@ -329,7 +329,7 @@ pub enum GeometryOp {
     /// wire and is responsible for posing it.
     Pipe {
         path: GeometryHandleId,
-        radius: Value,
+        radius: Length,
     },
     /// Extrude a 2D profile symmetrically along Z axis — distance/2 each way.
     ///
@@ -339,7 +339,7 @@ pub enum GeometryOp {
     /// `translate_shape(result, 0, 0, -distance/2)`.
     ExtrudeSymmetric {
         profile: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Extrude a profile to (semi-)infinity along an axis direction, yielding
     /// an UNBOUNDED solid.  `both=true` means bi-infinite (both directions);
@@ -503,50 +503,23 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         /// Curated face selection. Empty = all draftable faces (3-arg back-compat).
         faces: Vec<GeometryHandleId>,
-        /// Draft angle. The `Value`'s SI magnitude is RADIANS — see
-        /// [`GeometryOp::Rotate`] for the full angular unit contract
-        /// (INV-AD-4; #6184).
-        ///
-        /// This position is weaker than every site #6184 touched: being a
-        /// `Value` rather than an `f64`, it carries neither a `_rad` suffix nor
-        /// an f64's implied convention, so the contract has nowhere to live but
-        /// here. The kernel DISCARDS the dimension tag — `extract_f64`
-        /// in the `GeometryOp::Draft` dispatch arm
-        /// (`reify-kernel-occt/src/lib.rs`) takes the SI magnitude and hands
-        /// the bare f64 to `BRepOffsetAPI_DraftAngle::Add`, which reads
-        /// radians. `Value::angle(x)` and `Value::Real(x)` are therefore
-        /// DELIBERATELY equivalent here, not accidentally so: pinned at the
-        /// `Value` layer by `angle_and_real_agree_bit_exactly_under_as_f64`
-        /// (`reify-ir/src/value/value_type/tests.rs`) and at real OCCT output by
-        /// `draft_angle_dimensioned_matches_bare_real_volume`
-        /// (`crates/reify-kernel-occt/tests/harness_occt_kernel/modify_ops.rs`).
-        ///
-        /// Since the gate below landed, that equivalence reaches only
-        /// DIRECTLY-CONSTRUCTED IR — which is exactly what both pins build.
-        /// `required_angle_value` re-wraps the ACCEPTED radians through
-        /// `reify_ir::Value::angle`, so a bare `Value::Real` no longer arrives
-        /// here from eval at all. The equivalence still holds and still
-        /// matters — it is what lets the kernel read this field with a
-        /// tag-blind `extract_f64`, and lets a test hand-build the op either
-        /// way — but it is no longer what decides how an author's bare number
-        /// is read.
+        /// Draft angle in finite SI radians; [`GeometryOp::Rotate`] states the
+        /// full angular unit contract (INV-AD-4; #6184). The kernel hands
+        /// `.radians()` to `BRepOffsetAPI_DraftAngle::Add` unconverted.
         ///
         /// **Magnitude pinned:** a draft angle of `0.1` means 0.1 RADIANS, not
-        /// 0.1 degrees — pinned at real OCCT output by
-        /// `draft_angle_magnitude_is_read_as_radians`
-        /// (`crates/reify-kernel-occt/tests/harness_occt/draft_integration.rs`),
-        /// which checks the drafted wall's tilt and the swept volume against
-        /// closed forms. The two tests above pin tag-transparency only.
+        /// 0.1 degrees. `draft_angle_magnitude_is_read_as_radians`
+        /// (`crates/reify-kernel-occt/tests/harness_occt/draft_integration.rs`)
+        /// checks the drafted wall's tilt and the swept volume against closed
+        /// forms.
         ///
         /// **GATED at eval**, like [`GeometryOp::Arc`]'s two angles: a bare
         /// number is REJECTED, not read silently as radians. `modify_draft`
-        /// (`reify-eval/src/geometry_ops.rs`) reads this slot through
-        /// `required_angle_value("angle", ..)` — ONE read covering both
-        /// arities, so no ungated route from eval into this field survives.
-        /// Landed under #6924; chartered by #5780, leaf δ of
-        /// `docs/prds/v0_6/angle-units-surface-convergence.md`, whose C1
-        /// gated-position list carries this position and Arc's together.
-        angle: Value,
+        /// (`crates/reify-eval/src/geometry_ops/compile/modify.rs`) reads this
+        /// slot through `required_angle("angle", ..)`, ONE read covering both
+        /// arities. It is a gated position of
+        /// `docs/prds/v0_6/angle-units-surface-convergence.md` C1.
+        angle: Angle,
         /// Neutral-plane origin in SI metres, from the `plane` argument (a
         /// `Value::Plane` datum, never a step handle). Same contract as
         /// [`GeometryOp::Mirror`]'s `plane_origin`.
@@ -558,7 +531,7 @@ pub enum GeometryOp {
     /// Thicken a shape by offset.
     Thicken {
         target: GeometryHandleId,
-        offset: Value,
+        offset: Length,
     },
     /// Thicken a single planar face asymmetrically: `above` on the side of its
     /// outward normal, `below` on the other (κ, task 4194). Distinct from
@@ -570,8 +543,8 @@ pub enum GeometryOp {
     /// different primitive: a prism of the face, not an offset shape.
     ThickenAsymmetric {
         target: GeometryHandleId,
-        above: Value,
-        below: Value,
+        above: Length,
+        below: Length,
     },
     /// Offset a planar curve (wire) by `distance`, producing a fresh curve.
     ///
@@ -589,20 +562,20 @@ pub enum GeometryOp {
     /// execute path, like [`GeometryOp::Thicken`].
     OffsetCurve {
         target: GeometryHandleId,
-        distance: Value,
+        distance: Length,
         reference: Option<GeometryHandleId>,
         direction: Option<[f64; 3]>,
     },
     /// Offset a face ±width/2 and cap into a centered slab solid (GD&T zone).
     ZoneSlab {
         target: GeometryHandleId,
-        width: Value,
+        width: Length,
     },
     /// Offset a solid outward (positive) or inward (negative) by distance.
     /// Every face moves |distance| along its normal and sharp edges stay sharp.
     OffsetSolid {
         target: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Offset a surface along its normal by `distance`, using the Skin
     /// (surface) mode of `BRepOffsetAPI_MakeOffsetShape` — distinct from
@@ -614,7 +587,7 @@ pub enum GeometryOp {
     /// face in the XY plane with +Z normal lands at z ≈ +distance).
     OffsetSurface {
         target: GeometryHandleId,
-        distance: Value,
+        distance: Length,
     },
     /// Shell a solid (hollow it out, removing specified faces).
     ///
@@ -623,7 +596,7 @@ pub enum GeometryOp {
     /// curated `shell_open()` populates `open_face_handles`.
     Shell {
         target: GeometryHandleId,
-        thickness: Value,
+        thickness: Length,
         faces_to_remove: Vec<usize>,
         /// Curated face handles for `shell_open(solid, thickness, open_faces)`.
         /// Empty when using the legacy numeric `shell()` path.
@@ -664,12 +637,12 @@ pub enum GeometryOp {
     /// Corners at (±width/2, ±height/2, 0).  The resulting `BRep` face is
     /// consumable by `Extrude`, `Revolve`, `Loft`, and any other sweep that
     /// expects a `Surface`-dimension profile.
-    RectangleProfile { width: Value, height: Value },
+    RectangleProfile { width: Length, height: Length },
     /// Circular face (disk) centred at origin in the XY plane at z=0.
     ///
     /// The resulting `BRep` face is consumable by `Extrude`, `Revolve`,
     /// `Loft`, and any other sweep that expects a `Surface`-dimension profile.
-    CircleProfile { radius: Value },
+    CircleProfile { radius: Length },
     /// Closed planar polygon face in the XY plane at z=0, centred as given by
     /// the caller-supplied vertices.  `points` is a list of 2-D (x, y) vertices
     /// in order; at least 3 non-collinear points are required.
@@ -684,7 +657,10 @@ pub enum GeometryOp {
     ///
     /// The resulting `BRep` face is consumable by `Extrude`, `Revolve`,
     /// `Loft`, and any other sweep that expects a `Surface`-dimension profile.
-    EllipseProfile { semi_major: Value, semi_minor: Value },
+    EllipseProfile {
+        semi_major: Length,
+        semi_minor: Length,
+    },
     /// Create a NURBS surface (free-form, non-planar, non-closed).
     ///
     /// `control_points` is a 2-D grid (n_u × n_v) of 3-D pole positions;

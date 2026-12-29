@@ -193,9 +193,7 @@ fn extrude_through_full_eval_pipeline() {
                 "Extrude profile should be handle from op 0 ({:?}), got {:?}",
                 profile_handle, profile
             );
-            let dist_si = distance
-                .as_f64()
-                .expect("distance should be a numeric value");
+            let dist_si = distance.metres();
             assert!(
                 (dist_si - 0.01).abs() < 1e-9,
                 "Extrude distance should be 0.01 m (10 mm SI), got {}",

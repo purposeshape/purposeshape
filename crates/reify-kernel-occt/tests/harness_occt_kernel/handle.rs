@@ -309,7 +309,7 @@ fn chamfer_all_edges_through_channel() {
     let chamfer_op = GeometryOp::Chamfer {
         target: gh.id,
         edges: vec![],
-        distance: Value::Real(1.0),
+        distance: metres(1.0),
     };
     let result = handle.execute(&chamfer_op);
     assert!(
@@ -455,7 +455,7 @@ fn multi_operation_sequence() {
         .execute(&GeometryOp::Fillet {
             target: union_h.id,
             edges: vec![],
-            radius: Value::Real(2.0),
+            radius: metres(2.0),
         })
         .unwrap();
     assert_eq!(fillet_h.id, GeometryHandleId(4));
@@ -629,7 +629,7 @@ async fn async_multi_op_sequence() {
         .execute_async(&GeometryOp::Fillet {
             target: union_h.id,
             edges: vec![],
-            radius: Value::Real(2.0),
+            radius: metres(2.0),
         })
         .await
         .unwrap();

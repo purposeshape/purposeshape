@@ -5,7 +5,7 @@
 //! since no single binary uses everything.
 #![allow(dead_code)]
 
-use reify_ir::{GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryOp};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
@@ -134,7 +134,7 @@ pub fn occt_fillet() -> reify_ir::Mesh {
         .execute(&GeometryOp::Fillet {
             target: box_h.id,
             edges: one_edge,
-            radius: Value::Real(2.0e-3),
+            radius: metres(2.0e-3),
         })
         .expect("fillet should succeed");
     kernel

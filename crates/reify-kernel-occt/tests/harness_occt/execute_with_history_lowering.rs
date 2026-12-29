@@ -1,18 +1,11 @@
 //! `OcctKernel::execute_with_history` is the one op-to-history lowering: each
-//! history op reaches its record kind, and its length fields decode exactly as
-//! `execute` decodes them.
-//!
-//! Driven in-process on the test thread, because the length-tripwire arm is
-//! thread-local and does not cross `OcctKernelHandle`'s worker thread.
+//! history op reaches its record kind.
 
-use reify_ir::{AttributeHistory, GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{AttributeHistory, GeometryHandleId, GeometryOp};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
 const MM: f64 = 1e-3;
-
-/// A handle the kernel never issued: length decode runs before any lookup.
-const UNISSUED: GeometryHandleId = GeometryHandleId(1);
 
 fn make(kernel: &mut OcctKernel, op: GeometryOp) -> GeometryHandleId {
     match kernel.execute(&op) {
@@ -36,8 +29,8 @@ fn square_10mm(kernel: &mut OcctKernel) -> GeometryHandleId {
     make(
         kernel,
         GeometryOp::RectangleProfile {
-            width: Value::length(10.0 * MM),
-            height: Value::length(10.0 * MM),
+            width: metres(10.0 * MM),
+            height: metres(10.0 * MM),
         },
     )
 }
@@ -86,7 +79,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
         (
             GeometryOp::Extrude {
                 profile,
-                distance: Value::length(5.0 * MM),
+                distance: metres(5.0 * MM),
             },
             |h| matches!(h, AttributeHistory::Extrude(_)),
         ),
@@ -121,7 +114,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Fillet {
                 target: a,
                 edges: vec![],
-                radius: Value::length(MM),
+                radius: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -129,7 +122,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Fillet {
                 target: a,
                 edges: vec![edge],
-                radius: Value::length(MM),
+                radius: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -137,7 +130,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Chamfer {
                 target: a,
                 edges: vec![],
-                distance: Value::length(MM),
+                distance: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -145,7 +138,7 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::Chamfer {
                 target: a,
                 edges: vec![edge],
-                distance: Value::length(MM),
+                distance: metres(MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -153,8 +146,8 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::ChamferAsymmetric {
                 target: a,
                 edges: vec![],
-                d1: Value::length(MM),
-                d2: Value::length(2.0 * MM),
+                d1: metres(MM),
+                d2: metres(2.0 * MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -162,8 +155,8 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             GeometryOp::ChamferAsymmetric {
                 target: a,
                 edges: vec![edge],
-                d1: Value::length(MM),
-                d2: Value::length(2.0 * MM),
+                d1: metres(MM),
+                d2: metres(2.0 * MM),
             },
             |h| matches!(h, AttributeHistory::LocalFeature(_)),
         ),
@@ -181,94 +174,5 @@ fn history_lowering_routes_each_op_to_its_record_kind() {
             Ok((_, history)) => assert!(is_expected_kind(&history), "{op:?} gave {history:?}"),
             Err(e) => panic!("{op:?} failed: {e:?}"),
         }
-    }
-}
-
-/// Each history op's length field, holding `value`, with an unissued target.
-fn length_field_cases(value: Value) -> [(GeometryOp, &'static str); 5] {
-    [
-        (
-            GeometryOp::Extrude {
-                profile: UNISSUED,
-                distance: value.clone(),
-            },
-            "distance",
-        ),
-        (
-            GeometryOp::Fillet {
-                target: UNISSUED,
-                edges: vec![],
-                radius: value.clone(),
-            },
-            "radius",
-        ),
-        (
-            GeometryOp::Chamfer {
-                target: UNISSUED,
-                edges: vec![],
-                distance: value.clone(),
-            },
-            "distance",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                target: UNISSUED,
-                edges: vec![],
-                d1: value.clone(),
-                d2: Value::length(MM),
-            },
-            "d1",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                target: UNISSUED,
-                edges: vec![],
-                d1: Value::length(MM),
-                d2: value,
-            },
-            "d2",
-        ),
-    ]
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn armed_tripwire_panics_on_history_path_with_canonical_message() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    for (op, field) in length_field_cases(Value::Real(1.0)) {
-        let mut kernel = OcctKernel::new();
-        let _g = reify_ir::arm_length_tripwire_assert();
-        let outcome = catch_unwind(AssertUnwindSafe(|| kernel.execute_with_history(&op)));
-        let Err(payload) = outcome else {
-            panic!("armed bare Real at {op:?} did not panic");
-        };
-        let Some(message) = reify_core::panic_payload_str(payload.as_ref()) else {
-            panic!("{op:?} panicked with a non-string payload");
-        };
-        assert_eq!(
-            message,
-            reify_ir::non_length_kernel_field_message(op.kind_name(), field, "Real")
-        );
-    }
-}
-
-fn operation_failed_message(result: Result<impl Sized, GeometryError>, op: &GeometryOp) -> String {
-    match result {
-        Err(GeometryError::OperationFailed(message)) => message,
-        Err(other) => panic!("{op:?}: expected OperationFailed, got {other:?}"),
-        Ok(_) => panic!("{op:?}: a non-numeric length field was accepted"),
-    }
-}
-
-#[test]
-fn history_path_non_numeric_length_error_equals_execute() {
-    let mut kernel = OcctKernel::new();
-    for (op, field) in length_field_cases(Value::String("x".into())) {
-        let expected = reify_ir::non_numeric_kernel_field_message(op.kind_name(), field);
-        let via_history = operation_failed_message(kernel.execute_with_history(&op), &op);
-        let via_execute = operation_failed_message(kernel.execute(&op), &op);
-        assert_eq!(via_history, expected, "execute_with_history");
-        assert_eq!(via_execute, expected, "execute");
     }
 }

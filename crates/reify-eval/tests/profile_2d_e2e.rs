@@ -146,8 +146,8 @@ fn rectangle_profile_through_full_eval_pipeline() {
     // Op 0 must be RectangleProfile with correct dimensions
     match &ops[0].op {
         GeometryOp::RectangleProfile { width, height } => {
-            let w = width.as_f64().expect("width should be numeric");
-            let h = height.as_f64().expect("height should be numeric");
+            let w = width.metres();
+            let h = height.metres();
             assert!(
                 (w - 0.02).abs() < 1e-9,
                 "rectangle width should be 0.02 m (20 mm SI), got {}",
@@ -174,7 +174,7 @@ fn rectangle_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the RectangleProfile handle ({:?}), got {:?}",
                 rect_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.003).abs() < 1e-9,
                 "Extrude distance should be 0.003 m (3 mm SI), got {}",
@@ -236,7 +236,7 @@ fn circle_profile_through_full_eval_pipeline() {
     // Op 0 must be CircleProfile with correct radius
     match &ops[0].op {
         GeometryOp::CircleProfile { radius } => {
-            let r = radius.as_f64().expect("radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.008).abs() < 1e-9,
                 "circle radius should be 0.008 m (8 mm SI), got {}",
@@ -258,7 +258,7 @@ fn circle_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the CircleProfile handle ({:?}), got {:?}",
                 circle_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.002).abs() < 1e-9,
                 "Extrude distance should be 0.002 m (2 mm SI), got {}",
@@ -443,7 +443,7 @@ fn polygon_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the PolygonProfile handle ({:?}), got {:?}",
                 poly_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.003).abs() < 1e-9,
                 "Extrude distance should be 0.003 m (3 mm SI), got {}",
@@ -512,8 +512,8 @@ fn ellipse_profile_through_full_eval_pipeline() {
             semi_major,
             semi_minor,
         } => {
-            let a = semi_major.as_f64().expect("semi_major should be numeric");
-            let b = semi_minor.as_f64().expect("semi_minor should be numeric");
+            let a = semi_major.metres();
+            let b = semi_minor.metres();
             assert!(
                 (a - 0.010).abs() < 1e-9,
                 "ellipse semi_major should be 0.010 m (10 mm SI), got {}",
@@ -540,7 +540,7 @@ fn ellipse_profile_through_full_eval_pipeline() {
                 "Extrude profile should be the EllipseProfile handle ({:?}), got {:?}",
                 ellipse_handle, profile
             );
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.002).abs() < 1e-9,
                 "Extrude distance should be 0.002 m (2 mm SI), got {}",

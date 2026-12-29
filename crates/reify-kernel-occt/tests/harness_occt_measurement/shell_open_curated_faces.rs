@@ -13,7 +13,7 @@
 //! `open_face_handles`.
 
 use crate::common::{self, Xyz};
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
@@ -117,7 +117,7 @@ fn shell_solid_faces_top_face_volume_pins_face_identity() {
     let shell_h = kernel
         .execute(&GeometryOp::Shell {
             target: box_id,
-            thickness: Value::Real(THICKNESS_M),
+            thickness: metres(THICKNESS_M),
             faces_to_remove: vec![],
             open_face_handles: vec![top_id],
         })

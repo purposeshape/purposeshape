@@ -14,7 +14,7 @@
 //! does for `fillet_edges_with_history`).
 
 use crate::common::{self, BBox};
-use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernelHandle;
 use reify_test_support::quantities::metres;
 
@@ -278,8 +278,8 @@ fn chamfer_asymmetric_execute_routes_distinct_setbacks() {
         .execute(&GeometryOp::ChamferAsymmetric {
             target: box_id,
             edges: top4,
-            d1: Value::Real(D1_M),
-            d2: Value::Real(D2_M),
+            d1: metres(D1_M),
+            d2: metres(D2_M),
         })
         .expect("asymmetric chamfer via execute should succeed on the 4 top edges")
         .id;
@@ -331,7 +331,7 @@ fn chamfer_empty_edges_matches_all_edges_back_compat() {
         .execute(&GeometryOp::Chamfer {
             target: box_id,
             edges: vec![],
-            distance: Value::Real(CHAMFER_DISTANCE_M),
+            distance: metres(CHAMFER_DISTANCE_M),
         })
         .expect("empty-edges chamfer should succeed")
         .id;
@@ -377,7 +377,7 @@ fn chamfer_execute_routes_curated_edges_volume_ordering() {
         .execute(&GeometryOp::Chamfer {
             target: box_id,
             edges: four_edges,
-            distance: Value::Real(CHAMFER_DISTANCE_M),
+            distance: metres(CHAMFER_DISTANCE_M),
         })
         .expect("curated 4-edge chamfer via execute should succeed")
         .id;

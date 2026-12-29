@@ -38,7 +38,7 @@ fn offset_solid(
     kernel
         .execute(&GeometryOp::OffsetSolid {
             target,
-            distance: Value::Real(distance),
+            distance: metres(distance),
         })
         .map(|handle| handle.id)
 }
@@ -141,7 +141,7 @@ fn filleted_solid_offsets_and_zone_are_exact() {
         GeometryOp::Fillet {
             target: block,
             edges: vec![],
-            radius: Value::Real(0.001),
+            radius: metres(0.001),
         },
     );
     let outer = offset_solid(&mut kernel, rounded, 0.0005).expect("outward offset");
@@ -194,8 +194,8 @@ fn offset_of_a_face_is_rejected() {
     let face = execute(
         &mut kernel,
         GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         },
     );
     let result = offset_solid(&mut kernel, face, 0.001);

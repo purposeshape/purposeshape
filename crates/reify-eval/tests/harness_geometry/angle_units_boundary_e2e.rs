@@ -496,7 +496,7 @@ const PRODUCERS: [(&str, &str, AngleExtractor); 7] = [
         "draft/3",
         "    let g = draft(box(20mm, 20mm, 20mm), {ANGLE}, plane_xy(-10mm))",
         |op| match op {
-            GeometryOp::Draft { angle, .. } => angle.as_f64(),
+            GeometryOp::Draft { angle, .. } => Some(angle.radians()),
             _ => None,
         },
     ),

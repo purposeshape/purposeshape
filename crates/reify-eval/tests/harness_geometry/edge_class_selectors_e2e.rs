@@ -257,7 +257,7 @@ fn a_fully_filleted_box_has_no_convex_or_concave_edges() {
     let mut kernel = OcctKernelHandle::spawn();
     let b = plain_box(&kernel);
     let edges = kernel.extract_edges(b).expect("box edges");
-    let rounded = make(&kernel, GeometryOp::Fillet { target: b, edges, radius: Value::Real(1.0 * MM) });
+    let rounded = make(&kernel, GeometryOp::Fillet { target: b, edges, radius: metres(1.0 * MM) });
     assert!(resolve_edges(&mut kernel, rounded, by_convexity(EdgeConvexity::Convex)).is_empty());
     assert!(resolve_edges(&mut kernel, rounded, by_convexity(EdgeConvexity::Concave)).is_empty());
 }
@@ -280,7 +280,7 @@ fn a_box_with_rounded_corners_keeps_its_two_loops_convex() {
     assert_eq!(vertical.len(), 4, "a box has 4 vertical edges");
     let rounded = make(
         &kernel,
-        GeometryOp::Fillet { target: b, edges: vertical, radius: Value::Real(2.0 * MM) },
+        GeometryOp::Fillet { target: b, edges: vertical, radius: metres(2.0 * MM) },
     );
     assert!(resolve_edges(&mut kernel, rounded, by_convexity(EdgeConvexity::Concave)).is_empty());
     let convex = resolve_edges(&mut kernel, rounded, by_convexity(EdgeConvexity::Convex));

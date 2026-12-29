@@ -17,6 +17,7 @@ use reify_compiler::{
 use reify_core::{DimensionVector, ModulePath, Severity, ValueCellId};
 use reify_ir::{ExportFormat, GeometryOp, GeometryQuery, Value};
 use reify_test_support::mesh_fixtures::assert_rel;
+use reify_test_support::quantities::metres;
 use reify_test_support::*;
 
 // ─── zone_cylinder (step 1 RED / step 2 GREEN) ───────────────────────────────
@@ -98,7 +99,7 @@ fn zone_cylinder_structural_lowers_to_line_segment_and_pipe() {
     );
     match &ops[1].op {
         GeometryOp::Pipe { radius, .. } => {
-            let r = radius.as_f64().expect("radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.004).abs() < 1e-9,
                 "Pipe radius should be 0.004 m (8mm/2 = width/2), got {}",
@@ -211,7 +212,7 @@ fn zone_cylinder_volume_matches_formula() {
     let pipe_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.004), // width/2 = 8mm/2 = 4mm = 0.004m
+            radius: metres(0.004), // width/2 = 8mm/2 = 4mm = 0.004m
         })
         .expect("Pipe execute should succeed");
     let vol = kernel
@@ -342,7 +343,7 @@ fn zone_annulus_structural_lowers_to_four_ops() {
     // op[1]: outer Pipe, radius = R + w/2 = 0.020 + 0.002 = 0.022m
     match &ops[1].op {
         GeometryOp::Pipe { radius, .. } => {
-            let r = radius.as_f64().expect("outer radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.022).abs() < 1e-9,
                 "outer Pipe radius should be 0.022 m (R+w/2 = 20mm+2mm), got {}",
@@ -357,7 +358,7 @@ fn zone_annulus_structural_lowers_to_four_ops() {
     // op[2]: inner Pipe, radius = R - w/2 = 0.020 - 0.002 = 0.018m
     match &ops[2].op {
         GeometryOp::Pipe { radius, .. } => {
-            let r = radius.as_f64().expect("inner radius should be numeric");
+            let r = radius.metres();
             assert!(
                 (r - 0.018).abs() < 1e-9,
                 "inner Pipe radius should be 0.018 m (R-w/2 = 20mm-2mm), got {}",
@@ -479,13 +480,13 @@ fn zone_annulus_volume_matches_formula() {
     let outer_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.022), // R + w/2 = 0.020 + 0.002
+            radius: metres(0.022), // R + w/2 = 0.020 + 0.002
         })
         .expect("outer Pipe execute should succeed");
     let inner_h = kernel
         .execute(&GeometryOp::Pipe {
             path: wire_h.id,
-            radius: Value::Real(0.018), // R - w/2 = 0.020 - 0.002
+            radius: metres(0.018), // R - w/2 = 0.020 - 0.002
         })
         .expect("inner Pipe execute should succeed");
     let annulus_h = kernel
@@ -625,7 +626,7 @@ fn zone_profile_structural_lowers_to_four_ops() {
     // op[1]: outer OffsetSolid, distance = +w/2 = +1mm/2 = +0.0005m
     match &ops[1].op {
         GeometryOp::OffsetSolid { distance, .. } => {
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d - 0.0005).abs() < 1e-9,
                 "outer OffsetSolid distance should be +0.0005 m (+w/2 = +1mm/2), got {}",
@@ -640,7 +641,7 @@ fn zone_profile_structural_lowers_to_four_ops() {
     // op[2]: inner OffsetSolid, distance = -w/2 = -0.0005m
     match &ops[2].op {
         GeometryOp::OffsetSolid { distance, .. } => {
-            let d = distance.as_f64().expect("distance should be numeric");
+            let d = distance.metres();
             assert!(
                 (d + 0.0005).abs() < 1e-9,
                 "inner OffsetSolid distance should be -0.0005 m (-w/2 = -1mm/2), got {}",

@@ -12,7 +12,7 @@ use reify_compiler::{
 };
 use reify_eval::SweptKind;
 use reify_core::Type;
-use reify_ir::{CompiledExpr, ExportFormat, Value};
+use reify_ir::{CompiledExpr, ExportFormat};
 use reify_test_support::*;
 
 
@@ -87,8 +87,8 @@ fn engine_swept_kind_table_records_extrude_realization() {
         Some(SweptKind::Extrude { axis, length, .. }) => {
             assert_eq!(*axis, [0.0, 0.0, 1.0], "extrude axis must be +Z");
             assert_eq!(
-                *length,
-                Value::length(0.01),
+                length.metres(),
+                0.01,
                 "extrude length must be 10mm (0.01m SI)"
             );
         }

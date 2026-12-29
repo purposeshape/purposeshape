@@ -84,7 +84,7 @@ fn empty_intersection(kernel: &mut OcctKernel) -> GeometryHandleId {
 fn circle_profile(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("CircleProfile creation should succeed")
         .id
@@ -114,8 +114,8 @@ fn circle_wire(kernel: &mut OcctKernel, radius: f64, z: f64) -> GeometryHandleId
 fn offset_rect_profile(kernel: &mut OcctKernel, cy: f64) -> GeometryHandleId {
     let rect = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.005),
-            height: Value::Real(0.010),
+            width: metres(0.005),
+            height: metres(0.010),
         })
         .expect("RectangleProfile creation should succeed")
         .id;
@@ -245,7 +245,7 @@ fn execute_extrude_of_an_empty_profile_is_rejected() {
 
     let result = kernel.execute(&GeometryOp::Extrude {
         profile: empty,
-        distance: Value::Real(0.010),
+        distance: metres(0.010),
     });
     assert_empty_input_rejected(result, "profile");
 }
@@ -408,7 +408,7 @@ fn execute_extrude_of_a_real_face_still_succeeds() {
     let handle = kernel
         .execute(&GeometryOp::Extrude {
             profile,
-            distance: Value::Real(0.010),
+            distance: metres(0.010),
         })
         .expect("extruding a real face must succeed");
     assert_volume_near(

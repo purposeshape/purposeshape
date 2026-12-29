@@ -3,12 +3,11 @@
 //! faces).
 
 use crate::support::{
-    assert_operation_fails_with, assert_ungated_fields_are_bare, assert_volume_near,
-    parse_bbox_field, parse_centroid_json,
+    assert_operation_fails_with, assert_volume_near, parse_bbox_field, parse_centroid_json,
 };
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 // --- Thicken / Shell tests ---
 
@@ -28,7 +27,7 @@ fn thicken_solid_negative_offset_diagnostic() {
     let outer_h = kernel
         .execute(&GeometryOp::Thicken {
             target: box_h.id,
-            offset: Value::Real(0.0005),
+            offset: metres(0.0005),
         })
         .unwrap();
     let outer_vol = kernel
@@ -41,7 +40,7 @@ fn thicken_solid_negative_offset_diagnostic() {
     // Negative thicken: should contract box to ~9mm
     let inner_result = kernel.execute(&GeometryOp::Thicken {
         target: box_h.id,
-        offset: Value::Real(-0.0005),
+        offset: metres(-0.0005),
     });
     eprintln!("negative Thicken(-0.5mm) result: {:?}", inner_result.as_ref().map(|h| h.id));
     match inner_result {
@@ -77,7 +76,7 @@ fn thicken_solid_increases_volume() {
     let thickened_h = kernel
         .execute(&GeometryOp::Thicken {
             target: box_h.id,
-            offset: Value::Real(2.0),
+            offset: metres(2.0),
         })
         .unwrap();
     let vol = kernel
@@ -101,15 +100,15 @@ fn zone_slab_planar_face_volume_identity() {
     // Rectangle face: width=0.040 m, height=0.020 m → A = 8e-4 m²
     let face_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.040),
-            height: Value::Real(0.020),
+            width: metres(0.040),
+            height: metres(0.020),
         })
         .unwrap();
     let w = 0.002_f64; // 2 mm width
     let slab_h = kernel
         .execute(&GeometryOp::ZoneSlab {
             target: face_h.id,
-            width: Value::Real(w),
+            width: metres(w),
         })
         .unwrap();
     // B6 identity: V = w · A for a right prism, within 1e-9 rel
@@ -149,7 +148,7 @@ fn zone_slab_curved_face_smoke() {
     let slab_h = kernel
         .execute(&GeometryOp::ZoneSlab {
             target: face_id,
-            width: Value::Real(w),
+            width: metres(w),
         })
         .expect("zone_slab on curved face must not fail (PRD G6)");
     let vol = kernel
@@ -179,7 +178,7 @@ fn offset_solid_degenerate_collapse_returns_error() {
     // Inward offset -100 >> inradius 5 → degenerate, must return Err
     let result = kernel.execute(&GeometryOp::OffsetSolid {
         target: box_h.id,
-        distance: Value::Real(-100.0),
+        distance: metres(-100.0),
     });
     assert!(
         result.is_err(),
@@ -202,7 +201,7 @@ fn shell_box_hollow() {
     let shell_h = kernel
         .execute(&GeometryOp::Shell {
             target: box_h.id,
-            thickness: Value::Real(1.0),
+            thickness: metres(1.0),
             faces_to_remove: vec![0],
             open_face_handles: vec![],
         })
@@ -251,7 +250,7 @@ fn kernel_execute_offset_curve_all_three_branches() {
     let off = kernel
         .execute(&GeometryOp::OffsetCurve {
             target: arc.id,
-            distance: Value::Real(0.002),
+            distance: metres(0.002),
             reference: None,
             direction: None,
         })
@@ -275,7 +274,7 @@ fn kernel_execute_offset_curve_all_three_branches() {
     let directional = kernel
         .execute(&GeometryOp::OffsetCurve {
             target: arc.id,
-            distance: Value::Real(0.002),
+            distance: metres(0.002),
             reference: None,
             direction: Some([0.0, 0.0, 1.0]),
         })
@@ -303,7 +302,7 @@ fn kernel_execute_offset_curve_all_three_branches() {
     let on_surface = kernel
         .execute(&GeometryOp::OffsetCurve {
             target: arc.id,
-            distance: Value::Real(0.002),
+            distance: metres(0.002),
             reference: Some(faces[0]),
             direction: None,
         })
@@ -319,7 +318,7 @@ fn kernel_execute_offset_curve_all_three_branches() {
     // (d) Unknown target handle → Err.
     let bad = kernel.execute(&GeometryOp::OffsetCurve {
         target: GeometryHandleId(999_999),
-        distance: Value::Real(0.002),
+        distance: metres(0.002),
         reference: None,
         direction: None,
     });
@@ -346,7 +345,7 @@ fn draft_angle_on_box() {
     let draft_h = kernel.execute(&GeometryOp::Draft {
         target: box_h.id,
         faces: vec![],
-        angle: Value::angle(0.1),
+        angle: radians(0.1),
         plane_origin: BASE_PLANE.origin,
         plane_normal: BASE_PLANE.normal,
     });
@@ -408,163 +407,6 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, DraftPlane) 
     (target_h, BASE_PLANE)
 }
 
-/// Dimensioning a Draft fixture's angle does not change the geometry OCCT
-/// produces — PRD `docs/prds/v0_6/angle-units-surface-convergence.md`
-/// decision D2, observed at the kernel boundary (task 5777, angle-units α).
-///
-/// A CHARACTERIZATION pin, expected green against unchanged production
-/// code: the OCCT Draft arm reads its angle via `extract_f64`, a thin
-/// wrapper over `Value::as_f64`, so this closes at actual OCCT output what
-/// `reify_ir::value::value_type::tests::angle_and_real_agree_bit_exactly_under_as_f64`
-/// pins at the `Value` layer.
-///
-/// Draft is finicky, so this sweeps up to two CURATED faces — never the
-/// all-faces path, which `execute_draft_curated_faces_honored` explicitly
-/// declines to use as an oracle — and requires `compared > 0` so a run
-/// where no face produced geometry fails loudly instead of passing
-/// silently. The three-way failure split below names the culprit: the two
-/// forms DIVERGING is the D2 contradiction; both failing IDENTICALLY
-/// exonerates the dimension tag and indicts the fixture.
-///
-/// The success arm's oracle is equal VOLUME plus equal FACE COUNT, over two
-/// handles asserted to be distinct. That is deliberately not a proof of
-/// congruence — no cheap query here is — but it is strictly more than a
-/// single scalar, and the handle assertion closes the vacuity path a
-/// memoising `execute` would otherwise open.
-#[test]
-fn draft_angle_dimensioned_matches_bare_real_volume() {
-    let angle_rad = std::f64::consts::PI / 60.0;
-    let mut kernel = OcctKernel::new();
-
-    let (target, plane) = build_draft_fixture(&mut kernel);
-    let faces = kernel
-        .extract_faces(target.id)
-        .expect("extract_faces must succeed");
-    assert!(
-        faces.len() >= 2,
-        "box must have at least 2 faces, got {}",
-        faces.len()
-    );
-
-    // Any single face can legitimately be one OCCT declines to draft, so
-    // sweep up to two of them — exactly as
-    // `execute_draft_curated_faces_honored` does — stopping at the first
-    // where BOTH forms produced geometry, and requiring at least one.
-    let mut compared = 0usize;
-    for face in [faces[0], *faces.last().unwrap()] {
-        let draft_bare = GeometryOp::Draft {
-            target: target.id,
-            faces: vec![face],
-            // Stays bare deliberately — task 5777. This is the CONTROL arm of
-            // the D2 equivalence pin; retyping it to `Value::angle` collapses
-            // both arms into one and deletes the comparison. δ (5780) owns
-            // `draft`, but not this site.
-            angle: Value::Real(angle_rad),
-            plane_origin: plane.origin,
-            plane_normal: plane.normal,
-        };
-        assert_ungated_fields_are_bare(&draft_bare);
-        let bare = kernel.execute(&draft_bare);
-        let dimensioned = kernel.execute(&GeometryOp::Draft {
-            target: target.id,
-            faces: vec![face],
-            angle: Value::angle(angle_rad),
-            plane_origin: plane.origin,
-            plane_normal: plane.normal,
-        });
-
-        match (bare, dimensioned) {
-            (Ok(b), Ok(d)) => {
-                // Anti-vacuity, the axis the `compared > 0` guard does not
-                // cover: the comparison only means something if the two
-                // calls actually executed TWO drafts. `execute` builds a
-                // fresh shape per call today, but a future content-hash
-                // memoisation keyed on the `extract_f64` output — exactly
-                // the change this pin exists to survive — would hand the
-                // same handle back twice and make every assertion below
-                // trivially true.
-                assert_ne!(
-                    b.id, d.id,
-                    "both forms must have executed a fresh draft; identical handles \
-                     mean the comparison below is vacuous"
-                );
-                let vb = volume_of(&mut kernel, &b);
-                let vd = volume_of(&mut kernel, &d);
-                assert_eq!(
-                    vb, vd,
-                    "Value::angle({angle_rad}) and Value::Real({angle_rad}) must \
-                     produce equal draft volume — they differ only in a \
-                     dimension tag that extract_f64 discards"
-                );
-                // Volume alone is a weak oracle: two distinct shapes can
-                // share one. Compare the face count too, so a divergence
-                // that redistributes material without changing its total
-                // is still caught. Neither oracle makes the shapes provably
-                // congruent — the claim this pin actually supports is
-                // "equal volume AND equal face count", not "bit-identical
-                // geometry".
-                let fb = kernel
-                    .extract_faces(b.id)
-                    .expect("extract_faces on the bare-form draft must succeed")
-                    .len();
-                let fd = kernel
-                    .extract_faces(d.id)
-                    .expect("extract_faces on the dimensioned-form draft must succeed")
-                    .len();
-                assert_eq!(
-                    fb, fd,
-                    "Value::angle({angle_rad}) and Value::Real({angle_rad}) must produce \
-                     the same face count; equal volume with a different face count would \
-                     be a shape change the volume oracle alone cannot see"
-                );
-                compared += 1;
-            }
-            // Same failure from both forms is itself the D2 signal, but it
-            // measures nothing about the geometry — try the other face.
-            (
-                Err(GeometryError::KernelFailure { .. }),
-                Err(GeometryError::KernelFailure { .. }),
-            ) => {}
-            // Both forms failed the SAME way, but not with the tolerated
-            // `KernelFailure`. The dimension tag is EXONERATED here — it
-            // changed nothing — so blaming D2 would be a misdiagnosis of
-            // what is really a broken fixture. Named separately for exactly
-            // that reason (the `compared > 0` guard below exists to stop the
-            // same confusion from the other direction).
-            (Err(bare_err), Err(dim_err))
-                if std::mem::discriminant(&bare_err) == std::mem::discriminant(&dim_err) =>
-            {
-                panic!(
-                    "both forms failed identically with {bare_err:?} — this says nothing \
-                     about D2 (the dimension tag changed neither branch nor error); \
-                     repair the fixture"
-                )
-            }
-            (bare, dimensioned) => panic!(
-                "dimensioning the angle changed which branch the draft took, which \
-                 contradicts D2: bare -> {:?}, dimensioned -> {:?}",
-                bare.map(|h| h.id),
-                dimensioned.map(|h| h.id)
-            ),
-        }
-
-        // One face where both forms produced geometry is the whole signal;
-        // a second costs another OCCT draft + volume pair for no added
-        // information. The sweep exists only to survive a face OCCT
-        // declines to draft.
-        if compared > 0 {
-            break;
-        }
-    }
-
-    assert!(
-        compared > 0,
-        "anti-vacuity: no face produced geometry under EITHER form, so this test \
-         proved nothing about D2 equivalence — the fixture needs repair rather \
-         than a silent pass"
-    );
-}
-
 /// (a) CURATED SELECTION HONORED: a one-face draft (via `faces: [f0]`)
 /// must succeed with a positive volume that differs both from the
 /// undrafted box volume AND from any other single-face selection (proves
@@ -590,7 +432,7 @@ fn execute_draft_curated_faces_honored() {
     let result_f0 = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![faces[0]],
-        angle: Value::angle(std::f64::consts::PI / 60.0),
+        angle: radians(std::f64::consts::PI / 60.0),
         plane_origin: plane.origin,
         plane_normal: plane.normal,
     });
@@ -600,7 +442,7 @@ fn execute_draft_curated_faces_honored() {
     let result_fn = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![*faces.last().unwrap()],
-        angle: Value::angle(std::f64::consts::PI / 60.0),
+        angle: radians(std::f64::consts::PI / 60.0),
         plane_origin: plane.origin,
         plane_normal: plane.normal,
     });
@@ -653,7 +495,7 @@ fn execute_draft_empty_faces_is_all_faces_back_compat() {
     let result = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![],
-        angle: Value::angle(std::f64::consts::PI / 60.0),
+        angle: radians(std::f64::consts::PI / 60.0),
         plane_origin: plane.origin,
         plane_normal: plane.normal,
     });
@@ -697,7 +539,7 @@ fn execute_draft_foreign_face_handle_returns_error() {
     let result = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![foreign_face],
-        angle: Value::angle(std::f64::consts::PI / 60.0),
+        angle: radians(std::f64::consts::PI / 60.0),
         plane_origin: plane.origin,
         plane_normal: plane.normal,
     });
@@ -755,7 +597,7 @@ fn execute_draft_rejects_a_degenerate_plane_normal() {
             let result = kernel.execute(&GeometryOp::Draft {
                 target: target_h.id,
                 faces: selection,
-                angle: Value::angle(std::f64::consts::PI / 60.0),
+                angle: radians(std::f64::consts::PI / 60.0),
                 plane_origin: plane.origin,
                 plane_normal: normal,
             });
@@ -786,15 +628,15 @@ fn thicken_asymmetric_execute_produces_asymmetric_slab() {
     let mut kernel = OcctKernel::new();
     let profile_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         })
         .expect("RectangleProfile execute should succeed");
     let solid_h = kernel
         .execute(&GeometryOp::ThickenAsymmetric {
             target: profile_h.id,
-            above: Value::Real(0.001),
-            below: Value::Real(0.002),
+            above: metres(0.001),
+            below: metres(0.002),
         })
         .expect("ThickenAsymmetric execute should succeed");
 
@@ -851,14 +693,14 @@ fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
         .expect("NurbsSurface execute should succeed");
     let profile_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         })
         .expect("RectangleProfile execute should succeed");
     let lifted_h = kernel
         .execute(&GeometryOp::OffsetSurface {
             target: profile_h.id,
-            distance: Value::Real(0.005),
+            distance: metres(0.005),
         })
         .expect("OffsetSurface execute should succeed");
 
@@ -866,8 +708,8 @@ fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
         let solid_h = kernel
             .execute(&GeometryOp::ThickenAsymmetric {
                 target,
-                above: Value::Real(0.001),
-                below: Value::Real(0.002),
+                above: metres(0.001),
+                below: metres(0.002),
             })
             .unwrap_or_else(|e| panic!("{label}: ThickenAsymmetric should succeed: {e:?}"));
         assert_eq!(
@@ -885,36 +727,37 @@ fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
     }
 }
 
-/// Degenerate input: `above`/`below` must be finite and positive — zero,
-/// negative, or non-finite offsets return `GeometryError::OperationFailed`
-/// rather than panicking. Mirrors `ChamferAsymmetric`'s finite-positive guard.
+/// Degenerate input: `above`/`below` must be positive — a zero or negative
+/// offset returns `GeometryError::OperationFailed` rather than panicking.
+/// Mirrors `ChamferAsymmetric`'s finite-positive guard. (A non-finite offset
+/// cannot be built: both fields are `Length`s.)
 #[test]
 fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
     let mut kernel = OcctKernel::new();
     let profile_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         })
         .expect("RectangleProfile execute should succeed");
 
     let zero_above = kernel.execute(&GeometryOp::ThickenAsymmetric {
         target: profile_h.id,
-        above: Value::Real(0.0),
-        below: Value::Real(0.002),
+        above: metres(0.0),
+        below: metres(0.002),
     });
     assert_operation_fails_with(
         zero_above,
         "asymmetric thicken offsets must be finite positive",
     );
 
-    let non_finite_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
+    let negative_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
         target: profile_h.id,
-        above: Value::Real(0.001),
-        below: Value::Real(f64::NAN),
+        above: metres(0.001),
+        below: metres(-0.002),
     });
     assert_operation_fails_with(
-        non_finite_below,
+        negative_below,
         "asymmetric thicken offsets must be finite positive",
     );
 }

@@ -247,9 +247,7 @@ fn negative_extrude_distance_is_valid() {
                 "Extrude profile should be handle from op 0 ({:?}), got {:?}",
                 profile_handle, profile
             );
-            let dist_si = distance
-                .as_f64()
-                .expect("distance should be a numeric value");
+            let dist_si = distance.metres();
             // Sign must be preserved — negative means reverse direction, not normalized to abs.
             assert!(
                 dist_si < 0.0,

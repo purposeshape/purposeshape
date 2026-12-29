@@ -19,7 +19,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
 use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 /// One kernel plus every row that failed its expectation, so a single run
 /// reports the whole table rather than its first mismatch.
@@ -175,8 +175,8 @@ fn curve_points() -> Vec<[f64; 3]> {
 
 fn square_face_op() -> GeometryOp {
     GeometryOp::RectangleProfile {
-        width: Value::length(0.02),
-        height: Value::length(0.02),
+        width: metres(0.02),
+        height: metres(0.02),
     }
 }
 
@@ -303,18 +303,21 @@ fn sweeps_classify_a_face_profile_as_solid_and_a_wire_profile_as_shell() {
         ("WIRE", i.wire, BRepKind::Shell),
     ];
     for (input, profile, kind) in profiles {
-        let distance = Value::length(0.01);
+        let distance = 0.01;
         let sweeps = [
             (
                 "Extrude",
                 GeometryOp::Extrude {
                     profile,
-                    distance: distance.clone(),
+                    distance: metres(distance),
                 },
             ),
             (
                 "ExtrudeSymmetric",
-                GeometryOp::ExtrudeSymmetric { profile, distance },
+                GeometryOp::ExtrudeSymmetric {
+                    profile,
+                    distance: metres(distance),
+                },
             ),
             (
                 "ExtrudeInfinite",
@@ -340,7 +343,7 @@ fn sweeps_classify_a_face_profile_as_solid_and_a_wire_profile_as_shell() {
     t.row("Revolve × FACE", &revolve, BRepKind::Solid);
     let pipe = GeometryOp::Pipe {
         path,
-        radius: Value::length(0.002),
+        radius: metres(0.002),
     };
     t.row("Pipe × +Z path", &pipe, BRepKind::Solid);
     let loft = GeometryOp::Loft {
@@ -415,14 +418,14 @@ fn local_features_classify_their_one_solid_result_as_solid() {
     let i = inputs(&mut t);
     let edge = t.edge_of(i.solid);
     let face = t.face_of(i.solid);
-    let small = Value::length(0.001);
+    let small = 0.001;
 
     let filleted = t.input(
         "fillet(box)",
         GeometryOp::Fillet {
             target: i.solid,
             edges: vec![edge],
-            radius: small.clone(),
+            radius: metres(small),
         },
     );
 
@@ -432,7 +435,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Fillet {
                 target: i.solid,
                 edges: vec![],
-                radius: small.clone(),
+                radius: metres(small),
             },
         ),
         (
@@ -440,7 +443,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Fillet {
                 target: i.solid,
                 edges: vec![edge],
-                radius: small.clone(),
+                radius: metres(small),
             },
         ),
         (
@@ -448,7 +451,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Chamfer {
                 target: i.solid,
                 edges: vec![],
-                distance: small.clone(),
+                distance: metres(small),
             },
         ),
         (
@@ -456,7 +459,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Chamfer {
                 target: i.solid,
                 edges: vec![edge],
-                distance: small.clone(),
+                distance: metres(small),
             },
         ),
         (
@@ -464,8 +467,8 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::ChamferAsymmetric {
                 target: i.solid,
                 edges: vec![edge],
-                d1: Value::length(0.001),
-                d2: Value::length(0.002),
+                d1: metres(0.001),
+                d2: metres(0.002),
             },
         ),
         (
@@ -473,7 +476,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Fillet {
                 target: filleted,
                 edges: vec![],
-                radius: Value::length(0.0005),
+                radius: metres(0.0005),
             },
         ),
         (
@@ -481,7 +484,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Chamfer {
                 target: filleted,
                 edges: vec![],
-                distance: Value::length(0.0005),
+                distance: metres(0.0005),
             },
         ),
         (
@@ -489,7 +492,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             GeometryOp::Draft {
                 target: i.solid,
                 faces: vec![face],
-                angle: Value::angle(0.1),
+                angle: radians(0.1),
                 plane_origin: [0.0, 0.0, -0.005],
                 plane_normal: [0.0, 0.0, 1.0],
             },
@@ -498,21 +501,21 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             "Thicken × SOLID",
             GeometryOp::Thicken {
                 target: i.solid,
-                offset: Value::length(0.0005),
+                offset: metres(0.0005),
             },
         ),
         (
             "OffsetSolid × SOLID",
             GeometryOp::OffsetSolid {
                 target: i.solid,
-                distance: small,
+                distance: metres(small),
             },
         ),
         (
             "ZoneSlab × FACE",
             GeometryOp::ZoneSlab {
                 target: i.face,
-                width: Value::length(0.002),
+                width: metres(0.002),
             },
         ),
     ];
@@ -524,7 +527,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
         "Shell numeric × SOLID",
         |t| GeometryOp::Shell {
             target: t.input("fresh SOLID", box_op(0.01)),
-            thickness: Value::length(0.001),
+            thickness: metres(0.001),
             faces_to_remove: vec![0],
             open_face_handles: vec![],
         },
@@ -536,7 +539,7 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             let target = t.input("fresh SOLID", box_op(0.01));
             GeometryOp::Shell {
                 target,
-                thickness: Value::length(0.001),
+                thickness: metres(0.001),
                 faces_to_remove: vec![],
                 open_face_handles: vec![t.face_of(target)],
             }
@@ -549,7 +552,6 @@ fn local_features_classify_their_one_solid_result_as_solid() {
 #[test]
 fn constructors_keep_their_fixed_kind() {
     let mut t = Table::new();
-    let len = Value::length;
     let solids = [
         ("Box", box_op(0.01)),
         (
@@ -658,7 +660,9 @@ fn constructors_keep_their_fixed_kind() {
         ("RectangleProfile", square_face_op()),
         (
             "CircleProfile",
-            GeometryOp::CircleProfile { radius: len(0.005) },
+            GeometryOp::CircleProfile {
+                radius: metres(0.005),
+            },
         ),
         (
             "PolygonProfile",
@@ -669,8 +673,8 @@ fn constructors_keep_their_fixed_kind() {
         (
             "EllipseProfile",
             GeometryOp::EllipseProfile {
-                semi_major: len(0.01),
-                semi_minor: len(0.005),
+                semi_major: metres(0.01),
+                semi_minor: metres(0.005),
             },
         ),
         (
@@ -711,7 +715,7 @@ fn curve_and_surface_offsets_keep_their_fixed_kind() {
     let reference = t.face_of(i.solid);
     let offset_curve = |reference, direction| GeometryOp::OffsetCurve {
         target: arc,
-        distance: Value::length(0.002),
+        distance: metres(0.002),
         reference,
         direction,
     };
@@ -732,7 +736,7 @@ fn curve_and_surface_offsets_keep_their_fixed_kind() {
     );
     let offset_surface = GeometryOp::OffsetSurface {
         target: i.face,
-        distance: Value::length(0.002),
+        distance: metres(0.002),
     };
     t.row("OffsetSurface × FACE", &offset_surface, BRepKind::Face);
     t.finish();
@@ -838,7 +842,7 @@ fn fillet_and_chamfer_reject_a_non_solid_input_on_both_entry_points() {
         "extruded WIRE",
         GeometryOp::Extrude {
             profile: i.wire,
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         },
     );
     let spread = t.input(
@@ -853,7 +857,7 @@ fn fillet_and_chamfer_reject_a_non_solid_input_on_both_entry_points() {
     let fillet = |target| GeometryOp::Fillet {
         target,
         edges: vec![],
-        radius: Value::length(0.001),
+        radius: metres(0.001),
     };
     let cases = [
         (
@@ -866,7 +870,7 @@ fn fillet_and_chamfer_reject_a_non_solid_input_on_both_entry_points() {
             GeometryOp::Chamfer {
                 target: i.disjoint_compound,
                 edges: vec![],
-                distance: Value::length(0.001),
+                distance: metres(0.001),
             },
             BRepKind::Compound,
         ),
@@ -904,7 +908,7 @@ fn fillet_and_chamfer_of_an_unknown_handle_report_invalid_reference() {
             GeometryOp::Fillet {
                 target: unknown,
                 edges: vec![],
-                radius: Value::length(0.001),
+                radius: metres(0.001),
             },
         ),
         (
@@ -912,7 +916,7 @@ fn fillet_and_chamfer_of_an_unknown_handle_report_invalid_reference() {
             GeometryOp::Chamfer {
                 target: unknown,
                 edges: vec![],
-                distance: Value::length(0.001),
+                distance: metres(0.001),
             },
         ),
     ];

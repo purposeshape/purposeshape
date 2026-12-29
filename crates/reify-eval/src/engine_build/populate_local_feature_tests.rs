@@ -1,9 +1,10 @@
     use reify_ir::{
         AttributeHistory, FeatureId, GeometryHandleId, GeometryOp, HistoryRecord, KernelHandle,
         KernelId, LocalFeatureOpHistoryRecords, QueryError, Role, TopologyAttribute,
-        TopologyAttributeTable, Value,
+        TopologyAttributeTable,
     };
     use reify_test_support::mocks::MockGeometryKernel;
+    use reify_test_support::quantities::metres;
 
     use super::populate_attribute_history;
 
@@ -84,7 +85,7 @@
         let geom_op = GeometryOp::Fillet {
             target,
             edges: vec![],
-            radius: Value::Real(0.001),
+            radius: metres(0.001),
         };
 
         populate_attribute_history(
@@ -167,7 +168,7 @@
         let geom_op = GeometryOp::Chamfer {
             target,
             edges: vec![],
-            distance: Value::Real(0.001),
+            distance: metres(0.001),
         };
 
         populate_attribute_history(
@@ -218,7 +219,7 @@
         // Use Extrude (not Fillet/Chamfer) as the mismatched op.
         let geom_op = GeometryOp::Extrude {
             profile,
-            distance: Value::Real(0.01),
+            distance: metres(0.01),
         };
 
         let err = populate_attribute_history(

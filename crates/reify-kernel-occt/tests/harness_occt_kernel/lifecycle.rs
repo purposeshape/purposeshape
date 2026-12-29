@@ -664,7 +664,7 @@ fn a_released_sub_shape_is_refused_in_selections_and_re_extraction_stays_stable(
     );
     let shell_open_at = |face: GeometryHandleId| GeometryOp::Shell {
         target: b,
-        thickness: Value::length(0.001),
+        thickness: metres(0.001),
         faces_to_remove: vec![],
         open_face_handles: vec![face],
     };

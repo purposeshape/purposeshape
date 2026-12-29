@@ -11,7 +11,7 @@ use reify_ir::GeometryHandleId;
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::named::{
     DEGENERATE_ANGLE_RAD, DEGENERATE_LENGTH_M, decode_axis, eval_named_arg, labelled,
-    required_angle_arg, required_direction_arg, required_length_point3_arg, required_length_value,
+    required_angle_arg, required_direction_arg, required_length_arg, required_length_point3_arg,
     required_resolved_arg,
 };
 
@@ -56,31 +56,23 @@ fn sweep_extrude(
     // R7 LENGTH chokepoint (task 5744, units-length γ). Before this gate a
     // bare `distance` was read as SI METRES by `Value::as_f64`, and the only
     // guard below is a degeneracy floor a 1000×-too-large value sails past.
-    let distance = required_length_value(
+    let distance = required_length_arg(
         "distance",
         kind,
         args,
         env,
         diagnostics,
     )?;
-    // RETAINED as defence-in-depth, not dead code: the near-zero arm is still
-    // reachable (a finite 0 is ACCEPTED by the units gate — D1 does not
-    // special-case it). Post-γ the NON-FINITE sub-condition and the `None` arm
-    // are unreachable *through* `compile_geometry_op`, because
-    // `accept_length_value` rejects a non-finite Length and only a numeric
-    // Length reaches here; they are kept for C2's corollary — any future
-    // caller that bypasses the funnel still meets a guard.
-    match distance.as_f64() {
-        Some(v) if v.is_finite() && v.abs() >= DEGENERATE_LENGTH_M => {}
-        Some(v) => {
-            diagnostics.push(Diagnostic::warning(format!(
-                "extrude dropped: distance={} is degenerate \
-                 (|distance| must be finite and >= 1e-12 m)",
-                v
-            )));
-            return Err(format!("extrude distance is degenerate: {}", v));
-        }
-        None => return Err("extrude distance is non-numeric".into()),
+    // The units gate accepts a finite 0 (D1 does not special-case it), so a
+    // degenerate distance is refused here.
+    let v = distance.metres();
+    if v.abs() < DEGENERATE_LENGTH_M {
+        diagnostics.push(Diagnostic::warning(format!(
+            "extrude dropped: distance={} is degenerate \
+             (|distance| must be finite and >= 1e-12 m)",
+            v
+        )));
+        return Err(format!("extrude distance is degenerate: {}", v));
     }
     Ok(reify_ir::GeometryOp::Extrude {
         profile: profile_handle,
@@ -220,32 +212,24 @@ fn sweep_extrude_symmetric(
     // R7 LENGTH chokepoint (task 5744, units-length γ). Before this gate a
     // bare `distance` was read as SI METRES by `Value::as_f64`, and the only
     // guard below is a degeneracy floor a 1000×-too-large value sails past.
-    let distance = required_length_value(
+    let distance = required_length_arg(
         "distance",
         kind,
         args,
         env,
         diagnostics,
     )?;
-    // RETAINED as defence-in-depth, not dead code: the near-zero arm is still
-    // reachable (a finite 0 is ACCEPTED by the units gate — D1 does not
-    // special-case it). Post-γ the NON-FINITE sub-condition and the `None` arm
-    // are unreachable *through* `compile_geometry_op`, because
-    // `accept_length_value` rejects a non-finite Length and only a numeric
-    // Length reaches here; they are kept for C2's corollary — any future
-    // caller that bypasses the funnel still meets a guard.
-    match distance.as_f64() {
-        Some(v) if v.is_finite() && v.abs() >= 2.0 * DEGENERATE_LENGTH_M => {}
-        Some(v) => {
-            diagnostics.push(Diagnostic::warning(format!(
-                "extrude_symmetric dropped: distance={} is \
-                 degenerate (|distance/2| must be finite and >= 1e-12 m \
-                 per-side; i.e. |distance| >= 2e-12 m, half-distance floor)",
-                v
-            )));
-            return Err(format!("extrude_symmetric distance is degenerate: {}", v));
-        }
-        None => return Err("extrude_symmetric distance is non-numeric".into()),
+    // The units gate accepts a finite 0 (D1 does not special-case it), so a
+    // degenerate distance is refused here.
+    let v = distance.metres();
+    if v.abs() < 2.0 * DEGENERATE_LENGTH_M {
+        diagnostics.push(Diagnostic::warning(format!(
+            "extrude_symmetric dropped: distance={} is \
+             degenerate (|distance/2| must be finite and >= 1e-12 m \
+             per-side; i.e. |distance| >= 2e-12 m, half-distance floor)",
+            v
+        )));
+        return Err(format!("extrude_symmetric distance is degenerate: {}", v));
     }
     Ok(reify_ir::GeometryOp::ExtrudeSymmetric {
         profile: profile_handle,
@@ -397,7 +381,7 @@ fn sweep_pipe(
     // R7 LENGTH chokepoint (task 5744, units-length γ). Before this gate a
     // bare `radius` was read as SI METRES by `Value::as_f64`, and the only
     // guard below is a degeneracy floor a 1000×-too-large value sails past.
-    let radius = required_length_value(
+    let radius = required_length_arg(
         "radius",
         kind,
         args,

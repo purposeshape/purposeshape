@@ -5,6 +5,7 @@
 use crate::support::{assert_ungated_fields_are_bare, make_box_20_10_5};
 use reify_ir::{GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 // ── C4 kernel LENGTH tripwire (task #5751) ───────────────────────────────
 //
@@ -16,24 +17,37 @@ use reify_kernel_occt::OcctKernel;
 // `OcctKernelHandle`, whose worker thread would not see the thread-local
 // arm.
 
+/// A `LinearPattern2D` of `target`, whose two spacings are still `Value`s. The
+/// arm resolves `target` before it extracts them, so `target` must be a real
+/// handle.
+fn linear_pattern_2d_spaced(target: GeometryHandleId, spacings: [Value; 2]) -> GeometryOp {
+    let [spacing1, spacing2] = spacings;
+    GeometryOp::LinearPattern2D {
+        target,
+        direction1: [1.0, 0.0, 0.0],
+        count1: 2,
+        spacing1,
+        direction2: [0.0, 1.0, 0.0],
+        count2: 2,
+        spacing2,
+    }
+}
+
 /// End-to-end wiring proof through `OcctKernel::execute`: one diagnostic
-/// per bare RectangleProfile dimension, naming the op kind and that field.
+/// per bare LinearPattern2D spacing, naming the op kind and that field.
 #[test]
-fn occt_execute_rectangle_profile_bare_dimensions_emits_tripwire_diagnostics() {
+fn occt_execute_linear_pattern_2d_bare_spacings_emits_tripwire_diagnostics() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
+    let target = make_box_20_10_5(&mut kernel);
+    let op = linear_pattern_2d_spaced(target, [Value::Real(40.0), Value::Real(20.0)]);
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
-    let result = tracing::subscriber::with_default(subscriber, || {
-        kernel.execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(20.0),
-            height: Value::Real(10.0),
-        })
-    });
+    let result = tracing::subscriber::with_default(subscriber, || kernel.execute(&op));
 
-    capture.assert_count_and_any_message_contains(2, "RectangleProfile");
-    capture.assert_any_event_field_contains("field", "width");
-    capture.assert_any_event_field_contains("field", "height");
+    capture.assert_count_and_any_message_contains(2, "LinearPattern2D");
+    capture.assert_any_event_field_contains("field", "spacing1");
+    capture.assert_any_event_field_contains("field", "spacing2");
     assert!(
         result.is_ok(),
         "the tripwire is a detector, not a gate: {result:?}"
@@ -42,17 +56,14 @@ fn occt_execute_rectangle_profile_bare_dimensions_emits_tripwire_diagnostics() {
 
 /// Negative control: dimensioned LENGTH inputs emit ZERO diagnostics.
 #[test]
-fn occt_execute_dimensioned_rectangle_profile_emits_no_tripwire_diagnostic() {
+fn occt_execute_dimensioned_linear_pattern_2d_emits_no_tripwire_diagnostic() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
+    let target = make_box_20_10_5(&mut kernel);
+    let op = linear_pattern_2d_spaced(target, [Value::length(40.0), Value::length(20.0)]);
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
-    let result = tracing::subscriber::with_default(subscriber, || {
-        kernel.execute(&GeometryOp::RectangleProfile {
-            width: Value::length(0.020),
-            height: Value::length(0.010),
-        })
-    });
+    let result = tracing::subscriber::with_default(subscriber, || kernel.execute(&op));
 
     capture.assert_count(0);
     assert!(result.is_ok(), "{result:?}");
@@ -66,27 +77,29 @@ fn occt_execute_dimensioned_rectangle_profile_emits_no_tripwire_diagnostic() {
 /// `"must be a parent_handle key"` tests).
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "RectangleProfile")]
+#[should_panic(expected = "LinearPattern2D")]
 fn occt_armed_bare_length_panics_naming_the_op_kind() {
-    let _g = reify_ir::arm_length_tripwire_assert();
     let mut kernel = OcctKernel::new();
-    let _ = kernel.execute(&GeometryOp::RectangleProfile {
-        width: Value::Real(20.0),
-        height: Value::Real(10.0),
-    });
+    let target = make_box_20_10_5(&mut kernel);
+    let _g = reify_ir::arm_length_tripwire_assert();
+    let _ = kernel.execute(&linear_pattern_2d_spaced(
+        target,
+        [Value::Real(40.0), Value::Real(20.0)],
+    ));
 }
 
 /// Boundary row 13 through the real OCCT path, half 2 (field name).
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "width")]
+#[should_panic(expected = "spacing1")]
 fn occt_armed_bare_length_panics_naming_the_field() {
-    let _g = reify_ir::arm_length_tripwire_assert();
     let mut kernel = OcctKernel::new();
-    let _ = kernel.execute(&GeometryOp::RectangleProfile {
-        width: Value::Real(20.0),
-        height: Value::Real(10.0),
-    });
+    let target = make_box_20_10_5(&mut kernel);
+    let _g = reify_ir::arm_length_tripwire_assert();
+    let _ = kernel.execute(&linear_pattern_2d_spaced(
+        target,
+        [Value::Real(40.0), Value::Real(20.0)],
+    ));
 }
 
 /// Regression teeth: a migration that retypes `CircularPattern.angle` to
@@ -105,47 +118,28 @@ fn ungated_fixture_guard_reds_on_a_dimensioned_circular_pattern_angle() {
     });
 }
 
-/// Regression teeth: a migration that retypes `Draft.angle` to a
-/// dimensioned `Value` (task 5780's exact shape) must red here instead
-/// of leaving `occt_non_length_fields_stay_ungated` green with its
-/// premise silently gone.
-#[test]
-#[should_panic(expected = "Draft.angle")]
-fn ungated_fixture_guard_reds_on_a_dimensioned_draft_angle() {
-    assert_ungated_fields_are_bare(&GeometryOp::Draft {
-        target: GeometryHandleId(1),
-        faces: vec![],
-        angle: Value::angle(0.05),
-        plane_origin: [0.0, 0.0, 0.0],
-        plane_normal: [0.0, 0.0, 1.0],
-    });
-}
-
 /// Closes the guard's own vacuity hole: an op kind it does not
 /// recognise must fail loudly rather than silently assert nothing.
 #[test]
 #[should_panic(expected = "no deliberately-ungated field")]
 fn ungated_fixture_guard_reds_on_an_op_with_no_ungated_field() {
     assert_ungated_fields_are_bare(&GeometryOp::CircleProfile {
-        radius: Value::Real(1.0),
+        radius: metres(1.0),
     });
 }
 
-/// The anti-over-reach control: the TWO deliberately ungated OCCT fields.
+/// The anti-over-reach control: the ONE deliberately ungated OCCT field.
 ///
-/// After kernel-interface θ₁, `execute()` reads 25 fields from a `Value`,
-/// split 25 = 23 + 2. The 2 are `CircularPattern.angle` and `Draft.angle` —
-/// ANGLE, which is PRD 3's surface, not this one — and both must stay on the
-/// plain, context-free `extract_f64`. (`HalfSpace`'s normal used to be three
-/// more; θ₁ types it as plain `f64` components of a decoded `Direction`, so
-/// nothing is extracted from it.)
+/// `execute()` reads 4 fields from a `Value`, split 4 = 3 + 1. The 1 is
+/// `CircularPattern.angle` — ANGLE, which is PRD 3's surface, not this one —
+/// and it must stay on the plain, context-free `extract_f64`.
 ///
-/// Without this control a blanket conversion of all 25 sites would pass
+/// Without this control a blanket conversion of all 4 sites would pass
 /// every other test in this module.
 ///
-/// Bareness of the two fixtures below is now ENFORCED by
+/// Bareness of the fixture below is ENFORCED by
 /// `assert_ungated_fields_are_bare`, not merely asserted in a comment:
-/// the control cannot pass vacuously if a fixture is later dimensioned.
+/// the control cannot pass vacuously if the fixture is later dimensioned.
 #[test]
 fn occt_non_length_fields_stay_ungated() {
     reify_test_support::prime_tracing_callsite_cache();
@@ -163,8 +157,8 @@ fn occt_non_length_fields_stay_ungated() {
         }
     }
 
-    // 2 ANGLE fields. A bare `Value::Real` in each: if either had been
-    // converted, a `field = "angle"` warn would appear.
+    // A bare `Value::Real`: had the field been converted, a
+    // `field = "angle"` warn would appear.
     let mut kernel = OcctKernel::new();
     let target = make_box_20_10_5(&mut kernel);
     let circular_pattern = GeometryOp::CircularPattern {
@@ -174,28 +168,16 @@ fn occt_non_length_fields_stay_ungated() {
         count: 2,
         // Stays bare deliberately — task 5777. ε (5781) migrates
         // `circular_pattern` angles, but NOT this one: it is a control
-        // for the 25 = 23 + 2 ungated-field split, not a corpus
-        // fixture, and bareness is enforced below by
+        // for the ungated-field split, not a corpus fixture, and bareness
+        // is enforced below by
         // `assert_ungated_fields_are_bare`. See
         // docs/notes/angle-literal-migration-ledger.md §1.2.1.
         angle: Value::Real(std::f64::consts::PI),
     };
-    let draft = GeometryOp::Draft {
-        target,
-        faces: vec![],
-        // Stays bare deliberately — task 5777, same control contract as
-        // the arm above, but δ's (5780): `draft` is δ's migration
-        // target.
-        angle: Value::Real(0.05),
-        plane_origin: [0.0, 0.0, 0.0],
-        plane_normal: [0.0, 0.0, 1.0],
-    };
     assert_ungated_fields_are_bare(&circular_pattern);
-    assert_ungated_fields_are_bare(&draft);
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
     tracing::subscriber::with_default(subscriber, || {
         let _ = kernel.execute(&circular_pattern);
-        let _ = kernel.execute(&draft);
     });
     assert_no_warn_for_field(&capture, "angle");
 }
@@ -221,51 +203,11 @@ fn occt_every_length_field_is_gated() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
-    // Ops taking a target/profile/path handle get one real Box. Seven arms
-    // (LinearPattern, Thicken, ThickenAsymmetric, ZoneSlab, OffsetSolid,
-    // OffsetSurface, LinearPattern2D) resolve the handle BEFORE extraction, so
-    // it must be valid.
+    // Both arms resolve their target BEFORE extraction, so it must be a valid
+    // handle.
     let target = make_box_20_10_5(&mut kernel);
 
     let cases: Vec<(GeometryOp, &str, &str)> = vec![
-        (
-            GeometryOp::Fillet {
-                    target,
-                    edges: vec![],
-                    radius: Value::Real(0.1),
-            },
-            "Fillet",
-            "radius",
-        ),
-        (
-            GeometryOp::Chamfer {
-                    target,
-                    edges: vec![],
-                    distance: Value::Real(0.1),
-            },
-            "Chamfer",
-            "distance",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                    target,
-                    edges: vec![],
-                    d1: Value::Real(0.1),
-                    d2: Value::length(0.2),
-            },
-            "ChamferAsymmetric",
-            "d1",
-        ),
-        (
-            GeometryOp::ChamferAsymmetric {
-                    target,
-                    edges: vec![],
-                    d1: Value::length(0.1),
-                    d2: Value::Real(0.2),
-            },
-            "ChamferAsymmetric",
-            "d2",
-        ),
         (
             GeometryOp::LinearPattern {
                     target,
@@ -275,100 +217,6 @@ fn occt_every_length_field_is_gated() {
             },
             "LinearPattern",
             "spacing",
-        ),
-        (
-            GeometryOp::Thicken {
-                    target,
-                    offset: Value::Real(0.1),
-            },
-            "Thicken",
-            "offset",
-        ),
-        (
-            GeometryOp::ThickenAsymmetric {
-                    target,
-                    above: Value::Real(0.1),
-                    below: Value::length(0.2),
-            },
-            "ThickenAsymmetric",
-            "above",
-        ),
-        (
-            GeometryOp::ThickenAsymmetric {
-                    target,
-                    above: Value::length(0.1),
-                    below: Value::Real(0.2),
-            },
-            "ThickenAsymmetric",
-            "below",
-        ),
-        (
-            GeometryOp::OffsetCurve {
-                    target,
-                    reference: None,
-                    direction: None,
-                    distance: Value::Real(0.1),
-            },
-            "OffsetCurve",
-            "distance",
-        ),
-        (
-            GeometryOp::ZoneSlab {
-                    target,
-                    width: Value::Real(1.0),
-            },
-            "ZoneSlab",
-            "width",
-        ),
-        (
-            GeometryOp::OffsetSolid {
-                    target,
-                    distance: Value::Real(0.1),
-            },
-            "OffsetSolid",
-            "distance",
-        ),
-        (
-            GeometryOp::OffsetSurface {
-                    target,
-                    distance: Value::Real(0.1),
-            },
-            "OffsetSurface",
-            "distance",
-        ),
-        (
-            GeometryOp::Shell {
-                    target,
-                    faces_to_remove: vec![],
-                    open_face_handles: vec![],
-                    thickness: Value::Real(0.1),
-            },
-            "Shell",
-            "thickness",
-        ),
-        (
-            GeometryOp::Extrude {
-                    profile: target,
-                    distance: Value::Real(1.0),
-            },
-            "Extrude",
-            "distance",
-        ),
-        (
-            GeometryOp::Pipe {
-                    path: target,
-                    radius: Value::Real(0.5),
-            },
-            "Pipe",
-            "radius",
-        ),
-        (
-            GeometryOp::ExtrudeSymmetric {
-                    profile: target,
-                    distance: Value::Real(1.0),
-            },
-            "ExtrudeSymmetric",
-            "distance",
         ),
         (
             GeometryOp::LinearPattern2D {
@@ -396,52 +244,12 @@ fn occt_every_length_field_is_gated() {
             "LinearPattern2D",
             "spacing2",
         ),
-        (
-            GeometryOp::RectangleProfile {
-                    width: Value::Real(2.0),
-                    height: Value::length(3.0),
-            },
-            "RectangleProfile",
-            "width",
-        ),
-        (
-            GeometryOp::RectangleProfile {
-                    width: Value::length(2.0),
-                    height: Value::Real(3.0),
-            },
-            "RectangleProfile",
-            "height",
-        ),
-        (
-            GeometryOp::CircleProfile {
-                    radius: Value::Real(1.0),
-            },
-            "CircleProfile",
-            "radius",
-        ),
-        (
-            GeometryOp::EllipseProfile {
-                    semi_major: Value::Real(2.0),
-                    semi_minor: Value::length(1.0),
-            },
-            "EllipseProfile",
-            "semi_major",
-        ),
-        (
-            GeometryOp::EllipseProfile {
-                    semi_major: Value::length(2.0),
-                    semi_minor: Value::Real(1.0),
-            },
-            "EllipseProfile",
-            "semi_minor",
-        ),
     ];
     assert_eq!(
         cases.len(),
-        23,
+        3,
         "execute()'s LENGTH-semantic (op, field) pairs still read from a `Value`: \
-         the PRD's 44, less the 21 primitive fields of Box, Sphere, Cylinder, Tube, \
-         Cone, Wedge, Torus and HalfSpace's point, which θ₁ types as `Length`"
+         the pattern spacings"
     );
 
     for (op, op_kind, field) in cases {
@@ -482,22 +290,19 @@ fn occt_release_armed_bare_length_reports_without_panicking() {
     assert!(reify_ir::length_tripwire_assert_armed());
 
     let mut kernel = OcctKernel::new();
+    let target = make_box_20_10_5(&mut kernel);
+    let bare_op = linear_pattern_2d_spaced(target, [Value::Real(40.0), Value::Real(20.0)]);
     let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
-    let bare = tracing::subscriber::with_default(subscriber, || {
-        kernel.execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
-        })
-    });
+    let bare = tracing::subscriber::with_default(subscriber, || kernel.execute(&bare_op));
 
-    capture.assert_count_and_any_message_contains(2, "RectangleProfile");
-    capture.assert_any_event_field_contains("field", "width");
+    capture.assert_count_and_any_message_contains(2, "LinearPattern2D");
+    capture.assert_any_event_field_contains("field", "spacing1");
 
     // Same SI magnitudes, properly dimensioned: the disposition must match.
-    let control = kernel.execute(&GeometryOp::RectangleProfile {
-        width: Value::length(0.020),
-        height: Value::length(0.010),
-    });
+    let control = kernel.execute(&linear_pattern_2d_spaced(
+        target,
+        [Value::length(40.0), Value::length(20.0)],
+    ));
     assert_eq!(
         bare.is_ok(),
         control.is_ok(),

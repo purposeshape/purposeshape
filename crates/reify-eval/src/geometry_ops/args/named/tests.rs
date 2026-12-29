@@ -5,7 +5,7 @@ use reify_ir::ValueMap;
 use super::*;
 use crate::geometry_ops::test_support::{
     angle_args, angle_rejections, axis_of, bare_real_vector3, expected_length_rejection,
-    length_point3, literal_angle, plane_of, run_required_angle_arg, unit_dir,
+    length_point3, literal_angle, literal_f64, plane_of, run_required_angle_arg, unit_dir,
 };
 
     /// γ (a) ACCEPTED — an ANGLE-dimensioned `Scalar` passes through the whole
@@ -56,6 +56,63 @@ use crate::geometry_ops::test_support::{
         );
     }
 
+    /// The typed reader hands back the [`Angle`] the gate minted, carrying the
+    /// argument's own SI radians.
+    #[test]
+    fn required_angle_returns_the_typed_angle_of_a_dimensioned_argument() {
+        let args = angle_args("angle", literal_angle(std::f64::consts::FRAC_PI_4));
+        let values = ValueMap::new();
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let angle: Result<Angle, String> = super::required_angle(
+            "angle",
+            "draft",
+            &args,
+            &OpEnv::new(&values, &[], &HashMap::new()),
+            &mut diagnostics,
+        );
+        assert_eq!(
+            angle.map(Angle::radians),
+            Ok(std::f64::consts::FRAC_PI_4),
+            "a `45deg` argument is PI/4 radians"
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "the accepted path must push no diagnostics, got: {diagnostics:?}"
+        );
+    }
+
+    /// A bare number is refused by the typed reader exactly as by its SI-f64
+    /// adapter: the same `Err` and the same single coded Error.
+    #[test]
+    fn required_angle_rejects_a_bare_real_as_required_angle_arg_does() {
+        let args = angle_args("angle", literal_f64(5.0));
+        let values = ValueMap::new();
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let typed = super::required_angle(
+            "angle",
+            "rotate",
+            &args,
+            &OpEnv::new(&values, &[], &HashMap::new()),
+            &mut diagnostics,
+        );
+        let (adapter, adapter_diagnostics) = run_required_angle_arg("angle", &args);
+
+        assert_eq!(typed.map(Angle::radians), adapter);
+        assert!(adapter.is_err(), "a bare Real is not an Angle: {adapter:?}");
+        let [rejection] = diagnostics.as_slice() else {
+            panic!("exactly one diagnostic; got: {diagnostics:?}")
+        };
+        assert_eq!(rejection.severity, reify_core::Severity::Error);
+        assert_eq!(
+            rejection.code,
+            Some(reify_core::DiagnosticCode::DimensionedArgRejected)
+        );
+        let [adapter_rejection] = adapter_diagnostics.as_slice() else {
+            panic!("exactly one adapter diagnostic; got: {adapter_diagnostics:?}")
+        };
+        assert_eq!(rejection.message, adapter_rejection.message);
+    }
+
     /// The VALUE-LEVEL core carries the whole contract on its own, so a caller
     /// that already holds an evaluated `Value` — δ's draft field, ε's pattern
     /// field — inherits identical wording without going through the named-arg
@@ -76,7 +133,8 @@ use crate::geometry_ops::test_support::{
                     dimension: reify_core::DimensionVector::ANGLE,
                 },
                 &mut diagnostics,
-            ),
+            )
+            .map(Angle::radians),
             Ok(0.25),
             "an ANGLE Scalar is Accepted at the value layer too"
         );

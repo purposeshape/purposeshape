@@ -74,30 +74,29 @@
 //! ## (d) A fired tripwire means an EVAL-LAYER hole, not a kernel bug
 //!
 //! The gate that *should* have caught a bare value first is
-//! `required_length_value` / `required_length_values` in
+//! `required_length_value` in
 //! `crates/reify-eval/src/geometry_ops/args/named.rs`.  Start a diagnosis
 //! there — the kernel is the *detector*, not the defect.
 //!
-//! ## (e) The two deliberately ungated OCCT fields
+//! ## (e) The one deliberately ungated OCCT field
 //!
-//! After kernel-interface θ₁, `OcctKernel::execute` (in
-//! `crates/reify-kernel-occt/src/execute.rs`) has 25 `Value` extraction sites,
-//! split 25 = 23 + 2.  The 23 LENGTH-semantic ones go through the kernel's
-//! `extract_length_f64`; two stay on the context-free `extract_f64`, each
-//! explained by a comment at its call site:
+//! `OcctKernel::execute` (in `crates/reify-kernel-occt/src/execute.rs`) has 4
+//! `Value` extraction sites, all in the pattern family.  The 3 LENGTH-semantic
+//! ones, `LinearPattern.spacing` and `LinearPattern2D.spacing1`/`spacing2`, go
+//! through the kernel's `extract_length_f64`; one stays on the context-free
+//! `extract_f64`, explained by a comment at its call site:
 //!
-//! - `CircularPattern.angle` and `Draft.angle` — **ANGLE**, which is the
-//!   surface of PRD 3, not this one.
+//! - `CircularPattern.angle` — **ANGLE**, which is the surface of PRD 3, not
+//!   this one.
 //!
-//! The primitive family no longer reaches either extractor: Box through Torus
-//! and `HalfSpace`'s point are typed `Length`, read through `.metres()`, and
-//! `HalfSpace`'s normal is three plain `f64` components of a decoded
-//! `Direction`.  Fidget has no extraction site at all: the only fields it reads,
-//! `Sphere.radius` and `Box.size_x`/`size_y`/`size_z`, are typed `Length`.
+//! Every other family's quantity field is typed `Length` or `Angle`, or is a
+//! plain `f64`, and reaches neither extractor.  Fidget has no extraction site at
+//! all: the only fields it reads, `Sphere.radius` and
+//! `Box.size_x`/`size_y`/`size_z`, are typed `Length`.
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
-//! keeps a blanket conversion of all 25 sites from passing, and
-//! `occt_every_length_field_is_gated` is the completeness check over all 23
+//! keeps a blanket conversion of every site from passing, and
+//! `occt_every_length_field_is_gated` is the completeness check over all 3
 //! gated pairs.
 //!
 //! ## Contract

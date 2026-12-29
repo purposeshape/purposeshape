@@ -969,7 +969,7 @@ fn unified_dag_residue_realizations_dispatch_exactly_once() {
     //     from "dispatched however" — this is what keeps `r` pinned as residue.
     //
     //     Post-γ (task 5744) the witness is the fillet's D10 REJECTION, not a
-    //     kernel-recorded Undef: `required_length_value` fails the op and
+    //     kernel-recorded Undef: `required_length_arg` fails the op and
     //     `engine_build.rs` wraps that `Err` as
     //     "failed to compile geometry operation: <the D10 wording>". Emitting it
     //     REQUIRES that `r`'s realization dispatched and the fillet compile was

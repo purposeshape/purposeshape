@@ -350,7 +350,7 @@ pub(crate) fn execute(
             edges,
             radius,
         } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             // Empty `edges` = all edges (2-arg back-compat). Neither
             // primitive's history is surfaced through execute().
             let handle = if edges.is_empty() {
@@ -365,7 +365,7 @@ pub(crate) fn execute(
             edges,
             distance,
         } => {
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             // Empty `edges` = all edges (2-arg back-compat). Neither
             // primitive's history is surfaced through execute().
             let handle = if edges.is_empty() {
@@ -381,8 +381,8 @@ pub(crate) fn execute(
             d1,
             d2,
         } => {
-            let d1 = extract_length_f64(d1, op, "d1")?;
-            let d2 = extract_length_f64(d2, op, "d2")?;
+            let d1 = d1.metres();
+            let d2 = d2.metres();
             // Asymmetric chamfer always routes to the per-edge primitive
             // (empty `edges` = all-edges, enumerated inside the kernel
             // wrapper). The history is captured for the persistent-naming
@@ -494,11 +494,7 @@ pub(crate) fn execute(
             plane_origin,
             plane_normal,
         } => {
-            // not length-semantic: ANGLE, not LENGTH — PRD 3's surface, not this one.
-            // The magnitude taken is SI RADIANS and crosses to the FFI
-            // unconverted; this line is where the dimension tag is
-            // discarded. Contract: `GeometryOp::Draft.angle` (INV-AD-4).
-            let angle_rad = extract_f64(angle)?;
+            let angle_rad = angle.radians();
             validate_plane_normal(*plane_normal, "draft")?;
             if faces.is_empty() {
                 // 3-arg / empty-selection back-compat: draft ALL draftable
@@ -524,7 +520,7 @@ pub(crate) fn execute(
         }
         GeometryOp::Thicken { target, offset } => {
             let shape = store.get(*target)?;
-            let off = extract_length_f64(offset, op, "offset")?;
+            let off = offset.metres();
             let built = ffi::ffi::thicken_shape(shape, off)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
@@ -535,8 +531,8 @@ pub(crate) fn execute(
             below,
         } => {
             let shape = store.get(*target)?;
-            let above = extract_length_f64(above, op, "above")?;
-            let below = extract_length_f64(below, op, "below")?;
+            let above = above.metres();
+            let below = below.metres();
             validate_all_positive_finite(
                 &[above, below],
                 "asymmetric thicken offsets must be finite positive values",
@@ -551,7 +547,7 @@ pub(crate) fn execute(
             reference,
             direction,
         } => {
-            let dist = extract_length_f64(distance, op, "distance")?;
+            let dist = distance.metres();
             // Dispatch the three overloads on
             // (reference, direction): a reference surface (overload 2) wins
             // over a direction (overload 3); neither → planar offset
@@ -574,21 +570,21 @@ pub(crate) fn execute(
         }
         GeometryOp::ZoneSlab { target, width } => {
             let shape = store.get(*target)?;
-            let w = extract_length_f64(width, op, "width")?;
+            let w = width.metres();
             let built = ffi::ffi::zone_slab_shape(shape, w)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::OffsetSolid { target, distance } => {
             let shape = store.get(*target)?;
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             let built = ffi::ffi::offset_solid_shape(shape, d)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::OffsetSurface { target, distance } => {
             let shape = store.get(*target)?;
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             let out = ffi::ffi::make_offset_surface(shape, d)
                 .map_err(FfiFault::from)?;
             // `BRepKind::Face` assumes a single-face input/result, true
@@ -604,7 +600,7 @@ pub(crate) fn execute(
             faces_to_remove,
             open_face_handles,
         } => {
-            let th = extract_length_f64(thickness, op, "thickness")?;
+            let th = thickness.metres();
             // Curated-handle path (shell_open): open_face_handles is
             // non-empty → delegate to shell_solid_faces, mirroring the
             // Draft execute arm's curated dispatch.
@@ -700,7 +696,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
         GeometryOp::Extrude { profile, distance } => {
-            let dist = extract_length_f64(distance, op, "distance")?;
+            let dist = distance.metres();
             ArmOutcome::Stored(history::extrude_with_history(store, *profile, dist)?.0)
         }
         GeometryOp::Revolve {
@@ -715,7 +711,7 @@ pub(crate) fn execute(
             ArmOutcome::Stored(history::sweep_with_history(store, *profile, *path)?.0)
         }
         GeometryOp::Pipe { path, radius } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             validate_positive_finite(r, "pipe radius")?;
             let path_shape = store.get(*path)?;
             // Orient the circular profile onto the path's start frame: build
@@ -739,7 +735,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::ExtrudeSymmetric { profile, distance } => {
-            let dist = extract_length_f64(distance, op, "distance")?;
+            let dist = distance.metres();
             validate_extrude_distance(dist, "extrude_symmetric")?;
             // Compose: prism the profile by the full distance, then
             // translate by -distance/2 along the extrusion axis so the
@@ -1000,8 +996,8 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::RectangleProfile { width, height } => {
-            let w = extract_length_f64(width, op, "width")?;
-            let h = extract_length_f64(height, op, "height")?;
+            let w = width.metres();
+            let h = height.metres();
             validate_positive_finite(w, "rectangle_profile width")?;
             validate_positive_finite(h, "rectangle_profile height")?;
             let shape = ffi::ffi::make_rectangle_face(w, h, 0.0)
@@ -1009,7 +1005,7 @@ pub(crate) fn execute(
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
         GeometryOp::CircleProfile { radius } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             validate_positive_finite(r, "circle_profile radius")?;
             let shape = ffi::ffi::make_circle_face(r, 0.0)
                 .map_err(FfiFault::from)?;
@@ -1028,8 +1024,8 @@ pub(crate) fn execute(
             ArmOutcome::New(shape, ReprPolicy::Fixed(BRepKind::Face))
         }
         GeometryOp::EllipseProfile { semi_major, semi_minor } => {
-            let a = extract_length_f64(semi_major, op, "semi_major")?;
-            let b = extract_length_f64(semi_minor, op, "semi_minor")?;
+            let a = semi_major.metres();
+            let b = semi_minor.metres();
             validate_positive_finite(a, "ellipse_profile semi_major")?;
             validate_positive_finite(b, "ellipse_profile semi_minor")?;
             let shape = ffi::ffi::make_ellipse_face(a, b, 0.0)
@@ -1184,7 +1180,7 @@ pub(crate) fn execute_with_history(
 ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
     match op {
         GeometryOp::Extrude { profile, distance } => {
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             history::extrude_with_history(store, *profile, d)
                 .map(|(h, recs)| (h, AttributeHistory::Extrude(recs)))
         }
@@ -1220,7 +1216,7 @@ pub(crate) fn execute_with_history(
             edges,
             radius,
         } => {
-            let r = extract_length_f64(radius, op, "radius")?;
+            let r = radius.metres();
             let lowered = if edges.is_empty() {
                 history::fillet_with_history(store, *target, r)
             } else {
@@ -1233,7 +1229,7 @@ pub(crate) fn execute_with_history(
             edges,
             distance,
         } => {
-            let d = extract_length_f64(distance, op, "distance")?;
+            let d = distance.metres();
             let lowered = if edges.is_empty() {
                 history::chamfer_with_history(store, *target, d)
             } else {
@@ -1247,8 +1243,8 @@ pub(crate) fn execute_with_history(
             d1,
             d2,
         } => {
-            let d1 = extract_length_f64(d1, op, "d1")?;
-            let d2 = extract_length_f64(d2, op, "d2")?;
+            let d1 = d1.metres();
+            let d2 = d2.metres();
             history::chamfer_asymmetric_edges_with_history(store, *target, d1, d2, edges)
                 .map(|(h, recs)| (h, AttributeHistory::LocalFeature(recs)))
         }

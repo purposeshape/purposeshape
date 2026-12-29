@@ -15,7 +15,7 @@
 //! `crates/reify-eval/src/geometry_ops/tests.rs`, whose three-state tables
 //! cover every slot's accepted / rejected / undefined behaviour. That split is
 //! deliberate and safe because all twelve slots share ONE chokepoint —
-//! `required_length_value` over `accept_length_value` — so the per-slot risk is
+//! `required_length_arg` over `accept_length_value` — so the per-slot risk is
 //! "was this slot wired to the chokepoint at all", which the unit table answers
 //! directly, while what an e2e row uniquely adds (the source→kernel path, and
 //! that the op really does not reach the kernel) is a property of the path, not
@@ -188,10 +188,9 @@ fn bare_fillet_radius_drops_the_op_with_a_coded_error() {
 /// builds with ZERO Error diagnostics and exactly ONE `Fillet` op, whose SI
 /// radius is unchanged by the gate (0.001 metres).
 ///
-/// The "unchanged" half matters as much as the "green" half: the chokepoint
-/// re-wraps the accepted SI f64 back into a LENGTH `Value::Scalar`, and a
-/// re-scaling bug there would still produce a green build with a silently wrong
-/// part.
+/// The "unchanged" half matters as much as the "green" half: a re-scaling bug
+/// between the accepted argument and the stored radius would still produce a
+/// green build with a silently wrong part.
 #[test]
 fn dimensioned_fillet_radius_builds_one_op_with_unchanged_si_radius() {
     let (diagnostics, ops) = build_capturing_ops(
@@ -221,9 +220,7 @@ fn dimensioned_fillet_radius_builds_one_op_with_unchanged_si_radius() {
     let GeometryOp::Fillet { radius, .. } = fillets[0] else {
         unreachable!("filtered to Fillet above")
     };
-    let si = radius
-        .as_f64()
-        .unwrap_or_else(|| panic!("radius must carry a numeric SI value; got {radius:?}"));
+    let si = radius.metres();
     assert!(
         (si - 0.001).abs() < 1e-12,
         "the gate must not re-scale: radius should stay 0.001 SI metres, got {si}"
@@ -359,8 +356,8 @@ fn bare_chamfer_distance_drops_the_op_with_a_coded_error() {
 
 /// The inseparable control for the row above: the SAME chamfer with a
 /// DIMENSIONED distance builds with ZERO Error diagnostics and exactly ONE
-/// `Chamfer` op whose SI distance is still 0.001 — the gate re-wraps the
-/// accepted f64 and must not re-scale it.
+/// `Chamfer` op whose SI distance is still 0.001 — the gate must not re-scale
+/// it.
 #[test]
 fn dimensioned_chamfer_distance_builds_one_op_with_unchanged_si_distance() {
     let (diagnostics, ops) = build_capturing_ops(
@@ -390,9 +387,7 @@ fn dimensioned_chamfer_distance_builds_one_op_with_unchanged_si_distance() {
     let GeometryOp::Chamfer { distance, .. } = chamfers[0] else {
         unreachable!("filtered to Chamfer above")
     };
-    let si = distance
-        .as_f64()
-        .unwrap_or_else(|| panic!("distance must carry a numeric SI value; got {distance:?}"));
+    let si = distance.metres();
     assert!(
         (si - 0.001).abs() < 1e-12,
         "the gate must not re-scale: distance should stay 0.001 SI metres, got {si}"
@@ -409,7 +404,7 @@ fn dimensioned_chamfer_distance_builds_one_op_with_unchanged_si_distance() {
 /// The COUNT is the load-bearing half, exactly as in the unit-level
 /// `compile_geometry_op_chamfer_asymmetric_reports_both_bare_distances_in_one_build`:
 /// a names-only check stays green if the single
-/// `required_length_values(["d1","d2"], …)` group read is split back into
+/// `required_lengths(["d1","d2"], …)` group read is split back into
 /// `?`-chained single-slot calls, because the first call's `?` returns before
 /// the second is ever attempted. Only `== 2` catches that regression, and only
 /// this row catches it through the real `.ri` → compile → build path.
@@ -570,7 +565,7 @@ fn bare_extrude_distance_drops_the_op_with_a_coded_error() {
 
 /// The inseparable control: the SAME extrude with a DIMENSIONED distance builds
 /// with ZERO Error diagnostics and exactly ONE `Extrude` op whose SI distance is
-/// still 0.02 — the gate re-wraps the accepted f64 and must not re-scale it.
+/// still 0.02 — the gate must not re-scale it.
 #[test]
 fn dimensioned_extrude_distance_builds_one_op_with_unchanged_si_distance() {
     let (diagnostics, ops) = build_capturing_ops(
@@ -600,9 +595,7 @@ fn dimensioned_extrude_distance_builds_one_op_with_unchanged_si_distance() {
     let GeometryOp::Extrude { distance, .. } = extrudes[0] else {
         unreachable!("filtered to Extrude above")
     };
-    let si = distance
-        .as_f64()
-        .unwrap_or_else(|| panic!("distance must carry a numeric SI value; got {distance:?}"));
+    let si = distance.metres();
     assert!(
         (si - 0.02).abs() < 1e-12,
         "the gate must not re-scale: distance should stay 0.02 SI metres, got {si}"

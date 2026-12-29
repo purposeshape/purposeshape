@@ -43,7 +43,7 @@
 
 use std::collections::HashMap;
 
-use reify_ir::{GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, Length};
 
 /// Tolerance for treating a [`GeometryOp::Revolve`]'s axis or angle as
 /// degenerate.
@@ -135,9 +135,9 @@ pub enum SweptKind {
         /// (or a kernel-aligned local frame) can populate it without a new
         /// variant.
         axis: [f64; 3],
-        /// Total swept length, dimension-tagged as `Type::length()`. Cloned
-        /// directly from the source op's `distance` field.
-        length: Value,
+        /// Total swept length in finite SI metres, copied from the source
+        /// op's `distance` field.
+        length: Length,
         /// Where the prism sits along `axis` relative to the profile plane.
         span: ExtrudeSpan,
         /// Handle of the 2-D profile op the sweep extrudes. Captured from the
@@ -278,13 +278,13 @@ pub fn classify_swept_body(ops: &[GeometryOp], handles: &[GeometryHandleId]) -> 
     match ops.last()? {
         GeometryOp::Extrude { profile, distance } => Some(SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: distance.clone(),
+            length: *distance,
             span: ExtrudeSpan::OneSided,
             profile: *profile,
         }),
         GeometryOp::ExtrudeSymmetric { profile, distance } => Some(SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: distance.clone(),
+            length: *distance,
             span: ExtrudeSpan::Symmetric,
             profile: *profile,
         }),
@@ -380,14 +380,14 @@ pub fn swept_kind_to_sweep_params(
 ) -> Option<reify_solver_elastic::SweepParams> {
     use reify_solver_elastic::SweepParams;
     match kind {
-        // Step-16: Extrude — forward axis verbatim, extract length as f64, and
-        // place layer 0 where the span puts the prism's start.
+        // Step-16: Extrude — forward axis and length verbatim, and place layer 0
+        // where the span puts the prism's start.
         SweptKind::Extrude {
             axis, length, span, ..
-        } => length.as_f64().map(|len| SweepParams::Extrude {
+        } => Some(SweepParams::Extrude {
             axis: *axis,
-            length: len,
-            start_offset: span.start_offset(len),
+            length: length.metres(),
+            start_offset: span.start_offset(length.metres()),
         }),
         // Step-18: Revolve — forward fields; rename angle_rad → angle.
         // SweepParams::Revolve.angle must be > 0 (validate_sweep_inputs rejects
@@ -592,11 +592,12 @@ pub enum ProfileResolveError {
     /// single-ring 2-D profile ops — e.g. a solid primitive such as
     /// [`GeometryOp::Box`].
     NotAProfileOp,
-    /// The source op IS a recognised profile op, but one of its extents (or a
-    /// [`GeometryOp::PolygonProfile`] vertex coordinate) is NaN or infinite, so
-    /// no usable ring can be sampled from it. Reported separately from
-    /// [`ProfileResolveError::NotAProfileOp`] because the op kind is fine and
-    /// only its operands are not.
+    /// The source op IS a recognised profile op, but one of its operands is NaN
+    /// or infinite, so no usable ring can be sampled from it. Only a
+    /// [`GeometryOp::PolygonProfile`] vertex coordinate can be: the other
+    /// profiles' extents are [`Length`]s, finite by construction. Reported
+    /// separately from [`ProfileResolveError::NotAProfileOp`] because the op
+    /// kind is fine and only its operands are not.
     NonFiniteExtent,
 }
 
@@ -634,45 +635,29 @@ impl std::fmt::Display for ProfileResolveError {
 /// multiply-connected cross-sections (holes parallel to the sweep axis) are
 /// Phase B (PRD task #14).
 ///
-/// # Non-finite extents are rejected
+/// # Every returned coordinate is finite
 ///
-/// Every sampled coordinate is checked with `f64::is_finite`, and a NaN or
-/// infinite extent yields [`ProfileResolveError::NonFiniteExtent`] — reported
-/// separately from [`ProfileResolveError::NotAProfileOp`] so a downstream
-/// diagnostic names the actual cause.
+/// A rectangle's, circle's or ellipse's extents are [`Length`]s, finite by
+/// construction. A [`GeometryOp::PolygonProfile`]'s vertices are plain `f64`
+/// pairs, so that arm checks each with `f64::is_finite` and yields
+/// [`ProfileResolveError::NonFiniteExtent`] for a NaN or infinite one —
+/// reported separately from [`ProfileResolveError::NotAProfileOp`] so a
+/// downstream diagnostic names the actual cause.
 ///
-/// This guard is load-bearing, not belt-and-braces: `profile_rectangle`,
-/// `profile_circle` and `profile_ellipse` (`geometry_ops.rs`) apply no
-/// finiteness check, and [`reify_ir::Value::as_f64`] happily returns
-/// `Some(NaN)` for a NaN `Real`/`Scalar`. A NaN extent would otherwise produce
-/// an all-NaN ring that neither [`normalise_ccw`] (`NaN < 0.0` is false) nor
-/// the consumer's `validate_boundary` (`NaN.abs() < DEGENERATE_RING_AREA_TOLERANCE` is false)
-/// rejects — so the NaN coordinates would reach Gmsh. Only `PolygonProfile` is already
-/// covered upstream, by the Contract C LENGTH gate `profile_polygon` routes its
-/// vertex pairs through (task 5661) — a STRONGER cover than the bare finiteness
-/// read it replaced, since it now rejects a bare or wrong-dimension vertex as
-/// well as a non-finite one. Its arm is checked here anyway, and deliberately:
-/// the postcondition is a property of THIS function rather than of each caller,
-/// and `GeometryOp::PolygonProfile` is constructible directly at the IR layer
-/// (`engine_build/tests.rs` does exactly that), bypassing the eval gate
-/// entirely.
+/// That check is load-bearing, not belt-and-braces. An all-NaN ring is rejected
+/// by neither [`normalise_ccw`] (`NaN < 0.0` is false) nor the consumer's
+/// `validate_boundary` (`NaN.abs() < DEGENERATE_RING_AREA_TOLERANCE` is false),
+/// so the NaN coordinates would reach Gmsh. Eval's Contract C LENGTH gate
+/// already refuses a non-finite vertex (`profile_polygon`, task 5661), but
+/// `GeometryOp::PolygonProfile` is constructible directly at the IR layer
+/// (`engine_build/tests.rs` does exactly that), bypassing that gate entirely.
 fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveError> {
-    // Extract one extent, mapping both "the Value is not numeric" and "the
-    // Value is a non-finite number" onto NonFiniteExtent — at this point the op
-    // IS a recognised profile op, so the only remaining failure mode is a
-    // usable-extent one.
-    let extent = |v: &reify_ir::Value| {
-        v.as_f64()
-            .filter(|x| x.is_finite())
-            .ok_or(ProfileResolveError::NonFiniteExtent)
-    };
     match op {
         // Axis-aligned rectangle centred at the origin. The op's contract
         // (geometry.rs) places corners at (±width/2, ±height/2, 0); emit them
         // as the 4 CCW corners starting bottom-left.
         GeometryOp::RectangleProfile { width, height } => {
-            let w = extent(width)?;
-            let h = extent(height)?;
+            let (w, h) = (width.metres(), height.metres());
             Ok(vec![
                 [-w / 2.0, -h / 2.0],
                 [w / 2.0, -h / 2.0],
@@ -690,18 +675,17 @@ fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveErr
         }
         // Circle: PROFILE_CURVE_SEGMENTS points, each exactly r·[cos θ, sin θ].
         GeometryOp::CircleProfile { radius } => {
-            let r = extent(radius)?;
+            let r = radius.metres();
             Ok(sample_ellipse_ring(r, r))
         }
         // Ellipse: PROFILE_CURVE_SEGMENTS points at [a·cos θ, b·sin θ].
         GeometryOp::EllipseProfile {
             semi_major,
             semi_minor,
-        } => {
-            let a = extent(semi_major)?;
-            let b = extent(semi_minor)?;
-            Ok(sample_ellipse_ring(a, b))
-        }
+        } => Ok(sample_ellipse_ring(
+            semi_major.metres(),
+            semi_minor.metres(),
+        )),
         _ => Err(ProfileResolveError::NotAProfileOp),
     }
 }
@@ -742,7 +726,7 @@ fn profile_sample_2d(op: &GeometryOp) -> Result<Vec<[f64; 2]>, ProfileResolveErr
 /// from outside this realization's slice that happens to collide with no local
 /// id), [`ProfileResolveError::NotAProfileOp`] when the resolved source op is
 /// not a recognised profile op, and [`ProfileResolveError::NonFiniteExtent`]
-/// when it is one but its extents are non-finite (see [`profile_sample_2d`]).
+/// when it is a polygon with a non-finite vertex (see [`profile_sample_2d`]).
 /// The three are kept distinct so [`build_swept_2d_mesh`] can name the cause
 /// rather than collapsing all of them onto one opaque failure.
 ///
@@ -800,7 +784,7 @@ pub fn swept_kind_to_profile_boundary(
 /// [`swept_kind_to_profile_boundary`] and forwards it to
 /// [`reify_solver_elastic::mesh_swept_profile_2d`]. A profile that fails to
 /// resolve — an unresolvable handle, a non-profile source op, or a non-finite
-/// extent — becomes
+/// polygon vertex — becomes
 /// [`reify_solver_elastic::Mesh2dError::ProfileUnresolvable`] carrying that
 /// [`ProfileResolveError`]'s text, short-circuiting before any Gmsh call.
 ///
@@ -831,7 +815,6 @@ pub fn build_swept_2d_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::Value;
     use reify_test_support::quantities::metres;
 
     // ── Shared single-profile extrude fixture ──────────────────────────────
@@ -862,13 +845,13 @@ mod tests {
             profile_op,
             GeometryOp::Extrude {
                 profile: FIXTURE_PROFILE_HANDLE,
-                distance: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+                distance: metres(FIXTURE_EXTRUDE_DISTANCE),
             },
         ];
         let handles = vec![FIXTURE_PROFILE_HANDLE, FIXTURE_EXTRUDE_HANDLE];
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            length: metres(FIXTURE_EXTRUDE_DISTANCE),
             span: ExtrudeSpan::OneSided,
             profile: FIXTURE_PROFILE_HANDLE,
         };
@@ -908,14 +891,14 @@ mod tests {
     fn classify_swept_body_single_extrude_classifies_as_extrude() {
         let ops = vec![GeometryOp::Extrude {
             profile: GeometryHandleId(0),
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         }];
         let handles = vec![GeometryHandleId(1)];
         assert_eq!(
             classify_swept_body(&ops, &handles),
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.01),
+                length: metres(0.01),
                 span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(0),
             }),
@@ -927,14 +910,14 @@ mod tests {
     fn classify_swept_body_extrude_symmetric_classifies_as_symmetric_span() {
         let ops = vec![GeometryOp::ExtrudeSymmetric {
             profile: GeometryHandleId(0),
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         }];
         let handles = vec![GeometryHandleId(1)];
         assert_eq!(
             classify_swept_body(&ops, &handles),
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.01),
+                length: metres(0.01),
                 span: ExtrudeSpan::Symmetric,
                 profile: GeometryHandleId(0),
             }),
@@ -953,14 +936,14 @@ mod tests {
     fn classify_swept_body_extrude_captures_profile_handle() {
         let ops = vec![GeometryOp::Extrude {
             profile: GeometryHandleId(7),
-            distance: Value::length(0.01),
+            distance: metres(0.01),
         }];
         let handles = vec![GeometryHandleId(8)];
         assert_eq!(
             classify_swept_body(&ops, &handles),
             Some(SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.01),
+                length: metres(0.01),
                 span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(7),
             }),
@@ -1460,7 +1443,7 @@ mod tests {
     fn classify_swept_body_pipe_returns_none() {
         let ops = vec![GeometryOp::Pipe {
             path: GeometryHandleId(0),
-            radius: Value::length(0.005),
+            radius: metres(0.005),
         }];
         let handles = vec![GeometryHandleId(1)];
         assert_eq!(
@@ -1510,7 +1493,7 @@ mod tests {
         let ops = vec![
             GeometryOp::Extrude {
                 profile: GeometryHandleId(0),
-                distance: Value::length(0.01),
+                distance: metres(0.01),
             },
             GeometryOp::Translate {
                 target: GeometryHandleId(1),
@@ -1532,12 +1515,12 @@ mod tests {
         let ops = vec![
             GeometryOp::Extrude {
                 profile: GeometryHandleId(0),
-                distance: Value::length(0.01),
+                distance: metres(0.01),
             },
             GeometryOp::Fillet {
                 target: GeometryHandleId(1),
                 edges: vec![],
-                radius: Value::length(0.001),
+                radius: metres(0.001),
             },
         ];
         let handles = vec![GeometryHandleId(1), GeometryHandleId(2)];
@@ -1576,7 +1559,7 @@ mod tests {
     fn swept_kind_to_sweep_params_one_sided_extrude_starts_at_profile_plane() {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
@@ -1605,7 +1588,7 @@ mod tests {
     fn swept_kind_to_sweep_params_symmetric_extrude_starts_half_length_below_profile_plane() {
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: ExtrudeSpan::Symmetric,
             profile: GeometryHandleId(0),
         };
@@ -1817,7 +1800,7 @@ mod tests {
         let mut table = SweptKindTable::default();
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.01),
+            length: metres(0.01),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
@@ -1853,7 +1836,7 @@ mod tests {
             GeometryHandleId(1),
             SweptKind::Extrude {
                 axis: [0.0, 0.0, 1.0],
-                length: Value::length(0.005),
+                length: metres(0.005),
                 span: ExtrudeSpan::OneSided,
                 profile: GeometryHandleId(0),
             },
@@ -1871,7 +1854,7 @@ mod tests {
         let id = GeometryHandleId(3);
         let first = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(0.005),
+            length: metres(0.005),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(0),
         };
@@ -1909,8 +1892,8 @@ mod tests {
         let w = 0.04;
         let h = 0.02;
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(w),
-            height: Value::length(h),
+            width: metres(w),
+            height: metres(h),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a RectangleProfile-backed extrude must produce a ProfileBoundary");
@@ -1956,13 +1939,13 @@ mod tests {
         // The SweptKind's profile handle (99) is absent from `handles`, so the
         // producer cannot resolve a source op at all.
         let (ops, handles, _) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         });
         // The one varied field: a profile handle absent from `handles`.
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            length: metres(FIXTURE_EXTRUDE_DISTANCE),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(99),
         };
@@ -2003,9 +1986,7 @@ mod tests {
     #[test]
     fn swept_kind_to_profile_boundary_circle_samples_on_radius() {
         let r = 0.03;
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: Value::length(r),
-        });
+        let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile { radius: metres(r) });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a CircleProfile-backed extrude must produce a ProfileBoundary");
         assert_eq!(
@@ -2045,8 +2026,8 @@ mod tests {
         let a = 0.05;
         let b = 0.02;
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(a),
-            semi_minor: Value::length(b),
+            semi_major: metres(a),
+            semi_minor: metres(b),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("an EllipseProfile-backed extrude must produce a ProfileBoundary");
@@ -2086,8 +2067,8 @@ mod tests {
         let profile_handle = GeometryHandleId(10);
         let ops = vec![
             GeometryOp::RectangleProfile {
-                width: Value::length(w),
-                height: Value::length(h),
+                width: metres(w),
+                height: metres(h),
             },
             GeometryOp::Revolve {
                 profile: profile_handle,
@@ -2129,8 +2110,8 @@ mod tests {
         let path_handle = GeometryHandleId(11);
         let ops = vec![
             GeometryOp::RectangleProfile {
-                width: Value::length(w),
-                height: Value::length(h),
+                width: metres(w),
+                height: metres(h),
             },
             GeometryOp::LineSegment {
                 x1: 0.0,
@@ -2232,14 +2213,14 @@ mod tests {
 
     #[test]
     fn swept_kind_to_profile_boundary_negative_width_rectangle_is_normalised_ccw() {
-        // A negative width is reachable: `profile_rectangle` (geometry_ops.rs)
-        // forwards `width` unchecked, and the rectangle sampler's corner order
+        // Eval refuses a negative width (`profile_rectangle`), but the op can be
+        // built directly at the IR layer. The rectangle sampler's corner order
         // is CCW only for positive extents — at width < 0 the same corner order
         // traverses clockwise. Normalisation must be total over the sampler
         // arms, not polygon-only.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(-0.03),
-            height: Value::length(0.05),
+            width: metres(-0.03),
+            height: metres(0.05),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a RectangleProfile-backed extrude must produce a ProfileBoundary");
@@ -2253,15 +2234,15 @@ mod tests {
 
     #[test]
     fn swept_kind_to_profile_boundary_negative_semi_minor_ellipse_is_normalised_ccw() {
-        // Exactly as reachable as the negative-width rectangle above:
-        // `profile_ellipse` (geometry_ops.rs) applies no positivity check
-        // either. With semi_minor < 0 the ring is [a·cos θ, b·sin θ] with b
-        // negative, i.e. the θ=0..τ traversal runs clockwise. Pins that
-        // normalisation is total over ALL FOUR sampler arms, not just the two
-        // (polygon, rectangle) that were previously covered.
+        // Exactly as reachable as the negative-width rectangle above: refused at
+        // eval, constructible at the IR layer. With semi_minor < 0 the ring is
+        // [a·cos θ, b·sin θ] with b negative, i.e. the θ=0..τ traversal runs
+        // clockwise. Pins that normalisation is total over ALL FOUR sampler
+        // arms, not just the two (polygon, rectangle) that were previously
+        // covered.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(0.05),
-            semi_minor: Value::length(-0.02),
+            semi_major: metres(0.05),
+            semi_minor: metres(-0.02),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("an EllipseProfile-backed extrude must produce a ProfileBoundary");
@@ -2306,8 +2287,8 @@ mod tests {
         // min 3.119e-3 / max 3.126e-3 — ratio 1.0024.
         let (a, b) = (0.05, 0.0005);
         let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(a),
-            semi_minor: Value::length(b),
+            semi_major: metres(a),
+            semi_minor: metres(b),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("an EllipseProfile-backed extrude must produce a ProfileBoundary");
@@ -2338,7 +2319,7 @@ mod tests {
         // length when a == b); this pins that the arc-length rework did not
         // perturb it.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: Value::length(0.03),
+            radius: metres(0.03),
         });
         let boundary = swept_kind_to_profile_boundary(&kind, &ops, &handles)
             .expect("a CircleProfile-backed extrude must produce a ProfileBoundary");
@@ -2369,8 +2350,8 @@ mod tests {
         // false at 0.0, so the ring is not reversed; `|0.0| < DEGENERATE_RING_AREA_TOLERANCE`
         // is true, so the consumer rejects it as degenerate.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.0),
-            height: Value::length(0.05),
+            width: metres(0.0),
+            height: metres(0.05),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2416,7 +2397,7 @@ mod tests {
 
     // ── Task 5218 step-9: build_swept_2d_mesh error/forward contract ────────
     // build_swept_2d_mesh = producer → mesh_swept_profile_2d. When the producer
-    // fails (unresolvable handle / non-profile op / non-finite extent) it
+    // fails (unresolvable handle / non-profile op / non-finite vertex) it
     // short-circuits to Err(ProfileUnresolvable(reason)) before any Gmsh call —
     // deliberately NOT EmptyBoundary, which would misreport "no boundary could
     // be produced" as "a boundary was produced and its outer ring was empty".
@@ -2429,13 +2410,13 @@ mod tests {
         // Err(UnresolvableHandle) → Err(ProfileUnresolvable), before any Gmsh
         // call.
         let (ops, handles, _) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         });
         // The one varied field: a profile handle absent from `handles`.
         let kind = SweptKind::Extrude {
             axis: [0.0, 0.0, 1.0],
-            length: Value::length(FIXTURE_EXTRUDE_DISTANCE),
+            length: metres(FIXTURE_EXTRUDE_DISTANCE),
             span: ExtrudeSpan::OneSided,
             profile: GeometryHandleId(99),
         };
@@ -2481,8 +2462,8 @@ mod tests {
         // ProfileUnresolvable (the producer DID resolve and sample a profile),
         // EmptyBoundary/DegenerateBoundary, or GmshFailed.
         let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(0.02),
+            width: metres(0.04),
+            height: metres(0.02),
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2492,65 +2473,11 @@ mod tests {
         );
     }
 
-    // ── Amendment: non-finite profile extents are rejected ──────────────────
-    // `profile_rectangle` / `profile_circle` / `profile_ellipse`
-    // (geometry_ops.rs) apply no finiteness check and `Value::as_f64` returns
-    // Some(NaN) for a NaN Scalar, so a NaN extent CAN reach the sampler. It
-    // must not reach Gmsh: an all-NaN ring is invisible to `normalise_ccw`
-    // (NaN < 0.0 is false) AND to the consumer's degeneracy guard
-    // (NaN.abs() < DEGENERATE_RING_AREA_TOLERANCE is false), so it would otherwise
-    // validate and be meshed. The sampler is therefore the party that rejects it.
-
-    #[test]
-    fn swept_kind_to_profile_boundary_nan_rectangle_width_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(f64::NAN),
-            height: Value::length(0.02),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "a NaN rectangle width must be rejected by the sampler, not forwarded as an all-NaN ring"
-        );
-    }
-
-    #[test]
-    fn swept_kind_to_profile_boundary_infinite_rectangle_height_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(0.04),
-            height: Value::length(f64::INFINITY),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "an infinite rectangle height must be rejected by the sampler"
-        );
-    }
-
-    #[test]
-    fn swept_kind_to_profile_boundary_nan_circle_radius_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::CircleProfile {
-            radius: Value::length(f64::NAN),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "a NaN circle radius must be rejected by the sampler"
-        );
-    }
-
-    #[test]
-    fn swept_kind_to_profile_boundary_nan_ellipse_semi_minor_is_rejected() {
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::EllipseProfile {
-            semi_major: Value::length(0.05),
-            semi_minor: Value::length(f64::NAN),
-        });
-        assert_eq!(
-            swept_kind_to_profile_boundary(&kind, &ops, &handles).err(),
-            Some(ProfileResolveError::NonFiniteExtent),
-            "a NaN ellipse semi-minor axis must be rejected by the sampler"
-        );
-    }
+    // ── Amendment: a non-finite polygon vertex is rejected ──────────────────
+    // An all-NaN ring is invisible to `normalise_ccw` (NaN < 0.0 is false) AND
+    // to the consumer's degeneracy guard (NaN.abs() <
+    // DEGENERATE_RING_AREA_TOLERANCE is false), so it would otherwise validate
+    // and be meshed. The sampler is therefore the party that rejects it.
 
     #[test]
     fn swept_kind_to_profile_boundary_non_finite_polygon_point_is_rejected() {
@@ -2577,14 +2504,13 @@ mod tests {
     }
 
     #[test]
-    fn build_swept_2d_mesh_nan_rectangle_width_is_profile_unresolvable() {
+    fn build_swept_2d_mesh_nan_polygon_vertex_is_profile_unresolvable() {
         // End-to-end shape of the rejection: the sampler's NonFiniteExtent is
         // reported as Err(ProfileUnresolvable) — matching the existing
         // "unresolvable profile" rejection — and short-circuits before any Gmsh
         // call.
-        let (ops, handles, kind) = extrude_fixture(GeometryOp::RectangleProfile {
-            width: Value::length(f64::NAN),
-            height: Value::length(0.02),
+        let (ops, handles, kind) = extrude_fixture(GeometryOp::PolygonProfile {
+            points: vec![[0.0, 0.0], [f64::NAN, 0.0], [0.03, 0.05]],
         });
         let result = build_fixture_mesh(&kind, &ops, &handles);
         assert!(
@@ -2593,7 +2519,7 @@ mod tests {
                 Err(reify_solver_elastic::Mesh2dError::ProfileUnresolvable(reason))
                     if reason == &ProfileResolveError::NonFiniteExtent.to_string()
             ),
-            "a NaN profile extent must short-circuit to Err(ProfileUnresolvable) \
+            "a NaN polygon vertex must short-circuit to Err(ProfileUnresolvable) \
              carrying the NonFiniteExtent reason before Gmsh; got {result:?}"
         );
     }

@@ -694,7 +694,7 @@ mod tests {
             GeometryOp::Fillet {
                 target: GeometryHandleId(1),
                 edges: vec![],
-                radius: Value::Real(0.1),
+                radius: metres(0.1),
             },
             GeometryOp::Translate {
                 target: GeometryHandleId(1),

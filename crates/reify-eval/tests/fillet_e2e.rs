@@ -183,7 +183,7 @@ fn fillet_through_full_eval_pipeline() {
                 "Fillet target should be handle from op 0 ({:?}), got {:?}",
                 target_handle, target
             );
-            let radius_si = radius.as_f64().expect("radius should be a numeric value");
+            let radius_si = radius.metres();
             assert!(
                 (radius_si - 0.003).abs() < 1e-9,
                 "Fillet radius should be 0.003 m (3 mm SI), got {}",
@@ -228,7 +228,7 @@ fn fillet_modify_only_needs_radius_arg() {
                 "Fillet target should be handle from op 0 ({:?}), got {:?}",
                 target_handle, target
             );
-            let radius_si = radius.as_f64().expect("radius should be a numeric value");
+            let radius_si = radius.metres();
             assert!(
                 (radius_si - 0.003).abs() < 1e-9,
                 "Fillet radius should be 0.003 m (3 mm SI), got {}",

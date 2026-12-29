@@ -41,19 +41,20 @@ fn kernel_with_live_mesh() -> (
 
 #[test]
 fn execute_rejects_op_openvdb_does_not_run_naming_its_kind() {
-    use reify_ir::{GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, Value};
+    use reify_ir::{GeometryError, GeometryHandleId, GeometryKernel, GeometryOp};
     use reify_kernel_openvdb::OpenVdbKernel;
+    use reify_test_support::quantities::metres;
 
     let ops = [
         GeometryOp::Fillet {
             target: GeometryHandleId(1),
             edges: vec![GeometryHandleId(2)],
-            radius: Value::Real(0.1),
+            radius: metres(0.1),
         },
         GeometryOp::Chamfer {
             target: GeometryHandleId(1),
             edges: vec![GeometryHandleId(2)],
-            distance: Value::Real(0.1),
+            distance: metres(0.1),
         },
     ];
     for op in ops {

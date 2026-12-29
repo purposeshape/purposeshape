@@ -1254,7 +1254,7 @@
     }
 
     #[test]
-    fn compile_geometry_op_extrude_preserves_value_type() {
+    fn compile_geometry_op_extrude_stores_the_distance_in_si_metres() {
         let step_handles = vec![GeometryHandleId(10)];
         let values = ValueMap::new();
 
@@ -1278,24 +1278,10 @@
         match result {
             reify_ir::GeometryOp::Extrude { profile, distance } => {
                 assert_eq!(profile, GeometryHandleId(10));
-                // The distance must preserve Scalar type (not be converted to Value::Real)
-                match distance {
-                    reify_ir::Value::Scalar {
-                        si_value,
-                        dimension,
-                    } => {
-                        assert!((si_value - 0.05).abs() < 1e-12, "SI value should be 0.05m");
-                        assert_eq!(
-                            dimension,
-                            reify_core::DimensionVector::LENGTH,
-                            "dimension should be LENGTH"
-                        );
-                    }
-                    other => panic!(
-                        "expected Value::Scalar, got {:?} — Extrude distance must preserve SI unit info",
-                        other
-                    ),
-                }
+                assert!(
+                    (distance.metres() - 0.05).abs() < 1e-12,
+                    "SI value should be 0.05m"
+                );
             }
             other => panic!("expected GeometryOp::Extrude, got {:?}", other),
         }
@@ -1617,19 +1603,10 @@
         match result {
             reify_ir::GeometryOp::Extrude { profile, distance } => {
                 assert_eq!(profile, GeometryHandleId(77));
-                match distance {
-                    reify_ir::Value::Scalar {
-                        si_value,
-                        dimension,
-                    } => {
-                        assert!(
-                            (si_value - 0.03).abs() < 1e-12,
-                            "SI value should be 0.03m (30mm)"
-                        );
-                        assert_eq!(dimension, reify_core::DimensionVector::LENGTH);
-                    }
-                    other => panic!("expected Value::Scalar for distance, got {:?}", other),
-                }
+                assert!(
+                    (distance.metres() - 0.03).abs() < 1e-12,
+                    "SI value should be 0.03m (30mm)"
+                );
             }
             other => panic!("expected GeometryOp::Extrude, got {:?}", other),
         }
@@ -2905,7 +2882,7 @@
 
     /// Helper: read the field named `slot` out of a compiled profile
     /// `GeometryOp`.
-    fn beta_profile_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn beta_profile_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::RectangleProfile { width, .. }, "width") => Some(width),
@@ -2915,9 +2892,7 @@
             (G::EllipseProfile { semi_minor, .. }, "semi_minor") => Some(semi_minor),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no LENGTH slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the 5 profile LENGTH slots —
@@ -2931,8 +2906,7 @@
     /// `circle(10)` is a 10-metre-radius circle unless the chokepoint stops it.
     /// Extruded into a solid, that error is as expensive as any primitive's.
     ///
-    /// RED until step-12 routes `profile_rectangle` / `profile_circle` /
-    /// `profile_ellipse` through `required_length_value`.
+    /// The three `profile_*` fns read these slots through `required_lengths`.
     #[test]
     fn compile_geometry_op_profile_length_slots_follow_the_three_state_contract() {
         let values = ValueMap::new();
@@ -2955,13 +2929,9 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    beta_profile_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value"
+                    beta_profile_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored `Length` must carry the byte-identical SI value"
                 );
                 assert!(
                     diagnostics.is_empty(),
@@ -3063,7 +3033,7 @@
     }
 
     /// SCOPE BOUNDARY, INVERTED AT THE MERGE: `polygon`'s coordinate pairs are
-    /// gated — by task 5661's VARIADIC route, NOT by this leaf's raw-`Value`
+    /// gated — by task 5661's VARIADIC route, NOT by this leaf's named-arg
     /// one — and that rejection now carries THIS leaf's shared code.
     ///
     /// This assertion deliberately flipped. β authored it as negative space
@@ -3091,7 +3061,7 @@
     ///
     /// The NEGATIVE-SPACE half is kept, because the boundary β drew still
     /// holds — only its consequence changed. Polygon is gated by the ARITY-OPEN
-    /// variadic route, and must NOT be pulled into β's `required_length_value`
+    /// variadic route, and must NOT be pulled into β's `required_lengths`
     /// `ArgSpec` chokepoint, which reads args BY NAME. Two independent
     /// witness catches that over-broad edit: the message names the DISPLAY
     /// coordinate `x1`, which only the variadic renderer mints; the named-arg
@@ -3160,7 +3130,7 @@
             "NEGATIVE SPACE: polygon must stay on the VARIADIC route, whose \
              stride-2 renderer mints the DISPLAY name `x1`. The inert `c0` would \
              mean the arity-open vertex list had been pulled into β's \
-             `required_length_value` named-arg chokepoint: {:?}",
+             `required_lengths` named-arg chokepoint: {:?}",
             rej.message
         );
     }
@@ -3281,11 +3251,11 @@
         }
     }
 
-    /// Helper: read the field named `slot` out of a compiled modify
+    /// Helper: read the LENGTH field named `slot` out of a compiled modify
     /// `GeometryOp`. Keeps the slot table above the single source of truth for
     /// which names exist, instead of repeating a destructuring `let else` per
     /// kind.
-    fn gamma_modify_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn gamma_modify_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::Fillet { radius, .. }, "radius") => Some(radius),
@@ -3299,12 +3269,9 @@
             (G::ZoneSlab { width, .. }, "width") => Some(width),
             (G::OffsetSolid { distance, .. }, "distance") => Some(distance),
             (G::OffsetCurve { distance, .. }, "distance") => Some(distance),
-            (G::Draft { angle, .. }, "angle") => Some(angle),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no LENGTH slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the modify LENGTH slots of NINE
@@ -3319,10 +3286,9 @@
     /// other args stay valid), so a gate applied to only some slots of a kind —
     /// say `chamfer_asymmetric`'s `d1` but not its `d2` — cannot pass.
     ///
-    /// RED until step-5 routes the seven `modify_*` fns other than
-    /// `modify_fillet` (step-2's) through `required_length_value`: before that
-    /// each bare value is stored in the `GeometryOp` field unchallenged and
-    /// read as SI METRES downstream, so `shell(solid, 2)` is a 2-METRE wall.
+    /// The `modify_*` fns read these slots through `required_length_arg` and
+    /// `required_lengths`. A bare value read as SI METRES instead would make
+    /// `shell(solid, 2)` a 2-METRE wall.
     #[test]
     fn compile_geometry_op_modify_magnitude_slots_follow_the_three_state_contract() {
         let values = ValueMap::new();
@@ -3351,14 +3317,10 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    gamma_modify_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value (the gate must not rescale or \
-                     re-wrap)"
+                    gamma_modify_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored field must hold the argument's own SI \
+                     value (the gate must not rescale)"
                 );
                 assert!(
                     diagnostics.is_empty(),
@@ -3472,12 +3434,10 @@
     ///
     /// The COUNT is the load-bearing half, exactly as in
     /// `assert_every_bare_position_reported`'s `reported == gated.len()` idiom:
-    /// a names-only check stays green if the group read is split back into
-    /// `?`-chained `required_length_value` calls, because the first call's `?`
+    /// a names-only check stays green if the single
+    /// `required_lengths(["d1","d2"], …)` group read is split back into
+    /// `?`-chained `required_length_arg` calls, because the first call's `?`
     /// returns before the second is ever attempted. Only `== 2` catches that.
-    ///
-    /// RED until step-5 reads both through ONE
-    /// `required_length_values(["d1","d2"], …)` call.
     #[test]
     fn compile_geometry_op_chamfer_asymmetric_reports_both_bare_distances_in_one_build() {
         let values = ValueMap::new();
@@ -3539,7 +3499,7 @@
 
     /// ALL-FAILURES-AT-ONCE for `thicken_asymmetric`: a bare `above` + `below`
     /// must report BOTH slots in ONE build, so `modify_thicken_asymmetric`'s
-    /// single `required_length_values(["above","below"], …)` group read cannot
+    /// single `required_lengths(["above","below"], …)` group read cannot
     /// be split back into `?`-chained single-slot reads (which would report
     /// only the first). The count is the load-bearing half, as in the
     /// `chamfer_asymmetric` test above.
@@ -3598,24 +3558,11 @@
         }
     }
 
-    /// `draft`'s `angle` is GATED, and is stored re-wrapped as an ANGLE
-    /// `Scalar`.
+    /// `draft`'s `angle` is GATED: a bare number drops the op, and a
+    /// dimensioned one is stored as the `Angle` of the same SI radians.
     ///
-    /// INVERTED by PRD 3 leaf δ (task 5780). This was a NEGATIVE SCOPE LOCK
-    /// asserting the exact opposite — that a bare `Real` angle must still
-    /// compile `Ok` and be stored as the bare `Real` it was written as, on the
-    /// grounds that "re-wrapping it as an ANGLE `Scalar` would be just as wrong
-    /// as rejecting it". That was correct while `draft.angle` belonged to
-    /// another PRD and gating it here would have shipped half a surface with
-    /// none of its migration. δ IS that PRD's leaf for this slot, so both
-    /// halves of the old claim are now false, and flipping them IS the fix.
-    ///
-    /// Preserved deliberately: the STORED-representation assertion. It was the
-    /// sharper half of the old lock and it is the sharper half of the new one —
-    /// it just points the other way. A migrator working uniformly down the
-    /// bucket-2 table would have retyped this fixture's `literal_f64(0.1)` to
-    /// `literal_angle(0.1)`, which would have left the test green while
-    /// silently deleting δ's own boundary assertion.
+    /// The bare half's `literal_f64(0.1)` is the boundary assertion: retyping
+    /// it to `literal_angle(0.1)` would leave the test green while deleting it.
     ///
     /// `draft` is the only modify kind with an angle slot, and it sits in
     /// [`GAMMA_MODIFY_SLOTS`] with `is_length = false`. That datum still says
@@ -3654,8 +3601,8 @@
             "exactly one angle rejection; got: {diagnostics:?}"
         );
 
-        // (b) DIMENSIONED — compiles, and the stored Value is an ANGLE Scalar
-        // carrying the same SI radians. The gate classifies; it never converts.
+        // (b) DIMENSIONED — compiles, and the stored Angle carries the same SI
+        // radians. The gate classifies; it never converts.
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let compiled = compile_geometry_op(
             &CompiledGeometryOp::Modify {
@@ -3675,14 +3622,13 @@
         )
         .expect("a dimensioned draft angle must compile");
 
+        let reify_ir::GeometryOp::Draft { angle, .. } = compiled else {
+            panic!("expected a Draft op, got {compiled:?}")
+        };
         assert_eq!(
-            gamma_modify_stored_slot(&compiled, "angle"),
-            reify_ir::Value::Scalar {
-                si_value: 0.1,
-                dimension: reify_core::DimensionVector::ANGLE,
-            },
-            "the draft angle must be stored as a re-wrapped ANGLE Scalar — the \
-             R7 raw-Value route keeps the kernel's read shape unchanged"
+            angle.radians(),
+            0.1,
+            "the draft angle must be stored in the argument's own SI radians"
         );
         assert!(
             diagnostics.is_empty(),
@@ -3690,8 +3636,7 @@
         );
     }
 
-    /// δ — `draft.angle` is the R7 raw-`Value` passthrough, and it rejects
-    /// a bare angle at BOTH arities.
+    /// δ — `draft.angle` rejects a bare angle at BOTH arities.
     ///
     /// BOTH ARITIES, which is the point: PRD §11 Q4 asked δ to gate "both
     /// modify_draft arms". The single `angle` binding sits above the
@@ -3882,10 +3827,10 @@
         }
     }
 
-    /// Helper: read the field named `slot` out of a compiled sweep
+    /// Helper: read the LENGTH field named `slot` out of a compiled sweep
     /// `GeometryOp`, keeping [`GAMMA_SWEEP_SLOTS`] the single source of truth
     /// for which names exist.
-    fn gamma_sweep_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Value {
+    fn gamma_sweep_stored_slot(op: &reify_ir::GeometryOp, slot: &str) -> reify_ir::Length {
         use reify_ir::GeometryOp as G;
         let found = match (op, slot) {
             (G::Extrude { distance, .. }, "distance") => Some(distance),
@@ -3893,9 +3838,7 @@
             (G::Pipe { radius, .. }, "radius") => Some(radius),
             _ => None,
         };
-        found
-            .unwrap_or_else(|| panic!("no slot '{slot}' on {op:?}"))
-            .clone()
+        *found.unwrap_or_else(|| panic!("no LENGTH slot '{slot}' on {op:?}"))
     }
 
     /// Contract C1's THREE-STATE mapping at the THREE sweep LENGTH slots —
@@ -3917,8 +3860,8 @@
     /// is a units mistake exactly like `extrude(profile, 20)`; being degenerate
     /// as well does not earn it an exemption.
     ///
-    /// RED until step-7 routes `sweep_extrude`, `sweep_extrude_symmetric` and
-    /// `sweep_pipe` through `required_length_value`.
+    /// `sweep_extrude`, `sweep_extrude_symmetric` and `sweep_pipe` read these
+    /// slots through `required_length_arg`.
     #[test]
     fn compile_geometry_op_sweep_magnitude_slots_follow_the_three_state_contract() {
         let values = ValueMap::new();
@@ -3950,14 +3893,10 @@
                 let op = result
                     .unwrap_or_else(|e| panic!("{at}: a LENGTH Scalar must be accepted, got: {e}"));
                 assert_eq!(
-                    gamma_sweep_stored_slot(&op, slot),
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
-                    "{at}: the stored field must stay a LENGTH Scalar with a \
-                     byte-identical SI value (the gate must not rescale or \
-                     re-wrap)"
+                    gamma_sweep_stored_slot(&op, slot).metres(),
+                    0.02,
+                    "{at}: the stored field must hold the argument's own SI \
+                     value (the gate must not rescale)"
                 );
                 assert!(
                     diagnostics.is_empty(),
@@ -6225,14 +6164,14 @@
                     edges
                 );
                 assert_eq!(
-                    d1.as_f64(),
-                    Some(0.001),
+                    d1.metres(),
+                    0.001,
                     "d1 setback must thread through, got {:?}",
                     d1
                 );
                 assert_eq!(
-                    d2.as_f64(),
-                    Some(0.002),
+                    d2.metres(),
+                    0.002,
                     "d2 setback must thread through (distinct from d1), got {:?}",
                     d2
                 );
@@ -26343,10 +26282,8 @@
         );
     }
 
-    /// POSITIVE control — a well-formed rectangle is untouched, and its
-    /// dimensions reach the IR as LENGTH `Scalar`s, byte-identical to what an
-    /// ungated (`required_length_values`) slot would store. Gating for SIGN must
-    /// not move the golden characterization snapshots.
+    /// POSITIVE control — a well-formed rectangle is untouched: gating for SIGN
+    /// stores the argument's own SI values.
     #[test]
     fn compile_geometry_op_rectangle_profile_positive_dimensions_unchanged() {
         let (result, diagnostics) = compile_profile_op(
@@ -26358,20 +26295,7 @@
         );
         match result {
             Ok(reify_ir::GeometryOp::RectangleProfile { width, height }) => {
-                assert_eq!(
-                    width,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
-                assert_eq!(
-                    height,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.03,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
+                assert_eq!((width.metres(), height.metres()), (0.02, 0.03));
             }
             other => panic!("expected Ok(RectangleProfile), got: {:?}", other),
         }
@@ -26406,8 +26330,7 @@
         assert_exactly_one_warning(&diagnostics, &["circle", "radius=0"]);
     }
 
-    /// POSITIVE control — an accepted radius reaches the IR as a LENGTH
-    /// `Scalar`, unflattened.
+    /// POSITIVE control — an accepted radius reaches the IR unchanged.
     #[test]
     fn compile_geometry_op_circle_profile_positive_length_radius_unchanged() {
         let (result, diagnostics) = compile_profile_op(
@@ -26417,11 +26340,8 @@
         match result {
             Ok(reify_ir::GeometryOp::CircleProfile { radius }) => {
                 assert_eq!(
-                    radius,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.01,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    },
+                    radius.metres(),
+                    0.01,
                     "a dimensioned radius must reach the IR untouched"
                 );
             }
@@ -26515,20 +26435,7 @@
                 semi_major,
                 semi_minor,
             }) => {
-                assert_eq!(
-                    semi_major,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.02,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
-                assert_eq!(
-                    semi_minor,
-                    reify_ir::Value::Scalar {
-                        si_value: 0.01,
-                        dimension: reify_core::DimensionVector::LENGTH,
-                    }
-                );
+                assert_eq!((semi_major.metres(), semi_minor.metres()), (0.02, 0.01));
             }
             other => panic!("expected Ok(EllipseProfile), got: {:?}", other),
         }

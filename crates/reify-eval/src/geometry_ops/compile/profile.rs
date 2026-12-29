@@ -3,21 +3,22 @@
 //! `ProfileKind` dispatches to.
 
 use reify_core::Diagnostic;
+use reify_ir::Length;
 use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
 
 use crate::op_env::OpEnv;
 use crate::geometry_ops::args::named::{
-    CoordName, accept_variadic_length_args, eval_all_args_to_values, required_length_args,
+    CoordName, accept_variadic_length_args, eval_all_args_to_values, required_lengths,
 };
 
 /// Read a GROUP of PROFILE DIMENSION slots — a rectangle's `width`/`height`, a
 /// circle's `radius`, an ellipse's `semi_major`/`semi_minor` — and require each
 /// to be POSITIVE.
 ///
-/// This is `required_length_values` with one extra judgement layered on top,
-/// and the division of labour between the two is the whole design:
+/// This is [`required_lengths`] with one extra judgement layered on top, and
+/// the division of labour between the two is the whole design:
 ///
-/// * [`required_length_args`], which this delegates to, already settles that
+/// * [`required_lengths`], which this delegates to, already settles that
 ///   every slot is a FINITE LENGTH — Contract C1's three-state mapping (task
 ///   5743 routed the profile slots through it). A bare `Real`/`Int` or a
 ///   wrong-dimension `Scalar` is an `Error` carrying
@@ -45,9 +46,8 @@ use crate::geometry_ops::args::named::{
 ///
 /// # `PROFILE` is in the name because it is in the MESSAGE
 ///
-/// Unlike its family-agnostic [`required_length_args`] /
-/// `required_length_values` siblings, this helper hardcodes the noun
-/// `profile` in its diagnostic ("… profile dropped: …", "profile dimensions
+/// Unlike the family-agnostic [`required_lengths`], this helper hardcodes the
+/// noun `profile` in its diagnostic ("… profile dropped: …", "profile dimensions
 /// must be > 0"). The same defect class exists for PRIMITIVE dimensions
 /// (`box`/`cylinder`/`sphere` — all likewise LENGTH-gated but sign-open), and
 /// reusing this verbatim there would emit "box profile dropped: …", a wrong
@@ -58,7 +58,7 @@ use crate::geometry_ops::args::named::{
 ///
 /// # The FIRST bad dimension short-circuits
 ///
-/// [`required_length_args`] deliberately reads its whole group before
+/// [`required_lengths`] deliberately reads its whole group before
 /// returning, so a wholly bare gesture is diagnosed in one build. The SIGN loop
 /// deliberately does not: it returns on the first failure, giving exactly one
 /// `Warning` here plus one `Error` at the caller, per the anti-cascade contract
@@ -67,28 +67,24 @@ use crate::geometry_ops::args::named::{
 /// dimensionlessness is a property of how the author wrote the whole gesture,
 /// whereas a sign error is per-slot.
 ///
-/// # An accepted dimension is stored exactly as an ungated one would be
-///
-/// The `Ok` arm hands back `si.map(reify_ir::Value::length)` — byte-identical
-/// to what `required_length_values` stores — so gating a profile for SIGN
-/// changes nothing about the IR representation of an accepted dimension, and
-/// the golden characterization snapshots are untouched.
+/// The sign check only reads: an accepted dimension comes back as the
+/// [`Length`] the gate minted.
 fn required_positive_profile_dimensions<const N: usize>(
     names: [&str; N],
     kind_label: impl std::fmt::Display + Copy,
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<[reify_ir::Value; N], String> {
-    let si = required_length_args(
+) -> Result<[Length; N], String> {
+    let dimensions = required_lengths(
         names,
         kind_label,
         args,
         env,
         diagnostics,
     )?;
-    for (value, name) in si.iter().zip(names) {
-        if *value <= 0.0 {
+    for (value, name) in dimensions.map(Length::metres).into_iter().zip(names) {
+        if value <= 0.0 {
             diagnostics.push(Diagnostic::warning(format!(
                 "{} profile dropped: {}={} is not positive (profile dimensions must be > 0)",
                 kind_label, name, value
@@ -96,7 +92,7 @@ fn required_positive_profile_dimensions<const N: usize>(
             return Err(format!("non-positive {} dimension '{}'", kind_label, name));
         }
     }
-    Ok(si.map(reify_ir::Value::length))
+    Ok(dimensions)
 }
 
 fn profile_rectangle(
@@ -123,7 +119,7 @@ fn profile_circle(
 ) -> Result<reify_ir::GeometryOp, String> {
     // One gated slot, so the group form is called at `N == 1` — nothing to
     // short-circuit past, exactly as in `prim_sphere`. It is the GROUP form
-    // rather than `required_length_value` because the positive-dimension
+    // rather than `required_length_arg` because the positive-dimension
     // judgement lives there.
     let [radius] = required_positive_profile_dimensions(
         ["radius"],

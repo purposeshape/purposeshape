@@ -68,7 +68,7 @@ fn make_circle_profile(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId
 fn make_circle_face(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::CircleProfile {
-            radius: Value::Real(radius),
+            radius: metres(radius),
         })
         .expect("CircleProfile should build")
         .id

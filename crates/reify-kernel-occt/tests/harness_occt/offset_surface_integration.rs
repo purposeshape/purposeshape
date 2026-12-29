@@ -8,6 +8,7 @@
 
 use reify_ir::{BRepKind, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::quantities::metres;
 
 /// Parse the JSON-encoded bounding box string returned by
 /// `GeometryQuery::BoundingBox` into (zmin, zmax).
@@ -32,15 +33,15 @@ fn offset_surface_preserves_area_and_lands_at_positive_z() {
     let mut kernel = OcctKernel::new();
     let rect_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         })
         .expect("RectangleProfile execute should succeed");
 
     let off_h = kernel
         .execute(&GeometryOp::OffsetSurface {
             target: rect_h.id,
-            distance: Value::Real(0.002),
+            distance: metres(0.002),
         })
         .expect("OffsetSurface execute should succeed");
     assert_eq!(
@@ -87,14 +88,14 @@ fn offset_surface_zero_distance_returns_err() {
     let mut kernel = OcctKernel::new();
     let rect_h = kernel
         .execute(&GeometryOp::RectangleProfile {
-            width: Value::Real(0.020),
-            height: Value::Real(0.010),
+            width: metres(0.020),
+            height: metres(0.010),
         })
         .expect("RectangleProfile execute should succeed");
 
     let result = kernel.execute(&GeometryOp::OffsetSurface {
         target: rect_h.id,
-        distance: Value::Real(0.0),
+        distance: metres(0.0),
     });
     assert!(
         result.is_err(),

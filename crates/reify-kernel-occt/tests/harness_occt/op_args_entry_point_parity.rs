@@ -3,18 +3,18 @@
 //! `OcctKernel::execute_with_history` and the family's typed `*_with_history`
 //! primitive. Valid ones draw equal records from both of `OcctKernelHandle`'s
 //! kernel-thread routes: its typed wrappers, which carry the bare `f64` they
-//! were given, and `execute_with_history`, which decodes the op's `Value`
-//! fields. The contract is equality across entry points, not any particular
-//! wording or record content.
+//! were given, and `execute_with_history`, which reads the op's typed fields.
+//! The contract is equality across entry points, not any particular wording or
+//! record content.
 //!
 //! Validation precedes any handle lookup on every path, so unissued handles
 //! stand in for real geometry in the rejection cases.
 
 use reify_ir::{
     AttributeHistory, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery,
-    Value,
 };
 use reify_kernel_occt::{OcctKernel, OcctKernelHandle};
+use reify_test_support::quantities::metres;
 
 const PROFILE: GeometryHandleId = GeometryHandleId(3);
 const TARGET: GeometryHandleId = GeometryHandleId(5);
@@ -35,16 +35,14 @@ fn message(case: &str, entry: &str, result: Result<GeometryHandle, GeometryError
 fn cases() -> Vec<(String, GeometryOp, Primitive)> {
     let mut cases: Vec<(String, GeometryOp, Primitive)> = Vec::new();
 
-    for distance in [f64::NAN, f64::INFINITY, 0.0] {
-        cases.push((
-            format!("extrude distance {distance}"),
-            GeometryOp::Extrude {
-                profile: PROFILE,
-                distance: Value::length(distance),
-            },
-            Box::new(move |k| k.extrude_with_history(PROFILE, distance).map(|r| r.0)),
-        ));
-    }
+    cases.push((
+        "extrude distance 0".into(),
+        GeometryOp::Extrude {
+            profile: PROFILE,
+            distance: metres(0.0),
+        },
+        Box::new(|k| k.extrude_with_history(PROFILE, 0.0).map(|r| r.0)),
+    ));
 
     let unit_y = [0.0, 1.0, 0.0];
     let quarter = std::f64::consts::FRAC_PI_2;
@@ -84,52 +82,51 @@ fn cases() -> Vec<(String, GeometryOp, Primitive)> {
         ));
     }
 
-    for size in [-MM, f64::NAN] {
-        cases.push((
-            format!("fillet radius {size}, all edges"),
-            GeometryOp::Fillet {
-                target: TARGET,
-                edges: vec![],
-                radius: Value::length(size),
-            },
-            Box::new(move |k| k.fillet_with_history(TARGET, size).map(|r| r.0)),
-        ));
-        cases.push((
-            format!("fillet radius {size}, curated edges"),
-            GeometryOp::Fillet {
-                target: TARGET,
-                edges: vec![EDGE],
-                radius: Value::length(size),
-            },
-            Box::new(move |k| {
-                k.fillet_edges_with_history(TARGET, size, &[EDGE])
-                    .map(|r| r.0)
-            }),
-        ));
-        cases.push((
-            format!("chamfer distance {size}, all edges"),
-            GeometryOp::Chamfer {
-                target: TARGET,
-                edges: vec![],
-                distance: Value::length(size),
-            },
-            Box::new(move |k| k.chamfer_with_history(TARGET, size).map(|r| r.0)),
-        ));
-        cases.push((
-            format!("chamfer distance {size}, curated edges"),
-            GeometryOp::Chamfer {
-                target: TARGET,
-                edges: vec![EDGE],
-                distance: Value::length(size),
-            },
-            Box::new(move |k| {
-                k.chamfer_edges_with_history(TARGET, size, &[EDGE])
-                    .map(|r| r.0)
-            }),
-        ));
-    }
+    let size = -MM;
+    cases.push((
+        format!("fillet radius {size}, all edges"),
+        GeometryOp::Fillet {
+            target: TARGET,
+            edges: vec![],
+            radius: metres(size),
+        },
+        Box::new(move |k| k.fillet_with_history(TARGET, size).map(|r| r.0)),
+    ));
+    cases.push((
+        format!("fillet radius {size}, curated edges"),
+        GeometryOp::Fillet {
+            target: TARGET,
+            edges: vec![EDGE],
+            radius: metres(size),
+        },
+        Box::new(move |k| {
+            k.fillet_edges_with_history(TARGET, size, &[EDGE])
+                .map(|r| r.0)
+        }),
+    ));
+    cases.push((
+        format!("chamfer distance {size}, all edges"),
+        GeometryOp::Chamfer {
+            target: TARGET,
+            edges: vec![],
+            distance: metres(size),
+        },
+        Box::new(move |k| k.chamfer_with_history(TARGET, size).map(|r| r.0)),
+    ));
+    cases.push((
+        format!("chamfer distance {size}, curated edges"),
+        GeometryOp::Chamfer {
+            target: TARGET,
+            edges: vec![EDGE],
+            distance: metres(size),
+        },
+        Box::new(move |k| {
+            k.chamfer_edges_with_history(TARGET, size, &[EDGE])
+                .map(|r| r.0)
+        }),
+    ));
 
-    for (d1, d2) in [(-MM, MM), (MM, f64::NAN)] {
+    for (d1, d2) in [(-MM, MM), (MM, -MM)] {
         for edges in [vec![], vec![EDGE]] {
             let mode = if edges.is_empty() { "all" } else { "curated" };
             let typed_edges = edges.clone();
@@ -138,8 +135,8 @@ fn cases() -> Vec<(String, GeometryOp, Primitive)> {
                 GeometryOp::ChamferAsymmetric {
                     target: TARGET,
                     edges,
-                    d1: Value::length(d1),
-                    d2: Value::length(d2),
+                    d1: metres(d1),
+                    d2: metres(d2),
                 },
                 Box::new(move |k| {
                     k.chamfer_asymmetric_edges_with_history(TARGET, d1, d2, &typed_edges)
@@ -198,8 +195,8 @@ fn handle_typed_wrappers_and_execute_with_history_build_the_same_result() {
         other => panic!("{case}: volume of {id:?} gave {other:?}"),
     };
     let square = || GeometryOp::RectangleProfile {
-        width: Value::length(10.0 * MM),
-        height: Value::length(10.0 * MM),
+        width: metres(10.0 * MM),
+        height: metres(10.0 * MM),
     };
     let profile = build(square());
     let path = build(GeometryOp::LineSegment {
@@ -235,7 +232,7 @@ fn handle_typed_wrappers_and_execute_with_history_build_the_same_result() {
             AttributeHistory::Extrude(extrude_records),
             GeometryOp::Extrude {
                 profile,
-                distance: Value::length(distance),
+                distance: metres(distance),
             },
         ),
         (

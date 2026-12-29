@@ -13,9 +13,10 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryKernel,
-    GeometryOp, GeometryQuery, MeshIngest, QueryCapability, QueryError, Value,
+    GeometryOp, GeometryQuery, MeshIngest, QueryCapability, QueryError,
 };
 use reify_kernel_manifold::ManifoldKernel;
+use reify_test_support::quantities::metres;
 
 fn kernel_with_live_cube() -> (ManifoldKernel, GeometryHandleId) {
     let mut kernel = ManifoldKernel::new();
@@ -45,12 +46,12 @@ fn execute_rejects_edge_selecting_op_naming_its_kind() {
         GeometryOp::Fillet {
             target: GeometryHandleId(1),
             edges: vec![GeometryHandleId(2)],
-            radius: Value::Real(0.1),
+            radius: metres(0.1),
         },
         GeometryOp::Chamfer {
             target: GeometryHandleId(1),
             edges: vec![GeometryHandleId(2)],
-            distance: Value::Real(0.1),
+            distance: metres(0.1),
         },
     ];
     for op in ops {

@@ -4,7 +4,7 @@ use reify_ir::{BRepKind, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQ
 use reify_test_support::assert_value_approx;
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::values::{meters, mm3, point3};
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 #[test]
 fn mock_geometry_kernel_tracks_ops() {
@@ -528,7 +528,7 @@ fn mock_execute_extrude_records_op() {
     let handle = kernel
         .execute(&GeometryOp::Extrude {
             profile: profile.id,
-            distance: Value::length(0.05),
+            distance: metres(0.05),
         })
         .unwrap();
 
@@ -536,7 +536,7 @@ fn mock_execute_extrude_records_op() {
     match &kernel.operations()[1].op {
         GeometryOp::Extrude { profile, distance } => {
             assert_eq!(*profile, GeometryHandleId(1));
-            assert_eq!(*distance, Value::length(0.05));
+            assert_eq!(*distance, metres(0.05));
         }
         other => panic!("expected Extrude, got {:?}", other),
     }
@@ -667,7 +667,7 @@ fn mock_execute_draft_records_op() {
         .execute(&GeometryOp::Draft {
             target: target.id,
             faces: vec![],
-            angle: Value::angle(0.05),
+            angle: radians(0.05),
             plane_origin: [0.0, 0.0, -0.025],
             plane_normal: [0.0, 0.0, 1.0],
         })
@@ -684,15 +684,7 @@ fn mock_execute_draft_records_op() {
         } => {
             assert_eq!(*target, GeometryHandleId(1));
             assert!(faces.is_empty(), "expected empty faces for back-compat draft");
-            assert_eq!(
-                *angle,
-                Value::angle(0.05),
-                "Draft fixtures are retyped to ANGLE ahead of δ's (5780) draft \
-                 gate — task 5777. Production's draft path is still an ungated \
-                 raw-Value passthrough (`let angle = eval_arg(\"angle\")?` in \
-                 reify-eval's modify_draft), so for a bare .ri literal it still \
-                 emits Value::Real today"
-            );
+            assert_eq!(*angle, radians(0.05));
             assert_eq!(*plane_origin, [0.0, 0.0, -0.025]);
             assert_eq!(*plane_normal, [0.0, 0.0, 1.0]);
         }
@@ -712,7 +704,7 @@ fn mock_execute_thicken_records_op() {
     let handle = kernel
         .execute(&GeometryOp::Thicken {
             target: target.id,
-            offset: Value::length(0.002),
+            offset: metres(0.002),
         })
         .unwrap();
 
@@ -720,7 +712,7 @@ fn mock_execute_thicken_records_op() {
     match &kernel.operations()[1].op {
         GeometryOp::Thicken { target, offset } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*offset, Value::length(0.002));
+            assert_eq!(*offset, metres(0.002));
         }
         other => panic!("expected Thicken, got {:?}", other),
     }
@@ -740,7 +732,7 @@ fn mock_execute_shell_records_op() {
     let handle = kernel
         .execute(&GeometryOp::Shell {
             target: target.id,
-            thickness: Value::length(0.003),
+            thickness: metres(0.003),
             faces_to_remove: vec![0, 3],
             open_face_handles: vec![],
         })
@@ -755,7 +747,7 @@ fn mock_execute_shell_records_op() {
             open_face_handles: _,
         } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*thickness, Value::length(0.003));
+            assert_eq!(*thickness, metres(0.003));
             assert_eq!(*faces_to_remove, vec![0, 3]);
         }
         other => panic!("expected Shell, got {:?}", other),
@@ -974,7 +966,7 @@ fn mock_execute_fillet_records_op() {
         .execute(&GeometryOp::Fillet {
             target: target.id,
             edges: vec![],
-            radius: Value::length(0.005),
+            radius: metres(0.005),
         })
         .unwrap();
 
@@ -982,7 +974,7 @@ fn mock_execute_fillet_records_op() {
     match &kernel.operations()[1].op {
         GeometryOp::Fillet { target, radius, .. } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*radius, Value::length(0.005));
+            assert_eq!(*radius, metres(0.005));
         }
         other => panic!("expected Fillet, got {:?}", other),
     }
@@ -1003,7 +995,7 @@ fn mock_execute_chamfer_records_op() {
         .execute(&GeometryOp::Chamfer {
             target: target.id,
             edges: vec![],
-            distance: Value::length(0.003),
+            distance: metres(0.003),
         })
         .unwrap();
 
@@ -1013,7 +1005,7 @@ fn mock_execute_chamfer_records_op() {
             target, distance, ..
         } => {
             assert_eq!(*target, GeometryHandleId(1));
-            assert_eq!(*distance, Value::length(0.003));
+            assert_eq!(*distance, metres(0.003));
         }
         other => panic!("expected Chamfer, got {:?}", other),
     }

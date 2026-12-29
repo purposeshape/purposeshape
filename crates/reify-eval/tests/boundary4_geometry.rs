@@ -138,7 +138,6 @@ mod occt_tests {
         ExportFormat, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value,
     };
     use reify_kernel_occt::OcctKernel;
-    use reify_test_support::*;
     use reify_test_support::quantities::millimetres;
     #[test]
     fn create_box_export_step() {
@@ -258,7 +257,7 @@ mod occt_tests {
             .execute(&GeometryOp::Fillet {
                 target: handle.id,
                 edges: vec![],
-                radius: mm(2.0),
+                radius: millimetres(2.0),
             })
             .unwrap();
 
@@ -291,7 +290,7 @@ mod occt_tests {
             .execute(&GeometryOp::Chamfer {
                 target: handle.id,
                 edges: vec![],
-                distance: mm(2.0),
+                distance: millimetres(2.0),
             })
             .unwrap();
 

@@ -213,6 +213,11 @@ leaves — warn off both, not just δ:**
 
 Every Draft *fixture* is migrated; what is left is two controls.
 
+> **2026-12-27 (#8981): both `Draft` controls are gone.** `Draft.angle` is typed
+> `Angle`, so a bare `Value::Real` draft can no longer be built. The first
+> control was deleted, and the second keeps only its `CircularPattern` arm.
+> The counts above stay as measured at their stamp.
+
 ### 1.3 The closure form the literal grep misses
 
 `crates/reify-eval/src/engine_build/tests.rs` has a local
