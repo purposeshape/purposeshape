@@ -7,11 +7,13 @@
 # REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1, which would take the only
 # gate-resident proof of the split out of the gate, and nothing here reads
 # host load.
-# Infrastructure test for task 12926 (skip-unchanged-tests α1): the naming
-# and build scripts a Rust test pass runs (scripts/name-test-programs.py,
-# scripts/build-test-programs.py), against a real cargo and nextest over a
+# Infrastructure test for tasks 12926 and 12928 (skip-unchanged-tests α1,
+# β1): the naming, build and describe scripts a Rust test pass runs
+# (scripts/name-test-programs.py, scripts/build-test-programs.py,
+# scripts/describe-test-programs.py), against a real cargo and nextest over a
 # fixture workspace: the split lists exactly what one default listing lists,
-# and every failure leaves no binaries metadata behind.
+# every failure leaves no binaries metadata behind, and the describe script's
+# begin and open documents carry each program's facts, path, tests and inputs.
 #
 # This wrapper is the member run_all.sh actually discovers (it globs
 # `test_*.sh` only); the assertions live in the sibling .py.

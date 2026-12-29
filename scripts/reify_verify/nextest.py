@@ -1,8 +1,9 @@
 """nextest — the one nextest-pass emitter and the config file every pass names (PRD D1, §12).
 
-emit_steps builds every test pass, the gui-feature pass included, as four
-steps (task 12926): naming its programs, building them, listing their tests
-and running them. What varies per pass is its PassSpec, and what the role sets
+emit_steps builds every test pass, the gui-feature pass included, as six
+steps: naming its programs, describing them (begin), building them, listing
+their tests, describing what was built (open) and running them (task 12926;
+the two describe steps task 12928). What varies per pass is its PassSpec, and what the role sets
 for all of them is the TestRunner. A spec's PassKind and profile say which
 pass it is (PASS_PHASES): its name, which fixes the files its steps share
 (programs.PassFiles), the ledger phases of its build, listing and run, and
@@ -29,9 +30,12 @@ from reify_verify.phase import Phase
 from reify_verify.plan import (
     BUILD_PROGRAMS,
     CONFIRM_RECORDER,
+    DESCRIBE_PROGRAMS,
     NAME_PROGRAMS,
     ConfirmRecorded,
     CountedBy,
+    DescribeBegin,
+    DescribeOpen,
     Guarded,
     NameTestPrograms,
     NextestBuild,
@@ -312,16 +316,25 @@ class TestRunner:
 
 
 def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
-    """The pass `spec` describes, run as `runner` runs every pass: its naming, build, listing and run.
+    """The pass `spec` describes, run as `runner` runs every pass: its naming, describe begin, build, listing,
+    describe open and run.
 
     - Naming (TOOL, bookkeeping) writes the pass's programs and the
       workspace's programs it leaves out; it defers nothing, since every step
       after it reads what it wrote.
+    - Describe begin (TOOL, bookkeeping) writes the pass's A8.4 begin
+      document from the naming's programs: their names, the pass's selection
+      (the run's heavy term and --run-ignored, never a package() term or a
+      retry id), facts and launch.
     - The build (CARGO, the pass's build phase) builds exactly those programs
       under build_wall and writes the binaries and cargo metadata the listing
       and run read; no run-only flag reaches it.
     - The listing (CARGO, the pass's list phase) lists the tests the run's
       filter selects, under list_wall, into the pass's tests.json.
+    - Describe open (TOOL, bookkeeping) writes the pass's open document from
+      the begin document, the build's two files and the listing.
+    - Neither describe step defers its failure, and their script exits 0
+      whenever it cannot describe, writing no document.
     - The run (CARGO, the pass's run phase) runs them under wall, counted
       from its JUnit report. A recording runner wraps a recording kind's run,
       and only its run, in the confirm recorder.
@@ -331,7 +344,8 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
     run without the semaphore slot's descriptor, and on a runner that does not
     fail fast each defers its failure. A pass names the runner's config, so a
     runner holding none is refused. A guarded pass's cargo steps run behind
-    its guard, and its naming behind the guard's manifest alone.
+    its guard, and its naming and describe steps behind the guard's manifest
+    alone.
     """
     _refuse_configless("emit_steps", spec, runner)
     phases = PASS_PHASES[(spec.kind, spec.profile)]
@@ -349,6 +363,10 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
     )
     config = runner.config.path
     naming = NameTestPrograms(files, spec.selector, release, spec.features)
+    begin = DescribeBegin(
+        files, spec.selector, release, spec.features, spec.heavy, runner.heavy_filter, spec.run_ignored, config
+    )
+    opened = DescribeOpen(files)
     build = NextestBuild(files, spec.selector, release, spec.features, spec.build_wall, runner.prio, config)
     listing = NextestList(files, flags, spec.list_wall, runner.prio, config)
     run = NextestRun(files, flags, spec.wall, runner.prio, config)
@@ -362,8 +380,10 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
     if guard is None:
         return (
             Step(StepKind.TOOL, Phase.BOOKKEEPING, naming, NAME_PROGRAMS.path, None),
+            Step(StepKind.TOOL, Phase.BOOKKEEPING, begin, DESCRIBE_PROGRAMS.path, None),
             Step(StepKind.CARGO, phases.build, SlotFdClosed(build), BUILD_PROGRAMS.path, None, defers_failure=defers),
             Step(StepKind.CARGO, phases.list, SlotFdClosed(listing), None, None, defers_failure=defers),
+            Step(StepKind.TOOL, Phase.BOOKKEEPING, opened, DESCRIBE_PROGRAMS.path, None),
             Step(
                 StepKind.CARGO, phases.run, SlotFdClosed(run), run_gate, None,
                 defers_failure=defers, counted_by=CountedBy.NEXTEST_JUNIT,
@@ -378,13 +398,15 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
             defers_failure=defers, counted_by=counted_by,
         )
 
+    def behind_manifest(body, gate_path: str) -> Step:
+        return Step(StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-f", guard.manifest, body), gate_path, guard.manifest)
+
     return (
-        Step(
-            StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-f", guard.manifest, naming), NAME_PROGRAMS.path,
-            guard.manifest,
-        ),
+        behind_manifest(naming, NAME_PROGRAMS.path),
+        behind_manifest(begin, DESCRIBE_PROGRAMS.path),
         guarded(phases.build, build),
         guarded(phases.list, listing),
+        behind_manifest(opened, DESCRIBE_PROGRAMS.path),
         guarded(phases.run, run, CountedBy.NEXTEST_JUNIT),
     )
 

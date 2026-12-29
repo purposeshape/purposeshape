@@ -151,5 +151,77 @@ class Rejects(unittest.TestCase):
         self.assertEqual(self.VALID[self.ENV_TAG_AT - 1:self.ENV_TAG_AT], b"K")
 
 
+class EnvEntries(unittest.TestCase):
+    """env_entries decodes the verbatim env section into typed entries; the
+    section itself stays verbatim, so encode() is still byte-exact."""
+
+    VALID = Rejects.VALID
+    KEY_AT = Rejects.ENV_TAG_AT - 1
+    VALUE_AT = len(Rejects.VALID) - 1
+
+    def test_entries_come_in_record_order_with_unset_values_as_none(self):
+        info = cargo_depinfo.decode(encode_depinfo(FILES, ENV))
+
+        entries = cargo_depinfo.env_entries(info)
+
+        self.assertEqual(entries, (
+            cargo_depinfo.EnvEntry("CARGO_PKG_NAME", "inc"),
+            cargo_depinfo.EnvEntry("REIFY_UNSET", None),
+            cargo_depinfo.EnvEntry("EMPTY", ""),
+        ))
+        self.assertIsInstance(entries, tuple)
+
+    def test_an_empty_env_section_gives_no_entries(self):
+        info = cargo_depinfo.decode(encode_depinfo(FILES, []))
+
+        self.assertEqual(cargo_depinfo.env_entries(info), ())
+
+    def test_an_entry_is_frozen(self):
+        entry = cargo_depinfo.EnvEntry("K", "v")
+
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            entry.key = "L"
+
+    def test_bytes_that_are_not_utf8_are_damage_not_an_unknown_encoding(self):
+        self.assertEqual(self.VALID[self.KEY_AT:self.KEY_AT + 1], b"K")
+        self.assertEqual(self.VALID[self.VALUE_AT:], b"v")
+        cases = {
+            "key": with_byte(self.VALID, self.KEY_AT, 0xFF),
+            "value": with_byte(self.VALID, self.VALUE_AT, 0xFF),
+        }
+        for case, data in cases.items():
+            with self.subTest(case):
+                info = cargo_depinfo.decode(data)
+
+                with self.assertRaises(cargo_depinfo.Undecodable) as raised:
+                    cargo_depinfo.env_entries(info)
+
+                self.assertNotIsInstance(raised.exception, cargo_depinfo.UnknownEncoding)
+
+    def test_a_damaged_section_handed_in_directly_is_undecodable(self):
+        good = cargo_depinfo.decode(self.VALID)
+        cases = {
+            "bad tag": good.env[:-6] + b"\x02" + good.env[-5:],
+            "truncated": good.env[:-2],
+            "trailing bytes": good.env + b"\x00",
+        }
+        for case, env in cases.items():
+            with self.subTest(case):
+                info = dataclasses.replace(good, env=env)
+
+                with self.assertRaises(cargo_depinfo.Undecodable) as raised:
+                    cargo_depinfo.env_entries(info)
+
+                self.assertNotIsInstance(raised.exception, cargo_depinfo.UnknownEncoding)
+
+    def test_the_record_still_round_trips_after_env_entries(self):
+        data = encode_depinfo(FILES, ENV)
+        info = cargo_depinfo.decode(data)
+
+        cargo_depinfo.env_entries(info)
+
+        self.assertEqual(cargo_depinfo.encode(info), data)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -98,6 +98,10 @@ pass sends no launch and every program is built.
 A program whose dep-info is missing or cannot be decoded (`scripts/cargo_depinfo.py`) is sent to `open` without
 inputs, so nothing is recorded about its build and it is built every time.
 
+`scripts/describe-test-programs.py` writes both documents. A pass that cannot state its facts, its selection or
+its launch sends no document at all, because dark-factory's loader requires a launch object, so every program of
+that pass is built and run.
+
 **Building fewer programs.** The Rust steps select targets instead of the whole workspace: `--workspace
 --test <name>...`, with `--lib` when a library test program is needed and `--bins` when a binary's is. Checked
 on 2026-12-25 with cargo's own planner at `84868dd1a16`:
@@ -280,6 +284,13 @@ tests the loop finds: it files those.
 ## Open questions (tactical)
 
 1. Whether all library programs can be left out together as one group. Decide in β1.
+   **Decided in β1 (2026-12-26):** yes, and the documents need no group for it.
+   - Each library program is its own entry.
+   - The build passes `--lib` exactly when a library program remains in its target file
+     (`programs.target_args`), so all are left out together exactly when `begin` leaves every one out.
+   - Leaving out only some builds them all, `open` is told each one built, and they run (time, never a test).
+   - `tests/infra/test_test_programs_build.py` shows that a build without any library program builds every
+     other program at the same path.
 2. How the split steps appear in the ledger's phases, and what `pre_exec_secs` then measures. #12901 changes it
    first; α1 keeps figures before and after comparable, or says in the ledger's note from when they are not.
    **Decided in α1 (2026-12-26):** each pass has build and list phases of its own; compare across the landing by

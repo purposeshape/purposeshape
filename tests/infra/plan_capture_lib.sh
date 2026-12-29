@@ -321,10 +321,13 @@ plan_is_narrowing_axis_line() {
     #    Since task 12926 a test pass's selector sits on its naming and build
     #    lines (scripts/name-test-programs.py / build-test-programs.py
     #    ... -- <selector>), and its run carries package() terms, not ` -p `.
+    #    Since task 12928 its describe-begin line carries it too
+    #    (describe-test-programs.py begin ... -- <selector>); its describe-open
+    #    line names files only, so it stays off the axis.
     case "$_line" in
         *'cargo clippy '* | *'cargo check '* | *'cargo test '* | *'cargo nextest run '*)
             return 0 ;;
-        *'name-test-programs.py '* | *'build-test-programs.py '*)
+        *'name-test-programs.py '* | *'build-test-programs.py '* | *'describe-test-programs.py begin '*)
             return 0 ;;
     esac
     # 5. Everything else (non-cargo tool lines, cargo build, npm blocks, ...).

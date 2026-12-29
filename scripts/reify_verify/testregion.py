@@ -9,11 +9,12 @@ steps is a pure function of the TestRegion it returns.
 A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
 
-steps places each pass's steps (nextest.emit_steps: naming, build, listing,
-run) in pass order inside the semaphore region, the gui-feature pass last, and
-a caller's after_debug_build steps right after the debug profile pass's build,
-before anything lists or runs what it built (task 12926), and nowhere when the
-region has no debug pass.
+steps places each pass's steps (nextest.emit_steps: naming, describe begin,
+build, listing, describe open, run) in pass order inside the semaphore region,
+the gui-feature pass last, and a caller's after_debug_build steps right after
+the debug profile pass's build, found by its build phase (PASS_PHASES), before
+anything lists or runs what it built (task 12926), and nowhere when the region
+has no debug pass.
 
 On a failed_only retry the region also decides, through retry, whether each
 nextest profile pass narrows to its subset, and collects the lines each
@@ -29,6 +30,7 @@ from reify_verify import knobs, retry
 from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, VERIFY_SH
 from reify_verify.narrowing import GUI_CRATE
 from reify_verify.nextest import (
+    PASS_PHASES,
     ConfirmRecording,
     PassKind,
     PassSpec,
@@ -40,6 +42,7 @@ from reify_verify.phase import Phase
 from reify_verify.plan import (
     BUILD_PROGRAMS,
     CONFIRM_RECORDER,
+    DESCRIBE_PROGRAMS,
     NAME_PROGRAMS,
     AttemptStamp,
     Guarded,
@@ -62,7 +65,10 @@ RELEASE_SKIP_MARKER = Marker("RELEASE-PASS: skipped (delta-clean)")
 PSI_GATE = Script(VERIFY_SH, ("psi-gate",))
 GUI_FEATURES = ("gui",)
 ATTEMPT_STAMP_DIR = "target"
-GATE_PATHS = (VERIFY_SH, CONFIRM_RECORDER, GUI_CRATE_GUARD.setup.path, NAME_PROGRAMS.path, BUILD_PROGRAMS.path)
+GATE_PATHS = (
+    VERIFY_SH, CONFIRM_RECORDER, GUI_CRATE_GUARD.setup.path, NAME_PROGRAMS.path, DESCRIBE_PROGRAMS.path,
+    BUILD_PROGRAMS.path,
+)
 
 PSI_GATE_ANNOTATION = (
     "# PSI gate: contended wait emits @@REIFY_CLOCK_STOP@@/HEARTBEAT/START@@ markers (reason=psi_pressure);",
@@ -270,8 +276,8 @@ def _attempt_stamp(inputs: RegionInputs) -> AttemptStamp | Refused | None:
 
 def steps(region: TestRegion, after_debug_build: tuple[Step, ...] = ()) -> tuple[Step, ...]:
     """The stamp, the psi and compile gates, then the passes inside the semaphore region: each pass's
-    naming, build, listing and run, after_debug_build right after the debug profile pass's build, and the
-    gui-feature pass last."""
+    naming, describe begin, build, listing, describe open and run, after_debug_build right after the debug
+    profile pass's build, and the gui-feature pass last."""
     stamp = () if region.attempt_stamp is None else (
         Step(
             StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-d", ATTEMPT_STAMP_DIR, region.attempt_stamp),
@@ -291,9 +297,16 @@ def steps(region: TestRegion, after_debug_build: tuple[Step, ...] = ()) -> tuple
 
 
 def _pass_steps(spec: PassSpec | Marker, runner: TestRunner, after_debug_build: tuple[Step, ...]) -> tuple[Step, ...]:
-    """A skipped pass's marker, or the pass's steps with after_debug_build spliced after the debug build."""
+    """A skipped pass's marker, or the pass's steps with after_debug_build spliced after the debug build.
+
+    The splice follows the step in the pass's build phase, not a position, so a
+    step added before the build cannot move it.
+    """
     if isinstance(spec, Marker):
         return (Step(StepKind.BUILTIN, Phase.RELEASE_SKIP_MARKER, spec, None, None),)
-    naming, build, *rest = emit_steps(spec, runner)
-    after = after_debug_build if spec.profile is Profile.DEBUG else ()
-    return (naming, build, *after, *rest)
+    emitted = emit_steps(spec, runner)
+    if spec.profile is not Profile.DEBUG or not after_debug_build:
+        return emitted
+    build_phase = PASS_PHASES[(spec.kind, spec.profile)].build
+    (at,) = [index for index, step in enumerate(emitted) if step.phase is build_phase]
+    return (*emitted[: at + 1], *after_debug_build, *emitted[at + 1 :])

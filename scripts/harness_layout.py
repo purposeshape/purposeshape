@@ -66,6 +66,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
+import rust_lexed_source  # noqa: E402  (after sys.path manipulation)
 from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
 from reify_verify import bashcall, programs  # noqa: E402  (after sys.path manipulation)
 from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
@@ -73,10 +74,17 @@ from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E
 CAP_CODE_LINES = 12000
 WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+# The files whose code decides a check-dep-info verdict: a harness program left
+# out of a build is not checked again, so a change to any must rebuild it
+# (task 12928; scripts/describe-test-programs.py lists them among its inputs).
+# The lexer lib is one: its view of a .rs file is what the code-line cap counts.
+DEP_INFO_CHECK_INPUTS = tuple(sorted(
+    Path(file).resolve().relative_to(DEFAULT_ROOT).as_posix()
+    for file in (__file__, rust_lexed_source.__file__, rust_lexed_source.LEXER_LIB)
+))
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
 NEXTEST_CONFIG = ".config/nextest.toml"
-FILTER_KEYS = frozenset({"filter", "default-filter"})
 HEAVY_FILTER = BashExport("scripts/heavy-test-filter-lib.sh", "REIFY_HEAVY_NEXTEST_FILTER")
 FREE_TEXT_DIRS = ("scripts/", "tests/infra/")
 FREE_TEXT_FILES = frozenset({NEXTEST_CONFIG})
@@ -528,25 +536,11 @@ class FilterExpression:
     text: str
 
 
-def _filter_strings(value, key: str) -> Iterator[tuple[str, str]]:
-    """Every string under a `filter` or `default-filter` key, with its dotted key ([i] for a list item)."""
-    if isinstance(value, dict):
-        for name, child in value.items():
-            path = f"{key}.{name}" if key else name
-            if name in FILTER_KEYS and isinstance(child, str):
-                yield path, child
-            else:
-                yield from _filter_strings(child, path)
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            yield from _filter_strings(child, f"{key}[{index}]")
-
-
 def read_nextest_filters(root: Path) -> tuple[FilterExpression, ...]:
     if not (root / NEXTEST_CONFIG).exists():
         return ()
     config = read_toml(root, NEXTEST_CONFIG)
-    return tuple(FilterExpression(NEXTEST_CONFIG, key, text) for key, text in _filter_strings(config, ""))
+    return tuple(FilterExpression(NEXTEST_CONFIG, key, text) for key, text in programs.config_filters(config))
 
 
 def read_heavy_filter(root: Path) -> tuple[FilterExpression, ...]:

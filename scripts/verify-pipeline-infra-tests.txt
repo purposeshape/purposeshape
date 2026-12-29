@@ -1758,7 +1758,8 @@ tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gat
 # module, so it takes the glob rows as every package module above; the member's own .py selects its wrapper.
 # The two members outside that glob that import it select too: test_test_programs_build.sh checks
 # target_args and pass_programs against a real cargo and nextest (both scripts import the module), and
-# test_harness_layout.sh covers harness_layout.py, which reads read_programs and target_program.
+# test_harness_layout.sh covers harness_layout.py, which reads read_programs, target_program and
+# config_filters.
 scripts/reify_verify/programs.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/programs.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/programs.py    tests/infra/test_test_programs_build.sh
@@ -1769,3 +1770,20 @@ tests/infra/test_verify_programs.py    tests/infra/test_verify_programs.sh
 scripts/name-test-programs.py    tests/infra/test_test_programs_build.sh
 scripts/build-test-programs.py    tests/infra/test_test_programs_build.sh
 tests/infra/test_test_programs_build.py    tests/infra/test_test_programs_build.sh
+# Task 12928: what describes each Rust test pass's programs as A8.4 documents. builtinputs.py reads cargo's
+# records of one build and passfacts.py states the host's facts and launch: package modules, so each takes the
+# glob rows as every package module above, plus the real cargo member, which runs the describe script that
+# imports them. The describe script selects that member too, and each new member's own .py its wrapper.
+# cargo_depinfo.py now decodes the env the documents carry, and harness_layout.py names the dep-info check's
+# inputs every harness unit's document adds, so both select the real cargo member beside their other rows.
+scripts/reify_verify/builtinputs.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/builtinputs.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/builtinputs.py    tests/infra/test_test_programs_build.sh
+scripts/reify_verify/passfacts.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/passfacts.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/passfacts.py    tests/infra/test_test_programs_build.sh
+scripts/describe-test-programs.py    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_build_inputs.py    tests/infra/test_verify_build_inputs.sh
+tests/infra/test_verify_pass_facts.py    tests/infra/test_verify_pass_facts.sh
+scripts/cargo_depinfo.py    tests/infra/test_test_programs_build.sh
+scripts/harness_layout.py    tests/infra/test_test_programs_build.sh

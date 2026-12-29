@@ -11,6 +11,9 @@ ENCODING (cargo 1.96, all integers little-endian), the only one accepted:
 Anything else raises Undecodable. A header or version other than this
 one raises its subclass UnknownEncoding: the mark of a cargo whose
 encoding changed, not of a damaged file.
+decode() keeps the env section verbatim, so encode() stays byte-exact;
+env_entries() reads it into typed EnvEntry(key, value or None), raising
+Undecodable on a bad tag, truncation or bytes that are not UTF-8.
 """
 
 import enum
@@ -43,6 +46,12 @@ class PathEntry:
     path_type: PathType
     path: bytes
     checksum: bytes  # the has_checksum byte and what it announces, verbatim
+
+
+@dataclass(frozen=True)
+class EnvEntry:
+    key: str
+    value: str | None  # None: the variable was unset when cargo recorded it
 
 
 @dataclass(frozen=True)
@@ -99,6 +108,32 @@ def skip_env(cursor):
             cursor.sized()
         elif tag != 0:
             raise Undecodable(f"env value tag {tag}")
+
+
+def utf8(raw, what):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Undecodable(f"env {what} is not UTF-8: {error}") from None
+
+
+def env_entries(info):
+    """The entries of `info`'s verbatim env section, in record order."""
+    cursor = Cursor(info.env)
+    entries = []
+    for _ in range(cursor.u32()):
+        key = utf8(cursor.sized(), "key")
+        tag = cursor.u8()
+        if tag == 1:
+            value = utf8(cursor.sized(), f"value of {key}")
+        elif tag == 0:
+            value = None
+        else:
+            raise Undecodable(f"env value tag {tag}")
+        entries.append(EnvEntry(key, value))
+    if cursor.pos != len(info.env):
+        raise Undecodable(f"{len(info.env) - cursor.pos} trailing byte(s) after env")
+    return tuple(entries)
 
 
 def decode(data):

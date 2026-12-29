@@ -143,8 +143,17 @@ def describe(proc):
     return f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
-# The tree modules outside the package that the package imports (scope.py, testcounts.py).
-IMPORTED_TREE_MODULES = frozenset({"scripts/reify_path_attribution.py", "scripts/verify_events_lib.py"})
+# The tree modules outside the package that the package imports (scope.py, testcounts.py,
+# builtinputs.py).
+IMPORTED_TREE_MODULES = frozenset(
+    {"scripts/reify_path_attribution.py", "scripts/verify_events_lib.py", "scripts/cargo_depinfo.py"}
+)
+
+# Package modules that no other module of the planner imports: only
+# scripts/describe-test-programs.py does (task 12928). With one omitted,
+# --print-gates neither lists it nor imports anything that needs it, so the
+# sandbox builds whole without it; nothing in a sandbox runs that script.
+DESCRIBE_ONLY_MODULES = frozenset({"scripts/reify_verify/builtinputs.py"})
 
 
 def planner_modules(root):
@@ -268,6 +277,10 @@ class TestInventory(SandboxTestCase):
                 root = self.synthetic_root(omit=rel)
                 dest = self.make_tmpdir() / "sandbox"
                 proc = self.copy_sandbox(root / LIB_REL, dest)
+                if rel in DESCRIBE_ONLY_MODULES:
+                    self.assertEqual(proc.returncode, 0, describe(proc))
+                    self.assertFalse((dest / rel).exists(), describe(proc))
+                    continue
                 self.assertNotEqual(proc.returncode, 0, describe(proc))
                 if rel in unimportable:
                     self.assertTrue(
