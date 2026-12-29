@@ -2,6 +2,7 @@
 
 mod assoc_type_projection_reduction_tests;
 mod builtin_type_arg_bound_tests;
+mod datum_trait_tests;
 mod euler_convention_arg_types;
 mod fn_arg_trait_conformance_tests;
 mod fn_enum_param_resolution_tests;
@@ -34,4 +35,3 @@ mod trait_default_fn_signature_tests;
 mod trait_merge_tests;
 mod trait_type_arg_rejection_tests;
 mod trait_typed_param_tests;
-mod datum_trait_tests;

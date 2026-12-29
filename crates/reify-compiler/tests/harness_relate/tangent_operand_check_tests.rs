@@ -444,13 +444,36 @@ fn an_explicit_radius_overrides_on_feature_operands() {
     }
 }
 
-/// (c) A curved operand that carries no radius cannot take the carried form;
-/// the error names it and teaches both remedies.
+/// (c) A curved operand that carries no radius cannot take the carried form.
+/// The call draws one error, which says which operands lack a radius and
+/// teaches both remedies.
 #[test]
 fn a_carried_call_over_a_bare_datum_is_rejected_teaching_both_remedies() {
-    for (relation, explicit) in [
-        ("tangent(ax, pl)", "tangent(Axis, Plane, r)"),
-        ("tangent(cf, ax)", "tangent(Axis, Axis, r1, r2)"),
+    for (relation, bare, feature, explicit) in [
+        (
+            "tangent(ax, pl)",
+            "the first operand (`Axis`)",
+            "CylindricalFeature",
+            "tangent(Axis, Plane, r)",
+        ),
+        (
+            "tangent(cf, ax)",
+            "the second operand (`Axis`)",
+            "CylindricalFeature",
+            "tangent(Axis, Axis, r1, r2)",
+        ),
+        (
+            "tangent(ax, ax)",
+            "the first operand (`Axis`) or the second operand (`Axis`)",
+            "CylindricalFeature",
+            "tangent(Axis, Axis, r1, r2)",
+        ),
+        (
+            "tangent(pt, pt)",
+            "the first operand (`Point`) or the second operand (`Point`)",
+            "SphericalFeature",
+            "tangent(Point, Point, r1, r2)",
+        ),
     ] {
         let module = compile_with_features(relation);
         let errs = combo_errors(&module);
@@ -461,7 +484,7 @@ fn a_carried_call_over_a_bare_datum_is_rejected_teaching_both_remedies() {
             all_messages(&module)
         );
         let msg = &errs[0].message;
-        for needle in ["Axis", "radius", "CylindricalFeature", explicit] {
+        for needle in [bare, "no radius", feature, explicit] {
             assert!(
                 msg.contains(needle),
                 "{relation}: `{needle}` missing from: {msg}"

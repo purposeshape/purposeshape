@@ -312,25 +312,39 @@ impl TangentCombo {
         }
     }
 
-    /// The combo's reader-facing signature, listed by the unsupported-combo
-    /// diagnostic so it teaches the vocabulary rather than only rejecting.
-    fn describe(self) -> &'static str {
+    /// The feature trait whose binding carries the radius of this combo's curved
+    /// operands. Every curated combo's curved operands are of one surface kind.
+    fn feature(self) -> DatumTrait {
         match self {
-            TangentCombo::CylCyl => {
-                "cylinder/cylinder tangent(CylindricalFeature, CylindricalFeature) \
-                 or tangent(Axis, Axis, r1, r2)"
-            }
-            TangentCombo::CylPlane => {
-                "cylinder/plane tangent(CylindricalFeature, Plane) or tangent(Axis, Plane, r)"
-            }
-            TangentCombo::SpherePlane => {
-                "sphere/plane tangent(SphericalFeature, Plane) or tangent(Point, Plane, r)"
-            }
-            TangentCombo::SphereSphere => {
-                "sphere/sphere tangent(SphericalFeature, SphericalFeature) \
-                 or tangent(Point, Point, r1, r2)"
-            }
+            TangentCombo::CylCyl | TangentCombo::CylPlane => DatumTrait::Cylindrical,
+            TangentCombo::SpherePlane | TangentCombo::SphereSphere => DatumTrait::Spherical,
         }
+    }
+
+    /// The explicit-radius call over bare datums, as every diagnostic spells it.
+    fn explicit_signature(self) -> &'static str {
+        match self {
+            TangentCombo::CylCyl => "tangent(Axis, Axis, r1, r2)",
+            TangentCombo::CylPlane => "tangent(Axis, Plane, r)",
+            TangentCombo::SpherePlane => "tangent(Point, Plane, r)",
+            TangentCombo::SphereSphere => "tangent(Point, Point, r1, r2)",
+        }
+    }
+
+    /// The combo's reader-facing signatures, listed by the unsupported-combo
+    /// diagnostic so it teaches the vocabulary rather than only rejecting.
+    fn describe(self) -> String {
+        let feature = self.feature().name();
+        let (surfaces, other) = match self {
+            TangentCombo::CylCyl => ("cylinder/cylinder", feature),
+            TangentCombo::CylPlane => ("cylinder/plane", "Plane"),
+            TangentCombo::SpherePlane => ("sphere/plane", "Plane"),
+            TangentCombo::SphereSphere => ("sphere/sphere", feature),
+        };
+        format!(
+            "{surfaces} tangent({feature}, {other}) or {}",
+            self.explicit_signature()
+        )
     }
 }
 
@@ -787,11 +801,12 @@ fn check_tangent_operands(
 
     // The radius-carrying form: every curved operand carries its own radius.
     if compiled_args.len() == 2 {
-        for ty in [ta, tb] {
-            let carries = tangent_side(ty).is_some_and(|s| !s.is_curved() || s.carries_radius);
-            if !carries {
-                emit_tangent_radius_not_carried(name, ty, combo, call_span, diagnostics);
-            }
+        let bare: Vec<(&str, &Type)> = [("first", ta), ("second", tb)]
+            .into_iter()
+            .filter(|(_, ty)| tangent_side(ty).is_some_and(|s| s.is_curved() && !s.carries_radius))
+            .collect();
+        if !bare.is_empty() {
+            emit_tangent_radius_not_carried(name, &bare, combo, call_span, diagnostics);
         }
         return;
     }
@@ -844,39 +859,34 @@ fn check_tangent_operands(
     }
 }
 
-/// Emit `TangentOperandsUnsupported` for a 2-operand `tangent` whose curved
-/// operand `ty` carries no radius, teaching both remedies: bind the feature
-/// trait, or pass the radius explicitly.
+/// Emit the one `TangentOperandsUnsupported` of a 2-operand `tangent` whose
+/// curved operands `bare` (each its slot and type) carry no radius, naming every
+/// one and teaching both remedies: bind the feature trait, or pass the radii
+/// explicitly.
 fn emit_tangent_radius_not_carried(
     name: &str,
-    ty: &Type,
+    bare: &[(&str, &Type)],
     combo: TangentCombo,
     call_span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let feature = match tangent_side(ty).map(|s| s.surface) {
-        Some(TangentSurface::Sphere) => DatumTrait::Spherical,
-        _ => DatumTrait::Cylindrical,
-    };
-    let explicit = match combo {
-        TangentCombo::CylCyl => "tangent(Axis, Axis, r1, r2)",
-        TangentCombo::CylPlane => "tangent(Axis, Plane, r)",
-        TangentCombo::SpherePlane => "tangent(Point, Plane, r)",
-        TangentCombo::SphereSphere => "tangent(Point, Point, r1, r2)",
-    };
-    let ty = format_relation_arg_ty(ty);
+    let operands = bare
+        .iter()
+        .map(|(slot, ty)| format!("the {slot} operand (`{}`)", format_relation_arg_ty(ty)))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    let feature = combo.feature().name();
     let msg = format!(
-        "{name}: a `{ty}` operand carries no radius; bind the feature as a `{}` \
-         (`let f : {} = body`) or pass the radius explicitly: {explicit}",
-        feature.name(),
-        feature.name(),
+        "{name}: no radius on {operands}; bind the feature as a `{feature}` \
+         (`let f : {feature} = body`) or pass every radius explicitly: {}",
+        combo.explicit_signature(),
     );
     diagnostics.push(
         Diagnostic::error(msg)
             .with_code(DiagnosticCode::TangentOperandsUnsupported)
             .with_label(DiagnosticLabel::new(
                 call_span,
-                format!("`{ty}` carries no radius"),
+                format!("no radius on {operands}"),
             )),
     );
 }
