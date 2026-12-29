@@ -13,8 +13,8 @@ use reify_test_support::MockGeometryKernel;
 
 use crate::commands::{
     InitialFileLoadFailureSlot, begin_initial_file_load, close_document_evaluation,
-    disk_reload_edit, editor_source_edit, get_initial_state_impl, open_file_engine_impl,
-    open_file_evaluation,
+    disk_reload_edit, disk_removal_edit, editor_source_edit, get_initial_state_impl,
+    open_file_engine_impl, open_file_evaluation,
 };
 use crate::engine::EngineSession;
 use crate::eval_queue::EditOrder;
@@ -89,6 +89,19 @@ impl Design {
     /// Run the watcher's reload of `file` and give its reply.
     fn reload(&self, file: &str) -> Result<(), String> {
         let ticket = self.rig.queue.submit(disk_reload_edit(
+            Arc::clone(&self.engine),
+            self.path(file),
+            self.watch.follow(),
+        ));
+        self.rig.executor.run_pending();
+        settled(ticket)
+    }
+
+    /// Remove `file` from disk, run what the watcher queues for that, and give
+    /// its reply.
+    fn remove(&self, file: &str) -> Result<(), String> {
+        std::fs::remove_file(self.path(file)).expect("remove a design file");
+        let ticket = self.rig.queue.submit(disk_removal_edit(
             Arc::clone(&self.engine),
             self.path(file),
             self.watch.follow(),
@@ -466,4 +479,47 @@ fn a_disk_reload_queued_behind_a_close_follows_nothing() {
 
     settled(close).expect("the close should succeed");
     assert_eq!(design.watch.told(), [Watch::Stopped]);
+}
+
+// ── Removing one of the design's files ──
+
+#[test]
+fn removing_an_import_reports_that_the_design_no_longer_compiles_until_it_is_back() {
+    let design = Design::opened(&[("main.ri", MAIN), ("helper.ri", HELPER)]);
+
+    assert_eq!(design.remove("helper.ri"), Ok(()));
+
+    assert!(design.is_stale());
+    let errors = design.errors();
+    assert!(
+        errors.iter().any(|e| e.message.contains("helper")),
+        "an error must name the missing module, got {errors:?}"
+    );
+    assert!(
+        !design.rig.observer.deltas().is_empty(),
+        "the frontend must be told"
+    );
+    assert_eq!(design.current(HELPER_X), mm("10"), "the last good value");
+    design.assert_followed(&["helper.ri", "helper/mod.ri"]);
+
+    design.write("helper.ri", HELPER);
+    assert_eq!(design.reload("helper.ri"), Ok(()));
+    design.assert_healthy();
+}
+
+/// The watcher reports the removal of any `.ri` file in a directory it watches.
+#[test]
+fn removing_a_file_the_design_does_not_import_or_its_entry_does_nothing() {
+    for file in ["scratch.ri", "main.ri"] {
+        let design = Design::opened(&[
+            ("main.ri", MAIN),
+            ("helper.ri", HELPER),
+            ("scratch.ri", BOLT),
+        ]);
+
+        assert_eq!(design.remove(file), Ok(()), "{file}");
+
+        assert!(design.rig.observer.deltas().is_empty(), "{file}");
+        design.assert_healthy();
+    }
 }
