@@ -1,11 +1,12 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind};
+use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind};
 
 use crate::tests::test_helpers::{entry_only, is_watch_resource_exhaustion};
@@ -488,11 +489,12 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 //     takes to schedule the worker.
 //   * The registration barrier `wait_for_watch_registration` (its retry
 //     cadence and budget, reached through `live_watcher`) and the positive
-//     polls behind it in watcher_detects_ri_file_modification and
-//     watcher_detects_ri_file_removal, the two tests left on the real
-//     notify backend. This IS the shape #5143 blessed: a condition-poll
-//     standing behind a positively confirmed live watch, so the budget is
-//     slack rather than a claim. The cadence exceeding DEBOUNCE_DURATION is
+//     polls behind it in watcher_detects_ri_file_modification,
+//     watcher_detects_ri_file_removal and
+//     watcher_detects_ri_file_moved_away, the tests on the real notify
+//     backend. This IS the shape #5143 blessed: a condition-poll standing
+//     behind a positively confirmed live watch, so the budget is slack
+//     rather than a claim. The cadence exceeding DEBOUNCE_DURATION is
 //     deliberate -- see that helper's doc.
 //   * `wait_until_on`'s poll interval (clamped to `remaining`), driven
 //     through the `WaitClock` seam.
@@ -923,30 +925,36 @@ impl Clock for ManualClock {
 }
 
 /// An event source that reports nothing by itself and keeps the directories it
-/// is told to watch, one entry per `watch` not yet undone by an `unwatch`.
+/// watches as the notify backend does: watching one a second time changes
+/// nothing, and unwatching one it does not watch is an error.
 #[derive(Clone, Default)]
-struct ScriptedSource(Arc<Mutex<Vec<PathBuf>>>);
+struct ScriptedSource(Arc<Mutex<BTreeSet<PathBuf>>>);
 
 impl ScriptedSource {
     /// The directories watched now, sorted.
     fn watched(&self) -> Vec<PathBuf> {
-        let mut watched = self.0.lock().unwrap().clone();
-        watched.sort();
-        watched
+        self.0.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Remove the empty directory `dir` from disk. The kernel drops its watch
+    /// with it, and nobody is told.
+    fn remove_dir(&self, dir: &Path) {
+        std::fs::remove_dir(dir).expect("remove a watched directory");
+        self.0.lock().unwrap().remove(dir);
     }
 }
 
 impl EventSource for ScriptedSource {
     fn watch(&mut self, dir: &Path) -> Result<(), String> {
-        self.0.lock().unwrap().push(dir.to_path_buf());
+        self.0.lock().unwrap().insert(dir.to_path_buf());
         Ok(())
     }
 
     fn unwatch(&mut self, dir: &Path) -> Result<(), String> {
-        let mut watched = self.0.lock().unwrap();
-        let at = watched.iter().position(|watched| watched == dir);
-        watched.remove(at.expect("only a watched directory is unwatched"));
-        Ok(())
+        let was_watched = self.0.lock().unwrap().remove(dir);
+        was_watched
+            .then_some(())
+            .ok_or_else(|| format!("{} is not watched", dir.display()))
     }
 }
 
@@ -989,6 +997,14 @@ fn created(path: &str) -> Event {
 /// A file removal, as the notify backend reports one.
 fn removed(path: &str) -> Event {
     Event::new(EventKind::Remove(RemoveKind::File)).add_path(path.into())
+}
+
+/// One of the events the notify backend reports a rename with, naming `paths`.
+fn renamed(mode: RenameMode, paths: &[&str]) -> Event {
+    paths.iter().fold(
+        Event::new(EventKind::Modify(ModifyKind::Name(mode))),
+        |event, path| event.add_path(path.into()),
+    )
 }
 
 /// A read, which the notify backend reports but the watcher ignores.
@@ -1190,6 +1206,28 @@ fn watcher_detects_ri_file_modification() {
 /// is the test that checks it.
 #[test]
 fn watcher_detects_ri_file_removal() {
+    assert_delivered_as_removed(|ri_file| std::fs::remove_file(ri_file).unwrap());
+}
+
+/// As [`watcher_detects_ri_file_removal`], for a file renamed within its
+/// directory and for one moved out of every watched directory: the scripted
+/// tests take for granted which events the notify backend reports those with.
+#[test]
+fn watcher_detects_ri_file_moved_away() {
+    assert_delivered_as_removed(|ri_file| {
+        std::fs::rename(ri_file, ri_file.with_file_name("renamed.ri")).unwrap();
+    });
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert_delivered_as_removed(|ri_file| {
+        std::fs::rename(ri_file, elsewhere.path().join("test.ri")).unwrap();
+    });
+}
+
+/// Assert that a live watcher delivers `Removed` for its `test.ri` once
+/// `take_away` has taken that file away.
+#[track_caller]
+fn assert_delivered_as_removed(take_away: impl FnOnce(&Path)) {
     let dir = tempfile::tempdir().unwrap();
     let ri_file = dir.path().join("test.ri");
     std::fs::write(&ri_file, "structure Bracket {}").unwrap();
@@ -1197,7 +1235,7 @@ fn watcher_detects_ri_file_removal() {
         return;
     };
 
-    std::fs::remove_file(&ri_file).unwrap();
+    take_away(&ri_file);
 
     let found = wait_for(&events, Duration::from_secs(10), |events| {
         events
@@ -1206,7 +1244,7 @@ fn watcher_detects_ri_file_removal() {
     });
     assert!(
         found,
-        "the deletion of test.ri should be delivered as Removed, got: {:?}",
+        "test.ri is gone, which should be delivered as Removed, got: {:?}",
         *events.lock().unwrap()
     );
 }
@@ -1309,6 +1347,78 @@ fn a_removal_is_delivered_for_a_ri_file_that_is_not_followed() {
     );
 }
 
+/// The new name is delivered only when it is followed, as any change is, and
+/// the old one always, as any removal is.
+#[test]
+fn a_renamed_file_is_removed_under_its_old_name_and_changed_under_its_new_one() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let files = design_files("/scripted/main.ri", &["/scripted/helper.ri"]);
+    let (watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
+
+    for (from, to) in [
+        ("/scripted/helper.ri", "/scripted/old.ri"),
+        ("/scripted/draft.ri", "/scripted/main.ri"),
+    ] {
+        sink.observe(renamed(RenameMode::From, &[from]));
+        sink.observe(renamed(RenameMode::To, &[to]));
+        sink.observe(renamed(RenameMode::Both, &[from, to]));
+    }
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/main.ri");
+
+    let mut delivered = events.lock().unwrap().clone();
+    delivered.sort_by(|x, y| path_of(x).cmp(path_of(y)));
+    assert_eq!(
+        delivered,
+        vec![
+            FileEvent::Removed(PathBuf::from("/scripted/draft.ri")),
+            FileEvent::Removed(PathBuf::from("/scripted/helper.ri")),
+            FileEvent::Changed(PathBuf::from("/scripted/main.ri")),
+        ],
+    );
+}
+
+/// Moved to a directory that is not watched, a file is only ever reported gone.
+#[test]
+fn a_file_moved_out_of_the_watched_directories_is_removed() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let files = design_files("/scripted/main.ri", &["/scripted/helper.ri"]);
+    let (watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
+
+    sink.observe(renamed(RenameMode::From, &["/scripted/helper.ri"]));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, "/scripted/helper.ri");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Removed(PathBuf::from("/scripted/helper.ri"))],
+    );
+}
+
+/// Some editors save by renaming the file to a backup and writing it anew.
+#[test]
+fn a_file_renamed_aside_and_written_anew_is_changed() {
+    let clock = ManualClock::new();
+    let (events, callback) = events_recorder();
+    let files = design_files("/scripted/main.ri", &["/scripted/helper.ri"]);
+    let (watcher, sink) = scripted_watcher(Some(&files), &clock, callback);
+
+    let (file, backup) = ("/scripted/helper.ri", "/scripted/helper.ri~");
+    sink.observe(renamed(RenameMode::From, &[file]));
+    sink.observe(renamed(RenameMode::To, &[backup]));
+    sink.observe(renamed(RenameMode::Both, &[file, backup]));
+    sink.observe(created(file));
+    clock.advance(DEBOUNCE);
+    drop_once_delivered(watcher, &events, file);
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![FileEvent::Changed(PathBuf::from(file))],
+    );
+}
+
 // ── Task 13162: which directories a followed design's files are watched in ──
 
 /// A watcher over a [`ScriptedSource`] that delivers nothing, and that source.
@@ -1321,7 +1431,7 @@ fn directory_watcher() -> (FileWatcher, ScriptedSource) {
 }
 
 #[test]
-fn following_watches_each_directory_once_and_lets_go_of_the_ones_no_longer_needed() {
+fn following_watches_each_files_directory_and_lets_go_of_the_ones_no_longer_needed() {
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let parts = root.join("parts");
@@ -1361,29 +1471,35 @@ fn an_import_in_a_directory_that_does_not_exist_is_followed_once_the_directory_a
     assert_eq!(source.watched(), [root, parts]);
 }
 
-/// A removed directory takes its watch with it, so one created again under the
-/// same name needs a new one.
+/// A removed directory takes its watch with it, whether or not the design's
+/// files are followed again before it is back.
 #[test]
-fn a_directory_that_went_away_is_watched_anew_when_it_comes_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let parts = root.join("parts");
-    std::fs::create_dir(&parts).unwrap();
-    let files = WatchedFiles {
-        entry: root.join("main.ri"),
-        imports: vec![parts.join("bolt.ri")],
-    };
-    let (mut watcher, source) = directory_watcher();
-    let watches_of_parts = || source.watched().iter().filter(|dir| **dir == parts).count();
+fn a_directory_removed_and_created_again_is_watched_anew() {
+    for followed_while_missing in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let parts = root.join("parts");
+        std::fs::create_dir(&parts).unwrap();
+        let files = WatchedFiles {
+            entry: root.join("main.ri"),
+            imports: vec![parts.join("bolt.ri")],
+        };
+        let (mut watcher, source) = directory_watcher();
 
-    watcher.follow(&files).expect("follow the design");
-    assert_eq!(watches_of_parts(), 1);
-    std::fs::remove_dir(&parts).unwrap();
-    watcher.follow(&files).expect("follow without parts/");
-    std::fs::create_dir(&parts).unwrap();
-    watcher.follow(&files).expect("follow with parts/ back");
+        watcher.follow(&files).expect("follow the design");
+        source.remove_dir(&parts);
+        if followed_while_missing {
+            watcher.follow(&files).expect("follow without parts/");
+        }
+        std::fs::create_dir(&parts).unwrap();
+        watcher.follow(&files).expect("follow with parts/ back");
 
-    assert_eq!(watches_of_parts(), 2, "watched a second time");
+        assert_eq!(
+            source.watched(),
+            [root, parts],
+            "followed while parts/ was missing: {followed_while_missing}"
+        );
+    }
 }
 
 #[cfg(unix)]

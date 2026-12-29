@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use notify::event::{ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// Debounce window for filesystem events.
@@ -59,17 +60,35 @@ impl WatchedFiles {
 pub enum FileEvent {
     /// A `.ri` file was created or modified.
     Changed(PathBuf),
-    /// A `.ri` file was deleted from a watched directory.
+    /// A `.ri` file of a watched directory was deleted, moved or renamed.
     Removed(PathBuf),
 }
 
 /// The kind of filesystem change recorded by [`Debouncer`] for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChangeKind {
-    /// The path was created or modified.
+    /// The path was created or modified, or another file was renamed to it.
     Changed,
-    /// The path was removed.
+    /// The path was removed, or its file was renamed to another path.
     Removed,
+}
+
+impl ChangeKind {
+    /// What an event of `kind` says happened to the path at `index` in its list
+    /// of paths, or `None` for an event that changes no file.
+    fn of_path(kind: &EventKind, index: usize) -> Option<Self> {
+        match kind {
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                Some(Self::Removed)
+            }
+            // Names the old path first, then the new one.
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if index == 0 => {
+                Some(Self::Removed)
+            }
+            EventKind::Create(_) | EventKind::Modify(_) => Some(Self::Changed),
+            _ => None,
+        }
+    }
 }
 
 /// A pending (not-yet-emitted) change for a single path.
@@ -185,7 +204,9 @@ impl Clock for SystemClock {
 /// Reports the raw events of the directories it is told to watch to the
 /// [`EventSink`] it was started with.
 pub(crate) trait EventSource: Send + 'static {
-    /// Report what happens to the files directly in `dir` from now on.
+    /// Report what happens to the files directly in `dir` from now on. Harmless
+    /// when `dir` is watched already, and needed again once the directory that
+    /// was watched under that name is gone, even if another has taken its place.
     fn watch(&mut self, dir: &Path) -> Result<(), String>;
 
     /// Stop reporting on `dir`.
@@ -218,33 +239,22 @@ impl EventSink {
     /// Record each `.ri` path of `event` the watcher reports, stamped on the
     /// watcher's clock, and wake the worker that delivers it once it goes quiet.
     ///
-    /// Create and Modify become [`ChangeKind::Changed`], Remove becomes
-    /// [`ChangeKind::Removed`], and every other kind is ignored. A change to a
-    /// file that is not followed is dropped, but a removal never is (see
-    /// [`FileEvent`]).
+    /// A change to a file that is not followed is dropped, but a removal never
+    /// is (see [`FileEvent`]).
     pub(crate) fn observe(&self, event: Event) {
-        let is_remove = matches!(event.kind, EventKind::Remove(_));
-        let is_change = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_));
+        for (index, path) in event.paths.into_iter().enumerate() {
+            let Some(kind) = ChangeKind::of_path(&event.kind, index) else {
+                continue;
+            };
 
-        if !is_remove && !is_change {
-            return;
-        }
-
-        for path in event.paths {
             // Filter to .ri files only
             if path.extension().is_none_or(|ext| ext != "ri") {
                 continue;
             }
 
-            if is_change && !self.follows(&path) {
+            if kind == ChangeKind::Changed && !self.follows(&path) {
                 continue;
             }
-
-            let kind = if is_remove {
-                ChangeKind::Removed
-            } else {
-                ChangeKind::Changed
-            };
 
             let (lock, cvar) = &*self.shared;
             // Recover from a poisoned mutex rather than propagating the
@@ -281,7 +291,8 @@ impl EventSink {
 /// down and joins it so no thread outlives the watcher.
 pub struct FileWatcher {
     source: Box<dyn EventSource>,
-    /// The directories `source` watches now.
+    /// The directories [`follow`](FileWatcher::follow) had `source` watch
+    /// last, of which any may have been removed since, its watch with it.
     directories: BTreeSet<PathBuf>,
     followed: Followed,
     worker: Option<JoinHandle<()>>,
@@ -469,36 +480,27 @@ impl FileWatcher {
         // from the thread that reports its events, which takes this lock.
         *self.followed.lock().unwrap_or_else(PoisonError::into_inner) = Some(files.clone());
 
-        // A directory that was removed took its watch with it.
-        self.directories.retain(|dir| dir.is_dir());
-        self.watch(entry_dir)?;
-        for dir in &import_dirs {
-            if dir.is_dir()
-                && let Err(e) = self.watch(dir)
-            {
-                eprintln!("Warning: not watching {} for changes: {e}", dir.display());
+        // Every directory is watched each time, not only the new ones: one that
+        // was removed and created again since the last call lost its watch, and
+        // nothing about its path tells.
+        self.source.watch(entry_dir)?;
+        let mut watched = BTreeSet::from([entry_dir.to_path_buf()]);
+        for dir in import_dirs {
+            if !dir.is_dir() {
+                continue;
+            }
+            match self.source.watch(dir) {
+                Ok(()) => {
+                    watched.insert(dir.to_path_buf());
+                }
+                Err(e) => eprintln!("Warning: not watching {} for changes: {e}", dir.display()),
             }
         }
 
-        let unneeded: Vec<PathBuf> = self
-            .directories
-            .iter()
-            .filter(|dir| *dir != entry_dir && !import_dirs.contains(dir.as_path()))
-            .cloned()
-            .collect();
-        for dir in unneeded {
-            self.directories.remove(&dir);
+        let previous = std::mem::replace(&mut self.directories, watched);
+        for dir in previous.difference(&self.directories) {
             // An error means the source no longer watched it.
-            let _ = self.source.unwatch(&dir);
-        }
-        Ok(())
-    }
-
-    /// Watch `dir` unless it is watched already.
-    fn watch(&mut self, dir: &Path) -> Result<(), String> {
-        if !self.directories.contains(dir) {
-            self.source.watch(dir)?;
-            self.directories.insert(dir.to_path_buf());
+            let _ = self.source.unwatch(dir);
         }
         Ok(())
     }
