@@ -4,15 +4,18 @@
 
 use std::fmt;
 
+use reify_eval_core::Priority;
+
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Move {
-    /// `core.evaluate`; a budget of none is unlimited.
+    /// `core.evaluate`: each path of the demand at `priority`.
     Open {
         on: On,
         demand: DemandId,
-        budget: Option<u64>,
+        priority: Priority,
+        budget: Allowed,
     },
     /// `core.turn`.
     Turn,
@@ -42,6 +45,37 @@ pub enum Move {
     /// (contract 9, "a section that ran out of memory"). No host call: what
     /// a kernel's failure does to a session (leaf σ).
     Fault,
+    /// The clock the host's time budgets are on moves on by one tick; it
+    /// stands still otherwise. No host call: what the time a host takes
+    /// between its calls does to a session (leaf τ).
+    Tick,
+    /// A wake handle of the core is used (`WakeHandle::wake`), on the
+    /// host's own thread.
+    Wake,
+}
+
+/// The lowest priority there is.
+pub const LOWEST: Priority = Priority::new(0);
+
+/// What a request may spend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Allowed {
+    /// No budget.
+    Unbounded,
+    /// So many paths resolved.
+    Paths(u64),
+    /// So many ticks of the host's clock while it is owed an answer.
+    Ticks(u32),
+}
+
+impl fmt::Display for Allowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Allowed::Unbounded => f.write_str("no budget"),
+            Allowed::Paths(paths) => write!(f, "a budget of {paths} paths"),
+            Allowed::Ticks(ticks) => write!(f, "a budget of {ticks} ticks"),
+        }
+    }
 }
 
 impl Move {
@@ -53,7 +87,12 @@ impl Move {
         snapshot: impl Fn(SnapshotNo) -> SnapshotNo,
     ) -> Move {
         match self {
-            Move::Open { on, demand, budget } => {
+            Move::Open {
+                on,
+                demand,
+                priority,
+                budget,
+            } => {
                 let on = match on {
                     On::Held(held) => On::Held(snapshot(held)),
                     On::Edited { from, edit } => On::Edited {
@@ -61,7 +100,12 @@ impl Move {
                         edit,
                     },
                 };
-                Move::Open { on, demand, budget }
+                Move::Open {
+                    on,
+                    demand,
+                    priority,
+                    budget,
+                }
             }
             Move::End { request: ended } => Move::End {
                 request: request(ended),
@@ -80,7 +124,14 @@ impl Move {
                 from: snapshot(from),
                 edit,
             },
-            Move::Turn | Move::Wait | Move::Run | Move::Drain | Move::Trim | Move::Fault => self,
+            Move::Turn
+            | Move::Wait
+            | Move::Run
+            | Move::Drain
+            | Move::Trim
+            | Move::Fault
+            | Move::Tick
+            | Move::Wake => self,
         }
     }
 }
@@ -129,7 +180,7 @@ impl Step {
     }
 
     /// One that `turns`, and turns before it delivers any section: all but
-    /// a wait, which delivers one first.
+    /// a wait, which delivers one first unless a wake is owed to it.
     pub fn turns_before_delivering(self) -> bool {
         self.turns() && self != Step::Move(Move::Wait)
     }
@@ -178,7 +229,12 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
         RequestNo(*opened - 1)
     };
     match step {
-        Step::Move(Move::Open { on, demand, budget }) => {
+        Step::Move(Move::Open {
+            on,
+            demand,
+            priority,
+            budget,
+        }) => {
             let on = match on {
                 On::Held(snapshot) => snapshot.to_string(),
                 On::Edited { from, edit } => {
@@ -187,11 +243,11 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
                 }
             };
             let asked = family.asked(Asks::Demand(demand));
-            let budget = match budget {
-                None => String::from("no budget"),
-                Some(paths) => format!("a budget of {paths} paths"),
+            let ranked = match priority == LOWEST {
+                true => String::new(),
+                false => format!(" at {priority:?}"),
             };
-            format!("open {} for {asked} on {on}, with {budget}", open())
+            format!("open {} for {asked}{ranked} on {on}, with {budget}", open())
         }
         Step::Move(Move::Turn) => String::from("take a turn"),
         Step::Move(Move::Wait) => String::from("wait for a section, then take a turn"),
@@ -209,6 +265,8 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
             format!("make {to}, {from} edited by {}", family.edit(edit).label)
         }
         Step::Move(Move::Fault) => String::from("arm the kernel for one transient fault"),
+        Step::Move(Move::Tick) => String::from("move the clock on by one tick"),
+        Step::Move(Move::Wake) => String::from("use the wake handle"),
         Step::Probe(snapshot) => {
             format!("open {} for every compared path on {snapshot}", open())
         }
@@ -223,7 +281,9 @@ pub struct Alphabet {
     pub name: &'static str,
     pub demands: Vec<DemandId>,
     pub edits: Vec<EditId>,
-    pub budgets: Vec<Option<u64>>,
+    /// The priorities a request's demand may be at.
+    pub priorities: Vec<Priority>,
+    pub budgets: Vec<Allowed>,
     /// Which held snapshots a request may be opened on.
     pub opened_on: Which,
     /// Which held snapshots an edit may start from.
@@ -245,6 +305,12 @@ pub struct Alphabet {
     /// Whether the host may arm the kernel for one transient fault, once
     /// in a session, while no section may be running (leaf σ).
     pub fault: bool,
+    /// Whether the host's clock may move on, while a request with a time
+    /// budget is live (leaf τ).
+    pub tick: bool,
+    /// Whether the host may use the wake handle, while sections may be
+    /// running and no wake is owed (leaf τ).
+    pub wake: bool,
     /// The most requests live at once.
     pub most_live: usize,
     /// The most snapshots a session makes, the initial one among them.
@@ -278,7 +344,8 @@ impl Alphabet {
             name: "chain",
             demands: family.demand_ids().collect(),
             edits: family.edit_ids().collect(),
-            budgets: vec![None],
+            priorities: vec![LOWEST],
+            budgets: vec![Allowed::Unbounded],
             opened_on: Which::Latest,
             edited_from: Which::Latest,
             turn: sections,
@@ -292,6 +359,8 @@ impl Alphabet {
             trim: false,
             edits_alone: false,
             fault: false,
+            tick: false,
+            wake: false,
             most_live: 3,
             most_snapshots: 4,
         }
@@ -341,7 +410,10 @@ impl Alphabet {
     pub fn budgets(family: &Family) -> Self {
         Self {
             name: "budgets",
-            budgets: vec![None, Some(0), Some(1), Some(2), Some(3)],
+            budgets: [Allowed::Unbounded]
+                .into_iter()
+                .chain((0..=3).map(Allowed::Paths))
+                .collect(),
             ends_what_a_budget_ended: true,
             ..Self::requests(family)
         }
@@ -349,7 +421,9 @@ impl Alphabet {
 }
 
 mod tests {
-    use super::{Move, On, RequestNo, Step, in_words};
+    use reify_eval_core::Priority;
+
+    use super::{Allowed, LOWEST, Move, On, RequestNo, Step, in_words};
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
     use crate::snapshot_function::family::{DemandId, EditId, SnapshotNo};
 
@@ -373,7 +447,8 @@ mod tests {
             Step::Move(Move::Open {
                 on: On::Held(SnapshotNo(0)),
                 demand: x,
-                budget: None,
+                priority: LOWEST,
+                budget: Allowed::Unbounded,
             }),
             Step::Move(Move::Open {
                 on: On::Edited {
@@ -381,11 +456,19 @@ mod tests {
                     edit: EditId(0),
                 },
                 demand: y,
-                budget: Some(2),
+                priority: LOWEST,
+                budget: Allowed::Paths(2),
             }),
             Step::Move(Move::End {
                 request: RequestNo(0),
             }),
+            Step::Move(Move::Open {
+                on: On::Held(SnapshotNo(1)),
+                demand: x,
+                priority: Priority::new(1),
+                budget: Allowed::Ticks(3),
+            }),
+            Step::Move(Move::Tick),
             Step::Probe(SnapshotNo(1)),
         ];
         let words = in_words(&family, &steps);
@@ -396,7 +479,9 @@ mod tests {
                 "open request 2 for [y] on snapshot 2, snapshot 1 edited by a := 2, \
                  with a budget of 2 paths",
                 "end request 1",
-                "open request 3 for every compared path on snapshot 2",
+                "open request 3 for [x] at Priority(1) on snapshot 2, with a budget of 3 ticks",
+                "move the clock on by one tick",
+                "open request 4 for every compared path on snapshot 2",
             ]
         );
         assert_eq!(

@@ -16,7 +16,8 @@
 //! last final result of a path: beside each answer told, `Core::last_final`
 //! at its path gives none, or the reference meaning of that path on a
 //! snapshot of the session that has had an index, never an intermediate
-//! outcome. P3 also holds a request told pending at a path it still
+//! outcome. P12, a wake: a wait that takes one delivers no section, so as
+//! many run after it as ran before and it started. P3 also holds a request told pending at a path it still
 //! demands to be told the final in the step in which another request on
 //! its snapshot is (contract 9, as ruled, esc-10574-4). A failure is
 //! a `Mismatch`, which reads without the code; the faults the work checks
@@ -24,15 +25,16 @@
 
 use std::fmt;
 
-use reify_eval_core::{Answer, Builder, KindId, Path, Read, RequestError};
+use reify_eval_core::{Answer, Builder, KindId, Path, Read, RequestError, Turn};
 
 use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
-use super::moves::{RequestNo, Step, in_words};
+use super::moves::{Allowed, RequestNo, Step, in_words};
 use super::released::Breached;
 use crate::sequences::answer_reads::{NotInverse, readers_against_reads};
 use crate::sequences::seen::Seen;
+use crate::ticking::lasting;
 use crate::toy;
 
 /// The property a fault breaks.
@@ -58,6 +60,8 @@ pub enum Check {
     StoreSizeRecounted,
     /// P11.
     LastFinal,
+    /// P12.
+    AWakeDeliversNothing,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
     /// A rule of the run checks.
@@ -97,6 +101,10 @@ impl fmt::Display for Check {
                 "P11, the last final result of a path: what the core gives as the last final \
                  result there is the reference meaning of that path on no snapshot of the \
                  session that has had an index"
+            }
+            Check::AWakeDeliversNothing => {
+                "P12, a wait that takes a wake delivers no section: fewer sections run after it \
+                 than before it and it started"
             }
             Check::NothingChangedNothingDone => {
                 "nothing read changed, nothing done: work was done where nothing the demand \
@@ -174,7 +182,21 @@ pub enum Fault {
     EndedOtherwise {
         request: RequestNo,
         error: RequestError,
-        budget: Option<u64>,
+        budget: Allowed,
+    },
+    /// Ended for a time budget of `limit` ticks, having waited `waited` for
+    /// an answer.
+    EndedWithinTime {
+        request: RequestNo,
+        limit: u32,
+        waited: u32,
+    },
+    /// Still live and owed an answer after a turn entered with more ticks
+    /// waited than its budget of `limit`.
+    OutlivedItsTime {
+        request: RequestNo,
+        limit: u32,
+        waited: u32,
     },
     EndedWithinBudget {
         request: RequestNo,
@@ -321,6 +343,13 @@ pub enum Fault {
         last: Box<Seen>,
         meanings: Vec<(SnapshotNo, Seen)>,
     },
+    /// After a wait that took a wake, `left` sections run, where `running`
+    /// ran before it and it started `started`.
+    WokenWaitDelivered {
+        running: usize,
+        started: usize,
+        left: usize,
+    },
     NotReleasedOnce(Box<Breached>),
 }
 
@@ -354,7 +383,9 @@ impl Fault {
             | Fault::EndedNotLive { .. }
             | Fault::EndedOtherwise { .. }
             | Fault::EndedWithinBudget { .. }
-            | Fault::NotEnded { .. } => Check::OwnBudget,
+            | Fault::NotEnded { .. }
+            | Fault::EndedWithinTime { .. }
+            | Fault::OutlivedItsTime { .. } => Check::OwnBudget,
             Fault::Disagreed { .. } => Check::DebugModeAgrees,
             Fault::UnneededBox { .. } => Check::NoBoxForALeftReader,
             Fault::PastTheBound { .. } => Check::WorkFollowsTheChange,
@@ -372,6 +403,7 @@ impl Fault {
             Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
             Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
             Fault::LastFinal { .. } => Check::LastFinal,
+            Fault::WokenWaitDelivered { .. } => Check::AWakeDeliversNothing,
             Fault::NotReleasedOnce(_) => Check::ReleasedOnce,
         }
     }
@@ -429,7 +461,34 @@ impl fmt::Display for Fault {
                 budget,
             } => write!(
                 f,
-                "the core ends {request} with {error:?}, where its budget is {budget:?}"
+                "the core ends {request} with {error:?}, where it has {budget}"
+            ),
+            Fault::EndedWithinTime {
+                request,
+                limit,
+                waited,
+            } => write!(
+                f,
+                "the core ends {request} for its budget of {limit} ticks, where {waited} passed \
+                 while it was owed an answer"
+            ),
+            Fault::OutlivedItsTime {
+                request,
+                limit,
+                waited,
+            } => write!(
+                f,
+                "a turn leaves {request} live, whose budget is of {limit} ticks, where {waited} \
+                 had passed while it was owed an answer and it was owed one yet"
+            ),
+            Fault::WokenWaitDelivered {
+                running,
+                started,
+                left,
+            } => write!(
+                f,
+                "a wait that took a wake left {left} sections running, where {running} ran \
+                 before it and it started {started}"
             ),
             Fault::EndedWithinBudget {
                 request,
@@ -790,6 +849,8 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
         });
     }
     judging.told_the_final()?;
+    judging.in_time()?;
+    judging.woken()?;
     match played.leaves_idle() {
         true => judging.at_rest(),
         false => Ok(()),
@@ -987,17 +1048,34 @@ impl Judging<'_, '_> {
     }
 
     /// The core's end of `request`, the `at`th thing the step showed: of a
-    /// live request, once, for the paths budget it was given, which in a
-    /// plain family is below what its demand needs (P4).
+    /// live request, once, for the budget it was given (P4): a paths
+    /// budget, which in a plain family is below what its demand needs; or a
+    /// time budget, more than which had passed while it was owed an answer,
+    /// as it is yet.
     fn ended(&mut self, at: usize, request: RequestNo, error: &RequestError) -> Result<(), Fault> {
         let played = self.played;
         let live = match played.live(request) {
             Some(live) if !played.ended_before(at, request) => live,
             _ => return Err(Fault::EndedNotLive { request }),
         };
-        let budget = match error {
-            RequestError::PathsBudgetExhausted { budget } if live.budget == Some(*budget) => {
+        let budget = match (error, live.budget) {
+            (RequestError::PathsBudgetExhausted { budget }, Allowed::Paths(allowed))
+                if *budget == allowed =>
+            {
                 *budget
+            }
+            (RequestError::TimeBudgetExhausted { budget }, Allowed::Ticks(limit))
+                if *budget == lasting(limit) =>
+            {
+                let (waited, family) = (live.waited, self.driver.family());
+                return match waited > limit && live.is_owed(family) {
+                    true => Ok(()),
+                    false => Err(Fault::EndedWithinTime {
+                        request,
+                        limit,
+                        waited,
+                    }),
+                };
             }
             _ => {
                 return Err(Fault::EndedOtherwise {
@@ -1056,6 +1134,55 @@ impl Judging<'_, '_> {
         Ok(())
     }
 
+    /// P4 for a time budget, after a step that took a turn: a request that
+    /// entered it owed an answer, more ticks than its budget having passed
+    /// while it was, is ended.
+    fn in_time(&self) -> Result<(), Fault> {
+        let (played, family) = (self.played, self.driver.family());
+        if !played.step.turns() {
+            return Ok(());
+        }
+        let everything = played.told.len();
+        for live in &played.live {
+            let (request, waited) = (live.request, live.waited);
+            if let Allowed::Ticks(limit) = live.budget
+                && waited > limit
+                && live.is_owed(family)
+                && !played.ended_before(everything, request)
+            {
+                return Err(Fault::OutlivedItsTime {
+                    request,
+                    limit,
+                    waited,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// P12: a wait that took a wake left every section running that ran
+    /// before it.
+    fn woken(&self) -> Result<(), Fault> {
+        let played = self.played;
+        let Some(running) = played.woken else {
+            return Ok(());
+        };
+        let started = usize::try_from(played.after.sections - played.before.sections)
+            .expect("a few sections fit a usize");
+        let left = match played.turned {
+            Some(Turn::SectionsRunning(left)) => left,
+            Some(Turn::Idle) | None => 0,
+        };
+        if left == running + started {
+            return Ok(());
+        }
+        Err(Fault::WokenWaitDelivered {
+            running,
+            started,
+            left,
+        })
+    }
+
     /// With the core idle after the step: the session's first request
     /// ended where its budget is below what its demand needs, unless
     /// another was live beside it on its snapshot, which may have caused
@@ -1071,7 +1198,7 @@ impl Judging<'_, '_> {
             }
             if request == RequestNo(0)
                 && !live.shared
-                && let Some(budget) = live.budget
+                && let Allowed::Paths(budget) = live.budget
                 && let Some(needed) = self.needed(live)
                 && budget < needed
             {

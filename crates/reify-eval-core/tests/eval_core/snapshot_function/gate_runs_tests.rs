@@ -6,7 +6,7 @@
 
 use super::gate_runs::*;
 use super::gate_walk::{FIRST, FIRST_REQUEST, gate_walk_tests, open};
-use super::moves::{Move, On};
+use super::moves::{Allowed, LOWEST, Move, On};
 
 gate_runs_walks!(gate_walk_tests);
 
@@ -69,7 +69,8 @@ fn the_two_shapes_budgets_walk_ends_a_request_by_its_budget_while_its_snapshot_i
         Move::Open {
             on: on_side,
             demand: both,
-            budget: Some(1),
+            priority: LOWEST,
+            budget: Allowed::Paths(1),
         },
         Move::Turn,
     ];

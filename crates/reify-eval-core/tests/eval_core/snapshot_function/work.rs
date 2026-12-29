@@ -389,7 +389,7 @@ mod tests {
     use crate::snapshot_function::family::SnapshotNo;
     use crate::snapshot_function::judge::Fault;
     use crate::snapshot_function::meaning::Meaning;
-    use crate::snapshot_function::moves::{Move, On, RequestNo, Step};
+    use crate::snapshot_function::moves::{Allowed, LOWEST, Move, On, RequestNo, Step};
     use crate::snapshot_function::reached::Reached;
     use crate::toy;
 
@@ -408,7 +408,8 @@ mod tests {
         let on = |on| Move::Open {
             on,
             demand: x,
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         };
         let on_u = On::Edited {
             from: SnapshotNo(0),
@@ -433,6 +434,7 @@ mod tests {
             told: Vec::new(),
             disagreed: Vec::new(),
             turned: None,
+            woken: None,
             before,
             after,
             live: opened.live.clone(),

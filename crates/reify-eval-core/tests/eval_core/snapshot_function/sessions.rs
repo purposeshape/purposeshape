@@ -411,7 +411,7 @@ mod tests {
     use crate::snapshot_function::gate;
     use crate::snapshot_function::family::{DemandId, EditId, Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault};
-    use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
+    use crate::snapshot_function::moves::{Allowed, Alphabet, LOWEST, Move, On, RequestNo, Step};
     use crate::snapshot_function::reached::Count;
     use crate::toy;
 
@@ -441,7 +441,8 @@ mod tests {
             Move::Open {
                 on: On::Held(SnapshotNo(0)),
                 demand: x,
-                budget: None,
+                priority: LOWEST,
+                budget: Allowed::Unbounded,
             },
             Move::Open {
                 on: On::Edited {
@@ -449,7 +450,8 @@ mod tests {
                     edit: EditId(0),
                 },
                 demand: y,
-                budget: None,
+                priority: LOWEST,
+                budget: Allowed::Unbounded,
             },
             Move::End {
                 request: RequestNo(0),
@@ -493,6 +495,7 @@ mod tests {
             budgets.iter().map(move |budget| Move::Open {
                 on: On::Held(SnapshotNo(0)),
                 demand,
+                priority: LOWEST,
                 budget: *budget,
             })
         });
@@ -713,7 +716,8 @@ mod tests {
         let y = Move::Open {
             on: On::Held(SnapshotNo(0)),
             demand: DemandId(1),
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         };
         let walk = |setup: Vec<Move>, longest| Walk {
             alphabet: Alphabet::chain(&family()),
@@ -745,7 +749,8 @@ mod tests {
         let y = Move::Open {
             on: On::Held(SnapshotNo(0)),
             demand: DemandId(1),
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         };
         let walk = Walk {
             alphabet: Alphabet::chain(&family),

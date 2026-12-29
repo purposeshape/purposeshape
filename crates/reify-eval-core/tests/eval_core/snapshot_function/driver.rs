@@ -8,13 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, DisplayRuns, Event, Fingerprint, Kind, KindId, Path, Read,
-    Request, RequestError, RequestId, Snapshot, Store, Turn,
+    Answer, Budget, Builder, Core, Demand, DisplayRuns, Event, Fingerprint, Kind, KindId, Path,
+    Priority, Read, Request, RequestError, RequestId, Snapshot, Store, Turn,
 };
 
 use super::account::{Names, RequestName, SnapshotName};
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
-use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
+use super::moves::{Allowed, Alphabet, Ends, LOWEST, Move, On, RequestNo, Step, Which};
 use super::released;
 use crate::held_record::Reading;
 use crate::logged::{Logging, Runs, start_log};
@@ -22,6 +22,7 @@ use crate::probe::Probe;
 use crate::sequences::design::{Inputs, ModelPath, Val, to_core};
 use crate::sequences::seen::Seen;
 use crate::slow::Slow;
+use crate::ticking::Ticking;
 use crate::toy::{self, Plain, Wrap};
 
 /// What one step showed the host, with the host's account around it.
@@ -33,6 +34,9 @@ pub struct Played {
     pub disagreed: Vec<Disagreement>,
     /// What a `Turn` or `Wait` returned.
     pub turned: Option<Turn>,
+    /// For a `Wait` a wake was owed to, how many sections were running as
+    /// it was called.
+    pub woken: Option<usize>,
     pub before: Counts,
     pub after: Counts,
     /// The requests live when the core was called, after the host's own
@@ -206,7 +210,13 @@ pub struct Live {
     pub request: RequestNo,
     pub on: SnapshotNo,
     pub asks: Asks,
-    pub budget: Option<u64>,
+    /// What it was opened at, and each demand that replaced its first.
+    pub priority: Priority,
+    pub budget: Allowed,
+    /// With a budget of ticks, the ticks that passed while it was owed an
+    /// answer: with a clock that stands still but for them, what the
+    /// core's stopwatch reads. None are noted for another budget.
+    pub waited: u32,
     /// Whether another request was ever live on its snapshot while it was.
     pub shared: bool,
     /// Whether its demand was ever replaced.
@@ -217,6 +227,15 @@ pub struct Live {
     /// Each path of `told` it was told pending at and not told the final
     /// since: owed the final there (contract 9, as ruled, esc-10574-4).
     pub pending: BTreeSet<ModelPath>,
+}
+
+impl Live {
+    /// Whether it was not told, final or pending, some path `family` has it
+    /// demand.
+    pub fn is_owed(&self, family: &Family) -> bool {
+        let demanded = family.paths(self.asks);
+        !demanded.iter().all(|path| self.told.contains(path))
+    }
 }
 
 /// A request a step opened: its snapshot, what the host accounts that
@@ -264,7 +283,9 @@ impl Requested {
             request: _,
             on,
             asks,
+            priority,
             budget,
+            waited,
             shared: _,
             replaced,
             told,
@@ -273,7 +294,9 @@ impl Requested {
         RequestAccount::Live {
             on: names.snapshot(*on),
             asks: *asks,
+            priority: *priority,
             budget: *budget,
+            waited: *waited,
             replaced: *replaced,
             told: told.clone(),
             pending: pending.clone(),
@@ -301,7 +324,7 @@ pub struct DriverAccount {
     /// Whether the session opened any request, which decides what is
     /// offered.
     opened_any: bool,
-    /// The session's first request, where it is live with a budget and no
+    /// The session's first request, where it is live with a paths budget and no
     /// other has been live beside it on its snapshot: the only case in
     /// which P4 reads which request is the first, or whether one shared its
     /// snapshot.
@@ -311,7 +334,9 @@ pub struct DriverAccount {
     /// Whether the last step was a `Turn` or a `Wait`, where that decides
     /// whether a `Turn` is offered: while the core is not known idle.
     just_turned: bool,
-    sections_running: bool,
+    sections_running: usize,
+    /// Whether a wake is owed to the next `Wait`.
+    woken: bool,
     logs_runs: bool,
     held_demands: Vec<(SnapshotName, Asks)>,
     probing: bool,
@@ -335,7 +360,9 @@ enum RequestAccount {
     Live {
         on: SnapshotName,
         asks: Asks,
-        budget: Option<u64>,
+        priority: Priority,
+        budget: Allowed,
+        waited: u32,
         replaced: bool,
         told: BTreeSet<ModelPath>,
         pending: BTreeSet<ModelPath>,
@@ -351,9 +378,11 @@ struct Pace {
     known_idle: bool,
     /// The last step was a `Turn` or a `Wait`.
     just_turned: bool,
-    /// The last `Turn` or `Wait` since the last `Run` returned that
-    /// sections are running.
-    sections_running: bool,
+    /// How many sections the last `Turn` or `Wait` since the last `Run`
+    /// returned are running.
+    sections_running: usize,
+    /// A wake was given and no `Wait` has taken it.
+    woken: bool,
 }
 
 impl Pace {
@@ -364,13 +393,18 @@ impl Pace {
             }
             _ if step.rests() => {
                 self.known_idle = true;
-                self.sections_running = false;
+                self.sections_running = 0;
             }
+            Step::Move(Move::Wait) => self.woken = false,
+            Step::Move(Move::Wake) => self.woken = true,
             _ => {}
         }
         if let Some(turned) = turned {
             self.known_idle = turned == Turn::Idle;
-            self.sections_running = turned != Turn::Idle;
+            self.sections_running = match turned {
+                Turn::Idle => 0,
+                Turn::SectionsRunning(running) => running,
+            };
         }
         self.just_turned = turned.is_some();
     }
@@ -412,6 +446,8 @@ pub struct Driver<'f> {
     /// faults the `Fault` moves armed it for.
     faults: toy::Faults,
     armed: u64,
+    /// The clock every time budget is on, which only a `Tick` moves.
+    clock: Ticking,
 }
 
 impl<'f> Driver<'f> {
@@ -455,7 +491,8 @@ impl<'f> Driver<'f> {
             pace: Pace {
                 known_idle: true,
                 just_turned: false,
-                sections_running: false,
+                sections_running: 0,
+                woken: false,
             },
             logs_runs,
             held_demands: Vec::new(),
@@ -464,6 +501,7 @@ impl<'f> Driver<'f> {
             told_on: BTreeMap::new(),
             faults,
             armed: 0,
+            clock: Ticking::frozen(),
         }
     }
 
@@ -571,9 +609,7 @@ impl<'f> Driver<'f> {
 
     /// Whether `request` was told every path it demands.
     pub fn answered_in_full(&self, request: RequestNo) -> bool {
-        let live = self.request(request);
-        let demanded = self.family.paths(live.asks);
-        demanded.iter().all(|path| live.told.contains(path))
+        !self.request(request).is_owed(self.family)
     }
 
     /// `snapshot`'s index as the host accounts for it.
@@ -589,7 +625,7 @@ impl<'f> Driver<'f> {
     /// Whether the last `Turn` or `Wait` since the last run returned that
     /// sections are running.
     pub fn sections_may_run(&self) -> bool {
-        self.pace.sections_running
+        self.pace.sections_running > 0
     }
 
     /// Whether the host knows the core idle: no `Open` or `Replace` since
@@ -618,9 +654,10 @@ impl<'f> Driver<'f> {
     /// What a later verdict, or the moves offered next, read of the
     /// host's account, named by `names`. Left out: the family, which is the
     /// walk's; the core, which its fingerprint describes; the core's ids of
-    /// the requests, which name the requests the account holds; and the
+    /// the requests, which name the requests the account holds; the
     /// boxes the watch shows, which the work and run checks' accounts hold
-    /// where their rules read them.
+    /// where their rules read them; and what the clock reads, since every
+    /// verdict and the core read only how far it moves on from here.
     pub fn account(&self, names: &Names) -> DriverAccount {
         let Driver {
             family: _,
@@ -643,6 +680,7 @@ impl<'f> Driver<'f> {
             told_on,
             faults,
             armed,
+            clock: _,
         } = self;
         let named = |snapshot: &SnapshotNo| names.snapshot(*snapshot);
         let each_made = (0..made.count()).map(SnapshotNo);
@@ -661,12 +699,13 @@ impl<'f> Driver<'f> {
             .iter()
             .filter(|requested| requested.handle.is_some());
         let first = requests.first().filter(|first| first.is_live());
-        let first_alone_with_a_budget =
-            first.filter(|first| first.live.budget.is_some() && !first.live.shared);
+        let first_alone_with_a_budget = first
+            .filter(|first| matches!(first.live.budget, Allowed::Paths(_)) && !first.live.shared);
         let Pace {
             known_idle,
             just_turned,
             sections_running,
+            woken,
         } = *pace;
         let held_demands = held_demands.iter();
         let trimmed_away = kinds_counted().into_iter().map(|kind| trimmed_away.of(kind));
@@ -685,6 +724,7 @@ impl<'f> Driver<'f> {
             known_idle,
             just_turned: just_turned && !known_idle,
             sections_running,
+            woken,
             logs_runs: *logs_runs,
             held_demands: held_demands
                 .map(|held| (named(&held.on), held.asks))
@@ -714,6 +754,8 @@ impl<'f> Driver<'f> {
     /// Makes `step` and records what it showed.
     pub fn play(&mut self, step: Step) -> Played {
         let before = self.counts();
+        let wait = step == Step::Move(Move::Wait);
+        let woken = (wait && self.pace.woken).then_some(self.pace.sections_running);
         let (opened, turned) = self.make(step);
         let live: Vec<Live> = self.live().cloned().collect();
         self.note_held(step, &live);
@@ -724,6 +766,7 @@ impl<'f> Driver<'f> {
             told,
             disagreed,
             turned,
+            woken,
             before,
             after: self.counts(),
             live,
@@ -754,11 +797,17 @@ impl<'f> Driver<'f> {
     fn make(&mut self, step: Step) -> (Option<Opened>, Option<Turn>) {
         let (mut opened, mut turned) = (None, None);
         match step {
-            Step::Move(Move::Open { on, demand, budget }) => {
-                opened = Some(self.open(on, Asks::Demand(demand), budget));
+            Step::Move(Move::Open {
+                on,
+                demand,
+                priority,
+                budget,
+            }) => {
+                opened = Some(self.open(on, Asks::Demand(demand), priority, budget));
             }
             Step::Probe(snapshot) => {
-                opened = Some(self.open(On::Held(snapshot), Asks::EveryComparedPath, None));
+                let (on, asks) = (On::Held(snapshot), Asks::EveryComparedPath);
+                opened = Some(self.open(on, asks, LOWEST, Allowed::Unbounded));
             }
             Step::Move(Move::Turn) => turned = Some(self.turning(Core::turn)),
             Step::Move(Move::Wait) => turned = Some(self.turning(Core::wait)),
@@ -783,8 +832,23 @@ impl<'f> Driver<'f> {
                 self.faults.arm(1);
                 self.armed += 1;
             }
+            Step::Move(Move::Tick) => self.tick(),
+            Step::Move(Move::Wake) => self.core.wake_handle().wake(),
         }
         (opened, turned)
+    }
+
+    /// Moves the clock on by one tick, noted for each live request with a
+    /// time budget that is owed an answer.
+    fn tick(&mut self) {
+        self.clock.advance(1);
+        let family = self.family;
+        let live = self.requests.iter_mut().filter(|other| other.is_live());
+        for Requested { live, .. } in live {
+            if matches!(live.budget, Allowed::Ticks(_)) && live.is_owed(family) {
+                live.waited += 1;
+            }
+        }
     }
 
     /// Makes `call`, which starts by taking a turn, and so prunes first.
@@ -796,7 +860,7 @@ impl<'f> Driver<'f> {
     /// Opens a request on `on`. A new index inherits from the snapshot the
     /// host's value was edited from, however long ago that edit was made,
     /// where that snapshot offers it then (`Executor::inheriting`).
-    fn open(&mut self, on: On, asks: Asks, budget: Option<u64>) -> Opened {
+    fn open(&mut self, on: On, asks: Asks, priority: Priority, budget: Allowed) -> Opened {
         let snapshot = match on {
             On::Held(snapshot) => snapshot,
             On::Edited { from, edit } => self.edit(from, edit),
@@ -818,10 +882,13 @@ impl<'f> Driver<'f> {
             .get(&snapshot)
             .expect("a request is opened on a snapshot the host holds");
         let paths = self.family.paths(asks).iter().map(ModelPath::to_core);
-        let allowed = budget.map_or_else(Budget::unlimited, Budget::paths);
-        let handle = self
-            .core
-            .evaluate(value, reify_eval_core::Demand::of(paths), allowed);
+        let allowed = match budget {
+            Allowed::Unbounded => Budget::unlimited(),
+            Allowed::Paths(paths) => Budget::paths(paths),
+            Allowed::Ticks(ticks) => self.clock.budget(ticks),
+        };
+        let demand = Demand::at(priority, paths);
+        let handle = self.core.evaluate(value, demand, allowed);
         let request = RequestNo(self.requests.len());
         self.numbered.insert(handle.id(), request);
         let shared = self.share(snapshot);
@@ -830,7 +897,9 @@ impl<'f> Driver<'f> {
                 request,
                 on: snapshot,
                 asks,
+                priority,
                 budget,
+                waited: 0,
                 shared,
                 replaced: false,
                 told: BTreeSet::new(),
@@ -928,7 +997,8 @@ impl<'f> Driver<'f> {
             .handle
             .as_ref()
             .expect("the host replaces the demand of a request it has not ended");
-        let demand = reify_eval_core::Demand::of(paths.iter().map(ModelPath::to_core));
+        let priority = requested.live.priority;
+        let demand = Demand::at(priority, paths.iter().map(ModelPath::to_core));
         self.core.replace_demand(handle, demand);
         if requested.ended_by_core {
             return;
@@ -1051,7 +1121,9 @@ impl<'f> Driver<'f> {
     /// session, where the alphabet offers it, and only while no section
     /// may be running, since a section in flight on the kernel's thread
     /// may or may not have asked for a fault yet, and the session would
-    /// then turn on the thread's timing, not on the host's calls.
+    /// then turn on the thread's timing, not on the host's calls; then a
+    /// tick of the clock, while a request with a time budget is live, and a
+    /// wake, while sections may be running and none is owed.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
         offered.extend(self.edits_alone(alphabet));
@@ -1065,8 +1137,15 @@ impl<'f> Driver<'f> {
         if alphabet.trim && !self.requests.is_empty() {
             offered.push(Move::Trim);
         }
-        if alphabet.fault && self.armed == 0 && !self.pace.sections_running {
+        if alphabet.fault && self.armed == 0 && !self.sections_may_run() {
             offered.push(Move::Fault);
+        }
+        let timed = |live: &Live| matches!(live.budget, Allowed::Ticks(_));
+        if alphabet.tick && self.live().any(timed) {
+            offered.push(Move::Tick);
+        }
+        if alphabet.wake && self.sections_may_run() && !self.pace.woken {
+            offered.push(Move::Wake);
         }
         offered
     }
@@ -1090,8 +1169,15 @@ impl<'f> Driver<'f> {
         let mut opens = Vec::new();
         for on in targets {
             for &demand in &alphabet.demands {
-                let each_budget = alphabet.budgets.iter();
-                opens.extend(each_budget.map(|&budget| Move::Open { on, demand, budget }));
+                for &priority in &alphabet.priorities {
+                    let each_budget = alphabet.budgets.iter();
+                    opens.extend(each_budget.map(|&budget| Move::Open {
+                        on,
+                        demand,
+                        priority,
+                        budget,
+                    }));
+                }
             }
         }
         opens
@@ -1153,10 +1239,11 @@ impl<'f> Driver<'f> {
             known_idle,
             just_turned,
             sections_running,
+            woken: _,
         } = self.pace;
         let offered = [
             (Move::Turn, alphabet.turn && !known_idle && !just_turned),
-            (Move::Wait, alphabet.wait && sections_running),
+            (Move::Wait, alphabet.wait && sections_running > 0),
             (Move::Run, alphabet.run && !known_idle),
             (Move::Drain, alphabet.drain && !known_idle),
         ];
@@ -1223,7 +1310,9 @@ mod tests {
     use crate::snapshot_function::family::{
         Asks, Demand, DemandId, Design, EditId, Family, SnapshotNo,
     };
-    use crate::snapshot_function::moves::{Alphabet, Ends, Move, On, RequestNo, Step};
+    use crate::snapshot_function::moves::{
+        Allowed, Alphabet, Ends, LOWEST, Move, On, RequestNo, Step,
+    };
     use crate::toy;
     use reify_eval_core::{Kind, Turn};
 
@@ -1236,7 +1325,8 @@ mod tests {
         Step::Move(Move::Open {
             on,
             demand: X,
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         })
     }
 
@@ -1244,7 +1334,8 @@ mod tests {
         Move::Open {
             on,
             demand: X,
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         }
     }
 
@@ -1268,7 +1359,8 @@ mod tests {
         let on_the_first = family.demand_ids().map(|demand| Move::Open {
             on: On::Held(FIRST),
             demand,
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         });
         assert_eq!(offered, on_the_first.collect::<Vec<_>>());
     }
