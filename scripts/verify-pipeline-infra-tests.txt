@@ -1758,7 +1758,8 @@ tests/infra/verify_ledger_env.py        tests/infra/test_verify_narrow_merge_gat
 # module, so it takes the glob rows as every package module above; the member's own .py selects its wrapper.
 # The two members outside that glob that import it select too: test_test_programs_build.sh checks
 # target_args and pass_programs against a real cargo and nextest (both scripts import the module), and
-# test_harness_layout.sh covers harness_layout.py, which reads read_programs and target_program.
+# test_harness_layout.sh covers harness_layout.py, which reads read_programs, target_program and
+# config_filters.
 scripts/reify_verify/programs.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/programs.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/programs.py    tests/infra/test_test_programs_build.sh

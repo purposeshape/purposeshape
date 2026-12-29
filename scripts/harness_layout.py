@@ -83,7 +83,6 @@ DEP_INFO_CHECK_INPUTS = tuple(
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
 NEXTEST_CONFIG = ".config/nextest.toml"
-FILTER_KEYS = frozenset({"filter", "default-filter"})
 HEAVY_FILTER = BashExport("scripts/heavy-test-filter-lib.sh", "REIFY_HEAVY_NEXTEST_FILTER")
 FREE_TEXT_DIRS = ("scripts/", "tests/infra/")
 FREE_TEXT_FILES = frozenset({NEXTEST_CONFIG})
@@ -535,25 +534,11 @@ class FilterExpression:
     text: str
 
 
-def _filter_strings(value, key: str) -> Iterator[tuple[str, str]]:
-    """Every string under a `filter` or `default-filter` key, with its dotted key ([i] for a list item)."""
-    if isinstance(value, dict):
-        for name, child in value.items():
-            path = f"{key}.{name}" if key else name
-            if name in FILTER_KEYS and isinstance(child, str):
-                yield path, child
-            else:
-                yield from _filter_strings(child, path)
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            yield from _filter_strings(child, f"{key}[{index}]")
-
-
 def read_nextest_filters(root: Path) -> tuple[FilterExpression, ...]:
     if not (root / NEXTEST_CONFIG).exists():
         return ()
     config = read_toml(root, NEXTEST_CONFIG)
-    return tuple(FilterExpression(NEXTEST_CONFIG, key, text) for key, text in _filter_strings(config, ""))
+    return tuple(FilterExpression(NEXTEST_CONFIG, key, text) for key, text in programs.config_filters(config))
 
 
 def read_heavy_filter(root: Path) -> tuple[FilterExpression, ...]:
