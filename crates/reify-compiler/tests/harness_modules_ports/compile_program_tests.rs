@@ -1077,6 +1077,123 @@ fn compile_program_reports_a_broken_diamond_leaf_once() {
     }
 }
 
+/// `program.import_files`, relative to `dir`.
+fn import_files<'p>(program: &'p CompiledProgram, dir: &Path) -> Vec<&'p str> {
+    program
+        .import_files
+        .iter()
+        .map(|file| {
+            file.strip_prefix(dir)
+                .expect("an import file lies under the project root")
+                .to_str()
+                .expect("a UTF-8 fixture path")
+        })
+        .collect()
+}
+
+#[test]
+fn import_files_are_the_user_modules_a_healthy_program_was_compiled_from() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("pkg")).expect("create pkg/");
+    write(
+        dir.path(),
+        "a.ri",
+        "module a\nimport deep\npub structure def A {\n    param x : Real = 1\n}\n",
+    );
+    write(
+        dir.path(),
+        "deep.ri",
+        "module deep\npub structure def Deep {\n    param d : Real = 1\n}\n",
+    );
+    write(
+        dir.path(),
+        "pkg/b.ri",
+        "module pkg.b\npub structure def B {\n    param y : Real = 1\n}\n",
+    );
+
+    let program = compile_entry(
+        dir.path(),
+        "main",
+        "module main\nimport std.units\nimport a\nimport pkg.b\n",
+        &CfgSet::default(),
+    );
+
+    assert_eq!(errors(program.entry()), Vec::<&str>::new());
+    assert_eq!(
+        import_files(&program, dir.path()),
+        ["a.ri", "deep.ri", "pkg/b.ri"],
+        "neither the entry's file nor a std module is an import file"
+    );
+}
+
+/// Creating `lib.ri` would change what `import lib` names, so it is one of the
+/// files the import depends on.
+#[test]
+fn import_files_of_a_directory_module_include_the_file_looked_for_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("lib")).expect("create lib/");
+    write(
+        dir.path(),
+        "lib/mod.ri",
+        "module lib\npub structure def L {\n    param l : Real = 1\n}\n",
+    );
+
+    let program = compile_entry(
+        dir.path(),
+        "main",
+        "module main\nimport lib\n",
+        &CfgSet::default(),
+    );
+
+    assert!(import_keys(&program).contains(&"lib"));
+    assert_eq!(import_files(&program, dir.path()), ["lib.ri", "lib/mod.ri"]);
+}
+
+#[test]
+fn import_files_include_every_import_that_failed_to_compile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = compile_with_healthy_sibling(
+        dir.path(),
+        &[
+            (
+                "outer.ri",
+                "module outer\nimport broken\npub structure def O {\n    param o : Real = 1\n}\n",
+            ),
+            (
+                "broken.ri",
+                "module broken\npub structure def B { param = }\n",
+            ),
+        ],
+        "module main\nimport outer\nimport nowhere\nimport healthy\nstructure def Rig {\n    sub h = Healthy()\n}\n",
+    );
+
+    assert_eq!(source_keys(&program), ["healthy", "main"]);
+    assert_eq!(
+        import_files(&program, dir.path()),
+        [
+            "outer.ri",
+            "broken.ri",
+            "nowhere.ri",
+            "nowhere/mod.ri",
+            "healthy.ri"
+        ]
+    );
+}
+
+#[test]
+fn import_files_list_a_module_reached_twice_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let leaf_src = "module leaf\npub structure def Leaf {\n    param l : Real = 1\n}\n";
+    let [a, b] = diamond_sides();
+    let program =
+        compile_with_healthy_sibling(dir.path(), &[a, b, ("leaf.ri", leaf_src)], DIAMOND_MAIN_SRC);
+
+    assert_eq!(
+        import_files(&program, dir.path()),
+        ["a.ri", "leaf.ri", "b.ri", "healthy.ri"]
+    );
+}
+
 /// (g) A leaf that compiles with an Error, imported by two direct imports, has
 /// that Error re-homed onto the entry once.
 #[test]
