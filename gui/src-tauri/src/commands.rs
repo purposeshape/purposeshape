@@ -18,12 +18,12 @@ use crate::types::{
     DefInfo, EntityIdentity, EntityTreeNode, FileData, GuiState, MechanismDescriptor,
     PersistentViewState,
 };
-use crate::watcher::FileWatcher;
+use crate::watcher::{FileWatcher, WatchedFiles, reported_path};
 
 /// Application state shared across all Tauri commands.
 pub struct AppState {
     pub engine: Arc<Mutex<EngineSession>>,
-    /// File watcher for the currently loaded .ri file (re-targeted on open_file_engine).
+    /// File watcher for the open design's files, its entry and its imports.
     pub watcher: Mutex<Option<FileWatcher>>,
     /// Claude Code SDK sidecar handle (lazily spawned on first claude_send_message).
     /// Uses tokio::sync::Mutex because sidecar operations span await points.
@@ -280,7 +280,7 @@ pub(crate) fn update_source_impl(
     content: &str,
 ) -> Result<GuiState, String> {
     refuse_unless_entry_file(engine, path)?;
-    reload_recording_failure(engine, path, content)
+    reload_recording_failure(engine, |s| s.update_source(path, content))
 }
 
 /// Does the caller's `requested` path name the session's `active` file?
@@ -341,7 +341,9 @@ pub(crate) fn update_source_target_matches_active(
 ///
 /// [`EngineSession::update_source`] compiles the text it is handed as the
 /// session's entry whatever `path` says, so an edit for an imported module
-/// would otherwise replace the entry with the import's text. The entry path is
+/// would otherwise replace the entry with the import's text. (An import saved
+/// to disk recompiles the entry's own text: [`reload_for_import_change_impl`].)
+/// The entry path is
 /// read under a short lock and the predicate is evaluated with no lock held,
 /// as [`update_source_target_matches_active`] requires.
 fn refuse_unless_entry_file(engine: &Mutex<EngineSession>, path: &str) -> Result<(), String> {
@@ -353,11 +355,12 @@ fn refuse_unless_entry_file(engine: &Mutex<EngineSession>, path: &str) -> Result
     }
     let active = active.map_or_else(String::new, |p| p.display().to_string());
     Err(format!(
-        "{path} is not the entry file of the open design ({active}); only edits to the entry file are evaluated"
+        "{path} is not the entry file of the open design ({active}), so its text is not compiled as the design"
     ))
 }
 
-/// Reload `content` as the session's source and return the updated state.
+/// Run `reload`, one of the session's own reloads, and return the updated
+/// state.
 ///
 /// On success: returns `Ok(GuiState)` and the session is not stale (commit_state
 /// cleared `last_reload_error`).
@@ -373,11 +376,10 @@ fn refuse_unless_entry_file(engine: &Mutex<EngineSession>, path: &str) -> Result
 /// recording covers too; routing it through the `EvalQueue` is owned by #8954.
 fn reload_recording_failure(
     engine: &Mutex<EngineSession>,
-    path: &str,
-    content: &str,
+    reload: impl FnOnce(&mut EngineSession) -> Result<GuiState, String>,
 ) -> Result<GuiState, String> {
     let reloaded = crate::engine_lock::with_engine_lock(engine, |s| {
-        let reloaded = s.update_source(path, content);
+        let reloaded = reload(s);
         if let Err(message) = &reloaded {
             s.record_reload_error(message.clone());
         }
@@ -696,55 +698,95 @@ pub fn demand_dispatch_json(session: &mut EngineSession) -> Result<serde_json::V
     }))
 }
 
-/// Reload source for the editor or the file watcher, returning a `GuiState` to
-/// emit for any edit it accepts.
+/// [`reload_recording_failure`], answering a failed reload with the state to
+/// show for it instead of an `Err`, so that no reload fails silently: the
+/// retained last-good state, which now carries the reload-error diagnostic
+/// `build_gui_state` synthesises from the recorded failure.
+///
+/// `Err` only if building that state fails, which is not expected in normal
+/// operation.
+fn reload_or_last_good(
+    engine: &Mutex<EngineSession>,
+    reload: impl FnOnce(&mut EngineSession) -> Result<GuiState, String>,
+) -> Result<GuiState, String> {
+    reload_recording_failure(engine, reload).or_else(|_| get_initial_state_impl(engine))
+}
+
+/// Reload the entry's source for the editor or the file watcher, returning a
+/// `GuiState` to emit for any edit it accepts.
 ///
 /// The door both the editor's buffer sync ([`editor_source_edit`]) and the
-/// watcher's reload ([`disk_reload_edit`]) pass through.  Unlike
-/// `reload_recording_failure`, which returns `Err` on a failed reload, this
-/// function **never fails silently**:
-///
-/// * On success: returns `Ok(fresh GuiState)` identical to
-///   `reload_recording_failure`'s output.
-/// * On failure (compile error or check()-panic): records staleness via
-///   `reload_recording_failure`, then falls back to `get_initial_state_impl`
-///   which returns the retained last-good `GuiState` now carrying the
-///   reload-error diagnostic synthesised by `build_gui_state`.  The watcher can
-///   emit this state to push the Error-severity diagnostic to the frontend.
+/// watcher's reload of the entry ([`disk_reload_edit`]) pass through. A text
+/// that fails to compile, or panics `check()`, is recorded as the session's
+/// staleness and answered with the last-good state ([`reload_or_last_good`]).
 ///
 /// A `path` that does not name the session's loaded file is refused with an
 /// `Err` before anything is touched: nothing is recorded, and the caller
-/// publishes nothing. A session with no loaded file accepts any path. Apart
-/// from a refusal, the function propagates an `Err` only if the fallback
-/// `build_gui_state` itself fails, which is not expected in normal operation.
+/// publishes nothing. A session with no loaded file accepts any path.
 pub fn reload_for_watch_impl(
     engine: &Mutex<EngineSession>,
     path: &str,
     content: &str,
 ) -> Result<GuiState, String> {
     refuse_unless_entry_file(engine, path)?;
-    match reload_recording_failure(engine, path, content) {
-        Ok(gui_state) => Ok(gui_state),
-        Err(_) => {
-            // reload_recording_failure already recorded the reload error.
-            // Return the retained last-good state; build_gui_state will
-            // synthesise the Error-severity diagnostic from last_reload_error.
-            get_initial_state_impl(engine)
-        }
+    reload_or_last_good(engine, |s| s.update_source(path, content))
+}
+
+/// Recompile the open design's entry because its import `file`, spelled as
+/// [`EngineSession::import_files`] spells it, changed on disk.
+///
+/// The import's text is never compiled itself: it is read only to skip, with
+/// `Ok(None)`, a file the loaded program was already compiled from as it is
+/// now (the second file of a gesture that writes several). A file that cannot
+/// be read is never skipped. The compile's own outcome is reported as
+/// [`reload_for_watch_impl`] reports the entry's.
+pub(crate) fn reload_for_import_change_impl(
+    engine: &Mutex<EngineSession>,
+    file: &Path,
+) -> Result<Option<GuiState>, String> {
+    if let Ok(content) = std::fs::read_to_string(file)
+        && crate::engine_lock::with_engine_lock(engine, |s| {
+            s.import_reload_would_be_a_no_op(file, &content)
+        })?
+    {
+        return Ok(None);
+    }
+    reload_or_last_good(engine, EngineSession::recompile_entry).map(Some)
+}
+
+/// The files whose change on disk can change `session`'s open design, or
+/// `None` when none is open.
+pub(crate) fn watched_files(session: &EngineSession) -> Option<WatchedFiles> {
+    Some(WatchedFiles {
+        entry: session.canonical_file_path()?.to_path_buf(),
+        imports: session.import_files(),
+    })
+}
+
+/// Hand `follow` the [`watched_files`] of the design open now, if one is.
+fn follow_open_design(engine: &Mutex<EngineSession>, follow: impl FnOnce(&WatchedFiles)) {
+    if let Ok(Some(files)) = crate::engine_lock::with_engine_lock(engine, |s| watched_files(s)) {
+        follow(&files);
     }
 }
 
 /// [`reload_for_watch_impl`] as a queued sync of the editor's buffer for
-/// `path`.
+/// `path`, which then hands `follow` the design's files: the edit, accepted or
+/// rejected, may have changed what the entry imports.
 pub fn editor_source_edit(
     engine: Arc<Mutex<EngineSession>>,
     path: String,
     content: String,
     order: EditOrder,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
 ) -> EvalRequest<()> {
     EvalRequest::edit(
         EditIdentity::editor_source(path.as_str(), order),
-        move || publish_only(reload_for_watch_impl(&engine, &path, &content)),
+        move || {
+            let reloaded = reload_for_watch_impl(&engine, &path, &content);
+            follow_open_design(&engine, follow);
+            publish_only(reloaded)
+        },
     )
 }
 
@@ -752,7 +794,7 @@ pub fn editor_source_edit(
 /// `content` — `Ok(None)` meaning nothing was recompiled and there is nothing
 /// to emit.
 ///
-/// The FS-watcher's entry point, and the reason it is not
+/// The FS-watcher's entry point for the design's entry, and the reason it is not
 /// `reload_for_watch_impl` itself: the OTHER caller of that function is the
 /// editor's `update_source` command, which owes the frontend an answer for
 /// every edit (a `GuiState`, or the `Err` refusing an edit for a file that is
@@ -797,32 +839,95 @@ pub fn reload_for_watch_if_changed_impl(
     reload_for_watch_impl(engine, path, content).map(Some)
 }
 
-/// [`reload_for_watch_if_changed_impl`] as a queued watcher reload of `path`.
+/// The import of the open design that `path` names, spelled as the session
+/// spells it, or `None` when `path` is the design's entry or no file of it.
 ///
-/// The file is read when the reload RUNS, so a reload queued behind a long
+/// Compares files in the spelling the watcher reports them under
+/// ([`reported_path`]), which takes filesystem lookups, so with no engine lock
+/// held (#5193).
+fn changed_import(engine: &Mutex<EngineSession>, path: &Path) -> Result<Option<PathBuf>, String> {
+    let (entry, imports) = crate::engine_lock::with_engine_lock(engine, |s| {
+        (
+            s.canonical_file_path().map(Path::to_path_buf),
+            s.import_files(),
+        )
+    })?;
+    if update_source_target_matches_active(entry.as_deref(), &path.to_string_lossy()) {
+        return Ok(None);
+    }
+    let changed = reported_path(path);
+    Ok(imports
+        .into_iter()
+        .find(|import| reported_path(import) == changed))
+}
+
+/// A queued watcher reload of the open design for a change on disk to `path`.
+///
+/// A module the design imports recompiles its entry
+/// ([`reload_for_import_change_impl`]). The entry itself is reloaded from disk
+/// ([`reload_for_watch_if_changed_impl`]), and any other file is refused.
+///
+/// Files are read when the reload RUNS, so a reload queued behind a long
 /// evaluation compiles the latest disk content rather than what was there when
-/// the watcher fired.
-pub fn disk_reload_edit(engine: Arc<Mutex<EngineSession>>, path: PathBuf) -> EvalRequest<()> {
+/// the watcher fired. `follow` is then handed the design's files, as in
+/// [`editor_source_edit`].
+pub fn disk_reload_edit(
+    engine: Arc<Mutex<EngineSession>>,
+    path: PathBuf,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
+) -> EvalRequest<()> {
     EvalRequest::edit(EditIdentity::disk_source(path.clone()), move || {
-        let reloaded = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Error reading {}: {}", path.display(), e))
-            .and_then(|content| {
-                reload_for_watch_if_changed_impl(&engine, &path.to_string_lossy(), &content)
-            });
-        match reloaded {
-            Ok(publish) => EvalOutcome::succeeded(publish, ()),
-            Err(message) => {
-                // The watcher does not await its ticket, so this is the only
-                // place a failed reload becomes observable.
-                tracing::warn!(
-                    path = %path.display(),
-                    %message,
-                    "disk reload failed; the engine keeps its previous source"
-                );
-                EvalOutcome::failed(message)
-            }
-        }
+        let reloaded = changed_import(&engine, &path).and_then(|import| match import {
+            Some(import) => reload_for_import_change_impl(&engine, &import),
+            None => std::fs::read_to_string(&path)
+                .map_err(|e| format!("Error reading {}: {}", path.display(), e))
+                .and_then(|content| {
+                    reload_for_watch_if_changed_impl(&engine, &path.to_string_lossy(), &content)
+                }),
+        });
+        follow_open_design(&engine, follow);
+        disk_change_outcome(&path, reloaded)
     })
+}
+
+/// A queued recompile of the open design for the removal of `path` from disk.
+///
+/// A module the design imports recompiles its entry, which then reports that it
+/// no longer compiles ([`reload_for_import_change_impl`]); writing the file
+/// back clears that through [`disk_reload_edit`]. The watcher reports the
+/// removal of any `.ri` file in a directory it watches, so any other file, the
+/// entry included, is no failure: nothing is recompiled or published.
+pub fn disk_removal_edit(
+    engine: Arc<Mutex<EngineSession>>,
+    path: PathBuf,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
+) -> EvalRequest<()> {
+    EvalRequest::edit(EditIdentity::disk_source(path.clone()), move || {
+        let recompiled = changed_import(&engine, &path).and_then(|import| match import {
+            Some(import) => reload_for_import_change_impl(&engine, &import),
+            None => Ok(None),
+        });
+        follow_open_design(&engine, follow);
+        disk_change_outcome(&path, recompiled)
+    })
+}
+
+/// The outcome of a job the watcher queued for a change to `path`: publish the
+/// state it `reloaded`, if it did, or log why it could not.
+fn disk_change_outcome(path: &Path, reloaded: Result<Option<GuiState>, String>) -> EvalOutcome<()> {
+    reloaded.map_or_else(
+        |message| {
+            // The watcher does not await its ticket, so this is the only
+            // place a failed reload becomes observable.
+            tracing::warn!(
+                path = %path.display(),
+                %message,
+                "disk reload failed; the engine keeps its previous source"
+            );
+            EvalOutcome::failed(message)
+        },
+        |publish| EvalOutcome::succeeded(publish, ()),
+    )
 }
 
 /// The GUI export surfaces' refusal wrapper over [`ExportFormat::from_spelling`],
@@ -1068,8 +1173,8 @@ pub fn close_document_impl(engine: &Mutex<EngineSession>) -> Result<GuiState, St
 }
 
 /// [`open_file_engine_impl`] as a queued snapshot that, once the open
-/// succeeds, hands `follow` the canonical path the opened session holds (the
-/// GUI points its file watcher there).
+/// succeeds, hands `follow` the files of the opened design (the GUI points its
+/// file watcher at them).
 ///
 /// `follow` runs inside the job, so any request queued after this one — a
 /// [`close_document_evaluation`] above all — runs after it. A failed open
@@ -1077,12 +1182,12 @@ pub fn close_document_impl(engine: &Mutex<EngineSession>) -> Result<GuiState, St
 pub fn open_file_evaluation(
     engine: Arc<Mutex<EngineSession>>,
     path: String,
-    follow: impl FnOnce(&Path) + Send + 'static,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
 ) -> EvalRequest<PublishedState> {
     let canonical = crate::path_key::canonicalize_document_key(&path);
     EvalRequest::snapshot(move || {
         let opened = open_file_engine_impl(&engine, &canonical)?;
-        follow(Path::new(&canonical));
+        follow_open_design(&engine, follow);
         Ok(opened)
     })
 }
@@ -1185,20 +1290,24 @@ impl InitialFileLoadFailureSlot {
 }
 
 /// [`load_initial_file_impl`] as a queued snapshot of the argv file, recording
-/// a failure in `failure_slot` before it replies. A source the engine rejects
-/// opens, so it records no failure.
+/// a failure in `failure_slot` before it replies, and handing `follow` the
+/// loaded design's files as [`open_file_evaluation`] does. A source the engine
+/// rejects opens, so it records no failure.
 pub fn initial_file_evaluation(
     engine: Arc<Mutex<EngineSession>>,
     canonical: PathBuf,
     failure_slot: Arc<InitialFileLoadFailureSlot>,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
 ) -> EvalRequest<PublishedState> {
     EvalRequest::snapshot(move || {
-        load_initial_file_impl(&engine, &canonical).inspect_err(|error| {
+        let loaded = load_initial_file_impl(&engine, &canonical).inspect_err(|error| {
             failure_slot.record(InitialFileLoadFailure {
                 path: canonical.to_string_lossy().into_owned(),
                 error: error.clone(),
             })
-        })
+        })?;
+        follow_open_design(&engine, follow);
+        Ok(loaded)
     })
 }
 
@@ -1234,18 +1343,21 @@ pub fn resolve_initial_file_path(path_str: &str) -> Option<PathBuf> {
 
 /// Queue the load of the argv file: its canonical path and the ticket the
 /// load's reply arrives on, or `None` when `argv_path` names no `.ri` file.
-/// A failed load is also recorded in `failure_slot`.
+/// A failed load is also recorded in `failure_slot`; a successful one hands
+/// `follow` the design's files.
 pub fn begin_initial_file_load(
     queue: &Arc<EvalQueue>,
     engine: Arc<Mutex<EngineSession>>,
     failure_slot: Arc<InitialFileLoadFailureSlot>,
     argv_path: &str,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
 ) -> Option<(PathBuf, EvalTicket<PublishedState>)> {
     let canonical = resolve_initial_file_path(argv_path)?;
     let load = queue.submit(initial_file_evaluation(
         engine,
         canonical.clone(),
         failure_slot,
+        follow,
     ));
     Some((canonical, load))
 }

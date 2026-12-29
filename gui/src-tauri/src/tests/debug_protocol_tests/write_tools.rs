@@ -323,6 +323,7 @@ async fn reify_update_source_recompiles_and_refreshes_the_baseline() {
     let s1 = reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &canonical,
         &edited,
     )
@@ -371,6 +372,7 @@ async fn reify_update_source_compile_failure_leaves_the_baseline_stale_and_repor
     let err = reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &canonical,
         "structure def Part { param width: Length = ",
     )
@@ -413,6 +415,7 @@ async fn reify_update_source_refuses_a_non_active_file_path() {
     let err = reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &sibling,
         "structure def Other { param q: Length = 1mm }",
     )
@@ -584,6 +587,7 @@ async fn reify_update_source_pushes_the_canonical_path_for_a_stem_only_key() {
     reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         "part.ri",
         &edited,
     )
@@ -653,6 +657,7 @@ async fn reify_update_source_diagnostics_survive_an_absolute_path_filter() {
     reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &warn_canonical,
         warn_source_with_unknown_port_type(),
     )
@@ -994,6 +999,7 @@ async fn reify_save_file_refuses_after_a_failed_update_source() {
     reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &canonical,
         ai_write_rejected_source(),
     )
@@ -1034,6 +1040,7 @@ async fn reify_save_file_refuses_a_rejected_buffer_for_an_explicit_target_too() 
     reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &canonical,
         ai_write_rejected_source(),
     )
@@ -1075,6 +1082,7 @@ async fn reify_save_file_succeeds_again_once_the_buffer_compiles() {
     reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &canonical,
         ai_write_rejected_source(),
     )
@@ -1090,6 +1098,7 @@ async fn reify_save_file_succeeds_again_once_the_buffer_compiles() {
     reify_update_source_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
+        &|_| {},
         &canonical,
         &repaired,
     )

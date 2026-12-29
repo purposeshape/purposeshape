@@ -1319,8 +1319,17 @@ dimension before choosing a unit."
     ]
 }
 
-/// Points the GUI's file watcher at a file; main.rs hands in its `watch_file`.
-pub type WatchFileFn<'a> = dyn Fn(&std::path::Path) + Send + Sync + 'a;
+/// Makes the GUI's file watcher follow a design's files; main.rs hands in its
+/// `follow_design`.
+pub type WatchFileFn<'a> = dyn Fn(&crate::watcher::WatchedFiles) + Send + Sync + 'a;
+
+/// Hand `watch_file` the files of the design `engine` holds now, if one is open.
+async fn watch_open_design(engine: &Arc<Mutex<EngineSession>>, watch_file: &WatchFileFn<'_>) {
+    let files = run_on_engine(engine, |s| Ok(crate::commands::watched_files(s))).await;
+    if let Ok(Some(files)) = files {
+        watch_file(&files);
+    }
+}
 
 pub(crate) fn is_image_tool(name: &str) -> bool {
     matches!(name, "screenshot" | "screenshot_window" | "element_screenshot")
@@ -1614,7 +1623,7 @@ pub fn fixture_relpath(name: &str) -> Option<String> {
 /// error is wrapped with an "open funnel failed to load {path}" prefix so
 /// debug-harness failure triage can tell the error came from this open
 /// funnel rather than a normal command. On a successful load the file watcher
-/// is pointed at `path`, the canonical path the session now holds.
+/// is handed the files of the design the session now holds.
 pub async fn open_source_into_engine_and_refresh_baseline(
     engine: &Arc<Mutex<EngineSession>>,
     last_state: &std::sync::Mutex<Option<crate::types::GuiState>>,
@@ -1628,7 +1637,7 @@ pub async fn open_source_into_engine_and_refresh_baseline(
     })
     .await
     .map_err(|e| format!("open funnel failed to load {path}: {e}"))?;
-    watch_file(std::path::Path::new(&path));
+    watch_open_design(engine, watch_file).await;
     let gui_state = unresolved.resolve(std::path::Path::new(&path));
     crate::diff::compute_delta(last_state, &gui_state);
     Ok(gui_state)
@@ -2116,7 +2125,8 @@ pub async fn reify_set_parameter_on_engine_and_refresh_baseline(
 /// single-file model the tool actually implements honest. The editor/watcher
 /// door refuses it too, with the same predicate
 /// ([`crate::commands::reload_for_watch_impl`] returns `Err`), so no GUI entry
-/// point evaluates an edit for a file that is not the entry. Multi-file editing
+/// point compiles the text of a file that is not the entry as the design. (An
+/// import saved to disk recompiles the entry's own text.) Multi-file editing
 /// is §11 out of scope.
 ///
 /// # Why the guard runs OUTSIDE the engine lock
@@ -2135,9 +2145,17 @@ pub async fn reify_set_parameter_on_engine_and_refresh_baseline(
 /// SERIAL-DEBUG-OPS assumption the whole cluster documents (PRD §4 D7): only a
 /// concurrent `open_file`/`load_fixture` could move `file_path` in that window,
 /// and debug ops never overlap.
+///
+/// # What is watched afterwards
+///
+/// The new text may import other files than the last one did, so once the seam
+/// has run the file watcher is handed the design's files, whether it accepted
+/// the text or not: a rejected one may import the very file whose repair makes
+/// it compile.
 pub async fn reify_update_source_on_engine_and_refresh_baseline(
     engine: &Arc<Mutex<EngineSession>>,
     last_state: &std::sync::Mutex<Option<crate::types::GuiState>>,
+    watch_file: &WatchFileFn<'_>,
     path: &str,
     content: &str,
 ) -> Result<crate::types::GuiState, String> {
@@ -2162,10 +2180,12 @@ pub async fn reify_update_source_on_engine_and_refresh_baseline(
     // Owned for the closure's `'static` bound (see the sibling tool).
     let path = path.to_owned();
     let content = content.to_owned();
-    write_on_engine_and_refresh_baseline(engine, last_state, move |s| {
+    let updated = write_on_engine_and_refresh_baseline(engine, last_state, move |s| {
         s.update_source(&path, &content)
     })
-    .await
+    .await;
+    watch_open_design(engine, watch_file).await;
+    updated
 }
 
 /// Which spelling of the updated file goes ON THE WIRE to the frontend?

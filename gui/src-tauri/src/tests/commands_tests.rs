@@ -1799,8 +1799,12 @@ fn entry_and_import() -> EntryAndImport {
     }
 }
 
-fn assert_refusal_names_both_files(refusal: &str, project: &EntryAndImport) {
-    for file in [&project.import, &project.entry] {
+fn assert_refusal_names_both_files(
+    refusal: &str,
+    refused: &std::path::Path,
+    entry: &std::path::Path,
+) {
+    for file in [refused, entry] {
         let file = file.to_string_lossy();
         assert!(
             refusal.contains(file.as_ref()),
@@ -1900,7 +1904,7 @@ fn update_source_impl_refuses_an_edit_for_an_imported_file_and_accepts_the_entry
 
     let refusal = update_source_impl(engine, &project.import.to_string_lossy(), HELPER_V2)
         .expect_err("an edit for the import must be refused");
-    assert_refusal_names_both_files(&refusal, &project);
+    assert_refusal_names_both_files(&refusal, &project.import, &project.entry);
     assert_not_stale(engine);
 
     let state = get_initial_state_impl(engine).expect("the current state");
@@ -4474,7 +4478,8 @@ mod queued_requests {
     use crate::engine::EngineSession;
     use crate::eval_queue::{EditOrder, EvalQueue, EvalRequest};
     use crate::tests::test_helpers::{
-        ManualQueue, Observed, RecordingObserver, UNPARSEABLE_SRC, settled,
+        ManualQueue, Observed, RecordingObserver, UNPARSEABLE_SRC, Watch, WatchLog, entry_only,
+        settled,
     };
 
     const WIDTH: &str = "Bracket.width";
@@ -4592,6 +4597,7 @@ mod queued_requests {
             "bracket.ri".into(),
             bracket_source().replace("80mm", "95mm"),
             order(1),
+            |_| {},
         ));
         rig.executor.run_pending();
 
@@ -4609,6 +4615,7 @@ mod queued_requests {
             "bracket.ri".into(),
             "invalid syntax $$$".into(),
             order(1),
+            |_| {},
         ));
         rig.executor.run_pending();
 
@@ -4651,11 +4658,12 @@ mod queued_requests {
             import.to_string_lossy().into_owned(),
             HELPER_V2.into(),
             order(1),
+            |_| {},
         ));
         rig.executor.run_pending();
 
         let refusal = settled(refused).expect_err("an edit for the import must be refused");
-        assert_refusal_names_both_files(&refusal, &project);
+        assert_refusal_names_both_files(&refusal, import, entry);
         assert!(
             rig.observer.deltas().is_empty(),
             "a refusal publishes nothing"
@@ -4667,6 +4675,7 @@ mod queued_requests {
             entry.to_string_lossy().into_owned(),
             MAIN_V2.into(),
             order(2),
+            |_| {},
         ));
         rig.executor.run_pending();
 
@@ -4675,24 +4684,22 @@ mod queued_requests {
     }
 
     #[test]
-    fn a_queued_disk_reload_of_an_imported_file_is_refused_and_publishes_nothing() {
+    fn a_queued_disk_reload_of_a_file_the_design_does_not_import_is_refused_and_publishes_nothing()
+    {
         let project = entry_and_import();
-        let EntryAndImport {
-            engine,
-            entry,
-            import,
-            ..
-        } = &project;
+        let EntryAndImport { engine, entry, .. } = &project;
         let rig = ManualQueue::new();
 
-        std::fs::write(import, HELPER_V2).expect("rewrite helper.ri");
+        let other = entry.with_file_name("other.ri");
+        std::fs::write(&other, HELPER_V2).expect("write other.ri");
         let refused = rig
             .queue
-            .submit(disk_reload_edit(Arc::clone(engine), import.clone()));
+            .submit(disk_reload_edit(Arc::clone(engine), other.clone(), |_| {}));
         rig.executor.run_pending();
 
-        let refusal = settled(refused).expect_err("a reload of the import must be refused");
-        assert_refusal_names_both_files(&refusal, &project);
+        let refusal =
+            settled(refused).expect_err("a reload of a file outside the design must be refused");
+        assert_refusal_names_both_files(&refusal, &other, entry);
         assert!(
             rig.observer.deltas().is_empty(),
             "a refusal publishes nothing"
@@ -4701,9 +4708,9 @@ mod queued_requests {
         assert_eq!(helper_x(engine), mm("10"));
 
         std::fs::write(entry, MAIN_V2).expect("rewrite main.ri");
-        let accepted = rig
-            .queue
-            .submit(disk_reload_edit(Arc::clone(engine), entry.clone()));
+        let accepted =
+            rig.queue
+                .submit(disk_reload_edit(Arc::clone(engine), entry.clone(), |_| {}));
         rig.executor.run_pending();
 
         assert_eq!(settled(accepted), Ok(()));
@@ -4717,7 +4724,9 @@ mod queued_requests {
         let (_dir, path, engine) = make_test_engine_on_disk();
         let rig = ManualQueue::new();
 
-        let ticket = rig.queue.submit(disk_reload_edit(engine, path.clone()));
+        let ticket = rig
+            .queue
+            .submit(disk_reload_edit(engine, path.clone(), |_| {}));
         std::fs::write(&path, bracket_source().replace("80mm", "95mm"))
             .expect("rewrite should succeed");
         rig.executor.run_pending();
@@ -4738,7 +4747,7 @@ mod queued_requests {
             .target_prefix("reify_gui::commands")
             .build();
 
-        let ticket = rig.queue.submit(disk_reload_edit(engine, missing));
+        let ticket = rig.queue.submit(disk_reload_edit(engine, missing, |_| {}));
         tracing::subscriber::with_default(subscriber, || rig.executor.run_pending());
 
         assert!(settled(ticket).is_err());
@@ -4754,7 +4763,7 @@ mod queued_requests {
         let (_dir, path, engine) = make_test_engine_on_disk();
         let rig = ManualQueue::new();
 
-        let ticket = rig.queue.submit(disk_reload_edit(engine, path));
+        let ticket = rig.queue.submit(disk_reload_edit(engine, path, |_| {}));
         rig.executor.run_pending();
 
         assert_eq!(settled(ticket), Ok(()));
@@ -4841,47 +4850,24 @@ mod queued_requests {
         let spelled = dir.path().join("sub").join("..").join("bracket.ri");
         let engine = fresh_engine();
         let rig = ManualQueue::new();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = WatchLog::default();
 
         let request = open_file_evaluation(
             Arc::clone(&engine),
             spelled.to_string_lossy().into_owned(),
-            following(&log),
+            log.follow(),
         );
         let ticket = rig.queue.submit(request);
         rig.executor.run_pending();
         settled(ticket).expect("the open should succeed");
 
         let canonical = std::fs::canonicalize(&spelled).expect("canonicalize");
-        assert_eq!(*log.lock().unwrap(), [Watch::Followed(canonical.clone())]);
+        assert_eq!(log.told(), [Watch::Followed(entry_only(&canonical))]);
         assert_eq!(
             super::session_file(&engine),
             Some(canonical),
             "the followed path must be the one the opened session holds"
         );
-    }
-
-    /// What the queued open and close did to the file watcher, in order.
-    #[derive(Debug, PartialEq)]
-    enum Watch {
-        Followed(std::path::PathBuf),
-        Stopped,
-    }
-
-    /// An open's follow that records the file it is handed in `log`.
-    fn following(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce(&std::path::Path) + Send + 'static {
-        let log = Arc::clone(log);
-        move |file: &std::path::Path| {
-            log.lock()
-                .unwrap()
-                .push(Watch::Followed(file.to_path_buf()))
-        }
-    }
-
-    /// A close's stop that records itself in `log`.
-    fn stopping(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce() + Send + 'static {
-        let log = Arc::clone(log);
-        move || log.lock().unwrap().push(Watch::Stopped)
     }
 
     #[test]
@@ -4891,24 +4877,23 @@ mod queued_requests {
         let canonical = std::fs::canonicalize(&path).expect("canonicalize");
         let engine = fresh_engine();
         let rig = ManualQueue::new();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = WatchLog::default();
 
         let open = rig.queue.submit(open_file_evaluation(
             Arc::clone(&engine),
             path.to_string_lossy().into_owned(),
-            following(&log),
+            log.follow(),
         ));
-        let close = rig.queue.submit(close_document_evaluation(
-            Arc::clone(&engine),
-            stopping(&log),
-        ));
+        let close = rig
+            .queue
+            .submit(close_document_evaluation(Arc::clone(&engine), log.stop()));
         rig.executor.run_pending();
 
         let opened = settled(open).expect("the open should succeed");
         let closed = settled(close).expect("the close should succeed");
         assert_eq!(
-            *log.lock().unwrap(),
-            [Watch::Followed(canonical), Watch::Stopped],
+            log.told(),
+            [Watch::Followed(entry_only(&canonical)), Watch::Stopped],
             "the open follows its file before the close stops watching"
         );
         assert!(!opened.state().files.is_empty(), "the open loads the file");
@@ -4947,20 +4932,20 @@ mod queued_requests {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("missing.ri");
         let rig = ManualQueue::new();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = WatchLog::default();
 
         let open = rig.queue.submit(open_file_evaluation(
             fresh_engine(),
             missing.to_string_lossy().into_owned(),
-            following(&log),
+            log.follow(),
         ));
         rig.executor.run_pending();
 
         settled(open).expect_err("a missing file fails the open");
         assert!(
-            log.lock().unwrap().is_empty(),
+            log.told().is_empty(),
             "a failed open follows nothing, got {:?}",
-            log.lock().unwrap()
+            log.told()
         );
     }
 
@@ -4991,7 +4976,7 @@ mod queued_requests {
             .expect("rewrite should succeed");
         let reload = rig
             .queue
-            .submit(disk_reload_edit(Arc::clone(&engine), path.clone()));
+            .submit(disk_reload_edit(Arc::clone(&engine), path.clone(), |_| {}));
         rig.executor.run_pending();
 
         let refusal = settled(reload).expect_err("a reload with no document open must be refused");
@@ -5029,6 +5014,7 @@ mod queued_requests {
             fresh_engine(),
             canonical.clone(),
             Arc::clone(&failure_slot),
+            |_| {},
         ));
         rig.executor.run_pending();
 
@@ -5057,6 +5043,7 @@ mod queued_requests {
             fresh_engine(),
             path.clone(),
             Arc::clone(&failure_slot),
+            |_| {},
         ));
         rig.executor.run_pending();
 
@@ -5085,6 +5072,7 @@ mod queued_requests {
             fresh_engine(),
             canonical,
             Arc::clone(&failure_slot),
+            |_| {},
         ));
         rig.executor.run_pending();
 

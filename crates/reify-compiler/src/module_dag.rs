@@ -53,35 +53,26 @@ impl ModuleResolver {
                  stdlib, never the filesystem"
             ))); // pdiag:allow — never surfaced: compile routes std.* to follow_std first
         }
-        let segments: Vec<&str> = import_path.split('.').collect();
-        if segments.is_empty() {
-            return Err(Diagnostic::error("empty import path".to_string()));
+        let candidates = self.candidate_files(import_path);
+        if let Some(found) = candidates.iter().find(|file| file.exists()) {
+            return Ok(found.clone());
         }
 
-        // Build filesystem path from the segments
-        let mut fs_path = self.root.clone();
-        for seg in &segments {
-            fs_path.push(seg);
-        }
-
-        // Try <path>.ri first
-        let ri_path = fs_path.with_extension("ri");
-        if ri_path.exists() {
-            return Ok(ri_path);
-        }
-
-        // Try <path>/mod.ri (directory module)
-        let mod_path = fs_path.join("mod.ri");
-        if mod_path.exists() {
-            return Ok(mod_path);
-        }
-
+        let [ri_path, mod_path] = candidates;
         Err(Diagnostic::error(format!(
             "module '{}' not found: tried '{}' and '{}'",
             import_path,
             ri_path.display(),
             mod_path.display()
         )))
+    }
+
+    /// The files the non-std `import_path` may name, in the order they are
+    /// looked for: `<path>.ri`, then the directory module `<path>/mod.ri`.
+    fn candidate_files(&self, import_path: &str) -> [PathBuf; 2] {
+        let mut fs_path = self.root.clone();
+        fs_path.extend(import_path.split('.'));
+        [fs_path.with_extension("ri"), fs_path.join("mod.ri")]
     }
 }
 
@@ -170,6 +161,9 @@ pub struct ModuleDag {
     /// Source of every module compiled from a file, keyed like `modules`.
     /// Embedded-stdlib modules have no entry.
     sources: HashMap<String, ModuleSource>,
+    /// Every file looked for to resolve a user import, in the order first
+    /// looked for, whether or not the module then compiled.
+    pub(crate) import_files: IndexSet<PathBuf>,
     /// The compile entry this DAG serves, and its unit regime.
     regime: DagRegime,
     /// Each module's re-export edges (resolution-unification D-7), keyed like
@@ -210,6 +204,7 @@ impl ModuleDag {
             in_progress: IndexMap::new(),
             cfg: CfgSet::default(),
             sources: HashMap::new(),
+            import_files: IndexSet::new(),
             regime: DagRegime::Project,
             re_exports: ReExports::default(),
         }
@@ -373,6 +368,19 @@ impl ModuleDag {
         tier.iter().map(ModulePath::to_dotted).collect()
     }
 
+    /// Add to [`Self::import_files`] the files an import was looked for at:
+    /// `candidates` up to the one it `resolved` to, or all of them when none
+    /// exists.
+    fn record_import_files(&mut self, candidates: [PathBuf; 2], resolved: Option<&PathBuf>) {
+        for candidate in candidates {
+            let found = resolved == Some(&candidate);
+            self.import_files.insert(candidate);
+            if found {
+                break;
+            }
+        }
+    }
+
     /// Compile a module and all its transitive dependencies.
     ///
     /// Performs DFS with cycle detection. Returns diagnostics on error.
@@ -425,9 +433,12 @@ impl ModuleDag {
             return self.follow_std(module_path);
         }
 
-        let fs_path = resolver
-            .resolve_import_path(module_path)
-            .map_err(|e| vec![e])?;
+        let resolved = resolver.resolve_import_path(module_path);
+        self.record_import_files(
+            resolver.candidate_files(module_path),
+            resolved.as_ref().ok(),
+        );
+        let fs_path = resolved.map_err(|e| vec![e])?;
         let module_dir = ModuleDir::of_file(&fs_path);
 
         // Read and parse
