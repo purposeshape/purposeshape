@@ -31,6 +31,11 @@
 //! there; the site is part of the line's content, so two claims by one
 //! writer hand their leaves two lines that differ.
 //!
+//! A value an instance opened from a structure value was given by path
+//! passes down by the same hops, but never as a line: it is a constant, with
+//! no writer's text and no binding ([`crate::made_arguments::ValuesByPath`],
+//! introduced by #13178).
+//!
 //! An instance on the way also declares a cell of each value handed on
 //! through it, which its solve reads before its first trial
 //! ([`crate::handed_cells`]).

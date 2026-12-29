@@ -26,7 +26,9 @@
 //! one was written, keyed by the writer's definition: an argument handed
 //! down to it by path from further out first, the outermost line's
 //! ([`crate::handed_arguments`]), its names read at the instance that line's
-//! braces are written on and that instance's writer; else its declarer's
+//! braces are written on and that instance's writer, or, further out than
+//! any line, the value an instance opened from a structure value was given
+//! by path ([`crate::made_arguments`]), a constant; else its declarer's
 //! own (of two unguarded arguments for it, the first: decision D19 of
 //! docs/prds/solve-on-the-core.md, specification 4.9); else from
 //! the argument it was made with, for an instance made by an expression
@@ -66,7 +68,7 @@ use crate::declarations::{
     OwnDefault, UnitPlace, WrittenEntry,
 };
 use crate::failure::{InstanceFailure, Unbuilt};
-use crate::given_arguments::GivenArguments;
+use crate::given_arguments::{GivenArguments, HandedToSub};
 use crate::guards::GuardTest;
 use crate::kernel_slot::KernelChildren;
 use crate::kind_ids;
@@ -530,21 +532,18 @@ fn placed_sub(name: &PathName, member: &Member) -> Option<PathName> {
 
 /// What the declaration `member` of `name`, written where `scope` says,
 /// instantiates: its definition, with the arguments and the braces the
-/// definition whose text it is wrote, and the lines of path arguments the
-/// instance given `scope`'s arguments hands it
-/// ([`WrittenArguments::handed_to`]); nothing where its type gives no
-/// definition.
+/// definition whose text it is wrote, and what the instance given `scope`'s
+/// arguments hands it by path ([`GivenArguments::handed_to`]); nothing where
+/// its type gives no definition.
 fn instantiation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Option<Instantiation> {
     let writer = scope.site.owner();
     match &member.declared_type {
         DeclaredType::Definition(definition) => {
-            let (lines, handed) = scope
+            let HandedToSub { lines, values } = scope
                 .arguments
-                .and_then(GivenArguments::written)
                 .map(|given| given.handed_to(name))
-                .unwrap_or_default()
-                .into_iter()
-                .unzip();
+                .unwrap_or_default();
+            let (lines, handed) = lines.into_iter().unzip();
             Some(Instantiation {
                 definition: definition.clone(),
                 arguments: WrittenArguments::new(
@@ -553,7 +552,8 @@ fn instantiation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Option<
                     member.arguments.clone(),
                     member.path_arguments.clone(),
                 )
-                .handed(lines),
+                .handed(lines)
+                .handed_values(values),
                 braces: written_braces(writer, member.braces.as_ref()),
                 handed,
             })
@@ -650,10 +650,16 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
 /// # Panics
 ///
 /// If nothing is handed by `path`.
-pub(crate) fn handed_evaluation(path: &HandedPath, arguments: &WrittenArguments) -> Evaluation {
-    let written = arguments
-        .for_handed(path)
-        .expect("an instance declares a cell only for a path something is handed by");
+pub(crate) fn handed_evaluation(path: &HandedPath, arguments: GivenArguments<'_>) -> Evaluation {
+    const HANDED: &str = "an instance declares a cell only for a path something is handed by";
+    let arguments = match arguments {
+        GivenArguments::Made(made) => {
+            let value = made.by_path().for_target(path.through(), path.parameter());
+            return Evaluation::Cell(CellSource::Made(value.expect(HANDED).clone()));
+        }
+        GivenArguments::Written(arguments) => arguments,
+    };
+    let written = arguments.for_handed(path).expect(HANDED);
     given_evaluation(
         written,
         arguments,
@@ -704,6 +710,7 @@ fn given_evaluation(
                 Some(guard) => guarded(guard, GuardedArgument::Handed { line, unit }),
             }
         }
+        WrittenArgument::HandedValue(value) => Evaluation::Cell(CellSource::Made(value)),
         WrittenArgument::Unknown { guard } => match guard {
             None => Evaluation::Cell(CellSource::WritersUnknown { site: own_site() }),
             Some(guard) => guarded(guard, GuardedArgument::WritersUnknown(own_site())),

@@ -128,10 +128,6 @@ impl ValuesByPath {
         )
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// What the sub `sub` of the instance holding these is given: each value
     /// whose next hop is `sub`, that hop stripped, in order.
     pub(crate) fn through(&self, sub: &PathName) -> Self {
@@ -147,6 +143,19 @@ impl ValuesByPath {
                 })
                 .collect(),
         )
+    }
+
+    /// Whether one of these is for the parameter `parameter` below the subs
+    /// `below` of the sub `sub`: whether [`ValuesByPath::through`] gives
+    /// `sub` a value for that target.
+    pub(crate) fn reaches(&self, sub: &PathName, below: &[PathName], parameter: &PathName) -> bool {
+        self.0.iter().any(|given| {
+            given.argument.parameter == *parameter
+                && given
+                    .below
+                    .split_first()
+                    .is_some_and(|(next, rest)| next == sub && rest == below)
+        })
     }
 
     /// The value for the parameter `parameter` below the subs `below` of the

@@ -42,12 +42,15 @@ impl AffectsByHanded {
     }
 
     /// The record of an instance handed `handed`, whose other paths change
-    /// nothing. Where none is held for them the plain record answers, in two
-    /// cases: a path that does not resolve, a compile error the instance
-    /// layer answers beside; and a definition of the standard library, whose
-    /// tables are recorded in the library's own compile, which sees no path a
-    /// program writes (no library definition declares a sub for one to pass
-    /// through).
+    /// nothing. Where none is held for them the plain record answers, in
+    /// three cases: a path that does not resolve, a compile error the
+    /// instance layer answers beside; a definition of the standard library,
+    /// whose tables are recorded in the library's own compile, which sees no
+    /// path a program writes (no library definition declares a sub for one to
+    /// pass through); and an instance opened from a structure value that
+    /// carries only some of the paths the instance it was read from is
+    /// handed, since a sub on the others is absent, where no instance of the
+    /// program is handed just those.
     ///
     /// The plain record counts too much there, since it keeps each argument
     /// the path would replace, with one exception, where it counts too

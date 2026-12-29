@@ -5,17 +5,36 @@
 //! parameter they give an argument, with the braces guard it is written
 //! under, which only a written argument has, and, for one written by path,
 //! the subs the path passes through below the instance.
+//!
+//! An instance opened from a structure value is given the values the value
+//! carries by path ([`crate::made_arguments`], introduced by #13178) as one
+//! its declarer writes is given the lines of path arguments: whoever asks
+//! what a sub is handed, which arguments further in are replaced, or which
+//! paths are handed in, asks it here, for both forms. The two differ in what
+//! is handed on: a line keeps its writer's text and its bindings to it, a
+//! value is a constant.
 
 use reify_core::PathName;
+use reify_eval_source::{HandedIn, HandedPath};
 
 use crate::declarations::Given;
-use crate::made_arguments::MadeArguments;
+use crate::handed_arguments::{HandedLine, LineFrom};
+use crate::made_arguments::{MadeArguments, ValuesByPath};
 use crate::written_arguments::{WrittenArgument, WrittenArguments};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum GivenArguments<'a> {
     Written(&'a WrittenArguments),
     Made(&'a MadeArguments),
+}
+
+/// What an instance hands a sub of its own by path: the lines of written
+/// arguments, outermost first, each with where its bindings come from
+/// ([`crate::handed_arguments::handed_to`]), and the values.
+#[derive(Debug, Default)]
+pub(crate) struct HandedToSub {
+    pub(crate) lines: Vec<(HandedLine, LineFrom)>,
+    pub(crate) values: ValuesByPath,
 }
 
 impl<'a> GivenArguments<'a> {
@@ -41,6 +60,62 @@ impl<'a> GivenArguments<'a> {
         }
     }
 
+    /// What the instance hands its sub `sub` by path.
+    pub(crate) fn handed_to(self, sub: &PathName) -> HandedToSub {
+        match self {
+            GivenArguments::Written(written) => HandedToSub {
+                lines: written.handed_to(sub),
+                values: written.values_to(sub),
+            },
+            GivenArguments::Made(made) => HandedToSub {
+                lines: Vec::new(),
+                values: made.by_path().through(sub),
+            },
+        }
+    }
+
+    /// For each writer of `parameter` below the subs `below` (by name where
+    /// `below` is empty) of the sub `sub` of the instance from further out
+    /// than `sub`'s declarer, outermost first, whether it is guarded.
+    pub(crate) fn handed_guards(
+        self,
+        sub: &PathName,
+        below: &[PathName],
+        parameter: &PathName,
+    ) -> Vec<bool> {
+        match self {
+            GivenArguments::Written(written) => written.handed_guards(sub, below, parameter),
+            GivenArguments::Made(made) => made
+                .by_path()
+                .reaches(sub, below, parameter)
+                .then_some(false)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Each path handed into the instance that continues below it, once, in
+    /// the order its problem lists them.
+    pub(crate) fn handed_paths(self) -> Vec<HandedPath> {
+        match self {
+            GivenArguments::Written(written) => written.handed_paths(),
+            GivenArguments::Made(made) => made.by_path().paths(),
+        }
+    }
+
+    /// The paths of [`GivenArguments::handed_paths`], each with whether an
+    /// argument written for it is under a guard, as a value never is: which
+    /// of the records of a table the instance reads
+    /// (`MemberTable::affects_by_handed`).
+    pub(crate) fn handed_in(self) -> HandedIn {
+        match self {
+            GivenArguments::Written(written) => written.handed_in(),
+            GivenArguments::Made(made) => {
+                HandedIn::of(made.by_path().paths().into_iter().map(|path| (path, false)))
+            }
+        }
+    }
+
     /// Each parameter given an argument, in the order given.
     pub(crate) fn parameters(self) -> Vec<PathName> {
         match self {
@@ -62,8 +137,9 @@ impl<'a> GivenArguments<'a> {
     /// `declared` says; then each argument its declarer wrote by path, with
     /// the subs it passes through and its own braces guard, declared since
     /// the second output checked the name it ends at (leaf ψ₃ #12085). A
-    /// line handed down by path is judged where its braces are written,
-    /// never here.
+    /// line or a value handed down by path is judged where it is given,
+    /// never here. The values an opened instance is given by path are given
+    /// so, under no guard.
     pub(crate) fn given(self, declared: impl Fn(&PathName) -> bool) -> Vec<Given> {
         match self {
             GivenArguments::Written(arguments) => {
@@ -91,15 +167,21 @@ impl<'a> GivenArguments<'a> {
                 });
                 by_name.chain(by_path).collect()
             }
-            GivenArguments::Made(made) => made
-                .parameters()
-                .map(|parameter| Given {
+            GivenArguments::Made(made) => {
+                let by_name = made.parameters().map(|parameter| Given {
                     through: Vec::new(),
                     argument_guard: None,
                     declared: declared(parameter),
                     parameter: parameter.clone(),
-                })
-                .collect(),
+                });
+                let by_path = made.by_path().paths().into_iter().map(|path| Given {
+                    parameter: path.parameter().clone(),
+                    argument_guard: None,
+                    declared: true,
+                    through: path.through().to_vec(),
+                });
+                by_name.chain(by_path).collect()
+            }
         }
     }
 }

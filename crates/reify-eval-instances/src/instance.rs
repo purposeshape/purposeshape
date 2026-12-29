@@ -120,7 +120,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 29;
+    const VERSION: u32 = 30;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -561,7 +561,7 @@ impl Written<'_> {
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
-            handed: handed_cells::declared(written),
+            handed: handed_cells::declared(self.arguments),
             own,
             braces,
         }
@@ -572,11 +572,7 @@ impl Declared {
     /// What `table`, written where `scope` says, declares.
     fn of(table: &MemberTable, member_kinds: &MemberKinds, scope: &Scope<'_>) -> Self {
         let members = declared_members(table, member_kinds, scope);
-        let autos = argument_unknowns::of_table(
-            table,
-            scope.site,
-            scope.arguments.and_then(GivenArguments::written),
-        );
+        let autos = argument_unknowns::of_table(table, scope.site, scope.arguments);
         Declared {
             writes_unknown_or_objective: writes_unknown_or_objective(
                 table,

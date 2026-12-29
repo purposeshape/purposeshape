@@ -1,11 +1,15 @@
 //! The values handed into an instance by path that continue below it
 //! (docs/prds/solve-on-the-core.md leaf ψ₄, introduced by #12087): one cell
 //! at `/handed[leaf.t]` ([`step_map::handed`]) per path handed on through
-//! the instance ([`WrittenArguments::handed_paths`]), its declarer's own
-//! and those of the lines it is handed ([`crate::handed_arguments`]).
+//! the instance ([`GivenArguments::handed_paths`]), its declarer's own
+//! and those of the lines it is handed ([`crate::handed_arguments`]). A
+//! value given by path to an instance opened from a structure value, or
+//! handed down from one ([`crate::made_arguments`]), has a cell alike, which
+//! answers that constant: it reads no argument's names and stands under no
+//! guard.
 //!
 //! The cell is the value given: it evaluates the argument that holds for
-//! the path ([`WrittenArguments::for_handed`]), its names read where its
+//! the path ([`crate::member_evaluation::handed_evaluation`]), its names read where its
 //! braces' rule reads them, as the parameter the path ends at does. That
 //! parameter's own cell is there only where every sub on the path is, which
 //! an unknown of the instance can decide, so a solve that read it before
@@ -30,9 +34,9 @@ use reify_eval_core::{Declaration, Step};
 use reify_eval_source::HandedPath;
 
 use crate::declarations::UnitPlace;
+use crate::given_arguments::GivenArguments;
 use crate::member_evaluation::{Evaluation, handed_evaluation};
 use crate::step_map;
-use crate::written_arguments::WrittenArguments;
 
 /// The cell of the value handed by `path`, and how it is evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -43,8 +47,8 @@ pub(crate) struct DeclaredHandedValue {
 
 /// The cell of each value handed by path through an instance given
 /// `arguments`, one per path, in the order its problem lists them; none for
-/// an instance given nothing written.
-pub(crate) fn declared(arguments: Option<&WrittenArguments>) -> Vec<DeclaredHandedValue> {
+/// an instance given nothing.
+pub(crate) fn declared(arguments: Option<GivenArguments<'_>>) -> Vec<DeclaredHandedValue> {
     let Some(arguments) = arguments else {
         return Vec::new();
     };
@@ -81,6 +85,7 @@ mod tests {
 
     use super::{DeclaredHandedValue, declared};
     use crate::declarations::{CellSource, GuardedArgument, GuardedDefault};
+    use crate::given_arguments::GivenArguments;
     use crate::member_evaluation::Evaluation;
     use crate::test_support::{compiled, written_by};
     use crate::written_arguments::{WrittenArguments, WrittenFor};
@@ -109,7 +114,7 @@ mod tests {
     /// Each path whose value has a cell, with how it is evaluated, for an
     /// instance given `arguments`.
     fn evaluated(arguments: &WrittenArguments) -> Vec<(HandedPath, Evaluation)> {
-        declared(Some(arguments))
+        declared(Some(GivenArguments::Written(arguments)))
             .into_iter()
             .map(|DeclaredHandedValue { path, evaluated_by }| (path, evaluated_by))
             .collect()
@@ -199,7 +204,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert_eq!(declared(Some(&arguments)), vec![]);
+        assert_eq!(declared(Some(GivenArguments::Written(&arguments))), vec![]);
         assert_eq!(declared(None), vec![], "a root is given nothing written");
     }
 }
