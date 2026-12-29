@@ -6,19 +6,22 @@
 //! 9, as ruled, esc-10574-4).
 //!
 //! The wait relation holds the nodes some live request wants as roots of
-//! demand (`Mark::Wanted`). Each change here that makes a node wanted by
-//! a first request, or by none any more, tells it so, and hands back what
-//! that loosened.
+//! demand, each at the highest priority a live request wants it at
+//! (`Waits::want`). Each change here that alters that priority, or makes a
+//! node wanted by a first request, or by none any more, tells it so once,
+//! and hands back what that loosened.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 
 use crate::budget::{Allowance, Budget};
 use crate::core_id::CoreId;
 use crate::event::RequestId;
 use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::index::{NodeKey, StateId};
+use crate::priority::Priority;
 use crate::snapshot::SnapshotId;
-use crate::waits::{Loosened, Mark, Waits};
+use crate::waits::{Loosened, Waits};
 
 /// The host's handle on a request, given back to end it.
 #[derive(Debug)]
@@ -42,10 +45,13 @@ pub(crate) struct Requests {
     /// that has one.
     bounded_on: CountOn,
     wants: BTreeMap<RequestId, BTreeSet<NodeKey>>,
-    wanted_by: BTreeMap<NodeKey, BTreeSet<RequestId>>,
+    /// The same relation seen from the node, each request with the priority
+    /// it demands the node at.
+    wanted_by: BTreeMap<NodeKey, BTreeMap<RequestId, Priority>>,
     /// The nodes each live request demands, answered or not, until it
-    /// ends or its demand is replaced: what it keeps.
-    demands: BTreeMap<RequestId, BTreeSet<NodeKey>>,
+    /// ends or its demand is replaced: what it keeps. Each with the
+    /// priority it is demanded at.
+    demands: BTreeMap<RequestId, BTreeMap<NodeKey, Priority>>,
     /// What each live request has spent of its budget.
     allowances: BTreeMap<RequestId, Allowance>,
     /// The nodes each live request was told pending at, for a failure
@@ -90,7 +96,7 @@ impl Requests {
             self.bounded_on.add(snapshot);
         }
         self.wants.insert(id, BTreeSet::new());
-        self.demands.insert(id, BTreeSet::new());
+        self.demands.insert(id, BTreeMap::new());
         self.allowances.insert(id, allowance);
         Request { id }
     }
@@ -137,63 +143,107 @@ impl Requests {
         exhausted
     }
 
-    /// Notes that the live request `request` demands `key` until it ends
-    /// or its demand is replaced; whether it did not already.
-    pub fn demand(&mut self, request: RequestId, key: NodeKey) -> bool {
+    /// Notes that the live request `request` demands `key` at `priority`
+    /// until it ends or its demand is replaced; whether it did not already.
+    pub fn demand(&mut self, request: RequestId, key: NodeKey, priority: Priority) -> bool {
         self.demands
             .get_mut(&request)
-            .is_some_and(|demanded| demanded.insert(key))
+            .is_some_and(|demanded| demanded.insert(key, priority).is_none())
     }
 
     /// Whether a live request on `key`'s snapshot demands it.
     pub fn demands(&self, key: NodeKey) -> bool {
         self.demands.iter().any(|(request, demanded)| {
-            self.on[request] == key.state.snapshot && demanded.contains(&key)
+            self.on[request] == key.state.snapshot && demanded.contains_key(&key)
         })
     }
 
     /// Replaces what the live request `id` demands with `demand`; it no
     /// longer wants a node it no longer demands, nor is owed its final
-    /// answer where it was told it pending. Each node no request wants any
-    /// more stops being a root of demand in `waits`, as one cut. What that
-    /// dropped, added and loosened; none if the request is not live.
+    /// answer where it was told it pending, and wants one it still demands
+    /// and still waits for at its priority now. What that changes of how
+    /// the live requests want each node is told `waits` as one cut. What
+    /// that dropped, added and loosened; none if the request is not live.
     #[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
     pub fn replace_demand(
         &mut self,
         id: RequestId,
-        demand: BTreeSet<NodeKey>,
+        demand: BTreeMap<NodeKey, Priority>,
         waits: &mut Waits,
     ) -> Option<Replaced> {
         let demanded = self.demands.get_mut(&id)?;
-        let dropped: BTreeSet<_> = demanded.difference(&demand).copied().collect();
-        let added = demand.difference(demanded).copied().collect();
-        *demanded = demand;
-        let mut unwanted = Vec::new();
-        for key in &dropped {
-            if self.unwant(id, *key) {
-                unwanted.push(*key);
+        let was = mem::replace(demanded, demand.clone());
+        let mut dropped = BTreeSet::new();
+        let mut changed = BTreeMap::new();
+        for (key, before) in &was {
+            match demand.get(key) {
+                None => {
+                    dropped.insert(*key);
+                    changed.extend(self.set_want(id, *key, None));
+                    self.unowe(id, *key);
+                }
+                Some(now) if now != before && self.wants[&id].contains(key) => {
+                    changed.extend(self.set_want(id, *key, Some(*now)));
+                }
+                Some(_) => {}
             }
-            self.unowe(id, *key);
         }
-        let loosened = waits.unmark(Mark::Wanted, unwanted);
+        let added = demand.into_keys().filter(|key| !was.contains_key(key));
         Some(Replaced {
             dropped,
-            added,
-            loosened,
+            added: added.collect(),
+            loosened: waits.want(changed),
         })
     }
 
-    /// The live request `request` wants `key`; where no request did, `key`
-    /// becomes a root of demand in `waits`.
+    /// The live request `request` wants `key`, at the priority it demands
+    /// it at; where no request did, `key` becomes a root of demand in
+    /// `waits`.
     pub fn want(&mut self, request: RequestId, key: NodeKey, waits: &mut Waits) {
-        if let Some(wanted) = self.wants.get_mut(&request) {
-            wanted.insert(key);
-            let wanting = self.wanted_by.entry(key).or_default();
-            if wanting.is_empty() {
-                waits.mark(Mark::Wanted, [key]);
-            }
-            wanting.insert(request);
+        let Some(demanded) = self.demands.get(&request) else {
+            return;
+        };
+        let priority = demanded.get(&key).copied();
+        let priority = priority.expect("a request wants only what it demands");
+        if let Some(changed) = self.set_want(request, key, Some(priority)) {
+            let loosened = waits.want(BTreeMap::from([changed]));
+            debug_assert!(loosened.is_empty(), "wanting a node loosens nothing");
         }
+    }
+
+    /// Makes the live request `request` want `key` at `priority`, or no
+    /// longer where none is given, seen from either end; `key` with the
+    /// highest priority a live request wants it at now, where that changed.
+    fn set_want(
+        &mut self,
+        request: RequestId,
+        key: NodeKey,
+        priority: Option<Priority>,
+    ) -> Option<(NodeKey, Option<Priority>)> {
+        let before = self.priority_wanted(key);
+        let wanted = self.wants.entry(request).or_default();
+        let wanting = self.wanted_by.entry(key).or_default();
+        match priority {
+            Some(priority) => {
+                wanted.insert(key);
+                wanting.insert(request, priority);
+            }
+            None => {
+                wanted.remove(&key);
+                wanting.remove(&request);
+            }
+        }
+        if wanting.is_empty() {
+            self.wanted_by.remove(&key);
+        }
+        let now = self.priority_wanted(key);
+        (now != before).then_some((key, now))
+    }
+
+    /// The highest priority a live request wants `key` at; none where none
+    /// wants it.
+    fn priority_wanted(&self, key: NodeKey) -> Option<Priority> {
+        self.wanted_by.get(&key)?.values().max().copied()
     }
 
     /// Whether a live request is on `snapshot`.
@@ -203,7 +253,8 @@ impl Requests {
 
     /// The live requests that want `key`.
     pub fn wanting(&self, key: &NodeKey) -> impl Iterator<Item = RequestId> + '_ {
-        self.wanted_by.get(key).into_iter().flatten().copied()
+        let wanting = self.wanted_by.get(key);
+        wanting.into_iter().flat_map(BTreeMap::keys).copied()
     }
 
     /// The live requests that wanted `key`, which has now been answered, so
@@ -213,12 +264,13 @@ impl Requests {
         let Some(wanting) = self.wanted_by.remove(key) else {
             return (BTreeSet::new(), Loosened::default());
         };
-        for request in &wanting {
+        for request in wanting.keys() {
             if let Some(wanted) = self.wants.get_mut(request) {
                 wanted.remove(key);
             }
         }
-        (wanting, waits.unmark(Mark::Wanted, [*key]))
+        let loosened = waits.want(BTreeMap::from([(*key, None)]));
+        (wanting.into_keys().collect(), loosened)
     }
 
     /// Whether the live request `request` is owed the final answer at
@@ -236,7 +288,7 @@ impl Requests {
         let demands = self
             .demands
             .get(&request)
-            .is_some_and(|demanded| demanded.contains(&key));
+            .is_some_and(|demanded| demanded.contains_key(&key));
         if demands {
             self.told_pending.entry(request).or_default().insert(key);
             self.pending_to.entry(key).or_default().insert(request);
@@ -268,6 +320,14 @@ impl Requests {
     /// Every node some live request wants.
     pub fn wanted(&self) -> impl Iterator<Item = NodeKey> + '_ {
         self.wanted_by.keys().copied()
+    }
+
+    /// Every node some live request wants, with the highest priority one
+    /// wants it at.
+    pub fn wanted_at(&self) -> impl Iterator<Item = (NodeKey, Priority)> + '_ {
+        let highest = |wanting: &BTreeMap<_, Priority>| wanting.values().max().copied();
+        let wanted = self.wanted_by.iter();
+        wanted.map(move |(key, wanting)| (*key, highest(wanting).unwrap_or_default()))
     }
 
     /// Each live request that still wants a node, with its snapshot and
@@ -304,34 +364,17 @@ impl Requests {
         if allowance.bounds_paths() {
             self.bounded_on.remove(snapshot);
         }
-        let mut unwanted = Vec::new();
-        for key in self.wants.remove(&id).unwrap_or_default() {
-            if self.unwant(id, key) {
-                unwanted.push(key);
-            }
+        let mut changed = BTreeMap::new();
+        for key in self.wants.get(&id).cloned().unwrap_or_default() {
+            changed.extend(self.set_want(id, key, None));
         }
+        self.wants.remove(&id);
         for key in self.told_pending.remove(&id).unwrap_or_default() {
             self.unowe(id, key);
         }
-        let loosened = waits.unmark(Mark::Wanted, unwanted);
-        (self.demands.remove(&id).unwrap_or_default(), loosened)
-    }
-
-    /// The request `id` no longer wants `key`, seen from either end;
-    /// whether that leaves no request wanting it.
-    fn unwant(&mut self, id: RequestId, key: NodeKey) -> bool {
-        if let Some(wanted) = self.wants.get_mut(&id) {
-            wanted.remove(&key);
-        }
-        let Some(wanting) = self.wanted_by.get_mut(&key) else {
-            return false;
-        };
-        wanting.remove(&id);
-        if !wanting.is_empty() {
-            return false;
-        }
-        self.wanted_by.remove(&key);
-        true
+        let loosened = waits.want(changed);
+        let demanded = self.demands.remove(&id).unwrap_or_default();
+        (demanded.into_keys().collect(), loosened)
     }
 
     /// The request `id` is no longer owed the final answer at `key`, seen
@@ -395,8 +438,8 @@ impl Fingerprinted for RequestId {
 }
 
 /// The live requests. The counts on each snapshot follow from where each
-/// request is and its allowance, which nodes want each request from what
-/// each wants, the nodes each request was told pending at from the
+/// request is and its allowance, which requests want each node, and at what
+/// priority, from what each wants and demands, the nodes each request was told pending at from the
 /// requests owed each node (its mirror keeps emptied sets, which only
 /// history decides and nothing reads), and the count of requests opened
 /// only numbers the next.

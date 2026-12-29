@@ -50,6 +50,14 @@ impl Core {
     /// `Event::Ended` with `RequestError::StoreBudgetExhausted`, as a paths
     /// budget ends one.
     ///
+    /// Each path is demanded at a priority (`Demand::at`). Among work ready
+    /// at the same time, what a path of a higher priority needs starts
+    /// first, whichever request demands it and whatever else waits on it;
+    /// at one priority, work starts in the order it became ready. That is
+    /// all a priority promises: it changes no answer, starts no work that
+    /// would not be started without it, and stops none that runs already,
+    /// so a section handed to its resource is served there in its turn.
+    ///
     /// A request keeps its demand, and what its answers read, until the
     /// host or its budget ends it or its demand is replaced
     /// (`replace_demand`). The first request on a snapshot made by
@@ -74,7 +82,8 @@ impl Core {
     /// Replaces what `request` demands with `demand` (contract 2.4). A path
     /// newly demanded is answered as `evaluate` answers one: told at once
     /// where the snapshot has answered it, otherwise once it is answered,
-    /// and kept from then on. A path still demanded is not told again. A
+    /// and kept from then on. A path still demanded is not told again; what
+    /// it still needs is worked out at the priority it has now. A
     /// path no longer demanded is told nothing more and leaves what the
     /// request keeps, so a snapshot edited afterwards does not inherit it
     /// through this request (contract 4.4); the work no live request still
@@ -125,10 +134,11 @@ impl Core {
         self.executor.take_events()
     }
 
-    /// Runs every body that is ready until none is. Never blocks. If then no
-    /// section is running either, every ring of waits is answered "cycle"
-    /// (contract 7.7) and what that makes ready is run, until no body is
-    /// ready and no ring is left.
+    /// Runs every body that is ready until none is, one that a demand of a
+    /// higher priority needs before the others (`evaluate`). Never blocks.
+    /// If then no section is running either, every ring of waits is answered
+    /// "cycle" (contract 7.7) and what that makes ready is run, until no
+    /// body is ready and no ring is left.
     pub fn turn(&mut self) -> Turn {
         self.executor.turn()
     }

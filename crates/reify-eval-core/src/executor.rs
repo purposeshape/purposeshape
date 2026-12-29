@@ -48,6 +48,7 @@ use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
+use crate::priority::Priority;
 use crate::produced::Claim;
 use crate::progress;
 use crate::reach::ResourceReach;
@@ -72,7 +73,7 @@ use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::{self, Task};
 use crate::trim;
-use crate::waits::{Mark, Waits};
+use crate::waits::Waits;
 use crate::wanted::Wanted;
 use openers::Openers;
 
@@ -279,8 +280,8 @@ impl Executor {
         let request = self.requests.open(snapshot.id(), budget);
         let demanded = self.node_keys(state, demand);
         let mut newly = Vec::new();
-        for key in &demanded {
-            if self.requests.demand(request.id(), *key) {
+        for (key, priority) in &demanded {
+            if self.requests.demand(request.id(), *key, *priority) {
                 newly.push(key.path);
             }
         }
@@ -302,20 +303,20 @@ impl Executor {
             }
         }
         self.keep_store_within_budgets();
-        for key in demanded {
+        for (key, _) in demanded {
             self.demand(request.id(), key);
         }
         request
     }
 
-    /// The node at each path `demand` names, in `state`.
-    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<NodeKey> {
+    /// The node at each path `demand` names, in `state`, with its priority.
+    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<(NodeKey, Priority)> {
         let paths = &mut self.paths;
         demand
             .into_paths()
-            .map(|path| NodeKey {
-                state,
-                path: paths.intern(&path),
+            .map(|(path, priority)| {
+                let path = paths.intern(&path);
+                (NodeKey { state, path }, priority)
             })
             .collect()
     }
@@ -437,7 +438,7 @@ impl Executor {
         }
         loop {
             self.drop_unawaited_bodies();
-            while let Some(key) = self.ready.pop() {
+            while let Some(key) = self.next_ready() {
                 self.advance(key);
                 self.drop_unawaited_bodies();
             }
@@ -454,6 +455,16 @@ impl Executor {
         }
         self.refuse_stuck();
         Turn::Idle
+    }
+
+    /// Takes the entry of the ready queue whose turn it is: of the highest
+    /// rank, the first to arrive. Each node whose rank changed since is
+    /// placed again first, which no counter counts.
+    fn next_ready(&mut self) -> Option<NodeKey> {
+        for key in self.waits.take_moved() {
+            self.ready.place(key, self.waits.rank(key));
+        }
+        self.ready.pop()
     }
 
     /// The work of [`Core::wait`](crate::Core::wait).
@@ -708,16 +719,16 @@ impl Executor {
 
     /// Brings the roots of demand the executor sets up to date, before the
     /// wait relation is asked which work is awaited: of the nodes
-    /// ring-breaking started again (`Mark::Restarted`), only those still
-    /// in progress stay roots. What that loosens joins `loose`. The entry a
-    /// walk is working on is no root: a demanded path waits on it only as
-    /// on any other node (contract 4.4), and a drop spares its cheap part
-    /// instead (`spared_turns`).
+    /// ring-breaking started again (`Waits::set_restarted`), only those
+    /// still in progress stay roots. What that loosens joins `loose`. The
+    /// entry a walk is working on is no root: a demanded path waits on it
+    /// only as on any other node (contract 4.4), and a drop spares its
+    /// cheap part instead (`spared_turns`).
     fn sync_roots(&mut self) {
         self.check_wanted_marks();
-        let restarted = self.waits.marked(Mark::Restarted);
+        let restarted = self.waits.restarted();
         let ended: Vec<_> = restarted.filter(|key| !self.in_progress(*key)).collect();
-        let loosened = self.waits.unmark(Mark::Restarted, ended);
+        let loosened = self.waits.unmark_restarted(ended);
         self.hand_in(loosened);
     }
 
@@ -782,34 +793,33 @@ impl Executor {
         self.loose.remove(&key);
     }
 
-    /// With debug assertions on, checks that the nodes `Mark::Wanted` is on
-    /// in the wait relation are the nodes some live request wants: the
-    /// roots `drop_loose_work` and `prune` read, and the wanted nodes among
-    /// those `ring_search_roots` gives `cycle::rings_at_rest`, are then the
-    /// same. Each `Requests` mutator that makes a node wanted by a first
-    /// request, or by none any more, puts or takes the mark; one that
-    /// skipped it would make the two disagree. It moves no counter.
+    /// With debug assertions on, checks that the wanted roots of the wait
+    /// relation are the nodes some live request wants, each at the highest
+    /// priority one wants it at: the roots `drop_loose_work` and `prune`
+    /// read, and the wanted nodes among those `ring_search_roots` gives
+    /// `cycle::rings_at_rest`, are then the same. Each `Requests` mutator
+    /// that changes how the live requests want a node tells the wait
+    /// relation (`Waits::want`); one that skipped it would make the two
+    /// disagree. It moves no counter.
     ///
     /// # Panics
     ///
-    /// With debug assertions on only, where the two sets differ, naming
-    /// both.
+    /// With debug assertions on only, where the two differ, naming both.
     fn check_wanted_marks(&self) {
         debug_assert!(
             self.wanted_marks_agree(),
             "the wanted roots of the wait relation are not the nodes live requests want: \
              marked {marked:?}, wanted {wanted:?}",
-            marked = self.waits.marked_uncounted(Mark::Wanted),
-            wanted = self.requests.wanted().collect::<BTreeSet<_>>(),
+            marked = self.waits.wanted_uncounted().collect::<Vec<_>>(),
+            wanted = self.requests.wanted_at().collect::<Vec<_>>(),
         );
     }
 
-    /// Whether the nodes `Mark::Wanted` is on in the wait relation are,
-    /// in key order, the nodes some live request wants. It reads only views
-    /// no counter counts, for `check_wanted_marks`.
+    /// Whether the wanted roots of the wait relation are, in key order, the
+    /// nodes some live request wants, at the same priorities. It reads only
+    /// views no counter counts, for `check_wanted_marks`.
     fn wanted_marks_agree(&self) -> bool {
-        let marked = self.waits.marked_uncounted(Mark::Wanted);
-        marked.iter().copied().eq(self.requests.wanted())
+        self.waits.wanted_uncounted().eq(self.requests.wanted_at())
     }
 
     /// With debug assertions on, checks what the withdrawal rests on, once
@@ -1799,7 +1809,7 @@ impl Executor {
             (None, None) => self.confirming.queue(key),
         };
         if owed {
-            self.ready.push(key);
+            self.ready.push(key, self.waits.rank(key));
         }
     }
 
@@ -1813,7 +1823,7 @@ impl Executor {
     /// them: their marks go first. `cause` says whether a request's end
     /// made the drop (`withdraw`).
     fn drop_unawaited_work(&mut self, cause: Cause) {
-        let loosened = self.waits.set_marks(Mark::Restarted, []);
+        let loosened = self.waits.set_restarted([]);
         self.hand_in(loosened);
         self.drop_loose_work(cause);
     }
@@ -1950,7 +1960,7 @@ impl Executor {
     /// takes its next. Every ring is judged before any is acted on, so what
     /// becomes of each does not depend on how the rings' paths are named;
     /// each node judged is a bookkeeping step. Each lookup made to miss is
-    /// marked a root (`Mark::Restarted`), in place of those the last
+    /// marked a root (`Waits::set_restarted`), in place of those the last
     /// ring-breaking started, before any of them starts again: such a node
     /// counts as waited on by a demanded path while it is in progress
     /// (4.1), so the body it starts is no cheap part, in whatever order the
@@ -1984,9 +1994,7 @@ impl Executor {
                 Ring::Answered(nodes) => answered.push(nodes),
             }
         }
-        let loosened = self
-            .waits
-            .set_marks(Mark::Restarted, restarted.iter().copied());
+        let loosened = self.waits.set_restarted(restarted.iter().copied());
         self.hand_in(loosened);
         for key in restarted {
             if self.lookups.contains_key(&key) {
