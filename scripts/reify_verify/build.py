@@ -23,10 +23,10 @@ plan_invocation joins the diagnostics in stage order:
   execute mode generated for the region is removed again if composing fails
   after it.
 
-The steps come from EMITTERS, in phase order. Each emitter declares
-the gate paths its steps may name, and build_steps refuses a step whose
-gate_path its emitter did not declare, so the declarations stay the complete
-list --print-gates reads (PRD D12).
+The steps come from EMITTERS, in the order emitter_order gives the role. Each
+emitter declares the gate paths its steps may name, and build_steps refuses a
+step whose gate_path its emitter did not declare, so the declarations stay the
+complete list --print-gates reads (PRD D12).
 """
 
 import os
@@ -1065,8 +1065,10 @@ def _freshness_check(inputs: PlanInputs) -> tuple[Step, ...]:
     return (_tool(Phase.POSTFLIGHT, FRESHNESS_CHECK, FRESHNESS_CHECK.path),)
 
 
-EMITTERS = (
+PREFLIGHT_EMITTERS = (
     Emitter("static gates", tuple(gate.path for gate in STATIC_GATES), _static_gates),
+)
+CHECK_EMITTERS = (
     Emitter("compile gate", (COMPILE_GATE.path,), _compile_gate),
     Emitter("cargo check", (), _cargo_check),
     Emitter("node lane start", (GUI_VITEST_RUN, VITEST_CONFIRM_RECORDER), _node_lane_start),
@@ -1079,15 +1081,29 @@ EMITTERS = (
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
     Emitter("narrow audit prebuild", (), _narrow_audit_prebuild),
     Emitter("selective infra", (), _selective_infra),
+)
+TEST_REGION_EMITTERS = (
     Emitter("mesh worker prebuild", (), _mesh_worker_prebuild),
     Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
+)
+POSTFLIGHT_EMITTERS = (
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),
 )
+EMITTERS = (*PREFLIGHT_EMITTERS, *CHECK_EMITTERS, *TEST_REGION_EMITTERS, *POSTFLIGHT_EMITTERS)
+# Why: docs/notes/verify-pipeline-design.md, "A background run takes its release pass first".
+RELEASE_FIRST_EMITTERS = (*PREFLIGHT_EMITTERS, *TEST_REGION_EMITTERS, *CHECK_EMITTERS, *POSTFLIGHT_EMITTERS)
 
 
-def build_steps(inputs: PlanInputs, emitters=EMITTERS) -> tuple[Step, ...]:
+def emitter_order(role_policy: RolePolicy) -> tuple[Emitter, ...]:
+    """Every emitter, in the order the role's plan runs them: the test region ahead of the checks in a
+    release_first role, after them in any other."""
+    return RELEASE_FIRST_EMITTERS if role_policy.release_first else EMITTERS
+
+
+def build_steps(inputs: PlanInputs, emitters: tuple[Emitter, ...] | None = None) -> tuple[Step, ...]:
+    """The steps of `emitters`, by default the inputs' role's emitter_order."""
     steps: list[Step] = []
-    for emitter in emitters:
+    for emitter in emitter_order(inputs.role_policy) if emitters is None else emitters:
         for step in emitter.emit(inputs):
             if step.gate_path is not None and step.gate_path not in emitter.gate_paths:
                 raise ValueError(
