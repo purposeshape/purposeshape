@@ -886,20 +886,48 @@ pub fn disk_reload_edit(
                 }),
         });
         follow_open_design(&engine, follow);
-        match reloaded {
-            Ok(publish) => EvalOutcome::succeeded(publish, ()),
-            Err(message) => {
-                // The watcher does not await its ticket, so this is the only
-                // place a failed reload becomes observable.
-                tracing::warn!(
-                    path = %path.display(),
-                    %message,
-                    "disk reload failed; the engine keeps its previous source"
-                );
-                EvalOutcome::failed(message)
-            }
-        }
+        disk_change_outcome(&path, reloaded)
     })
+}
+
+/// A queued recompile of the open design for the removal of `path` from disk.
+///
+/// A module the design imports recompiles its entry, which then reports that it
+/// no longer compiles ([`reload_for_import_change_impl`]); writing the file
+/// back clears that through [`disk_reload_edit`]. The watcher reports the
+/// removal of any `.ri` file in a directory it watches, so any other file, the
+/// entry included, is no failure: nothing is recompiled or published.
+pub fn disk_removal_edit(
+    engine: Arc<Mutex<EngineSession>>,
+    path: PathBuf,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
+) -> EvalRequest<()> {
+    EvalRequest::edit(EditIdentity::disk_source(path.clone()), move || {
+        let recompiled = changed_import(&engine, &path).and_then(|import| match import {
+            Some(import) => reload_for_import_change_impl(&engine, &import),
+            None => Ok(None),
+        });
+        follow_open_design(&engine, follow);
+        disk_change_outcome(&path, recompiled)
+    })
+}
+
+/// The outcome of a job the watcher queued for a change to `path`: publish the
+/// state it `reloaded`, if it did, or log why it could not.
+fn disk_change_outcome(path: &Path, reloaded: Result<Option<GuiState>, String>) -> EvalOutcome<()> {
+    reloaded.map_or_else(
+        |message| {
+            // The watcher does not await its ticket, so this is the only
+            // place a failed reload becomes observable.
+            tracing::warn!(
+                path = %path.display(),
+                %message,
+                "disk reload failed; the engine keeps its previous source"
+            );
+            EvalOutcome::failed(message)
+        },
+        |publish| EvalOutcome::succeeded(publish, ()),
+    )
 }
 
 /// The GUI export surfaces' refusal wrapper over [`ExportFormat::from_spelling`],

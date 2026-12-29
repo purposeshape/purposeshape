@@ -11,7 +11,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use tracing::warn;
@@ -271,19 +271,20 @@ impl SolverProgressSink for TauriSolverProgressEmitter {
 /// The file watcher's event handler. A change to one of the open design's files,
 /// its entry or an import, queues the reload that file calls for and hands the
 /// editor the new content under the path its tabs are keyed by, the canonical
-/// one; a removal tells the editor.
+/// one. A removal queues the recompile an import's calls for and tells the
+/// editor.
 fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Send + 'static {
     let handle = app_handle.clone();
 
     move |file_event| {
+        let state: tauri::State<'_, AppState> = handle.state();
+        let evals: tauri::State<'_, Arc<EvalQueue>> = handle.state();
+        // Neither reload below is awaited: the queue publishes it, and this
+        // callback must never wait on an evaluation, because
+        // `FileWatcher::drop` joins the thread it runs on.
         match file_event {
             FileEvent::Changed(changed_path) => {
                 if let Ok(content) = std::fs::read_to_string(&changed_path) {
-                    let state: tauri::State<'_, AppState> = handle.state();
-                    let evals: tauri::State<'_, Arc<EvalQueue>> = handle.state();
-                    // Not awaited: the queue publishes the reload, and this
-                    // callback must never wait on an evaluation, because
-                    // `FileWatcher::drop` joins the thread it runs on.
                     drop(evals.submit(reify_gui::commands::disk_reload_edit(
                         Arc::clone(&state.engine),
                         changed_path.clone(),
@@ -305,6 +306,12 @@ fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Sen
                 }
             }
             FileEvent::Removed(removed_path) => {
+                drop(evals.submit(reify_gui::commands::disk_removal_edit(
+                    Arc::clone(&state.engine),
+                    removed_path.clone(),
+                    follow_design(&handle),
+                )));
+
                 handle
                     .emit(
                         "file-removed",
