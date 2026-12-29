@@ -52,6 +52,7 @@ DESCRIBE_SCRIPT = REPO_ROOT / "scripts" / "describe-test-programs.py"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import harness_layout  # noqa: E402
 import rust_lexed_source  # noqa: E402
+from canon_run import STAMP_NAME  # noqa: E402
 
 # The fixture sits outside the repo, where rustup would pick each host's floating default. Cargo's
 # target layout and records are its version's own (1.98 builds test binaries in deps/, 1.100 does
@@ -60,6 +61,7 @@ PINNED_RUST_CHANNEL = tomllib.loads((REPO_ROOT / "rust-toolchain.toml").read_tex
 
 LAUNCH_FILES = [".cargo/config.toml", ".cargo/run-with-occt.sh", "scripts/lib_native_ld_path.sh"]
 OPEN_ONLY_KEYS = {"path", "tests", "inputs", "input_dirs", "input_env"}
+CANON_ROOT = "/canon-root-never-read/ws"
 
 FIXTURE = {
     # No debuginfo and an unoptimised release keep the fixture's compiles cheap; which targets and
@@ -317,6 +319,14 @@ class FixtureWorkspace(unittest.TestCase):
              "--binaries-metadata", str(files["binaries"]), "--cargo-metadata", str(files["cargo_metadata"]),
              "--tests", str(files["tests"]), "--document", str(files["open"])]
         )
+
+    def assert_no_open_document(self, files: dict[str, Path], outcome: subprocess.CompletedProcess, named: str):
+        """open exited 0, wrote nothing, and said why in one line holding `named`."""
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertFalse(files["open"].exists())
+        lines = (outcome.stdout + outcome.stderr).splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(named, lines[0])
 
     def described(self, tag: str, selection: tuple[str, ...]) -> tuple[dict[str, Path], dict, dict]:
         """Name, build and list `selection`'s pass (once), then describe it: (files, begin, open)."""
@@ -580,12 +590,7 @@ class TestDescribeDocuments(FixtureWorkspace):
             shutil.copy(source[key], files[key])
         files["open"].write_text("{}", encoding="utf-8")
         files["binaries"].unlink(missing_ok=True)
-        outcome = self.describe_open(files)
-        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
-        self.assertFalse(files["open"].exists())
-        lines = (outcome.stdout + outcome.stderr).splitlines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertIn(str(files["binaries"]), lines[0])
+        self.assert_no_open_document(files, self.describe_open(files), str(files["binaries"]))
 
     def test_an_unreadable_config_writes_no_begin_document(self):
         source = self.split("workspace", SELECTIONS["workspace"])
@@ -600,6 +605,22 @@ class TestDescribeDocuments(FixtureWorkspace):
         self.assertEqual(len(lines), 1, lines)
         self.assertIn(str(missing), lines[0])
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory of any mode")
+    def test_a_fingerprint_dir_that_cannot_be_read_writes_no_open_document(self):
+        files, _, _ = self.described("workspace", SELECTIONS["workspace"])
+        unrelated = self.workspace / "target" / "debug" / ".fingerprint" / "unrelated-00000000000000ff"
+        unrelated.mkdir(mode=0o000)
+        self.addCleanup(unrelated.rmdir)
+        self.assert_no_open_document(files, self.describe_open(files), str(unrelated))
+
+    def test_a_listing_of_another_shape_writes_no_open_document(self):
+        source, _, _ = self.described("workspace", SELECTIONS["workspace"])
+        files = self.files("listing-shape")
+        for key in ("begin", "binaries", "cargo_metadata"):
+            shutil.copy(source[key], files[key])
+        files["tests"].write_text(json.dumps({"rust-suites": []}), encoding="utf-8")
+        self.assert_no_open_document(files, self.describe_open(files), "malformed")
+
     def test_an_unknown_option_is_a_usage_error(self):
         files = self.files("usage")
         outcome = self.run_in_fixture(
@@ -610,6 +631,67 @@ class TestDescribeDocuments(FixtureWorkspace):
         self.assertEqual(outcome.returncode, 2, outcome.stderr)
         self.assertIn("--bogus", outcome.stderr)
         self.assertFalse(files["open"].exists())
+
+
+class TestDescribeOpenOnAStampedTarget(FixtureWorkspace):
+    """open as every warm-lane verify runs it.
+
+    The target dir is stamped with the root cargo built it at, and nextest's
+    and cargo's JSON spell every path under that root, which does not exist
+    for this step. The fixture's one real build is respelled and stamped
+    here, so its unstamped open document is the expected one.
+    """
+
+    def setUp(self):
+        self.source, _, self.unstamped = self.described("workspace", SELECTIONS["workspace"])
+        stamp = self.workspace / "target" / STAMP_NAME
+        stamp.write_text(f"{CANON_ROOT}\n", encoding="utf-8")
+        self.addCleanup(stamp.unlink)
+
+    def respelled(self, tag: str) -> dict[str, Path]:
+        """A copy of the pass's files whose build and listing JSON name the stamp's root, not the checkout."""
+        files = self.files(tag)
+        shutil.copy(self.source["begin"], files["begin"])
+        files["open"].unlink(missing_ok=True)
+        for key in ("binaries", "cargo_metadata", "tests"):
+            text = self.source[key].read_text(encoding="utf-8")
+            self.assertIn(str(self.workspace), text, f"{key} names no path of the checkout")
+            files[key].write_text(text.replace(str(self.workspace), CANON_ROOT), encoding="utf-8")
+        return files
+
+    def edit(self, path: Path, change):
+        decoded = json.loads(path.read_text(encoding="utf-8"))
+        change(decoded)
+        path.write_text(json.dumps(decoded), encoding="utf-8")
+
+    def opened(self, files: dict[str, Path]) -> dict:
+        outcome = self.describe_open(files)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertTrue(files["open"].is_file(), outcome.stdout + outcome.stderr)
+        return json.loads(files["open"].read_text(encoding="utf-8"))
+
+    def test_paths_under_the_stamps_root_are_read_as_the_checkouts(self):
+        for name, entry in entries(self.unstamped).items():
+            self.assertIn("inputs", entry, f"{name} has no inputs unstamped: the comparison proves less")
+        self.assertEqual(self.opened(self.respelled("stamped")), self.unstamped)
+
+    def test_a_built_program_the_listing_omits_has_no_tests_and_no_inputs(self):
+        files = self.respelled("stamped-omitted")
+        self.edit(files["tests"], lambda listing: listing["rust-suites"].pop("alpha::common"))
+        opened, expected = entries(self.opened(files)), entries(self.unstamped)
+        omitted = opened.pop("alpha::common@debug")
+        whole = expected.pop("alpha::common@debug")
+        self.assertEqual(OPEN_ONLY_KEYS & set(omitted), {"path", "tests"})
+        self.assertEqual((omitted["path"], omitted["tests"]), (whole["path"], []))
+        self.assertEqual(opened, expected)
+
+    def test_a_build_in_another_target_dir_writes_no_document(self):
+        files = self.respelled("stamped-elsewhere")
+        elsewhere = f"{CANON_ROOT}/other-target"
+        self.edit(
+            files["binaries"], lambda binaries: binaries["rust-build-meta"].update({"target-directory": elsewhere})
+        )
+        self.assert_no_open_document(files, self.describe_open(files), "other-target")
 
 
 if __name__ == "__main__":

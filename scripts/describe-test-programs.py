@@ -20,11 +20,11 @@ also carry harness_layout.DEP_INFO_CHECK_INPUTS.
 
 dark-factory reads the documents (`$DF_VERIFY_UNITS begin/open`); this script
 makes no call. Each subcommand removes D first. What a pass cannot state
-(facts, selection, launch) and a missing or malformed input file mean no
-document for the pass, with one line saying why: no document means every
-program builds and runs. A program whose records cannot be read is sent
-without inputs. The rules: docs/prds/v0_6/skip-unchanged-tests.md, "The
-programs of a verify".
+(facts, selection, launch), a missing or malformed input file and a build
+dir whose records cannot be listed mean no document for the pass, with one
+line saying why: no document means every program builds and runs. A program
+whose own records cannot be read is sent without inputs. The rules:
+docs/prds/v0_6/skip-unchanged-tests.md, "The programs of a verify".
 
 Exit status: 0 whenever a document is written or cannot be (one line on
 stderr says which); 2 a usage error (an unknown option or selection word).
@@ -147,8 +147,8 @@ def open_document(args: argparse.Namespace, root: Path) -> tuple[programs.Progra
     listing = read_json(args.tests, "listing")
     try:
         return describe_built(begun, binaries, metadata, listing, root)
-    except (KeyError, TypeError, ValueError) as error:
-        raise NoDocument(f"malformed build records ({type(error).__name__}: {error})") from None
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        raise NoDocument(f"unreadable or malformed build records ({type(error).__name__}: {error})") from None
 
 
 def describe_built(begun, binaries, metadata, listing, root):
