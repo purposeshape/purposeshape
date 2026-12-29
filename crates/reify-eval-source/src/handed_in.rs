@@ -25,8 +25,12 @@ impl HandedIn {
     /// What `writers` hand an instance: each argument written by path for
     /// it, by its path and whether it is guarded. The writers of one path
     /// are taken together: it is guarded where any of them is.
-    pub fn of(_writers: impl IntoIterator<Item = (HandedPath, bool)>) -> Self {
-        Self::default()
+    pub fn of(writers: impl IntoIterator<Item = (HandedPath, bool)>) -> Self {
+        let mut guarded: BTreeMap<HandedPath, bool> = BTreeMap::new();
+        for (path, under_guard) in writers {
+            *guarded.entry(path).or_default() |= under_guard;
+        }
+        Self { guarded }
     }
 
     /// Whether nothing is handed.
@@ -47,15 +51,27 @@ impl HandedIn {
     /// of its instance, so it is not handed on.
     pub(crate) fn below(
         &self,
-        _sub: &PathName,
-        _written: impl IntoIterator<Item = (HandedPath, bool)>,
+        sub: &PathName,
+        written: impl IntoIterator<Item = (HandedPath, bool)>,
     ) -> Self {
-        Self::default()
+        let passed = self
+            .guarded
+            .iter()
+            .filter(|(path, _)| path.first() == sub)
+            .filter_map(|(path, guarded)| Some((path.below()?, *guarded)));
+        Self::of(passed.chain(written))
     }
 
     /// These, but for the paths not in `paths`.
-    pub(crate) fn among(&self, _paths: &BTreeSet<HandedPath>) -> Self {
-        Self::default()
+    pub(crate) fn among(&self, paths: &BTreeSet<HandedPath>) -> Self {
+        Self {
+            guarded: self
+                .guarded
+                .iter()
+                .filter(|(path, _)| paths.contains(path))
+                .map(|(path, guarded)| (path.clone(), *guarded))
+                .collect(),
+        }
     }
 }
 

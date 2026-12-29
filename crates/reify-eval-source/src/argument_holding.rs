@@ -4,7 +4,8 @@
 //! line holds" (Leo, 2026-12-15), and of two unguarded arguments in one
 //! braces body the first. The instance layer's cell reads by [`holding`],
 //! and its listing of the unknowns arguments write lists only an `auto` that
-//! holds ([`own_argument_holds`]).
+//! holds ([`own_argument_holds`]); the affect pass lets an argument another
+//! holds in place of feed nothing ([`decides_nothing`]).
 
 use crate::unit::Argument;
 
@@ -41,16 +42,11 @@ pub fn holding(guarded: &[bool]) -> Option<Holding> {
 /// out, outermost first, whether it is guarded: only where none is, it is
 /// the first of `own`, and that holds.
 pub fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
-    let guarded: Vec<bool> = outer
-        .iter()
-        .copied()
-        .chain(own.iter().map(|written| written.guard.is_some()))
-        .collect();
     outer.is_empty()
         && own
             .first()
             .is_some_and(|first| std::ptr::eq(*first, argument))
-        && holding(&guarded) == Some(Holding::First)
+        && held_first(outer, own)
 }
 
 /// Whether another argument holds in place of `argument`, one of `own`, so
@@ -58,8 +54,19 @@ pub fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument
 /// nothing there"); `outer` and `own` as [`own_argument_holds`] takes them.
 /// Where a writer is guarded and there are several, none holds, so none is
 /// replaced.
-pub(crate) fn decides_nothing(_outer: &[bool], _own: &[&Argument], _argument: &Argument) -> bool {
-    false
+pub(crate) fn decides_nothing(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
+    held_first(outer, own) && !own_argument_holds(outer, own, argument)
+}
+
+/// Whether the first of the writers of one target, `outer`'s then `own`,
+/// holds.
+fn held_first(outer: &[bool], own: &[&Argument]) -> bool {
+    let guarded: Vec<bool> = outer
+        .iter()
+        .copied()
+        .chain(own.iter().map(|written| written.guard.is_some()))
+        .collect();
+    holding(&guarded) == Some(Holding::First)
 }
 
 #[cfg(test)]

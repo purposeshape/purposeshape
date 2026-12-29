@@ -114,6 +114,7 @@ pub use forall_range::{CollectionRoot, ForallOver};
 pub use group::BranchCondition;
 pub use guard::Guard;
 pub use handed_in::HandedIn;
+pub use handed_paths::written_paths;
 pub use link_groups::link_groups;
 pub use member_kind::{MemberKind, is_geometry_type};
 pub use precision::PrecisionLength;

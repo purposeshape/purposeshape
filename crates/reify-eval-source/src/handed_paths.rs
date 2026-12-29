@@ -26,6 +26,7 @@ use crate::definition_list::Definition;
 use crate::hop_declarations::next_definitions;
 use crate::table_affects::HandedPath;
 use crate::table_walk::{walk, written_instances};
+use crate::unit::PathArgument;
 
 /// The paths each definition of `definitions` is handed, each ordered; a
 /// definition handed none is not listed.
@@ -53,9 +54,8 @@ fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<H
     for definition in definitions.values() {
         walk(&definition.members, &mut Vec::new(), &mut |member, _| {
             for written in written_instances(member) {
-                for path in written.path_arguments {
-                    let mut next =
-                        HandedPath::new(path.through.clone(), path.argument.parameter.clone()).ok();
+                for (path, _) in written_paths(written.path_arguments) {
+                    let mut next = Some(path);
                     while let Some(path) = next {
                         next = path.below();
                         found.insert(path);
@@ -65,6 +65,17 @@ fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<H
         });
     }
     found
+}
+
+/// The arguments `paths`, written by path in one braces body, as what they
+/// hand the instance the braces are written on: the path of each, and
+/// whether it is under a braces guard. The one conversion of them.
+pub fn written_paths(paths: &[PathArgument]) -> impl Iterator<Item = (HandedPath, bool)> + '_ {
+    paths.iter().filter_map(|path| {
+        let argument = &path.argument;
+        let handed = HandedPath::new(path.through.clone(), argument.parameter.clone()).ok()?;
+        Some((handed, argument.guard.is_some()))
+    })
 }
 
 /// Whether `path` resolves in `definition`: a path may pass through its
