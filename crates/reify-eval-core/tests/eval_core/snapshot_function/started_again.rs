@@ -1,8 +1,9 @@
 //! The counter of sections started again after a request ended
 //! (`Counters::sections_started_again_after_a_request_ended`, contract 2.4)
-//! on two sessions the wider walks reach and judge one move short
-//! (`snapshot_function_wider`): the box of F5, made twice, which the
-//! counter counts, and the measure of F4, which it does not. They play
+//! on three sessions the wider walks reach and judge one move short
+//! (`snapshot_function_wider`): the box of F5, and the one a time budget's
+//! end drops, each made twice, which the counter counts, and the measure
+//! of F4, which it does not. They play
 //! the walk's own moves on its driver, a real core with the toy kinds, so
 //! they live beside the walk.
 
@@ -11,14 +12,15 @@ use reify_eval_core::Kind;
 use super::driver::Driver;
 use super::families::{a_measure_over_a_shape, a_picker_beside_a_held_shape};
 use super::family::{DemandId, Family, SnapshotNo};
-use super::moves::{Move, On, RequestNo, Step};
+use super::moves::{Allowed, LOWEST, Move, On, RequestNo, Step};
 use crate::toy::Measure;
 
 fn open(on: On, demand: DemandId) -> Move {
     Move::Open {
         on,
         demand,
-        budget: None,
+        priority: LOWEST,
+        budget: Allowed::Unbounded,
     }
 }
 
@@ -106,6 +108,49 @@ fn f5_a_box_dropped_at_the_end_of_the_request_that_started_it_is_made_again_and_
 #[test]
 fn f5_control_where_the_request_that_started_the_box_is_not_ended() {
     assert_eq!(boxes_of_side_two(false), (1, 0));
+}
+
+/// `top { s = shape(side), m = measure(s) }`, side = 1. Request 2, for [m]
+/// under a budget of no ticks, is asked beside request 1 and a turn starts
+/// s's box; request 1 is ended; request 3 asks for [m] on u := 1, which
+/// nothing reads; the clock moves on by a tick or not; the core runs to
+/// rest.
+///
+/// Gives how many boxes were made, and the sections started again after a
+/// request ended.
+fn boxes_with_a_time_budget(ticks: usize) -> (usize, u64) {
+    let family = a_measure_over_a_shape();
+    let m = family.demand_labelled("[m]");
+    let first = On::Held(SnapshotNo(0));
+    let u = On::Edited {
+        from: SnapshotNo(0),
+        edit: family.edit_labelled("u := 1"),
+    };
+    let timed = Move::Open {
+        on: first,
+        demand: m,
+        priority: LOWEST,
+        budget: Allowed::Ticks(0),
+    };
+    let ended = Move::End {
+        request: RequestNo(0),
+    };
+    let mut moves = vec![open(first, m), timed, Move::Turn, ended, open(u, m)];
+    moves.extend(std::iter::repeat_n(Move::Tick, ticks));
+    let driver = played(&family, &moves);
+    let boxes = driver.watch().sides_in_order().len();
+    (boxes, started_again(&driver))
+}
+
+/// The second known limit of contract 10 again, by a time budget: "If the
+/// older request ends before that, by the host, by a budget or by a change
+/// of its demand, the run is dropped". The core ends request 2 as the turn
+/// starts, before request 3's lookup has reached the box's run, so the box
+/// is made again. With no tick request 3 joins the run.
+#[test]
+fn a_box_dropped_as_a_time_budget_ends_the_request_that_started_it_is_made_again_and_counted() {
+    assert_eq!(boxes_with_a_time_budget(1), (2, 1));
+    assert_eq!(boxes_with_a_time_budget(0), (1, 0));
 }
 
 /// `top { s = shape(side), m = measure(s) }`, side = 1; a measure makes its

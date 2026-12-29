@@ -1115,7 +1115,7 @@ impl Judging<'_, '_> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use reify_eval_core::RequestError;
+    use reify_eval_core::{RequestError, Turn};
 
     use super::{Fault, judged};
     use crate::sequences::design::{path, step};
@@ -1124,17 +1124,20 @@ mod tests {
     use crate::snapshot_function::families::two_cells_apart;
     use crate::snapshot_function::family::{Asks, DemandId, SnapshotNo};
     use crate::snapshot_function::meaning::Meaning;
-    use crate::snapshot_function::moves::{Move, RequestNo, Step};
+    use crate::snapshot_function::moves::{Allowed, LOWEST, Move, RequestNo, Step};
+    use crate::ticking::lasting;
     use crate::toy;
 
     /// The session's first request, for [x, y] of two cells apart on the
     /// initial snapshot, given `budget`, told nothing yet.
-    fn first_for_x_and_y(budget: Option<u64>) -> Live {
+    fn first_for_x_and_y(budget: Allowed) -> Live {
         Live {
             request: RequestNo(0),
             on: SnapshotNo(0),
             asks: Asks::Demand(DemandId(2)),
+            priority: LOWEST,
             budget,
+            waited: 0,
             shared: false,
             replaced: false,
             told: BTreeSet::new(),
@@ -1148,6 +1151,7 @@ mod tests {
             told,
             disagreed: Vec::new(),
             turned: None,
+            woken: None,
             before: Counts::default(),
             after: Counts::default(),
             live: vec![live],
@@ -1172,7 +1176,10 @@ mod tests {
 
     #[test]
     fn a_path_told_twice_while_demanded_breaks_p3() {
-        let played = run_to_rest(first_for_x_and_y(None), vec![x_is_1(), x_is_1()]);
+        let played = run_to_rest(
+            first_for_x_and_y(Allowed::Unbounded),
+            vec![x_is_1(), x_is_1()],
+        );
         let found = judged_on_two_cells_apart(&played);
         let path = String::from("top/x");
         let expected = Fault::ToldAgain {
@@ -1194,7 +1201,7 @@ mod tests {
 
     /// The session's first request for [x, y], told y in an earlier step.
     fn told_y_before() -> Live {
-        let mut live = first_for_x_and_y(None);
+        let mut live = first_for_x_and_y(Allowed::Unbounded);
         live.told = [path("top", [step("y")])].into();
         live
     }
@@ -1238,7 +1245,7 @@ mod tests {
 
     #[test]
     fn a_request_left_owed_a_path_at_rest_breaks_p3() {
-        let played = run_to_rest(first_for_x_and_y(None), vec![x_is_1()]);
+        let played = run_to_rest(first_for_x_and_y(Allowed::Unbounded), vec![x_is_1()]);
         let found = judged_on_two_cells_apart(&played);
         let owed = vec![String::from("top/y")];
         let expected = Fault::Owed {
@@ -1254,7 +1261,7 @@ mod tests {
             request: RequestNo(0),
             error: RequestError::PathsBudgetExhausted { budget: 3 },
         };
-        let played = run_to_rest(first_for_x_and_y(Some(3)), vec![ended]);
+        let played = run_to_rest(first_for_x_and_y(Allowed::Paths(3)), vec![ended]);
         let found = judged_on_two_cells_apart(&played);
         let expected = Fault::EndedWithinBudget {
             request: RequestNo(0),
@@ -1267,7 +1274,7 @@ mod tests {
     /// A run to rest that told the session's first request everything it
     /// demands, under a budget below what a fresh reference resolves.
     fn first_answered_under_a_short_budget(shared: bool) -> Played {
-        let mut live = first_for_x_and_y(Some(2));
+        let mut live = first_for_x_and_y(Allowed::Paths(2));
         live.told = [path("top", [step("y")])].into();
         live.shared = shared;
         run_to_rest(live, vec![x_is_1()])
@@ -1283,6 +1290,87 @@ mod tests {
             needed: 3,
         };
         assert_eq!(found, Err(expected));
+    }
+
+    /// A turn, entered `waited` ticks after the first request began to wait
+    /// for y, under a time budget of 2: `told`, nothing or its end.
+    fn turned_after(waited: u32, told: Vec<Told>) -> Played {
+        let mut live = first_for_x_and_y(Allowed::Ticks(2));
+        live.told = [path("top", [step("x")])].into();
+        live.waited = waited;
+        Played {
+            step: Step::Move(Move::Turn),
+            turned: Some(Turn::SectionsRunning(1)),
+            ..run_to_rest(live, told)
+        }
+    }
+
+    fn ended_by_time() -> Told {
+        Told::Ended {
+            request: RequestNo(0),
+            error: RequestError::TimeBudgetExhausted { budget: lasting(2) },
+        }
+    }
+
+    #[test]
+    fn a_time_end_with_no_more_ticks_waited_than_the_limit_breaks_p4() {
+        let in_time = turned_after(2, vec![ended_by_time()]);
+        let expected = Fault::EndedWithinTime {
+            request: RequestNo(0),
+            limit: 2,
+            waited: 2,
+        };
+        assert_eq!(judged_on_two_cells_apart(&in_time), Err(expected));
+        let past = turned_after(3, vec![ended_by_time()]);
+        assert_eq!(judged_on_two_cells_apart(&past), Ok(()));
+    }
+
+    #[test]
+    fn a_time_end_of_a_request_owed_nothing_breaks_p4() {
+        let mut played = turned_after(3, vec![ended_by_time()]);
+        played.live[0].told.insert(path("top", [step("y")]));
+        let expected = Fault::EndedWithinTime {
+            request: RequestNo(0),
+            limit: 2,
+            waited: 3,
+        };
+        assert_eq!(judged_on_two_cells_apart(&played), Err(expected));
+    }
+
+    #[test]
+    fn a_request_a_turn_leaves_live_past_its_time_limit_breaks_p4_unless_owed_nothing() {
+        let mut played = turned_after(3, Vec::new());
+        let expected = Fault::OutlivedItsTime {
+            request: RequestNo(0),
+            limit: 2,
+            waited: 3,
+        };
+        assert_eq!(judged_on_two_cells_apart(&played), Err(expected));
+        played.live[0].told.insert(path("top", [step("y")]));
+        assert_eq!(judged_on_two_cells_apart(&played), Ok(()));
+        let in_time = turned_after(2, Vec::new());
+        assert_eq!(judged_on_two_cells_apart(&in_time), Ok(()));
+    }
+
+    /// A wait that took a wake while two sections ran, `left` running after
+    /// it, one of which it started.
+    #[test]
+    fn a_wait_that_takes_a_wake_and_delivers_a_section_breaks_p12() {
+        let woken = |left| {
+            let mut played = run_to_rest(first_for_x_and_y(Allowed::Unbounded), Vec::new());
+            played.step = Step::Move(Move::Wait);
+            played.turned = Some(Turn::SectionsRunning(left));
+            played.woken = Some(2);
+            played.after.sections += 1;
+            judged_on_two_cells_apart(&played)
+        };
+        assert_eq!(woken(3), Ok(()));
+        let delivered = Fault::WokenWaitDelivered {
+            running: 2,
+            started: 1,
+            left: 2,
+        };
+        assert_eq!(woken(2), Err(delivered));
     }
 
     /// Another request beside it may have caused some of the work before

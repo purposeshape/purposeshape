@@ -192,7 +192,7 @@ mod tests {
     use crate::snapshot_function::family::{Family, SnapshotNo};
     use crate::snapshot_function::judge::judged;
     use crate::snapshot_function::meaning::Meaning;
-    use crate::snapshot_function::moves::{Move, On, RequestNo, Step};
+    use crate::snapshot_function::moves::{Allowed, LOWEST, Move, On, RequestNo, Step};
     use crate::snapshot_function::reached::Reached;
     use crate::snapshot_function::runs::RunsCheck;
     use crate::snapshot_function::work::WorkCheck;
@@ -220,10 +220,11 @@ mod tests {
 
     /// The open of a request for the demand under `label` on `on`, with
     /// `budget`.
-    fn open_on(family: &Family, on: On, label: &str, budget: Option<u64>) -> Move {
+    fn open_on(family: &Family, on: On, label: &str, budget: Allowed) -> Move {
         Move::Open {
             on,
             demand: family.demand_labelled(label),
+            priority: LOWEST,
             budget,
         }
     }
@@ -231,7 +232,7 @@ mod tests {
     /// The open of a request for the demand under `label` on the initial
     /// snapshot, with no budget.
     fn open(family: &Family, label: &str) -> Move {
-        open_on(family, On::Held(SnapshotNo(0)), label, None)
+        open_on(family, On::Held(SnapshotNo(0)), label, Allowed::Unbounded)
     }
 
     fn end(request: usize) -> Move {
@@ -287,7 +288,7 @@ mod tests {
             from: SnapshotNo(0),
             edit: family.edit_labelled("a := 2"),
         };
-        let on_a = open_on(&family, a_is_2, "[x]", None);
+        let on_a = open_on(&family, a_is_2, "[x]", Allowed::Unbounded);
         let forget = Move::Forget {
             snapshot: SnapshotNo(1),
         };
@@ -304,7 +305,7 @@ mod tests {
     fn a_request_with_a_paths_budget_has_another_account_than_one_without() {
         let family = two_cells_one_reading_the_other();
         let x = open(&family, "[x]");
-        let x_within = open_on(&family, On::Held(SnapshotNo(0)), "[x]", Some(100));
+        let x_within = open_on(&family, On::Held(SnapshotNo(0)), "[x]", Allowed::Paths(100));
         let [with, without] =
             assert_two_accounts(&family, &[x, x_within, Move::Run], &[x, x, Move::Run]);
         assert_eq!((with.work, with.runs), (without.work, without.runs));
@@ -318,13 +319,45 @@ mod tests {
      {
         let family = two_cells_one_reading_the_other();
         let x = open(&family, "[x]");
-        let x_within = open_on(&family, On::Held(SnapshotNo(0)), "[x]", Some(100));
+        let x_within = open_on(&family, On::Held(SnapshotNo(0)), "[x]", Allowed::Paths(100));
         let [shared, alone] = assert_two_accounts(
             &family,
             &[x_within, x, Move::Run, end(1)],
             &[x_within, Move::Run],
         );
         assert_ne!(shared.driver, alone.driver);
+    }
+
+    /// Two requests for [x], one with a time budget the host's clock has
+    /// passed or has not while it was owed x; and one owed nothing as the
+    /// clock moved on, which spends nothing.
+    #[test]
+    fn the_ticks_a_request_waited_are_in_the_account_and_no_others() {
+        let family = two_cells_one_reading_the_other();
+        let within = |ticks| open_on(&family, On::Held(SnapshotNo(0)), "[x]", ticks);
+        let (timed, x) = (within(Allowed::Ticks(5)), open(&family, "[x]"));
+        let [waited, not] = assert_two_accounts(
+            &family,
+            &[timed, Move::Tick, Move::Run],
+            &[timed, Move::Run],
+        );
+        assert_ne!(waited.driver, not.driver);
+        assert_one_account(
+            &family,
+            &[timed, Move::Run, Move::Tick],
+            &[timed, Move::Run],
+        );
+        assert_one_account(&family, &[x, Move::Tick, Move::Run], &[x, Move::Run]);
+    }
+
+    /// No `Wait` has taken the wake, so the next is to return at once.
+    #[test]
+    fn a_wake_no_wait_has_taken_is_in_the_account() {
+        let family = two_cells_one_reading_the_other();
+        let x = open(&family, "[x]");
+        let [woken, not] =
+            assert_two_accounts(&family, &[x, Move::Wake, Move::Run], &[x, Move::Run]);
+        assert_ne!(woken.driver, not.driver);
     }
 
     #[test]

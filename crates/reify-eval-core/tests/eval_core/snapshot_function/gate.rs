@@ -13,6 +13,8 @@
 //! longer, or two; the lists of demands by which it splits some of them are
 //! kept here.
 
+use reify_eval_core::Priority;
+
 use super::families::{
     a_call_declaring_its_child, a_call_past_a_children_setting_and_its_reader,
     a_call_reading_another_call_s_child, a_cell_an_edit_leaves_as_it_was,
@@ -28,7 +30,7 @@ use super::families::{
 };
 use super::family::{Family, Rule};
 use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, open};
-use super::moves::{Alphabet, Move, On};
+use super::moves::{Allowed, Alphabet, Ends, LOWEST, Move, On};
 use super::reached::Count;
 use super::sessions::Walk;
 
@@ -610,6 +612,53 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
     GateWalk::of_the_gate(walk, &required)
 }
 
+/// The host calls of leaf τ, over a design with a section: after a request
+/// for [m] with no budget at the lowest priority, up to four more moves,
+/// two requests live at most: a second request for [m] on the first
+/// snapshot or on an edit of it, at the lowest priority or above it, with
+/// no budget or with one of no ticks, so that one tick while it is owed an
+/// answer ends it at the next turn; the clock moved on; the wake handle
+/// used while the section runs; either request ended. No path budget, no
+/// `Forget`, no `Replace`. A session holding a live time budget is never
+/// merged: its core gives no fingerprint.
+pub(crate) fn a_measure_over_a_shape_scheduled() -> GateWalk {
+    let family = a_measure_over_a_shape();
+    let m = family.demand_labelled("[m]");
+    let alphabet = Alphabet {
+        name: "scheduled",
+        demands: vec![m],
+        priorities: vec![LOWEST, Priority::new(1)],
+        budgets: vec![Allowed::Unbounded, Allowed::Ticks(0)],
+        ends: Ends::Any,
+        tick: true,
+        wake: true,
+        most_live: 2,
+        most_snapshots: 2,
+        ..Alphabet::chain(&family)
+    };
+    let walk = Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), m)],
+        longest: 4,
+        merging: GATE_MERGING,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::SourceWithSectionInFlight,
+        Count::BoundOfNothing,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::DroppedForACause,
+        Count::ReadersChecked,
+        Count::OpenedAboveAnother,
+        Count::TimeEndBesideLiveRequest,
+        Count::LiveThoughTheClockPassedItsLimit,
+        Count::WokenWithASectionRunning,
+    ];
+    GateWalk::of_the_gate(walk, &required)
+}
+
 /// After a request for [m] given a turn, which leaves s's section running,
 /// and a request for [m] on the edit of u, whose lookup of s meets the run
 /// of that box on the snapshot it was edited from: up to four more moves
@@ -1137,6 +1186,8 @@ macro_rules! gate_walks {
                 => a_measure_over_a_shape_as_requests;
             a_measure_over_a_shape_walked_joined
                 => a_measure_over_a_shape_joined;
+            a_measure_over_a_shape_walked_scheduled
+                => a_measure_over_a_shape_scheduled;
             a_call_past_a_children_setting_and_its_reader_walked_as_a_chain
                 => a_call_past_a_children_setting_and_its_reader_as_a_chain;
             a_grandchild_under_a_call_declaring_its_child_only_when_on_walked_as_a_chain
