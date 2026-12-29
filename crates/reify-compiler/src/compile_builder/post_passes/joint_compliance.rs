@@ -20,24 +20,8 @@ const OWNER: u32 = 7165;
 /// The module that declares the joints.
 const JOINT_MODULE: &str = "std.kinematic";
 
-/// Each joint structure and its constrained-DOF stiffness params.
-const JOINT_COMPLIANCE: &[(&str, &[&str])] = &[
-    (
-        "Prismatic",
-        &["radial_stiffness", "tilt_stiffness", "torsional_stiffness"],
-    ),
-    (
-        "Revolute",
-        &["axial_stiffness", "radial_stiffness", "tilt_stiffness"],
-    ),
-    ("Cylindrical", &["radial_stiffness", "tilt_stiffness"]),
-    ("Planar", &["normal_stiffness", "tilt_stiffness"]),
-    ("Spherical", &["translational_stiffness"]),
-    (
-        "Fixed",
-        &["translational_stiffness", "rotational_stiffness"],
-    ),
-];
+/// What the name of every constrained-DOF stiffness param of a joint ends with.
+const STIFFNESS_SUFFIX: &str = "_stiffness";
 
 /// Push one [`DiagnosticCode::JointComplianceNotHonored`] warning for each
 /// constrained-DOF stiffness this module sets on a joint: in a constructor
@@ -107,7 +91,7 @@ struct UnreadSettings<'a> {
     env: &'a ModuleEnv<'a>,
     /// One source site can be compiled into several templates (a trait default,
     /// a monomorph clone), so a setting is identified by where it is written.
-    reported: HashSet<(SourceSpan, &'static str)>,
+    reported: HashSet<(SourceSpan, String)>,
     warnings: Vec<Diagnostic>,
 }
 
@@ -144,16 +128,19 @@ impl UnreadSettings<'_> {
     }
 
     fn judge_args(&mut self, kind: &str, args: &[(String, CompiledExpr)], span: SourceSpan) {
-        for unread in self.unread_params(kind) {
-            let is_set = args.iter().any(|(param, value)| {
-                param == unread
-                    && !matches!(value.kind, CompiledExprKind::OptionNone)
-                    && value.result_type != Type::Error
-            });
-            if is_set && self.reported.insert((span, unread)) {
+        for (param, value) in args {
+            // The name is asked first, so a module that sets no stiffness never
+            // builds the env's view.
+            let is_set = param.ends_with(STIFFNESS_SUFFIX)
+                && !matches!(value.kind, CompiledExprKind::OptionNone)
+                && value.result_type != Type::Error;
+            if is_set
+                && self.is_joint_param(kind, param)
+                && self.reported.insert((span, param.clone()))
+            {
                 self.warnings.push(
                     Diagnostic::warning(format!(
-                        "`{kind}.{unread}` is set, but nothing reads joint compliance yet, so \
+                        "`{kind}.{param}` is set, but nothing reads joint compliance yet, so \
                          the joint stays ideal-rigid on that DOF group; honoring it is owned \
                          by #{OWNER}"
                     ))
@@ -167,54 +154,11 @@ impl UnreadSettings<'_> {
         }
     }
 
-    /// The stiffness params of the joint `kind` binds, or none when it binds
-    /// another structure. The table is asked first, so a module that names no
-    /// joint never builds the env's view.
-    fn unread_params(&self, kind: &str) -> &'static [&'static str] {
-        let Some((_, params)) = JOINT_COMPLIANCE.iter().find(|(joint, _)| *joint == kind) else {
-            return &[];
-        };
-        match self.env.sub_target_view().get(kind) {
-            Some(bound) if bound.module.to_dotted() == JOINT_MODULE => params,
-            _ => &[],
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-    use crate::types::ValueCellKind;
-
-    /// The table lists exactly the `*_stiffness` params `std.kinematic`
-    /// declares, and each is an `Option`, whose `none` means ideal-rigid.
-    #[test]
-    fn the_table_lists_exactly_std_kinematics_stiffness_params() {
-        let kinematic = crate::stdlib_loader::load_stdlib()
-            .iter()
-            .find(|m| m.path.to_dotted() == JOINT_MODULE)
-            .expect("the stdlib has the joint module");
-        let declared: BTreeMap<(&str, &str), &Type> = kinematic
-            .templates
-            .iter()
-            .flat_map(|t| t.value_cells.iter().map(move |cell| (t, cell)))
-            .filter(|(_, cell)| {
-                matches!(cell.kind, ValueCellKind::Param) && cell.id.member.ends_with("_stiffness")
-            })
-            .map(|(t, cell)| ((t.name.as_str(), cell.id.member.as_str()), &cell.cell_type))
-            .collect();
-
-        let mut listed: Vec<(&str, &str)> = JOINT_COMPLIANCE
-            .iter()
-            .flat_map(|(joint, params)| params.iter().map(move |param| (*joint, *param)))
-            .collect();
-        listed.sort_unstable();
-        assert_eq!(listed, declared.keys().copied().collect::<Vec<_>>());
-
-        for (param, ty) in declared {
-            assert!(matches!(ty, Type::Option(_)), "{param:?} is {ty}");
-        }
+    /// Whether `kind` binds a structure of [`JOINT_MODULE`] that declares `param`.
+    fn is_joint_param(&self, kind: &str, param: &str) -> bool {
+        self.env.sub_target_view().get(kind).is_some_and(|bound| {
+            bound.module.to_dotted() == JOINT_MODULE
+                && bound.value_cells.iter().any(|cell| cell.id.member == param)
+        })
     }
 }
