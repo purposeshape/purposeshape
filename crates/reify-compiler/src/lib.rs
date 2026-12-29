@@ -58,6 +58,7 @@ mod guards;
 mod hoist_nested_selectors;
 mod ice;
 pub mod import_headers;
+pub mod import_unit;
 mod joint_self_check;
 mod joint_signatures;
 mod let_kind;

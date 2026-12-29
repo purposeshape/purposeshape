@@ -9,7 +9,8 @@ use std::path::Path;
 
 use reify_ast::ParsedModule;
 use reify_compiler::cfg::CfgSet;
-use reify_compiler::program::{self, CompiledImportUnit, CompiledProgram};
+use reify_compiler::import_unit::CompiledImportUnit;
+use reify_compiler::program::{self, CompiledProgram};
 use reify_compiler::{CompiledModule, parse_with_stdlib};
 use reify_core::{Diagnostic, ModuleName, ModulePath};
 use reify_ir::{
