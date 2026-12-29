@@ -3,16 +3,23 @@
 //! toy kernel notes the side of each box in the order it makes them, so
 //! the order of the sides is the order the shapes' sections started in;
 //! where an edit is confirmed, the run log gives the order the bodies
-//! started in.
+//! started in. Then the handle that makes a blocked `wait` return, so that
+//! a host can deliver an edit while a section runs; and what the end of a
+//! request drops and what it leaves running, with work on two snapshots.
+
+use std::sync::Barrier;
+use std::thread;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Declaration, Demand, Erased, Event, Input, InputKey, Kind,
-    KindId, Outcome, Path, Priority, Request, Snapshot, Turn,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Erased, Event, Hash128, Input,
+    InputKey, Kind, KindId, Outcome, Path, Priority, Produced, Request, Snapshot, Turn,
 };
 
 use crate::logged::{self, Logged, Runs};
 use crate::slow::{self, Slow};
-use crate::toy::{self, BoxShape, Cell, GateKeeper, Pair, Scope, Watch};
+use crate::toy::{
+    self, BoxShape, Cell, Contented, GateKeeper, Measure, Pair, Scope, Shape, Watch,
+};
 
 /// Two priorities above the lowest, the second the higher.
 const HIGH: Priority = Priority::new(7);
@@ -410,4 +417,308 @@ fn priority_does_not_order_the_entries_inside_a_confirmation_nor_start_its_next_
     let events = core.take_events();
     assert_told_int(&events, &p, "p", 30);
     assert_told_int(&events, &q, "q", 40);
+}
+
+/// A core of the toy kinds and `K` whose kernel holds each section at its
+/// gate, and the snapshot of `inputs`.
+fn gated_with<K: Kind>(
+    watch: &Watch,
+    inputs: Vec<(InputKey, Input)>,
+) -> (Core, GateKeeper, Snapshot) {
+    let builder = toy::with_every_kind().kind::<K>();
+    let (mut core, keeper) = toy::gated(builder.expect("the kind's id is its own"), watch);
+    let snapshot = core.snapshot(inputs);
+    (core, keeper, snapshot)
+}
+
+/// A core whose kernel holds each section at its gate, and the snapshot of
+/// the root shapes a and b, of sides 1 and 2.
+fn gated_shapes(watch: &Watch) -> (Core, GateKeeper, Snapshot) {
+    let (mut core, keeper) = toy::gated(toy::with_every_kind(), watch);
+    let snapshot = core.snapshot([
+        toy::named("one", 1_i64),
+        toy::named("two", 2_i64),
+        toy::root("a", toy::shape("one")),
+        toy::root("b", toy::shape("two")),
+    ]);
+    (core, keeper, snapshot)
+}
+
+/// Whether the wake comes before the host blocks or after, `wait` returns:
+/// nothing here turns on which.
+#[test]
+fn a_second_thread_using_the_wake_handle_makes_a_blocked_wait_return() {
+    let watch = Watch::default();
+    let (mut core, mut keeper, snapshot) = gated_shapes(&watch);
+    let shape = ask(&mut core, &snapshot, roots(low(), &["a"]));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+
+    let handle = core.wake_handle();
+    let returned = Barrier::new(2);
+    let in_section = &mut keeper;
+    let turned = thread::scope(|scope| {
+        scope.spawn(|| {
+            in_section.entered();
+            handle.wake();
+            returned.wait();
+        });
+        let turned = core.wait();
+        returned.wait();
+        turned
+    });
+    assert_eq!(turned, Turn::SectionsRunning(1), "the section is held yet");
+    let events = core.take_events();
+    assert!(events.is_empty(), "{events:?}");
+
+    keeper.open();
+    core.drain();
+    assert_told(&core.take_events(), &shape, &[("a", 1)]);
+}
+
+/// Three wakes before one `wait` are one. Were one owed to the second
+/// `wait`, it would return with the section still running, though the gate
+/// is open by then.
+#[test]
+fn a_wake_given_before_a_wait_makes_that_wait_return_at_once_and_no_later_one() {
+    let watch = Watch::default();
+    let (mut core, keeper, snapshot) = gated_shapes(&watch);
+    let shape = ask(&mut core, &snapshot, roots(low(), &["a"]));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+
+    let handle = core.wake_handle();
+    for _ in 0..3 {
+        handle.clone().wake();
+    }
+    assert_eq!(core.wait(), Turn::SectionsRunning(1));
+    let events = core.take_events();
+    assert!(events.is_empty(), "{events:?}");
+
+    keeper.open();
+    assert_eq!(core.wait(), Turn::Idle);
+    assert_told(&core.take_events(), &shape, &[("a", 1)]);
+}
+
+#[test]
+fn run_and_drain_are_not_cut_short_by_a_wake_and_leave_it_for_the_next_wait() {
+    for to_rest in [Core::run, Core::drain] {
+        let watch = Watch::default();
+        let (mut core, keeper, snapshot) = gated_shapes(&watch);
+        let a = ask(&mut core, &snapshot, roots(low(), &["a"]));
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        core.wake_handle().wake();
+        keeper.open();
+        to_rest(&mut core);
+        assert_told(&core.take_events(), &a, &[("a", 1)]);
+
+        let b = ask(&mut core, &snapshot, roots(low(), &["b"]));
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        assert_eq!(core.wait(), Turn::SectionsRunning(1), "the wake is owed");
+        keeper.open();
+        assert_eq!(core.wait(), Turn::Idle);
+        assert_told(&core.take_events(), &b, &[("b", 8)]);
+    }
+}
+
+#[test]
+fn a_wake_after_the_core_is_gone_does_nothing() {
+    let (core, _snapshot) = shapes(&Watch::default());
+    let handle = core.wake_handle();
+    drop(core);
+    handle.wake();
+}
+
+/// A user drags a dimension while a shape is made (the PRD's scenario H7):
+/// the host, woken, opens a request on the edited snapshot and ends the
+/// older one, whose section is told and whose shape nobody is told.
+#[test]
+fn a_host_woken_can_deliver_an_edit_while_a_section_runs() {
+    let watch = Watch::default();
+    let (mut core, mut keeper, snapshot) = gated_shapes(&watch);
+    let older = ask(&mut core, &snapshot, roots(HIGH, &["a"]));
+    let ended = older.id();
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+
+    let handle = core.wake_handle();
+    let in_section = &mut keeper;
+    let turned = thread::scope(|scope| {
+        scope.spawn(|| {
+            in_section.entered();
+            handle.wake();
+        });
+        core.wait()
+    });
+    assert_eq!(turned, Turn::SectionsRunning(1));
+
+    let edited = toy::edited(&snapshot, [toy::named("one", 3_i64)]);
+    let newer = ask(&mut core, &edited, roots(HIGH, &["a"]));
+    core.end(older);
+    assert_eq!(core.turn(), Turn::SectionsRunning(2), "the older, held yet");
+    assert!(!watch.saw_cancelled());
+    keeper.open();
+    keeper.open();
+    core.drain();
+
+    assert!(watch.saw_cancelled(), "the older section was told");
+    assert_eq!(watch.sides_in_order(), [1, 3]);
+    let events = core.take_events();
+    assert_told(&events, &newer, &[("a", 27)]);
+    assert!(toy::answers(&events, ended).is_empty(), "{events:?}");
+}
+
+/// Reads the i64s at "x", "cap", "times" and "plus", in that order, one at
+/// a time, and answers min(x, cap) * times + plus; "times" and "plus" read
+/// absent count 1 and 0, and an absent x is its answer. A failed read makes
+/// it blocked by the ref.
+struct Capped;
+
+async fn capped(cx: &Cx) -> Result<Option<i64>, reify_eval_core::Failure> {
+    let Some(x) = toy::read_int(cx, "x").await? else {
+        return Ok(None);
+    };
+    let cap = toy::read_int(cx, "cap").await?.unwrap_or(i64::MAX);
+    let times = toy::read_int(cx, "times").await?.unwrap_or(1);
+    let plus = toy::read_int(cx, "plus").await?.unwrap_or(0);
+    Ok(Some(x.min(cap) * times + plus))
+}
+
+impl Kind for Capped {
+    type Out = i64;
+    const ID: KindId = KindId("scheduling.capped");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        toy::produced_int(capped(cx).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The root scopes "first" and "second", alike: w_eff = min(width, 40) + k
+/// and area = w_eff * 10, both of the kind `Capped`, where k measures a
+/// shape of side 0, and so answers 0. width = 50; nothing reads "unread".
+fn areas() -> Vec<(InputKey, Input)> {
+    let capped = |x: Binding| Declaration::new(Capped::ID).bind("x", x);
+    let members = toy::members([
+        ("box", toy::shape("side")),
+        ("k", toy::measure(toy::sibling(&["box"]))),
+        (
+            "w_eff",
+            capped(toy::input("width"))
+                .bind("cap", toy::constant(40))
+                .bind("plus", toy::sibling(&["k"])),
+        ),
+        (
+            "area",
+            capped(toy::sibling(&["w_eff"])).bind("times", toy::constant(10)),
+        ),
+    ]);
+    vec![
+        toy::root("first", toy::scope("members")),
+        toy::root("second", toy::scope("members")),
+        toy::named("members", members),
+        toy::named("side", 0_i64),
+        toy::named("width", 50_i64),
+        toy::named("unread", 0_i64),
+    ]
+}
+
+/// The catalogue's case (contract 10, 7.7). "area" and "w_eff" are of one
+/// kind, and a cold lookup of the one meets the run of the other in flight:
+/// it does not wait on a run that waits on it. Two identical scopes share
+/// each node's one run, together or on two snapshots, and the run a request
+/// on the newer snapshot waits on is not dropped with the older's request.
+#[test]
+fn cold_reads_between_nodes_of_one_kind_do_not_deadlock_and_identical_runs_are_shared() {
+    let [first, second] = ["first", "second"].map(|root| toy::below(root, &["area"]));
+    let runs = |core: &Core| {
+        [Capped::ID, Measure::ID, Shape::ID].map(|kind| core.counters().body_runs(kind))
+    };
+
+    for both in [false, true] {
+        let watch = Watch::default();
+        let (mut core, keeper, snapshot) = gated_with::<Capped>(&watch, areas());
+        let mut demanded = vec![(first.clone(), 400)];
+        demanded.extend(both.then(|| (second.clone(), 400)));
+        let demand = toy::demand(demanded.iter().map(|(at, _)| at));
+        let request = ask(&mut core, &snapshot, demand);
+        run_through(&mut core, &keeper);
+        assert_told_at(&core.take_events(), &request, demanded);
+        assert_eq!(runs(&core), [2, 1, 1], "one run for each node");
+    }
+
+    let watch = Watch::default();
+    let (mut core, keeper, snapshot) = gated_with::<Capped>(&watch, areas());
+    let older = ask(&mut core, &snapshot, toy::demand([&first]));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let edited = toy::edited(&snapshot, [toy::named("unread", 1_i64)]);
+    let newer = ask(&mut core, &edited, toy::demand([&first]));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "it joins the run");
+    core.end(older);
+    run_through(&mut core, &keeper);
+    assert_told_at(&core.take_events(), &newer, vec![(first, 400)]);
+    assert_eq!(watch.sides_in_order(), [0], "the shape's section ran once");
+}
+
+/// q reads the measure v of the shape p, and then z, a pair. On the first
+/// snapshot q's body waits for p, whose section is held; a second request,
+/// on an edit of an input nothing reads, wants p alone, and its lookup
+/// joins the run. The first request ended, nothing goes on for q: z, which
+/// it would have come to next, never starts.
+#[test]
+fn a_request_ended_after_one_on_a_newer_snapshot_starts_no_further_bodies_and_work_another_live_request_needs_completes()
+ {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
+    let pair = Declaration::new(Pair::ID)
+        .bind("0", toy::input("two"))
+        .bind("1", toy::input("two"));
+    let mut inputs = vec![toy::named("two", 2_i64), toy::named("unread", 0_i64)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("p", toy::shape("two")),
+            ("v", toy::measure(toy::sibling(&["p"]))),
+            ("z", pair),
+            (
+                "q",
+                toy::cell_over([toy::sibling(&["v"]), toy::sibling(&["z"])]),
+            ),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let (p, q) = (toy::below("R", &["p"]), toy::below("R", &["q"]));
+    let runs = |core: &Core| {
+        [Cell::ID, Measure::ID, Pair::ID, Shape::ID].map(|kind| core.counters().body_runs(kind))
+    };
+
+    let older = ask(&mut core, &snapshot, toy::demand([&q]));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let edited = toy::edited(&snapshot, [toy::named("unread", 1_i64)]);
+    let newer = ask(&mut core, &edited, toy::demand([&p]));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "it joins the run");
+    let ended = older.id();
+    core.end(older);
+    let started = runs(&core);
+    assert_eq!(started, [1, 1, 0, 1], "q and v wait for p, and z has not started");
+
+    run_through(&mut core, &keeper);
+    assert_eq!(runs(&core), started, "no further body");
+    assert!(!watch.saw_cancelled());
+    assert_eq!(watch.sides_in_order(), [2], "p's section ran once");
+    let events = core.take_events();
+    assert_told_at(&events, &newer, vec![(p, 8)]);
+    assert!(toy::answers(&events, ended).is_empty(), "{events:?}");
+
+    drop(events);
+    core.end(newer);
+    drop((snapshot, edited));
+    core.trim();
+    core.drain();
+    assert_eq!(watch.live_boxes(), 0, "the kernel holds nothing");
 }

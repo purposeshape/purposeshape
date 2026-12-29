@@ -422,6 +422,27 @@ fn a_core_with_a_live_request_with_a_time_budget_gives_no_fingerprint() {
     assert!(host.core.state_fingerprint().is_some());
 }
 
+/// A wake no `wait` has taken makes the next one return at once, so it is
+/// part of the state, where a wake taken leaves nothing.
+#[test]
+fn a_wake_no_wait_has_taken_is_in_the_fingerprint() {
+    let woken = |wakes: usize, waits: usize| {
+        let mut host = Host::debug();
+        let _x = host.answered(&[&x()]);
+        for _ in 0..wakes {
+            host.core.wake_handle().wake();
+        }
+        for _ in 0..waits {
+            assert_eq!(host.core.wait(), Turn::Idle);
+        }
+        described(&host)
+    };
+    let never = woken(0, 0);
+    assert_ne!(woken(1, 0), never);
+    assert_eq!(woken(2, 0), woken(1, 0), "two wakes owed are one");
+    assert_eq!(woken(1, 1), never);
+}
+
 /// The outside engine a resource states is part of the core's state: a
 /// stored result of a section on that resource is found only where it
 /// states the same one. The calls run no section on it, so the two cores
