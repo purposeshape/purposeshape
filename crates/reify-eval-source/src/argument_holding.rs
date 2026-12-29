@@ -5,9 +5,14 @@
 //! braces body the first. The instance layer's cell reads by [`holding`],
 //! and its listing of the unknowns arguments write lists only an `auto` that
 //! holds ([`own_argument_holds`]); the affect pass lets an argument another
-//! holds in place of feed nothing ([`decides_nothing`]).
+//! holds in place of feed nothing ([`decides_nothing`]). Each takes the
+//! arguments a member table holds for one target from [`own_by_name`] and
+//! [`own_by_path`], so all three agree on which arguments are for one
+//! target.
 
-use crate::unit::Argument;
+use reify_core::PathName;
+
+use crate::unit::{Argument, PathArgument};
 
 /// What holds among the writers of one target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,11 +41,36 @@ pub fn holding(guarded: &[bool]) -> Option<Holding> {
     }
 }
 
+/// The arguments for the parameter `parameter` among `arguments`, those one
+/// braces body or call writes by name, in written order.
+pub fn own_by_name<'a>(arguments: &'a [Argument], parameter: &PathName) -> Vec<&'a Argument> {
+    arguments
+        .iter()
+        .filter(|argument| argument.parameter == *parameter)
+        .collect()
+}
+
+/// The arguments for the parameter `parameter` below the subs `through`
+/// among `paths`, those one braces body writes by path, in written order: a
+/// path is for the target it names hop by hop.
+pub fn own_by_path<'a>(
+    paths: &'a [PathArgument],
+    through: &[PathName],
+    parameter: &PathName,
+) -> Vec<&'a Argument> {
+    paths
+        .iter()
+        .filter(|path| path.through == through && path.argument.parameter == *parameter)
+        .map(|path| &path.argument)
+        .collect()
+}
+
 /// Whether `argument`, one of `own`, the arguments a declarer wrote for
-/// one target in one braces body or call in written order, holds for that
-/// target ([`holding`]), `outer` saying for each writer of it from further
-/// out, outermost first, whether it is guarded: only where none is, it is
-/// the first of `own`, and that holds.
+/// one target in one braces body or call in written order
+/// ([`own_by_name`], [`own_by_path`]), holds for that target ([`holding`]),
+/// `outer` saying for each writer of it from further out, outermost first,
+/// whether it is guarded: only where none is, it is the first of `own`, and
+/// that holds.
 pub fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
     outer.is_empty()
         && own

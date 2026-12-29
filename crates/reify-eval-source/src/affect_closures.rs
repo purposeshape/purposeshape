@@ -65,6 +65,7 @@ use crate::affect_sources::{
 };
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
+use crate::handed_paths::path_handed;
 use crate::let_frame::LetFrame;
 use crate::link_groups::link_groups;
 use crate::located_term::{Located, Term, TermUnits};
@@ -74,7 +75,7 @@ use crate::member_table::{CollectionMember, Member, MemberTable};
 use crate::objective_terms;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
-use crate::table_affects::{HandedPath, Source};
+use crate::table_affects::Source;
 use crate::table_walk::{
     Absorb, Frame, Settling, argument_units, named, own_units, parameters, settle, walk,
 };
@@ -344,17 +345,15 @@ impl<'d> Settling for AffectClosures<'_, 'd> {
                     };
                     let braces = Frame::braces(target, form, below.braces);
                     let given = fresh.given.entry(below.key.clone()).or_default();
-                    for argument in below.arguments {
+                    for &argument in &below.arguments {
                         let read = self.argument_sources(frame, braces, &below.key, argument);
                         given
                             .entry(Source::Member(argument.parameter.clone()))
                             .or_default()
                             .extend(read);
                     }
-                    for path in below.path_arguments {
-                        let Ok(handed) =
-                            HandedPath::new(path.through.clone(), path.argument.parameter.clone())
-                        else {
+                    for &path in &below.path_arguments {
+                        let Some(handed) = path_handed(path) else {
                             continue;
                         };
                         let read = self.path_argument_sources(braces, &below.key, path);
@@ -972,7 +971,7 @@ impl<'d> AffectClosures<'_, 'd> {
                     }
                 };
                 for below in self.forms.written(form, member) {
-                    found.push(self.written_instance(form, &below, &presence));
+                    found.push(self.written_instance(form, below, &presence));
                 }
                 if let (Some(name), Some(unit)) = (&member.name, member.unit)
                     && !member.kind.gives_verdict()
@@ -1142,7 +1141,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 if let (Some(target), Some(table)) = (below.target, below.braces) {
                     found.push(BracesBelow {
                         term_frame: LetFrame::braces(target.definition, table, definition),
-                        key: below.key,
+                        key: below.key.clone(),
                         target,
                         table,
                     });

@@ -33,7 +33,7 @@ use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
 use reify_eval_source::{
     Argument, ArgumentScope, Guard, HandedIn, HandedPath, Holding, PathArgument, UnitId, holding,
-    written_paths,
+    own_by_name, own_by_path, written_paths,
 };
 
 use crate::auto_sites::AutosAt;
@@ -159,6 +159,17 @@ struct Writing<'a> {
     line: Option<usize>,
     argument: &'a Argument,
     site: Option<&'a AutoSite>,
+}
+
+impl<'a> Writing<'a> {
+    /// `argument`, written by the declarer.
+    fn own(argument: &'a Argument) -> Self {
+        Self {
+            line: None,
+            argument,
+            site: None,
+        }
+    }
 }
 
 impl WrittenArguments {
@@ -310,14 +321,9 @@ impl WrittenArguments {
 
     /// The declarer's own arguments for `parameter`, in written order.
     fn own_writings(&self, parameter: &PathName) -> impl Iterator<Item = Writing<'_>> {
-        self.arguments
-            .iter()
-            .filter(move |argument| argument.parameter == *parameter)
-            .map(|argument| Writing {
-                line: None,
-                argument,
-                site: None,
-            })
+        own_by_name(&self.arguments, parameter)
+            .into_iter()
+            .map(Writing::own)
     }
 
     /// What the declarer itself wrote for `parameter`, by the rule of
@@ -348,14 +354,8 @@ impl WrittenArguments {
     /// nothing is handed by `path`.
     pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
         let mut writings = self.handed_writings(path.through(), path.parameter());
-        let own = self.paths.iter().filter(|written| {
-            written.through == path.through() && written.argument.parameter == *path.parameter()
-        });
-        writings.extend(own.map(|written| Writing {
-            line: None,
-            argument: &written.argument,
-            site: None,
-        }));
+        let own = own_by_path(&self.paths, path.through(), path.parameter());
+        writings.extend(own.into_iter().map(Writing::own));
         self.chosen(writings)
     }
 

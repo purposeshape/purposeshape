@@ -42,12 +42,21 @@ impl AffectsByHanded {
     }
 
     /// The record of an instance handed `handed`, whose other paths change
-    /// nothing. Where none is held for them the plain record answers, which
-    /// counts too much there and never too little, in two cases: a path that
-    /// does not resolve, a compile error the instance layer answers beside;
-    /// and a definition of the standard library, whose tables are recorded
-    /// in the library's own compile, which sees no path a program writes (no
-    /// library definition declares a sub for one to pass through).
+    /// nothing. Where none is held for them the plain record answers, in two
+    /// cases: a path that does not resolve, a compile error the instance
+    /// layer answers beside; and a definition of the standard library, whose
+    /// tables are recorded in the library's own compile, which sees no path a
+    /// program writes (no library definition declares a sub for one to pass
+    /// through).
+    ///
+    /// The plain record counts too much there, since it keeps each argument
+    /// the path would replace, with one exception, where it counts too
+    /// little. Of two unguarded arguments one braces body writes for one
+    /// target it leaves out the second (decision D19 of
+    /// docs/prds/solve-on-the-core.md), which a path handed for that target
+    /// under a guard would have kept, since then none holds. That needs a
+    /// path that does not resolve, so it arises only beside a compile error,
+    /// and the parameter answers that it is not built.
     pub fn where_handed(&self, handed: &HandedIn) -> &TableAffects {
         if handed.is_empty() || self.others.is_empty() {
             return &self.plain;

@@ -37,15 +37,17 @@ pub(crate) fn entry_read(rest: &[PathStep]) -> (Option<&PathKey>, &[PathStep]) {
 }
 
 /// The instances `member`, of `form`'s table, writes that a read may go into:
-/// a single sub, or each keyed entry. No read names a connector's.
-pub(crate) fn readable_below<'d>(
-    forms: &Forms<'d>,
+/// a single sub, or each keyed entry. No read names a connector's, which a
+/// connect writes and no other member does.
+pub(crate) fn readable_below<'f, 'd>(
+    forms: &'f Forms<'d>,
     form: Form<'d>,
     member: &'d Member,
-) -> Vec<WrittenBelow<'d>> {
-    let mut written = forms.written(form, member);
-    written.retain(|below| matches!(below.key, BelowKey::Written(_)));
-    written
+) -> &'f [WrittenBelow<'d>] {
+    if member.connection.is_some() {
+        return &[];
+    }
+    forms.written(form, member)
 }
 
 /// Where the constructor `auto`s one unit writes are named, and which of
@@ -178,14 +180,14 @@ pub(crate) fn own_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Vec<Source> 
             }
         }
         for below in forms.written(form, member) {
-            for argument in below.arguments {
+            for &argument in &below.arguments {
                 let autos = AutosAt::argument(&below.key, argument);
                 if argument.unknown {
                     push(autos.whole());
                 }
                 autos.constructor_sources().for_each(&mut push);
             }
-            for path in below.path_arguments {
+            for &path in &below.path_arguments {
                 let autos = AutosAt::path(&below.key, path);
                 if path.argument.unknown {
                     push(autos.whole());

@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use reify_core::{AutoAnchor, DefinitionName, PathElement, PathKey, PathName, PathStep};
 
-use crate::argument_holding::decides_nothing;
+use crate::argument_holding::{decides_nothing, own_by_name, own_by_path};
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::handed_in::HandedIn;
@@ -165,7 +165,14 @@ pub(crate) struct Forms<'d> {
     sets: HashMap<&'d DefinitionName, Vec<HandedIn>>,
     /// The one entry of every other definition's.
     plain: [HandedIn; 1],
+    /// What each form writes for the instances below it, by the member that
+    /// writes it, a member that writes nothing left out ([`Forms::written`]).
+    written: HashMap<FormKey<'d>, WrittenByMember<'d>>,
 }
+
+/// What a form writes for the instances below it, by the address of the
+/// member that writes it, which stays while the definitions are borrowed.
+type WrittenByMember<'d> = HashMap<*const Member, Vec<WrittenBelow<'d>>>;
 
 impl<'d> Forms<'d> {
     /// The forms of the definitions of `program` and those of `stdlib` it
@@ -196,9 +203,15 @@ impl<'d> Forms<'d> {
             replacing,
             sets: HashMap::new(),
             plain: [HandedIn::default()],
+            written: HashMap::new(),
         };
         forms.reached = forms.reached_from(program);
         forms.sets = forms.each_set();
+        forms.written = forms
+            .each()
+            .into_iter()
+            .map(|form| (form.key(), forms.written_by_member(form)))
+            .collect();
         forms
     }
 
@@ -349,10 +362,36 @@ impl<'d> Forms<'d> {
 
     /// The instances `member`, of `form`'s table, writes one level below:
     /// each with its definition in the form it takes there, and the
-    /// arguments, by name and by path, no other argument replaces. A path
-    /// `form`'s instances are handed goes on through a single sub alone, so
-    /// a keyed entry is handed its own braces' paths, and a connector none.
-    pub(crate) fn written(&self, form: Form<'d>, member: &'d Member) -> Vec<WrittenBelow<'d>> {
+    /// arguments, by name and by path, no other argument replaces. Worked out
+    /// once, when the forms are built, since a pass asks it for each read of
+    /// every round.
+    pub(crate) fn written(&self, form: Form<'d>, member: &'d Member) -> &[WrittenBelow<'d>] {
+        self.written
+            .get(&form.key())
+            .expect("a form a pass asks about is one of a definition reached")
+            .get(&std::ptr::from_ref(member))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn written_by_member(&self, form: Form<'d>) -> WrittenByMember<'d> {
+        let mut found = HashMap::new();
+        walk(
+            &form.definition.members,
+            &mut Vec::new(),
+            &mut |member, _| {
+                let written = self.written_of(form, member);
+                if !written.is_empty() {
+                    found.insert(std::ptr::from_ref(member), written);
+                }
+            },
+        );
+        found
+    }
+
+    /// [`Forms::written`], worked out. A path `form`'s instances are handed
+    /// goes on through a single sub alone, so a keyed entry is handed its own
+    /// braces' paths, and a connector none.
+    fn written_of(&self, form: Form<'d>, member: &'d Member) -> Vec<WrittenBelow<'d>> {
         let handed = self.handed_in(form);
         let mut found: Vec<WrittenBelow<'d>> = written_instances(member)
             .into_iter()
@@ -459,10 +498,7 @@ fn deciding(
     arguments
         .iter()
         .filter(|argument| {
-            let own: Vec<&Argument> = arguments
-                .iter()
-                .filter(|written| written.parameter == argument.parameter)
-                .collect();
+            let own = own_by_name(arguments, &argument.parameter);
             !decides_nothing(&outer(&[], &argument.parameter), &own, argument)
         })
         .collect()
@@ -478,13 +514,7 @@ fn deciding_by_path(
         .iter()
         .filter(|path| {
             let parameter = &path.argument.parameter;
-            let own: Vec<&Argument> = paths
-                .iter()
-                .filter(|written| {
-                    written.through == path.through && written.argument.parameter == *parameter
-                })
-                .map(|written| &written.argument)
-                .collect();
+            let own = own_by_path(paths, &path.through, parameter);
             !decides_nothing(&outer(&path.through, parameter), &own, &path.argument)
         })
         .collect()

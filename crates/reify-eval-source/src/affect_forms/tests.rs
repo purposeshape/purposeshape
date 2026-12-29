@@ -49,7 +49,7 @@ fn form<'d>(
 }
 
 /// The instances the member `member` of `form` writes.
-fn written<'d>(forms: &Forms<'d>, form: Form<'d>, member: &str) -> Vec<WrittenBelow<'d>> {
+fn written<'f, 'd>(forms: &'f Forms<'d>, form: Form<'d>, member: &str) -> &'f [WrittenBelow<'d>] {
     let member: &'d Member = form
         .definition
         .members

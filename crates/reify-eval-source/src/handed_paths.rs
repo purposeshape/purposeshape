@@ -72,15 +72,21 @@ fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<H
     found
 }
 
+/// The path `path`, an argument written by path, hands the instance its
+/// braces are written on: the one conversion of such an argument. `None`
+/// for one that passes through no sub, which no lowering writes
+/// ([`PathArgument::through`]).
+pub(crate) fn path_handed(path: &PathArgument) -> Option<HandedPath> {
+    HandedPath::new(path.through.clone(), path.argument.parameter.clone()).ok()
+}
+
 /// The arguments `paths`, written by path in one braces body, as what they
 /// hand the instance the braces are written on: the path of each, and
-/// whether it is under a braces guard. The one conversion of them.
+/// whether it is under a braces guard.
 pub fn written_paths(paths: &[PathArgument]) -> impl Iterator<Item = (HandedPath, bool)> + '_ {
-    paths.iter().filter_map(|path| {
-        let argument = &path.argument;
-        let handed = HandedPath::new(path.through.clone(), argument.parameter.clone()).ok()?;
-        Some((handed, argument.guard.is_some()))
-    })
+    paths
+        .iter()
+        .filter_map(|path| Some((path_handed(path)?, path.argument.guard.is_some())))
 }
 
 /// Whether `path` resolves in `definition`: a path may pass through its
