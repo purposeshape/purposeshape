@@ -4303,13 +4303,8 @@ pub(crate) fn provisional_type_params(
 
 // ─── task 4603 γ: applied-type-arg arity/bound checker ───────────────────────
 
-/// Walk a resolved `Type` recursively and invoke `f` for every
-/// `Type::Applied { name, args }` node encountered.
-///
-/// Descends into the element/inner types of all parametric variants so that
-/// nested applications like `List<Coupling<Prismatic>>` are captured.
-/// `f` is called for the outer `Applied` node first, then for any `Applied`
-/// nodes inside its `args` (depth-first pre-order).
+/// Call `f` on every `Type::Applied { name, args }` node of `ty`, pre-order over
+/// [`Type::children`].
 ///
 /// Used by [`check_applied_nodes_in`] and [`check_substituted_applied_nodes`]
 /// to find the applied-structure nodes of a type that need arity and bound
@@ -4335,63 +4330,11 @@ fn walk_type_for_applied_where<'a>(
                 }
             }
         }
-        Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Keyed(inner)
-        | Type::Range(inner) | Type::Complex(inner) => {
-            walk_type_for_applied_where(inner, skip, f);
-        }
-        Type::Map(key, val) => {
-            walk_type_for_applied_where(key, skip, f);
-            walk_type_for_applied_where(val, skip, f);
-        }
-        Type::Field { domain, codomain } => {
-            walk_type_for_applied_where(domain, skip, f);
-            walk_type_for_applied_where(codomain, skip, f);
-        }
-        Type::Point { quantity, .. }
-        | Type::Vector { quantity, .. }
-        | Type::Tensor { quantity, .. }
-        | Type::Matrix { quantity, .. } => {
-            walk_type_for_applied_where(quantity, skip, f);
-        }
-        Type::Union(variants) => {
-            for v in variants {
-                walk_type_for_applied_where(v, skip, f);
+        _ => {
+            for child in ty.children() {
+                walk_type_for_applied_where(child, skip, f);
             }
         }
-        Type::Function { params, return_type } => {
-            for p in params {
-                walk_type_for_applied_where(p, skip, f);
-            }
-            walk_type_for_applied_where(return_type, skip, f);
-        }
-        Type::Projection { base, .. } => {
-            walk_type_for_applied_where(base, skip, f);
-        }
-        // Leaf types — no inner types to recurse into.
-        Type::Bool
-        | Type::Int
-        | Type::String
-        | Type::Scalar { .. }
-        | Type::Enum(_)
-        | Type::TypeParam(_)
-        | Type::StructureRef(_)
-        | Type::TraitObject(_)
-        | Type::Geometry
-        // Feature identity token (task 4808 / P1 γ): inner-Type-free leaf.
-        | Type::Feature
-        | Type::ScalarParam(_)
-        | Type::Orientation(_)
-        | Type::Frame(_)
-        | Type::Transform(_)
-        | Type::AffineMap(_)
-        | Type::Direction
-        | Type::BoundingBox
-        | Type::Plane
-        | Type::Axis
-        | Type::Selector(_)
-        | Type::AnySelector
-        | Type::Relation
-        | Type::Error => {}
     }
 }
 
