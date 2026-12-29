@@ -70,10 +70,11 @@ impl StructureValue {
 mod tests {
     use std::cmp::Ordering;
 
-    use reify_core::{DefinitionName, DimensionVector, ModuleName, PathName};
-    use reify_ir::Value;
+    use reify_core::{DefinitionName, ModuleName, PathName};
+    use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, Value};
 
-    use super::{DECIDED_VALUES_FIELD, StructureValue};
+    use super::{SETTLED_VALUES_FIELD, StructureValue, is_reserved_field, settled_values};
+    use crate::test_support::{handed_path, length};
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("a test name is an identifier")
@@ -88,13 +89,6 @@ mod tests {
         ]
     }
 
-    fn length(millimetres: f64) -> Value {
-        Value::Scalar {
-            si_value: millimetres / 1000.0,
-            dimension: DimensionVector::LENGTH,
-        }
-    }
-
     fn field_sets() -> Vec<Vec<(&'static str, Value)>> {
         vec![
             vec![],
@@ -105,28 +99,30 @@ mod tests {
         ]
     }
 
-    fn decided_sets() -> Vec<Vec<(&'static str, Value)>> {
+    fn settled_sets() -> Vec<Vec<(&'static str, Value)>> {
         vec![
             vec![],
             vec![("a.len", length(1.0))],
             vec![("a.len", length(2.0))],
+            vec![("a.len", Value::Undef)],
+            vec![("b.len", length(1.0))],
         ]
     }
 
     /// Every generated value, with the indices of the definition, field set
-    /// and decided set it was built from: two values are built from equal
+    /// and settled set it was built from: two values are built from equal
     /// parts exactly when their indices are equal.
     fn generated() -> Vec<((usize, usize, usize), Value)> {
         let mut values = Vec::new();
         for (d, definition) in definitions().into_iter().enumerate() {
             for (f, fields) in field_sets().into_iter().enumerate() {
-                for (k, decided) in decided_sets().into_iter().enumerate() {
+                for (k, settled) in settled_sets().into_iter().enumerate() {
                     let mut value = StructureValue::new(definition.clone());
                     for (field, v) in &fields {
                         value = value.with_field(name(field), v.clone());
                     }
-                    for (path, v) in &decided {
-                        value = value.with_decided(path, v.clone());
+                    for (path, v) in &settled {
+                        value = value.with_settled(handed_path(path), v.clone());
                     }
                     values.push(((d, f, k), value.into_value()));
                 }
@@ -136,8 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn a_structure_value_is_equal_by_name_fields_and_decided_values() {
-        assert!(DECIDED_VALUES_FIELD.starts_with("@@"));
+    fn a_structure_value_is_equal_by_name_fields_and_settled_values() {
         let values = generated();
         for (parts, value) in &values {
             let Value::StructureInstance(data) = value else {
@@ -165,6 +160,62 @@ mod tests {
                     "order of {value:?} and {other:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_settled_values_read_back_as_they_were_put_in() {
+        for ((_, _, k), value) in generated() {
+            let Value::StructureInstance(data) = &value else {
+                panic!("a structure value is a structure instance: {value:?}");
+            };
+            let expected: Vec<_> = settled_sets()[k]
+                .iter()
+                .map(|(path, value)| (handed_path(path), value.clone()))
+                .collect();
+            assert_eq!(settled_values(data), Ok(expected));
+        }
+    }
+
+    /// The order they were put in is no part of the value, so they read back
+    /// in the order of their paths.
+    #[test]
+    fn several_settled_values_read_back_in_the_order_of_their_paths() {
+        let put_in = |paths: [&str; 3]| {
+            let value = paths.iter().fold(
+                StructureValue::new(definitions().remove(0)),
+                |value, path| value.with_settled(handed_path(path), length(1.0)),
+            );
+            value.into_value()
+        };
+        let value = put_in(["b.len", "a.len", "a.b.len"]);
+        assert_eq!(value, put_in(["a.b.len", "b.len", "a.len"]));
+        let Value::StructureInstance(data) = &value else {
+            panic!("a structure value is a structure instance: {value:?}");
+        };
+        let paths: Vec<_> = settled_values(data)
+            .expect("each key is a path")
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            ["a.b.len", "a.len", "b.len"].map(handed_path).to_vec()
+        );
+    }
+
+    #[test]
+    fn the_reserved_fields_are_no_parameter_s_name() {
+        for reserved in [
+            SETTLED_VALUES_FIELD,
+            MATERIALIZED_ANNOTATIONS_KEY,
+            SOURCE_SPAN_KEY,
+        ] {
+            assert!(is_reserved_field(reserved), "{reserved}");
+            assert!(PathName::new(reserved).is_err(), "{reserved}");
+        }
+        for parameter in ["t", "settled", "len"] {
+            assert!(!is_reserved_field(parameter), "{parameter}");
         }
     }
 }

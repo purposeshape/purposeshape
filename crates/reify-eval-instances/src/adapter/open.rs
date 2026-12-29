@@ -159,8 +159,9 @@ mod tests {
     use crate::cause::Class;
     use crate::declarations;
     use crate::failure::{InstanceFailure, Unbuilt};
-    use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
-    use crate::structure_value::{DECIDED_VALUES_FIELD, StructureValue};
+    use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined, ValuesByPath};
+    use crate::structure_value::{SETTLED_VALUES_FIELD, StructureValue};
+    use crate::test_support::{handed_path, length};
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("a test name is an identifier")
@@ -194,17 +195,74 @@ mod tests {
         );
     }
 
+    /// The value of a `Plate` of the field `t` = 1 and the settled values
+    /// `settled`, each by its key's text.
+    fn plate_with(settled: &[(&str, Value)]) -> Value {
+        let settled = settled
+            .iter()
+            .map(|(key, value)| (Value::String((*key).to_owned()), value.clone()))
+            .collect();
+        minted(
+            "Plate",
+            &[
+                ("t", Value::Int(1)),
+                (SETTLED_VALUES_FIELD, Value::Map(settled)),
+            ],
+        )
+    }
+
+    /// The value a sub was handed by path is given to the opened instance by
+    /// that path, one with no value of the class its opener gives, as an
+    /// undefined field is.
     #[test]
-    fn a_value_carrying_decided_values_opens_to_unsupplied() {
-        let value = StructureValue::new(plate())
-            .with_field(name("t"), Value::Int(1))
-            .with_decided("w", Value::Int(2))
-            .into_value();
-        let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
+    fn a_settled_value_by_path_opens_to_an_instance_given_it_by_that_path() {
+        let given = |value: Value, undefined: Option<MadeUndefined>| {
+            let t = MadeArgument {
+                parameter: name("t"),
+                value: Value::Int(1),
+                undefined: None,
+            };
+            let path = handed_path("leaf.t");
+            let handed = MadeArgument {
+                parameter: name("t"),
+                value,
+                undefined,
+            };
+            let arguments =
+                MadeArguments::new(vec![t]).with_by_path(ValuesByPath::of([(path, handed)]));
+            Some(declarations::opened_instance(&plate(), &arguments))
+        };
         assert_eq!(
-            declaration(&value, Class::Other),
-            Some(declarations::unsupplied(&failure))
+            declaration(&plate_with(&[("leaf.t", length(5.0))]), Class::Partial),
+            given(length(5.0), None)
         );
+        assert_eq!(
+            declaration(&plate_with(&[("leaf.t", Value::Undef)]), Class::Partial),
+            given(Value::Undef, Some(MadeUndefined::Of(Class::Partial)))
+        );
+    }
+
+    /// A key that is no path through subs to a parameter, an own `let`, an
+    /// unknown's site or an element's, is a value decided there, which
+    /// #11465 builds; so is a map that is none.
+    #[test]
+    fn a_value_carrying_a_settled_value_at_no_path_opens_to_unsupplied() {
+        let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
+        let unsupplied = Some(declarations::unsupplied(&failure));
+        for key in ["w", "auto[c.s]", "leaf/auto[c.s]", "xs[\"k\"].t", ""] {
+            for settled in [
+                vec![(key, Value::Int(2))],
+                vec![("leaf.t", Value::Int(1)), (key, Value::Int(2))],
+            ] {
+                assert_eq!(
+                    declaration(&plate_with(&settled), Class::Other),
+                    unsupplied,
+                    "{settled:?}"
+                );
+            }
+        }
+        let no_map = minted("Plate", &[(SETTLED_VALUES_FIELD, Value::Int(1))]);
+        assert_eq!(declaration(&no_map, Class::Other), unsupplied);
     }
 
     #[test]
@@ -241,17 +299,17 @@ mod tests {
         assert_eq!(declaration(&odd_field, Class::Other), Some(unopenable));
     }
 
-    /// reify-ir's overlays and an empty map of decided values are no
+    /// reify-ir's overlays and an empty map of settled values are no
     /// fields, so the value opens with its parameters alone.
     #[test]
-    fn overlays_and_an_empty_map_of_decided_values_are_no_arguments() {
+    fn overlays_and_an_empty_map_of_settled_values_are_no_arguments() {
         let value = minted(
             "Plate",
             &[
                 ("t", Value::Int(1)),
                 (MATERIALIZED_ANNOTATIONS_KEY, Value::Int(2)),
                 (SOURCE_SPAN_KEY, Value::Int(3)),
-                (DECIDED_VALUES_FIELD, Value::Map(Default::default())),
+                (SETTLED_VALUES_FIELD, Value::Map(Default::default())),
             ],
         );
         let arguments = MadeArguments::new(vec![MadeArgument {

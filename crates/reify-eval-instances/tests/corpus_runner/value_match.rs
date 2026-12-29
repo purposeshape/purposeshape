@@ -241,7 +241,7 @@ fn notation(expected: &ExpectedValue) -> String {
 #[cfg(test)]
 mod tests {
     use reify_core::DimensionVector;
-    use reify_eval_instances::DECIDED_VALUES_FIELD;
+    use reify_eval_instances::SETTLED_VALUES_FIELD;
     use reify_ir::{PersistentMap, StructureInstanceData, Value};
 
     use super::value_mismatch;
@@ -441,8 +441,8 @@ mod tests {
     }
 
     #[test]
-    fn a_structure_carrying_decided_values_is_not_met() {
-        let decided = Value::Map(
+    fn a_structure_carrying_settled_values_is_not_met() {
+        let settled = Value::Map(
             [(Value::String("a.len".to_string()), length(1.0))]
                 .into_iter()
                 .collect(),
@@ -453,13 +453,13 @@ mod tests {
                 "Plate",
                 &[
                     ("thick", Value::Bool(false)),
-                    (DECIDED_VALUES_FIELD, decided),
+                    (SETTLED_VALUES_FIELD, settled),
                 ],
             ),
         );
         assert!(
-            mismatch.contains("decided values"),
-            "the mismatch must say the notation cannot state decided values: {mismatch}"
+            mismatch.contains("settled values"),
+            "the mismatch must say the notation cannot state settled values: {mismatch}"
         );
     }
 
