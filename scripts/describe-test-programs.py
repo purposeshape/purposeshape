@@ -38,7 +38,6 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness_layout  # noqa: E402  (after sys.path manipulation)
-from canon_run import Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
 from reify_verify import builtinputs, passfacts, programs  # noqa: E402  (after sys.path manipulation)
 from reify_verify.programs import PassName, ProgramKind  # noqa: E402  (after sys.path manipulation)
 
@@ -153,14 +152,9 @@ def open_document(args: argparse.Namespace, root: Path) -> tuple[programs.Progra
 
 
 def describe_built(begun, binaries, metadata, listing, root):
-    target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
-    if not target_dir.is_absolute():
-        target_dir = root / target_dir
-    try:
-        built_at = read_stamp(target_dir)
-    except Refusal as error:
-        raise NoDocument(str(error)) from None
-    spellings = (built_at, str(root)) if built_at else (str(root),)
+    build_dir = stated(passfacts.build_dir(root, os.environ))
+    target_dir = build_dir.path
+    spellings = (build_dir.built_at, str(root)) if build_dir.built_at else (str(root),)
     checkout = builtinputs.Checkout(root=root, spellings=spellings, target_dir=target_dir)
 
     def real(path: str) -> Path:

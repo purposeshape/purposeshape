@@ -93,6 +93,11 @@ class Host:
         path.chmod(0o755)
         (self.log / f"{name}.version").write_text(version, encoding="utf-8")
 
+    def stamp(self, target, built_at):
+        """Stamp the build dir `target` as canon_run.py stamps one built at `built_at`."""
+        target.mkdir()
+        (target / ".reify-build-root").write_text(f"{built_at}\n", encoding="utf-8")
+
     def recorded(self, name, what):
         return (self.log / f"{name}.{what}").read_text(encoding="utf-8").splitlines()
 
@@ -178,15 +183,19 @@ class TestPassFacts(PassFactsCase):
     def test_checkout_is_the_stamp_root_when_stamped(self):
         self.assertEqual(self.stated(self.facts())["checkout"], str(self.host.root))
 
-        target = self.host.root / "target"
-        target.mkdir()
-        (target / ".reify-build-root").write_text("/canon/ws\n", encoding="utf-8")
+        self.host.stamp(self.host.root / "target", "/canon/ws")
         self.assertEqual(self.stated(self.facts())["checkout"], "/canon/ws")
 
         elsewhere = self.host.scratch / "elsewhere"
         elsewhere.mkdir()
         environ = {**self.host.environ, "CARGO_TARGET_DIR": str(elsewhere)}
         self.assertEqual(self.stated(self.facts(environ))["checkout"], str(self.host.root))
+
+    def test_checkout_reads_the_stamp_where_cargo_builds(self):
+        """cargo takes CARGO_BUILD_TARGET_DIR for its build dir too, when CARGO_TARGET_DIR is not set."""
+        self.host.stamp(self.host.root / "elsewhere", "/canon/ws")
+        environ = {**self.host.environ, "CARGO_BUILD_TARGET_DIR": "elsewhere"}
+        self.assertEqual(self.stated(self.facts(environ))["checkout"], "/canon/ws")
 
     def test_every_fact_is_a_string(self):
         facts = self.stated(self.facts())
@@ -212,6 +221,34 @@ class TestPassFacts(PassFactsCase):
     def test_the_stubs_answer_on_the_stub_path_alone(self):
         facts = self.stated(self.facts({**self.host.environ, "PATH": str(self.host.bin)}))
         self.assertEqual(facts["cxx"], "c++ (Stub) 13.3.0")
+
+
+class TestBuildDir(PassFactsCase):
+    """Where cargo builds the checkout, and the root its stamp names: the checkout fact and the open document's path
+    translation both read it here."""
+
+    def build_dir(self, **variables):
+        return self.stated(passfacts.build_dir(self.host.root, {**self.host.environ, **variables}))
+
+    def test_the_target_variables_choose_the_dir(self):
+        cases = {
+            "neither": ({}, self.host.root / "target"),
+            "relative to the root": ({"CARGO_TARGET_DIR": "out"}, self.host.root / "out"),
+            "cargo's config variable": ({"CARGO_BUILD_TARGET_DIR": "/built/here"}, Path("/built/here")),
+            "both": ({"CARGO_TARGET_DIR": "/wins", "CARGO_BUILD_TARGET_DIR": "/loses"}, Path("/wins")),
+        }
+        for name, (variables, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.build_dir(**variables), passfacts.BuildDir(expected, None))
+
+    def test_a_stamp_names_the_root_it_was_built_at(self):
+        self.host.stamp(self.host.root / "target", "/canon/ws")
+        self.assertEqual(self.build_dir(), passfacts.BuildDir(self.host.root / "target", "/canon/ws"))
+
+    def test_an_unreadable_stamp_is_unstated(self):
+        (self.host.root / "target" / ".reify-build-root").mkdir(parents=True)
+        self.unstated(passfacts.build_dir(self.host.root, self.host.environ), ".reify-build-root")
+        self.unstated(self.facts(), ".reify-build-root")
 
 
 class TestPassLaunch(PassFactsCase):

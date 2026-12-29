@@ -21,7 +21,9 @@ table's rustc-link-search dirs: a links override bypasses the build script,
 so no dep-info records those archives.
 
 Checkout fact: where cargo built, which is the path a program was built at:
-the canon root a stamped target names (canon_run.read_stamp), else the root.
+the canon root a stamped target names, else the root. build_dir finds that
+target by canon_run's own rule (build_dir_for) and reads its stamp; the open
+document translates the build's paths by the same call.
 
 Launch (pass_launch): the files the test runner reads (LAUNCH_FILES), the
 loader path the runner's own function works out for the cargo-target class
@@ -51,7 +53,6 @@ LOADER_CLASS = "cargo-target"
 LAUNCH_FILES = (".cargo/config.toml", ".cargo/run-with-occt.sh", LOADER_DIRS.lib)
 CARGO_CONFIG = ".cargo/config.toml"
 NATIVE_LOCK = "environment.linux-64.lock"
-STAMP_TARGET_ENV = "CARGO_TARGET_DIR"
 PROBE_TIMEOUT_SECS = 60
 
 RUSTC_FACT = "rustc"
@@ -81,6 +82,14 @@ class Stated(Generic[T]):
 @dataclass(frozen=True)
 class Unstated:
     reason: str
+
+
+@dataclass(frozen=True)
+class BuildDir:
+    """Where cargo builds a checkout, and the root the dir's stamp says it was built at (None when unstamped)."""
+
+    path: Path
+    built_at: str | None
 
 
 class _Unstatable(Exception):
@@ -132,6 +141,22 @@ def config_filters_of(config_file: Path) -> Stated[tuple[tuple[str, str], ...]] 
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         return Unstated(f"nextest config {config_file}: {error}")
     return Stated(programs.config_filters(decoded))
+
+
+def build_dir(root: Path, environ: Mapping[str, str]) -> Stated[BuildDir] | Unstated:
+    """Where cargo, started at `root`, builds the checkout there, or why its stamp cannot be read."""
+    # Imported here, not at module level: --print-gates imports every module of
+    # the package, and canon_run imports canon_cache, which the verify sandbox's
+    # inventory (the --print-gates set) does not carry. The planner never calls this.
+    from canon_run import Refusal, Tree, build_dir_for, read_stamp
+
+    root = Path(root)
+    try:
+        status = root.stat()
+        path = build_dir_for(Tree(root, root, status.st_dev, status.st_ino), str(root), environ)
+        return Stated(BuildDir(path, read_stamp(path) or None))
+    except (OSError, Refusal) as error:
+        return Unstated(str(error))
 
 
 def _tool(environ: Mapping[str, str], variable: str, default: str) -> list[str]:
@@ -208,16 +233,7 @@ def _search_dir(entry: object) -> str | None:
 
 
 def _checkout(root: Path, environ: Mapping[str, str]) -> str:
-    # Imported here, not at module level: --print-gates imports every module of
-    # the package, and canon_run imports canon_cache, which the verify sandbox's
-    # inventory (the --print-gates set) does not carry. The planner never calls this.
-    from canon_run import Refusal, read_stamp
-
-    target = Path(environ.get(STAMP_TARGET_ENV) or root / "target")
-    if not target.is_absolute():
-        target = root / target
-    try:
-        stamped = read_stamp(target)
-    except Refusal as error:
-        raise _Unstatable(str(error)) from None
-    return stamped if stamped else str(root)
+    found = build_dir(root, environ)
+    if isinstance(found, Unstated):
+        raise _Unstatable(found.reason)
+    return found.value.built_at or str(root)
