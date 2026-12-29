@@ -80,13 +80,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::HandedIn;
-    use crate::affects_test_support::{handed_path, name};
+    use crate::affects_test_support::{handed_in as handed, handed_path, name};
     use crate::table_affects::HandedPath;
-
-    /// Handed `writers`, each a path as text and whether it is guarded.
-    fn handed(writers: &[(&str, bool)]) -> HandedIn {
-        HandedIn::of(pairs(writers))
-    }
 
     fn pairs(writers: &[(&str, bool)]) -> Vec<(HandedPath, bool)> {
         writers

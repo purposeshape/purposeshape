@@ -29,13 +29,14 @@
 //! values a definition writes read of unknowns, and `gap_places` lists
 //! where a gap can start and what can affect each such place.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_forms::BelowKey;
 use crate::affect_sources::{
     Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
 };
+use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;
 use crate::gap_places::places;
@@ -63,13 +64,15 @@ pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
             .collect()
     };
     for (definition, recorded) in definitions.iter_mut().zip(recorded) {
-        definition.members.set_affects(recorded.own);
+        definition
+            .members
+            .set_affects(AffectsByHanded::new(recorded.own, BTreeSet::new(), BTreeMap::new()));
         let mut braces = recorded.braces.into_iter();
         each_braces_mut(&mut definition.members, &mut |held| {
             let affects = braces
                 .next()
                 .expect("one recorded affects per braces table, in walk order");
-            held.set_affects(affects);
+            held.set_affects(AffectsByHanded::new(affects, BTreeSet::new(), BTreeMap::new()));
         });
     }
 }

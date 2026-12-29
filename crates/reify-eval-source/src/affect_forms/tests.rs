@@ -2,7 +2,7 @@
 //! instances below it.
 
 use super::{Form, Forms, WrittenBelow};
-use crate::affects_test_support::{accepted, handed_path, name};
+use crate::affects_test_support::{accepted, handed_in as handed, name};
 use crate::definition_list::Definition;
 use crate::handed_in::HandedIn;
 use crate::member_table::Member;
@@ -21,15 +21,6 @@ fn definition<'d>(definitions: &'d [Definition], text: &str) -> &'d Definition {
         .iter()
         .find(|definition| definition.name.name() == &name(text))
         .unwrap_or_else(|| panic!("the source defines `{text}`"))
-}
-
-/// Handed `paths`, each as text and whether it is under a guard.
-fn handed(paths: &[(&str, bool)]) -> HandedIn {
-    HandedIn::of(
-        paths
-            .iter()
-            .map(|(path, guarded)| (handed_path(path), *guarded)),
-    )
 }
 
 /// What each form of the definition `text` of `source` is handed.
