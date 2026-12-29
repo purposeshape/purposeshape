@@ -1,14 +1,19 @@
-//! Task 10940: a design opened through the debug or assistant door is the one
-//! the file watcher reports, so its edits on disk are reloaded.
+//! A design opened (task 10940) or edited (task 13162) through the debug or
+//! assistant door is the one the file watcher follows, its imports included, so
+//! edits to its files on disk are reloaded.
 //!
-//! The open funnel's headless core, `open_source_into_engine_and_refresh_baseline`,
-//! is driven with a capability backed by the real `watcher::repoint_watcher`, and
-//! the watched file is read back by construction: no filesystem event, no wait.
+//! The two doors' headless cores, `open_source_into_engine_and_refresh_baseline`
+//! and `reify_update_source_on_engine_and_refresh_baseline`, are driven with a
+//! capability backed by the real `watcher::repoint_watcher`, and the followed
+//! files are read back by construction: no filesystem event, no wait.
 
 use super::*;
 
-use crate::tests::test_helpers::{entry_only, is_watch_resource_exhaustion};
-use crate::watcher::{FileWatcher, repoint_watcher};
+use crate::tests::test_helpers::{UNPARSEABLE_SRC, entry_only, is_watch_resource_exhaustion};
+use crate::watcher::{FileWatcher, WatchedFiles, repoint_watcher};
+
+const HELPER_SRC: &str = "pub structure Helper { param x: Length = 10mm }\n";
+const IMPORTING_SRC: &str = "import helper\nstructure Top { sub h = Helper() }\n";
 
 /// An engine launched on `a.ri`, with a watcher slot pointed at it the way the
 /// launch's own `watch_file` points it, and `b.ri` written in another directory.
@@ -57,8 +62,8 @@ impl LaunchedOnA {
 
     /// The debug server's re-pointing capability: the real `repoint_watcher`
     /// over this slot, recording a failure instead of losing it.
-    fn watch_file(&self, file: &std::path::Path) {
-        if let Err(e) = repoint_watcher(&self.slot, &entry_only(file), |_| {}) {
+    fn watch_file(&self, files: &WatchedFiles) {
+        if let Err(e) = repoint_watcher(&self.slot, files, |_| {}) {
             *self.repoint_error.lock().unwrap() = Some(e);
         }
     }
@@ -75,13 +80,46 @@ impl LaunchedOnA {
         }
     }
 
-    fn watched_file(&self) -> Option<std::path::PathBuf> {
+    fn followed_files(&self) -> Option<WatchedFiles> {
         self.slot
             .lock()
             .unwrap()
             .as_ref()
             .and_then(FileWatcher::followed_files)
-            .map(|files| files.entry)
+    }
+
+    fn watched_file(&self) -> Option<std::path::PathBuf> {
+        self.followed_files().map(|files| files.entry)
+    }
+
+    /// Write `main.ri` with [`IMPORTING_SRC`] beside `helper.ri` and open it
+    /// through the debug door. Gives the canonical paths of `main.ri` and
+    /// `helper.ri`.
+    async fn open_importing_design(&self) -> (String, std::path::PathBuf) {
+        let main = write_and_canonicalize(self.b_dir.path(), "main.ri", IMPORTING_SRC);
+        let helper = write_and_canonicalize(self.b_dir.path(), "helper.ri", HELPER_SRC);
+        open_source_into_engine_and_refresh_baseline(
+            &self.engine,
+            &std::sync::Mutex::new(None),
+            &|files: &WatchedFiles| self.watch_file(files),
+            &main,
+        )
+        .await
+        .expect("opening main.ri through the debug door must succeed");
+        (main, helper.into())
+    }
+
+    /// Send `source` for `path` through the debug door's source update.
+    async fn update_source(&self, path: &str, source: &str) -> Result<(), String> {
+        reify_update_source_on_engine_and_refresh_baseline(
+            &self.engine,
+            &std::sync::Mutex::new(None),
+            &|files: &WatchedFiles| self.watch_file(files),
+            path,
+            source,
+        )
+        .await
+        .map(|_| ())
     }
 
     fn session_file(&self) -> Option<std::path::PathBuf> {
@@ -100,7 +138,7 @@ async fn a_debug_door_open_points_the_watcher_at_the_opened_file() {
         return;
     };
     let last_state = std::sync::Mutex::new(None);
-    let watch_file = |file: &std::path::Path| launched.watch_file(file);
+    let watch_file = |files: &WatchedFiles| launched.watch_file(files);
 
     open_source_into_engine_and_refresh_baseline(
         &launched.engine,
@@ -130,7 +168,7 @@ async fn a_failed_debug_door_open_leaves_the_watcher_on_the_previous_file() {
         return;
     };
     let last_state = std::sync::Mutex::new(None);
-    let watch_file = |file: &std::path::Path| launched.watch_file(file);
+    let watch_file = |files: &WatchedFiles| launched.watch_file(files);
     let missing = launched
         .b_dir
         .path()
@@ -152,4 +190,93 @@ async fn a_failed_debug_door_open_leaves_the_watcher_on_the_previous_file() {
         Some(std::path::PathBuf::from(&launched.a)),
         "a failed open must not re-point the watcher"
     );
+}
+
+#[tokio::test]
+async fn a_debug_door_open_follows_the_opened_designs_imports() {
+    let Some(launched) = LaunchedOnA::new() else {
+        return;
+    };
+
+    let (main, helper) = launched.open_importing_design().await;
+    if launched.skipped_on_exhaustion() {
+        return;
+    }
+
+    assert_eq!(
+        launched.followed_files(),
+        Some(WatchedFiles {
+            entry: main.into(),
+            imports: vec![helper],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_debug_door_source_update_follows_an_import_it_adds() {
+    let Some(launched) = LaunchedOnA::new() else {
+        return;
+    };
+    let (main, helper) = launched.open_importing_design().await;
+    if launched.skipped_on_exhaustion() {
+        return;
+    }
+    let bolt = write_and_canonicalize(launched.b_dir.path(), "bolt.ri", "pub structure Bolt {}\n");
+
+    launched
+        .update_source(&main, &format!("import bolt\n{IMPORTING_SRC}"))
+        .await
+        .expect("main.ri still compiles");
+
+    assert_eq!(
+        launched.followed_files(),
+        Some(WatchedFiles {
+            entry: main.into(),
+            imports: vec![bolt.into(), helper],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_debug_door_source_update_follows_the_import_that_broke_it() {
+    let Some(launched) = LaunchedOnA::new() else {
+        return;
+    };
+    let (main, helper) = launched.open_importing_design().await;
+    if launched.skipped_on_exhaustion() {
+        return;
+    }
+    let broken = write_and_canonicalize(launched.b_dir.path(), "broken.ri", UNPARSEABLE_SRC);
+
+    launched
+        .update_source(&main, &format!("import broken\n{IMPORTING_SRC}"))
+        .await
+        .expect_err("a broken import rejects the update");
+
+    assert_eq!(
+        launched.followed_files(),
+        Some(WatchedFiles {
+            entry: main.into(),
+            imports: vec![helper, broken.into()],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_debug_door_source_update_refused_for_another_file_changes_nothing_followed() {
+    let Some(launched) = LaunchedOnA::new() else {
+        return;
+    };
+    let (_main, helper) = launched.open_importing_design().await;
+    if launched.skipped_on_exhaustion() {
+        return;
+    }
+    let followed = launched.followed_files();
+
+    launched
+        .update_source(&helper.to_string_lossy(), HELPER_SRC)
+        .await
+        .expect_err("only the active file can be updated");
+
+    assert_eq!(launched.followed_files(), followed);
 }

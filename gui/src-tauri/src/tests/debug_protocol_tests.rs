@@ -1858,7 +1858,7 @@ async fn open_source_refresh_helper_keeps_baseline_fresh() {
     let s1 = open_source_into_engine_and_refresh_baseline(
         &engine,
         &last_state,
-        &|_: &std::path::Path| {},
+        &|_| {},
         &bracket_canonical,
     )
     .await
@@ -1973,7 +1973,7 @@ async fn open_file_adopts_new_file_identity() {
     let state = open_source_into_engine_and_refresh_baseline(
         &engine,
         &last_state,
-        &|_: &std::path::Path| {},
+        &|_| {},
         &deck_canonical,
     )
     .await
@@ -2028,7 +2028,7 @@ async fn load_fixture_after_launch_diagnostics_cite_fixture() {
     let state = open_source_into_engine_and_refresh_baseline(
         &engine,
         &last_state,
-        &|_: &std::path::Path| {},
+        &|_| {},
         &warn_canonical,
     )
     .await
@@ -2115,7 +2115,7 @@ async fn open_file_same_file_reopen_keeps_identity() {
     let state = open_source_into_engine_and_refresh_baseline(
         &engine,
         &last_state,
-        &|_: &std::path::Path| {},
+        &|_| {},
         &warn_canonical,
     )
     .await
@@ -2173,14 +2173,10 @@ async fn open_source_helper_wraps_load_error_with_funnel_prefix() {
         .to_string_lossy()
         .into_owned();
 
-    let err = open_source_into_engine_and_refresh_baseline(
-        &engine,
-        &last_state,
-        &|_: &std::path::Path| {},
-        &missing_path,
-    )
-    .await
-    .expect_err("opening a nonexistent path must return Err");
+    let err =
+        open_source_into_engine_and_refresh_baseline(&engine, &last_state, &|_| {}, &missing_path)
+            .await
+            .expect_err("opening a nonexistent path must return Err");
 
     assert!(
         err.contains("open funnel") && err.contains("load"),
