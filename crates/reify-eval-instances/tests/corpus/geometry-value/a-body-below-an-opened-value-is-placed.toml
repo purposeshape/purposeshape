@@ -1,0 +1,26 @@
+tests = "a body of a sub below an opened structure value is placed by that sub's `at`, as the same body read at the sub is: through a `let` that names the sub, through a made value, and for a geometry parameter."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"Placed reads (Q5)\", \"A structure value carries a geometry parameter\"); Leo's rulings of 2026-12-01, \"a sub and a structure value must answer the same\", and of 2026-12-08, that a `let` is transparent; design Part 7.2 (a made value), Part 7.3 (a cell's opened value)."
+provenance = "#13200, found while #13178 was built."
+needs = ["instance", "made", "open", "value", "geometry-value"]
+answer_basis = '''
+traced from PRD 5.5, Q5 and the two rulings. `leaf` is written in `MidPl` with `at transform3(orient_identity(), vec3(10mm, 0mm, 0mm))`, printed `transform([1, 0, 0, 0]q, vec(0.01 m, 0 m, 0 m))`, and its `body` is `box(2mm, 2mm, 2mm)`, printed `box(0.002 m, 0.002 m, 0.002 m)`. `Top.direct` reads `self.m.leaf.body`: it passes through `m`, written with no `at`, and through `leaf`, so it is the placed node of `leaf`'s `at` over the body (Q5). `v` is `m` read as a value, and a sub and a structure value answer the same, a `let` that names it being transparent, so `Top.through`, `v.leaf.body`, is `Top.direct`. The `at` that places it is written in `MidPl`, so it lies in the value, at `Top.v/open/at[leaf]`. `c` is a made value of the same definition, given nothing, whose `leaf` is written with the same `at`, so `Top.made` is `Top.direct` too. `Top.through_b` reads the parameter `b`, whose default is `box(1mm, 1mm, 1mm)`, and Q5 places a geometry parameter as it does a body. The leaf's own member, `Top.v/open.leaf.body`, is in the leaf's own frame, so it is unplaced.'''
+
+[[expect]]
+path = "Top.direct"
+description = "placed(transform([1, 0, 0, 0]q, vec(0.01 m, 0 m, 0 m)), box(0.002 m, 0.002 m, 0.002 m))"
+
+[[expect]]
+path = "Top.through"
+same_as = "Top.direct"
+
+[[expect]]
+path = "Top.made"
+same_as = "Top.direct"
+
+[[expect]]
+path = "Top.through_b"
+description = "placed(transform([1, 0, 0, 0]q, vec(0.01 m, 0 m, 0 m)), box(0.001 m, 0.001 m, 0.001 m))"
+
+[[expect]]
+path = "Top.v/open.leaf.body"
+description = "box(0.002 m, 0.002 m, 0.002 m)"
