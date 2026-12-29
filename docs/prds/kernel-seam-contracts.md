@@ -101,7 +101,7 @@ requires, which the producer is not obliged to provide).
    (no open boundary).
 5. **Consistently wound** — same quotient: no directed edge occurs more than once while outnumbering
    its reverse (orientable, coherent winding). Four faces on one edge, two in each direction (solids
-   touching along it), satisfy 4–5; needing exactly two is a consumer capability (gmsh, task 13170).
+   touching along it), satisfy 4–5.
 
 **The critical content fact (why obligations 4–5 are checked on the *quotient*, not raw indices):**
 OCCT `tessellate_shape` emits **per-face vertex blocks — unwelded by design**
