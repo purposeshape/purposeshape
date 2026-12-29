@@ -525,6 +525,7 @@ D3_FIELDS = (
     "records_confirm_manifest",
     "test_wall_default",
     "release_selector",
+    "release_first",
     "infra_tier",
     "attempt_sidecar",
     "release_delta_skip_eligible",
@@ -536,13 +537,13 @@ D3_FIELDS = (
 T, F = True, False
 D3_ROWS = {
     "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, F, "task", "exclude-eligible", [], T, F,
-             None, "release-sensitive", "selective", F, F, F, T, F, T),
+             None, "release-sensitive", F, "selective", F, F, F, T, F, T),
     "merge": ("both", "nice -n 5 ", T, T, "merge", "exclude-eligible", [], T, F,
-              None, "release-sensitive", "wholesale", T, T, F, T, T, T),
+              None, "release-sensitive", F, "wholesale", T, T, F, T, T, T),
     "offline": ("both", "nice -n 19 ionice -c3 ", F, F, "none", "only", ["release"], F, T,
-                "13h", "workspace", "selective", F, F, F, F, F, F),
+                "13h", "workspace", F, "selective", F, F, F, F, F, F),
     "background": ("both", "nice -n 19 ionice -c3 ", T, F, "task", "none", [], T, F,
-                   None, "release-sensitive", "wholesale", F, F, T, T, F, T),
+                   None, "release-sensitive", T, "wholesale", F, F, T, T, F, T),
 }
 D4_FIELDS = (
     "cargo_release_flag",
