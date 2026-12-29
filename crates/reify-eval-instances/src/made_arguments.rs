@@ -149,13 +149,7 @@ impl ValuesByPath {
     /// `below` of the sub `sub`: whether [`ValuesByPath::through`] gives
     /// `sub` a value for that target.
     pub(crate) fn reaches(&self, sub: &PathName, below: &[PathName], parameter: &PathName) -> bool {
-        self.0.iter().any(|given| {
-            given.argument.parameter == *parameter
-                && given
-                    .below
-                    .split_first()
-                    .is_some_and(|(next, rest)| next == sub && rest == below)
-        })
+        self.through(sub).for_target(below, parameter).is_some()
     }
 
     /// The value for the parameter `parameter` below the subs `below` of the
