@@ -22,9 +22,8 @@
 //! closures needs no correction for one.
 
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
 
-use reify_core::{AutoAnchor, DefinitionName, PathElement, PathName, PathStep};
+use reify_core::{AutoAnchor, DefinitionName, PathElement, PathKey, PathName, PathStep};
 
 use crate::argument_holding::decides_nothing;
 use crate::constructor_sites::definition_text;
@@ -35,7 +34,7 @@ use crate::made_reads::{MadeDefinition, made_value};
 use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::table_affects::HandedPath;
 use crate::table_walk::{
-    Holder, Written, definitions_by_name, named, reachable, walk, written_instances,
+    Holder, Standing, Written, definitions_by_name, named, reachable, walk, written_instances,
 };
 use crate::unit::{Argument, PathArgument};
 
@@ -48,14 +47,30 @@ pub(crate) struct Form<'d> {
     at: usize,
 }
 
-impl Form<'_> {
-    fn key(&self) -> (&DefinitionName, usize) {
-        (&self.definition.name, self.at)
+impl<'d> Standing<'d> for Form<'d> {
+    fn definition(self) -> &'d Definition {
+        self.definition
     }
 }
 
-/// Forms are told apart by their definition's name, which names it once,
-/// and by which of its forms they are.
+/// What tells a form from every other: its definition's name, which names it
+/// once, and which of its forms it is. What a pass keeps per form is keyed
+/// by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FormKey<'d> {
+    definition: &'d DefinitionName,
+    at: usize,
+}
+
+impl<'d> Form<'d> {
+    pub(crate) fn key(self) -> FormKey<'d> {
+        FormKey {
+            definition: &self.definition.name,
+            at: self.at,
+        }
+    }
+}
+
 impl PartialEq for Form<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.key() == other.key()
@@ -63,12 +78,6 @@ impl PartialEq for Form<'_> {
 }
 
 impl Eq for Form<'_> {}
-
-impl Hash for Form<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.key().hash(state);
-    }
-}
 
 /// An instance one level below that a member writes: a single sub, a keyed
 /// entry, or a typed connect's connector.
@@ -102,6 +111,15 @@ impl BelowKey {
                 key: holder.key.clone(),
             },
             BelowKey::Connect(index) => AutoAnchor::Connect(*index),
+        }
+    }
+
+    /// Whether a read naming the entry `key` reads this instance: that keyed
+    /// entry, or any where `key` names none.
+    pub(crate) fn read_by(&self, key: Option<&PathKey>) -> bool {
+        match self {
+            BelowKey::Written(holder) => key.is_none() || holder.key.as_ref() == key,
+            BelowKey::Connect(_) => false,
         }
     }
 
@@ -304,14 +322,8 @@ impl<'d> Forms<'d> {
         self.handed.get(&definition.name).map_or(&[], Vec::as_slice)
     }
 
-    fn definition(&self, name: &DefinitionName) -> Option<&'d Definition> {
+    pub(crate) fn definition(&self, name: &DefinitionName) -> Option<&'d Definition> {
         self.definitions.get(name).copied()
-    }
-
-    /// Every definition of the program and the standard library, reached or
-    /// not.
-    pub(crate) fn definitions(&self) -> impl Iterator<Item = &'d Definition> + '_ {
-        self.definitions.values().copied()
     }
 
     fn made_definition(&self, made: &MadeDefinition<'_>) -> Option<&'d Definition> {

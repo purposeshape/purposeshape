@@ -1073,7 +1073,12 @@ fn a_definition_handed_a_longer_path_over_its_own_records_as_if_it_wrote_none() 
 #[test]
 fn a_replaced_auto_is_no_source() {
     for (body, inner, given, path) in [
-        ("sub leaf : Leaf INNER", "{ t = auto }", "leaf.t = 8mm", "leaf.t"),
+        (
+            "sub leaf : Leaf INNER",
+            "{ t = auto }",
+            "leaf.t = 8mm",
+            "leaf.t",
+        ),
         (
             "sub m : Bare INNER",
             "{ leaf.t = auto }",
@@ -1237,15 +1242,19 @@ fn every_record_of_a_table_lists_the_same_terms() {
 /// for the rest.
 #[test]
 fn a_table_holds_a_record_for_each_set_of_paths_that_replace_an_argument() {
+    // `Root`'s `m.leaf.t` replaces the claim `TopD` writes, and would that of
+    // each definition of the same shape.
     let output = accepted(CLAIMED);
-    for definition in ["Leaf", "Mid", "Top", "TopD", "Root", "MidWide", "TopG3"] {
+    for (definition, count) in [
+        ("Leaf", 0),
+        ("Mid", 0),
+        ("MidT", 0),
+        ("Root", 0),
+        ("Top", 1),
+        ("TopD", 1),
+    ] {
         let records = table(&output, definition).affects_by_handed();
-        // `Root` replaces the claim `TopD` writes.
-        assert_eq!(
-            records.others().count(),
-            usize::from(definition == "TopD"),
-            "{definition}"
-        );
+        assert_eq!(records.others().count(), count, "{definition}");
     }
     let output = accepted(&format!(
         "{LEAVES}structure def Mid {{ param x : Length = auto   sub leaf : Leaf {{ t = self.x }} \

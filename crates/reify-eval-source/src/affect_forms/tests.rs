@@ -165,8 +165,7 @@ fn a_form_writes_only_the_arguments_no_path_replaces() {
 /// path under a guard writes the argument still.
 #[test]
 fn a_path_under_a_guard_makes_a_form_that_keeps_the_argument() {
-    let source =
-        format!("{MID}structure def Top {{ sub m : Mid {{ leaf.t = 8mm where on }} }}\n");
+    let source = format!("{MID}structure def Top {{ sub m : Mid {{ leaf.t = 8mm where on }} }}\n");
     assert_eq!(
         sets(&source, "Mid"),
         [HandedIn::default(), handed(&[("leaf.t", true)])]

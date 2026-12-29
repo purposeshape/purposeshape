@@ -25,38 +25,46 @@ pub(crate) struct Holder {
     pub(crate) key: Option<PathKey>,
 }
 
+/// What a frame's instance and writer are read as: a definition, or, in the
+/// affect pass, one of its forms (`crate::affect_forms`).
+pub(crate) trait Standing<'d>: Copy {
+    fn definition(self) -> &'d Definition;
+}
+
+impl<'d> Standing<'d> for &'d Definition {
+    fn definition(self) -> &'d Definition {
+        self
+    }
+}
+
 /// Where a table's units stand: the instance their bare names read, the
 /// writer `self` reads in braces, and the braces whose `let`s they read.
 #[derive(Clone, Copy)]
-pub(crate) struct Frame<'d> {
-    pub(crate) instance: &'d Definition,
-    pub(crate) writer: Option<&'d Definition>,
+pub(crate) struct Frame<'d, I = &'d Definition> {
+    pub(crate) instance: I,
+    pub(crate) writer: Option<I>,
     /// Where the table's units are: its definition's, or the writer's.
     pub(crate) units: &'d Units,
     pub(crate) braces: Option<&'d MemberTable>,
 }
 
-impl<'d> Frame<'d> {
-    pub(crate) fn own(definition: &'d Definition) -> Self {
+impl<'d, I: Standing<'d>> Frame<'d, I> {
+    pub(crate) fn own(instance: I) -> Self {
         Self {
-            instance: definition,
+            instance,
             writer: None,
-            units: &definition.units,
+            units: &instance.definition().units,
             braces: None,
         }
     }
 
     /// The frame of the braces `braces`, about an instance of `instance`,
     /// that `writer` writes.
-    pub(crate) fn braces(
-        instance: &'d Definition,
-        writer: &'d Definition,
-        braces: Option<&'d MemberTable>,
-    ) -> Self {
+    pub(crate) fn braces(instance: I, writer: I, braces: Option<&'d MemberTable>) -> Self {
         Self {
             instance,
             writer: Some(writer),
-            units: &writer.units,
+            units: &writer.definition().units,
             braces,
         }
     }

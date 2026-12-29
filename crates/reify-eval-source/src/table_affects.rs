@@ -8,6 +8,12 @@
 //! goes deeper through each instance's own relation, so a collection or a
 //! recursive definition stays finite.
 //!
+//! A [`TableAffects`] is of one form of the table's instance: what a source
+//! can affect depends on which of the definition's arguments the paths the
+//! instance is handed replace, since such an argument decides nothing. A
+//! table holds one for each such set of paths the program hands an instance
+//! ([`crate::affects_by_handed`], introduced by #13149).
+//!
 //! A value handed into an instance by path (`sub m : Mid { leaf.t = auto
 //! }` hands `Mid` the path `leaf.t`) is a source of that instance's own,
 //! [`Source::Handed`], and an input of it as a parameter is: the relation
