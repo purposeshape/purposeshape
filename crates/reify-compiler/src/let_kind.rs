@@ -301,7 +301,8 @@ pub(crate) fn classify_members<'a>(
 /// feature it binds, never a geometry alias or a selector, so its cell carries
 /// the trait type (a geometry let's cell is always `Type::Geometry`). A value
 /// realizes nothing, so `datum_trait_let` refuses an initializer that builds
-/// geometry rather than losing its body silently.
+/// geometry rather than losing its body silently. That check does not run on a
+/// let inside a `where` block.
 fn is_datum_trait_let(decl: &reify_ast::LetDecl) -> bool {
     matches!(
         &decl.type_expr,

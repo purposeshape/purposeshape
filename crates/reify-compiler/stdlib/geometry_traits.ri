@@ -89,8 +89,9 @@ trait Watertight : Closed + Manifold {}
 //
 // A feature bound by one of these projects a single datum whose source surface
 // carries a radius: `let roll : CylindricalFeature = body`. The annotated let
-// names a geometry let or param and does not build one. Conformance is
-// verified on the feature's kernel datum bundle at resolve time, and a
+// names a geometry let or param and does not build one. A datum is projected
+// off that geometry let (`body.axis`), not off the annotated one. Conformance
+// is verified on the feature's kernel datum bundle at resolve time, and a
 // non-conforming feature is a coded error. Usage as a `tangent` operand:
 // docs/design/geometric-relations.md §7. The names avoid the `Cylindrical` /
 // `Spherical` joint structures in kinematic.ri, which win name resolution.

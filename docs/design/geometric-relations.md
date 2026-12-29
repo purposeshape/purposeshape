@@ -289,7 +289,12 @@ The let NAMES a feature that already has its own geometry let or param (here `bo
 realizes nothing itself. An initializer that builds geometry in place (`= cylinder(…)`, a
 user-fn call, a conditional) or reaches directly into a sub (`= self.<sub>.<member>`) is
 therefore a compile error coded `TypeNotConformingToTrait`. The remedy is to bind that
-geometry to a let first, then name the let.
+geometry to a let first, then name the let. The check does not run on a let inside a `where`
+block.
+
+The binding is a relation operand and nothing else. A member read off it (`roll.axis`) is a
+compile error coded `DatumProjectionUnavailable`: project off the geometry let it names
+instead (`body.axis`).
 
 The traits are not named `Cylindrical` / `Spherical`, because the joint structures of those
 names in `kinematic.ri` win name resolution over a trait. At resolve time the realization projects
