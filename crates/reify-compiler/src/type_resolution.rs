@@ -19,6 +19,7 @@ use crate::type_args::{
 use crate::type_ctor_table::{CtorTypeParams, TypeCtorTable};
 use crate::types::{
     CompiledTrait, CompiledTypeAlias, DefaultKind, RequirementKind, TopologyTemplate,
+    is_dimension_kinded,
 };
 use crate::units::{
     UnitEntry, UnitRegistry, resolve_unit_expr, unit_resolve_error_to_diagnostic, unit_to_scalar,
@@ -731,12 +732,6 @@ fn resolve_written_defaults(
         earlier.insert(decl.name.clone());
     }
     written
-}
-
-/// Whether a written type parameter is dimension-kinded: declared with a
-/// `Dimension` bound (`Q: Dimension`).
-pub(crate) fn is_dimension_kinded(decl: &reify_ast::TypeParamDecl) -> bool {
-    decl.bounds.iter().any(|b| b == "Dimension")
 }
 
 /// A registry entry's identity for the alias cycle checks: its address.

@@ -9,7 +9,6 @@ use reify_ir::{
 };
 
 use crate::port_path::PortPath;
-use crate::type_resolution::is_dimension_kinded;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
 
@@ -279,6 +278,12 @@ pub(crate) fn default_fn_type_param_scope(
         .map(|tp| tp.name.clone())
         .collect();
     (names, dims)
+}
+
+/// Whether a written type parameter is dimension-kinded: declared with a
+/// `Dimension` bound (`Q: Dimension`).
+pub(crate) fn is_dimension_kinded(decl: &reify_ast::TypeParamDecl) -> bool {
+    decl.bounds.iter().any(|b| b == "Dimension")
 }
 
 /// The compiled source of a field.

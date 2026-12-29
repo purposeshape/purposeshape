@@ -15,10 +15,9 @@ use crate::scope::CompilationScope;
 use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables, ModuleEnvView, ModuleProvider};
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
-    ResolutionCtx, is_dimension_kinded, lower_type_params, resolve_type_expr,
-    resolve_type_with_aliases,
+    ResolutionCtx, lower_type_params, resolve_type_expr, resolve_type_with_aliases,
 };
-use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource};
+use crate::types::{CompiledAssocFnSig, CompiledField, CompiledFieldSource, is_dimension_kinded};
 use crate::units::UnitRegistry;
 
 /// Push the appropriate unresolved-type diagnostic for a fn signature position.
