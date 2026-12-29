@@ -11,7 +11,8 @@ use crate::compile_builder::entities_phase::{
     for_each_local_fn_root_expr, for_each_template_root_expr,
 };
 use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
-use crate::types::{CompiledModule, SubComponentDecl};
+use crate::trait_bounds::satisfies_trait_bound;
+use crate::types::{CompiledModule, SubComponentDecl, TopologyTemplate};
 
 /// The task that will read the params.
 const OWNER: u32 = 7165;
@@ -44,12 +45,19 @@ const JOINT_COMPLIANCE: &[(&str, &[&str])] = &[
 /// `none` counts as unset.
 ///
 /// Judges the templates this module declares, not a monomorph of an imported
-/// generic, whose own module reports it. Runs before
-/// `phase_register_instance_assoc_fns` copies the templates' associated
-/// functions into `ctx.functions`.
+/// generic, whose own module reports it. A setting in a trait default is
+/// reported in the trait's module only, and only when a structure there takes
+/// the default: a trait holds its defaults uncompiled, and a conformer
+/// elsewhere holds the default under a span into the trait's file. An
+/// associated fn's body resolves no constructor, so no setting is found there.
+///
+/// Runs before `phase_register_instance_assoc_fns` copies the templates'
+/// associated functions into `ctx.functions`.
 pub(crate) fn phase_joint_compliance_check(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
     let env = ModuleEnv::of(
-        OwnDefinitions::none(&ctx.module).with_templates(&ctx.templates),
+        OwnDefinitions::none(&ctx.module)
+            .with_templates(&ctx.templates)
+            .with_traits(&ctx.trait_defs),
         prelude,
     );
     let own_templates = || ctx.templates.iter().filter(|t| t.module == ctx.module);
@@ -60,7 +68,12 @@ pub(crate) fn phase_joint_compliance_check(ctx: &mut CompilationCtx, prelude: &[
         warnings: Vec::new(),
     };
     for template in own_templates() {
-        for_each_template_root_expr(template, &mut |root, span| settings.judge_expr(root, span));
+        let foreign_defaults = foreign_default_spans(&env, template);
+        for_each_template_root_expr(template, &mut |root, span| {
+            if !foreign_defaults.contains(&span) {
+                settings.judge_expr(root, span);
+            }
+        });
         for sub in &template.sub_components {
             settings.judge_sub(sub);
         }
@@ -71,6 +84,22 @@ pub(crate) fn phase_joint_compliance_check(ctx: &mut CompilationCtx, prelude: &[
 
     let warnings = settings.warnings;
     ctx.diagnostics.extend(warnings);
+}
+
+/// The span of each default another module's trait offers `template`, which the
+/// member or constraint compiled from that default carries.
+fn foreign_default_spans(env: &ModuleEnv, template: &TopologyTemplate) -> HashSet<SourceSpan> {
+    if template.trait_bounds.is_empty() {
+        return HashSet::new();
+    }
+    let traits = env.trait_registry();
+    traits
+        .values()
+        .filter(|t| t.module != *env.module())
+        .filter(|t| satisfies_trait_bound(&template.trait_bounds, &t.name, traits))
+        .flat_map(|t| &t.defaults)
+        .map(|default| default.span)
+        .collect()
 }
 
 /// The unread settings found so far.
@@ -88,6 +117,9 @@ impl UnreadSettings<'_> {
         self.judge_args(kind, &sub.args, sub.span);
         for (_, overrides) in &sub.keyed_member_overrides {
             self.judge_args(kind, overrides, sub.span);
+            for (_, value) in overrides {
+                self.judge_expr(value, sub.span);
+            }
         }
     }
 
