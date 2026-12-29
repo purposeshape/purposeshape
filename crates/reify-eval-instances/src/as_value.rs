@@ -10,11 +10,10 @@
 //! carries it beside its fields, by that path
 //! ([`StructureValue::with_settled`], introduced by #13178). It carries what
 //! the parameter's own cell answers there, read in the same batch and by the
-//! same rule: what a direct read of the parameter through the instance
-//! answers, so an instance opened from the value answers it alike. That cell
-//! is absent where a sub on the path is, and fails where the argument given
-//! is not built, which blocks the value rather than let what is written
-//! further in answer.
+//! same rule, so the same parameter of an instance opened from the value
+//! answers it alike. That cell is absent where a sub on the path is, and
+//! fails where the argument given is not built, which blocks the value
+//! rather than let what is written further in answer.
 //!
 //! Where the argument is under a braces guard that is false, nothing is
 //! given, so the value carries nothing there and equals that of an instance
@@ -42,6 +41,14 @@
 //! plan's D26), a geometry parameter fails and blocks the value. A
 //! parameter of an instance's type is a cell holding that instance's
 //! value.
+//!
+//! A shape given by path is carried likewise, in the frame of the instance
+//! whose parameter it is, unplaced by the `at` of any sub on the path. A
+//! read through the opened value does not place it by that `at` either, so
+//! where a sub on the path is written with one the two reads of the shape
+//! differ: `self.m.leaf.b` is placed and `v.leaf.b`, with `let v = self.m`,
+//! is not. That is so of every body of a sub below an opened value, given
+//! by path or not, until #13200 lands.
 //!
 //! What is left is a parameter whose node answers no cell's result. None of
 //! this crate's rows evaluates a parameter so: a `param` is a cell or a

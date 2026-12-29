@@ -436,6 +436,38 @@ fn over_what_the_part_between_writes_a_false_guard_leaves_the_value_that() {
     }
 }
 
+/// The same with the argument written two subs out, over one the part
+/// between writes by path. The false guard gives `o` nothing, so its value
+/// is answered. `mid` is still given that part's 1 mm, beside an argument
+/// under a guard, so the parameter is not built (#10885) and the value of
+/// `mid` is blocked: it never answers without the 1 mm.
+#[test]
+fn a_false_guard_leaves_blocked_the_value_of_a_part_between_that_is_given_something() {
+    let blocked = || failed(AnswerFailure::Blocked);
+    let not_built = failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(
+        Unbuilt::SeveralGuardedArguments,
+    )));
+    let written = "structure def Out { param k : Length = 7mm  sub mid : MidP { leaf.t = 1mm } }\n\
+                   structure def Top { param g : Bool = false  sub o : Out { mid.leaf.t = 5mm \
+                   where self.g }  sub q : Out  let v = self.o  let k = v.k  let through = \
+                   v.mid.leaf.t  let count = set{self.o, self.q}.count  let listed = \
+                   self.o.children.count }";
+    assert_answers(
+        written,
+        &[],
+        &[
+            ("Top.k", millimetres(7.0)),
+            ("Top.through", millimetres(1.0)),
+            ("Top.count", count(1)),
+            ("Top.o.mid.leaf.t", not_built),
+            ("Top.o.mid/as-value", blocked()),
+            ("Top.listed", blocked()),
+        ],
+    );
+    let read = values(written, &[], &["Top.o/as-value", "Top.q/as-value"]);
+    assert_eq!(read[0], read[1]);
+}
+
 #[test]
 fn an_argument_under_a_guard_that_holds_is_carried_and_under_an_undefined_one_undefined() {
     let given = "leaf.t = 5mm where self.g";
