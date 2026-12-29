@@ -13,6 +13,7 @@
 //! report, the expression compiler's warnings among them.
 
 mod affect_closures;
+mod affect_forms;
 mod affect_sources;
 #[cfg(test)]
 mod affects_test_support;
