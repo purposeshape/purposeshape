@@ -10,13 +10,13 @@
 //! them is a compile error.
 
 use reify_core::InstancePath;
-use reify_eval_instances::HostAnswer;
+use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt};
 use reify_eval_solve::ReferenceCandidates;
 use reify_ir::{GeometryDescription, Value};
 
 use crate::answer_check::listed_unknowns;
 use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm};
-use crate::scenario_builders::path;
+use crate::scenario_builders::{failed, path};
 use crate::solving::{solve_host, solve_kinds};
 
 /// A leaf with a default, and one that decides for itself; each below a
@@ -348,6 +348,119 @@ fn a_shape_and_a_structure_value_by_path_read_the_same_through_a_let() {
         &[
             ("Top.direct", millimetres(5.0)),
             ("Top.through", millimetres(5.0)),
+        ],
+    );
+}
+
+/// `Top`, whose `g` is `g`, its sub `m` a `MidP` given `given`, `n` one given
+/// nothing, and how many members the set of the two has.
+fn beside_one_given_nothing(g: &str, given: &str) -> String {
+    top(
+        &format!("MidP {{ {given} }}"),
+        &format!("param g : Bool{g}  sub n : MidP  let count = set{{self.m, self.n}}.count"),
+    )
+}
+
+/// An argument under a false guard, a value or a claim, gives nothing, so
+/// the value carries nothing for it, as the value of a sub given nothing
+/// does, though the parameter answers its own default.
+#[test]
+fn an_argument_under_a_false_guard_gives_the_value_nothing() {
+    for given in ["5mm", "auto"] {
+        assert_answers(
+            &beside_one_given_nothing(" = false", &format!("leaf.t = {given} where self.g")),
+            &[],
+            &[
+                ("Top.direct", millimetres(3.0)),
+                ("Top.through", millimetres(3.0)),
+                ("Top.count", count(1)),
+            ],
+        );
+    }
+}
+
+#[test]
+fn an_argument_under_a_guard_that_holds_is_carried_and_under_an_undefined_one_undefined() {
+    let given = "leaf.t = 5mm where self.g";
+    assert_answers(
+        &beside_one_given_nothing(" = true", given),
+        &[],
+        &[
+            ("Top.direct", millimetres(5.0)),
+            ("Top.through", millimetres(5.0)),
+            ("Top.count", count(2)),
+        ],
+    );
+    assert_answers(
+        &beside_one_given_nothing("", given),
+        &[],
+        &[("Top.direct", undefined()), ("Top.through", undefined())],
+    );
+}
+
+/// A line under a guard, written two subs further out than the leaf: its
+/// guard is a cell of `o`, the instance its braces are written on, above
+/// `mid`, whose value is read.
+#[test]
+fn a_guarded_line_from_further_out_gives_the_value_what_it_gives_the_sub() {
+    for (g, leaf, members) in [("true", 5.0, 2), ("false", 3.0, 1)] {
+        assert_answers(
+            &format!(
+                "structure def Out {{ sub mid : MidP }}\n\
+                 structure def Top {{ param g : Bool = {g}  sub o : Out {{ mid.leaf.t = 5mm where \
+                 self.g }}  sub n : MidP  let v = self.o.mid  let twice = self.o.children[0].twice \
+                 let count = set{{self.o.mid, self.n}}.count }}"
+            ),
+            &[],
+            &[
+                ("Top.o.mid.leaf.t", millimetres(leaf)),
+                ("Top.v/open.leaf.t", millimetres(leaf)),
+                ("Top.twice", millimetres(leaf * 2.0)),
+                ("Top.count", count(members)),
+            ],
+        );
+    }
+}
+
+/// Through a sub that is absent, a path reaches nothing, so the value is
+/// that of the same part given nothing.
+#[test]
+fn an_argument_through_an_absent_sub_gives_the_value_nothing() {
+    let written = "structure def MidG { param on : Bool = true  sub leaf : LeafP where on }\n\
+                   structure def Top { sub m : MidG { on = false  leaf.t = 5mm }  sub n : MidG { \
+                   on = false }  let v = self.m  let count = set{self.m, self.n}.count }";
+    assert_answers(
+        written,
+        &[],
+        &[
+            ("Top.m.leaf.t", HostAnswer::Absent),
+            ("Top.v/open.leaf.t", HostAnswer::Absent),
+            ("Top.count", count(1)),
+        ],
+    );
+}
+
+/// Over an argument written further in under a guard the parameter is not
+/// built (#10885), so the value is blocked: it never answers the argument
+/// further in, which does not hold.
+#[test]
+fn over_a_guarded_argument_further_in_the_value_is_blocked() {
+    let written = top("MidI { leaf.t = 5mm }", "");
+    assert_answers(
+        &format!(
+            "structure def MidI {{ param on : Bool = true  sub leaf : LeafP {{ t = 2mm where \
+             self.on }} }}\n{written}"
+        ),
+        &[],
+        &[
+            (
+                "Top.m.leaf.t",
+                failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(
+                    Unbuilt::SeveralGuardedArguments,
+                ))),
+            ),
+            ("Top.m/as-value", failed(AnswerFailure::Blocked)),
+            ("Top.through", failed(AnswerFailure::Blocked)),
         ],
     );
 }
