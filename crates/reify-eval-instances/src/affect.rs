@@ -1,9 +1,9 @@
 //! What an instance's unknowns can affect (PRD solve-on-the-core 5.1 and
 //! 5.3, leaf γ₁ #11836; specification 1, "Affect", "Counts", "Reads
 //! directly"): the relation a problem carries for the arguments and braces
-//! its instance was actually given, built from the second output's
-//! per-definition relation (`reify_eval_source::TableAffects`) without
-//! evaluating anything.
+//! its instance was actually given, built from the second output's relation
+//! of its definition for the paths the instance is handed
+//! (`reify_eval_source::AffectsByHanded`) without evaluating anything.
 //!
 //! The relation is compositional. A problem names its own constraints and
 //! those of each instance one level below it; it names an instance below by
