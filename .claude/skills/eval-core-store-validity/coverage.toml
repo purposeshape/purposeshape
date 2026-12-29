@@ -244,7 +244,7 @@ check), which change no decision'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '04e6ffa837c840aaac7a4ac736e8b2e5aa7ef7eb'
+blob = '72ad78884b0627f5324ac1ca7dc8318d596bc8f6'
 what = '''
 `Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
 entries that left the index, `Indexes::take_left_unconfirmed`, before each
@@ -258,7 +258,8 @@ remembered result's list with the entries noted since; since #11515
 read to set a node aside in place of a costly step (its entries deferred by
 `dropped`), and the cheap-part records (`confirming/cheap_parts.rs`), which
 only count; since #11941 `is_turn`, from which `current` is derived, which
-decides which work is dropped, never what is kept, filed or found'''
+decides which work is dropped, never what is kept, filed or found (`is_current`,
+which is true of a paused walk's entry too, is private to it)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'

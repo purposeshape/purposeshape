@@ -179,7 +179,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '04e6ffa837c840aaac7a4ac736e8b2e5aa7ef7eb'
+blob = '72ad78884b0627f5324ac1ca7dc8318d596bc8f6'
 what = '''
 `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
@@ -199,7 +199,8 @@ through `body_started`, `body_set_aside`, `body_ran_to_end`, `came_for` and
 `demand_taken`, `forget` settling a dropped snapshot's, described in the
 fingerprint; since #11941 `is_turn`, the one test of the node whose turn it is,
 from which `current` is derived and which `Executor::is_turn` and
-`Executor::unwanted` ask'''
+`Executor::unwanted` ask (`is_current`, which is true of a paused walk's entry
+too, is private to it)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming/cheap_parts.rs'
@@ -488,7 +489,7 @@ takes the executor's `admit`, which changes nothing described'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'
-blob = '240c106da66e7a482932aaeb6b7e6eeff20fc684'
+blob = 'bdbc022a592663a18f15af54ed0a6f1cb2d92956'
 what = '''
 `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
 `results_trimmed`, which the work checks and counts read; `bookkeeping_steps`
