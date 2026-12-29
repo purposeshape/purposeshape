@@ -53,6 +53,7 @@ mod ready;
 mod reference_scenarios;
 mod relation_check;
 mod relation_forms;
+mod replaced_argument_scenarios;
 mod report_check;
 mod report_scenarios;
 mod row_placement;

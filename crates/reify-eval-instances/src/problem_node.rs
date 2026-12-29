@@ -98,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 23;
+    const VERSION: u32 = 24;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {

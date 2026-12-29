@@ -3,7 +3,9 @@
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
-use crate::affects_test_support::{accepted, affects, braces_affects, name, table};
+use crate::affects_test_support::{
+    accepted, affects, affects_handed, braces_affects, braces_affects_handed, name, table,
+};
 use crate::table_affects::{
     ArgumentReads, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
 };
@@ -967,4 +969,335 @@ fn a_handed_input_is_tied_as_a_parameter_is() {
         .find(|class| class.inputs.contains("p"))
         .unwrap_or_else(|| panic!("a class holds `p`: {ties:#?}"));
     assert_eq!(tied.handed, vec![handed(&["leaf"], "t")], "{ties:#?}");
+}
+
+/// Leaves: one whose constraint reads both its parameters, and one with a
+/// parameter a constructor call makes.
+const LEAVES: &str = "structure def Leaf { param t : Length = 1mm   param s : Length = 1mm   \
+                      constraint t + s <= 9mm }\n\
+                      structure def Dims { param w : Length = 1mm }\n\
+                      structure def Boxed { param d : Dims = Dims(w: 2mm)   constraint d.w <= \
+                      9mm }\n";
+
+/// `body` defined twice, as `definition` with `inner` where the body says
+/// INNER, and as `Unwritten` with `instead` there: the definition that
+/// writes an argument, and its twin that does not.
+fn twins(definition: &str, body: &str, inner: &str, instead: &str) -> String {
+    format!(
+        "structure def {definition} {{ {} }}\nstructure def Unwritten {{ {} }}\n",
+        body.replace("INNER", inner),
+        body.replace("INNER", instead)
+    )
+}
+
+/// Asserts that `definition`, handed `paths`, records all its twin
+/// `Unwritten` does, whose record no path changes, and handed nothing
+/// records otherwise.
+fn assert_as_unwritten(source: &str, definition: &str, paths: &[(&str, bool)]) {
+    let output = accepted(source);
+    let unwritten = affects(&output, "Unwritten");
+    assert_ne!(
+        affects(&output, definition),
+        unwritten,
+        "the argument counts where nothing replaces it\n{source}"
+    );
+    assert_eq!(
+        affects_handed(&output, definition, paths),
+        unwritten,
+        "what the replaced argument reads feeds nothing\n{source}"
+    );
+    assert_eq!(affects_handed(&output, "Unwritten", paths), unwritten);
+}
+
+/// What an argument by name reads feeds nothing where a path replaces it
+/// (#13149): neither the leaf's constraint, nor what reads the parameter
+/// back, a constraint, a guard, an objective or a second sub.
+#[test]
+fn a_definition_handed_a_path_over_its_argument_records_as_if_it_wrote_none() {
+    let own = "param a : Length = auto   constraint a >= 4mm   param b : Length = auto   \
+               constraint b >= 4mm";
+    let top = "structure def Top { sub m : Mid { leaf.t = 1mm   leaf.s = 1mm } }\n";
+    for reader in [
+        "",
+        "constraint self.leaf.t <= 5mm",
+        "sub other : Leaf { t = self.leaf.t }",
+        "minimize self.leaf.t",
+        "constraint a <= 9mm where self.leaf.t > 2mm",
+    ] {
+        let mid = twins(
+            "Mid",
+            &format!("{own}   {reader}   sub leaf : Leaf INNER"),
+            "{ t = self.a   s = self.b }",
+            "",
+        );
+        assert_as_unwritten(
+            &format!("{LEAVES}{mid}{top}"),
+            "Mid",
+            &[("leaf.t", false), ("leaf.s", false)],
+        );
+    }
+    let one = twins(
+        "Mid",
+        &format!("{own}   sub leaf : Leaf INNER"),
+        "{ t = self.a   s = self.b }",
+        "{ s = self.b }",
+    );
+    assert_as_unwritten(
+        &format!("{LEAVES}{one}structure def Top {{ sub m : Mid {{ leaf.t = 1mm }} }}\n"),
+        "Mid",
+        &[("leaf.t", false)],
+    );
+}
+
+/// The same of an argument by path under a longer path from further out.
+#[test]
+fn a_definition_handed_a_longer_path_over_its_own_records_as_if_it_wrote_none() {
+    let holder = twins(
+        "Holder",
+        "param x : Length = auto   constraint x >= 6mm   sub m : Bare INNER",
+        "{ leaf.t = self.x }",
+        "",
+    );
+    assert_as_unwritten(
+        &format!(
+            "{LEAVES}structure def Bare {{ sub leaf : Leaf }}\n{holder}\
+             structure def Top {{ sub h : Holder {{ m.leaf.t = 8mm }} }}\n"
+        ),
+        "Holder",
+        &[("m.leaf.t", false)],
+    );
+}
+
+/// An `auto` in a replaced argument is no source of the record, by name, by
+/// path, where the record holds no claim either, or in a constructor call.
+#[test]
+fn a_replaced_auto_is_no_source() {
+    for (body, inner, given, path) in [
+        (
+            "sub leaf : Leaf INNER",
+            "{ t = auto }",
+            "leaf.t = 8mm",
+            "leaf.t",
+        ),
+        (
+            "sub m : Bare INNER",
+            "{ leaf.t = auto }",
+            "m.leaf.t = 8mm",
+            "m.leaf.t",
+        ),
+        (
+            "sub leaf = Boxed(INNER)",
+            "d: Dims(w: auto)",
+            "leaf.d = Dims(w: 4mm)",
+            "leaf.d",
+        ),
+    ] {
+        let source = format!(
+            "{LEAVES}structure def Bare {{ sub leaf : Leaf }}\n{}structure def Top {{ sub m : Mid \
+             {{ {given} }} }}\n",
+            twins("Mid", body, inner, "")
+        );
+        assert_as_unwritten(&source, "Mid", &[(path, false)]);
+        let output = accepted(&source);
+        let replaced = affects_handed(&output, "Mid", &[(path, false)]);
+        assert!(
+            replaced
+                .sources
+                .iter()
+                .all(|held| !matches!(held.source, Source::Auto(_))),
+            "{replaced:#?}"
+        );
+        assert_eq!(replaced.claims, vec![]);
+    }
+}
+
+/// One level up, the relation of a definition that hands a path on is over
+/// the form that path makes: `a`, given to a parameter only the replaced
+/// argument reads, is tied to nothing below.
+#[test]
+fn what_is_inside_a_sub_is_recorded_in_the_form_it_is_handed() {
+    let body = "param p : Length = 1mm   sub leaf : Leaf INNER";
+    let top = |name: &str, mid: &str| {
+        format!(
+            "structure def {name} {{ param a : Length = auto   param b : Length = auto   sub m : \
+             {mid} {{ p = self.a   leaf.t = self.b }} }}\n"
+        )
+    };
+    let output = accepted(&format!(
+        "{LEAVES}{}{}{}",
+        twins("Mid", body, "{ t = self.p }", ""),
+        top("Top", "Mid"),
+        top("TopUnwritten", "Unwritten")
+    ));
+    assert_eq!(affects(&output, "Top"), affects(&output, "TopUnwritten"));
+}
+
+/// The tie classes of two entries of one keyed collection differ where the
+/// paths written for them do.
+#[test]
+fn two_keyed_entries_are_tied_by_the_paths_each_is_handed() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Mid {{ param p : Length = 1mm   sub leaf : Leaf {{ t = self.p }} \
+         }}\n\
+         structure def Top {{ sub xs : Keyed<Mid> {{ \"a\" => {{ leaf.t = 8mm }} \"b\" => {{ }} \
+         }} }}\n"
+    ));
+    let ties: Vec<Vec<&str>> = affects(&output, "Top")
+        .below_ties
+        .iter()
+        .map(|ties| {
+            ties.classes
+                .iter()
+                .flat_map(|class| names(&class.inputs))
+                .collect()
+        })
+        .collect();
+    assert_eq!(ties, [vec![], vec!["p"]], "entry a, then entry b");
+}
+
+/// A constraint of the braces a path is written in reads the leaf in the
+/// form that path makes.
+#[test]
+fn a_constraint_of_the_braces_that_write_a_path_reads_the_replaced_parameter() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def MidA {{ param x : Length = auto   sub leaf : Leaf {{ t = self.x }} \
+         }}\n\
+         structure def Top {{ sub m : MidA {{ leaf.t = 8mm   constraint leaf.t <= 5mm }} }}\n"
+    ));
+    assert_eq!(
+        reach(braces_affects(&output, "Top", "m"), &member("x")).constraints,
+        [0]
+    );
+    let handed = braces_affects_handed(&output, "Top", "m", &[("leaf.t", false)]);
+    assert_eq!(reach(handed, &member("x")).constraints, Vec::<u64>::new());
+}
+
+/// Under a guard a path replaces nothing: what the argument reads counts
+/// still.
+#[test]
+fn a_path_under_a_guard_leaves_the_argument_feeding() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Mid {{ param on : Bool = true   param x : Length = auto   sub leaf \
+         : Leaf {{ t = self.x }} }}\n\
+         structure def Top {{ sub m : Mid {{ leaf.t = 8mm where on }} }}\n"
+    ));
+    let guarded = affects_handed(&output, "Mid", &[("leaf.t", true)]);
+    assert_eq!(guarded, affects(&output, "Mid"));
+    let leaf = inputs_at(reach(guarded, &member("x")), &[step("leaf")]);
+    assert_eq!(leaf.constraints, [0]);
+}
+
+/// The second of two arguments in one braces body (D19) feeds nothing.
+#[test]
+fn the_second_of_two_arguments_feeds_nothing() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Top {{ param x : Length = auto   sub leaf : Leaf {{ t = 8mm   t = \
+         self.x }} }}\n"
+    ));
+    assert_eq!(
+        reach(affects(&output, "Top"), &member("x")),
+        &Reach::default()
+    );
+}
+
+/// Nor does the second of two written by path in one braces body.
+#[test]
+fn the_second_of_two_arguments_by_path_feeds_nothing() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Mid {{ sub leaf : Leaf }}\n\
+         structure def Top {{ param x : Length = auto   sub m : Mid {{ leaf.t = 8mm   leaf.t = \
+         self.x }} }}\n"
+    ));
+    assert_eq!(
+        reach(affects(&output, "Top"), &member("x")),
+        &Reach::default()
+    );
+}
+
+/// Two paths that end at a parameter of one name through different subs are
+/// for two targets, so neither replaces the other: what each reads counts.
+#[test]
+fn two_paths_through_different_subs_both_feed() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Pair {{ sub a : Leaf   sub b : Leaf }}\n\
+         structure def Top {{ param x : Length = auto   param y : Length = auto   sub m : Pair {{ \
+         a.t = self.x   b.t = self.y }} }}\n"
+    ));
+    let top = affects(&output, "Top");
+    for (source, through) in [("x", "a"), ("y", "b")] {
+        let at_m = inputs_at(reach(top, &member(source)), &[step("m")]);
+        assert_eq!(at_m.handed, [handed(&[through], "t")], "{source}");
+    }
+}
+
+/// An objective's terms are split once, on the plain form, so every record
+/// of a table lists the same terms, whose units a search builds by their
+/// position: `self.leaf.t` is no constant factor of the plain form, so the
+/// product stays one term where a path makes it one.
+#[test]
+fn every_record_of_a_table_lists_the_same_terms() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Mid {{ param a : Length = auto   param b : Length = auto   param p \
+         : Length = auto   minimize self.leaf.t * (a + b)   sub leaf : Leaf {{ t = self.p }} }}\n\
+         structure def Top {{ sub m : Mid {{ leaf.t = 8mm   minimize leaf.t * (a + b) }} }}\n"
+    ));
+    let paths = [("leaf.t", false)];
+    for (plain, replaced) in [
+        (
+            affects(&output, "Mid"),
+            affects_handed(&output, "Mid", &paths),
+        ),
+        (
+            braces_affects(&output, "Top", "m"),
+            braces_affects_handed(&output, "Top", "m", &paths),
+        ),
+    ] {
+        let read = |affects: &TableAffects| {
+            let [objective] = affects.objectives.as_slice() else {
+                panic!("one objective: {affects:#?}");
+            };
+            let [term] = objective.terms.as_slice() else {
+                panic!("one term: {objective:#?}");
+            };
+            (term.term.clone(), term.sources.contains(&member("p")))
+        };
+        let (term, reads_p) = read(plain);
+        assert!(reads_p, "{plain:#?}");
+        assert_eq!(read(replaced), (term, false));
+    }
+}
+
+/// Only a path that replaces an argument makes another record; and a path
+/// no record is held for, or that replaces nothing, answers the record held
+/// for the rest.
+#[test]
+fn a_table_holds_a_record_for_each_set_of_paths_that_replace_an_argument() {
+    // `Root`'s `m.leaf.t` replaces the claim `TopD` writes, and would that of
+    // each definition of the same shape.
+    let output = accepted(CLAIMED);
+    for (definition, count) in [
+        ("Leaf", 0),
+        ("Mid", 0),
+        ("MidT", 0),
+        ("Root", 0),
+        ("Top", 1),
+        ("TopD", 1),
+    ] {
+        let records = table(&output, definition).affects_by_handed();
+        assert_eq!(records.others().count(), count, "{definition}");
+    }
+    let output = accepted(&format!(
+        "{LEAVES}structure def Mid {{ param x : Length = auto   sub leaf : Leaf {{ t = self.x }} \
+         }}\n\
+         structure def Top {{ sub m : Mid {{ leaf.t = 8mm }} }}\n"
+    ));
+    let plain = affects(&output, "Mid");
+    let replaced = affects_handed(&output, "Mid", &[("leaf.t", false)]);
+    assert_ne!(plain, replaced);
+    assert_eq!(
+        affects_handed(&output, "Mid", &[("leaf.t", false), ("leaf.s", true)]),
+        replaced
+    );
+    assert_eq!(affects_handed(&output, "Mid", &[("leaf.s", false)]), plain);
+    assert_eq!(affects_handed(&output, "Mid", &[("leaf.t", true)]), plain);
 }

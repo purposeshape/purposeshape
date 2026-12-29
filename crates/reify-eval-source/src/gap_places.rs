@@ -18,6 +18,7 @@
 //! A layer above [`crate::affect_closures`], which it only reads.
 
 use crate::affect_closures::AffectClosures;
+use crate::affect_forms::Form;
 use crate::affect_sources::{Sources, ordered};
 use crate::member_table::{CollectionMember, MemberTable};
 use crate::table_affects::{ClaimHops, GapPlace, PlaceAffects, Source};
@@ -31,8 +32,8 @@ use crate::table_walk::{Frame, walk};
 /// what can affect each of its hops' guards (leaf ψ₄ #12087), which say
 /// whether the instance it claims exists.
 pub(crate) fn places<'d>(
-    closures: &AffectClosures<'d>,
-    frame: Frame<'d>,
+    closures: &AffectClosures<'_, 'd>,
+    frame: Frame<'d, Form<'d>>,
     table: &'d MemberTable,
     order: &[Source],
     claims: &[ClaimHops],
@@ -75,8 +76,8 @@ pub(crate) fn places<'d>(
 /// Each named member of `table`, its guarded declarations included, once,
 /// and after a list collection the place of its elements.
 fn member_places<'d>(
-    closures: &AffectClosures<'d>,
-    frame: Frame<'d>,
+    closures: &AffectClosures<'_, 'd>,
+    frame: Frame<'d, Form<'d>>,
     table: &'d MemberTable,
 ) -> Vec<(GapPlace, Sources)> {
     let mut found: Vec<(GapPlace, Sources)> = Vec::new();

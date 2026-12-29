@@ -1,12 +1,19 @@
 //! What can affect each thing of each definition a program reaches (the
 //! affect pass of leaf γ₁ #11836, PRD 5.3), settled as a monotone fixpoint
-//! over the program's definitions and the standard library's they reach
-//! (made instances' included): each definition's closures are rebuilt from
-//! the closures of all, the sets only grow, and the fixpoint stops when
-//! none grows, which a recursive definition reaches too. An
-//! [`AffectClosures`] exists only settled, and every reading over it is
-//! here: the solve edges, the links, the tie classes and the sources of
-//! each objective term.
+//! over the forms ([`crate::affect_forms`]) of the program's definitions and
+//! of the standard library's they reach (made instances' included): each
+//! form's closures are rebuilt from the closures of all, the sets only
+//! grow, and the fixpoint stops when none grows, which a recursive
+//! definition reaches too. An [`AffectClosures`] exists only settled, and
+//! every reading over it is here: the solve edges, the links, the tie
+//! classes and the sources of each objective term.
+//!
+//! What a form writes for the instances below it is read through
+//! [`Forms::written`] alone, which leaves out an argument another replaces,
+//! and each instance below is read in the form it takes there. So what a
+//! replaced argument reads enters no closure of the form it is replaced in
+//! (#13149): every relation here follows, since each is a reading of the
+//! closures.
 //!
 //! A closure here is the set of sources that can affect a thing: a named
 //! member's value (a sub's or a collection's: whether it exists, and its
@@ -31,7 +38,9 @@
 //! handed path through what its owner gives it, as it maps a parameter. So
 //! a claim is followed one level at a time, and the solves, links and tie
 //! classes treat a handed input as they treat a parameter. Which paths
-//! each definition is handed comes from [`crate::handed_paths`].
+//! each definition is handed comes from [`crate::handed_paths`], and is the
+//! same for each of its forms: a form tells only which of its arguments a
+//! path replaces.
 //!
 //! A link is a constraint that counts, or one term of an objective
 //! (specification 1, "Link"): the table's own, and, one level below, each
@@ -49,32 +58,31 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{DefinitionName, PathName, PathStep};
 use reify_ir::CompiledExpr;
 
+use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
-    AutosAt, BelowKey, Sources, WrittenBelow, entry_read, numbers_holding, placement_source,
-    unknown_sources, written_below, written_entries,
+    AutosAt, Sources, entry_read, numbers_holding, placement_source, readable_below,
+    unknown_sources,
 };
-use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
-use crate::handed_paths::handed_paths;
+use crate::handed_paths::path_handed;
 use crate::let_frame::LetFrame;
 use crate::link_groups::link_groups;
 use crate::located_term::{Located, Term, TermUnits};
-use crate::made_reads::{MadeDefinition, made_value, read_steps, references_in};
+use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
-use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
+use crate::member_table::{CollectionMember, Member, MemberTable};
 use crate::objective_terms;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
-use crate::table_affects::{HandedPath, Source};
+use crate::table_affects::Source;
 use crate::table_walk::{
-    Absorb, Frame, Settling, argument_units, braces_tables, definitions_by_name, named, own_units,
-    parameters, reachable, settle, walk, written_instances,
+    Absorb, Frame, Settling, argument_units, named, own_units, parameters, settle, walk,
 };
 use crate::unit::{Argument, ArgumentScope, PathArgument, Unit};
 use crate::unit_id::UnitId;
 
-/// What one definition's sources affect, in its own terms.
+/// What one form's sources affect, in its own terms.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Closures {
     /// What can affect each named member's value; a sub's or a
@@ -159,8 +167,8 @@ struct How<'a> {
 /// reach it.
 pub(crate) struct BelowInstance<'d> {
     pub(crate) steps: Vec<PathStep>,
-    /// Its definition, where the pass knows it.
-    pub(crate) target: Option<&'d Definition>,
+    /// Its definition in the form it takes there, where the pass knows it.
+    pub(crate) target: Option<Form<'d>>,
     /// The sources that reach it whole.
     pub(crate) whole: Sources,
     /// Per input given, a parameter or a handed path, as a source of the
@@ -172,97 +180,72 @@ pub(crate) struct BelowInstance<'d> {
     pub(crate) braces: Vec<Sources>,
 }
 
-/// What can affect each thing of each definition a program reaches, settled.
-pub(crate) struct AffectClosures<'d> {
+/// An instance a form writes with braces.
+struct BracesBelow<'d> {
+    key: BelowKey,
+    target: Form<'d>,
+    table: &'d MemberTable,
+    /// The frame the braces' expressions look through `let`s in.
+    term_frame: LetFrame<'d>,
+}
+
+/// What can affect each thing of each form of each definition a program
+/// reaches, settled.
+pub(crate) struct AffectClosures<'f, 'd> {
     /// Whether a read of an unknown below passes through the solve that
     /// decides it: the pass of what can affect a thing by any route. The
     /// other pass leaves those edges out, and gives what reads a thing
     /// directly (specification 1, "Reads directly").
     through_solves: bool,
-    definitions: HashMap<&'d DefinitionName, &'d Definition>,
-    /// Each definition by its path text, which a named function's body
-    /// names a constructor's definition by.
-    by_text: HashMap<String, &'d Definition>,
-    /// Each definition's parameters.
+    forms: &'f Forms<'d>,
+    /// Each definition's parameters, whatever its form.
     parameters: HashMap<&'d DefinitionName, HashSet<PathName>>,
-    /// The paths each definition is handed, ordered.
-    handed: HashMap<&'d DefinitionName, Vec<HandedPath>>,
-    /// Each definition's unknowns, as sources of its own.
-    unknowns: HashMap<&'d DefinitionName, Sources>,
-    closures: HashMap<&'d DefinitionName, Closures>,
-    /// The closures of a definition not yet visited.
+    /// Each form's unknowns, as sources of its own.
+    unknowns: HashMap<FormKey<'d>, Sources>,
+    closures: HashMap<FormKey<'d>, Closures>,
+    /// The closures of a form not yet visited.
     none: Closures,
-    /// Each reached definition's [`Self::input_reach`], taken from the
+    /// Each form's [`Self::input_reach`], taken from the
     /// closures as they stood at the start of the latest round. The pass
     /// settles on a round in which nothing grew, so once settled these are
     /// the settled closures' own. A written or made instance reads its
     /// target's from here, so a round builds each target's constraints
     /// once, however many instances it has.
-    reaches: HashMap<&'d DefinitionName, HashMap<Source, Vec<u64>>>,
+    reaches: HashMap<FormKey<'d>, HashMap<Source, Vec<u64>>>,
 }
 
-impl<'d> AffectClosures<'d> {
-    /// The pass over `program` and the definitions of `stdlib` it reaches,
-    /// iterated until no closure grows; `through_solves` says whether a read
-    /// of an unknown below passes through its solve.
-    pub(crate) fn settled(
-        program: &'d [Definition],
-        stdlib: &'d [Definition],
-        through_solves: bool,
-    ) -> Self {
-        let definitions = definitions_by_name(program, stdlib);
-        let by_text = definitions
-            .values()
-            .map(|definition| (definition_text(&definition.name), *definition))
-            .collect();
-        let parameters = definitions
-            .values()
-            .map(|definition| {
-                (
-                    &definition.name,
-                    parameters(definition).into_iter().collect(),
-                )
-            })
-            .collect();
-        let unknowns = definitions
-            .values()
-            .map(|definition| (&definition.name, unknown_sources(definition)))
-            .collect();
-        let handed = handed_paths(&definitions);
+impl<'f, 'd> AffectClosures<'f, 'd> {
+    /// The pass over each of `forms`, iterated until no closure grows;
+    /// `through_solves` says whether a read of an unknown below passes
+    /// through its solve.
+    pub(crate) fn settled(forms: &'f Forms<'d>, through_solves: bool) -> Self {
+        let each = forms.each();
         let mut pass = AffectClosures {
             through_solves,
-            definitions,
-            by_text,
-            parameters,
-            handed,
-            unknowns,
+            forms,
+            parameters: each
+                .iter()
+                .map(|form| {
+                    let definition = form.definition;
+                    let parameters = parameters(definition).into_iter().collect();
+                    (&definition.name, parameters)
+                })
+                .collect(),
+            unknowns: each
+                .iter()
+                .map(|&form| (form.key(), unknown_sources(forms, form)))
+                .collect(),
             closures: HashMap::new(),
             none: Closures::default(),
             reaches: HashMap::new(),
         };
-        let order = pass.reached(program);
-        settle(&mut pass, &order);
+        settle(&mut pass, &each);
         pass
     }
 
-    /// The definitions `program`'s reach through their subs, collections,
-    /// connectors and the instances their units make, `program`'s first,
-    /// each once.
-    fn reached(&self, program: &'d [Definition]) -> Vec<&'d Definition> {
-        reachable(program, &self.definitions, |definition| {
-            let mut made = Vec::new();
-            for (_, unit) in definition.units.iter() {
-                made.extend(
-                    unit.sites
-                        .iter()
-                        .filter_map(|site| self.target(&site.definition)),
-                );
-                if let Some(value) = made_value(unit) {
-                    made.extend(self.made_target(&value.definition));
-                }
-            }
-            made
-        })
+    /// The forms it is settled over.
+    pub(crate) fn forms(&self) -> &'f Forms<'d> {
+        self.forms
     }
 
     /// Whether a read of an unknown below passes through the solve that
@@ -272,19 +255,8 @@ impl<'d> AffectClosures<'d> {
         self.through_solves
     }
 
-    fn closures(&self, definition: &DefinitionName) -> &Closures {
-        self.closures.get(definition).unwrap_or(&self.none)
-    }
-
-    pub(crate) fn target(&self, name: &DefinitionName) -> Option<&'d Definition> {
-        self.definitions.get(name).copied()
-    }
-
-    pub(crate) fn made_target(&self, made: &MadeDefinition<'_>) -> Option<&'d Definition> {
-        match made {
-            MadeDefinition::Bound(name) => self.target(name),
-            MadeDefinition::Named(text) => self.by_text.get(*text).copied(),
-        }
+    fn closures(&self, form: Form<'d>) -> &Closures {
+        self.closures.get(&form.key()).unwrap_or(&self.none)
     }
 
     pub(crate) fn is_parameter(&self, definition: &Definition, name: &PathName) -> bool {
@@ -293,36 +265,34 @@ impl<'d> AffectClosures<'d> {
             .is_some_and(|parameters| parameters.contains(name))
     }
 
-    /// The paths `definition` is handed, ordered.
-    pub(crate) fn handed_of(&self, definition: &Definition) -> &[HandedPath] {
-        self.handed.get(&definition.name).map_or(&[], Vec::as_slice)
-    }
-
     /// Whether `source` is an input of `definition`'s: a parameter, or a
     /// path it is handed.
     pub(crate) fn is_input(&self, definition: &Definition, source: &Source) -> bool {
         match source {
             Source::Member(name) => self.is_parameter(definition, name),
-            Source::Handed(path) => self.handed_of(definition).contains(path),
+            Source::Handed(path) => self.forms.handed_of(definition).contains(path),
             Source::Auto(_) | Source::Writer(_) => false,
         }
     }
 }
 
-impl<'d> Settling for AffectClosures<'d> {
-    type Item = &'d Definition;
+impl<'d> Settling for AffectClosures<'_, 'd> {
+    type Item = Form<'d>;
     type Closures = Closures;
 
     /// A round reads its targets' reaches as they stood when it began. The
     /// fixpoint ends on a round in which nothing grew, so the reaches it
     /// read are those of the settled closures.
-    fn begin_round(&mut self, order: &[&'d Definition]) {
+    fn begin_round(&mut self, order: &[Form<'d>]) {
         self.reaches = self.reaches_of(order);
     }
 
-    /// `definition`'s closures, rebuilt from the closures of all.
-    fn closures_of_new(&self, definition: &'d Definition) -> Closures {
-        let frame = Frame::own(definition);
+    /// `form`'s closures, rebuilt from the closures of all. An argument
+    /// another replaces is not among what it writes, so what such an
+    /// argument reads is in none of them.
+    fn closures_of_new(&self, form: Form<'d>) -> Closures {
+        let definition = form.definition;
+        let frame = Frame::own(form);
         let mut fresh = Closures::default();
         let mut counts: HashMap<PathName, Sources> = HashMap::new();
         walk(
@@ -369,23 +339,21 @@ impl<'d> Settling for AffectClosures<'d> {
                         .or_default()
                         .extend(presence);
                 }
-                for below in written_below(member) {
-                    let Some(target) = below.target.and_then(|name| self.target(name)) else {
+                for below in self.forms.written(form, member) {
+                    let Some(target) = below.target else {
                         continue;
                     };
-                    let braces = Frame::braces(target, definition, below.braces);
+                    let braces = Frame::braces(target, form, below.braces);
                     let given = fresh.given.entry(below.key.clone()).or_default();
-                    for argument in below.arguments {
+                    for &argument in &below.arguments {
                         let read = self.argument_sources(frame, braces, &below.key, argument);
                         given
                             .entry(Source::Member(argument.parameter.clone()))
                             .or_default()
                             .extend(read);
                     }
-                    for path in below.path_arguments {
-                        let Ok(handed) =
-                            HandedPath::new(path.through.clone(), path.argument.parameter.clone())
-                        else {
+                    for &path in &below.path_arguments {
+                        let Some(handed) = path_handed(path) else {
                             continue;
                         };
                         let read = self.path_argument_sources(braces, &below.key, path);
@@ -397,7 +365,7 @@ impl<'d> Settling for AffectClosures<'d> {
                 }
             },
         );
-        for path in self.handed_of(definition) {
+        for path in self.forms.handed_of(definition) {
             let input = match path.below() {
                 Some(below) => Source::Handed(below),
                 None => Source::Member(path.parameter().clone()),
@@ -421,25 +389,25 @@ impl<'d> Settling for AffectClosures<'d> {
         }
         fresh.everything.extend(everything);
         if self.through_solves {
-            self.solve_closures(definition, &mut fresh);
+            self.solve_closures(form, &mut fresh);
         }
         fresh
     }
 
-    fn closure_mut(&mut self, definition: &'d Definition) -> &mut Closures {
-        self.closures.entry(&definition.name).or_default()
+    fn closure_mut(&mut self, form: Form<'d>) -> &mut Closures {
+        self.closures.entry(form.key()).or_default()
     }
 }
 
-impl<'d> AffectClosures<'d> {
+impl<'d> AffectClosures<'_, 'd> {
     /// What can affect the argument `argument`, written by `own`'s instance
     /// for the instance `key` names, in `own`'s terms: a call-form
     /// argument's units stand in `own`, a braces one's in `braces`, each
     /// read of them taken in `own`'s terms; and the `auto`s written in it.
     fn argument_sources(
         &self,
-        own: Frame<'d>,
-        braces: Frame<'d>,
+        own: Frame<'d, Form<'d>>,
+        braces: Frame<'d, Form<'d>>,
         key: &BelowKey,
         argument: &Argument,
     ) -> Sources {
@@ -458,7 +426,7 @@ impl<'d> AffectClosures<'d> {
     /// its path site.
     fn path_argument_sources(
         &self,
-        braces: Frame<'d>,
+        braces: Frame<'d, Form<'d>>,
         key: &BelowKey,
         path: &PathArgument,
     ) -> Sources {
@@ -475,8 +443,8 @@ impl<'d> AffectClosures<'d> {
     /// What can affect what the units of `argument` read, in `own`'s terms.
     fn argument_units_sources(
         &self,
-        own: Frame<'d>,
-        braces: Frame<'d>,
+        own: Frame<'d, Form<'d>>,
+        braces: Frame<'d, Form<'d>>,
         key: &BelowKey,
         argument: &Argument,
     ) -> Sources {
@@ -499,13 +467,13 @@ impl<'d> AffectClosures<'d> {
     /// `target`'s own are its own, and are dropped.
     pub(crate) fn lifted(
         &self,
-        owner: &Definition,
-        target: &Definition,
+        owner: Form<'d>,
+        target: Form<'d>,
         key: &BelowKey,
         read: &Sources,
     ) -> Sources {
         let read = self.through_solves(target, read);
-        let closures = self.closures(&owner.name);
+        let closures = self.closures(owner);
         let given = closures.given.get(key);
         let braces_given = closures
             .braces_given
@@ -517,7 +485,7 @@ impl<'d> AffectClosures<'d> {
                 Source::Writer(name) => {
                     lifted.extend(closures.members.get(name).into_iter().flatten().cloned());
                 }
-                _ if self.is_input(target, source) => {
+                _ if self.is_input(target.definition, source) => {
                     lifted.extend(
                         given
                             .and_then(|given| given.get(source))
@@ -535,7 +503,7 @@ impl<'d> AffectClosures<'d> {
         lifted
     }
 
-    /// What can affect the named member `name` of `definition`: its value
+    /// What can affect the named member `name` of `form`: its value
     /// and whether it is present; a sub's or a collection's, whether it
     /// exists and its count.
     ///
@@ -547,13 +515,13 @@ impl<'d> AffectClosures<'d> {
     /// of the pass, and an empty set would answer that nothing can affect
     /// the member. An absent presence closure is an unguarded, uncounted
     /// member, which nothing but its value can make absent.
-    pub(crate) fn member_sources(&self, definition: &Definition, name: &PathName) -> Sources {
-        let closures = self.closures(&definition.name);
+    pub(crate) fn member_sources(&self, form: Form<'d>, name: &PathName) -> Sources {
+        let closures = self.closures(form);
         let mut sources = closures.members.get(name).cloned().unwrap_or_else(|| {
             panic!(
                 "the settled closures of `{:?}` hold no closure for its member `{}`: every \
                  named member of a settled definition has one",
-                definition.name,
+                form.definition.name,
                 name.as_str()
             )
         });
@@ -562,10 +530,10 @@ impl<'d> AffectClosures<'d> {
     }
 
     /// What can affect whether an element of the list collection `name` of
-    /// `definition` exists, whichever index is read: the collection's
+    /// `form` exists, whichever index is read: the collection's
     /// presence and its count.
-    pub(crate) fn element_sources(&self, definition: &Definition, name: &PathName) -> Sources {
-        self.closures(&definition.name)
+    pub(crate) fn element_sources(&self, form: Form<'d>, name: &PathName) -> Sources {
+        self.closures(form)
             .presence
             .get(name)
             .cloned()
@@ -575,10 +543,10 @@ impl<'d> AffectClosures<'d> {
     /// `read`, in `target`'s terms, with each unknown of `target` it holds
     /// followed through the solve that decides it, in the pass that follows
     /// solves.
-    pub(crate) fn through_solves(&self, target: &Definition, read: &Sources) -> Sources {
+    pub(crate) fn through_solves(&self, target: Form<'d>, read: &Sources) -> Sources {
         let mut expanded = read.clone();
         if self.through_solves {
-            let solved = &self.closures(&target.name).solved;
+            let solved = &self.closures(target).solved;
             for source in read {
                 expanded.extend(solved.get(source).into_iter().flatten().cloned());
             }
@@ -591,7 +559,7 @@ impl<'d> AffectClosures<'d> {
     /// braces' written at `lift` and the sources are in the writer's terms.
     pub(crate) fn units_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         units: impl IntoIterator<Item = UnitId>,
         autos: Option<&AutosAt<'_>>,
         lift: Option<&BelowKey>,
@@ -608,7 +576,7 @@ impl<'d> AffectClosures<'d> {
     /// the braces `let`s already read, so a ring of them ends.
     fn unit_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         unit: UnitId,
         autos: Option<&AutosAt<'_>>,
         lets: &mut HashSet<PathName>,
@@ -637,7 +605,7 @@ impl<'d> AffectClosures<'d> {
     /// `frame`.
     pub(crate) fn tree_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         unit: &Unit,
         tree: &CompiledExpr,
         autos: Option<&AutosAt<'_>>,
@@ -669,7 +637,7 @@ impl<'d> AffectClosures<'d> {
     /// whole path and all, and a read of the instance is lifted.
     fn reference_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         unit: &Unit,
         tree: &CompiledExpr,
         reference: &Reference,
@@ -700,7 +668,7 @@ impl<'d> AffectClosures<'d> {
             }
             (_, ReferenceRoot::Writer, _) => match (frame.writer, lift) {
                 (Some(writer), Some(_)) => self.instance_sources(writer, tree, reference, whole),
-                (Some(writer), None) => writer_names(writer, &reference.steps),
+                (Some(writer), None) => writer_names(writer.definition, &reference.steps),
                 (None, _) => Sources::new(),
             },
             (_, ReferenceRoot::Element | ReferenceRoot::Subject(_), _) => Sources::new(),
@@ -708,26 +676,31 @@ impl<'d> AffectClosures<'d> {
     }
 
     /// What can affect what `reference`, of `tree`, reads of an instance of
-    /// `definition` by the reference's steps, in its terms.
+    /// `form` by the reference's steps, in its terms.
     fn instance_sources(
         &self,
-        definition: &'d Definition,
+        form: Form<'d>,
         tree: &CompiledExpr,
         reference: &Reference,
         whole: bool,
     ) -> Sources {
         if whole {
-            return self.classified(definition, &reference.steps, true);
+            return self.classified(form, &reference.steps, true);
         }
         read_steps(tree, reference)
             .iter()
-            .flat_map(|steps| self.classified(definition, steps, false))
+            .flat_map(|steps| self.classified(form, steps, false))
             .collect()
     }
 
     /// `read`, in the terms of `frame`'s instance, in the writer's terms
     /// where `lift` names the braces' place.
-    fn in_terms(&self, frame: Frame<'d>, lift: Option<&BelowKey>, read: &Sources) -> Sources {
+    fn in_terms(
+        &self,
+        frame: Frame<'d, Form<'d>>,
+        lift: Option<&BelowKey>,
+        read: &Sources,
+    ) -> Sources {
         match (lift, frame.writer) {
             (Some(key), Some(writer)) => self.lifted(writer, frame.instance, key, read),
             _ => read.clone(),
@@ -738,7 +711,7 @@ impl<'d> AffectClosures<'d> {
     /// `frame`.
     fn braces_let_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         steps: &[PathStep],
         lets: &mut HashSet<PathName>,
         lift: Option<&BelowKey>,
@@ -758,16 +731,11 @@ impl<'d> AffectClosures<'d> {
         sources
     }
 
-    /// What can affect the steps `steps` of an instance of `definition`, in
-    /// its terms; `whole` reads a sub, a collection or a value they reach
+    /// What can affect the steps `steps` of an instance of `form`, in its
+    /// terms; `whole` reads a sub, a collection or a value they reach
     /// whole.
-    pub(crate) fn classified(
-        &self,
-        definition: &'d Definition,
-        steps: &[PathStep],
-        whole: bool,
-    ) -> Sources {
-        let closures = self.closures(&definition.name);
+    pub(crate) fn classified(&self, form: Form<'d>, steps: &[PathStep], whole: bool) -> Sources {
+        let closures = self.closures(form);
         let (name, rest) = match steps.split_first() {
             Some((PathStep::Member(name) | PathStep::Count(name), rest)) => (name, rest),
             _ => return closures.everything.clone(),
@@ -779,8 +747,8 @@ impl<'d> AffectClosures<'d> {
             return value.clone();
         }
         let mut sources = closures.presence.get(name).cloned().unwrap_or_default();
-        for member in named(&definition.members, name) {
-            match self.member_read(definition, member, rest, whole) {
+        for member in named(&form.definition.members, name) {
+            match self.member_read(form, member, rest, whole) {
                 Some(read) => sources.extend(read),
                 None => sources.extend(value.iter().cloned()),
             }
@@ -789,31 +757,35 @@ impl<'d> AffectClosures<'d> {
     }
 
     /// What can affect the steps `rest` into what the member `member` of
-    /// `definition` holds, in `definition`'s terms: into the instances it
-    /// writes, or into the structure value it is, member by member; `None`
-    /// where the pass cannot see into it, whose reader then reads the
-    /// member whole.
+    /// `form` holds, in `form`'s terms: into the instances it writes, each
+    /// in the form it takes, or into the structure value it is, member by
+    /// member; `None` where the pass cannot see into it, whose reader then
+    /// reads the member whole.
     fn member_read(
         &self,
-        definition: &'d Definition,
+        form: Form<'d>,
         member: &'d Member,
         rest: &[PathStep],
         whole: bool,
     ) -> Option<Sources> {
-        if !written_instances(member).is_empty() {
-            let DeclaredType::Definition(name) = &member.declared_type else {
-                return None;
-            };
-            let target = self.target(name)?;
+        let written = readable_below(self.forms, form, member);
+        if let Some(first) = written.first() {
+            // Every entry is of the member's one definition.
+            first.target?;
             let (key, rest) = entry_read(rest);
-            let inner = if whole || rest.is_empty() {
-                self.every_input(target)
-            } else {
-                self.classified(target, rest, false)
-            };
+            let mut inner: HashMap<FormKey<'d>, Sources> = HashMap::new();
             let mut sources = Sources::new();
-            for below in written_entries(member, key.filter(|_| !whole)) {
-                sources.extend(self.lifted(definition, target, &below, &inner));
+            let key = key.filter(|_| !whole);
+            for below in written.iter().filter(|below| below.key.read_by(key)) {
+                let target = below.target?;
+                let inner = inner.entry(target.key()).or_insert_with(|| {
+                    if whole || rest.is_empty() {
+                        self.every_input(target.definition)
+                    } else {
+                        self.classified(target, rest, false)
+                    }
+                });
+                sources.extend(self.lifted(form, target, &below.key, inner));
             }
             return Some(sources);
         }
@@ -824,15 +796,15 @@ impl<'d> AffectClosures<'d> {
             return None;
         }
         let name = member.name.as_ref()?;
-        let unit = definition.units.get(member.unit?);
+        let unit = form.definition.units.get(member.unit?);
         let made = made_value(unit)?;
-        let target = self.made_target(&made.definition)?;
+        let target = self.forms.made(&made.definition)?;
         let inner = self.through_solves(target, &self.classified(target, rest, false));
         let autos = AutosAt::member(name, &member.constructor_autos);
-        let frame = Frame::own(definition);
+        let frame = Frame::own(form);
         let mut sources = Sources::new();
         for (parameter, given) in &made.arguments {
-            if self.is_parameter(target, parameter)
+            if self.is_parameter(target.definition, parameter)
                 && inner.contains(&Source::Member(parameter.clone()))
             {
                 for tree in given {
@@ -852,7 +824,8 @@ impl<'d> AffectClosures<'d> {
             .flatten()
             .map(|parameter| Source::Member(parameter.clone()))
             .chain(
-                self.handed_of(definition)
+                self.forms
+                    .handed_of(definition)
                     .iter()
                     .cloned()
                     .map(Source::Handed),
@@ -864,7 +837,7 @@ impl<'d> AffectClosures<'d> {
     /// instance's numbering; with `lift`, in the writer's terms.
     pub(crate) fn table_constraints(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         table: &'d MemberTable,
         lift: Option<&BelowKey>,
     ) -> Vec<Sources> {
@@ -884,7 +857,7 @@ impl<'d> AffectClosures<'d> {
     /// writer's terms.
     fn constraint_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         member: &Member,
         enclosing: &[UnitId],
         lift: Option<&BelowKey>,
@@ -917,7 +890,7 @@ impl<'d> AffectClosures<'d> {
             _ => {}
         }
         if member.kind == MemberKind::Constraint && member.unit.is_none() && !member.rejected {
-            let everything = &self.closures(&frame.instance.name).everything;
+            let everything = &self.closures(frame.instance).everything;
             sources.extend(self.in_terms(frame, lift, everything));
             if let Some(writer) = frame.writer {
                 sources.extend(self.writer_read(writer, &[], lift));
@@ -931,48 +904,44 @@ impl<'d> AffectClosures<'d> {
     /// names of the writer it reads.
     fn writer_read(
         &self,
-        writer: &'d Definition,
+        writer: Form<'d>,
         steps: &[PathStep],
         lift: Option<&BelowKey>,
     ) -> Sources {
         match lift {
             Some(_) => self.classified(writer, steps, true),
-            None => writer_names(writer, steps),
+            None => writer_names(writer.definition, steps),
         }
     }
 
     /// [`Self::input_reach`] of each of `order`.
-    fn reaches_of(
-        &self,
-        order: &[&'d Definition],
-    ) -> HashMap<&'d DefinitionName, HashMap<Source, Vec<u64>>> {
+    fn reaches_of(&self, order: &[Form<'d>]) -> HashMap<FormKey<'d>, HashMap<Source, Vec<u64>>> {
         order
             .iter()
-            .map(|definition| (&definition.name, self.input_reach(definition)))
+            .map(|&form| (form.key(), self.input_reach(form)))
             .collect()
     }
 
-    /// The own constraints of `definition` each of its inputs can affect,
-    /// as last refreshed; built afresh for a definition the pass did not
-    /// reach.
-    fn reach_of(&self, definition: &'d Definition) -> Cow<'_, HashMap<Source, Vec<u64>>> {
-        match self.reaches.get(&definition.name) {
+    /// The own constraints of `form` each of its inputs can affect, as last
+    /// refreshed; built afresh for a form the pass did not reach.
+    fn reach_of(&self, form: Form<'d>) -> Cow<'_, HashMap<Source, Vec<u64>>> {
+        match self.reaches.get(&form.key()) {
             Some(reach) => Cow::Borrowed(reach),
-            None => Cow::Owned(self.input_reach(definition)),
+            None => Cow::Owned(self.input_reach(form)),
         }
     }
 
-    /// The own constraints of `definition` each of its inputs, a parameter
-    /// or a handed path, can affect: by reading it, or, in the pass that
-    /// follows solves, by reading an unknown of the instance whose solve it
-    /// is given.
-    fn input_reach(&self, definition: &'d Definition) -> HashMap<Source, Vec<u64>> {
+    /// The own constraints of `form` each of its inputs, a parameter or a
+    /// handed path, can affect: by reading it, or, in the pass that follows
+    /// solves, by reading an unknown of the instance whose solve it is
+    /// given.
+    fn input_reach(&self, form: Form<'d>) -> HashMap<Source, Vec<u64>> {
         let constraints: Vec<Sources> = self
-            .table_constraints(Frame::own(definition), &definition.members, None)
+            .table_constraints(Frame::own(form), &form.definition.members, None)
             .iter()
-            .map(|read| self.through_solves(definition, read))
+            .map(|read| self.through_solves(form, read))
             .collect();
-        self.every_input(definition)
+        self.every_input(form.definition)
             .into_iter()
             .map(|input| {
                 let reach = numbers_holding(&constraints, &input);
@@ -981,14 +950,14 @@ impl<'d> AffectClosures<'d> {
             .collect()
     }
 
-    /// The instances one level below `definition`'s own table, in table
-    /// order, as its sources reach them.
-    pub(crate) fn below_instances(&self, definition: &'d Definition) -> Vec<BelowInstance<'d>> {
-        let frame = Frame::own(definition);
-        let closures = self.closures(&definition.name);
+    /// The instances one level below `form`'s own table, in table order, as
+    /// its sources reach them.
+    pub(crate) fn below_instances(&self, form: Form<'d>) -> Vec<BelowInstance<'d>> {
+        let frame = Frame::own(form);
+        let closures = self.closures(form);
         let mut found = Vec::new();
         walk(
-            &definition.members,
+            &form.definition.members,
             &mut Vec::new(),
             &mut |member, enclosing| {
                 let presence = match member.name.as_ref() {
@@ -1001,13 +970,13 @@ impl<'d> AffectClosures<'d> {
                         self.units_sources(frame, guards, None, None)
                     }
                 };
-                for below in written_below(member) {
-                    found.push(self.written_instance(definition, &below, &presence));
+                for below in self.forms.written(form, member) {
+                    found.push(self.written_instance(form, below, &presence));
                 }
                 if let (Some(name), Some(unit)) = (&member.name, member.unit)
                     && !member.kind.gives_verdict()
                 {
-                    found.extend(self.made_instances(definition, member, name, unit, &presence));
+                    found.extend(self.made_instances(form, member, name, unit, &presence));
                 }
                 if let (Some(CollectionMember::List), Some(name)) =
                     (&member.collection, &member.name)
@@ -1025,17 +994,16 @@ impl<'d> AffectClosures<'d> {
         found
     }
 
-    /// The instance `below` of `definition`'s, present under `presence`.
+    /// The instance `below` of `form`'s, present under `presence`.
     fn written_instance(
         &self,
-        definition: &'d Definition,
+        form: Form<'d>,
         below: &WrittenBelow<'d>,
         presence: &Sources,
     ) -> BelowInstance<'d> {
-        let closures = self.closures(&definition.name);
-        let given = closures.given.get(&below.key);
+        let given = self.closures(form).given.get(&below.key);
         let steps = below.key.steps();
-        let Some(target) = below.target.and_then(|name| self.target(name)) else {
+        let Some(target) = below.target else {
             let mut whole = presence.clone();
             for sources in given.into_iter().flat_map(HashMap::values) {
                 whole.extend(sources.iter().cloned());
@@ -1060,7 +1028,7 @@ impl<'d> AffectClosures<'d> {
         let braces = below
             .braces
             .map(|table| {
-                let frame = Frame::braces(target, definition, Some(table));
+                let frame = Frame::braces(target, form, Some(table));
                 self.table_constraints(frame, table, Some(&below.key))
             })
             .unwrap_or_default();
@@ -1073,24 +1041,24 @@ impl<'d> AffectClosures<'d> {
         }
     }
 
-    /// The instances the unit `unit` of `definition`'s member `member`,
+    /// The instances the unit `unit` of `form`'s member `member`,
     /// called `name`, makes: the one it is, member by member, where the pass
     /// sees the constructor call; each other site whole; and where it sees
     /// none, every instance at or below the member whole.
     fn made_instances(
         &self,
-        definition: &'d Definition,
+        form: Form<'d>,
         member: &'d Member,
         name: &PathName,
         unit: UnitId,
         presence: &Sources,
     ) -> Vec<BelowInstance<'d>> {
-        let frame = Frame::own(definition);
-        let unit = definition.units.get(unit);
+        let frame = Frame::own(form);
+        let unit = form.definition.units.get(unit);
         let made = (!member.parameter)
             .then(|| made_value(unit))
             .flatten()
-            .and_then(|made| Some((self.made_target(&made.definition)?, made)));
+            .and_then(|made| Some((self.forms.made(&made.definition)?, made)));
         let autos = AutosAt::member(name, &member.constructor_autos);
         let Some((target, made)) = made else {
             if !unit.may_make_instances() {
@@ -1162,12 +1130,33 @@ impl<'d> AffectClosures<'d> {
         found
     }
 
-    /// Adds to `fresh` what the links of `definition` say of its unknowns'
-    /// solves and its inputs' ties, and what the braces it writes give the
-    /// solves of the instances below them.
-    fn solve_closures(&self, definition: &'d Definition, fresh: &mut Closures) {
-        let unknowns = self.unknowns_of(definition);
-        for group in link_groups(self.links(definition)) {
+    /// Each instance `form` writes with braces whose definition the pass
+    /// knows, with that form, its braces, and the frame their objectives'
+    /// terms stand in, in table order.
+    fn braces_below(&self, form: Form<'d>) -> Vec<BracesBelow<'d>> {
+        let definition = form.definition;
+        let mut found = Vec::new();
+        walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+            for below in self.forms.written(form, member) {
+                if let (Some(target), Some(table)) = (below.target, below.braces) {
+                    found.push(BracesBelow {
+                        term_frame: LetFrame::braces(target.definition, table, definition),
+                        key: below.key.clone(),
+                        target,
+                        table,
+                    });
+                }
+            }
+        });
+        found
+    }
+
+    /// Adds to `fresh` what the links of `form` say of its unknowns' solves
+    /// and its inputs' ties, and what the braces it writes give the solves of
+    /// the instances below them.
+    fn solve_closures(&self, form: Form<'d>, fresh: &mut Closures) {
+        let unknowns = self.unknowns_of(form);
+        for group in link_groups(self.links(form)) {
             for source in group.iter().filter(|source| unknowns.contains(*source)) {
                 fresh
                     .solved
@@ -1177,7 +1166,7 @@ impl<'d> AffectClosures<'d> {
             }
             let inputs: HashSet<Source> = group
                 .iter()
-                .filter(|source| self.is_input(definition, source))
+                .filter(|source| self.is_input(form.definition, source))
                 .cloned()
                 .collect();
             for input in &inputs {
@@ -1188,17 +1177,14 @@ impl<'d> AffectClosures<'d> {
                     .extend(inputs.iter().cloned());
             }
         }
-        for (_, written) in braces_tables(&definition.members) {
-            let (Some(table), DeclaredType::Definition(name)) = (written.braces, written.target)
-            else {
-                continue;
-            };
-            let Some(target) = self.target(name) else {
-                continue;
-            };
-            let frame = Frame::braces(target, definition, Some(table));
-            let term_frame = LetFrame::braces(target, table, definition);
-            let key = BelowKey::Written(written.holder.clone());
+        for below in self.braces_below(form) {
+            let BracesBelow {
+                key,
+                target,
+                table,
+                term_frame,
+            } = below;
+            let frame = Frame::braces(target, form, Some(table));
             let mut links: Vec<(Sources, Sources)> = Vec::new();
             walk(table, &mut Vec::new(), &mut |member, enclosing| {
                 if member.kind.gives_verdict() {
@@ -1234,16 +1220,17 @@ impl<'d> AffectClosures<'d> {
         }
     }
 
-    pub(crate) fn unknowns_of(&self, definition: &Definition) -> &Sources {
+    pub(crate) fn unknowns_of(&self, form: Form<'d>) -> &Sources {
         self.unknowns
-            .get(&definition.name)
-            .expect("every definition the pass reaches has its unknowns listed")
+            .get(&form.key())
+            .expect("every form the pass settles has its unknowns listed")
     }
 
-    /// The source sets of `definition`'s links, in its terms: its own
-    /// constraints and objective terms, and each link one level below.
-    fn links(&self, definition: &'d Definition) -> Vec<Sources> {
-        let frame = Frame::own(definition);
+    /// The source sets of `form`'s links, in its terms: its own constraints
+    /// and objective terms, and each link one level below.
+    fn links(&self, form: Form<'d>) -> Vec<Sources> {
+        let definition = form.definition;
+        let frame = Frame::own(form);
         let mut links = self.table_constraints(frame, &definition.members, None);
         walk(
             &definition.members,
@@ -1261,7 +1248,7 @@ impl<'d> AffectClosures<'d> {
                 }
             },
         );
-        for below in self.below_instances(definition) {
+        for below in self.below_instances(form) {
             let Some(target) = below.target else {
                 let mut whole = below.whole;
                 for (_, sources, _) in below.inputs {
@@ -1289,26 +1276,22 @@ impl<'d> AffectClosures<'d> {
                 links.push(link);
             }
         }
-        links.extend(self.braces_terms(definition));
+        links.extend(self.braces_terms(form));
         links
     }
 
-    /// The source sets, in `definition`'s terms, of the terms of each
-    /// objective its table writes in the braces of an instance below, in
-    /// table order.
-    pub(crate) fn braces_terms(&self, definition: &'d Definition) -> Vec<Sources> {
+    /// The source sets, in `form`'s terms, of the terms of each objective
+    /// its table writes in the braces of an instance below, in table order.
+    pub(crate) fn braces_terms(&self, form: Form<'d>) -> Vec<Sources> {
         let mut found = Vec::new();
-        for (_, written) in braces_tables(&definition.members) {
-            let (Some(table), DeclaredType::Definition(name)) = (written.braces, written.target)
-            else {
-                continue;
-            };
-            let Some(target) = self.target(name) else {
-                continue;
-            };
-            let frame = Frame::braces(target, definition, Some(table));
-            let term_frame = LetFrame::braces(target, table, definition);
-            let key = BelowKey::Written(written.holder.clone());
+        for below in self.braces_below(form) {
+            let BracesBelow {
+                key,
+                target,
+                table,
+                term_frame,
+            } = below;
+            let frame = Frame::braces(target, form, Some(table));
             walk(table, &mut Vec::new(), &mut |member, enclosing| {
                 if member.objective.is_some() {
                     let terms =
@@ -1320,21 +1303,24 @@ impl<'d> AffectClosures<'d> {
         found
     }
 
-    /// The tie classes of `definition`'s inputs, one-member classes
+    /// The tie classes of `form`'s inputs, one-member classes
     /// included: each input, a parameter or a handed path, some link inside
     /// can be affected by, with those it shares a group with.
-    pub(crate) fn classes(&self, definition: &Definition) -> Vec<HashSet<Source>> {
-        link_groups(self.closures(&definition.name).tied.values().cloned())
+    pub(crate) fn classes(&self, form: Form<'d>) -> Vec<HashSet<Source>> {
+        link_groups(self.closures(form).tied.values().cloned())
     }
 
     /// The terms of the objective `member`, written in `frame` under the
     /// guards `enclosing`, each with what can affect it: its place, its
     /// constant factors, and the guards it is under. A factor is constant
-    /// when no unknown of the frame's instance can affect it. With `lift`,
-    /// the sources are in the writer's terms.
+    /// when no unknown of the frame's instance can affect it, judged on the
+    /// plain forms, so that every form of a definition has the same terms:
+    /// a search builds a unit for each and matches them by their position
+    /// (`crate::search_units`). A split made coarser so only ties more. With
+    /// `lift`, the sources are in the writer's terms.
     pub(crate) fn objective_terms(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         term_frame: LetFrame<'d>,
         member: &Member,
         enclosing: &[UnitId],
@@ -1352,9 +1338,16 @@ impl<'d> AffectClosures<'d> {
             None,
             lift,
         );
-        let unknowns = self.unknowns_of(frame.instance);
+        let plain = Frame {
+            instance: self.forms.plain(frame.instance.definition),
+            writer: frame
+                .writer
+                .map(|writer| self.forms.plain(writer.definition)),
+            ..frame
+        };
+        let unknowns = self.unknowns_of(plain.instance);
         let constant = |at: &Located| {
-            self.located_sources(frame, term_frame, at, None)
+            self.located_sources(plain, term_frame, at, None)
                 .is_disjoint(unknowns)
         };
         objective_terms::terms(unit, term_frame, &constant)
@@ -1374,7 +1367,7 @@ impl<'d> AffectClosures<'d> {
     /// in the terms of `frame`, or of its writer with `lift`.
     fn located_sources(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         term_frame: LetFrame<'d>,
         at: &Located,
         lift: Option<&BelowKey>,
@@ -1386,8 +1379,7 @@ impl<'d> AffectClosures<'d> {
                 self.tree_sources(frame, unit, tree, None, lift)
             }
             (TermUnits::Instance, Some(_)) => {
-                let read =
-                    self.tree_sources(Frame::own(term_frame.instance), unit, tree, None, None);
+                let read = self.tree_sources(Frame::own(frame.instance), unit, tree, None, None);
                 self.in_terms(frame, lift, &read)
             }
         }
@@ -1395,10 +1387,10 @@ impl<'d> AffectClosures<'d> {
 
     /// Every source of `frame`'s table: what a thing the pass cannot see
     /// into is affected by.
-    pub(crate) fn everything(&self, frame: Frame<'d>) -> Sources {
-        let mut everything = self.closures(&frame.instance.name).everything.clone();
+    pub(crate) fn everything(&self, frame: Frame<'d, Form<'d>>) -> Sources {
+        let mut everything = self.closures(frame.instance).everything.clone();
         if let Some(writer) = frame.writer {
-            everything.extend(writer_names(writer, &[]));
+            everything.extend(writer_names(writer.definition, &[]));
         }
         everything
     }

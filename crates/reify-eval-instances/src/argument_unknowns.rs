@@ -15,7 +15,7 @@
 //! `/auto[m.leaf.t]`, present under the guard tests of each hop of its
 //! path as well, which the second output records for the writer's table.
 //! Of several arguments for one target only the one that holds is an
-//! unknown ([`crate::written_arguments::holding`]): the first in one
+//! unknown ([`reify_eval_source::holding`]): the first in one
 //! braces body, and none an argument from further out replaces.
 //!
 //! This is the one enumeration of them: the instance declares a cell for
@@ -29,7 +29,7 @@ use reify_core::{AutoSite, PathElement, PathName, Type};
 use reify_eval_core::Step;
 use reify_eval_source::{
     Argument, At, ClaimHops, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable,
-    PathArgument,
+    PathArgument, own_argument_holds, own_by_name, own_by_path,
 };
 
 use crate::auto_sites::AutosAt;
@@ -40,7 +40,7 @@ use crate::placement::{Placement, each_member};
 use crate::problem::{GuardAt, PlacementAuto};
 use crate::step_map;
 use crate::table_site::TableSite;
-use crate::written_arguments::{WrittenArguments, WrittenFor, own_argument_holds};
+use crate::written_arguments::{WrittenArguments, WrittenFor};
 
 /// An `auto` written as an argument, or as a constructor call's argument.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -226,10 +226,7 @@ pub(crate) fn of_member(
         let mut found = Vec::new();
         for argument in arguments {
             let autos_at = written_for.autos_at(&argument.parameter);
-            let own: Vec<&Argument> = arguments
-                .iter()
-                .filter(|written| written.parameter == argument.parameter)
-                .collect();
+            let own = own_by_name(arguments, &argument.parameter);
             if !own_argument_holds(&outer(&[], &argument.parameter), &own, argument) {
                 continue;
             }
@@ -248,14 +245,7 @@ pub(crate) fn of_member(
         }
         for path in paths.iter().filter(|path| path.argument.unknown) {
             let argument = &path.argument;
-            let own: Vec<&Argument> = paths
-                .iter()
-                .filter(|written| {
-                    written.through == path.through
-                        && written.argument.parameter == argument.parameter
-                })
-                .map(|written| &written.argument)
-                .collect();
+            let own = own_by_path(paths, &path.through, &argument.parameter);
             if own_argument_holds(&outer(&path.through, &argument.parameter), &own, argument) {
                 let site = written_for.path_site(&path.through, &argument.parameter);
                 let claim = written_in.claim(&site);

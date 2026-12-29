@@ -18,26 +18,24 @@
 //! or where no argument is written, and a path the definition can be
 //! handed that this instance is not.
 //!
+//! The record read is that of the paths the instance is handed
+//! ([`records`], introduced by #13149). An argument the definition writes
+//! for a sub that a path handed in from further out replaces decides
+//! nothing ("The outermost line holds", Leo, 2026-12-15), so what it reads
+//! counts for nothing here: the relation is that of the same definition
+//! with the argument not written. A line further out under a guard replaces
+//! nothing, since then no argument holds, so what the argument further in
+//! reads counts.
+//!
 //! The second output's relation keeps what a parameter's default reads
 //! where the parameter is given an argument, so a given parameter's default
 //! can make an unknown count that its argument does not read. That errs
-//! toward counting, as the pass does wherever it cannot tell (PRD 5.3).
-//! So does an argument the definition writes for a sub that a path handed
-//! in from further out replaces: what it reads still counts for the
-//! parameter, though the replaced argument decides nothing there. That is
-//! a known defect (the fix is owned by #13149), and answers wrongly in three
-//! ways:
-//!
-//! - a constraint that fails on the value written further out leaves an
-//!   unknown the replaced argument reads undecided;
-//! - the solve of that unknown reads the value written further out before
-//!   its first trial (`OwnProblem::inputs_given_to`), so where the value
-//!   depends on the unknown through another instance, both solves answer a
-//!   `cycle` in a model with no loop, as they do where an argument by name
-//!   replaces a default that reads the unknown;
-//! - unknowns that only replaced arguments tie are one group, so several
-//!   with no objective answer `UnbuiltSolve::SeveralTiedRealUnknowns`, not
-//!   built yet, though each would be solved apart.
+//! toward counting, as the pass does wherever it cannot tell (PRD 5.3), but
+//! it is a known defect, owned by #13161: the solve of an unknown such a
+//! default reads takes in the argument before its first trial
+//! (`OwnProblem::inputs_given_to`), so where the argument depends on that
+//! unknown through another instance, both solves answer a `cycle` in a
+//! model with no loop.
 
 use reify_core::PathStep;
 use reify_eval_core::Step;
@@ -60,6 +58,25 @@ use crate::written_braces::WrittenBraces;
 
 mod groups;
 
+/// What the second output records of an instance's sources, for the paths
+/// the instance is handed: of `table`, its definition's, and of the braces
+/// its declarer wrote. An instance handed none, a root or one a value makes,
+/// reads the plain records.
+fn records<'t>(
+    table: &'t MemberTable,
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&'t WrittenBraces>,
+) -> (&'t TableAffects, Option<&'t TableAffects>) {
+    let handed = arguments
+        .and_then(GivenArguments::written)
+        .map(WrittenArguments::handed_in)
+        .unwrap_or_default();
+    (
+        table.affects_by_handed().where_handed(&handed),
+        braces.map(|braces| braces.table.affects_by_handed().where_handed(&handed)),
+    )
+}
+
 /// The relation of `problem`, listed for an instance whose definition's
 /// table is `table`, given `arguments` and `braces`.
 pub(crate) fn relation_of(
@@ -68,8 +85,7 @@ pub(crate) fn relation_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> ProblemRelation {
-    let own = table.affects();
-    let braced = braces.map(|braces| braces.table.affects());
+    let (own, braced) = records(table, arguments, braces);
     let names = Names::of(problem, arguments, braced);
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
     let unknowns: Vec<UnknownAffects> = names
@@ -151,8 +167,7 @@ pub(crate) fn links_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> Vec<LinkGuards> {
-    let own = table.affects();
-    let braced = braces.map(|braces| braces.table.affects());
+    let (own, braced) = records(table, arguments, braces);
     let names = Names::of(problem, arguments, braced);
     let listed = |link: GuardedLink, guards: &[GuardAt]| {
         let sources: Option<Vec<Source>> = guards

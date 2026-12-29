@@ -8,7 +8,10 @@
 //! an inline constructor call and one wrapped in a named function (entry
 //! `made-instances/inline-or-wrapped-constructor-same-answer`); an
 //! expression in place and one named by a `let` first (Leo, 2026-12-08: a
-//! `let` is transparent); members in another order (specification 2.6).
+//! `let` is transparent); members in another order (specification 2.6);
+//! an argument a path from further out replaces, and none written, for the
+//! instance that writes it and for the one above (Leo, 2026-12-15, "The
+//! outermost line holds": what it replaces decides nothing there; #13149).
 //! A pass that lists too much in one way only passes the cover duty and is
 //! caught here.
 
@@ -129,6 +132,41 @@ const PLATE: &str = "structure def Plate { param t : Length   param w : Length =
                      constraint t <= 30mm   constraint w >= 2mm }\n";
 
 const VALUES: [crate::design::Literal; 2] = [Mm(10.0), Mm(40.0)];
+
+/// A leaf that needs no argument, whose constraint `40mm` breaks.
+const LEAF: &str = "structure def Leaf { param t : Length = 1mm   constraint t <= 30mm }\n";
+
+/// `Mid`, whose leaf is given `inner` and handed a length by `Top`, which
+/// owns nothing: the unknown is `Mid`'s.
+fn replaced(name: &str, inner: &str) -> Design {
+    Design::new(
+        name,
+        "Top",
+        format!(
+            "{LEAF}structure def Mid {{ let u : Length = {{u}}   constraint u >= 20mm   \
+             constraint self.leaf.t <= 20mm   sub leaf : Leaf {inner} }}\n\
+             structure def Top {{ sub m : Mid {{ leaf.t = 8mm }} }}"
+        ),
+    )
+    .owned_by("Top.m")
+    .unknown("u", "Top.m.u", &VALUES)
+}
+
+/// `Top`, whose `u` goes to a parameter of `Mid` that `inner` may read, and
+/// whose `v` goes to the leaf by path.
+fn replaced_below(name: &str, inner: &str) -> Design {
+    Design::new(
+        name,
+        "Top",
+        format!(
+            "{LEAF}structure def Mid {{ param p : Length = 1mm   sub leaf : Leaf {inner} }}\n\
+             structure def Top {{ let u : Length = {{u}}   let v : Length = {{v}}   constraint u \
+             >= 20mm   sub m : Mid {{ p = self.u   leaf.t = self.v }} }}"
+        ),
+    )
+    .unknown("u", "Top.u", &VALUES)
+    .unknown("v", "Top.v", &VALUES)
+}
 
 fn asm(name: &str, text: String) -> Design {
     Design::new(name, "Asm", text).unknown("u", "Asm.u", &VALUES)
@@ -252,6 +290,18 @@ pub fn pairs() -> Vec<Pair> {
                 ("Asm/constraint[0]", "Asm/constraint[1]"),
                 ("Asm/constraint[1]", "Asm/constraint[0]"),
             ],
+        },
+        Pair {
+            name: "an argument a path from further out replaces, and none written",
+            left: replaced("replaced", "{ t = self.u }"),
+            right: replaced("not written", ""),
+            map: Vec::new(),
+        },
+        Pair {
+            name: "an argument replaced and none written, one level up",
+            left: replaced_below("replaced", "{ t = self.p }"),
+            right: replaced_below("not written", ""),
+            map: Vec::new(),
         },
     ]
 }

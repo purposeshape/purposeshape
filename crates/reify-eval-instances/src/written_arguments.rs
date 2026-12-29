@@ -17,20 +17,24 @@
 //! its declarer's own ([`WrittenArguments::for_parameter`]).
 //!
 //! One rule says which argument holds for a target, a parameter written by
-//! name or by path ([`holding`]): the cell reads by it, and the enumeration
-//! of the unknowns arguments write lists only an `auto` that holds
-//! ([`own_argument_holds`]; leaf ψ₄, introduced by #12087), so no unknown
-//! is listed that no cell reads, but one. The lines handed down hold what
-//! was written further out, never what is written further in. So a claim is
-//! listed by its outer writer even where an argument further in is written
-//! for the same parameter under a guard; the parameter reads neither, and
-//! answers [`crate::failure::Unbuilt::SeveralGuardedArguments`].
+//! name or by path ([`reify_eval_source::holding`]): the cell reads by it,
+//! and the enumeration of the unknowns arguments write lists only an `auto`
+//! that holds ([`reify_eval_source::own_argument_holds`]; leaf ψ₄,
+//! introduced by #12087), so no unknown is listed that no cell reads, but
+//! one. The lines handed down hold what was written further out, never what
+//! is written further in. So a claim is listed by its outer writer even
+//! where an argument further in is written for the same parameter under a
+//! guard; the parameter reads neither, and answers
+//! [`crate::failure::Unbuilt::SeveralGuardedArguments`].
 
 use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
-use reify_eval_source::{Argument, ArgumentScope, Guard, HandedPath, PathArgument, UnitId};
+use reify_eval_source::{
+    Argument, ArgumentScope, Guard, HandedIn, HandedPath, Holding, PathArgument, UnitId, holding,
+    own_by_name, own_by_path, written_paths,
+};
 
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
@@ -157,49 +161,15 @@ struct Writing<'a> {
     site: Option<&'a AutoSite>,
 }
 
-/// What holds among the writers of one target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Holding {
-    /// The first, outermost first, then in written order.
-    First,
-    /// None: there are several, and one or more is guarded, which no rule
-    /// yet chooses among ([`crate::failure::Unbuilt::SeveralGuardedArguments`]).
-    SeveralGuarded,
-}
-
-/// What holds among the writers of one target, a parameter by name or by
-/// path, `guarded` saying for each, outermost first and then in written
-/// order, whether it is written under a braces guard: the first ("the
-/// outermost line holds", ruled 2026-12-15; of two unguarded arguments in
-/// one braces body the first, decision D19 of docs/prds/solve-on-the-core.md,
-/// specification 4.9), unless there are several and any is guarded; none
-/// where nothing is written.
-pub(crate) fn holding(guarded: &[bool]) -> Option<Holding> {
-    match guarded {
-        [] => None,
-        [_] => Some(Holding::First),
-        several if several.iter().any(|guarded| *guarded) => Some(Holding::SeveralGuarded),
-        _ => Some(Holding::First),
+impl<'a> Writing<'a> {
+    /// `argument`, written by the declarer.
+    fn own(argument: &'a Argument) -> Self {
+        Self {
+            line: None,
+            argument,
+            site: None,
+        }
     }
-}
-
-/// Whether `argument`, one of `own`, the arguments a declarer wrote for
-/// one target in one braces body or call in written order, holds for that
-/// target ([`holding`]), `outer` saying for each writer of it from further
-/// out, outermost first, whether it is guarded
-/// ([`WrittenArguments::handed_guards`]): only where none is, it is the
-/// first of `own`, and that holds.
-pub(crate) fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
-    let guarded: Vec<bool> = outer
-        .iter()
-        .copied()
-        .chain(own.iter().map(|written| written.guard.is_some()))
-        .collect();
-    outer.is_empty()
-        && own
-            .first()
-            .is_some_and(|first| std::ptr::eq(*first, argument))
-        && holding(&guarded) == Some(Holding::First)
 }
 
 impl WrittenArguments {
@@ -351,14 +321,9 @@ impl WrittenArguments {
 
     /// The declarer's own arguments for `parameter`, in written order.
     fn own_writings(&self, parameter: &PathName) -> impl Iterator<Item = Writing<'_>> {
-        self.arguments
-            .iter()
-            .filter(move |argument| argument.parameter == *parameter)
-            .map(|argument| Writing {
-                line: None,
-                argument,
-                site: None,
-            })
+        own_by_name(&self.arguments, parameter)
+            .into_iter()
+            .map(Writing::own)
     }
 
     /// What the declarer itself wrote for `parameter`, by the rule of
@@ -389,14 +354,8 @@ impl WrittenArguments {
     /// nothing is handed by `path`.
     pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
         let mut writings = self.handed_writings(path.through(), path.parameter());
-        let own = self.paths.iter().filter(|written| {
-            written.through == path.through() && written.argument.parameter == *path.parameter()
-        });
-        writings.extend(own.map(|written| Writing {
-            line: None,
-            argument: &written.argument,
-            site: None,
-        }));
+        let own = own_by_path(&self.paths, path.through(), path.parameter());
+        writings.extend(own.into_iter().map(Writing::own));
         self.chosen(writings)
     }
 
@@ -494,6 +453,25 @@ impl WrittenArguments {
             }
         }
         paths
+    }
+
+    /// The paths the instance given these is handed, each with whether an
+    /// argument written for it is under a guard: those of
+    /// [`WrittenArguments::handed_paths`]. The second output records what an
+    /// instance's sources can affect by it
+    /// (`MemberTable::affects_by_handed`), since it says which arguments the
+    /// instance's definition writes are replaced.
+    pub(crate) fn handed_in(&self) -> HandedIn {
+        let handed = self
+            .handed
+            .iter()
+            .flat_map(HandedLine::arguments)
+            .filter_map(|handed| {
+                let argument = &handed.argument;
+                let path = HandedPath::new(handed.below.clone(), argument.parameter.clone());
+                Some((path.ok()?, argument.guard.is_some()))
+            });
+        HandedIn::of(handed.chain(written_paths(&self.paths)))
     }
 
     /// Each parameter the declarer wrote an argument for by name, once, in

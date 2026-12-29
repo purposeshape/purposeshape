@@ -12,7 +12,11 @@
 //! writes. That guard holds in every trial: a guard on the path that
 //! another unknown of the claim's group can affect is "not built yet", naming
 //! #11864 (specification 2.8; the corpus's `TopG3`), which leaves the leaf's
-//! presence, and so its problem, undetermined.
+//! presence, and so its problem, undetermined. A value written by path over
+//! an argument an inner definition writes for the same parameter (#13149):
+//! the inner argument decides nothing there, and the leaf's `t` still counts
+//! for what the path is given, which a pass that dropped the parameter with
+//! the argument would miss.
 
 use crate::design::{Design, Literal::Mm};
 
@@ -140,5 +144,15 @@ pub fn designs() -> Vec<Design> {
             ),
         )
         .unknown("u", "Top/auto[m.leaf.t]", &VALUES),
+        Design::new(
+            "a value by path over an argument an inner definition writes",
+            "Top",
+            format!(
+                "{LEAF}structure def Mid {{ param p : Length = 5mm   sub leaf : Leaf {{ t = \
+                 self.p }} }}\n\
+                 structure def Top {{ let u : Length = {{u}}   sub m : Mid {{ leaf.t = u }} }}"
+            ),
+        )
+        .unknown("u", "Top.u", &VALUES),
     ]
 }

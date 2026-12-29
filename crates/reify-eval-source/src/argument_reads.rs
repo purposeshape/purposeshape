@@ -10,26 +10,26 @@ use reify_core::{PathName, PathStep};
 use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
-use crate::affect_sources::{
-    BelowKey, Sources, entry_read, ordered, own_sources, written_below, written_entries,
-};
+use crate::affect_forms::{BelowKey, Form, Forms};
+use crate::affect_sources::{Sources, entry_read, ordered, own_sources, readable_below};
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
-use crate::member_table::{DeclaredType, Member};
+use crate::member_table::Member;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WrittenValue};
-use crate::table_walk::{Frame, named, own_units, walk, written_instances};
+use crate::table_walk::{Frame, named, own_units, walk};
 use crate::unit::{ArgumentScope, Unit};
 
-/// What each argument `definition` writes, and each of its names a
-/// constraint of the braces it writes reads, reads of unknowns. `direct`
+/// What each argument `form` writes, and each of its names a constraint of
+/// the braces it writes reads, reads of unknowns; an argument another
+/// replaces is not listed. `direct`
 /// must be the closures that leave out the edges through a solve: through
 /// the others, a read of an unknown below would also answer what that
 /// unknown's solve is given.
 pub(crate) fn argument_reads<'d>(
-    direct: &AffectClosures<'d>,
-    definition: &'d Definition,
+    direct: &AffectClosures<'_, 'd>,
+    form: Form<'d>,
     order: &[Source],
 ) -> Vec<ArgumentReads> {
     assert!(
@@ -37,27 +37,27 @@ pub(crate) fn argument_reads<'d>(
         "what a written value reads of unknowns is read over the direct closures"
     );
     let reader = Reader { direct };
-    let frame = Frame::own(definition);
-    let unknowns = direct.unknowns_of(definition);
+    let definition = form.definition;
+    let frame = Frame::own(form);
+    let unknowns = direct.unknowns_of(form);
     let own = |read: Sources| -> Vec<Source> {
         let read: Sources = read.intersection(unknowns).cloned().collect();
         ordered(&read, order)
     };
     let mut found = Vec::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-        for below in written_below(member) {
-            let target = below.target.and_then(|name| direct.target(name));
+        for below in direct.forms().written(form, member) {
+            let target = below.target;
             let steps = below.key.steps();
-            for argument in below.arguments {
+            for argument in &below.arguments {
                 let Some(unit) = argument.unit else {
                     continue;
                 };
                 let (read_frame, lift) = match (argument.written, target) {
                     (ArgumentScope::Call, _) => (frame, None),
-                    (ArgumentScope::Braces, Some(target)) => (
-                        Frame::braces(target, definition, below.braces),
-                        Some(&below.key),
-                    ),
+                    (ArgumentScope::Braces, Some(target)) => {
+                        (Frame::braces(target, form, below.braces), Some(&below.key))
+                    }
                     (ArgumentScope::Braces, None) => continue,
                 };
                 let mut reads = BelowReads::default();
@@ -76,11 +76,11 @@ pub(crate) fn argument_reads<'d>(
                         parameter: argument.parameter.clone(),
                     },
                     own: own(direct.units_sources(read_frame, [unit], None, lift)),
-                    below: reads.listed(),
+                    below: reads.listed(direct.forms()),
                 });
             }
             if let (Some(table), Some(target)) = (below.braces, target) {
-                let braces = Frame::braces(target, definition, Some(table));
+                let braces = Frame::braces(target, form, Some(table));
                 let mut names: Vec<PathName> = Vec::new();
                 for read in direct.table_constraints(braces, table, None) {
                     for source in read {
@@ -108,36 +108,35 @@ pub(crate) fn argument_reads<'d>(
                             );
                         }
                     }
-                    let read =
-                        direct.classified(definition, &[PathStep::Member(name.clone())], false);
+                    let read = direct.classified(form, &[PathStep::Member(name.clone())], false);
                     found.push(ArgumentReads {
                         read: WrittenValue::Writer {
                             steps: steps.clone(),
                             name,
                         },
                         own: own(read),
-                        below: reads.listed(),
+                        below: reads.listed(direct.forms()),
                     });
                 }
             }
         }
-        reader.made_argument_reads(definition, member, &own, &mut found);
+        reader.made_argument_reads(form, member, &own, &mut found);
     });
     found
 }
 
 /// The reads of the unknowns of the instances below, over the closures
 /// that leave out the edges through a solve.
-struct Reader<'a, 'd> {
-    direct: &'a AffectClosures<'d>,
+struct Reader<'a, 'f, 'd> {
+    direct: &'a AffectClosures<'f, 'd>,
 }
 
-impl<'d> Reader<'_, 'd> {
+impl<'d> Reader<'_, '_, 'd> {
     /// What each argument of the instance `member`'s value is, where the
     /// pass sees the constructor call, reads of unknowns.
     fn made_argument_reads(
         &self,
-        definition: &'d Definition,
+        form: Form<'d>,
         member: &'d Member,
         own: &dyn Fn(Sources) -> Vec<Source>,
         found: &mut Vec<ArgumentReads>,
@@ -148,14 +147,14 @@ impl<'d> Reader<'_, 'd> {
         if member.kind.gives_verdict() || member.parameter {
             return;
         }
-        let unit = definition.units.get(unit);
+        let unit = form.definition.units.get(unit);
         let Some(made) = made_value(unit) else {
             return;
         };
-        if self.direct.made_target(&made.definition).is_none() {
+        if self.direct.forms().made(&made.definition).is_none() {
             return;
         }
-        let frame = Frame::own(definition);
+        let frame = Frame::own(form);
         let steps = vec![
             PathStep::Member(name.clone()),
             PathStep::Made(made.chain.clone()),
@@ -173,7 +172,7 @@ impl<'d> Reader<'_, 'd> {
                     parameter: parameter.clone(),
                 },
                 own: own(read),
-                below: reads.listed(),
+                below: reads.listed(self.direct.forms()),
             });
         }
     }
@@ -184,7 +183,7 @@ impl<'d> Reader<'_, 'd> {
     /// stands in are written, whose own reads are of that instance.
     fn unknown_reads(
         &self,
-        frame: Frame<'d>,
+        frame: Frame<'d, Form<'d>>,
         braces: Option<&BelowKey>,
         unit: &Unit,
         tree: &CompiledExpr,
@@ -240,12 +239,12 @@ impl<'d> Reader<'_, 'd> {
         }
     }
 
-    /// Adds to `reads` what a read of `steps` from an instance of
-    /// `definition` reads of the unknowns of the instances one level below
-    /// it, following its `let`s.
+    /// Adds to `reads` what a read of `steps` from an instance of `form`
+    /// reads of the unknowns of the instances one level below it, following
+    /// its `let`s.
     fn reads_into(
         &self,
-        definition: &'d Definition,
+        form: Form<'d>,
         steps: &[PathStep],
         reads: &mut BelowReads<'d>,
         visited: &mut HashSet<(bool, PathName)>,
@@ -253,17 +252,15 @@ impl<'d> Reader<'_, 'd> {
         let Some((PathStep::Member(name), rest)) = steps.split_first() else {
             return;
         };
-        for member in named(&definition.members, name) {
-            if !written_instances(member).is_empty() {
-                let DeclaredType::Definition(target) = &member.declared_type else {
-                    continue;
-                };
-                let Some(target) = self.direct.target(target) else {
-                    continue;
-                };
+        let forms = self.direct.forms();
+        for member in named(&form.definition.members, name) {
+            let written = readable_below(forms, form, member);
+            if !written.is_empty() {
                 let (key, rest) = entry_read(rest);
-                for below in written_entries(member, key) {
-                    self.read_below(target, below.steps(), rest, reads);
+                for below in written.iter().filter(|below| below.key.read_by(key)) {
+                    if let Some(target) = below.target {
+                        self.read_below(target, below.key.steps(), rest, reads);
+                    }
                 }
                 continue;
             }
@@ -273,9 +270,9 @@ impl<'d> Reader<'_, 'd> {
             let Some(unit) = member.unit else {
                 continue;
             };
-            let unit = definition.units.get(unit);
+            let unit = form.definition.units.get(unit);
             if let Some(made) = made_value(unit)
-                && let Some(target) = self.direct.made_target(&made.definition)
+                && let Some(target) = forms.made(&made.definition)
                 && !rest.is_empty()
             {
                 let below = vec![PathStep::Member(name.clone()), PathStep::Made(made.chain)];
@@ -283,14 +280,7 @@ impl<'d> Reader<'_, 'd> {
                 continue;
             }
             if member.kind == MemberKind::Cell && visited.insert((false, name.clone())) {
-                self.unknown_reads(
-                    Frame::own(definition),
-                    None,
-                    unit,
-                    &unit.tree,
-                    reads,
-                    visited,
-                );
+                self.unknown_reads(Frame::own(form), None, unit, &unit.tree, reads, visited);
             }
         }
     }
@@ -300,7 +290,7 @@ impl<'d> Reader<'_, 'd> {
     /// through.
     fn read_below(
         &self,
-        target: &'d Definition,
+        target: Form<'d>,
         below: Vec<PathStep>,
         rest: &[PathStep],
         reads: &mut BelowReads<'d>,
@@ -313,7 +303,9 @@ impl<'d> Reader<'_, 'd> {
         };
         let read: Sources = read.intersection(unknowns).cloned().collect();
         let through: Vec<PathName> = match rest {
-            [PathStep::Member(name), _, ..] if holds_instances(target, name) => vec![name.clone()],
+            [PathStep::Member(name), _, ..] if holds_instances(target.definition, name) => {
+                vec![name.clone()]
+            }
             _ => Vec::new(),
         };
         if read.is_empty() && through.is_empty() {
@@ -326,13 +318,13 @@ impl<'d> Reader<'_, 'd> {
 /// The reads of unknowns below, by instance, in the order first met.
 #[derive(Default)]
 struct BelowReads<'d> {
-    found: Vec<(&'d Definition, Vec<PathStep>, Sources, Vec<PathName>)>,
+    found: Vec<(Form<'d>, Vec<PathStep>, Sources, Vec<PathName>)>,
 }
 
 impl<'d> BelowReads<'d> {
     fn add(
         &mut self,
-        target: &'d Definition,
+        target: Form<'d>,
         steps: Vec<PathStep>,
         unknowns: Sources,
         through: Vec<PathName>,
@@ -352,12 +344,12 @@ impl<'d> BelowReads<'d> {
         }
     }
 
-    fn listed(self) -> Vec<UnknownsRead> {
+    fn listed(self, forms: &Forms<'d>) -> Vec<UnknownsRead> {
         self.found
             .into_iter()
             .map(|(target, steps, unknowns, through)| UnknownsRead {
                 steps,
-                unknowns: ordered(&unknowns, &own_sources(target)),
+                unknowns: ordered(&unknowns, &own_sources(forms, target)),
                 through,
             })
             .collect()

@@ -7,8 +7,9 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, PathName, Severity};
 
+use crate::handed_in::HandedIn;
 use crate::member_table::MemberTable;
-use crate::table_affects::{GapPlace, Source, TableAffects};
+use crate::table_affects::{GapPlace, HandedPath, Source, TableAffects};
 use crate::{SourceOutput, compile_entry};
 
 /// `source` compiled, with no error.
@@ -31,6 +32,13 @@ pub(crate) fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
 }
 
+/// The handed path `text` names, its names joined by `.`.
+pub(crate) fn handed_path(text: &str) -> HandedPath {
+    let mut names: Vec<PathName> = text.split('.').map(name).collect();
+    let parameter = names.pop().expect("a path names its parameter");
+    HandedPath::new(names, parameter).expect("a handed path passes through a sub")
+}
+
 /// The member table of `definition`.
 pub(crate) fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
     &output
@@ -45,12 +53,53 @@ pub(crate) fn affects<'o>(output: &'o SourceOutput, definition: &str) -> &'o Tab
     table(output, definition).affects()
 }
 
-/// The braces table of the sub `sub` of `definition`.
+/// What the sources of `definition`'s own table affect where its instance
+/// is handed `paths`, each as text and whether it is under a guard.
+pub(crate) fn affects_handed<'o>(
+    output: &'o SourceOutput,
+    definition: &str,
+    paths: &[(&str, bool)],
+) -> &'o TableAffects {
+    table(output, definition)
+        .affects_by_handed()
+        .where_handed(&handed_in(paths))
+}
+
+/// `paths`, each as text and whether it is under a guard, as what an
+/// instance is handed.
+pub(crate) fn handed_in(paths: &[(&str, bool)]) -> HandedIn {
+    HandedIn::of(
+        paths
+            .iter()
+            .map(|(path, guarded)| (handed_path(path), *guarded)),
+    )
+}
+
+/// What the sources of the braces table of the sub `sub` of `definition`
+/// affect.
 pub(crate) fn braces_affects<'o>(
     output: &'o SourceOutput,
     definition: &str,
     sub: &str,
 ) -> &'o TableAffects {
+    braces_table(output, definition, sub).affects()
+}
+
+/// [`braces_affects`] where the sub's instance is handed `paths`, as
+/// [`affects_handed`] takes them.
+pub(crate) fn braces_affects_handed<'o>(
+    output: &'o SourceOutput,
+    definition: &str,
+    sub: &str,
+    paths: &[(&str, bool)],
+) -> &'o TableAffects {
+    braces_table(output, definition, sub)
+        .affects_by_handed()
+        .where_handed(&handed_in(paths))
+}
+
+/// The braces table of the sub `sub` of `definition`.
+fn braces_table<'o>(output: &'o SourceOutput, definition: &str, sub: &str) -> &'o MemberTable {
     let sub = name(sub);
     let member = table(output, definition)
         .iter()
@@ -60,7 +109,6 @@ pub(crate) fn braces_affects<'o>(
         .braces
         .as_ref()
         .expect("the sub is written with braces")
-        .affects()
 }
 
 /// The sources that can affect `place`, where `affects` lists it.

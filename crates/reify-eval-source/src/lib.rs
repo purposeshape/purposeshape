@@ -13,10 +13,13 @@
 //! report, the expression compiler's warnings among them.
 
 mod affect_closures;
+mod affect_forms;
 mod affect_sources;
+mod affects_by_handed;
 #[cfg(test)]
 mod affects_test_support;
 mod applied_constraint;
+mod argument_holding;
 mod argument_names;
 mod argument_reads;
 mod assembled_unit;
@@ -43,6 +46,7 @@ mod function_expressions;
 mod gap_places;
 mod group;
 mod guard;
+mod handed_in;
 mod handed_paths;
 mod hop_declarations;
 mod inherited_members;
@@ -101,6 +105,8 @@ use std::path::Path;
 
 use reify_core::Diagnostic;
 
+pub use affects_by_handed::AffectsByHanded;
+pub use argument_holding::{Holding, holding, own_argument_holds, own_by_name, own_by_path};
 pub use can_read::written_with_braces;
 pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
@@ -110,6 +116,8 @@ pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
 pub use group::BranchCondition;
 pub use guard::Guard;
+pub use handed_in::HandedIn;
+pub use handed_paths::written_paths;
 pub use link_groups::link_groups;
 pub use member_kind::{MemberKind, is_geometry_type};
 pub use precision::PrecisionLength;

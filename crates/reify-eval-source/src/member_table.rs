@@ -17,6 +17,7 @@ use reify_core::{
     PortDirection, SourceSpan, Type,
 };
 
+use crate::affects_by_handed::AffectsByHanded;
 use crate::applied_constraint::{self, AppliedConstraint};
 use crate::argument_names::ArgumentNames;
 use crate::braces::{self, WrittenLet};
@@ -301,7 +302,7 @@ pub struct MemberTable {
     reads: TableReads,
     /// Boxed, as `TableReads::making` is, so a member table held inline in
     /// an enum's variant stays small.
-    affects: Box<TableAffects>,
+    affects: Box<AffectsByHanded>,
     /// Boxed, as `affects` is.
     search: Box<SearchReads>,
 }
@@ -323,15 +324,23 @@ impl MemberTable {
         self.reads = reads;
     }
 
-    /// What each source of the table can affect, which the pass of
+    /// What each source of the table can affect where its instance is handed
+    /// no path that replaces an argument, which the pass of
     /// [`crate::can_affect`] records after what the table can read.
     pub fn affects(&self) -> &TableAffects {
+        self.affects.plain()
+    }
+
+    /// What each source of the table can affect, by the paths its instance
+    /// is handed; a braces table's, by those the instance the braces are
+    /// written for is.
+    pub fn affects_by_handed(&self) -> &AffectsByHanded {
         &self.affects
     }
 
     /// Records what each source of the table can affect; only the pass of
     /// [`crate::can_affect`] calls it.
-    pub(crate) fn set_affects(&mut self, affects: TableAffects) {
+    pub(crate) fn set_affects(&mut self, affects: AffectsByHanded) {
         *self.affects = affects;
     }
 

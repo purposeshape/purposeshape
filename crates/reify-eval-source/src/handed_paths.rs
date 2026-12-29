@@ -17,6 +17,11 @@
 //! input of its own, no handed path. The set is finite, since every
 //! candidate is a suffix of a written path, so the affect pass that reads
 //! it ([`crate::affect_closures`]) still settles.
+//!
+//! This is every path some instance of a definition of that shape may be
+//! handed. Which of them one instance is handed, where that decides which
+//! of the definition's arguments hold, is its form
+//! ([`crate::affect_forms`]), which takes them from [`written_paths`].
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -26,6 +31,7 @@ use crate::definition_list::Definition;
 use crate::hop_declarations::next_definitions;
 use crate::table_affects::HandedPath;
 use crate::table_walk::{walk, written_instances};
+use crate::unit::PathArgument;
 
 /// The paths each definition of `definitions` is handed, each ordered; a
 /// definition handed none is not listed.
@@ -53,9 +59,8 @@ fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<H
     for definition in definitions.values() {
         walk(&definition.members, &mut Vec::new(), &mut |member, _| {
             for written in written_instances(member) {
-                for path in written.path_arguments {
-                    let mut next =
-                        HandedPath::new(path.through.clone(), path.argument.parameter.clone()).ok();
+                for (path, _) in written_paths(written.path_arguments) {
+                    let mut next = Some(path);
                     while let Some(path) = next {
                         next = path.below();
                         found.insert(path);
@@ -65,6 +70,23 @@ fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<H
         });
     }
     found
+}
+
+/// The path `path`, an argument written by path, hands the instance its
+/// braces are written on: the one conversion of such an argument. `None`
+/// for one that passes through no sub, which no lowering writes
+/// ([`PathArgument::through`]).
+pub(crate) fn path_handed(path: &PathArgument) -> Option<HandedPath> {
+    HandedPath::new(path.through.clone(), path.argument.parameter.clone()).ok()
+}
+
+/// The arguments `paths`, written by path in one braces body, as what they
+/// hand the instance the braces are written on: the path of each, and
+/// whether it is under a braces guard.
+pub fn written_paths(paths: &[PathArgument]) -> impl Iterator<Item = (HandedPath, bool)> + '_ {
+    paths
+        .iter()
+        .filter_map(|path| Some((path_handed(path)?, path.argument.guard.is_some())))
 }
 
 /// Whether `path` resolves in `definition`: a path may pass through its

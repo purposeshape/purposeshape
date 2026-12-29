@@ -1,114 +1,29 @@
 //! How the affect pass (leaf γ₁ #11836) names and lists the sources of a
-//! definition's table: its unknowns and parameters, the `auto`s anchored at
-//! its members and at what it writes one level below, the `auto`s it writes
-//! by path (its claims, leaf ψ₄ #12087) with the guard tests of each hop,
-//! and the instances its members write there. These are the names every
-//! layer above reads and records by; nothing here reads a closure.
+//! form's table ([`crate::affect_forms`]): its unknowns and parameters, the
+//! `auto`s anchored at its members and at what it writes one level below,
+//! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
+//! guard tests of each hop. These are the names every layer above reads and
+//! records by; nothing here reads a closure.
 
 use std::collections::HashSet;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName,
-    PathStep, Type,
+    AutoAnchor, AutoSite, AutoSiteSegment, PathElement, PathKey, PathName, PathStep, Type,
 };
 
+use crate::affect_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
 use crate::hop_declarations::next_definitions;
-use crate::member_table::{DeclaredType, Member, MemberTable};
+use crate::member_table::{DeclaredType, Member};
 use crate::reference_table::Reference;
 use crate::sub_placement::At;
 use crate::table_affects::{ClaimHops, HopGuards, Source};
-use crate::table_walk::{Holder, walk, written_instances};
+use crate::table_walk::{named, walk};
 use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
 pub(crate) type Sources = HashSet<Source>;
-
-/// An instance one level below that a member writes: a single sub, a keyed
-/// entry, or a typed connect's connector.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum BelowKey {
-    Written(Holder),
-    Connect(u64),
-}
-
-impl BelowKey {
-    pub(crate) fn steps(&self) -> Vec<PathStep> {
-        match self {
-            BelowKey::Written(holder) => [PathStep::Member(holder.sub.clone())]
-                .into_iter()
-                .chain(
-                    holder
-                        .key
-                        .iter()
-                        .map(|key| PathStep::Element(PathElement::Key(key.clone()))),
-                )
-                .collect(),
-            BelowKey::Connect(index) => vec![PathStep::Connect(*index)],
-        }
-    }
-
-    /// Where the unknowns written as its arguments are named (rule F).
-    fn anchor(&self) -> AutoAnchor {
-        match self {
-            BelowKey::Written(holder) => AutoAnchor::Member {
-                name: holder.sub.clone(),
-                key: holder.key.clone(),
-            },
-            BelowKey::Connect(index) => AutoAnchor::Connect(*index),
-        }
-    }
-}
-
-impl BelowKey {
-    /// The key of the single sub `sub`, which a handed path passes through.
-    pub(crate) fn sub(sub: &PathName) -> Self {
-        BelowKey::Written(Holder {
-            sub: sub.clone(),
-            key: None,
-        })
-    }
-}
-
-/// An instance a member writes, with what is written for it.
-pub(crate) struct WrittenBelow<'d> {
-    pub(crate) key: BelowKey,
-    pub(crate) target: Option<&'d DefinitionName>,
-    pub(crate) arguments: &'d [Argument],
-    /// The arguments its braces write by path; none for a connector.
-    pub(crate) path_arguments: &'d [PathArgument],
-    pub(crate) braces: Option<&'d MemberTable>,
-}
-
-/// The instances `member` writes one level below its table's instance.
-pub(crate) fn written_below(member: &Member) -> Vec<WrittenBelow<'_>> {
-    let mut found: Vec<WrittenBelow<'_>> = written_instances(member)
-        .into_iter()
-        .map(|written| WrittenBelow {
-            key: BelowKey::Written(written.holder),
-            target: match written.target {
-                DeclaredType::Definition(name) => Some(name),
-                _ => None,
-            },
-            arguments: written.arguments,
-            path_arguments: written.path_arguments,
-            braces: written.braces,
-        })
-        .collect();
-    if let Some(connection) = &member.connection
-        && let Some(connector) = &connection.connector
-    {
-        found.push(WrittenBelow {
-            key: BelowKey::Connect(connection.index),
-            target: Some(&connector.definition),
-            arguments: &connector.arguments,
-            path_arguments: &[],
-            braces: None,
-        });
-    }
-    found
-}
 
 /// The steps `rest` of a read into a member that writes instances, split
 /// at the entry they name: a key names that keyed entry, while any other
@@ -121,14 +36,18 @@ pub(crate) fn entry_read(rest: &[PathStep]) -> (Option<&PathKey>, &[PathStep]) {
     }
 }
 
-/// The instances `member` writes that a read naming the entry `key` reads:
-/// that keyed entry, or every one where `key` names none.
-pub(crate) fn written_entries(member: &Member, key: Option<&PathKey>) -> Vec<BelowKey> {
-    written_instances(member)
-        .into_iter()
-        .filter(|written| key.is_none() || written.holder.key.as_ref() == key)
-        .map(|written| BelowKey::Written(written.holder))
-        .collect()
+/// The instances `member`, of `form`'s table, writes that a read may go into:
+/// a single sub, or each keyed entry. No read names a connector's, which a
+/// connect writes and no other member does.
+pub(crate) fn readable_below<'f, 'd>(
+    forms: &'f Forms<'d>,
+    form: Form<'d>,
+    member: &'d Member,
+) -> &'f [WrittenBelow<'d>] {
+    if member.connection.is_some() {
+        return &[];
+    }
+    forms.written(form, member)
 }
 
 /// Where the constructor `auto`s one unit writes are named, and which of
@@ -234,12 +153,14 @@ pub(crate) fn placement_source(name: &PathName) -> Source {
     )
 }
 
-/// The sources of `definition`'s own table, in the order its walk first
-/// meets them: its named unknowns and parameters, the constructor `auto`s
+/// The sources of `form`'s own table, in the order its walk first meets
+/// them: its named unknowns and parameters, the constructor `auto`s
 /// rule F anchors at its members, its subs' placements written `at auto`,
 /// and the `auto`s written as its subs', keyed entries' and connectors'
-/// arguments, by name then by path.
-pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
+/// arguments, by name then by path. An argument another replaces writes
+/// none ([`Forms::written`]).
+pub(crate) fn own_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Vec<Source> {
+    let definition = form.definition;
     let mut sources: Vec<Source> = Vec::new();
     let mut push = |source: Source| {
         if !sources.contains(&source) {
@@ -258,15 +179,15 @@ pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
                 push(placement_source(name));
             }
         }
-        for below in written_below(member) {
-            for argument in below.arguments {
+        for below in forms.written(form, member) {
+            for &argument in &below.arguments {
                 let autos = AutosAt::argument(&below.key, argument);
                 if argument.unknown {
                     push(autos.whole());
                 }
                 autos.constructor_sources().for_each(&mut push);
             }
-            for path in below.path_arguments {
+            for &path in &below.path_arguments {
                 let autos = AutosAt::path(&below.key, path);
                 if path.argument.unknown {
                     push(autos.whole());
@@ -278,28 +199,25 @@ pub(crate) fn own_sources(definition: &Definition) -> Vec<Source> {
     sources
 }
 
-/// A claim `definition`'s table writes, with where its hops are declared.
+/// A claim a form's table writes, with where its hops are declared.
 pub(crate) struct Claim<'d> {
     /// Its record, each hop guard's sources still empty.
     pub(crate) record: ClaimHops,
     /// The instance the braces are written on.
     pub(crate) key: BelowKey,
-    /// Per hop, the definition declaring it: the first hop's is that
-    /// instance's, each other's the previous hop's first declaration's.
-    pub(crate) declaring: Vec<&'d Definition>,
+    /// Per hop, the form declaring it: the first hop's is that instance's,
+    /// each other's the previous hop's first declaration's.
+    pub(crate) declaring: Vec<Form<'d>>,
 }
 
-/// Each `auto` `definition`'s own table writes by path whose path resolves,
-/// in the order of its sources, with each hop's guard tests; `target`
-/// answers a definition by its name. A path that does not resolve, a
-/// compile error of [`crate::path_arguments`], records no claim.
-pub(crate) fn claims<'d>(
-    definition: &'d Definition,
-    target: impl Fn(&DefinitionName) -> Option<&'d Definition>,
-) -> Vec<Claim<'d>> {
+/// Each `auto` `form`'s own table writes by path whose path resolves, in the
+/// order of its sources, with each hop's guard tests. A path that does not
+/// resolve, a compile error of [`crate::path_arguments`], records no claim.
+pub(crate) fn claims<'d>(forms: &Forms<'d>, form: Form<'d>) -> Vec<Claim<'d>> {
+    let definition = form.definition;
     let mut found: Vec<Claim<'d>> = Vec::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-        for below in written_below(member) {
+        for below in forms.written(form, member) {
             for path in below
                 .path_arguments
                 .iter()
@@ -313,8 +231,7 @@ pub(crate) fn claims<'d>(
                 }
                 let resolved = below
                     .target
-                    .and_then(&target)
-                    .and_then(|first| path_hops(below.key.steps(), first, path, &target));
+                    .and_then(|first| path_hops(forms, below.key.steps(), first, path));
                 if let Some(resolved) = resolved {
                     found.push(Claim {
                         record: ClaimHops {
@@ -337,30 +254,32 @@ struct ResolvedPath<'d> {
     /// Its hops, each with where it is declared and its declarations' guard
     /// tests.
     hops: Vec<HopGuards>,
-    /// The definition declaring each hop.
-    declaring: Vec<&'d Definition>,
+    /// The form declaring each hop.
+    declaring: Vec<Form<'d>>,
     /// The declared type of the parameter it ends at.
     value_type: Option<Type>,
 }
 
-/// Where `path`, written on the instance at `steps` of `definition`, leads:
-/// each hop by [`next_definitions`], the path going on through the first
-/// declaration of its name; `None` where it does not resolve so. The claim
+/// Where `path`, written on the instance of `form` at `steps`, leads: each
+/// hop by [`next_definitions`], the path going on through the first
+/// declaration of its name, in the form that declaration's instance takes;
+/// `None` where it does not resolve so. The claim
 /// of a path through a name several members declare is not built, so its
 /// record is read for that alone, and one that does not resolve through
 /// another of them is a compile error of [`crate::path_arguments`].
 fn path_hops<'d>(
+    forms: &Forms<'d>,
     mut steps: Vec<PathStep>,
-    mut definition: &'d Definition,
+    mut form: Form<'d>,
     path: &PathArgument,
-    target: &impl Fn(&DefinitionName) -> Option<&'d Definition>,
 ) -> Option<ResolvedPath<'d>> {
     let mut hops = Vec::new();
     let mut declaring = Vec::new();
     for hop in &path.through {
-        declaring.push(definition);
-        let next = next_definitions(definition, hop, target)?;
-        definition = next.first()?.definition;
+        declaring.push(form);
+        let next = next_definitions(form.definition, hop, |name| forms.definition(name))?;
+        let declared = *named(&form.definition.members, hop).first()?;
+        form = forms.written(form, declared).first()?.target?;
         hops.push(HopGuards {
             name: hop.clone(),
             steps: steps.clone(),
@@ -368,7 +287,8 @@ fn path_hops<'d>(
         });
         steps.push(PathStep::Member(hop.clone()));
     }
-    let parameter = definition
+    let parameter = form
+        .definition
         .members
         .parameter(path.argument.parameter.as_str())?;
     let value_type = match &parameter.declared_type {
@@ -382,9 +302,10 @@ fn path_hops<'d>(
     })
 }
 
-/// The unknowns of `definition`'s instances, as sources of its own: its
-/// named unknowns, and every `auto` rule F anchors at it.
-pub(crate) fn unknown_sources(definition: &Definition) -> Sources {
+/// The unknowns of `form`'s instances, as sources of its own: its named
+/// unknowns, and every `auto` rule F anchors at it.
+pub(crate) fn unknown_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Sources {
+    let definition = form.definition;
     let mut names = HashSet::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         if member.unknown
@@ -393,7 +314,7 @@ pub(crate) fn unknown_sources(definition: &Definition) -> Sources {
             names.insert(name.clone());
         }
     });
-    own_sources(definition)
+    own_sources(forms, form)
         .into_iter()
         .filter(|source| match source {
             Source::Member(name) => names.contains(name),
