@@ -1,13 +1,18 @@
 //! Scheduling (contract 2.5, 10; PRD 12.2, leaf τ): among work ready at
 //! the same time, what a higher-priority demand needs starts first. The
 //! toy kernel notes the side of each box in the order it makes them, so
-//! the order of the sides is the order the shapes' sections started in.
+//! the order of the sides is the order the shapes' sections started in;
+//! where an edit is confirmed, the run log gives the order the bodies
+//! started in.
 
 use reify_eval_core::{
-    Answer, Budget, Core, Demand, Erased, Event, Outcome, Path, Priority, Request, Snapshot,
+    Answer, Budget, Builder, Core, Declaration, Demand, Erased, Event, Input, InputKey, Kind,
+    KindId, Outcome, Path, Priority, Request, Snapshot, Turn,
 };
 
-use crate::toy::{self, BoxShape, Scope, Watch};
+use crate::logged::{self, Logged, Runs};
+use crate::slow::{self, Slow};
+use crate::toy::{self, BoxShape, Cell, GateKeeper, Pair, Scope, Watch};
 
 /// Two priorities above the lowest, the second the higher.
 const HIGH: Priority = Priority::new(7);
@@ -198,4 +203,205 @@ fn a_path_demanded_twice_runs_at_the_higher_of_its_priorities() {
     let raised = || (roots(HIGH, &["c"]), &all[2..]);
     assert_eq!(sides_for([all_low(), raised()]), [3, 1, 2], "raised after");
     assert_eq!(sides_for([raised(), all_low()]), [3, 1, 2], "raised before");
+}
+
+/// R's members over the inputs side, b, i, j and n: x, a slow node on
+/// side, whose section the kernel's gate holds; e = x + b and w = e, cells;
+/// lx = x + 0, a pair; far, a slow node on n; p = i, a cell, and q = j + 0,
+/// a pair. On the first snapshot side = 1 and each other input is 10.
+fn model() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("side", 1_i64)];
+    inputs.extend(["b", "i", "j", "n"].map(|name| toy::named(name, 10_i64)));
+    let pair = |term| {
+        Declaration::new(Pair::ID)
+            .bind("0", term)
+            .bind("1", toy::constant(0))
+    };
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("x", slow::slow(toy::input("side"))),
+            ("e", toy::cell_over([toy::sibling(&["x"]), toy::input("b")])),
+            ("w", toy::cell_over([toy::sibling(&["e"])])),
+            ("lx", pair(toy::sibling(&["x"]))),
+            ("far", slow::slow(toy::input("n"))),
+            ("p", toy::cell(&["i"])),
+            ("q", pair(toy::input("j"))),
+        ]),
+    ));
+    inputs
+}
+
+/// A member of R, demanded alone at `priority`.
+fn member(priority: Priority, name: &str) -> Demand {
+    Demand::at(priority, [toy::below("R", &[name])])
+}
+
+/// `model` in a core on a gated kernel whose bodies are logged.
+fn gated_model(watch: &Watch) -> (Core, GateKeeper, Snapshot) {
+    logged::start_log();
+    let builder = Builder::new()
+        .kind::<Logged<Scope>>()
+        .and_then(|builder| builder.kind::<Logged<Cell>>())
+        .and_then(|builder| builder.kind::<Logged<Pair>>())
+        .and_then(|builder| builder.kind::<Logged<Slow>>())
+        .expect("distinct kinds");
+    let (mut core, keeper) = toy::gated(builder, watch);
+    let snapshot = core.snapshot(model());
+    (core, keeper, snapshot)
+}
+
+/// Runs `core` to rest, each section it starts let through the gate as it
+/// is waited for.
+fn run_through(core: &mut Core, keeper: &GateKeeper) {
+    let mut turn = core.turn();
+    while turn != Turn::Idle {
+        keeper.open();
+        turn = core.wait();
+    }
+}
+
+/// The kinds of the bodies first polled since `before`, in that order.
+fn started_since(before: &Runs) -> Vec<KindId> {
+    let since = Runs::logged().since(before);
+    since.lives().iter().map(|life| life.kind).collect()
+}
+
+/// The first snapshot answered and w left live on it, and an edit of it
+/// that changes side and b. lx was asked first and its request ended, so
+/// nothing keeps it for the edit, and its place comes before e's in the
+/// order of arrival. On the edit, x is worked out for lx at the lowest
+/// priority and its section is held, while the confirmation's turn has come
+/// to e, which reads x and which no demanded path waits on yet: so e's work
+/// and lx's body are both made ready by x's answer.
+struct WaitingOnX {
+    core: Core,
+    keeper: GateKeeper,
+    edited: Snapshot,
+    /// w on the first snapshot.
+    _kept: Request,
+    w: Request,
+    lx: Request,
+}
+
+fn waiting_on_x(watch: &Watch, priority_of_w: Priority) -> WaitingOnX {
+    let (mut core, keeper, first) = gated_model(watch);
+    let early = ask(&mut core, &first, member(low(), "lx"));
+    run_through(&mut core, &keeper);
+    core.end(early);
+    let kept = ask(&mut core, &first, member(low(), "w"));
+    run_through(&mut core, &keeper);
+    let edited = toy::edited(&first, [toy::named("side", 2_i64), toy::named("b", 20_i64)]);
+    let w = ask(&mut core, &edited, member(priority_of_w, "w"));
+    let lx = ask(&mut core, &edited, member(low(), "lx"));
+    core.take_events();
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "x's section is held");
+    WaitingOnX {
+        core,
+        keeper,
+        edited,
+        _kept: kept,
+        w,
+        lx,
+    }
+}
+
+/// Checks that `request` was told `value`, once, at R's member `name`.
+fn assert_told_int(events: &[Event], request: &Request, name: &str, value: i64) {
+    assert_told_at(events, request, vec![(toy::below("R", &[name]), value)]);
+}
+
+/// Work done to confirm what an edited snapshot inherited runs at the
+/// highest priority still waiting for an inherited answer there (Leo's
+/// ruling R4, 2026-12-14): w's here, though no demanded path waits on e.
+#[test]
+fn confirmation_work_runs_at_the_highest_priority_still_waiting_for_an_inherited_answer() {
+    let watch = Watch::default();
+    let mut waiting = waiting_on_x(&watch, HIGH);
+    let core = &mut waiting.core;
+
+    let before = Runs::logged();
+    waiting.keeper.open();
+    assert_eq!(core.wait(), Turn::Idle);
+
+    assert_eq!(
+        started_since(&before),
+        [Cell::ID, Pair::ID, Cell::ID],
+        "e, then lx, then w once the confirmation comes to it"
+    );
+    let events = core.take_events();
+    assert_told_int(&events, &waiting.w, "w", 22);
+    assert_told_int(&events, &waiting.lx, "lx", 2);
+}
+
+/// The request at the high priority waits for no inherited answer, so the
+/// confirmation runs at the lowest priority, w's, and in order of arrival
+/// lx's body is first.
+#[test]
+fn confirmation_work_runs_at_the_lowest_priority_once_no_request_waits_for_an_inherited_answer() {
+    let watch = Watch::default();
+    let mut waiting = waiting_on_x(&watch, low());
+    let core = &mut waiting.core;
+    let far = ask(core, &waiting.edited, member(HIGH, "far"));
+    assert_eq!(core.turn(), Turn::SectionsRunning(2));
+
+    let before = Runs::logged();
+    waiting.keeper.open();
+    assert_eq!(core.wait(), Turn::SectionsRunning(1), "far's is held yet");
+
+    assert_eq!(
+        started_since(&before),
+        [Pair::ID, Cell::ID, Cell::ID],
+        "lx, then e, then w"
+    );
+    run_through(core, &waiting.keeper);
+    let events = core.take_events();
+    assert_told_int(&events, &waiting.w, "w", 22);
+    assert_told_int(&events, &waiting.lx, "lx", 2);
+    assert_told_int(&events, &far, "far", 10);
+}
+
+/// The two limits of the rank of confirmation work (Leo's ruling R4,
+/// 2026-12-14): a priority neither orders the entries inside a
+/// confirmation nor starts its next entry ahead of ready work.
+#[test]
+fn priority_does_not_order_the_entries_inside_a_confirmation_nor_start_its_next_ahead_of_ready_work()
+{
+    let edit = [toy::named("i", 30_i64), toy::named("j", 40_i64)];
+
+    let (mut core, _keeper, first) = gated_model(&Watch::default());
+    let _kept = ["p", "q"].map(|name| ask(&mut core, &first, member(low(), name)));
+    core.run();
+    core.take_events();
+    let edited = toy::edited(&first, edit.clone());
+    let before = Runs::logged();
+    let q = ask(&mut core, &edited, member(HIGH, "q"));
+    let p = ask(&mut core, &edited, member(low(), "p"));
+    core.run();
+    assert_eq!(
+        started_since(&before),
+        [Cell::ID, Pair::ID],
+        "p before q, in the order of their places"
+    );
+    let events = core.take_events();
+    assert_told_int(&events, &p, "p", 30);
+    assert_told_int(&events, &q, "q", 40);
+
+    let (mut core, _keeper, first) = gated_model(&Watch::default());
+    let _kept = ask(&mut core, &first, member(low(), "q"));
+    core.run();
+    core.take_events();
+    let edited = toy::edited(&first, edit);
+    let before = Runs::logged();
+    let q = ask(&mut core, &edited, member(HIGH, "q"));
+    let p = ask(&mut core, &edited, member(low(), "p"));
+    core.run();
+    assert_eq!(
+        started_since(&before),
+        [Cell::ID, Pair::ID],
+        "p, not inherited and ready at once, before q, which its confirmation starts"
+    );
+    let events = core.take_events();
+    assert_told_int(&events, &p, "p", 30);
+    assert_told_int(&events, &q, "q", 40);
 }
