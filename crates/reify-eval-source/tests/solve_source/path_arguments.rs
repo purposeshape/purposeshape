@@ -180,7 +180,7 @@ fn a_hop_through_a_list_collection_is_not_accepted_yet() {
          structure def TopRPlain { sub d : Deck { ribs.t = 5mm } }\n",
         DiagnosticCode::PathHopCollectionNotAccepted,
         "ribs",
-        &["`ribs`", "`Deck`", "not accepted yet", "name", "#12090"],
+        &["`ribs`", "`Deck`", "not accepted yet", "name", "#13179"],
     );
     assert!(
         message.contains("sub"),
@@ -196,7 +196,7 @@ fn a_hop_through_a_keyed_collection_is_not_accepted_yet() {
          structure def TopK { sub d : DeckK { ks.t = 5mm } }\n",
         DiagnosticCode::PathHopCollectionNotAccepted,
         "ks",
-        &["`ks`", "`DeckK`", "not accepted yet", "#12090"],
+        &["`ks`", "`DeckK`", "not accepted yet", "#13179"],
     );
 }
 

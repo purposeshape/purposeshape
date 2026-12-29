@@ -6,9 +6,9 @@
 //! [`declared`]; [`crate::handed_paths`], which lists the paths a definition
 //! is handed, and [`crate::affect_sources`], which records a claim's hops,
 //! follow a path by [`next_definitions`]. So a form accepted as a hop later
-//! (whether a collection is one is for #12090 to decide) is accepted here,
-//! for all three. `path_arguments::parameter_type` runs before any table
-//! exists: it walks the existing compile's templates and judges no path.
+//! (a collection hop is #13179's to build) is accepted here, for all three.
+//! `path_arguments::parameter_type` runs before any table exists: it walks
+//! the existing compile's templates and judges no path.
 
 use reify_core::{DefinitionName, PathName};
 

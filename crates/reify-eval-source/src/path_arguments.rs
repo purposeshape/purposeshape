@@ -212,7 +212,7 @@ impl WrittenPath {
                     at,
                     format!(
                         "passes through `{name}`, {collection} of `{}`: a path through a list or \
-                         keyed collection is not accepted yet (#12090); name each element as a \
+                         keyed collection is not accepted yet (#13179); name each element as a \
                          sub of its own and write the path through that sub",
                         words(definition)
                     ),
