@@ -33,6 +33,7 @@ mod builtin_signatures;
 mod call_table;
 mod datum_projection;
 mod datum_trait_let;
+mod derived_sub;
 mod determinacy_intrinsic;
 mod dfm_signatures;
 mod diagnostics;

@@ -6,7 +6,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
 /// One [`DiagnosticCode::DerivedSubNotCompiled`] error for each derived sub
 /// (`sub b = mirror of a across P`, `sub b = image of a under T`) of `parsed`,
-/// in any member body. `compile_entity` skips the same subs.
+/// in any member body. `compile_entity` and `compile_trait` skip the same subs.
 pub(crate) fn validate_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnostic>) {
     for scope in parsed
         .declarations

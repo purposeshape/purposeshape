@@ -218,6 +218,8 @@ pub(crate) fn compile_trait(
                     });
                 }
             }
+            // Refused by `compile_builder::derived_sub_check`.
+            reify_ast::MemberDecl::Sub(sub_decl) if sub_decl.derivation.is_some() => {}
             reify_ast::MemberDecl::Sub(sub_decl) => {
                 required_members.push(TraitRequirement {
                     name: sub_decl.name.clone(),

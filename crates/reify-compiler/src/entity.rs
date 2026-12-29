@@ -22,6 +22,7 @@ use crate::connect::{
     ConnectAccumulator, ConnectContext, ConnectInput, PendingConnectAutoParam, chain_hops,
     compile_connection,
 };
+use crate::derived_sub::instantiated_sub;
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::{compile_expr, compile_expr_with_expected, extract_auto_free};
 use crate::forall_elaborate::{elaborate_forall_connect, elaborate_forall_constraint};
@@ -1451,7 +1452,12 @@ pub(crate) fn compile_entity(
                 // NOTE: plan premise #5 (3931) asserted a keyed sub's member types
                 // were already recorded — they were NOT, because
                 // `find_template("Keyed")` always misses. This resolves the gap.
-                let effective_structure_name = sub.element_structure_name();
+                let instantiated = instantiated_sub(sub, structure.members);
+                if instantiated.is_none() {
+                    // Poisoned by name, so a read of it adds no error to its refusal.
+                    scope.register(&sub.name, Type::Error);
+                }
+                let effective_structure_name = instantiated.unwrap_or(sub).element_structure_name();
                 // task 5867: module-first, prelude-fallback. A bare
                 // `find_template` here is module-only, so a prelude-typed sub
                 // (`sub tol = DimensionalTolerance(…)`) was recorded

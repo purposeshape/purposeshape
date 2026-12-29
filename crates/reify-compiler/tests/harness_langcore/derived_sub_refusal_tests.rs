@@ -81,6 +81,146 @@ fn an_image_derived_sub_is_refused_as_not_compiled() {
     );
 }
 
+/// Assert that `check` reports one refusal per name in `refused`, in order,
+/// and no other error.
+fn assert_errors_are_refusals_of(check: &FaithfulCheck, refused: &[&str], source: &str) {
+    let errors = check.errors();
+    let are_the_refusals = errors.len() == refused.len()
+        && errors.iter().zip(refused).all(|(error, name)| {
+            error.code == Some(DiagnosticCode::DerivedSubNotCompiled)
+                && error.message.contains(&format!("derived sub `{name}`"))
+        });
+    assert!(
+        are_the_refusals,
+        "expected refusals of {refused:?} for:\n{source}\ngot {errors:#?}"
+    );
+}
+
+/// A derived sub is an instance of its prototype's structure, so a correct
+/// read of one draws no error beside the refusal.
+#[test]
+fn a_read_of_a_derived_sub_draws_no_second_error() {
+    for read in [
+        "constraint unit_b.z > 5mm",
+        "constraint self.unit_b.z > 5mm",
+        "let height : Length = unit_b.z",
+        "let both = union(unit_a.body, unit_b.body)",
+        "sub unit_c = Unit(z: unit_b.z)",
+    ] {
+        let source = pair(&format!(
+            "sub unit_b = mirror of unit_a across plane_yz {{ }}\n    {read}"
+        ));
+        assert_errors_are_refusals_of(&check(&source), &["unit_b"], &source);
+    }
+
+    let source = pair(
+        "sub unit_c = mirror of unit_b across plane_yz { }
+    sub unit_b = mirror of unit_a across plane_yz { }
+    let two = union(unit_b.body, unit_c.body)",
+    );
+    assert_errors_are_refusals_of(&check(&source), &["unit_c", "unit_b"], &source);
+}
+
+/// A read of a member the prototype's structure does not declare is still an
+/// error of its own.
+#[test]
+fn a_derived_sub_has_only_its_prototypes_members() {
+    let check = check(&pair(
+        "sub unit_b = mirror of unit_a across plane_yz { }
+    constraint unit_b.depth > 5mm",
+    ));
+    let messages: Vec<&str> = check.errors().iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 2, "{messages:#?}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("'depth'") && m.contains("Unit")),
+        "{messages:#?}"
+    );
+}
+
+/// A derived sub whose prototype names no one instance has no known members, so
+/// a read of it adds nothing to the refusal.
+#[test]
+fn a_read_of_a_derived_sub_of_no_single_prototype_draws_no_second_error() {
+    for (prototype, others) in [
+        ("missing", ""),
+        ("unit_b", ""),
+        (
+            "units",
+            "sub units : List<Unit>\n    constraint units.count == 2",
+        ),
+    ] {
+        let source = pair(&format!(
+            "{others}\n    sub unit_b = mirror of {prototype} across plane_yz {{ }}
+    constraint unit_b.z > 5mm"
+        ));
+        assert_errors_are_refusals_of(&check(&source), &["unit_b"], &source);
+    }
+}
+
+/// A connect or chain endpoint on a derived sub finds its prototype's ports.
+#[test]
+fn a_port_of_a_derived_sub_can_be_connected() {
+    for statement in ["connect left.shaft -> hub.bore", "chain left -> hub"] {
+        let source = format!(
+            "import std.ports.mechanical
+structure Motor {{ port shaft : out MechanicalPort {{}} }}
+structure Hub {{ port bore : in MechanicalPort {{}} }}
+structure Drive {{
+    sub right = Motor()
+    sub left = mirror of right across plane_yz {{ }}
+    sub hub = Hub()
+    {statement}
+}}
+"
+        );
+        assert_errors_are_refusals_of(&check(&source), &["left"], &source);
+    }
+}
+
+/// A trait's derived sub is refused once, and no conformer is asked for a sub
+/// of the empty structure name it parses with.
+#[test]
+fn a_derived_sub_in_a_trait_is_not_required_of_its_conformers() {
+    let source = "structure Unit { param z : Length = 80mm }
+trait Paired {
+    sub unit_a : Unit
+    sub unit_b = mirror of unit_a across plane_yz { }
+}
+structure Declares : Paired {
+    sub unit_a = Unit()
+    sub unit_b = Unit()
+}
+structure Omits : Paired { sub unit_a = Unit() }
+";
+    assert_errors_are_refusals_of(&check(source), &["unit_b"], source);
+}
+
+/// A derived sub meets a trait's requirement of its prototype's structure, and
+/// of no other.
+#[test]
+fn a_derived_sub_satisfies_a_requirement_of_its_prototypes_structure() {
+    let conformer = |required: &str| {
+        format!(
+            "structure Unit {{ param z : Length = 80mm }}
+structure Other {{ }}
+trait Paired {{ sub unit_b : {required} }}
+structure Pair : Paired {{
+    sub unit_a = Unit()
+    sub unit_b = mirror of unit_a across plane_yz {{ }}
+}}
+"
+        )
+    };
+    let source = conformer("Unit");
+    assert_errors_are_refusals_of(&check(&source), &["unit_b"], &source);
+
+    let check = check(&conformer("Other"));
+    let missing = errors_with_code(&check, DiagnosticCode::MissingRequiredSubComponent);
+    assert_eq!(missing.len(), 1, "{:#?}", check.diagnostics);
+}
+
 /// The refusal reaches a guarded branch. `sub declarations in guarded blocks
 /// are not yet supported` is a separate error about the same sub.
 #[test]

@@ -7,6 +7,7 @@ use reify_core::{
 use reify_ir::CompiledExpr;
 
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
+use crate::derived_sub::instantiated_sub;
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
@@ -1270,9 +1271,13 @@ pub(super) fn check_phase_check_members_against_requirements(
             RequirementKind::Param(expected) => (AvailableDefaultKind::Param, expected),
             RequirementKind::Let(expected) => (AvailableDefaultKind::Let, expected),
             RequirementKind::Sub(structure_name) => {
+                // A derived sub of no known structure counts: its refusal is the
+                // one error about it.
                 let has_sub = structure.members.iter().any(|m| {
                     if let reify_ast::MemberDecl::Sub(s) = m {
-                        s.name == req.name && s.structure_name == *structure_name
+                        s.name == req.name
+                            && instantiated_sub(s, structure.members)
+                                .is_none_or(|s| s.structure_name == *structure_name)
                     } else {
                         false
                     }
