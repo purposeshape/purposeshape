@@ -1200,6 +1200,36 @@ fn the_second_of_two_arguments_feeds_nothing() {
     );
 }
 
+/// Nor does the second of two written by path in one braces body.
+#[test]
+fn the_second_of_two_arguments_by_path_feeds_nothing() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Mid {{ sub leaf : Leaf }}\n\
+         structure def Top {{ param x : Length = auto   sub m : Mid {{ leaf.t = 8mm   leaf.t = \
+         self.x }} }}\n"
+    ));
+    assert_eq!(
+        reach(affects(&output, "Top"), &member("x")),
+        &Reach::default()
+    );
+}
+
+/// Two paths that end at a parameter of one name through different subs are
+/// for two targets, so neither replaces the other: what each reads counts.
+#[test]
+fn two_paths_through_different_subs_both_feed() {
+    let output = accepted(&format!(
+        "{LEAVES}structure def Pair {{ sub a : Leaf   sub b : Leaf }}\n\
+         structure def Top {{ param x : Length = auto   param y : Length = auto   sub m : Pair {{ \
+         a.t = self.x   b.t = self.y }} }}\n"
+    ));
+    let top = affects(&output, "Top");
+    for (source, through) in [("x", "a"), ("y", "b")] {
+        let at_m = inputs_at(reach(top, &member(source)), &[step("m")]);
+        assert_eq!(at_m.handed, [handed(&[through], "t")], "{source}");
+    }
+}
+
 /// An objective's terms are split once, on the plain form, so every record
 /// of a table lists the same terms, whose units a search builds by their
 /// position: `self.leaf.t` is no constant factor of the plain form, so the

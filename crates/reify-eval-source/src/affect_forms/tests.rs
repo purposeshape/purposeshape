@@ -71,7 +71,7 @@ fn given<'w>(below: &'w WrittenBelow<'_>) -> Vec<&'w str> {
 /// What the instance `below` is handed.
 fn handed_on(forms: &Forms<'_>, below: &WrittenBelow<'_>) -> HandedIn {
     let target = below.target.expect("the program defines what is written");
-    forms.sets_of(target.definition)[target.at].clone()
+    forms.handed_in(target).clone()
 }
 
 #[test]
