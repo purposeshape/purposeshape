@@ -26,6 +26,9 @@ use crate::types::{CompiledFieldSource, CompiledModule, CompiledPurpose};
 /// suite to match, and it shares nothing with the passes above; re-exported
 /// here so every phase `lib.rs` calls is spelled the same way.
 mod inert_objective;
+/// The unread joint-stiffness warning, re-exported beside
+/// `phase_inert_objective_check` for the same reason.
+mod joint_compliance;
 /// The one-sided strict-auto refusal, static arm (task #6692), re-exported
 /// beside `phase_inert_objective_check` for the same reason.
 mod one_sided_auto;
@@ -34,6 +37,7 @@ mod one_sided_auto;
 mod template_graph;
 
 pub(crate) use inert_objective::phase_inert_objective_check;
+pub(crate) use joint_compliance::phase_joint_compliance_check;
 pub(crate) use one_sided_auto::phase_one_sided_auto_check;
 
 /// Phase-12 post-compilation: detect recursive sub-component cycles via

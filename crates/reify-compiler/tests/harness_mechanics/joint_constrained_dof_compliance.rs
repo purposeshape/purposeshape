@@ -13,8 +13,11 @@
 
 use std::collections::BTreeMap;
 
-use reify_compiler::{CompiledModule, ValueCellDecl, ValueCellKind, stdlib_loader};
-use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity, Type};
+use reify_compiler::{
+    CompiledModule, ValueCellDecl, ValueCellKind, compile_with_prelude, parse_with_stdlib,
+    stdlib_loader,
+};
+use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, ModulePath, Severity, Type};
 use reify_ir::CompiledExprKind;
 use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib};
 
@@ -511,4 +514,29 @@ structure def Right : Guided {{ }}
 "
     ));
     assert_warns_once(&module, "Prismatic.radial_stiffness");
+}
+
+/// A setting in a library structure's default is written in the library, so
+/// constructing that structure in another module reports nothing there.
+#[test]
+fn a_setting_in_an_imported_default_is_only_its_own_modules_to_report() {
+    let compile_at = |name: &str, source: &str, prelude: &[CompiledModule]| {
+        let parsed = parse_with_stdlib(source, ModulePath::single(name));
+        assert!(parsed.errors.is_empty(), "{name}: {:?}", parsed.errors);
+        compile_with_prelude(&parsed, prelude)
+    };
+    let stdlib = stdlib_loader::load_stdlib();
+    let library = compile_at(
+        "library",
+        &format!("pub structure def Slide {{ param j : Prismatic = {RADIAL_PRISMATIC} }}\n"),
+        stdlib,
+    );
+    assert_warns_once(&library, "Prismatic.radial_stiffness");
+
+    let prelude: Vec<CompiledModule> = stdlib.iter().cloned().chain([library]).collect();
+    let user = compile_at("user", "structure def Rig { let s = Slide() }\n", &prelude);
+    let errors = collect_errors(&user.diagnostics);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let warnings = unread_warnings(&user);
+    assert!(warnings.is_empty(), "{warnings:#?}");
 }

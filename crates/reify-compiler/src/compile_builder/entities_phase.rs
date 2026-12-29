@@ -1555,57 +1555,9 @@ pub(crate) fn phase_fn_arg_conformance(
         );
     }
 
-    // Walk function bodies: param defaults, let-bindings, result expr.
-    for f in &ctx.functions {
-        for default in f.param_defaults.iter().flatten() {
-            walk(default, SourceSpan::empty(0), &mut new_diagnostics);
-        }
-        for (_, expr) in &f.body.let_bindings {
-            walk(expr, SourceSpan::empty(0), &mut new_diagnostics);
-        }
-        walk(
-            &f.body.result_expr,
-            SourceSpan::empty(0),
-            &mut new_diagnostics,
-        );
-    }
-
-    // Walk associated-function bodies on every LOCAL template (step-14).
-    //
-    // The step-2 wildcard relaxation is GLOBAL and also reaches assoc-fn bodies
-    // (compiled via compile_assoc_function -> compile_expr ->
-    // resolve_function_overload), so a non-conforming `couple(self)` inside an
-    // assoc fn now resolves to a `UserFunctionCall` instead of the previous
-    // `no matching overload` hard error. `assoc_fns` live on `TopologyTemplate`
-    // yet are NOT enumerated by `for_each_template_root_expr` and are NOT in
-    // `ctx.functions`, so without this loop that hard error would be silently
-    // lost (a soundness regression shipping in this same diff).
-    //
-    // Mirrors the free-function loop above exactly — assoc fns ARE
-    // `CompiledFunction`s. Only `ctx.templates` (local) assoc fns are walked, not
-    // prelude templates' assoc fns: those were checked when the prelude compiled,
-    // consistent with walking `ctx.functions` (local) rather than prelude fns.
-    //
-    // No double-count: assoc fns are disjoint from `value_cells`, the template
-    // root fields enumerated by `for_each_template_root_expr`, and `ctx.functions`
-    // (module/free fns); each expr tree is visited exactly once. `SourceSpan::empty(0)`
-    // because assoc-fn bodies carry no per-expr spans (same gap as free-fn bodies).
-    for template in &ctx.templates {
-        for af in &template.assoc_fns {
-            let f = &af.function;
-            for default in f.param_defaults.iter().flatten() {
-                walk(default, SourceSpan::empty(0), &mut new_diagnostics);
-            }
-            for (_, expr) in &f.body.let_bindings {
-                walk(expr, SourceSpan::empty(0), &mut new_diagnostics);
-            }
-            walk(
-                &f.body.result_expr,
-                SourceSpan::empty(0),
-                &mut new_diagnostics,
-            );
-        }
-    }
+    for_each_local_fn_root_expr(&ctx.templates, &ctx.functions, &mut |expr| {
+        walk(expr, SourceSpan::empty(0), &mut new_diagnostics);
+    });
 
     ctx.diagnostics.extend(new_diagnostics);
 }
@@ -1846,9 +1798,8 @@ fn check_expr_struct_ctor_args(
 ///
 /// ## Walked separately (not by this enumerator)
 ///
-/// Associated-function bodies (`template.assoc_fns[*].function`) are walked
-/// directly by [`phase_fn_arg_conformance`], mirroring its `ctx.functions`
-/// free-function loop — NOT by this template-root enumerator. They are excluded
+/// Associated-function bodies (`template.assoc_fns[*].function`) are enumerated
+/// by [`for_each_local_fn_root_expr`], beside the free functions', and excluded
 /// here so each expr tree is visited exactly once.
 ///
 /// ## Residual (not walked at all)
@@ -1857,7 +1808,7 @@ fn check_expr_struct_ctor_args(
 /// `port_mappings` (no inline `CompiledExpr`), and `compiled_purposes` are
 /// compiled after this pass (lib.rs:382). See `phase_fn_arg_conformance`
 /// doc-comment and task-4081 design decision §6/§7.
-fn for_each_template_root_expr(
+pub(crate) fn for_each_template_root_expr(
     template: &TopologyTemplate,
     f: &mut impl FnMut(&CompiledExpr, SourceSpan),
 ) {
@@ -1970,6 +1921,35 @@ fn for_each_template_root_expr(
                 }
             }
         }
+    }
+}
+
+/// Call `f` on every root expression of a module's function bodies: each param
+/// default, `let` binding and result expression of `functions`, the module's
+/// free fns, then of the associated fns of `templates`, its own templates.
+///
+/// `assoc_fns` live on the template but are neither enumerated by
+/// [`for_each_template_root_expr`] nor, before
+/// `phase_register_instance_assoc_fns`, in the module function table, so each
+/// expression tree is visited exactly once. A prelude template's assoc fns were
+/// checked when the prelude compiled. Function bodies carry no per-expression
+/// spans, so `f` gets none.
+pub(crate) fn for_each_local_fn_root_expr<'a>(
+    templates: impl IntoIterator<Item = &'a TopologyTemplate>,
+    functions: &'a [CompiledFunction],
+    f: &mut impl FnMut(&'a CompiledExpr),
+) {
+    let assoc_fns = templates
+        .into_iter()
+        .flat_map(|template| template.assoc_fns.iter().map(|af| &af.function));
+    for function in functions.iter().chain(assoc_fns) {
+        for default in function.param_defaults.iter().flatten() {
+            f(default);
+        }
+        for (_, expr) in &function.body.let_bindings {
+            f(expr);
+        }
+        f(&function.body.result_expr);
     }
 }
 

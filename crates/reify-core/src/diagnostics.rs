@@ -526,6 +526,8 @@ pub enum DiagnosticCode {
     MechanismModalNModesTruncated,
     /// Error: a declared option is not honored by the trampoline it reaches.
     ParamNotHonored,
+    /// Warning: a joint's constrained-DOF stiffness is set, but nothing reads it yet.
+    JointComplianceNotHonored,
     /// Warning: a declared option has no effect on the trampoline it reaches.
     ParamNotApplicable,
     /// Warning: a shifted modal solve skipped modes nearer zero than its window.

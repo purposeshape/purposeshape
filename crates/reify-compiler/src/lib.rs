@@ -708,6 +708,11 @@ fn compile_module_body(
         &rejected_param_defaults,
     );
 
+    // Runs here because it needs every sub the auto resolution and connect
+    // passes add, and ctx.functions before phase_register_instance_assoc_fns
+    // copies the assoc fns into it.
+    compile_builder::post_passes::phase_joint_compliance_check(&mut compile_ctx, prelude_refs);
+
     // Compile-time existence check: every sub's structure must resolve among
     // the templates this module can see (local, user imports' pub, stdlib).
     // Runs after all entity/auto/bound phases so templates are fully
