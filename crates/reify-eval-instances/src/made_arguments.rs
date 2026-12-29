@@ -109,15 +109,42 @@ impl Hash for MadeArgument {
 mod tests {
     use reify_ir::Value;
 
-    use super::{MadeArgument, MadeArguments, MadeUndefined};
+    use reify_core::PathName;
+    use reify_eval_source::HandedPath;
+
+    use super::{MadeArgument, MadeArguments, MadeUndefined, ValuesByPath};
     use crate::cause::{Cause, Class};
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
 
     fn argument(value: Value, undefined: Option<MadeUndefined>) -> MadeArgument {
         MadeArgument {
-            parameter: reify_core::PathName::new("t").expect("an identifier"),
+            parameter: name("t"),
             value,
             undefined,
         }
+    }
+
+    /// The path of the names of `text`, which `.` joins.
+    fn path(text: &str) -> HandedPath {
+        let mut names: Vec<PathName> = text.split('.').map(name).collect();
+        let parameter = names.pop().expect("a text has a name");
+        HandedPath::new(names, parameter).expect("a path passes through a sub")
+    }
+
+    /// Each `(path, value)` given by path.
+    fn by_path(given: &[(&str, i64)]) -> ValuesByPath {
+        ValuesByPath::of(given.iter().map(|(text, value)| {
+            let path = path(text);
+            let argument = MadeArgument {
+                parameter: path.parameter().clone(),
+                value: Value::Int(*value),
+                undefined: None,
+            };
+            (path, argument)
+        }))
     }
 
     #[test]
@@ -173,5 +200,90 @@ mod tests {
             of(MadeUndefined::Of(Class::Other)).content(),
             of(MadeUndefined::Of(Class::Partial)).content()
         );
+    }
+
+    #[test]
+    fn a_sub_is_given_what_is_left_of_each_value_whose_next_hop_it_is() {
+        let given = by_path(&[
+            ("mid.leaf.t", 1),
+            ("leaf.t", 2),
+            ("other.w", 3),
+            ("mid.b.u", 4),
+        ]);
+        assert_eq!(
+            given.through(&name("mid")),
+            by_path(&[("leaf.t", 1), ("b.u", 4)]),
+            "in the order given"
+        );
+        let leaf = given.through(&name("leaf"));
+        assert_eq!(
+            leaf.for_target(&[], &name("t")).map(|given| &given.value),
+            Some(&Value::Int(2)),
+            "`leaf`'s own parameter"
+        );
+        assert_eq!(leaf.paths(), []);
+        assert_eq!(given.through(&name("absent")), ValuesByPath::default());
+    }
+
+    #[test]
+    fn a_value_is_found_by_the_subs_left_and_its_parameter() {
+        let given = by_path(&[("mid.leaf.t", 1), ("leaf.t", 2)]);
+        let found = |below: &[&str], parameter: &str| {
+            let below: Vec<PathName> = below.iter().map(|hop| name(hop)).collect();
+            given
+                .for_target(&below, &name(parameter))
+                .map(|given| given.value.clone())
+        };
+        assert_eq!(found(&["mid", "leaf"], "t"), Some(Value::Int(1)));
+        assert_eq!(found(&["leaf"], "t"), Some(Value::Int(2)));
+        assert_eq!(found(&["leaf"], "w"), None);
+        assert_eq!(found(&["mid"], "t"), None);
+        assert_eq!(found(&[], "t"), None);
+    }
+
+    #[test]
+    fn a_value_is_handed_on_by_a_path_or_given_to_an_own_parameter() {
+        let given = by_path(&[("mid.leaf.t", 1), ("mid.w", 2)]);
+        assert_eq!(given.paths(), [path("mid.leaf.t"), path("mid.w")]);
+        assert_eq!(given.own_parameters().count(), 0);
+        let mid = given.through(&name("mid"));
+        assert_eq!(mid.paths(), [path("leaf.t")]);
+        assert_eq!(mid.own_parameters().collect::<Vec<_>>(), [&name("w")]);
+    }
+
+    #[test]
+    fn a_value_by_path_is_part_of_the_content_and_no_argument_by_name() {
+        let made = |given: &[(&str, i64)]| {
+            MadeArguments::new(vec![argument(Value::Int(3), None)]).with_by_path(by_path(given))
+        };
+        let one = made(&[("leaf.t", 5)]);
+        assert_eq!(one.content(), made(&[("leaf.t", 5)]).content());
+        for other in [&[][..], &[("leaf.t", 4)], &[("other.t", 5)]] {
+            assert_ne!(one.content(), made(other).content(), "{other:?}");
+        }
+        assert_eq!(one.parameters().collect::<Vec<_>>(), [&name("t")]);
+        assert_eq!(
+            one.for_parameter(&name("t")).map(|given| &given.value),
+            Some(&Value::Int(3)),
+            "the argument by name"
+        );
+    }
+
+    #[test]
+    fn a_value_by_path_with_no_value_counts_in_the_class_of_the_undefined_ones() {
+        let given = |undefined: MadeUndefined| {
+            let argument = argument(Value::Undef, Some(undefined));
+            ValuesByPath::of([(path("leaf.t"), argument)])
+        };
+        let made = |own: MadeUndefined, handed: MadeUndefined| {
+            MadeArguments::new(vec![argument(Value::Undef, Some(own))]).with_by_path(given(handed))
+        };
+        let partial = MadeUndefined::Of(Class::Partial);
+        let other = MadeUndefined::Of(Class::Other);
+        assert_eq!(
+            made(partial, partial).undefined_class(),
+            Some(Class::Partial)
+        );
+        assert_eq!(made(partial, other).undefined_class(), Some(Class::Other));
     }
 }
