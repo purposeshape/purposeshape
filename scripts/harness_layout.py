@@ -75,11 +75,13 @@ CAP_CODE_LINES = 12000
 WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 # The files whose code decides a check-dep-info verdict: a harness program left
-# out of a build is not checked again, so a change to either must rebuild it
+# out of a build is not checked again, so a change to any must rebuild it
 # (task 12928; scripts/describe-test-programs.py lists them among its inputs).
-DEP_INFO_CHECK_INPUTS = tuple(
-    sorted(Path(file).resolve().relative_to(DEFAULT_ROOT).as_posix() for file in (__file__, rust_lexed_source.__file__))
-)
+# The lexer lib is one: its view of a .rs file is what the code-line cap counts.
+DEP_INFO_CHECK_INPUTS = tuple(sorted(
+    Path(file).resolve().relative_to(DEFAULT_ROOT).as_posix()
+    for file in (__file__, rust_lexed_source.__file__, rust_lexed_source.LEXER_LIB)
+))
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
 NEXTEST_CONFIG = ".config/nextest.toml"

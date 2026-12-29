@@ -51,6 +51,7 @@ BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-test-programs.py"
 DESCRIBE_SCRIPT = REPO_ROOT / "scripts" / "describe-test-programs.py"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import harness_layout  # noqa: E402
+import rust_lexed_source  # noqa: E402
 
 # The fixture sits outside the repo, where rustup would pick each host's floating default. Cargo's
 # target layout and records are its version's own (1.98 builds test binaries in deps/, 1.100 does
@@ -541,6 +542,8 @@ class TestDescribeDocuments(FixtureWorkspace):
         flat = entries(opened)["alpha::only_alpha@debug"]
         self.assertIn("alpha/tests/harness_topic/part.rs", harness["inputs"])
         self.assertTrue(set(harness_layout.DEP_INFO_CHECK_INPUTS) <= set(harness["inputs"]))
+        lexer = rust_lexed_source.LEXER_LIB.relative_to(REPO_ROOT).as_posix()
+        self.assertIn(lexer, harness["inputs"], "the lexer behind the code-line cap decides the verdict too")
         self.assertFalse(set(harness_layout.DEP_INFO_CHECK_INPUTS) & set(flat["inputs"]))
 
     def test_each_pass_reads_the_build_of_a_crate_it_linked(self):
