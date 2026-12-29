@@ -103,3 +103,214 @@ impl<'a> GivenArguments<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::PathName;
+    use reify_eval_source::DefinitionList;
+
+    use super::GivenArguments;
+    use crate::affect::Input;
+    use crate::argument_unknowns;
+    use crate::declarations::{self, CellSource, Given, UnitPlace};
+    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::handed_cells;
+    use crate::made_arguments::MadeArgument;
+    use crate::member_evaluation::{Evaluation, Scope, declared_members};
+    use crate::member_kinds::MemberKinds;
+    use crate::problem::Problem;
+    use crate::step_map;
+    use crate::subject_bindings::SubjectNames;
+    use crate::table_site::TableSite;
+    use crate::test_support::{
+        compiled, handed_path, in_entry, length, opened_with, problem_in, written_by,
+    };
+    use crate::written_arguments::WrittenArguments;
+
+    /// `Mid` writes its leaf's `t`, `MidG` under a guard, and `Out` claims it
+    /// by path; `Given` writes an unguarded line for `Mid`'s leaf.
+    const SOURCE: &str = "structure def Leaf { param t : Length = auto }\n\
+                          structure def Mid { sub leaf : Leaf { t = 2mm } }\n\
+                          structure def MidG { param on : Bool = true  sub leaf : Leaf { t = 2mm \
+                          where self.on } }\n\
+                          structure def Out { sub mid : Mid { leaf.t = auto } }\n\
+                          structure def Given { sub m : Mid { leaf.t = 5mm } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    /// How the member `member` of `definition` is evaluated in an instance
+    /// given `given`.
+    fn evaluated(
+        definitions: &DefinitionList,
+        definition: &str,
+        given: GivenArguments<'_>,
+        member: &str,
+    ) -> Evaluation {
+        let at = in_entry(definition);
+        let table = &definitions
+            .get(&at)
+            .unwrap_or_else(|| panic!("defines {definition}"))
+            .members;
+        let scope = Scope {
+            site: TableSite::Definition(&at),
+            arguments: Some(given),
+        };
+        declared_members(table, &MemberKinds::built(), &scope)
+            .iter()
+            .find(|declared| *declared.name() == name(member))
+            .unwrap_or_else(|| panic!("{definition} declares {member}"))
+            .evaluated_by()
+            .clone()
+    }
+
+    /// The arguments the sub `sub` of an instance of `definition` given
+    /// `given` is declared with.
+    fn declared_with(
+        definitions: &DefinitionList,
+        definition: &str,
+        given: GivenArguments<'_>,
+        sub: &str,
+    ) -> WrittenArguments {
+        let Evaluation::Kind { subs, .. } = evaluated(definitions, definition, given, sub) else {
+            panic!("`{sub}` is a sub");
+        };
+        let [sub] = subs.as_slice() else {
+            panic!("`{sub}` is declared once: {subs:#?}");
+        };
+        sub.arguments.clone()
+    }
+
+    /// The cell of a parameter `t` held as the constant 5 mm.
+    fn five_millimetres() -> CellSource {
+        CellSource::Made(MadeArgument {
+            parameter: name("t"),
+            value: length(5.0),
+            undefined: None,
+        })
+    }
+
+    #[test]
+    fn a_value_given_by_path_is_its_parameter_s_over_what_is_written_further_in() {
+        let definitions = compiled(SOURCE);
+        let given = opened_with(&[("leaf.t", length(5.0))]);
+        let leaf = declared_with(&definitions, "Mid", GivenArguments::Made(&given), "leaf");
+        assert_eq!(
+            evaluated(&definitions, "Leaf", GivenArguments::Written(&leaf), "t"),
+            Evaluation::Cell(five_millimetres()),
+            "over `Mid`'s own `t = 2mm`"
+        );
+    }
+
+    #[test]
+    fn a_value_given_by_path_passes_through_each_sub_over_a_claim_further_in() {
+        let definitions = compiled(SOURCE);
+        let given = opened_with(&[("mid.leaf.t", length(5.0))]);
+        let given = GivenArguments::Made(&given);
+        let out = in_entry("Out");
+        let table = &definitions.get(&out).expect("defines Out").members;
+        assert_eq!(
+            argument_unknowns::of_table(table, TableSite::Definition(&out), Some(given)),
+            vec![],
+            "`Out`'s claim is replaced"
+        );
+        let mid = declared_with(&definitions, "Out", given, "mid");
+        let mid = GivenArguments::Written(&mid);
+        assert_eq!(mid.handed_paths(), [handed_path("leaf.t")]);
+        let leaf = declared_with(&definitions, "Mid", mid, "leaf");
+        assert_eq!(
+            evaluated(&definitions, "Leaf", GivenArguments::Written(&leaf), "t"),
+            Evaluation::Cell(five_millimetres()),
+            "over the claim and `Mid`'s own `t = 2mm`"
+        );
+    }
+
+    /// The holding rule: of several writers, any guarded, none is chosen.
+    #[test]
+    fn over_a_guarded_argument_further_in_a_value_given_by_path_is_not_built() {
+        let definitions = compiled(SOURCE);
+        let given = opened_with(&[("leaf.t", length(5.0))]);
+        let leaf = declared_with(&definitions, "MidG", GivenArguments::Made(&given), "leaf");
+        assert_eq!(
+            evaluated(&definitions, "Leaf", GivenArguments::Written(&leaf), "t"),
+            Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
+        );
+    }
+
+    #[test]
+    fn each_value_handed_on_has_a_cell_of_it() {
+        let definitions = compiled(SOURCE);
+        let given = opened_with(&[("mid.leaf.t", length(5.0))]);
+        let given = GivenArguments::Made(&given);
+        let mid = declared_with(&definitions, "Out", given, "mid");
+        for (given, path) in [
+            (given, "mid.leaf.t"),
+            (GivenArguments::Written(&mid), "leaf.t"),
+        ] {
+            let path = handed_path(path);
+            let cells = handed_cells::declared(Some(given));
+            let step = step_map::handed(&path);
+            let steps: Vec<_> = handed_cells::steps(&cells).collect();
+            assert_eq!(steps, std::slice::from_ref(&step));
+            let place = UnitPlace {
+                at_root: false,
+                step: &step,
+                subjects: SubjectNames::NONE,
+                by_an_instance: true,
+            };
+            assert_eq!(
+                handed_cells::declaration(&cells, &path, &place),
+                Some(declarations::cell(&five_millimetres(), &place)),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_problem_lists_a_value_given_by_path_as_an_input_and_no_unknown() {
+        let definitions = compiled(SOURCE);
+        let inputs = |problem: &Problem| -> Vec<Input> {
+            let inputs = &problem.relation.inputs;
+            inputs.iter().map(|given| given.input.clone()).collect()
+        };
+        let given = opened_with(&[("mid.leaf.t", length(5.0))]);
+        let given = GivenArguments::Made(&given);
+        let out = problem_in(&definitions, "Out", Some(given), None);
+        assert_eq!(out.unknowns, [], "the replaced claim is none");
+        assert_eq!(inputs(&out), [Input::Handed(handed_path("mid.leaf.t"))]);
+
+        let mid = declared_with(&definitions, "Out", given, "mid");
+        let leaf = declared_with(&definitions, "Mid", GivenArguments::Written(&mid), "leaf");
+        let leaf = GivenArguments::Written(&leaf);
+        let leaf = problem_in(&definitions, "Leaf", Some(leaf), None);
+        assert_eq!(leaf.unknowns, [], "`t` is given");
+        assert_eq!(inputs(&leaf), [Input::Parameter(name("t"))]);
+    }
+
+    #[test]
+    fn a_value_given_by_path_is_given_with_the_subs_it_passes_through() {
+        let given = opened_with(&[("mid.leaf.t", length(5.0))]);
+        assert_eq!(
+            GivenArguments::Made(&given).given(|_| false),
+            [Given {
+                parameter: name("t"),
+                argument_guard: None,
+                declared: true,
+                through: vec![name("mid"), name("leaf")],
+            }],
+            "the name a path ends at is one the second output checked"
+        );
+    }
+
+    #[test]
+    fn a_value_given_by_path_is_handed_in_as_an_unguarded_line_is() {
+        let (line, _) = written_by(&compiled(SOURCE), "Given", "m");
+        let value = opened_with(&[("leaf.t", length(5.0))]);
+        assert_eq!(
+            GivenArguments::Made(&value).handed_in(),
+            GivenArguments::Written(&line).handed_in()
+        );
+        assert!(!GivenArguments::Made(&value).handed_in().is_empty());
+    }
+}

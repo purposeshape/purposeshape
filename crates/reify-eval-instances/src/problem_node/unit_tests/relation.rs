@@ -15,9 +15,10 @@ use crate::affect::{
     Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::given_arguments::GivenArguments;
 use crate::part_reach::{PartReach, reach_at};
 use crate::step_map;
-use crate::test_support::{compiled, in_entry, written_problem};
+use crate::test_support::{compiled, in_entry, length, opened_with, problem_in, written_problem};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 /// owner-constraint-reads-child-member-the-unknown-cannot-affect, its sub
@@ -634,4 +635,25 @@ fn a_line_under_a_guard_keeps_the_reach_of_the_argument_further_in() {
     let a = reach_of(&under_guard, "a");
     assert_eq!(a, reach_of(&free, "a"));
     assert!(counted(a).contains(&at(".leaf/constraint[0]")), "{a:#?}");
+}
+
+/// An instance opened from a value reads the record for the paths its value
+/// carries, as the instance handed those paths does: `Mid` made with values
+/// for both paths `Top` hands `m` relates what its replaced arguments read
+/// to nothing (introduced by #13178).
+#[test]
+fn an_instance_made_with_values_by_path_relates_what_they_replace_to_nothing() {
+    let source = |inner: &str| {
+        format!("{REPLACED}structure def Top {{ sub m : Mid {{ leaf.t = 1mm   leaf.s = 1mm }} }}\n")
+            .replace("INNER", inner)
+    };
+    let given = opened_with(&[("leaf.t", length(1.0)), ("leaf.s", length(1.0))]);
+    let related = |inner: &str| {
+        let given = GivenArguments::Made(&given);
+        problem_in(&compiled(&source(inner)), "Mid", Some(given), None).relation
+    };
+    let written = related(T_AND_S);
+    assert_eq!(written, related(""));
+    let of_the_sub = answered_relation(&source(T_AND_S), &["Top"], "Top.m/problem");
+    assert_eq!(written, of_the_sub, "the sub the value would be read from");
 }

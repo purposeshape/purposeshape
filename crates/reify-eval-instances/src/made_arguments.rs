@@ -217,13 +217,12 @@ impl Hash for MadeArgument {
 
 #[cfg(test)]
 mod tests {
-    use reify_ir::Value;
-
     use reify_core::PathName;
-    use reify_eval_source::HandedPath;
+    use reify_ir::Value;
 
     use super::{MadeArgument, MadeArguments, MadeUndefined, ValuesByPath};
     use crate::cause::{Cause, Class};
+    use crate::test_support::{handed_path, values_by_path};
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
@@ -237,24 +236,13 @@ mod tests {
         }
     }
 
-    /// The path of the names of `text`, which `.` joins.
-    fn path(text: &str) -> HandedPath {
-        let mut names: Vec<PathName> = text.split('.').map(name).collect();
-        let parameter = names.pop().expect("a text has a name");
-        HandedPath::new(names, parameter).expect("a path passes through a sub")
-    }
-
     /// Each `(path, value)` given by path.
     fn by_path(given: &[(&str, i64)]) -> ValuesByPath {
-        ValuesByPath::of(given.iter().map(|(text, value)| {
-            let path = path(text);
-            let argument = MadeArgument {
-                parameter: path.parameter().clone(),
-                value: Value::Int(*value),
-                undefined: None,
-            };
-            (path, argument)
-        }))
+        let given: Vec<_> = given
+            .iter()
+            .map(|(path, value)| (*path, Value::Int(*value)))
+            .collect();
+        values_by_path(&given)
     }
 
     #[test]
@@ -354,10 +342,13 @@ mod tests {
     #[test]
     fn a_value_is_handed_on_by_a_path_or_given_to_an_own_parameter() {
         let given = by_path(&[("mid.leaf.t", 1), ("mid.w", 2)]);
-        assert_eq!(given.paths(), [path("mid.leaf.t"), path("mid.w")]);
+        assert_eq!(
+            given.paths(),
+            [handed_path("mid.leaf.t"), handed_path("mid.w")]
+        );
         assert_eq!(given.own_parameters().count(), 0);
         let mid = given.through(&name("mid"));
-        assert_eq!(mid.paths(), [path("leaf.t")]);
+        assert_eq!(mid.paths(), [handed_path("leaf.t")]);
         assert_eq!(mid.own_parameters().collect::<Vec<_>>(), [&name("w")]);
     }
 
@@ -383,7 +374,7 @@ mod tests {
     fn a_value_by_path_with_no_value_counts_in_the_class_of_the_undefined_ones() {
         let given = |undefined: MadeUndefined| {
             let argument = argument(Value::Undef, Some(undefined));
-            ValuesByPath::of([(path("leaf.t"), argument)])
+            ValuesByPath::of([(handed_path("leaf.t"), argument)])
         };
         let made = |own: MadeUndefined, handed: MadeUndefined| {
             MadeArguments::new(vec![argument(Value::Undef, Some(own))]).with_by_path(given(handed))

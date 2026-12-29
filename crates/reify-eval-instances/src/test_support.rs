@@ -7,11 +7,15 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{DefinitionName, DimensionVector, PathName};
 use reify_eval_core::{Kind, Step};
-use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
+use reify_eval_source::{
+    Argument, DefinitionList, HandedPath, Member, MemberKind, Unit, compile_entry,
+};
+use reify_ir::Value;
 
 use crate::given_arguments::GivenArguments;
+use crate::made_arguments::{MadeArgument, MadeArguments, ValuesByPath};
 use crate::member_kinds::MemberKinds;
 use crate::problem::Problem;
 use crate::problem_node::problem_of;
@@ -102,6 +106,44 @@ pub(crate) fn written_by(
         ),
         braces,
     )
+}
+
+/// The path of the names of `text`, which `.` joins, the parameter's last.
+pub(crate) fn handed_path(text: &str) -> HandedPath {
+    let mut names: Vec<PathName> = text
+        .split('.')
+        .map(|name| PathName::new(name).expect("an identifier"))
+        .collect();
+    let parameter = names.pop().expect("a text has a name");
+    HandedPath::new(names, parameter).expect("a handed path passes through a sub")
+}
+
+/// Each `(path, value)` of `given`, as an instance opened from a structure
+/// value is given it.
+pub(crate) fn values_by_path(given: &[(&str, Value)]) -> ValuesByPath {
+    ValuesByPath::of(given.iter().map(|(text, value)| {
+        let path = handed_path(text);
+        let argument = MadeArgument {
+            parameter: path.parameter().clone(),
+            value: value.clone(),
+            undefined: None,
+        };
+        (path, argument)
+    }))
+}
+
+/// The arguments of an instance opened from a structure value that carries
+/// each `(path, value)` of `given` and no field.
+pub(crate) fn opened_with(given: &[(&str, Value)]) -> MadeArguments {
+    MadeArguments::new(Vec::new()).with_by_path(values_by_path(given))
+}
+
+/// A length of `millimetres`.
+pub(crate) fn length(millimetres: f64) -> Value {
+    Value::Scalar {
+        si_value: millimetres / 1000.0,
+        dimension: DimensionVector::LENGTH,
+    }
 }
 
 /// The problem of an instance of the entry definition `definition` of
