@@ -14,8 +14,8 @@
 //! with a lookup (`is_demanded`, `awaits_work_on`); and at what rank each
 //! is waited on (`ranks`), the highest priority of a root that reaches it
 //! (`rank`), where the entries walks work on are roots too (`set_turns`).
-//! Each change that can end a node's demand hands back the nodes
-//! it loosened (`Loosened`).
+//! Each change that can end a node's demand hands back the nodes it
+//! loosened (`Loosened`).
 
 mod demanded;
 mod ranks;
@@ -188,8 +188,9 @@ impl Waits {
             .iter()
             .map(|(key, priority)| (*key, priority.unwrap_or_default()));
         self.ranks.set(&self.awaits, Mark::Wanted, ranked);
-        let (wanted, unwanted): (Vec<_>, Vec<_>) =
-            wanted.into_iter().partition(|(_, priority)| priority.is_some());
+        let (wanted, unwanted): (Vec<_>, Vec<_>) = wanted
+            .into_iter()
+            .partition(|(_, priority)| priority.is_some());
         let marked = self.demanded.marked(Mark::Wanted);
         let newly: Vec<_> = nodes(wanted).filter(|key| !marked.contains(key)).collect();
         self.demanded.mark(&self.awaits, Mark::Wanted, newly);
@@ -203,8 +204,7 @@ impl Waits {
         let keys: BTreeSet<NodeKey> = keys.into_iter().collect();
         let ranked = keys.iter().map(|key| (*key, self.rank(*key))).collect();
         self.ranks.replace(&self.awaits, Mark::Restarted, ranked);
-        self.demanded
-            .set_marks(&self.awaits, Mark::Restarted, keys)
+        self.demanded.set_marks(&self.awaits, Mark::Restarted, keys)
     }
 
     /// Notes that each of `keys` counts no longer as started again by

@@ -69,7 +69,9 @@ fn volume(answer: Answer<Erased>) -> i64 {
 /// Checks that `request` was told the volume of each root in `volumes`,
 /// once, and nothing else.
 fn assert_told(events: &[Event], request: &Request, volumes: &[(&str, i64)]) {
-    let at_paths = volumes.iter().map(|(name, volume)| (toy::at(name), *volume));
+    let at_paths = volumes
+        .iter()
+        .map(|(name, volume)| (toy::at(name), *volume));
     assert_told_at(events, request, at_paths.collect());
 }
 
@@ -274,9 +276,13 @@ fn started_since(before: &Runs) -> Vec<KindId> {
 /// priority and its section is held, while the confirmation's turn has come
 /// to e, which reads x and which no demanded path waits on yet: so e's work
 /// and lx's body are both made ready by x's answer.
+///
+/// `keeper` comes before `core`, so that where an assertion fails it is
+/// dropped first and opens the gate: the core, as it is dropped, waits for
+/// the kernel's thread, which the gate holds (`toy::gated`).
 struct WaitingOnX {
-    core: Core,
     keeper: GateKeeper,
+    core: Core,
     edited: Snapshot,
     /// w on the first snapshot.
     _kept: Request,
@@ -297,8 +303,8 @@ fn waiting_on_x(watch: &Watch, priority_of_w: Priority) -> WaitingOnX {
     core.take_events();
     assert_eq!(core.turn(), Turn::SectionsRunning(1), "x's section is held");
     WaitingOnX {
-        core,
         keeper,
+        core,
         edited,
         _kept: kept,
         w,

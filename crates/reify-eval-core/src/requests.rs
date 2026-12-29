@@ -219,13 +219,7 @@ impl Requests {
     /// it at; where no request did, `key` becomes a root of demand in
     /// `waits`. `inherited` says whether `key` is an inherited entry not yet
     /// confirmed.
-    pub fn want(
-        &mut self,
-        request: RequestId,
-        key: NodeKey,
-        inherited: bool,
-        waits: &mut Waits,
-    ) {
+    pub fn want(&mut self, request: RequestId, key: NodeKey, inherited: bool, waits: &mut Waits) {
         let Some(demanded) = self.demands.get(&request) else {
             return;
         };
@@ -454,8 +448,7 @@ impl Want {
     /// The snapshot of `key`, the node wanted, and the priority, where the
     /// want waits for an inherited answer at one above the lowest.
     fn raising(self, key: NodeKey) -> Option<(SnapshotId, Priority)> {
-        (self.priority.is_raised())
-            .then_some((key.state.snapshot, self.priority))
+        (self.inherited && self.priority.is_raised()).then_some((key.state.snapshot, self.priority))
     }
 }
 
