@@ -268,8 +268,10 @@ impl SolverProgressSink for TauriSolverProgressEmitter {
     }
 }
 
-/// The file watcher's event handler: a change queues a reload of the file and
-/// hands the editor the new content; a removal tells the editor.
+/// The file watcher's event handler. A change to one of the open design's files,
+/// its entry or an import, queues the reload that file calls for and hands the
+/// editor the new content under the path its tabs are keyed by, the canonical
+/// one; a removal tells the editor.
 fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Send + 'static {
     let handle = app_handle.clone();
 
@@ -285,6 +287,7 @@ fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Sen
                     drop(evals.submit(reify_gui::commands::disk_reload_edit(
                         Arc::clone(&state.engine),
                         changed_path.clone(),
+                        follow_design(&handle),
                     )));
 
                     // Sent even for this process's own write coming back, which
@@ -322,6 +325,14 @@ fn watch_file(app: &tauri::AppHandle, state: &AppState, files: &WatchedFiles) {
     {
         eprintln!("Warning: failed to watch the design's files: {}", e);
     }
+}
+
+/// [`watch_file`] as the `follow` of a request that opens or reloads a design.
+/// The request calls it inside its own job, so a `close_document` queued behind
+/// it stops the watch afterwards.
+fn follow_design(app: &tauri::AppHandle) -> impl Fn(&WatchedFiles) + Send + Sync + 'static {
+    let app = app.clone();
+    move |files| watch_file(&app, &app.state::<AppState>(), files)
 }
 
 // --- Tauri command wrappers ---
@@ -431,6 +442,7 @@ async fn sync_demand(
 
 #[tauri::command]
 async fn update_source(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     evals: tauri::State<'_, Arc<EvalQueue>>,
     path: String,
@@ -440,7 +452,11 @@ async fn update_source(
     let engine = Arc::clone(&state.engine);
     evals
         .submit(reify_gui::commands::editor_source_edit(
-            engine, path, content, order,
+            engine,
+            path,
+            content,
+            order,
+            follow_design(&app),
         ))
         .await
 }
@@ -511,10 +527,7 @@ async fn open_file_engine(
     path: String,
 ) -> Result<PublishedState, String> {
     let engine = Arc::clone(&state.engine);
-    // The watcher follows the opened file inside the queued job, so a
-    // close_document queued behind this open stops it afterwards.
-    let follow = move |files: &WatchedFiles| watch_file(&app, &app.state::<AppState>(), files);
-    let open = reify_gui::commands::open_file_evaluation(engine, path, follow);
+    let open = reify_gui::commands::open_file_evaluation(engine, path, follow_design(&app));
     evals.submit(open).await
 }
 
@@ -1113,17 +1126,13 @@ fn main() {
                 Arc::clone(&engine_arc),
                 initial_file_load_failure_slot,
                 &launch_file,
+                follow_design(app.handle()),
             ) {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     match load.await {
                         Ok(_) => {
                             let state: tauri::State<'_, AppState> = handle.state();
-                            let files = WatchedFiles {
-                                entry: file.clone(),
-                                imports: Vec::new(),
-                            };
-                            watch_file(&handle, &state, &files);
                             // A launch argument (a double-clicked .ri included)
                             // is an open like any other, so it joins Recent.
                             if let Err(e) = record_recent_now(&handle, &file.to_string_lossy()) {
