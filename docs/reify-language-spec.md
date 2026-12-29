@@ -2192,7 +2192,7 @@ structure def Assembly {
 
 In the call form, `sub p = Plate(t: t / 2)`, an argument is the caller's expression, as in every constructor call, so it reads the declaring definition's `t`. In the braces, `sub p : Plate { t = t / 2 }`, the bare name reads the plate's own `t` (§8.6).
 
-When a list sub gains braces (task 5482), a constraint written there is a member of every element.
+When a list sub gains braces (task 13179), a constraint written there is a member of every element.
 
 ### 8.8 Trait Member Merging
 
