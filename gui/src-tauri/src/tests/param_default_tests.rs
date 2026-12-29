@@ -35,8 +35,8 @@ const UNREACHED_ENTITIES: [(&str, &str); 3] = [
     ("Inner", "Inner.depth"),
 ];
 
-/// Default shapes the write-back refuses or admits; this file's own copy of
-/// engine_tests.rs's writeback_rejection_source shapes.
+/// Default shapes the write-back refuses or admits, unsigned and signed. Only
+/// ever parsed, never compiled, so a default may be ill-typed (`!3`).
 const DEFAULT_SHAPES: &str = r#"unit mil : Length = 0.0000254
 structure def Part {
     param width: Length = 80mm
@@ -49,28 +49,44 @@ structure def Part {
     param label: String = "unset"
     param count: Int = 4
     param ratio: Real = 0.5
+    param offset: Length = -5mm
+    param shift: Int = -3
+    param bias: Real = -0.5
+    param negated: Length = -width
+    param twice: Length = --5mm
+    param inverted: Int = !3
+    param thin: Length = -200mil
 }
 "#;
 
-/// The five defaults the write-back admits, with the text each reads.
-const ADMITTED: [(&str, &str); 5] = [
+/// The defaults the write-back admits, with the text each reads: a signed
+/// number reads its sign too, because the splice replaces it.
+const ADMITTED: [(&str, &str); 8] = [
     ("Part.width", "80mm"),
     ("Part.flag", "true"),
     ("Part.label", "\"unset\""),
     ("Part.count", "4"),
     ("Part.ratio", "0.5"),
+    ("Part.offset", "-5mm"),
+    ("Part.shift", "-3"),
+    ("Part.bias", "-0.5"),
 ];
 
-/// Defaults that are not literals: a formula, a name, a call, `auto`.
-const NOT_A_LITERAL: [&str; 4] = [
+/// Defaults that are not literals: a formula, a name, a call, `auto`, and the
+/// unary forms other than one `-` over a number (`-width`, `--5mm`, `!3`).
+const NOT_A_LITERAL: [&str; 7] = [
     "Part.computed",
     "Part.aliased",
     "Part.scaled",
     "Part.solved",
+    "Part.negated",
+    "Part.twice",
+    "Part.inverted",
 ];
 
-/// A literal in a module-declared unit the emitter cannot re-emit.
-const UNEMITTABLE_UNIT: &str = "Part.thickness";
+/// Literals, unsigned and signed, in a module-declared unit the emitter cannot
+/// re-emit.
+const UNEMITTABLE_UNIT: [&str; 2] = ["Part.thickness", "Part.thin"];
 
 /// The parse `engine.rs::parse_entry` runs: no compile, no evaluation.
 fn parse(source: &str, stem: &str) -> ParsedModule {
@@ -212,7 +228,7 @@ fn slider_write_back_width_carries_the_rewritable_literal() {
 #[test]
 fn a_default_the_write_back_refuses_reads_no_literal() {
     let parsed = parse(DEFAULT_SHAPES, "part");
-    for id in NOT_A_LITERAL.into_iter().chain([UNEMITTABLE_UNIT]) {
+    for id in NOT_A_LITERAL.into_iter().chain(UNEMITTABLE_UNIT) {
         // The walk finds it; admission is what refuses it.
         assert!(param_default_expr(&parsed, &cell(id)).is_some(), "{id}");
         assert_eq!(
@@ -257,8 +273,13 @@ fn admission_sorts_the_two_refusals() {
             "{id}"
         );
     }
-    assert!(matches!(
-        admit_rewritable_literal(default_of(UNEMITTABLE_UNIT)),
-        Err(UnrewritableDefault::UnemittableUnit(_))
-    ));
+    for id in UNEMITTABLE_UNIT {
+        assert!(
+            matches!(
+                admit_rewritable_literal(default_of(id)),
+                Err(UnrewritableDefault::UnemittableUnit(_))
+            ),
+            "{id}"
+        );
+    }
 }
