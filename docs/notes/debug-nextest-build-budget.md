@@ -245,9 +245,11 @@ record.
     A leg dispatched to a remote host is always cold, but
     `verify_cold_command_timeout_secs` in reify's yaml does not reach it. It
     takes its wall from that host's own config, rendered from `host_config` in
-    the verify-host roster (dark-factory SETUP.md, "The per-host YAML"). On
-    2026-12-27 the roster set no timeout for reify, so remote legs still run
-    under dark-factory's 5400 s default.
+    the verify-host roster (dark-factory SETUP.md, "The per-host YAML"). Since
+    2026-12-29 (esc-13158-1) that `host_config` gives the remote verify hosts
+    reify's walls: warm 7200 s, cold task 7200 s and cold merge 19200 s, the
+    last sized to cover verify.sh's inner walls (17,400 s; see **Merge**
+    above).
   - **Why no build wall was lowered instead.** Passing debug pre-exec (the
     build plus listing) reached 2,751 s on task legs (17 of 297 over 30m) and
     2,549 s on merge legs (3 of 131 over 30m). A shorter build wall would kill
