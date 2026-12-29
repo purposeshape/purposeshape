@@ -4,7 +4,8 @@
 //! idle holds one answer per demanded path unless the core ended it by its
 //! paths budget, which it may do only when the demand needs more paths
 //! resolved than the budget allows, and must do then for the first request
-//! on a snapshot, and a fresh core asked for the same paths in another
+//! on a snapshot, no other live beside it there, and a fresh core asked for
+//! the same paths in another
 //! order answers the same (the order check). The core runs in the debug
 //! mode, and a final answer it re-derives otherwise from its snapshot's
 //! index fails the run (check 3), as does a claim of determinism its re-run
@@ -30,8 +31,8 @@ use std::thread::ThreadId;
 
 use reify_eval_core::{
     Answer, Budget, ClaimFailure, Core, Demand, Erased, Event, Failure, Kind, KindId, Link,
-    Outcome, Path, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space, Step,
-    StepKey, Store,
+    Outcome, Path, Priority, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space,
+    Step, StepKey, Store,
 };
 use reify_eval_kind_checks::{
     Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
@@ -39,8 +40,8 @@ use reify_eval_kind_checks::{
 
 use super::accepted_trial::{self, Checked};
 use super::answer_reads;
-use super::case::{Case, HostEvent, Then};
-use super::charge::charged;
+use super::case::{Case, HostEvent, Opening, Then};
+use super::charge::{Charged, charged};
 use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, Start, ToyKind, Val, to_core};
 use super::dropped_shapes;
 use super::edited_trials;
@@ -331,6 +332,9 @@ struct Opened {
     budget: Option<u64>,
     /// Whether it was the first request opened on its core snapshot.
     first_on_snapshot: bool,
+    /// Whether another request was live on its core snapshot at any time
+    /// while it was.
+    shared: bool,
     /// How many solve bodies, cold or warm-started, the core had started
     /// when a request was first opened on its core snapshot.
     solve_runs_at_first_open: u64,
@@ -529,25 +533,32 @@ impl<'m> Session<'m> {
                 budget,
                 then,
             } => {
-                let request = self.open(at, *on, paths, false, *budget);
+                let opening = Opening::at_the_lowest(*on, paths, *budget);
+                let request = self.open(at, &opening, false);
                 self.core.run();
                 self.turned_at = Some(at);
                 self.close(request, *then);
                 self.take_events(at)?;
-                self.complete(at, Some(request))?;
+                self.complete(at, &[request])?;
                 let opened = &self.requests[&request];
                 if opened.told_solve && self.solve_runs() == opened.solve_runs_at_first_open {
                     self.reach.reached(Shape::SolveFoundInStore);
                 }
                 self.within_budget(at, request)
             }
+            HostEvent::Together {
+                first,
+                second,
+                then,
+            } => self.together(at, [first, second], *then),
             HostEvent::Drive {
                 on,
                 paths,
                 turns,
                 then,
             } => {
-                let request = self.open(at, *on, paths, *then == Then::Leave, None);
+                let opening = Opening::at_the_lowest(*on, paths, None);
+                let request = self.open(at, &opening, *then == Then::Leave);
                 for _ in 0..*turns {
                     self.core.turn();
                     self.turned_at = Some(at);
@@ -556,7 +567,11 @@ impl<'m> Session<'m> {
                     self.reach.reached(Shape::DriveZeroEnded);
                 }
                 self.close(request, *then);
-                self.take_events(at)
+                self.take_events(at)?;
+                if *then == Then::End && self.any_waits() {
+                    self.reach.reached(Shape::EndedWhileAnotherWaits);
+                }
+                Ok(())
             }
             HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
             HostEvent::Trim => self.trim(at),
@@ -565,6 +580,63 @@ impl<'m> Session<'m> {
                 Ok(())
             }
         }
+    }
+
+    /// Opens a request for each of `both` before the core takes a turn, runs
+    /// the core until it is idle, and judges each as an Evaluate's is.
+    fn together(&mut self, at: usize, both: [&Opening; 2], then: Then) -> Result<(), Mismatch> {
+        let requests = both.map(|opening| self.open(at, opening, false));
+        self.core.run();
+        self.turned_at = Some(at);
+        for request in requests {
+            self.close(request, then);
+        }
+        self.take_events(at)?;
+        self.complete(at, &requests)?;
+        for request in requests {
+            self.within_budget(at, request)?;
+        }
+        self.together_census(both, requests);
+        Ok(())
+    }
+
+    /// Counts the shapes of `both`, two requests opened together, now
+    /// answered or ended by their budgets.
+    fn together_census(&mut self, both: [&Opening; 2], requests: [RequestId; 2]) {
+        let [first, second] = both;
+        let id = |on: usize| self.snapshots[on].id();
+        let on_one = id(first.on) == id(second.on);
+        let mut reached = Vec::new();
+        if on_one {
+            let demanded = first.demanded();
+            if second.demanded().iter().any(|path| demanded.contains(path)) {
+                reached.push(Shape::TogetherSharedPath);
+            }
+        } else if self.edited_from[second.on] == Some(first.on) {
+            reached.push(Shape::TogetherOnAnEdit);
+        }
+        let paths = first.paths.iter().chain(&second.paths);
+        let priorities: BTreeSet<u32> = paths.map(|(_, priority)| *priority).collect();
+        if priorities.len() > 1 {
+            reached.push(Shape::TogetherAtTwoPriorities);
+        }
+        let ended = requests.map(|request| self.requests[&request].ended_by_budget);
+        if on_one && ended[0] != ended[1] {
+            reached.push(Shape::OneOfTwoEndedByBudget);
+        }
+        for shape in reached {
+            self.reach.reached(shape);
+        }
+    }
+
+    /// Whether a live request still waits for an answer, final or pending,
+    /// at a path it demands.
+    fn any_waits(&self) -> bool {
+        let mut live = self.requests.values().filter(|opened| {
+            let ended = opened.ended_by_budget;
+            opened.handle.is_some() && !ended
+        });
+        live.any(|opened| opened.told.len() < opened.demanded.len())
     }
 
     /// Trims the store and drains the core (contract 5.5); counts a trim
@@ -586,7 +658,10 @@ impl<'m> Session<'m> {
     fn released_once(&mut self, at: usize, event: &HostEvent) -> Result<(), Mismatch> {
         let ran = matches!(
             event,
-            HostEvent::Evaluate { .. } | HostEvent::Replace { .. } | HostEvent::Trim
+            HostEvent::Evaluate { .. }
+                | HostEvent::Together { .. }
+                | HostEvent::Replace { .. }
+                | HostEvent::Trim
         );
         let at_rest = ran && self.turned_at == Some(at);
         if at_rest {
@@ -662,7 +737,7 @@ impl<'m> Session<'m> {
         self.core.run();
         self.turned_at = Some(at);
         self.take_events(at)?;
-        self.complete(at, None)?;
+        self.complete(at, &[])?;
         let told = &self.requests[&request].told;
         if gained.iter().any(|path| told.contains(path)) {
             self.reach.reached(Shape::ReplacedDemandGainedPath);
@@ -704,7 +779,7 @@ impl<'m> Session<'m> {
     fn finish(&mut self, at: usize) -> Result<(), Mismatch> {
         self.core.run();
         self.take_events(at)?;
-        self.complete(at, None)?;
+        self.complete(at, &[])?;
         self.reads_check()?;
         let live: Vec<_> = self.requests.keys().copied().collect();
         for request in live {
@@ -964,17 +1039,19 @@ impl<'m> Session<'m> {
             .unwrap_or_else(|| panic!("event {at} names snapshot {index}, which is not made yet"))
     }
 
-    fn open(
-        &mut self,
-        at: usize,
-        on: usize,
-        paths: &[ModelPath],
-        left_live: bool,
-        budget: Option<u64>,
-    ) -> RequestId {
-        let paths = &self.demanding_unstored_solves(on, paths);
+    /// Opens the request `opening` says, at event `at`; it demands each
+    /// solve `demanding_unstored_solves` adds at the lowest priority.
+    fn open(&mut self, at: usize, opening: &Opening, left_live: bool) -> RequestId {
+        let Opening { on, budget, .. } = *opening;
+        let paths = &self.demanding_unstored_solves(on, &opening.demanded());
         let demanded = self.demand_of(paths);
+        let ranked = opening.paths.iter();
+        let demand = ranked.fold(
+            Demand::of(demanded.keys().cloned()),
+            |demand, (path, priority)| demand.with(Priority::new(*priority), [path.to_core()]),
+        );
         let snapshot = self.snapshot(at, on).clone();
+        let shared = self.share(snapshot.id());
         let solve_runs = self.solve_runs();
         let first_on_snapshot = !self.opened_on.contains_key(&snapshot.id());
         let solve_runs_at_first_open = *self.opened_on.entry(snapshot.id()).or_insert(solve_runs);
@@ -988,11 +1065,8 @@ impl<'m> Session<'m> {
             }
             self.dropped_census(inheriting, on, paths);
         }
-        let handle = self.core.evaluate(
-            &snapshot,
-            Demand::of(demanded.keys().cloned()),
-            budget.map_or_else(Budget::unlimited, Budget::paths),
-        );
+        let budgeted = budget.map_or_else(Budget::unlimited, Budget::paths);
+        let handle = self.core.evaluate(&snapshot, demand, budgeted);
         let id = handle.id();
         let opened = Opened {
             handle: Some(handle),
@@ -1001,6 +1075,7 @@ impl<'m> Session<'m> {
             left_live,
             budget,
             first_on_snapshot,
+            shared,
             solve_runs_at_first_open,
             ended_by_budget: false,
             told_solve: false,
@@ -1013,6 +1088,19 @@ impl<'m> Session<'m> {
         };
         self.requests.insert(id, opened);
         id
+    }
+
+    /// Notes that a request opened on the core snapshot `on` is live beside
+    /// each live one there; whether there is one.
+    fn share(&mut self, on: SnapshotId) -> bool {
+        let mut shared = false;
+        for opened in self.requests.values_mut() {
+            if opened.handle.is_some() && self.snapshots[opened.snapshot].id() == on {
+                opened.shared = true;
+                shared = true;
+            }
+        }
+        shared
     }
 
     /// What the first request on snapshot `on`, demanding `paths`,
@@ -1370,10 +1458,12 @@ impl<'m> Session<'m> {
         }
     }
 
-    /// Checks what the budget of `request`, an Evaluate run until the core
-    /// is idle, did: the core ends a request only when its demand needs
+    /// Checks what the budget of `request`, an Evaluate's or one of a
+    /// Together's, run until the core is idle, did: the core ends a request
+    /// only when its demand needs
     /// more paths resolved than its budget allows, and, for the first
-    /// request on its snapshot, whose resolutions no other request shares,
+    /// request on its snapshot, no other live there while it is, whose
+    /// resolutions no other request shares,
     /// always then, unless it inherited: what the snapshot it was edited
     /// from keeps is confirmed, not resolved again (contract 4.4), so it
     /// shares resolutions as a later request does. What the demand needs
@@ -1401,25 +1491,23 @@ impl<'m> Session<'m> {
                 invalid,
             })?;
         }
-        let count = |count: usize| u64::try_from(count).expect("a count fits u64");
         let in_trials = fresh.resolved_for_trials();
         let demanded: Vec<ModelPath> = opened.demanded.values().cloned().collect();
-        let charged = charged(&fresh, &demanded);
-        let needed = count(charged.most + in_trials);
-        let least = count(charged.least.saturating_sub(in_trials));
-        let shares_nothing = opened.first_on_snapshot && opened.inheriting.is_none();
-        let allowed = match (shares_nothing, ended) {
-            (_, true) => budget < needed,
-            (true, false) => budget >= least,
-            (false, false) => true,
+        let Charged { least, most } = charged(&fresh, &demanded);
+        let charged = Charged {
+            least: least.saturating_sub(in_trials),
+            most: most + in_trials,
         };
-        if !allowed {
+        let shares_nothing =
+            opened.first_on_snapshot && opened.inheriting.is_none() && !opened.shared;
+        if !charged.allows(budget, ended, shares_nothing) {
+            let count = |count: usize| u64::try_from(count).expect("a count fits u64");
             return Err(Mismatch::Budget {
                 event: at,
                 snapshot,
                 budget,
-                needed,
-                least,
+                needed: count(charged.most),
+                least: count(charged.least),
                 ended,
             });
         }
@@ -1863,12 +1951,12 @@ impl<'m> Session<'m> {
         self.references[snapshot].get_or_insert_with(|| Reference::new(model.clone()))
     }
 
-    /// Every live request, and `this` request unless the core ended it by
+    /// Every live request, and each of `these` unless the core ended it by
     /// its budget, holds an answer at each path it demanded: the core is
     /// idle, so none is still coming.
-    fn complete(&self, at: usize, this: Option<RequestId>) -> Result<(), Mismatch> {
+    fn complete(&self, at: usize, these: &[RequestId]) -> Result<(), Mismatch> {
         let owed = self.requests.iter().filter(|(id, opened)| {
-            !opened.ended_by_budget && (opened.handle.is_some() || Some(**id) == this)
+            !opened.ended_by_budget && (opened.handle.is_some() || these.contains(id))
         });
         for (_, opened) in owed {
             let missing = opened

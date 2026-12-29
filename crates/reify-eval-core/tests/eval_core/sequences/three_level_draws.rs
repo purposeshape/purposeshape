@@ -219,8 +219,8 @@ mod tests {
                 "seed {seed}: no three-level root"
             );
             let demands = |event: &HostEvent| {
-                matches!(event, HostEvent::Evaluate { paths, budget: None, .. }
-                    if paths.contains(&the_probe()))
+                let mut unbudgeted = event.evaluated().into_iter().filter(|o| o.budget.is_none());
+                unbudgeted.any(|opening| opening.demanded().contains(&the_probe()))
             };
             demanding += usize::from(case.events.iter().any(demands));
         }

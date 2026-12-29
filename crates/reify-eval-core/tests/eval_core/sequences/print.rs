@@ -4,7 +4,7 @@
 
 use reify_eval_core::{Limit, Link, Space, Step, StepKey};
 
-use super::case::{Case, HostEvent, Then};
+use super::case::{Case, HostEvent, Opening, Then};
 use super::design::{
     Bind, Decl, Key, ModelPath, PartType, Site, Start, ToyKind, Val, call, cell, collection,
     constraint, guard, measure, nondet_shape, picker, probe, scope, shape, slow, solve,
@@ -385,6 +385,16 @@ fn event_text(event: &HostEvent) -> String {
             budget_text(*budget),
             then_text(*then)
         ),
+        HostEvent::Together {
+            first,
+            second,
+            then,
+        } => format!(
+            "HostEvent::Together {{ first: {}, second: {}, then: {} }}",
+            opening_text(first),
+            opening_text(second),
+            then_text(*then)
+        ),
         HostEvent::Drive {
             on,
             paths,
@@ -404,10 +414,22 @@ fn event_text(event: &HostEvent) -> String {
     }
 }
 
+fn opening_text(opening: &Opening) -> String {
+    let Opening { on, paths, budget } = opening;
+    let ranked = paths
+        .iter()
+        .map(|(path, priority)| format!("({}, {priority})", path_text(path)));
+    format!(
+        "Opening {{ on: {on}, paths: vec![{}], budget: {} }}",
+        list(ranked),
+        budget_text(*budget)
+    )
+}
+
 mod tests {
     use reify_eval_core::{Space, Step, StepKey};
 
-    use super::super::case::{Case, HostEvent, Then};
+    use super::super::case::{Case, HostEvent, Opening, Then};
     use super::super::design::*;
     use super::{Expectation, print_test};
 
@@ -543,6 +565,15 @@ mod tests {
                     of: 1,
                     paths: vec![path("g", []), path("r", [step("m1")])],
                 },
+                HostEvent::Together {
+                    first: Opening {
+                        on: 0,
+                        paths: vec![(path("g", []), 2), (path("r", [step("m0")]), 0)],
+                        budget: None,
+                    },
+                    second: Opening::at_the_lowest(1, &[path("g", [])], Some(3)),
+                    then: Then::End,
+                },
             ],
         }
     }
@@ -577,6 +608,7 @@ fn printed_case() {
             HostEvent::Evaluate { on: 1, paths: vec![path("r", [step("m0")]), path("g", []), path("k", [call_step(&[1, 7], Some(0))]), path("k", [call_step(&[2], None)])], budget: Some(5), then: Then::Leave },
             HostEvent::Drive { on: 0, paths: vec![path("r", [step("m1"), index(3)]), path("r", [reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Index(0))])], turns: 2, then: Then::End },
             HostEvent::Replace { of: 1, paths: vec![path("g", []), path("r", [step("m1")])] },
+            HostEvent::Together { first: Opening { on: 0, paths: vec![(path("g", []), 2), (path("r", [step("m0")]), 0)], budget: None }, second: Opening { on: 1, paths: vec![(path("g", []), 0)], budget: Some(3) }, then: Then::End },
         ],
     };
 "##;

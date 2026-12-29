@@ -95,9 +95,9 @@ impl SlowDraws {
         drawn
     }
 
-    /// `event`, where it is an Evaluate, a Drive or a Replace, demanding
-    /// also each path of the slow draws so far that it does not already
-    /// demand.
+    /// `event`, where it opens a request or is a Replace, demanding also
+    /// each path of the slow draws so far that it does not already demand
+    /// (`demanding_also`).
     pub fn demanding(&self, event: HostEvent) -> HostEvent {
         demanding_also(event, &self.demand)
     }

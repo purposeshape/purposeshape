@@ -48,6 +48,7 @@ mod slow_draws;
 mod solve_draws;
 mod taken_in;
 mod three_level_draws;
+mod together_draws;
 mod trial_tree;
 mod trials_rested_on;
 mod under_probe;

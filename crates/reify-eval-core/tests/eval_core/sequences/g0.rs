@@ -33,7 +33,10 @@
 //! and Fault events arming the session core's kernel to fail the next slow
 //! runs outside the inputs, after drawn events and before the first
 //! request on an edited snapshot, so that a run or a re-check of what that
-//! request inherits meets the failure) in
+//! request inherits meets the failure; and two requests live at once,
+//! opened together before the core takes a turn, on one snapshot or on a
+//! snapshot and an edit of it, each path at a priority, drawn by
+//! `together_draws`, leaf τ) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot

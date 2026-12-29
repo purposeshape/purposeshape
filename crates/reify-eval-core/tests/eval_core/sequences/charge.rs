@@ -38,6 +38,21 @@
 //! waits on the next node of its own, so breaking one drops nothing on
 //! another, and each ring is charged apart.
 //!
+//! All of that is of a request alone on its snapshot. Beside another live
+//! one a request may be charged less, for what the other caused before it
+//! waited; it is never charged more than the most above. A resolution is
+//! charged to a request only where one of its own needs waits on the path
+//! as the resolution starts. For a path but a dropped call or one on a
+//! ring there is one resolution on the snapshot, whoever caused it. A
+//! call: each start charged to the request serves an arrival of its own
+//! that no earlier start served, for a start that serves one is not dropped
+//! while that arrival waits for the call, and answers a need for the child
+//! as it declares it. So the request is charged for a call no more often
+//! than it has arrivals there, whatever arrivals the other request adds.
+//! The other's end drops only what no need of this one waits on. A ring:
+//! the bound counts every path on it, whoever wants them, and a path the
+//! other request wants is one fewer dropped.
+//!
 //! A trial of a solve is charged to the request the solve's resolution is,
 //! by the same rule, its demand being the places the solve read through
 //! its view; so is a trial opened inside it, through its own reference. A
@@ -50,15 +65,33 @@ use std::collections::BTreeSet;
 use super::design::ModelPath;
 use super::reference::Reference;
 
-/// The least and the most resolutions a correct core charges a request.
+/// The least and the most resolutions a correct core charges a request
+/// alone on its snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Charged {
     pub least: usize,
     pub most: usize,
 }
 
+impl Charged {
+    /// Whether a correct core may have ended a request within `budget`,
+    /// where `ended`, or answered it, where not. It ends none whose budget
+    /// covers the most. Of a budget below the least it is sure to end only
+    /// a request that shares nothing: the first on a snapshot that
+    /// inherited nothing, with no other ever live beside it there (contract
+    /// 7.6; Leo's ruling R1 of 2026-12-14).
+    pub fn allows(self, budget: u64, ended: bool, shares_nothing: bool) -> bool {
+        let count = |count: usize| u64::try_from(count).expect("a count fits u64");
+        match ended {
+            true => budget < count(self.most),
+            false => !shares_nothing || budget >= count(self.least),
+        }
+    }
+}
+
 /// What a correct core charges the first request on a snapshot whose
-/// demand is `demanded`, which `reference` answered.
+/// demand is `demanded`, which `reference` answered; and the most it
+/// charges any other.
 pub fn charged(reference: &Reference, demanded: &[ModelPath]) -> Charged {
     let least = reference.paths_resolved();
     Charged {
@@ -121,7 +154,25 @@ mod tests {
     use super::super::design::*;
     use super::super::reference::Reference;
     use super::super::session::{check, toy_core};
-    use super::charged;
+    use super::{Charged, charged};
+
+    /// Of a need of 3 to 4: a request alone is ended below 3, may be either
+    /// at 3, and is answered from 4 on; one that shares may be answered
+    /// within any budget, and is never ended within 4.
+    #[test]
+    fn a_request_that_shares_may_be_answered_below_the_least_and_none_is_ended_within_the_most() {
+        let need = Charged { least: 3, most: 4 };
+        let allowed = |ended, shares_nothing| -> Vec<u64> {
+            let budgets = 1..=6;
+            budgets
+                .filter(|budget| need.allows(*budget, ended, shares_nothing))
+                .collect()
+        };
+        assert_eq!(allowed(true, true), [1, 2, 3]);
+        assert_eq!(allowed(false, true), [3, 4, 5, 6]);
+        assert_eq!(allowed(true, false), [1, 2, 3]);
+        assert_eq!(allowed(false, false), [1, 2, 3, 4, 5, 6]);
+    }
 
     /// Root scope "r": a call "m0" whose term reads its sibling cell "m1",
     /// with two sites of one child each; a cell "m2" reading the call; a

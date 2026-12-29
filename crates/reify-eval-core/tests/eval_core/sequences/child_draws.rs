@@ -143,9 +143,14 @@ mod tests {
         }
     }
 
+    /// Whether `path` is not under the feature's root.
+    fn outside_path(path: &ModelPath) -> bool {
+        !ChildDraws::is_root(&path.root)
+    }
+
     /// `paths` without those under the feature's root.
     fn outside_paths(paths: &[ModelPath]) -> Vec<ModelPath> {
-        let outside = paths.iter().filter(|path| !ChildDraws::is_root(&path.root));
+        let outside = paths.iter().filter(|path| outside_path(path));
         outside.cloned().collect()
     }
 
@@ -170,6 +175,15 @@ mod tests {
                 on,
                 paths: outside_paths(&paths),
                 budget,
+                then,
+            },
+            HostEvent::Together {
+                first,
+                second,
+                then,
+            } => HostEvent::Together {
+                first: first.keeping(outside_path),
+                second: second.keeping(outside_path),
                 then,
             },
             HostEvent::Drive {
