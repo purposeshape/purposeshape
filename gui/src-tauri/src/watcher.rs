@@ -1,10 +1,11 @@
 // File watcher for .ri source files.
 //
-// Monitors a directory for changes to .ri files and invokes a callback
-// with the changed file path. Debounces rapid filesystem events.
+// Follows the files of one design, watching each directory that holds one of
+// them, and invokes a callback with the changed file path. Debounces rapid
+// filesystem events.
 // No tauri dependency — fully testable as pure Rust.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -16,13 +17,41 @@ use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watche
 /// Debounce window for filesystem events.
 const DEBOUNCE_DURATION: Duration = Duration::from_millis(100);
 
+/// The files a design's watch follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedFiles {
+    /// The design's entry file.
+    pub entry: PathBuf,
+    /// The files its imports come from, whether or not they exist
+    /// ([`EngineSession::import_files`](crate::engine::EngineSession::import_files)).
+    pub imports: Vec<PathBuf>,
+}
+
+impl WatchedFiles {
+    /// The same files, each spelled as the watcher reports it.
+    fn as_reported(&self) -> Self {
+        Self {
+            entry: reported_path(&self.entry),
+            imports: self
+                .imports
+                .iter()
+                .map(|file| reported_path(file))
+                .collect(),
+        }
+    }
+
+    fn contains(&self, file: &Path) -> bool {
+        self.entry == file || self.imports.iter().any(|import| import == file)
+    }
+}
+
 /// An event emitted by [`FileWatcher`] for each relevant filesystem change.
 ///
-/// The `target_file` filter (set at construction time) applies **only** to
-/// `Changed` events — `Removed` events are emitted for any `.ri` file in
-/// the watched directory regardless of the filter.  This ensures that sibling
-/// scratch files (which DO exist as open tabs in the frontend store) surface
-/// their removal even when the engine was launched with a different primary file.
+/// Which files the watcher follows restricts **only** `Changed` events —
+/// `Removed` events are emitted for any `.ri` file in a watched directory.
+/// This ensures that sibling scratch files (which DO exist as open tabs in the
+/// frontend store) surface their removal even when the design does not import
+/// them.
 ///
 /// `Debug`, `Clone` and `PartialEq` are derived so tests can record, compare
 /// and format delivered events.
@@ -30,7 +59,7 @@ const DEBOUNCE_DURATION: Duration = Duration::from_millis(100);
 pub enum FileEvent {
     /// A `.ri` file was created or modified.
     Changed(PathBuf),
-    /// A `.ri` file was deleted from the watched directory.
+    /// A `.ri` file was deleted from a watched directory.
     Removed(PathBuf),
 }
 
@@ -65,7 +94,7 @@ struct Pending {
 ///
 /// `record`, `drain_ready`, and `next_wait` all scan the full `pending` map
 /// (O(n) per call). That's an accepted tradeoff, not an oversight: this
-/// GUI watches one target file (plus a handful of open scratch tabs), so
+/// GUI watches one design's files (plus a handful of open scratch tabs), so
 /// `pending` holds at most a few entries and a linear scan is simpler and
 /// easier to reason about than a min-heap keyed by deadline. Revisit if
 /// this is ever pointed at a directory with many concurrently-changing
@@ -105,7 +134,7 @@ impl Debouncer {
         // no API to take ownership of a key while telling `retain` to drop
         // it. That's one small allocation per ready path, accepted given
         // `pending` holds at most a handful of entries for this GUI's
-        // single-target-file (+ a few open scratch tabs) workload (see the
+        // one-design (+ a few open scratch tabs) workload (see the
         // O(n)-scan tradeoff note on `Debouncer` above). If this is ever
         // pointed at a directory with many concurrently-ready paths, prefer
         // a two-step drain (collect ready keys first, then `remove` each to
@@ -153,11 +182,36 @@ impl Clock for SystemClock {
     }
 }
 
+/// Reports the raw events of the directories it is told to watch to the
+/// [`EventSink`] it was started with.
+pub(crate) trait EventSource: Send + 'static {
+    /// Report what happens to the files directly in `dir` from now on.
+    fn watch(&mut self, dir: &Path) -> Result<(), String>;
+
+    /// Stop reporting on `dir`.
+    fn unwatch(&mut self, dir: &Path) -> Result<(), String>;
+}
+
+impl EventSource for RecommendedWatcher {
+    fn watch(&mut self, dir: &Path) -> Result<(), String> {
+        Watcher::watch(self, dir, RecursiveMode::NonRecursive)
+            .map_err(|e| format!("Failed to watch directory: {}", e))
+    }
+
+    fn unwatch(&mut self, dir: &Path) -> Result<(), String> {
+        Watcher::unwatch(self, dir).map_err(|e| format!("Failed to unwatch directory: {}", e))
+    }
+}
+
+/// What a [`FileWatcher`] follows, as it reports it, shared with its
+/// [`EventSink`]; `None` until it is told, when every `.ri` file is reported.
+type Followed = Arc<Mutex<Option<WatchedFiles>>>;
+
 /// Where a [`FileWatcher`]'s event source reports each raw event it sees.
 pub(crate) struct EventSink {
     shared: Arc<(Mutex<Debouncer>, Condvar)>,
     clock: Arc<dyn Clock>,
-    target_file: Option<PathBuf>,
+    followed: Followed,
 }
 
 impl EventSink {
@@ -165,8 +219,9 @@ impl EventSink {
     /// watcher's clock, and wake the worker that delivers it once it goes quiet.
     ///
     /// Create and Modify become [`ChangeKind::Changed`], Remove becomes
-    /// [`ChangeKind::Removed`], and every other kind is ignored. The
-    /// `target_file` filter applies to `Changed` only (see [`FileEvent`]).
+    /// [`ChangeKind::Removed`], and every other kind is ignored. A change to a
+    /// file that is not followed is dropped, but a removal never is (see
+    /// [`FileEvent`]).
     pub(crate) fn observe(&self, event: Event) {
         let is_remove = matches!(event.kind, EventKind::Remove(_));
         let is_change = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_));
@@ -181,12 +236,7 @@ impl EventSink {
                 continue;
             }
 
-            // target_file filter: applies to Changed events only.
-            // Removed events bypass the filter (see module doc).
-            if is_change
-                && let Some(ref target) = self.target_file
-                && path.file_name() != target.file_name()
-            {
+            if is_change && !self.follows(&path) {
                 continue;
             }
 
@@ -212,64 +262,55 @@ impl EventSink {
             cvar.notify_one();
         }
     }
+
+    fn follows(&self, file: &Path) -> bool {
+        self.followed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|files| files.contains(file))
+    }
 }
 
-/// Delivers each `.ri` change its event source reports to a callback, once
-/// that change has gone quiet. [`FileWatcher::new`] sources the events from a
-/// watch on a directory.
+/// Delivers each change to a `.ri` file it follows to a callback, once that
+/// change has gone quiet. [`FileWatcher::new`] sources the events from one
+/// watch per directory that holds a followed file.
 ///
 /// Events are trailing-edge debounced (see [`Debouncer`]) by a single
 /// background worker thread that owns `callback`. `Drop` shuts that worker
 /// down and joins it so no thread outlives the watcher.
 pub struct FileWatcher {
-    _source: Box<dyn Send + Sync>,
-    #[cfg(test)]
-    watched: Option<PathBuf>,
+    source: Box<dyn EventSource>,
+    /// The directories `source` watches now.
+    directories: BTreeSet<PathBuf>,
+    followed: Followed,
     worker: Option<JoinHandle<()>>,
     shared: Arc<(Mutex<Debouncer>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 }
 
 impl FileWatcher {
-    /// Create a new FileWatcher that monitors `dir` for .ri file changes, on
-    /// the real clock. `target_file` and `callback` behave as described on
-    /// [`with_source`](FileWatcher::with_source).
-    pub fn new<F>(dir: &Path, target_file: Option<PathBuf>, callback: F) -> Result<Self, String>
+    /// Create a FileWatcher that follows `files` (see
+    /// [`follow`](FileWatcher::follow)), on the real clock. `callback` behaves
+    /// as described on [`with_source`](FileWatcher::with_source).
+    pub fn new<F>(files: &WatchedFiles, callback: F) -> Result<Self, String>
     where
         F: Fn(FileEvent) + Send + 'static,
     {
-        #[cfg(test)]
-        let watched = target_file
-            .as_ref()
-            .and_then(|target| target.file_name())
-            .map(|name| dir.join(name));
-        let watcher = Self::with_source(
-            |sink| watch_dir(dir, sink),
-            target_file,
-            SystemClock,
-            callback,
-        )?;
-        #[cfg(test)]
-        let watcher = {
-            let mut watcher = watcher;
-            watcher.watched = watched;
-            watcher
-        };
+        let mut watcher = Self::with_source(start_notify, SystemClock, callback)?;
+        watcher.follow(files)?;
         Ok(watcher)
     }
 
     /// Create a FileWatcher whose events come from the source `start_source`
-    /// starts, timed by `clock`.
+    /// starts, timed by `clock`. It watches no directory, and drops no change
+    /// it is told of, until [`follow`](FileWatcher::follow) says which files to
+    /// report.
     ///
     /// `start_source` is handed the [`EventSink`] the source must report
     /// every raw event through, and returns the started source, which is kept
     /// alive until the watcher's worker has stopped. An error from it is
     /// returned before any worker thread exists.
-    ///
-    /// When `target_file` is `Some`, only **`Changed`** events for the file
-    /// with that name trigger the callback; `Removed` events bypass this
-    /// filter and fire for any `.ri` file in the directory.
-    /// When `None`, all `.ri` `Changed` events trigger the callback.
     ///
     /// The `callback` is invoked with a [`FileEvent`] after filesystem
     /// events for a path go quiet for `DEBOUNCE_DURATION` (trailing-edge
@@ -294,12 +335,11 @@ impl FileWatcher {
     /// loop), so `callback` only needs to be non-blocking, not panic-free.
     pub(crate) fn with_source<S, F>(
         start_source: impl FnOnce(EventSink) -> Result<S, String>,
-        target_file: Option<PathBuf>,
         clock: impl Clock,
         callback: F,
     ) -> Result<Self, String>
     where
-        S: Send + Sync + 'static,
+        S: EventSource,
         F: Fn(FileEvent) + Send + 'static,
     {
         let shared: Arc<(Mutex<Debouncer>, Condvar)> = Arc::new((
@@ -308,11 +348,12 @@ impl FileWatcher {
         ));
         let shutdown = Arc::new(AtomicBool::new(false));
         let clock: Arc<dyn Clock> = Arc::new(clock);
+        let followed = Followed::default();
 
         let source = start_source(EventSink {
             shared: shared.clone(),
             clock: clock.clone(),
-            target_file,
+            followed: followed.clone(),
         })?;
 
         let worker_shared = shared.clone();
@@ -393,21 +434,89 @@ impl FileWatcher {
         });
 
         Ok(FileWatcher {
-            _source: Box::new(source),
-            #[cfg(test)]
-            watched: None,
+            source: Box::new(source),
+            directories: BTreeSet::new(),
+            followed,
             worker: Some(worker),
             shared,
             shutdown,
         })
     }
 
-    /// Test-only observability hook: the file whose changes this watcher
-    /// reports, or `None` when it reports every `.ri` file in its directory
-    /// or was not built by [`FileWatcher::new`].
+    /// Follow `files` from now on, in place of the files followed so far.
+    ///
+    /// Changes already in their quiet window are still delivered. `files` are
+    /// matched by full path, in the spelling [`reported_path`] gives them, and
+    /// each directory that holds one of them is watched on its own, not its
+    /// subdirectories.
+    ///
+    /// `Err` when the entry's directory cannot be watched. An import whose
+    /// directory does not exist, or cannot be watched (reported on stderr),
+    /// goes unwatched until a later call finds that it can be.
+    pub(crate) fn follow(&mut self, files: &WatchedFiles) -> Result<(), String> {
+        let files = files.as_reported();
+        let entry_dir = files
+            .entry
+            .parent()
+            .ok_or_else(|| format!("{} names no file in a directory", files.entry.display()))?;
+        let import_dirs: BTreeSet<&Path> = files
+            .imports
+            .iter()
+            .filter_map(|file| file.parent())
+            .collect();
+        // Set before any directory is watched, so no change to a file that is
+        // not followed gets through, and released at once: `source` may answer
+        // from the thread that reports its events, which takes this lock.
+        *self.followed.lock().unwrap_or_else(PoisonError::into_inner) = Some(files.clone());
+
+        // A directory that was removed took its watch with it.
+        self.directories.retain(|dir| dir.is_dir());
+        self.watch(entry_dir)?;
+        for dir in &import_dirs {
+            if dir.is_dir()
+                && let Err(e) = self.watch(dir)
+            {
+                eprintln!("Warning: not watching {} for changes: {e}", dir.display());
+            }
+        }
+
+        let unneeded: Vec<PathBuf> = self
+            .directories
+            .iter()
+            .filter(|dir| *dir != entry_dir && !import_dirs.contains(dir.as_path()))
+            .cloned()
+            .collect();
+        for dir in unneeded {
+            self.directories.remove(&dir);
+            // An error means the source no longer watched it.
+            let _ = self.source.unwatch(&dir);
+        }
+        Ok(())
+    }
+
+    /// Watch `dir` unless it is watched already.
+    fn watch(&mut self, dir: &Path) -> Result<(), String> {
+        if !self.directories.contains(dir) {
+            self.source.watch(dir)?;
+            self.directories.insert(dir.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// Whether `entry` is the entry of the files this watcher follows.
+    fn follows_entry(&self, entry: &Path) -> bool {
+        self.followed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|files| files.entry == reported_path(entry))
+    }
+
+    /// Test-only observability hook: the files this watcher follows, as it
+    /// reports them, or `None` when it was not told yet.
     #[cfg(test)]
-    pub(crate) fn watched_file(&self) -> Option<PathBuf> {
-        self.watched.clone()
+    pub(crate) fn followed_files(&self) -> Option<WatchedFiles> {
+        self.followed.lock().unwrap().clone()
     }
 }
 
@@ -424,9 +533,10 @@ pub(crate) fn reported_path(file: &Path) -> PathBuf {
     }
 }
 
-/// Start a notify watch on `dir` that reports every event it sees to `sink`.
-fn watch_dir(dir: &Path, sink: EventSink) -> Result<RecommendedWatcher, String> {
-    let mut watcher = RecommendedWatcher::new(
+/// Start a notify watcher that reports every event it sees to `sink`. It
+/// watches no directory yet.
+fn start_notify(sink: EventSink) -> Result<RecommendedWatcher, String> {
+    RecommendedWatcher::new(
         move |res: Result<Event, notify::Error>| {
             if let Ok(event) = res {
                 sink.observe(event);
@@ -434,31 +544,31 @@ fn watch_dir(dir: &Path, sink: EventSink) -> Result<RecommendedWatcher, String> 
         },
         Config::default(),
     )
-    .map_err(|e| format!("Failed to create file watcher: {}", e))?;
-
-    watcher
-        .watch(dir, RecursiveMode::NonRecursive)
-        .map_err(|e| format!("Failed to watch directory: {}", e))?;
-
-    Ok(watcher)
+    .map_err(|e| format!("Failed to create file watcher: {}", e))
 }
 
-/// Replace the watcher in `slot` with one reporting changes to `file`.
+/// Make `slot`'s watcher follow `files`.
 ///
-/// When the new watcher cannot start, the slot is left empty, so the previous
-/// file is not watched either way.
+/// The watcher in the slot is kept while the design's entry is the same, so a
+/// change still in its quiet window is not lost. For another entry it is
+/// replaced by a new one reporting to `on_event`, which discards such changes:
+/// they belong to the design that is no longer open. When the new watcher
+/// cannot start, the slot is left empty, so the previous design is not watched
+/// either way.
 pub fn repoint_watcher(
     slot: &Mutex<Option<FileWatcher>>,
-    file: &Path,
+    files: &WatchedFiles,
     on_event: impl Fn(FileEvent) + Send + 'static,
 ) -> Result<(), String> {
-    let started = match (file.parent(), file.file_name()) {
-        (Some(dir), Some(name)) => FileWatcher::new(dir, Some(PathBuf::from(name)), on_event),
-        _ => Err(format!("{} names no file in a directory", file.display())),
-    };
     let mut current = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    match started {
+    if let Some(watcher) = current.as_mut()
+        && watcher.follows_entry(&files.entry)
+    {
+        return watcher.follow(files);
+    }
+    match FileWatcher::new(files, on_event) {
         Ok(watcher) => {
+            eprintln!("Watching {} for changes", files.entry.display());
             *current = Some(watcher);
             Ok(())
         }

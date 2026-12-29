@@ -18,12 +18,12 @@ use crate::types::{
     DefInfo, EntityIdentity, EntityTreeNode, FileData, GuiState, MechanismDescriptor,
     PersistentViewState,
 };
-use crate::watcher::{FileWatcher, reported_path};
+use crate::watcher::{FileWatcher, WatchedFiles, reported_path};
 
 /// Application state shared across all Tauri commands.
 pub struct AppState {
     pub engine: Arc<Mutex<EngineSession>>,
-    /// File watcher for the currently loaded .ri file (re-targeted on open_file_engine).
+    /// File watcher for the open design's files, its entry and its imports.
     pub watcher: Mutex<Option<FileWatcher>>,
     /// Claude Code SDK sidecar handle (lazily spawned on first claude_send_message).
     /// Uses tokio::sync::Mutex because sidecar operations span await points.
@@ -1116,9 +1116,25 @@ pub fn close_document_impl(engine: &Mutex<EngineSession>) -> Result<GuiState, St
         .and_then(std::convert::identity)
 }
 
+/// The files whose change on disk can change `session`'s open design, or
+/// `None` when none is open.
+pub(crate) fn watched_files(session: &EngineSession) -> Option<WatchedFiles> {
+    Some(WatchedFiles {
+        entry: session.canonical_file_path()?.to_path_buf(),
+        imports: session.import_files(),
+    })
+}
+
+/// Hand `follow` the [`watched_files`] of the design open now, if one is.
+fn follow_open_design(engine: &Mutex<EngineSession>, follow: impl FnOnce(&WatchedFiles)) {
+    if let Ok(Some(files)) = crate::engine_lock::with_engine_lock(engine, |s| watched_files(s)) {
+        follow(&files);
+    }
+}
+
 /// [`open_file_engine_impl`] as a queued snapshot that, once the open
-/// succeeds, hands `follow` the canonical path the opened session holds (the
-/// GUI points its file watcher there).
+/// succeeds, hands `follow` the files of the opened design (the GUI points its
+/// file watcher at them).
 ///
 /// `follow` runs inside the job, so any request queued after this one — a
 /// [`close_document_evaluation`] above all — runs after it. A failed open
@@ -1126,12 +1142,12 @@ pub fn close_document_impl(engine: &Mutex<EngineSession>) -> Result<GuiState, St
 pub fn open_file_evaluation(
     engine: Arc<Mutex<EngineSession>>,
     path: String,
-    follow: impl FnOnce(&Path) + Send + 'static,
+    follow: impl FnOnce(&WatchedFiles) + Send + 'static,
 ) -> EvalRequest<PublishedState> {
     let canonical = crate::path_key::canonicalize_document_key(&path);
     EvalRequest::snapshot(move || {
         let opened = open_file_engine_impl(&engine, &canonical)?;
-        follow(Path::new(&canonical));
+        follow_open_design(&engine, follow);
         Ok(opened)
     })
 }

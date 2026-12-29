@@ -37,7 +37,7 @@ use reify_gui::launch_mode::{Mode, ModeState, SetModeError};
 use reify_gui::lsp_bridge::LspBridge;
 use reify_gui::recent_files::RecentEntry;
 use reify_gui::types::{EvalGeneration, EvaluationStatus};
-use reify_gui::watcher::FileEvent;
+use reify_gui::watcher::{FileEvent, WatchedFiles};
 use reify_lsp::server::{LogLine, NotificationSink};
 use tower_lsp::lsp_types::{Diagnostic, Url};
 
@@ -315,11 +315,12 @@ fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Sen
     }
 }
 
-/// Point the file watcher at `file`, replacing the previous one.
-fn watch_file(app: &tauri::AppHandle, state: &AppState, file: &Path) {
-    match reify_gui::watcher::repoint_watcher(&state.watcher, file, file_event_handler(app)) {
-        Ok(()) => eprintln!("Watching {} for changes", file.display()),
-        Err(e) => eprintln!("Warning: failed to start file watcher: {}", e),
+/// Make the file watcher follow `files`, those of the open design.
+fn watch_file(app: &tauri::AppHandle, state: &AppState, files: &WatchedFiles) {
+    if let Err(e) =
+        reify_gui::watcher::repoint_watcher(&state.watcher, files, file_event_handler(app))
+    {
+        eprintln!("Warning: failed to watch the design's files: {}", e);
     }
 }
 
@@ -512,7 +513,7 @@ async fn open_file_engine(
     let engine = Arc::clone(&state.engine);
     // The watcher follows the opened file inside the queued job, so a
     // close_document queued behind this open stops it afterwards.
-    let follow = move |file: &Path| watch_file(&app, &app.state::<AppState>(), file);
+    let follow = move |files: &WatchedFiles| watch_file(&app, &app.state::<AppState>(), files);
     let open = reify_gui::commands::open_file_evaluation(engine, path, follow);
     evals.submit(open).await
 }
@@ -1118,7 +1119,11 @@ fn main() {
                     match load.await {
                         Ok(_) => {
                             let state: tauri::State<'_, AppState> = handle.state();
-                            watch_file(&handle, &state, &file);
+                            let files = WatchedFiles {
+                                entry: file.clone(),
+                                imports: Vec::new(),
+                            };
+                            watch_file(&handle, &state, &files);
                             // A launch argument (a double-clicked .ri included)
                             // is an open like any other, so it joins Recent.
                             if let Err(e) = record_recent_now(&handle, &file.to_string_lossy()) {
@@ -1146,7 +1151,11 @@ fn main() {
                 let handle = app.handle().clone();
                 Arc::new(move |file: &Path| {
                     let state: tauri::State<'_, AppState> = handle.state();
-                    watch_file(&handle, &state, file)
+                    let files = WatchedFiles {
+                        entry: file.to_path_buf(),
+                        imports: Vec::new(),
+                    };
+                    watch_file(&handle, &state, &files)
                 })
             };
 

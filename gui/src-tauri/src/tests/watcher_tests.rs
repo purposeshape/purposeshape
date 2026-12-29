@@ -1354,7 +1354,7 @@ fn an_import_in_a_directory_that_does_not_exist_is_followed_once_the_directory_a
     let (mut watcher, source) = directory_watcher();
 
     watcher.follow(&files).expect("the entry can be watched");
-    assert_eq!(source.watched(), [root.clone()]);
+    assert_eq!(source.watched(), std::slice::from_ref(&root));
 
     std::fs::create_dir(&parts).unwrap();
     watcher.follow(&files).expect("follow the same files again");

@@ -8,7 +8,15 @@
 use super::*;
 
 use crate::tests::test_helpers::is_watch_resource_exhaustion;
-use crate::watcher::{FileWatcher, repoint_watcher};
+use crate::watcher::{FileWatcher, WatchedFiles, repoint_watcher};
+
+/// The files of an import-free design whose entry is `entry`.
+fn entry_only(entry: &std::path::Path) -> WatchedFiles {
+    WatchedFiles {
+        entry: entry.to_path_buf(),
+        imports: Vec::new(),
+    }
+}
 
 /// An engine launched on `a.ri`, with a watcher slot pointed at it the way the
 /// launch's own `watch_file` points it, and `b.ri` written in another directory.
@@ -35,7 +43,7 @@ impl LaunchedOnA {
         launch_via_load_file(&engine, &a);
 
         let slot = Mutex::new(None);
-        if let Err(e) = repoint_watcher(&slot, std::path::Path::new(&a), |_| {}) {
+        if let Err(e) = repoint_watcher(&slot, &entry_only(std::path::Path::new(&a)), |_| {}) {
             assert!(
                 is_watch_resource_exhaustion(&e),
                 "watching a.ri failed: {e}"
@@ -58,7 +66,7 @@ impl LaunchedOnA {
     /// The debug server's re-pointing capability: the real `repoint_watcher`
     /// over this slot, recording a failure instead of losing it.
     fn watch_file(&self, file: &std::path::Path) {
-        if let Err(e) = repoint_watcher(&self.slot, file, |_| {}) {
+        if let Err(e) = repoint_watcher(&self.slot, &entry_only(file), |_| {}) {
             *self.repoint_error.lock().unwrap() = Some(e);
         }
     }
@@ -80,7 +88,8 @@ impl LaunchedOnA {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(FileWatcher::watched_file)
+            .and_then(FileWatcher::followed_files)
+            .map(|files| files.entry)
     }
 
     fn session_file(&self) -> Option<std::path::PathBuf> {

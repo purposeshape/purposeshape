@@ -4480,6 +4480,7 @@ mod queued_requests {
     use crate::tests::test_helpers::{
         ManualQueue, Observed, RecordingObserver, UNPARSEABLE_SRC, settled,
     };
+    use crate::watcher::WatchedFiles;
 
     const WIDTH: &str = "Bracket.width";
 
@@ -4854,7 +4855,10 @@ mod queued_requests {
         settled(ticket).expect("the open should succeed");
 
         let canonical = std::fs::canonicalize(&spelled).expect("canonicalize");
-        assert_eq!(*log.lock().unwrap(), [Watch::Followed(canonical.clone())]);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [Watch::Followed(entry_only(&canonical))]
+        );
         assert_eq!(
             super::session_file(&engine),
             Some(canonical),
@@ -4865,18 +4869,22 @@ mod queued_requests {
     /// What the queued open and close did to the file watcher, in order.
     #[derive(Debug, PartialEq)]
     enum Watch {
-        Followed(std::path::PathBuf),
+        Followed(WatchedFiles),
         Stopped,
     }
 
-    /// An open's follow that records the file it is handed in `log`.
-    fn following(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce(&std::path::Path) + Send + 'static {
-        let log = Arc::clone(log);
-        move |file: &std::path::Path| {
-            log.lock()
-                .unwrap()
-                .push(Watch::Followed(file.to_path_buf()))
+    /// The files of an import-free design whose entry is `entry`.
+    fn entry_only(entry: &std::path::Path) -> WatchedFiles {
+        WatchedFiles {
+            entry: entry.to_path_buf(),
+            imports: Vec::new(),
         }
+    }
+
+    /// An open's follow that records the files it is handed in `log`.
+    fn following(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce(&WatchedFiles) + Send + 'static {
+        let log = Arc::clone(log);
+        move |files: &WatchedFiles| log.lock().unwrap().push(Watch::Followed(files.clone()))
     }
 
     /// A close's stop that records itself in `log`.
@@ -4909,7 +4917,7 @@ mod queued_requests {
         let closed = settled(close).expect("the close should succeed");
         assert_eq!(
             *log.lock().unwrap(),
-            [Watch::Followed(canonical), Watch::Stopped],
+            [Watch::Followed(entry_only(&canonical)), Watch::Stopped],
             "the open follows its file before the close stops watching"
         );
         assert!(!opened.state().files.is_empty(), "the open loads the file");
