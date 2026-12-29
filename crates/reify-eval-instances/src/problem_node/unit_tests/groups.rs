@@ -6,7 +6,7 @@
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathStep};
 
-use super::models::{frames, name, root_problem};
+use super::models::{answered_relation, frames, name, root_problem};
 use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::step_map;
@@ -329,4 +329,32 @@ fn a_claim_whose_own_guard_its_group_can_affect_is_marked() {
             fixed.groups
         );
     }
+}
+
+/// Unknowns only arguments that paths from further out replace tie are
+/// apart (#13149): `Mid`'s `a` and `b`, given to one leaf, and `Top`'s, of
+/// which one is given to a parameter only the replaced argument reads.
+/// Written nothing further out, `Mid`'s are one group.
+#[test]
+fn unknowns_a_replaced_argument_alone_ties_are_apart() {
+    let own = "param a : Length = auto   param b : Length = auto";
+    let leaf = "structure def Leaf { param t : Length = 1mm   param s : Length = 1mm   constraint \
+                t + s <= 9mm }\n";
+    let source = format!(
+        "{leaf}structure def Mid {{ {own}   sub leaf : Leaf {{ t = self.a   s = self.b }} }}\n\
+         structure def Top {{ sub m : Mid {{ leaf.t = 1mm }}   sub free : Mid }}\n\
+         structure def MidP {{ param p : Length = 1mm   sub leaf : Leaf {{ t = self.p }} }}\n\
+         structure def Up {{ {own}   sub m : MidP {{ p = self.a   leaf.t = self.b }} }}\n"
+    );
+    let grouped = |root: &str, path: &str| {
+        groups(&answered_relation(
+            &source,
+            &[root],
+            &format!("{path}/problem"),
+        ))
+    };
+    let apart = [vec![member("a")], vec![member("b")]];
+    assert_eq!(grouped("Top", "Top.m"), apart);
+    assert_eq!(grouped("Up", "Up"), apart);
+    assert_eq!(grouped("Top", "Top.free"), [vec![member("a"), member("b")]]);
 }

@@ -17,7 +17,7 @@ use crate::affect::{
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::part_reach::{PartReach, reach_at};
 use crate::step_map;
-use crate::test_support::{compiled, in_entry};
+use crate::test_support::{compiled, in_entry, written_problem};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 /// owner-constraint-reads-child-member-the-unknown-cannot-affect, its sub
@@ -516,4 +516,122 @@ fn a_part_made_of_a_claim_reaches_the_leaf_through_each_problem_on_the_way() {
             assert_eq!(at_leaf.uses(&leaf), [(0, 0)], "{root}: {leaf:#?}");
         }
     }
+}
+
+/// Definitions over which an argument is written at INNER and replaced by a
+/// path from further out (#13149): the leaf's constraint reads both its
+/// parameters, `Mid` reads `t` back, and the unknowns `a` and `b` are its
+/// own.
+const REPLACED: &str = "structure def Leaf { param t : Length = 1mm   param s : Length = 1mm   \
+                        constraint t + s <= 9mm }\n\
+                        structure def Mid { param on : Bool = true   param a : Length = auto   \
+                        constraint a >= 4mm   param b : Length = auto   constraint b >= 4mm   \
+                        constraint self.leaf.t <= 5mm   sub leaf : Leaf INNER }\n";
+
+/// What `Mid` writes for its leaf from `a` and `b`.
+const T_AND_S: &str = "{ t = self.a   s = self.b }";
+
+/// Asserts that over [`REPLACED`] and `rest` the problem at each of `paths`
+/// of a root `Top` has one relation, whether `inner` is written at each
+/// INNER or nothing is.
+fn assert_related_as_unwritten(rest: &str, inner: &str, paths: &[&str]) {
+    let source = |inner: &str| format!("{REPLACED}{rest}").replace("INNER", inner);
+    for path in paths {
+        let related =
+            |inner| answered_relation(&source(inner), &["Top"], &format!("{path}/problem"));
+        assert_eq!(related(inner), related(""), "{path} of {}", source(inner));
+    }
+}
+
+/// What a replaced argument reads is related to nothing below, in the
+/// problem of the instance that wrote it: the relation is that of the same
+/// instance with the argument not written, whatever is written further out,
+/// a length or `auto`, and from however far.
+#[test]
+fn an_argument_a_path_replaces_relates_what_it_reads_to_nothing() {
+    for given in [
+        "leaf.t = 1mm   leaf.s = 1mm",
+        "leaf.t = auto   leaf.s = auto",
+    ] {
+        assert_related_as_unwritten(
+            &format!("structure def Top {{ sub m : Mid {{ {given} }} }}\n"),
+            T_AND_S,
+            &["Top", "Top.m", "Top.m.leaf"],
+        );
+    }
+    assert_related_as_unwritten(
+        "structure def Holder { sub m : Mid }\n\
+         structure def Top { sub h : Holder { m.leaf.t = 1mm   m.leaf.s = 1mm } }\n",
+        T_AND_S,
+        &["Top", "Top.h", "Top.h.m"],
+    );
+}
+
+/// The same of an argument written by path, in the problem of the instance
+/// that wrote it and in that of the instance it hands the path.
+#[test]
+fn an_argument_by_path_a_longer_path_replaces_relates_what_it_reads_to_nothing() {
+    let rest = "structure def Bare { sub leaf : Leaf }\n\
+                structure def Holder { param x : Length = auto   constraint x >= 4mm   sub m : \
+                Bare HELD }\n\
+                structure def Top { sub h : Holder { m.leaf.t = 1mm } }\n";
+    let related = |held: &str, path: &str| {
+        let source = format!("{REPLACED}{rest}")
+            .replace("INNER", "")
+            .replace("HELD", held);
+        answered_relation(&source, &["Top"], &format!("{path}/problem"))
+    };
+    for path in ["Top", "Top.h", "Top.h.m"] {
+        assert_eq!(
+            related("{ leaf.t = self.x }", path),
+            related("", path),
+            "{path}"
+        );
+    }
+}
+
+/// One level up, and for the constraints of the braces the path is written
+/// in: `Top`'s `a` is given to a parameter only the replaced argument reads.
+#[test]
+fn a_writer_s_unknown_a_replaced_argument_alone_reads_reaches_nothing_below() {
+    let source = |inner: &str| {
+        format!(
+            "structure def Leaf {{ param t : Length = 1mm   constraint t <= 9mm }}\n\
+             structure def Mid {{ param p : Length = 1mm   sub leaf : Leaf {inner} }}\n\
+             structure def Top {{ param a : Length = auto   param b : Length = auto   sub m : Mid \
+             {{ p = self.a   leaf.t = self.b   constraint leaf.t <= 5mm }} }}\n"
+        )
+    };
+    let written = compiled(&source("{ t = self.p }"));
+    let unwritten = compiled(&source(""));
+    assert_eq!(
+        problem(&written, "Top", None).map(|problem| problem.relation),
+        problem(&unwritten, "Top", None).map(|problem| problem.relation),
+        "the writer's own problem"
+    );
+    let below = written_problem(&written, "Mid", "Top", "m").relation;
+    assert_eq!(
+        below,
+        written_problem(&unwritten, "Mid", "Top", "m").relation
+    );
+    let p = below
+        .of_input(&param("p"))
+        .unwrap_or_else(|| panic!("`m` is given `p`: {below:#?}"));
+    assert!(counted(p).is_empty(), "{p:#?}");
+}
+
+/// A line under a guard replaces nothing (no argument holds), so what the
+/// argument further in reads keeps the reach it has where no line is
+/// written.
+#[test]
+fn a_line_under_a_guard_keeps_the_reach_of_the_argument_further_in() {
+    let source = format!(
+        "{REPLACED}structure def Top {{ sub m : Mid {{ leaf.t = 1mm where on }}   sub free : Mid }}\n"
+    )
+    .replace("INNER", T_AND_S);
+    let under_guard = answered_relation(&source, &["Top"], "Top.m/problem");
+    let free = answered_relation(&source, &["Top"], "Top.free/problem");
+    let a = reach_of(&under_guard, "a");
+    assert_eq!(a, reach_of(&free, "a"));
+    assert!(counted(a).contains(&at(".leaf/constraint[0]")), "{a:#?}");
 }

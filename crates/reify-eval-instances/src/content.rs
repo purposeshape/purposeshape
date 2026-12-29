@@ -530,6 +530,29 @@ mod tests {
         );
     }
 
+    /// The same `A` in two programs that hand it one path, under a guard in
+    /// one alone: its plain record is equal, and the record of what it is
+    /// handed is not. Its instance's problem reads that record, so equal
+    /// contents would hand one program's table to the other's sub (scenario
+    /// H6, #13149).
+    #[test]
+    fn a_member_table_differing_only_in_another_form_s_record_has_another_content() {
+        let handed = |guard: &str| {
+            members_of_a(&format!(
+                "structure def Leaf {{ param t : Length = 1mm   constraint t <= 9mm }}\n\
+                 structure def A {{ param on : Bool = true   param x : Length = auto   sub leaf : \
+                 Leaf {{ t = self.x }} }}\n\
+                 structure def Top {{ sub a : A {{ leaf.t = 8mm{guard} }} }}"
+            ))
+        };
+        let (unguarded, guarded) = (handed(""), handed(" where on"));
+        assert_eq!(unguarded.affects(), guarded.affects());
+        assert_ne!(
+            member_table_content(&unguarded),
+            member_table_content(&guarded)
+        );
+    }
+
     #[test]
     fn equal_values_have_one_content_and_different_values_another() {
         assert_eq!(content_of(&(1_u32, "a")), content_of(&(1_u32, "a")));
