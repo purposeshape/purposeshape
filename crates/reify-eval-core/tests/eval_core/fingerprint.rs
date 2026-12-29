@@ -17,6 +17,7 @@ use reify_eval_core::{
 
 use crate::narrowing_host;
 use crate::sequences::seen::Seen;
+use crate::ticking::Ticking;
 use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
 use crate::trim_kinds;
 use crate::versioned;
@@ -397,6 +398,28 @@ fn a_request_s_store_memory_budget_is_in_the_fingerprint() {
         described(&host)
     };
     assert_ne!(bounded(100), bounded(101));
+}
+
+/// What a time budget has left depends on the host's clock, which the core
+/// can read and not describe (contract 7.6), so there is no fingerprint
+/// while a live request has one, owed an answer or not.
+#[test]
+fn a_core_with_a_live_request_with_a_time_budget_gives_no_fingerprint() {
+    let clock = Ticking::frozen();
+    let mut host = Host::debug();
+    let request = host.open(&[&x()], clock.budget(20));
+    assert_eq!(host.core.state_fingerprint(), None);
+    host.run();
+    assert_eq!(host.core.state_fingerprint(), None, "x is told");
+    host.core.end(request);
+    assert!(host.core.state_fingerprint().is_some());
+
+    let request = host.open(&[&y()], clock.budget(20));
+    clock.advance(21);
+    host.core.run();
+    let ended = toy::endings(&host.core.take_events(), request.id());
+    assert_eq!(ended.len(), 1, "ended by its time budget: {ended:?}");
+    assert!(host.core.state_fingerprint().is_some());
 }
 
 /// The outside engine a resource states is part of the core's state: a

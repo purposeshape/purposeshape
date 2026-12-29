@@ -30,6 +30,8 @@
 //! fingerprint's tests and the store-validity family share; engines.rs
 //! holds the tests of an outside engine's version in the key;
 //! scheduling.rs holds the tests of the order ready work starts in;
+//! ticking.rs holds the clock the tests of time budgets advance, and
+//! time_budget.rs those tests;
 //! each other module holds the tests of one subject, with any kind only
 //! one of its tests uses.
 
@@ -112,6 +114,8 @@ mod store_validity_wider;
 mod structure;
 mod t_model;
 mod tally;
+mod ticking;
+mod time_budget;
 mod tolerance_check;
 mod told_for_a_node;
 mod toy;

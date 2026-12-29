@@ -7,13 +7,18 @@
 //! stored for the end.
 
 use reify_eval_core::{
-    Answer, Budget, Core, Event, Failure, Input, InputKey, Kind, Outcome, Path, Request,
-    RequestError, Snapshot, Turn,
+    Answer, Budget, Core, Cx, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, Path, Previous, Produced, Ref, Request, RequestError, Snapshot, Turn,
 };
 
 use crate::logged::{Logging, Runs, start_log};
 use crate::t_model::{self, Fold, Positive};
-use crate::toy::{self, BoxShape, Cell, Guard, Scope, Shape, Watch, Work};
+use crate::ticking::{Ticking, lasting};
+use crate::toy::{
+    self, BoxShape, Cell, Contented, Filed, Got, Guard, Problem, Scope, Shape, Solution, Watch,
+    Work,
+};
+use crate::warm;
 
 /// The tree model's inputs with root T, d = `d`, live.
 fn tree(d: i64) -> Vec<(InputKey, Input)> {
@@ -30,24 +35,11 @@ fn root_sum() -> Path {
     toy::below("root", &["sum"])
 }
 
-/// The errors among `events` that ended `request`.
-fn endings(events: &[Event], request: &Request) -> Vec<RequestError> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Ended {
-                request: to, error, ..
-            } if *to == request.id() => Some(error.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// `request` was ended by its paths budget `budget`, with one error and no
 /// answer.
 fn assert_ended_by_budget(events: &[Event], request: &Request, budget: u64) {
     assert_eq!(
-        endings(events, request),
+        toy::endings(events, request.id()),
         [RequestError::PathsBudgetExhausted { budget }]
     );
     let answers = toy::answers(events, request.id());
@@ -56,7 +48,7 @@ fn assert_ended_by_budget(events: &[Event], request: &Request, budget: u64) {
 
 /// `request` was not ended and was told the final value `value` at `at`.
 fn assert_answered(events: &[Event], request: &Request, at: &Path, value: i64) {
-    let ended = endings(events, request);
+    let ended = toy::endings(events, request.id());
     assert!(ended.is_empty(), "{ended:?}");
     let answer = toy::answer_at(events, request, at).downcast::<i64>();
     assert_eq!(answer, Answer::Final(Outcome::of(value)));
@@ -112,6 +104,249 @@ fn shared_exponential_tree_ends_by_paths_budget_not_node_budget() {
         ran,
         "the descent stored correct values"
     );
+}
+
+/// The sum of the T `left` levels down the root's leftmost descent.
+fn sum_down(left: usize) -> Path {
+    let steps = [vec!["left"; left], vec!["sum"]].concat();
+    toy::below("root", &steps)
+}
+
+/// The catalogue's case, the root at d = 20 (contract 7.6). Request A needs
+/// more paths than its budget, 10,000, allows. Request B, live with it and
+/// unbounded, demands the sum of the T at d = 4 on A's own descent: at
+/// d = 20 the root's own sum is over some 2^21 Ts, more than a test can
+/// resolve, so B shares A's work where B can finish it.
+///
+/// A leaves nothing wrong behind: every fold it finished is found by a
+/// later request, for the sum at the first level A did not finish, which
+/// runs one fold where a cold core runs one for each level.
+#[test]
+fn budget_exhaustion_is_one_request_error_and_stores_nothing() {
+    let kinds = [Fold::ID, Positive::ID, Cell::ID, Guard::ID];
+    let mut core = t_model::with_t_kinds().build();
+    let snapshot = core.snapshot(tree(20));
+    let low = sum_down(16);
+    let a = core.evaluate(
+        &snapshot,
+        toy::demand([&root_sum()]),
+        Budget::paths(10_000),
+    );
+    let b = core.evaluate(&snapshot, toy::demand([&low]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::Idle);
+
+    let events = core.take_events();
+    assert_ended_by_budget(&events, &a, 10_000);
+    assert_answered(&events, &b, &low, 16);
+
+    let filed = Filed::in_store(&core).of(Fold::ID);
+    let unfinished = i64::try_from(filed).expect("a fold for each level finished, from d = 0");
+    let next = sum_down(usize::try_from(20 - unfinished).expect("the root is unfinished"));
+    let ran = Work::of(&core, &kinds);
+    let afresh = core.snapshot(tree(20));
+    let (c, events) = toy::evaluate_within(&mut core, &afresh, &[&next], Budget::unlimited());
+    assert_answered(&events, &c, &next, 1 << unfinished);
+    let ran = Work::of(&core, &kinds).since(&ran);
+
+    let mut cold = t_model::with_t_kinds().build();
+    let alone = cold.snapshot(tree(20));
+    let (d, events) = toy::evaluate_within(&mut cold, &alone, &[&next], Budget::unlimited());
+    assert_answered(&events, &d, &next, 1 << unfinished);
+    let ran_cold = Work::of(&cold, &kinds);
+    assert_eq!(ran_cold.runs_of(Fold::ID), filed + 1);
+    assert_eq!(ran.runs_of(Fold::ID), 1, "{filed} folds spared: {ran:?}");
+    for kind in kinds {
+        let (ran, cold) = (ran.runs_of(kind), ran_cold.runs_of(kind));
+        assert!(ran <= cold, "{kind:?} ran {ran} times, {cold} times cold");
+    }
+}
+
+/// The code of the limited solve's failure when no candidate it may try
+/// holds.
+const OUT_OF_ITERATIONS: &str = "out of iterations";
+
+/// A toy solve with an iteration budget of its own, a setting it reads:
+/// the i64 at "limit", how many of the problem's candidates, in the
+/// problem's order, it may answer with. It reads the problem at "problem"
+/// and tries each as the toy solve does (`toy::holds`), and answers the
+/// first that holds, or else its own failure `OUT_OF_ITERATIONS`. Last
+/// time's solution only orders the trials: it is tried first where it is
+/// among the candidates allowed, so where it starts never decides whether
+/// it succeeds (contract 7.6). Its result is claimed deterministic only
+/// where `previous` gave nothing.
+struct LimitedSolve;
+
+impl Kind for LimitedSolve {
+    type Out = Solution;
+    const ID: KindId = KindId("budgets.solve.limited");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Solution> {
+        let limit = match toy::read_int(cx, "limit").await {
+            Ok(Some(limit)) => usize::try_from(limit).unwrap_or(0),
+            Ok(None) => return Produced::Deterministic(Outcome::Absent),
+            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+        };
+        let problem = match cx.read::<Problem>(&Ref::binding("problem")).await {
+            Outcome::Value(problem) => problem,
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+        };
+        let given = cx.previous::<Solution, ()>();
+        let warm = given.is_some();
+        let last = match given {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => Some(last),
+            _ => None,
+        };
+        let mut allowed: Vec<_> = problem.candidates.iter().take(limit).collect();
+        allowed.sort_by_key(|candidate| last.as_ref().is_none_or(|last| last.0 != **candidate));
+        let mut found = None;
+        for candidate in allowed {
+            if toy::holds(cx, candidate, problem.constraints).await {
+                found = Some(Solution(candidate.clone()));
+                break;
+            }
+        }
+        let outcome = found.map_or_else(|| Outcome::Failure(out_of_iterations()), Outcome::of);
+        match warm {
+            true => Produced::NotDeterministic(outcome),
+            false => Produced::Deterministic(outcome),
+        }
+    }
+
+    fn content(out: &Solution) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+fn out_of_iterations() -> Failure {
+    Failure::OfKind {
+        kind: LimitedSolve::ID,
+        code: OUT_OF_ITERATIONS,
+    }
+}
+
+/// The root scopes "first" and "second", alike: a limited solve of one
+/// unknown x, tried at 1, 2, 3, over the constraint c = x + offset + v,
+/// where v is the volume of a shape of side `side`, made on the toy
+/// kernel. Its limit is the input "limit".
+fn limited_solves(limit: i64, offset: i64, side: i64) -> Vec<(InputKey, Input)> {
+    let solve = toy::solve_shaped(
+        LimitedSolve::ID,
+        toy::input("problem"),
+        [toy::sibling(&["x"])],
+        [toy::sibling(&["c"])],
+    );
+    let members = toy::members([
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("box", toy::shape("side")),
+        ("v", toy::measure(toy::sibling(&["box"]))),
+        (
+            "c",
+            toy::cell_over([
+                toy::sibling(&["x"]),
+                toy::input("offset"),
+                toy::sibling(&["v"]),
+            ]),
+        ),
+        ("solve", solve.bind("limit", toy::input("limit"))),
+    ]);
+    vec![
+        toy::root("first", toy::scope("members")),
+        toy::root("second", toy::scope("members")),
+        toy::named("members", members),
+        toy::named("problem", toy::ints([1, 2, 3], 1)),
+        toy::named("limit", limit),
+        toy::named("offset", offset),
+        toy::named("side", side),
+    ]
+}
+
+/// A solver's own budget is part of its problem, so running out of it is a
+/// result like any other, the same wherever the solver starts, and stored;
+/// a request's budget is none of the solver's business, and its end stores
+/// nothing (contract 7.6, 9).
+///
+/// 3 alone holds, the third candidate. "first" answers it within a limit
+/// of 3 and is kept live; on the edit to a limit of 2 it starts from that 3
+/// and may not answer with it, and "second", cold, finds its failure in the
+/// store. Then a request is ended by its time budget while its solve waits
+/// for a section.
+#[test]
+fn solver_budget_exhaustion_is_stored_and_request_budget_exhaustion_is_not() {
+    let watch = Watch::default();
+    let builder = toy::with_every_kind()
+        .kind::<LimitedSolve>()
+        .expect("the limited solve's id is its own");
+    let (mut core, keeper) = toy::gated(builder, &watch);
+    let (first, second) = (
+        toy::below("first", &["solve"]),
+        toy::below("second", &["solve"]),
+    );
+    let runs = |core: &Core| core.counters().body_runs(LimitedSolve::ID);
+    let filed = |core: &Core| Filed::in_store(core).of(LimitedSolve::ID);
+    let answer = |core: &mut Core, snapshot: &Snapshot, at: &Path| {
+        let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
+        let mut turn = core.turn();
+        while turn != Turn::Idle {
+            keeper.open();
+            turn = core.wait();
+        }
+        let events = core.take_events();
+        (toy::got(toy::the_answer(&events, &request, at)), request)
+    };
+
+    let generous = core.snapshot(limited_solves(3, -4, 1));
+    let (told, _live) = answer(&mut core, &generous, &first);
+    assert_eq!(told, Got::solution(3));
+
+    let tight = toy::edited(&generous, [toy::named("limit", 2_i64)]);
+    let before = (runs(&core), filed(&core));
+    let (from_last, _live) = answer(&mut core, &tight, &first);
+    assert_eq!(from_last, Got::Failed(out_of_iterations()));
+    assert_eq!((runs(&core), filed(&core)), (before.0 + 1, before.1 + 1));
+    assert_eq!(
+        warm::not_deterministic(&core, LimitedSolve::ID),
+        1,
+        "the solve on the edit was given last time's 3"
+    );
+    let (cold, _live) = answer(&mut core, &tight, &second);
+    assert_eq!(cold, from_last);
+    assert_eq!(runs(&core), before.0 + 1, "found, with no body run");
+
+    let wider = toy::edited(
+        &tight,
+        [toy::named("limit", 3_i64), toy::named("side", 2_i64)],
+    );
+    let wider = toy::edited(&wider, [toy::named("offset", -10_i64)]);
+    let before = (runs(&core), filed(&core));
+    let clock = Ticking::frozen();
+    let short = core.evaluate(&wider, toy::demand([&first]), clock.budget(20));
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    assert_eq!(runs(&core), before.0 + 1, "the solve waits for the box");
+    clock.advance(21);
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let budget = lasting(20);
+    let events = core.take_events();
+    assert_eq!(
+        toy::endings(&events, short.id()),
+        [RequestError::TimeBudgetExhausted { budget }]
+    );
+    assert!(toy::answers(&events, short.id()).is_empty(), "{events:?}");
+    keeper.open();
+    core.drain();
+    assert_eq!(filed(&core), before.1, "nothing stored for the end");
+
+    let (ample, _live) = answer(&mut core, &wider, &first);
+    assert_eq!(ample, Got::solution(2), "2 - 10 + 8 = 0 holds");
+    assert_eq!(runs(&core), before.0 + 2, "the body runs again");
 }
 
 /// A root cell over two inputs, and a root scope R whose member c is a cell
@@ -182,7 +417,7 @@ fn a_paths_budget_counts_only_the_places_worked_out_while_the_request_waits() {
     let (short, events) =
         toy::evaluate_within(&mut core, &snapshot, &[&c, &total], Budget::paths(0));
     assert_eq!(
-        endings(&events, &short),
+        toy::endings(&events, short.id()),
         [RequestError::PathsBudgetExhausted { budget: 0 }]
     );
     let (within, events) =
@@ -519,7 +754,7 @@ fn a_paths_budget_that_allows_both_shapes_answers_them_with_one_box_of_side_two(
     let mut resized = resized_under_a_paths_budget(3);
     resized.core.run();
     let events = resized.core.take_events();
-    let ended = endings(&events, &resized.later);
+    let ended = toy::endings(&events, resized.later.id());
     assert!(ended.is_empty(), "{ended:?}");
     assert_eq!(volume_at(&events, &resized.later, "s1"), 8);
     assert_eq!(volume_at(&events, &resized.later, "s2"), 8);
