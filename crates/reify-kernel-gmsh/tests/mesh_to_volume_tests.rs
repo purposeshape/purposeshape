@@ -5,9 +5,13 @@
 #[path = "common/clamp_probe.rs"]
 mod clamp_probe;
 
+use reify_kernel_gmsh::fill_metrics::tet_fill_report;
 use reify_kernel_gmsh::{GmshKernel, MeshingOptions};
 use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError, VolumeMeshing};
-use reify_test_support::mesh_fixtures::{tessellated_cylinder_mesh, unit_cube_mesh};
+use reify_test_support::mesh_fixtures::{
+    CORNER_TOUCHING_HOLES_PLATE_VOLUME, F32_STORAGE_REL, assert_rel,
+    corner_touching_holes_plate_mesh, tessellated_cylinder_mesh, unit_cube_mesh,
+};
 use reify_test_support::validated;
 use reify_kernel_gmsh::{ffi, init};
 
@@ -794,32 +798,23 @@ fn a_p2_mesh_to_volume_leaves_every_sequence_option_at_its_resting_value() {
     }
 }
 
-/// Task 13170: the mesh contract admits two closed boxes sharing an edge, but
-/// gmsh needs every edge shared by exactly two faces and must say so itself.
+/// Four faces on one edge do not stop gmsh: it fills a one-body plate whose
+/// two holes touch along an edge to its exact volume.
+///
+/// Reproduces `review:13170:c53b0be32a05`.
 #[test]
-fn trait_mesh_surface_to_volume_refuses_solids_touching_along_an_edge() {
-    let first = unit_cube_mesh();
-    let mut surface = first.clone();
-    let offset = (first.vertices.len() / 3) as u32;
-    surface.vertices.extend(
-        first
-            .vertices
-            .chunks_exact(3)
-            .flat_map(|v| [v[0] + 1.0, v[1] + 1.0, v[2]]),
-    );
-    surface
-        .indices
-        .extend(first.indices.iter().map(|&i| i + offset));
-
+fn trait_mesh_surface_to_volume_fills_a_plate_whose_holes_touch_along_an_edge() {
     let kernel = GmshKernel::new();
-    let err = reify_ir::kernel_calls::mesh_surface_to_volume(
-        &kernel,
-        &validated(surface),
-        ElementOrderTag::P1,
-    )
-    .expect_err("gmsh cannot mesh an edge shared by four faces");
-    assert!(
-        err.to_string().contains("shared by 4 faces"),
-        "the refusal must name the shared edge; got: {err}"
-    );
+    let surface = validated(corner_touching_holes_plate_mesh());
+    for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+        let vm = reify_ir::kernel_calls::mesh_surface_to_volume(&kernel, &surface, order)
+            .unwrap_or_else(|e| panic!("{order:?}: gmsh must mesh the plate: {e}"));
+        let fill = tet_fill_report(&vm).expect("a well-formed tet mesh");
+        assert_rel(
+            fill.abs_volume_sum,
+            CORNER_TOUCHING_HOLES_PLATE_VOLUME,
+            F32_STORAGE_REL,
+            &format!("{order:?} tet volume of the plate"),
+        );
+    }
 }
