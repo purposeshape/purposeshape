@@ -159,6 +159,95 @@ fn a_path_already_answered_in_the_snapshot_is_answered_within_no_budget() {
     assert_eq!(core.counters().paths_resolved(), 2);
 }
 
+/// What a paths budget counts, as Leo ruled on 2026-12-14 (esc-10575-3,
+/// R1): the places the core starts to work out while the request waits for
+/// them. R/c is answered for a request with no budget and held, so a second
+/// request is told it within a budget of 0; and of one that demands the
+/// root cell too, only that cell is counted.
+#[test]
+fn a_paths_budget_counts_only_the_places_worked_out_while_the_request_waits() {
+    let mut core = toy::with_scope().build();
+    let snapshot = core.snapshot(cells());
+    let (c, total) = (toy::below("R", &["c"]), toy::at("total"));
+    let (first, events) = toy::evaluate_within(&mut core, &snapshot, &[&c], Budget::unlimited());
+    assert_answered(&events, &first, &c, 5);
+    assert_eq!(core.counters().paths_resolved(), 2, "R and R/c");
+
+    let (held, events) = toy::evaluate_within(&mut core, &snapshot, &[&c], Budget::paths(0));
+    assert_answered(&events, &held, &c, 5);
+    assert_eq!(core.counters().paths_resolved(), 2, "nothing worked out");
+
+    let (short, events) =
+        toy::evaluate_within(&mut core, &snapshot, &[&c, &total], Budget::paths(0));
+    assert_eq!(
+        endings(&events, &short),
+        [RequestError::PathsBudgetExhausted { budget: 0 }]
+    );
+    let (within, events) =
+        toy::evaluate_within(&mut core, &snapshot, &[&c, &total], Budget::paths(1));
+    assert_answered(&events, &within, &c, 5);
+    assert_answered(&events, &within, &total, 5);
+    assert_eq!(core.counters().paths_resolved(), 3, "the root cell alone");
+}
+
+/// The same rule between two requests live together. `Core::evaluate`
+/// works out R for the first, so when the second is opened, for R/c too,
+/// only R/c is left, where a fresh core needs both.
+#[test]
+fn a_place_worked_out_before_a_live_request_waited_for_it_costs_that_request_nothing() {
+    let c = toy::below("R", &["c"]);
+    for (budget, answered) in [(1, true), (0, false)] {
+        let mut core = toy::with_scope().build();
+        let snapshot = core.snapshot(cells());
+        let earlier = core.evaluate(&snapshot, toy::demand([&c]), Budget::unlimited());
+        assert_eq!(core.counters().paths_resolved(), 1, "R, and not R/c");
+        let later = core.evaluate(&snapshot, toy::demand([&c]), Budget::paths(budget));
+        assert_eq!(core.turn(), Turn::Idle);
+
+        let events = core.take_events();
+        assert_answered(&events, &earlier, &c, 5);
+        match answered {
+            true => assert_answered(&events, &later, &c, 5),
+            false => assert_ended_by_budget(&events, &later, budget),
+        }
+        assert_eq!(core.counters().paths_resolved(), 2, "R and R/c, once each");
+    }
+}
+
+/// Two bounded requests for R/c, opened one after the other before a turn:
+/// the first waits for R and for R/c, the second, R being worked out by
+/// then, for R/c alone. Each is charged for R/c, whatever the other is.
+#[test]
+fn each_live_request_waiting_on_a_place_is_charged_for_it() {
+    let c = toy::below("R", &["c"]);
+    let each_covered = [(2, true), (1, false)];
+    let left_covered = [(1, true), (0, false)];
+    for (first, first_covered) in each_covered {
+        for (second, second_covered) in left_covered {
+            let mut core = toy::with_scope().build();
+            let snapshot = core.snapshot(cells());
+            let requests = [first, second].map(|budget| {
+                let demand = toy::demand([&c]);
+                let request = core.evaluate(&snapshot, demand, Budget::paths(budget));
+                (request, budget)
+            });
+            assert_eq!(core.turn(), Turn::Idle);
+
+            let events = core.take_events();
+            for ((request, budget), covered) in
+                requests.iter().zip([first_covered, second_covered])
+            {
+                match covered {
+                    true => assert_answered(&events, request, &c, 5),
+                    false => assert_ended_by_budget(&events, request, *budget),
+                }
+            }
+            let worked_out = if first_covered || second_covered { 2 } else { 1 };
+            assert_eq!(core.counters().paths_resolved(), worked_out);
+        }
+    }
+}
+
 #[test]
 fn a_budget_end_stops_no_work_another_live_request_on_the_snapshot_waits_on() {
     let mut core = t_model::with_t_kinds().build();

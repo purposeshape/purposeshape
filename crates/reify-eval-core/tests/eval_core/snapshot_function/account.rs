@@ -310,6 +310,23 @@ mod tests {
         assert_eq!((with.work, with.runs), (without.work, without.runs));
     }
 
+    /// The first request with a budget has been live beside another on its
+    /// snapshot or never has: the first is held to its budget as the second
+    /// is not (P4), though the request beside it is long ended.
+    #[test]
+    fn a_first_request_with_a_budget_that_shared_its_snapshot_has_another_account_than_one_that_did_not()
+     {
+        let family = two_cells_one_reading_the_other();
+        let x = open(&family, "[x]");
+        let x_within = open_on(&family, On::Held(SnapshotNo(0)), "[x]", Some(100));
+        let [shared, alone] = assert_two_accounts(
+            &family,
+            &[x_within, x, Move::Run, end(1)],
+            &[x_within, Move::Run],
+        );
+        assert_ne!(shared.driver, alone.driver);
+    }
+
     #[test]
     fn a_session_that_took_demand_away_has_another_account_than_one_that_took_none() {
         let family = two_cells_one_reading_the_other();

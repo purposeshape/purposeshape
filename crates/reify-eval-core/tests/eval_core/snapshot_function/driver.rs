@@ -207,6 +207,8 @@ pub struct Live {
     pub on: SnapshotNo,
     pub asks: Asks,
     pub budget: Option<u64>,
+    /// Whether another request was ever live on its snapshot while it was.
+    pub shared: bool,
     /// Whether its demand was ever replaced.
     pub replaced: bool,
     /// Each path it demands that it was told since that path last entered
@@ -261,6 +263,7 @@ impl Requested {
             on,
             asks,
             budget,
+            shared: _,
             replaced,
             told,
             pending,
@@ -815,12 +818,14 @@ impl<'f> Driver<'f> {
             .evaluate(value, reify_eval_core::Demand::of(paths), allowed);
         let request = RequestNo(self.requests.len());
         self.numbered.insert(handle.id(), request);
+        let shared = self.share(snapshot);
         self.requests.push(Requested {
             live: Live {
                 request,
                 on: snapshot,
                 asks,
                 budget,
+                shared,
                 replaced: false,
                 told: BTreeSet::new(),
                 pending: BTreeSet::new(),
@@ -835,6 +840,17 @@ impl<'f> Driver<'f> {
             edited_from,
             inherited_from,
         }
+    }
+
+    /// Notes that a request opened on `snapshot` is live beside each live
+    /// one there; whether there is one.
+    fn share(&mut self, snapshot: SnapshotNo) -> bool {
+        let shared = self.has_live_on(snapshot);
+        let live = self.requests.iter_mut().filter(|other| other.is_live());
+        for beside in live.filter(|other| other.live.on == snapshot) {
+            beside.live.shared = true;
+        }
+        shared
     }
 
     /// Whether a new index on a snapshot edited from `source` inherits

@@ -1133,6 +1133,7 @@ mod tests {
             on: SnapshotNo(0),
             asks: Asks::Demand(DemandId(2)),
             budget,
+            shared: false,
             replaced: false,
             told: BTreeSet::new(),
             pending: BTreeSet::new(),
@@ -1261,11 +1262,18 @@ mod tests {
         assert_eq!(found, Err(expected));
     }
 
-    #[test]
-    fn the_first_request_left_live_at_rest_below_what_its_demand_needs_breaks_p4() {
+    /// A run to rest that told the session's first request everything it
+    /// demands, under a budget below what a fresh reference resolves.
+    fn first_answered_under_a_short_budget(shared: bool) -> Played {
         let mut live = first_for_x_and_y(Some(2));
         live.told = [path("top", [step("y")])].into();
-        let played = run_to_rest(live, vec![x_is_1()]);
+        live.shared = shared;
+        run_to_rest(live, vec![x_is_1()])
+    }
+
+    #[test]
+    fn the_first_request_left_live_at_rest_below_what_its_demand_needs_breaks_p4() {
+        let played = first_answered_under_a_short_budget(false);
         let found = judged_on_two_cells_apart(&played);
         let expected = Fault::NotEnded {
             request: RequestNo(0),
@@ -1273,5 +1281,14 @@ mod tests {
             needed: 3,
         };
         assert_eq!(found, Err(expected));
+    }
+
+    /// Another request beside it may have caused some of the work before
+    /// this one waited for it, which costs this one nothing (contract 7.6,
+    /// Leo's ruling R1 of 2026-12-14).
+    #[test]
+    fn a_first_request_that_shared_its_snapshot_keeps_p4_below_what_its_demand_needs() {
+        let played = first_answered_under_a_short_budget(true);
+        assert_eq!(judged_on_two_cells_apart(&played), Ok(()));
     }
 }
