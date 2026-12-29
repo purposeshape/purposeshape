@@ -60,6 +60,25 @@ use crate::written_braces::WrittenBraces;
 
 mod groups;
 
+/// What the second output records of an instance's sources, for the paths
+/// the instance is handed: of `table`, its definition's, and of the braces
+/// its declarer wrote. An instance handed none, a root or one a value makes,
+/// reads the plain records.
+fn records<'t>(
+    table: &'t MemberTable,
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&'t WrittenBraces>,
+) -> (&'t TableAffects, Option<&'t TableAffects>) {
+    let handed = arguments
+        .and_then(GivenArguments::written)
+        .map(WrittenArguments::handed_in)
+        .unwrap_or_default();
+    (
+        table.affects_by_handed().where_handed(&handed),
+        braces.map(|braces| braces.table.affects_by_handed().where_handed(&handed)),
+    )
+}
+
 /// The relation of `problem`, listed for an instance whose definition's
 /// table is `table`, given `arguments` and `braces`.
 pub(crate) fn relation_of(
@@ -68,8 +87,7 @@ pub(crate) fn relation_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> ProblemRelation {
-    let own = table.affects();
-    let braced = braces.map(|braces| braces.table.affects());
+    let (own, braced) = records(table, arguments, braces);
     let names = Names::of(problem, arguments, braced);
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
     let unknowns: Vec<UnknownAffects> = names
@@ -151,8 +169,7 @@ pub(crate) fn links_of(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> Vec<LinkGuards> {
-    let own = table.affects();
-    let braced = braces.map(|braces| braces.table.affects());
+    let (own, braced) = records(table, arguments, braces);
     let names = Names::of(problem, arguments, braced);
     let listed = |link: GuardedLink, guards: &[GuardAt]| {
         let sources: Option<Vec<Source>> = guards

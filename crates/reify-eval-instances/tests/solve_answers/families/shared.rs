@@ -62,6 +62,7 @@ pub const LONE_AT_AN_END: &[&str] = &[
     "a claim through one level of subs",
     "a claim through two levels of subs, over the inner writer's own",
     "a claim through a guarded sub",
+    "a value by path over an argument an inner definition writes",
     "an owner's constraint on what a child decides",
     "a child's constraint between what it is given and what it decides, read by the owner through a let",
     "a named function of a value",

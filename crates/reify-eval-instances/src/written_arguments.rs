@@ -32,7 +32,8 @@ use std::hash::{Hash, Hasher};
 use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
 use reify_eval_source::{
-    Argument, ArgumentScope, Guard, HandedPath, Holding, PathArgument, UnitId, holding,
+    Argument, ArgumentScope, Guard, HandedIn, HandedPath, Holding, PathArgument, UnitId, holding,
+    written_paths,
 };
 
 use crate::auto_sites::AutosAt;
@@ -452,6 +453,25 @@ impl WrittenArguments {
             }
         }
         paths
+    }
+
+    /// The paths the instance given these is handed, each with whether an
+    /// argument written for it is under a guard: those of
+    /// [`WrittenArguments::handed_paths`]. The second output records what an
+    /// instance's sources can affect by it
+    /// (`MemberTable::affects_by_handed`), since it says which arguments the
+    /// instance's definition writes are replaced.
+    pub(crate) fn handed_in(&self) -> HandedIn {
+        let handed = self
+            .handed
+            .iter()
+            .flat_map(HandedLine::arguments)
+            .filter_map(|handed| {
+                let argument = &handed.argument;
+                let path = HandedPath::new(handed.below.clone(), argument.parameter.clone());
+                Some((path.ok()?, argument.guard.is_some()))
+            });
+        HandedIn::of(handed.chain(written_paths(&self.paths)))
     }
 
     /// Each parameter the declarer wrote an argument for by name, once, in
