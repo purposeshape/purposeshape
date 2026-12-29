@@ -86,6 +86,13 @@ pub struct CompiledProgram {
     /// detached entry ([`compile_detached_entry`]) has no file and follows no
     /// user import, so its program lists none.
     pub sources: Vec<ModuleSource>,
+    /// Every file the compile looked for a user import in, in the order first
+    /// looked for. [`Self::sources`] is what compiled; this is where the
+    /// compile looked, so it also names an import that does not compile, the
+    /// path of a missing one, and the `<path>.ri` a directory module
+    /// `<path>/mod.ri` was found after. A change to any of them can change the
+    /// program. A detached entry follows no user import, so its list is empty.
+    pub import_files: Vec<PathBuf>,
     /// Where among [`Self::entry`]'s diagnostics the re-homed copies of the
     /// compiled user modules' own diagnostics sit.
     rehomed: RehomedBlock,
@@ -139,6 +146,7 @@ impl CompiledProgram {
         imports: Vec<CompiledImportUnit>,
         modules: BTreeMap<ModulePath, CompiledModule>,
         sources: Vec<ModuleSource>,
+        import_files: Vec<PathBuf>,
         rehomed: RehomedBlock,
     ) -> Self {
         let program = Self {
@@ -146,6 +154,7 @@ impl CompiledProgram {
             imports,
             modules,
             sources,
+            import_files,
             rehomed,
         };
         let _ = program.rehomed.range_in(&program.entry.diagnostics);
@@ -502,7 +511,9 @@ fn compile_entry(
         })
         .collect();
 
-    let mut program = CompiledProgram::new(entry, imports, modules, sources, rehomed);
+    let import_files = dag.import_files.into_iter().collect();
+
+    let mut program = CompiledProgram::new(entry, imports, modules, sources, import_files, rehomed);
     let collisions = crate::program_scope::collision_warnings(&program);
     program.entry.diagnostics.extend(collisions);
     let duplicate_fields = program.duplicate_field_errors();
@@ -832,6 +843,7 @@ mod tests {
             program.entry,
             Vec::new(),
             BTreeMap::new(),
+            Vec::new(),
             Vec::new(),
             rehomed_block(len + 1, &["a"]),
         );
