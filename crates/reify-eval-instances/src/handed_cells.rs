@@ -62,6 +62,12 @@ pub(crate) fn declared(arguments: Option<GivenArguments<'_>>) -> Vec<DeclaredHan
         .collect()
 }
 
+/// The path of each of `values`, in order: what its instance's value
+/// carries by path ([`crate::as_value`]).
+pub(crate) fn paths(values: &[DeclaredHandedValue]) -> impl Iterator<Item = &HandedPath> {
+    values.iter().map(|value| &value.path)
+}
+
 /// The step of each of `values`, in order.
 pub(crate) fn steps(values: &[DeclaredHandedValue]) -> impl Iterator<Item = Step> + '_ {
     values.iter().map(|value| step_map::handed(&value.path))

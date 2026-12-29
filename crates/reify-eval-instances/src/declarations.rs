@@ -9,7 +9,7 @@
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
-use reify_eval_source::{BranchCondition, MeasureShape};
+use reify_eval_source::{BranchCondition, HandedPath, MeasureShape};
 use reify_ir::GeometryDescription;
 
 use crate::auto_sites::AutosAt;
@@ -981,16 +981,18 @@ pub(crate) fn summary(reads: &SummaryReads) -> Declaration {
         )
 }
 
-/// What an instance's value is handed: its definition, and the name of each
-/// of its parameters, in table order.
+/// What an instance's value is handed: its definition, the name of each of
+/// its parameters, in table order, and the path of each value handed on
+/// through it to a parameter further down (introduced by #13178).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AsValueReads {
     pub(crate) definition: DefinitionName,
     pub(crate) parameters: Vec<PathName>,
+    pub(crate) handed: Vec<HandedPath>,
 }
 
 /// The value of its declarer: bound that instance, and handed, as a
-/// constant, what `reads` says, its definition and its parameters.
+/// constant, what `reads` says it carries.
 pub(crate) fn as_value(reads: &AsValueReads) -> Declaration {
     Declaration::new(kind_ids::AS_VALUE)
         .bind(INSTANCE, Binding::Declarer(Vec::new()))

@@ -5,6 +5,18 @@
 //! gives its field undefined, since the value still exists (D13 item 16);
 //! an absent one is left out; a failed one blocks the value.
 //!
+//! What the instance was given by path for a parameter further down
+//! (`leaf.t`, a value or a claim) is no parameter of its own, so the value
+//! carries it beside its fields, by that path
+//! ([`StructureValue::with_settled`], introduced by #13178). It carries what
+//! the parameter's own cell answers there, read in the same batch and by the
+//! same rule: what a direct read of the parameter through the instance
+//! answers, so an instance opened from the value answers it alike. That cell
+//! is absent where a sub on the path is, and fails where the argument is not
+//! built, which blocks the value rather than let what is written further in
+//! answer. An argument by path that reads the instance it is written on as a
+//! value is a cycle, as the same argument by name is.
+//!
 //! A geometry parameter is a cell's result too, its geometry member's
 //! (docs/prds/geometry-on-the-core.md 5.5), so the value carries it as its
 //! description, in the frame of the instance that made the value: that
@@ -26,7 +38,9 @@
 //! Its result is a cell's, so whatever reads a cell reads it. The summary
 //! never reads it.
 
+use reify_core::PathName;
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+use reify_eval_source::HandedPath;
 use reify_ir::Value;
 
 use crate::cell_result::CellResult;
@@ -42,29 +56,35 @@ pub(crate) struct AsValueKind;
 impl Kind for AsValueKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::AS_VALUE;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         let reads = match core_seam::need::<AsValueReads, _>(cx, &Ref::binding(PARAMETERS)).await {
             Ok(reads) => reads,
             Err(answered) => return answered,
         };
-        let cells: Vec<Ref> = reads
+        let held: Vec<(Held<'_>, Ref)> = reads
             .parameters
             .iter()
-            .map(|parameter| Ref::binding(INSTANCE).step(step_map::member(parameter)))
+            .map(Held::Field)
+            .chain(reads.handed.iter().map(Held::ByPath))
+            .map(|held| (held, held.cell()))
             .collect();
+        let cells: Vec<Ref> = held.iter().map(|(_, at)| at.clone()).collect();
         let answers = core_seam::read_cells(cx, &cells).await;
         let mut value = StructureValue::new(reads.definition.clone());
-        for ((parameter, at), answered) in reads.parameters.iter().zip(cells).zip(answers) {
-            match field(answered) {
-                Ok(Some(field)) => value = value.with_field(parameter.clone(), field),
-                Ok(None) => {}
+        for ((held, at), answered) in held.into_iter().zip(answers) {
+            value = match carried(answered) {
+                Ok(Some(carried)) => match held {
+                    Held::Field(parameter) => value.with_field(parameter.clone(), carried),
+                    Held::ByPath(path) => value.with_settled(path.clone(), carried),
+                },
+                Ok(None) => value,
                 Err(Unmade::Blocked) => return core_seam::blocked_by(at),
                 Err(Unmade::NotBuilt(unbuilt)) => {
                     return core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt));
                 }
-            }
+            };
         }
         core_seam::value(CellResult::new(value.into_value(), None, &[]))
     }
@@ -79,6 +99,31 @@ impl Kind for AsValueKind {
     }
 }
 
+/// Where the value holds what a parameter answers.
+#[derive(Clone, Copy)]
+enum Held<'a> {
+    /// The instance's own parameter: a field.
+    Field(&'a PathName),
+    /// The parameter at the end of a path something was handed on by.
+    ByPath(&'a HandedPath),
+}
+
+impl Held<'_> {
+    /// The parameter's cell, as a read of it through the instance reaches
+    /// it.
+    fn cell(self) -> Ref {
+        let (through, parameter) = match self {
+            Held::Field(parameter) => (&[][..], parameter),
+            Held::ByPath(path) => (path.through(), path.parameter()),
+        };
+        through
+            .iter()
+            .chain([parameter])
+            .map(step_map::member)
+            .fold(Ref::binding(INSTANCE), Ref::step)
+    }
+}
+
 /// Why the value is not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unmade {
@@ -89,11 +134,11 @@ enum Unmade {
     NotBuilt(Unbuilt),
 }
 
-/// What a parameter answering `answered` gives the value: its field, or
+/// What a parameter answering `answered` gives the value to carry for it, or
 /// none where it is left out; `Err` where the value is not made.
-fn field(answered: Answered) -> Result<Option<Value>, Unmade> {
+fn carried(answered: Answered) -> Result<Option<Value>, Unmade> {
     match answered {
-        Answered::Value(field, _) => Ok(Some(field)),
+        Answered::Value(value, _) => Ok(Some(value)),
         Answered::Undefined(_) | Answered::PresenceUndetermined(_) => Ok(Some(Value::Undef)),
         Answered::Absent => Ok(None),
         Answered::Failed => Err(Unmade::Blocked),
@@ -107,17 +152,17 @@ mod tests {
     use crate::cause::Class;
 
     #[test]
-    fn each_answer_of_a_parameter_gives_its_field_or_leaves_it_out() {
+    fn each_answer_of_a_parameter_gives_what_is_carried_or_leaves_it_out() {
         assert_eq!(
-            field(Answered::Value(Value::Int(3), None)),
+            carried(Answered::Value(Value::Int(3), None)),
             Ok(Some(Value::Int(3)))
         );
         assert_eq!(
-            field(Answered::PresenceUndetermined(Class::Other)),
+            carried(Answered::PresenceUndetermined(Class::Other)),
             Ok(Some(Value::Undef))
         );
-        assert_eq!(field(Answered::Absent), Ok(None));
-        assert_eq!(field(Answered::Failed), Err(Unmade::Blocked));
+        assert_eq!(carried(Answered::Absent), Ok(None));
+        assert_eq!(carried(Answered::Failed), Err(Unmade::Blocked));
     }
 
     /// A parameter whose node answers no cell's result, which only a member
@@ -127,7 +172,7 @@ mod tests {
     #[test]
     fn a_parameter_whose_node_answers_no_cell_result_leaves_the_value_not_built() {
         assert_eq!(
-            field(Answered::NotACell),
+            carried(Answered::NotACell),
             Err(Unmade::NotBuilt(Unbuilt::ParameterAnswersNoCell))
         );
     }
