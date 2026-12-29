@@ -330,7 +330,7 @@ impl PresentInstance {
                 .filter(|member| member.is_parameter())
                 .map(|member| member.name().clone())
                 .collect(),
-            handed: handed_cells::paths(&self.handed).cloned().collect(),
+            handed: handed_cells::handed_on(&self.handed).collect(),
         }
     }
 

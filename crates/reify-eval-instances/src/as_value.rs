@@ -14,8 +14,14 @@
 //! answers, so an instance opened from the value answers it alike. That cell
 //! is absent where a sub on the path is, and fails where the argument is not
 //! built, which blocks the value rather than let what is written further in
-//! answer. An argument by path that reads the instance it is written on as a
-//! value is a cycle, as the same argument by name is.
+//! answer. Where the argument is under a braces guard that is false, nothing
+//! is given: the parameter answers its own default, which is no part of the
+//! value, so the value carries nothing there and equals that of an instance
+//! given nothing. The parameter's cell does not say which, so for a guarded
+//! argument alone a second batch reads the cell of the value handed on,
+//! which has no value given exactly then ([`crate::handed_cells`]). An
+//! argument by path that reads the instance it is written on as a value is a
+//! cycle, as the same argument by name is.
 //!
 //! A geometry parameter is a cell's result too, its geometry member's
 //! (docs/prds/geometry-on-the-core.md 5.5), so the value carries it as its
@@ -40,12 +46,12 @@
 
 use reify_core::PathName;
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
-use reify_eval_source::HandedPath;
 use reify_ir::Value;
 
+use crate::cause::Cause;
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
-use crate::declarations::{AsValueReads, INSTANCE, PARAMETERS};
+use crate::declarations::{AsValueReads, HandedOn, INSTANCE, PARAMETERS};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::kind_ids;
 use crate::step_map;
@@ -72,18 +78,24 @@ impl Kind for AsValueKind {
             .collect();
         let cells: Vec<Ref> = held.iter().map(|(_, at)| at.clone()).collect();
         let answers = core_seam::read_cells(cx, &cells).await;
-        let mut value = StructureValue::new(reads.definition.clone());
+        let mut there: Vec<(Held<'_>, Value)> = Vec::new();
         for ((held, at), answered) in held.into_iter().zip(answers) {
-            value = match carried(answered) {
-                Ok(Some(carried)) => match held {
-                    Held::Field(parameter) => value.with_field(parameter.clone(), carried),
-                    Held::ByPath(path) => value.with_settled(path.clone(), carried),
-                },
-                Ok(None) => value,
+            match carried(answered) {
+                Ok(Some(value)) => there.push((held, value)),
+                Ok(None) => {}
                 Err(Unmade::Blocked) => return core_seam::blocked_by(at),
                 Err(Unmade::NotBuilt(unbuilt)) => {
                     return core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt));
                 }
+            }
+        }
+        let not_given = not_given(cx, there.iter().filter_map(|(held, _)| held.guarded())).await;
+        let mut value = StructureValue::new(reads.definition.clone());
+        for (held, carried) in there {
+            value = match held {
+                Held::Field(parameter) => value.with_field(parameter.clone(), carried),
+                Held::ByPath(handed) if not_given.contains(&handed) => value,
+                Held::ByPath(handed) => value.with_settled(handed.path.clone(), carried),
             };
         }
         core_seam::value(CellResult::new(value.into_value(), None, &[]))
@@ -105,16 +117,24 @@ enum Held<'a> {
     /// The instance's own parameter: a field.
     Field(&'a PathName),
     /// The parameter at the end of a path something was handed on by.
-    ByPath(&'a HandedPath),
+    ByPath(&'a HandedOn),
 }
 
-impl Held<'_> {
+impl<'a> Held<'a> {
+    /// What was handed on, where its argument is under a guard.
+    fn guarded(self) -> Option<&'a HandedOn> {
+        match self {
+            Held::ByPath(handed) if handed.guarded => Some(handed),
+            Held::ByPath(_) | Held::Field(_) => None,
+        }
+    }
+
     /// The parameter's cell, as a read of it through the instance reaches
     /// it.
     fn cell(self) -> Ref {
         let (through, parameter) = match self {
             Held::Field(parameter) => (&[][..], parameter),
-            Held::ByPath(path) => (path.through(), path.parameter()),
+            Held::ByPath(HandedOn { path, .. }) => (path.through(), path.parameter()),
         };
         through
             .iter()
@@ -122,6 +142,32 @@ impl Held<'_> {
             .map(step_map::member)
             .fold(Ref::binding(INSTANCE), Ref::step)
     }
+}
+
+/// Those of `guarded`, each handed on by an argument under a guard, that
+/// are not given, since that guard is false: read at the instance's cell of
+/// each, in one batch, where there is any.
+async fn not_given<'a>(cx: &Cx, guarded: impl Iterator<Item = &'a HandedOn>) -> Vec<&'a HandedOn> {
+    let guarded: Vec<&HandedOn> = guarded.collect();
+    if guarded.is_empty() {
+        return guarded;
+    }
+    let cells: Vec<Ref> = guarded
+        .iter()
+        .map(|handed| Ref::binding(INSTANCE).step(step_map::handed(&handed.path)))
+        .collect();
+    let answers = core_seam::read_cells(cx, &cells).await;
+    guarded
+        .into_iter()
+        .zip(answers)
+        .filter(|(_, answered)| {
+            matches!(
+                answered,
+                Answered::Undefined(why) if *why.cause() == Cause::NoValueGiven
+            )
+        })
+        .map(|(handed, _)| handed)
+        .collect()
 }
 
 /// Why the value is not made.

@@ -645,7 +645,9 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
 /// `arguments` is evaluated ([`crate::handed_cells`]): from the argument
 /// that holds for the path, as the parameter it ends at is, but with no
 /// value given where that argument's braces guard is false, since the
-/// parameter's own default is the instance's it is declared in.
+/// parameter's own default is the instance's it is declared in. That is the
+/// only case it answers so, which its instance's value relies on to leave
+/// such an argument out ([`crate::as_value`]).
 ///
 /// # Panics
 ///

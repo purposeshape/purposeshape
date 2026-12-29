@@ -9,14 +9,23 @@
 //! guard.
 //!
 //! The cell is the value given: it evaluates the argument that holds for
-//! the path ([`crate::member_evaluation::handed_evaluation`]), its names read where its
-//! braces' rule reads them, as the parameter the path ends at does. That
-//! parameter's own cell is there only where every sub on the path is, which
-//! an unknown of the instance can decide, so a solve that read it before
-//! its first trial would wait on itself; it reads this one instead
+//! the path ([`crate::member_evaluation::handed_evaluation`]), its names
+//! read where its braces' rule reads them, as the parameter the path ends at
+//! does. That parameter's own cell is there only where every sub on the path
+//! is, which an unknown of the instance can decide, so a solve that read it
+//! before its first trial would wait on itself; it reads this one instead
 //! ([`crate::before_trial::given_to`]), and nests inside the trial of an
 //! outer solve the value reads (contract section 6, "A view inside a
 //! view").
+//!
+//! The cell is undefined as given no value ([`Cause::NoValueGiven`]) exactly
+//! where its argument is under a braces guard that is false: an argument
+//! with no value is undefined of its own cause. So its instance read as a
+//! value reads the cell of a guarded argument to learn that nothing is given
+//! there, which the parameter's own cell, answering its default then, does
+//! not say ([`crate::as_value`], introduced by #13178).
+//!
+//! [`Cause::NoValueGiven`]: crate::cause::Cause::NoValueGiven
 //!
 //! The cell of a plain value is there whatever the subs on the path are. A
 //! claim's is not: it reads its writer's unknown at `/auto[site]`, as the
@@ -33,7 +42,7 @@
 use reify_eval_core::{Declaration, Step};
 use reify_eval_source::HandedPath;
 
-use crate::declarations::UnitPlace;
+use crate::declarations::{CellSource, HandedOn, UnitPlace};
 use crate::given_arguments::GivenArguments;
 use crate::member_evaluation::{Evaluation, handed_evaluation};
 use crate::step_map;
@@ -62,10 +71,16 @@ pub(crate) fn declared(arguments: Option<GivenArguments<'_>>) -> Vec<DeclaredHan
         .collect()
 }
 
-/// The path of each of `values`, in order: what its instance's value
-/// carries by path ([`crate::as_value`]).
-pub(crate) fn paths(values: &[DeclaredHandedValue]) -> impl Iterator<Item = &HandedPath> {
-    values.iter().map(|value| &value.path)
+/// Each of `values`, in order, as its instance's value reads it
+/// ([`crate::as_value`]).
+pub(crate) fn handed_on(values: &[DeclaredHandedValue]) -> impl Iterator<Item = HandedOn> + '_ {
+    values.iter().map(|value| HandedOn {
+        path: value.path.clone(),
+        guarded: matches!(
+            value.evaluated_by,
+            Evaluation::Cell(CellSource::GuardedBraces { .. })
+        ),
+    })
 }
 
 /// The step of each of `values`, in order.
@@ -89,7 +104,7 @@ mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathName};
     use reify_eval_source::HandedPath;
 
-    use super::{DeclaredHandedValue, declared};
+    use super::{DeclaredHandedValue, declared, handed_on};
     use crate::declarations::{CellSource, GuardedArgument, GuardedDefault};
     use crate::given_arguments::GivenArguments;
     use crate::member_evaluation::Evaluation;
@@ -173,6 +188,20 @@ mod tests {
             defaults,
             &[GuardedDefault::Nothing],
             "while its guard is false nothing is given"
+        );
+    }
+
+    #[test]
+    fn a_value_is_handed_on_under_a_guard_where_its_argument_is() {
+        let (arguments, _) = written_by(&compiled(SOURCE), "TopD", "m");
+        let values = declared(Some(GivenArguments::Written(&arguments)));
+        let guarded: Vec<(String, bool)> = handed_on(&values)
+            .map(|handed| (handed.path.text(), handed.guarded))
+            .collect();
+        assert_eq!(
+            guarded,
+            [("leaf.t", false), ("leaf.u", false), ("leaf.v", true)]
+                .map(|(path, guarded)| (path.to_owned(), guarded))
         );
     }
 

@@ -982,13 +982,22 @@ pub(crate) fn summary(reads: &SummaryReads) -> Declaration {
 }
 
 /// What an instance's value is handed: its definition, the name of each of
-/// its parameters, in table order, and the path of each value handed on
-/// through it to a parameter further down (introduced by #13178).
+/// its parameters, in table order, and each value handed on through it to a
+/// parameter further down (introduced by #13178).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AsValueReads {
     pub(crate) definition: DefinitionName,
     pub(crate) parameters: Vec<PathName>,
-    pub(crate) handed: Vec<HandedPath>,
+    pub(crate) handed: Vec<HandedOn>,
+}
+
+/// A value handed on through an instance by `path`, and whether the
+/// argument that holds for it is written under a braces guard, so that it is
+/// given only where that guard holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HandedOn {
+    pub(crate) path: HandedPath,
+    pub(crate) guarded: bool,
 }
 
 /// The value of its declarer: bound that instance, and handed, as a
