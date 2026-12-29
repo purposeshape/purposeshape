@@ -5,6 +5,7 @@ mod common;
 
 mod assignment_path_tests;
 mod cell_type_lookup;
+mod derived_sub_refusal_tests;
 mod enum_ctor_param_binding_tests;
 mod field_type_name_set_resolution_tests;
 mod forward_declared_sub_member_typing_tests;
