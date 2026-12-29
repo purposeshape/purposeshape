@@ -15,8 +15,8 @@
 
 use reify_core::DimensionVector;
 use reify_core::units::unit_symbol_to_si;
-use reify_eval_instances::DECIDED_VALUES_FIELD;
-use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, Value};
+use reify_eval_instances::{SETTLED_VALUES_FIELD, is_reserved_field};
+use reify_ir::Value;
 
 use crate::expected_value::ExpectedValue;
 
@@ -162,7 +162,7 @@ fn list_missed(items: &[ExpectedValue], answered: &Value, closeness: Closeness) 
 }
 
 /// A structure value meets `type_name{fields}` when it has that type name,
-/// carries no decided values, which the notation cannot state, and has
+/// carries no settled values, which the notation cannot state, and has
 /// exactly those fields, each meeting its expected value.
 fn structure_missed(
     type_name: &str,
@@ -176,17 +176,15 @@ fn structure_missed(
     if data.type_name != type_name {
         return Some(format!("the type name is `{}`", data.type_name));
     }
-    if data.fields.get(DECIDED_VALUES_FIELD).is_some() {
+    if data.fields.get(SETTLED_VALUES_FIELD).is_some() {
         return Some(
-            "the answer carries decided values, which the notation cannot state".to_string(),
+            "the answer carries settled values, which the notation cannot state".to_string(),
         );
     }
     let mut got: Vec<(&String, &Value)> = data
         .fields
         .iter()
-        .filter(|(name, _)| {
-            ![MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY].contains(&name.as_str())
-        })
+        .filter(|(name, _)| !is_reserved_field(name))
         .collect();
     got.sort_by(|a, b| a.0.cmp(b.0));
     let mut want: Vec<&(String, ExpectedValue)> = fields.iter().collect();

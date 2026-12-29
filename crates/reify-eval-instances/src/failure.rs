@@ -139,10 +139,13 @@ pub enum Unbuilt {
     /// value, is an instance or a collection. Whether each is built or
     /// refused for good is #12571's.
     InstanceAsValue,
-    /// A structure value that carries the values decided at or below its
-    /// instance, opened as an instance: the opened instance takes those
-    /// values in place of its unknowns and runs no solve, which is #11465's
-    /// to build.
+    /// A structure value that carries a value settled at or below its
+    /// instance ([`crate::structure_value`]) at no path through subs to a
+    /// parameter, opened as an instance: an own `let` of the instance, an
+    /// unknown's site or an element's. Such a value is one decided there:
+    /// the opened instance takes it in place of its unknown and runs no
+    /// solve, which is #11465's to build. A value at such a path is given to
+    /// the opened instance, so it is no failure.
     OpeningDecidedValues,
     /// A structure value no instance can be opened from: its type text
     /// names no definition, or it carries a field that is no parameter's

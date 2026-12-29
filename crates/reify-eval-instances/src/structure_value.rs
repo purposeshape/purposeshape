@@ -1,23 +1,52 @@
 //! A structure value (PRD 5.4): an instance read as a value. It holds the
 //! instance's definition, as its path text, and the present parameters as
-//! its fields. The values decided at or below the instance sit under one
-//! reserved key, [`DECIDED_VALUES_FIELD`], as a map from relative path text
-//! to value. That key takes part in equality, order and hashing, because
-//! reify-ir's overlay exclusion names only its own two keys; it is left out
-//! when nothing is decided, so such a value is its name and fields alone.
+//! its fields.
+//!
+//! The values settled at or below the instance that no field of it carries
+//! sit under one reserved key, [`SETTLED_VALUES_FIELD`], as a map from
+//! relative path text to value: those given by path to a parameter further
+//! down (`leaf.t`, introduced by #13178), and, once #11465 builds them, those
+//! decided there. One map holds both, since a value says what it is and not
+//! how it came to be so: a parameter given 3 mm and one that was decided
+//! 3 mm are the same content, and either way the parameter of an instance
+//! opened from the value takes it and decides nothing. That key takes part
+//! in equality, order and hashing, because reify-ir's overlay exclusion
+//! names only its own two keys; it is left out when nothing is settled, so
+//! such a value is its name and fields alone.
+//!
+//! This module is the one owner of the reserved field names
+//! ([`is_reserved_field`]): the key above and reify-ir's two overlays.
 
 use reify_core::{DefinitionName, InstancePath, PathName};
-use reify_ir::{PersistentMap, StructureInstanceData, Value};
+use reify_eval_source::HandedPath;
+use reify_ir::{
+    MATERIALIZED_ANNOTATIONS_KEY, PersistentMap, SOURCE_SPAN_KEY, StructureInstanceData, Value,
+};
 
-/// The reserved field holding the values decided at or below an instance.
-/// No identifier starts `@@`, so no parameter can be called so.
-pub const DECIDED_VALUES_FIELD: &str = "@@decided";
+use crate::failure::Unbuilt;
+use crate::step_map;
+
+/// The reserved field holding the values settled at or below an instance
+/// that its own fields do not carry. No identifier starts `@@`, so no
+/// parameter can be called so.
+pub const SETTLED_VALUES_FIELD: &str = "@@settled";
+
+/// Whether `name` is a field of a structure value that is no parameter:
+/// [`SETTLED_VALUES_FIELD`], or one of reify-ir's overlays.
+pub fn is_reserved_field(name: &str) -> bool {
+    [
+        SETTLED_VALUES_FIELD,
+        MATERIALIZED_ANNOTATIONS_KEY,
+        SOURCE_SPAN_KEY,
+    ]
+    .contains(&name)
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct StructureValue {
     definition: DefinitionName,
     fields: Vec<(PathName, Value)>,
-    decided: Vec<(String, Value)>,
+    settled: Vec<(HandedPath, Value)>,
 }
 
 impl StructureValue {
@@ -26,7 +55,7 @@ impl StructureValue {
         Self {
             definition,
             fields: Vec::new(),
-            decided: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -36,11 +65,10 @@ impl StructureValue {
         self
     }
 
-    /// This value with `value` decided at `relative_path`, below the
-    /// instance.
-    #[cfg(test)]
-    pub(crate) fn with_decided(mut self, relative_path: &str, value: Value) -> Self {
-        self.decided.push((relative_path.to_owned(), value));
+    /// This value with `value` settled at the parameter `path` ends at,
+    /// below the instance.
+    pub(crate) fn with_settled(mut self, path: HandedPath, value: Value) -> Self {
+        self.settled.push((path, value));
         self
     }
 
@@ -51,19 +79,42 @@ impl StructureValue {
             .into_iter()
             .map(|(name, value)| (name.as_str().to_owned(), value))
             .collect();
-        if !self.decided.is_empty() {
-            let decided = Value::Map(
-                self.decided
+        if !self.settled.is_empty() {
+            let settled = Value::Map(
+                self.settled
                     .into_iter()
-                    .map(|(path, value)| (Value::String(path), value))
+                    .map(|(path, value)| (Value::String(path.text()), value))
                     .collect(),
             );
-            fields.insert(DECIDED_VALUES_FIELD.to_owned(), decided);
+            fields.insert(SETTLED_VALUES_FIELD.to_owned(), settled);
         }
         Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
             type_name, fields,
         )))
     }
+}
+
+/// The values settled below the instance `data` is the value of, each by the
+/// path to its parameter, in the order of the paths' texts;
+/// [`Unbuilt::OpeningDecidedValues`] where the map holds one at anything
+/// else, a `let` of the instance, an unknown's site or an element's, which
+/// #11465 builds.
+pub(crate) fn settled_values(
+    data: &StructureInstanceData,
+) -> Result<Vec<(HandedPath, Value)>, Unbuilt> {
+    let settled = match data.fields.get(SETTLED_VALUES_FIELD) {
+        None => return Ok(Vec::new()),
+        Some(Value::Map(settled)) => settled,
+        Some(_) => return Err(Unbuilt::OpeningDecidedValues),
+    };
+    settled
+        .iter()
+        .map(|(key, value)| match key {
+            Value::String(text) => Some((step_map::handed_path_of_text(text)?, value.clone())),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Unbuilt::OpeningDecidedValues)
 }
 
 #[cfg(test)]

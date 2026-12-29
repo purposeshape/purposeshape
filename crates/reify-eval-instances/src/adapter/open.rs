@@ -3,13 +3,17 @@
 //! from that value. It is declared as a made instance is, of the definition
 //! the value's type names, made with the value's fields as its arguments
 //! ([`declarations::opened_instance`]), so its guards, its member lists and
-//! the verdict on its arguments follow the parameters the value carries. A
-//! field the value holds undefined is an argument of the class its opener
-//! gives (D10(h)). A value carrying the values decided at or below its
-//! instance opens to unsupplied until #11465 builds it, and so does one no
-//! instance can be opened from: its type text names no definition, or it
-//! carries a field that is no parameter's name, besides reify-ir's overlays
-//! and an empty map of decided values (#11460).
+//! the verdict on its arguments follow the parameters the value carries. The
+//! values the value carries by path, for parameters further down, are given
+//! to the opened instance by those paths ([`ValuesByPath`], introduced by
+//! #13178), so its subs take them over whatever the definition's own text
+//! writes there. A field or a value by path the value holds undefined is an
+//! argument of the class its opener gives (D10(h)). A value carrying a
+//! settled value at no such path, one decided at or below its instance,
+//! opens to unsupplied until #11465 builds it, and so does one no instance
+//! can be opened from: its type text names no definition, or it carries a
+//! field that is no parameter's name and no reserved one
+//! ([`crate::structure_value::is_reserved_field`]; #11460).
 //!
 //! A cell that holds a structure value declares it opened once, at `/open`
 //! below itself, a child of its result (`crate::cell`); an undefined field
@@ -21,18 +25,19 @@
 use reify_core::{CallChain, DefinitionName, PathName};
 use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::OpenRequest;
-use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureInstanceData, Value};
+use reify_ir::{StructureInstanceData, Value};
 
 use crate::cause::Class;
 use crate::declarations::{self, PLACE};
 use crate::failure::{InstanceFailure, Unbuilt};
-use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
+use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined, ValuesByPath};
 use crate::step_map;
-use crate::structure_value::DECIDED_VALUES_FIELD;
+use crate::structure_value::{is_reserved_field, settled_values};
 
 /// The declaration of the instance opened from `value`, its fields the
-/// arguments in name order, since a value keeps no order of its own, and
-/// each field it holds undefined an argument of class `undefined_fields`;
+/// arguments in name order, since a value keeps no order of its own, with
+/// the values it carries by path, and each of either it holds undefined an
+/// argument of class `undefined_fields`;
 /// unsupplied, naming why, where no such instance is built; none exactly
 /// where `value` is no structure value.
 pub(crate) fn declaration(value: &Value, undefined_fields: Class) -> Option<Declaration> {
@@ -53,35 +58,34 @@ fn opened(
 ) -> Result<(DefinitionName, MadeArguments), Unbuilt> {
     let definition =
         step_map::definition_of_text(&data.type_name).ok_or(Unbuilt::UnopenableValue)?;
-    match data.fields.get(DECIDED_VALUES_FIELD) {
-        None => {}
-        Some(Value::Map(decided)) if decided.is_empty() => {}
-        Some(_) => return Err(Unbuilt::OpeningDecidedValues),
-    }
-    let not_fields = [
-        DECIDED_VALUES_FIELD,
-        MATERIALIZED_ANNOTATIONS_KEY,
-        SOURCE_SPAN_KEY,
-    ];
+    let argument = |parameter: PathName, value: Value| MadeArgument {
+        parameter,
+        undefined: value
+            .is_undef()
+            .then_some(MadeUndefined::Of(undefined_fields)),
+        value,
+    };
+    let by_path = ValuesByPath::of(settled_values(data)?.into_iter().map(|(path, value)| {
+        let parameter = path.parameter().clone();
+        (path, argument(parameter, value))
+    }));
     let mut fields: Vec<_> = data
         .fields
         .iter()
-        .filter(|(name, _)| !not_fields.contains(&name.as_str()))
+        .filter(|(name, _)| !is_reserved_field(name))
         .collect();
     fields.sort_by_key(|(name, _)| *name);
     let arguments = fields
         .into_iter()
         .map(|(name, value)| {
-            Ok(MadeArgument {
-                parameter: PathName::new(name).map_err(|_| Unbuilt::UnopenableValue)?,
-                undefined: value
-                    .is_undef()
-                    .then_some(MadeUndefined::Of(undefined_fields)),
-                value: value.clone(),
-            })
+            let parameter = PathName::new(name).map_err(|_| Unbuilt::UnopenableValue)?;
+            Ok(argument(parameter, value.clone()))
         })
         .collect::<Result<_, _>>()?;
-    Ok((definition, MadeArguments::new(arguments)))
+    Ok((
+        definition,
+        MadeArguments::new(arguments).with_by_path(by_path),
+    ))
 }
 
 /// A member read a round asked of a value met in mid-expression and has no
