@@ -29,6 +29,7 @@
 //! and the kind that runs a section on it, which engines.rs, the
 //! fingerprint's tests and the store-validity family share; engines.rs
 //! holds the tests of an outside engine's version in the key;
+//! scheduling.rs holds the tests of the order ready work starts in;
 //! each other module holds the tests of one subject, with any kind only
 //! one of its tests uses.
 
@@ -92,6 +93,7 @@ mod rested_on_check;
 mod rested_on_frame;
 mod rested_on_not_filed;
 mod roots;
+mod scheduling;
 mod sections;
 mod sections_started_again;
 mod seeding;
