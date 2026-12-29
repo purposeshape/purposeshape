@@ -142,12 +142,13 @@ impl Requests {
         budgets
     }
 
-    /// Spends one path resolved from each live request in `needing`, and
-    /// gives, in request order, each whose budget allowed no more, with its
-    /// snapshot and budget; those are not charged.
-    pub fn charge(&mut self, needing: &BTreeSet<RequestId>) -> Vec<(RequestId, SnapshotId, u64)> {
+    /// Spends one path from each live request in `waiting`, those that wait
+    /// for a path the core is about to work out, and gives, in request
+    /// order, each whose budget allowed no more, with its snapshot and
+    /// budget; those are not charged.
+    pub fn charge(&mut self, waiting: &BTreeSet<RequestId>) -> Vec<(RequestId, SnapshotId, u64)> {
         let mut exhausted = Vec::new();
-        for id in needing {
+        for id in waiting {
             let Some(allowance) = self.allowances.get_mut(id) else {
                 continue;
             };

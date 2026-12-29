@@ -1368,28 +1368,31 @@ impl Executor {
         }
     }
 
-    /// Charges the resolution of `key` to every live request that needs it:
-    /// each that wants a node waiting on `key`, directly or through other
-    /// waits. Each whose budget allows no more is ended instead, by the
-    /// route `end` takes; whether `key` is still needed. Nothing is charged
-    /// while no live request on the snapshot has a bounded budget, and
-    /// nothing for a node no demanded path waits on, such as the cheap part
-    /// of a walk's entry (contract 4.4): a path resolved for it counts
-    /// against no request, and is charged when it is resolved again for a
-    /// demanded path. Finding the requests walks every node waiting on
-    /// `key`, so under a bounded budget a chain of n waiting bodies costs
-    /// on the order of n² steps.
+    /// Charges the resolution of `key`, about to start, to every live
+    /// request waiting for it now: each that wants a node waiting on `key`,
+    /// directly or through other waits. One that comes to want `key` later
+    /// is charged nothing for it (contract 7.6). A request whose budget
+    /// allows no more is ended instead, by the route `end` takes. Whether
+    /// `key` is still needed.
+    ///
+    /// Nothing is charged while no live request on the snapshot has a
+    /// bounded budget, and nothing for a node no demanded path waits on,
+    /// such as the cheap part of a walk's entry (contract 4.4): a path
+    /// resolved for it counts against no request, and is charged when it is
+    /// resolved again for a demanded path. Finding the requests walks every
+    /// node waiting on `key`, so under a bounded budget a chain of n
+    /// waiting bodies costs on the order of n² steps.
     fn charge_resolution(&mut self, key: NodeKey) -> bool {
         if !self.requests.any_bounded_on(key.state.snapshot) || !self.waits.is_demanded(key) {
             return true;
         }
-        let needing: BTreeSet<RequestId> = self
+        let waiting: BTreeSet<RequestId> = self
             .waits
             .reach_waiters(key)
             .iter()
             .flat_map(|node| self.requests.wanting(node))
             .collect();
-        let exhausted = self.requests.charge(&needing);
+        let exhausted = self.requests.charge(&waiting);
         if exhausted.is_empty() {
             return true;
         }

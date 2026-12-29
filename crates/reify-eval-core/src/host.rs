@@ -34,11 +34,16 @@ impl Core {
     }
 
     /// Opens a request on `snapshot` for the answers at the paths `demand`
-    /// names, which may spend `budget` (contract 7.6). Each path the core
-    /// resolves is charged to every live request whose demand needs it. A
-    /// request that needs more paths than its budget allows is ended, told
-    /// as one `Event::Ended` with `RequestError::PathsBudgetExhausted`, and
-    /// the work no other live request waits on is dropped. A store budget
+    /// names, which may spend `budget` (contract 7.6). A paths budget counts
+    /// the paths the core starts to work out while the request waits for
+    /// them, whether a body runs for the path or its result is in the
+    /// store; each is charged to every live request then waiting for it. A
+    /// path already answered in the snapshot costs nothing. So whether a
+    /// budget ends a request depends on what the core already holds, and on
+    /// what other requests have caused. The path that would be one more
+    /// than the budget allows ends the request instead, told as one
+    /// `Event::Ended` with `RequestError::PathsBudgetExhausted`, and the
+    /// work no other live request waits on is dropped. A store budget
     /// (`Budget::with_store_memory`) bounds the whole store while the
     /// request is live, whichever request filed what: when the request
     /// opens and after each result is filed, the store trims what nothing

@@ -1,8 +1,10 @@
-//! The paths budget a host gives with a request (contract 7.6, 9): each
-//! path resolved is charged to every live request that needs it, and the
-//! request that would go over its budget is ended with one error, while
-//! work another live request waits on goes on and nothing is stored for
-//! the end.
+//! The paths budget a host gives with a request (contract 7.6, 9). It
+//! counts the places the core starts to work out while the request waits
+//! for them, each charged to every live request that does; an answer the
+//! core holds already is free, so what a budget covers depends on what the
+//! core holds. The request that would go over its budget is ended with one
+//! error, while work another live request waits on goes on and nothing is
+//! stored for the end.
 
 use reify_eval_core::{
     Answer, Budget, Core, Event, Failure, Input, InputKey, Kind, Outcome, Path, Request,
@@ -234,16 +236,15 @@ fn each_live_request_waiting_on_a_place_is_charged_for_it() {
             assert_eq!(core.turn(), Turn::Idle);
 
             let events = core.take_events();
-            for ((request, budget), covered) in
-                requests.iter().zip([first_covered, second_covered])
-            {
+            let covered = [first_covered, second_covered];
+            for ((request, budget), covered) in requests.iter().zip(covered) {
                 match covered {
                     true => assert_answered(&events, request, &c, 5),
                     false => assert_ended_by_budget(&events, request, *budget),
                 }
             }
-            let worked_out = if first_covered || second_covered { 2 } else { 1 };
-            assert_eq!(core.counters().paths_resolved(), worked_out);
+            let c_worked_out = u64::from(first_covered || second_covered);
+            assert_eq!(core.counters().paths_resolved(), 1 + c_worked_out);
         }
     }
 }

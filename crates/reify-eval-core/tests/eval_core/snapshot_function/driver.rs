@@ -254,6 +254,8 @@ impl Requested {
     }
 
     /// The request as an account holds it, one the host has not ended.
+    /// Whether it shared its snapshot is held for the first alone
+    /// (`DriverAccount::first_alone_with_a_budget`).
     fn account(&self, names: &Names) -> RequestAccount {
         if !self.is_live() {
             return RequestAccount::EndedByTheCore;
@@ -299,9 +301,11 @@ pub struct DriverAccount {
     /// Whether the session opened any request, which decides what is
     /// offered.
     opened_any: bool,
-    /// The session's first request, where it is live with a budget: the
-    /// only case in which P4 reads which request is the first.
-    first_with_a_budget: Option<RequestName>,
+    /// The session's first request, where it is live with a budget and no
+    /// other has been live beside it on its snapshot: the only case in
+    /// which P4 reads which request is the first, or whether one shared its
+    /// snapshot.
+    first_alone_with_a_budget: Option<RequestName>,
     latest: SnapshotName,
     known_idle: bool,
     /// Whether the last step was a `Turn` or a `Wait`, where that decides
@@ -657,7 +661,8 @@ impl<'f> Driver<'f> {
             .iter()
             .filter(|requested| requested.handle.is_some());
         let first = requests.first().filter(|first| first.is_live());
-        let first_with_a_budget = first.filter(|first| first.live.budget.is_some());
+        let first_alone_with_a_budget =
+            first.filter(|first| first.live.budget.is_some() && !first.live.shared);
         let Pace {
             known_idle,
             just_turned,
@@ -674,7 +679,8 @@ impl<'f> Driver<'f> {
             indexes: indexes.collect(),
             requests: unended.map(|requested| requested.account(names)).collect(),
             opened_any: !requests.is_empty(),
-            first_with_a_budget: first_with_a_budget.map(|first| names.request(first.live.request)),
+            first_alone_with_a_budget: first_alone_with_a_budget
+                .map(|first| names.request(first.live.request)),
             latest: named(latest),
             known_idle,
             just_turned: just_turned && !known_idle,

@@ -446,9 +446,9 @@ impl fmt::Display for Fault {
                 needed,
             } => write!(
                 f,
-                "the core is idle and has not ended {request}, the session's first, whose budget \
-                 of {budget} paths is below the {needed} a fresh reference resolves answering \
-                 its demand"
+                "the core is idle and has not ended {request}, the session's first and alone on \
+                 its snapshot, whose budget of {budget} paths is below the {needed} a fresh \
+                 reference resolves answering its demand"
             ),
             Fault::Disagreed {
                 request,
@@ -1057,9 +1057,10 @@ impl Judging<'_, '_> {
     }
 
     /// With the core idle after the step: the session's first request
-    /// ended where its budget is below what its demand needs (P4), and
-    /// every live request the core has not ended told each path it demands
-    /// (P3).
+    /// ended where its budget is below what its demand needs, unless
+    /// another was live beside it on its snapshot, which may have caused
+    /// work it then never waited for (P4; contract 7.6), and every live
+    /// request the core has not ended told each path it demands (P3).
     fn at_rest(&mut self) -> Result<(), Fault> {
         let (played, family) = (self.played, self.driver.family());
         let everything = played.told.len();
@@ -1069,6 +1070,7 @@ impl Judging<'_, '_> {
                 continue;
             }
             if request == RequestNo(0)
+                && !live.shared
                 && let Some(budget) = live.budget
                 && let Some(needed) = self.needed(live)
                 && budget < needed
