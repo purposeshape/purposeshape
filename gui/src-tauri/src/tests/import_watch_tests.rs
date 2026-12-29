@@ -10,15 +10,22 @@ use std::sync::{Arc, Mutex};
 use reify_constraints::SimpleConstraintChecker;
 use reify_test_support::MockGeometryKernel;
 
-use crate::commands::{disk_reload_edit, get_initial_state_impl, open_file_engine_impl};
+use crate::commands::{
+    disk_reload_edit, get_initial_state_impl, open_file_engine_impl, open_file_evaluation,
+};
 use crate::engine::EngineSession;
-use crate::tests::test_helpers::{ManualQueue, settled};
+use crate::tests::test_helpers::{ANTI_WEDGE, ManualQueue, is_watch_resource_exhaustion, settled};
 use crate::types::ValueData;
+use crate::watcher::{FileEvent, FileWatcher, repoint_watcher};
 
 const MAIN: &str =
     "import helper\nstructure Top { sub h = Helper()\nparam top_size: Length = 10mm }\n";
 const HELPER: &str = "pub structure Helper { param x: Length = 10mm }\n";
 const HELPER_99: &str = "pub structure Helper { param x: Length = 99mm }\n";
+
+const BOLT: &str = "pub structure Bolt { param d: Length = 5mm }\n";
+const MAIN_WITH_BOLT: &str = "import helper\nimport parts.bolt\n\
+    structure Top { sub h = Helper()\nsub b = Bolt()\nparam top_size: Length = 10mm }\n";
 
 const HELPER_X: &str = "Helper.x";
 const TOP_SIZE: &str = "Top.top_size";
@@ -126,4 +133,56 @@ fn a_disk_change_to_an_imported_module_recompiles_the_open_design() {
         "the entry was recompiled; the import's text was not compiled as the entry"
     );
     assert!(!design.is_stale());
+}
+
+/// Reproduces defect explore:20261227T133259:2: `file-changed`, which flags an
+/// editor tab as changed on disk, goes out once per change the watcher delivers.
+#[test]
+fn opening_a_design_watches_the_modules_it_imports() {
+    let design = Design::on_disk(&[
+        ("main.ri", MAIN_WITH_BOLT),
+        ("helper.ri", HELPER),
+        ("parts/bolt.ri", BOLT),
+    ]);
+    let slot: Arc<Mutex<Option<FileWatcher>>> = Arc::default();
+    let (events, delivered) = std::sync::mpsc::channel();
+    let (watching, watch_started) = std::sync::mpsc::channel();
+
+    let ticket = design.rig.queue.submit(open_file_evaluation(
+        Arc::clone(&design.engine),
+        design.path("main.ri").to_string_lossy().into_owned(),
+        {
+            let slot = Arc::clone(&slot);
+            move |followed| {
+                let started = repoint_watcher(&slot, followed, move |event| {
+                    let _ = events.send(event);
+                });
+                watching.send(started).expect("report the watch");
+            }
+        },
+    ));
+    design.rig.executor.run_pending();
+    settled(ticket).expect("the open should succeed");
+    if let Err(error) = watch_started.recv().expect("the open follows the design") {
+        assert!(
+            is_watch_resource_exhaustion(&error),
+            "watching the design failed: {error}"
+        );
+        eprintln!("SKIP: inotify resources exhausted: {error}");
+        return;
+    }
+
+    for (file, text) in [
+        ("helper.ri", HELPER_99),
+        (
+            "parts/bolt.ri",
+            "pub structure Bolt { param d: Length = 6mm }\n",
+        ),
+    ] {
+        design.write(file, text);
+        let changed = FileEvent::Changed(design.path(file));
+        let arrived = std::iter::from_fn(|| delivered.recv_timeout(ANTI_WEDGE).ok())
+            .any(|event| event == changed);
+        assert!(arrived, "no change to {file} was delivered");
+    }
 }
