@@ -1564,6 +1564,7 @@ scripts/lib_main_checkout.sh    tests/infra/test_verify_executor_contract.sh
 # Task 13144: the release-first member (a background run's release result): its own .py and the helpers it loads select its wrapper.
 tests/infra/test_verify_release_first.py    tests/infra/test_verify_release_first.sh
 tests/infra/executor_harness.py    tests/infra/test_verify_release_first.sh
+tests/infra/verify_plan_builders.py    tests/infra/test_verify_release_first.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_release_first.sh
 tests/infra/verify_scenarios.py    tests/infra/test_verify_release_first.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_release_first.sh
