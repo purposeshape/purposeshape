@@ -22021,6 +22021,43 @@ fn apply_param_to_source_still_rewrites_a_bare_number_literal_default() {
 }
 
 #[test]
+fn apply_param_to_source_can_rewrite_a_negative_value_it_wrote() {
+    // The write-back emits a negative value as `-5mm`, which parses as a unary
+    // `-` over a literal. Whatever it writes it must be able to rewrite, or the
+    // first negative edit locks the param out of every later one. The last two
+    // writes are the discriminating ones: negative over negative, then positive
+    // over negative, where the old sign has to go with the old number.
+    let (_dir, path, mut session) = writeback_session();
+
+    for (value_mm, literal, displayed) in [
+        (5.0, "5mm", "5"),
+        (-5.0, "-5mm", "-5"),
+        (-7.0, "-7mm", "-7"),
+        (3.0, "3mm", "3"),
+    ] {
+        let state = session
+            .apply_param_to_source("Part.width", &mm(value_mm))
+            .unwrap_or_else(|e| panic!("writing {literal} should succeed: {e}"));
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("disk file should be readable"),
+            writeback_source().replace("80mm", literal),
+            "only the default span should change, sign included, when writing {literal}"
+        );
+        let width = state
+            .values
+            .iter()
+            .find(|v| v.cell_id == "Part.width")
+            .expect("Part.width should be present in the returned GuiState");
+        assert_eq!(
+            (width.value.as_str(), width.unit.as_str()),
+            (displayed, "mm"),
+            "the returned GuiState should show the value written as {literal}"
+        );
+    }
+}
+
+#[test]
 fn apply_param_to_source_leaves_no_trace_when_the_value_cannot_be_serialized() {
     // The SERIALIZE phase's own rejection arm, between the resolve-phase
     // taxonomy and the recompile: `Part.width` resolves fine (its default IS a

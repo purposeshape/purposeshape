@@ -87,6 +87,11 @@ pub enum UnrewritableDefault<'a> {
 /// which is why it lives here. The write-back
 /// (`EngineSession::resolve_rewritable_default_span`) turns each refusal into
 /// its discriminated message; [`param_default_literal`] reads `None` for it.
+///
+/// A number or quantity literal may carry one leading `-`: the grammar's number
+/// literals are unsigned, so the `-5mm` the write-back itself emits for a
+/// negative value parses as a unary `-` over `5mm`. Any other unary form
+/// (`-width`, `--5mm`, `!flag`) is not a literal.
 pub fn admit_rewritable_literal(expr: &Expr) -> Result<(), UnrewritableDefault<'_>> {
     match &expr.kind {
         ExprKind::QuantityLiteral { unit, .. } => {
@@ -98,6 +103,15 @@ pub fn admit_rewritable_literal(expr: &Expr) -> Result<(), UnrewritableDefault<'
         }
         ExprKind::NumberLiteral { .. } | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) => {
             Ok(())
+        }
+        ExprKind::UnOp { op, operand }
+            if op == "-"
+                && matches!(
+                    operand.kind,
+                    ExprKind::NumberLiteral { .. } | ExprKind::QuantityLiteral { .. }
+                ) =>
+        {
+            admit_rewritable_literal(operand)
         }
         other => Err(UnrewritableDefault::NotALiteral(other)),
     }
