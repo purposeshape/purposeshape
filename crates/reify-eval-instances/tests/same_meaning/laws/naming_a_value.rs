@@ -2,7 +2,10 @@
 //!
 //! **The two ways.** A constructor call written as a sub's argument,
 //! `sub d = Widget(p: Plate(t: T))`, and the same call named first,
-//! `let c = Plate(t: T)` with `sub d = Widget(p: c)`.
+//! `let c = Plate(t: T)` with `sub d = Widget(p: c)`. And a sub given
+//! something by path, `sub m : Mid { leaf.t = G }`, read at its place, `let
+//! r = self.m.leaf.t`, and through a name for its value, `let v = self.m`
+//! with `let r = v.leaf.t` (#13178).
 //!
 //! **The map.** The same path on both sides, except for the instance the
 //! call makes, which moves from below the parameter that receives it to
@@ -13,7 +16,8 @@
 //! catalogue question Q-I3), and it is counted where its path lies, so the
 //! sub's summary changes while the root's does not. The class of an
 //! undetermined verdict, which a read back out of a made value may turn
-//! from partial to other (instances PRD D10(h)).
+//! from partial to other (instances PRD D10(h)). Nothing, of the sub given
+//! something by path.
 //!
 //! **Side condition.** The call is evaluated once. Named once and passed to
 //! two subs it makes one instance where the inline form makes two, so only
@@ -24,7 +28,12 @@
 //! receiving definition reads the value back. The sub's call form and its
 //! braces form. One family is the model the ruling was given on: the
 //! receiving sub has an unknown of its own and the argument reads it, under
-//! each list of candidates.
+//! each list of candidates. Of what the sub is given by path: a length, a
+//! root's parameter with no value, `undef` and a claim one listed value
+//! fits, each under no braces guard, one that holds and one that is false;
+//! and, under none, whether the part between also writes the leaf's
+//! parameter. Under a guard over such a text the parameter is not built
+//! (#10885), so that is no pair.
 
 use reify_ir::Value;
 
@@ -62,6 +71,7 @@ fn pairs() -> Vec<Pair> {
         pairs.push(named_once_passed_twice(thickness));
     }
     pairs.extend(the_argument_reads_the_receivers_unknown());
+    pairs.extend(a_sub_given_something_by_path());
     pairs
 }
 
@@ -215,4 +225,65 @@ fn the_argument_reads_the_receivers_unknown() -> Vec<Pair> {
             },
         })
         .collect()
+}
+
+/// The sub `m` of `Asm`, given something by path for the parameter of its
+/// own sub `leaf`, which `Asm` and `m` each read: at the sub, and through a
+/// name for its value.
+fn a_sub_given_something_by_path() -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    for given in ["5mm", "self.u", "undef", "auto"] {
+        for guard in [None, Some(true), Some(false)] {
+            pairs.push(read_through_a_name(given, guard, ""));
+        }
+        pairs.push(read_through_a_name(given, None, " { t = 1mm }"));
+    }
+    pairs
+}
+
+/// `Asm`'s `m` given `given` by path, under a guard that is `guard` where it
+/// has one, over what `Mid` writes for its leaf, `inner`.
+fn read_through_a_name(given: &str, guard: Option<bool>, inner: &str) -> Pair {
+    let under = match guard {
+        Some(_) => " where self.g",
+        None => "",
+    };
+    let program = |reads: &str| {
+        let program = Program::new(
+            format!(
+                "structure def Leaf {{ param t : Length = 3mm }}\n\
+                 structure def Mid {{ sub leaf : Leaf{inner}   pub let twice = self.leaf.t * 2 }}\n\
+                 structure def Asm {{\n    param u : Length\n    param g : Bool = {}\n    \
+                 sub m : Mid {{ leaf.t = {given}{under} }}\n{reads}}}\n",
+                guard.unwrap_or(true)
+            ),
+            &["Asm"],
+        );
+        match given {
+            "auto" => program.trying("Asm/auto[m.leaf.t]", &[mm(7.0)]),
+            _ => program,
+        }
+    };
+    Pair {
+        what: format!(
+            "a sub given `leaf.t = {given}{under}` by path{}{}, read at its place and through a \
+             name",
+            match guard {
+                Some(holds) => format!(", its guard {holds}"),
+                None => String::new(),
+            },
+            if inner.is_empty() {
+                ""
+            } else {
+                ", over what the part between writes"
+            }
+        ),
+        left: program("    let r = self.m.leaf.t\n    let s = self.m.twice\n"),
+        right: program("    let v = self.m\n    let r = v.leaf.t\n    let s = v.twice\n"),
+        held: ["Asm.r", "Asm.s", "Asm.m.leaf.t", "Asm.m/as-value"]
+            .into_iter()
+            .map(Held::at)
+            .collect(),
+        left_out: LeftOut::nothing(),
+    }
 }
