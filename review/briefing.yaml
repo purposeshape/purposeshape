@@ -381,7 +381,7 @@ subprojects:
       the landed/unlanded split per leaf — grammar merged ≠ feature works.
 
     key_scenarios:
-      - "`sub b = mirror of a across P { }` parses into SubDecl.derivation — and today has ZERO runtime effect: the compiler and evaluator never read .derivation"
+      - "`sub b = mirror of a across P { }` parses into SubDecl.derivation, and the compiler refuses it with a coded 'derived sub … is not compiled yet' error (DerivedSubNotCompiled) until #6616 lowers the arm"
       - "Today's engine can realize a mirror image of an UNCHANGED centrosymmetric child by a C2-rotation placement idiom; that is not a general mirror mechanism and scrambles named-child roles"
       - "CompiledConnection exists in the eval graph but is consumed only by topology-fingerprint hashing and forall-Connect bookkeeping — modal/dynamics/eigensolve never read it"
 

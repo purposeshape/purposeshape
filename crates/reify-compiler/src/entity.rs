@@ -2089,6 +2089,8 @@ pub(crate) fn compile_entity(
                     }
                 }
             }
+            // Refused by `compile_builder::derived_sub_check`.
+            reify_ast::MemberDecl::Sub(sub) if sub.derivation.is_some() => {}
             reify_ast::MemberDecl::Sub(sub) => {
                 // Filter out `auto`/`auto(free)` args — those become scoped Auto cells
                 // in the parent's value_cells (loop below); the Undef literal they would

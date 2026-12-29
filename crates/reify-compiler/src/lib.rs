@@ -560,6 +560,7 @@ fn compile_module_body(
         &mut compile_ctx.diagnostics,
     );
     compile_builder::assignment_path_check::validate_module(parsed, &mut compile_ctx.diagnostics);
+    compile_builder::derived_sub_check::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::sketch_unsupported::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 

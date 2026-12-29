@@ -290,6 +290,8 @@ pub enum DiagnosticCode {
     SpecializationForbiddenDecl,
     /// Error: the old compiler meets an assignment by path in a sub's braces.
     AssignmentPathNotSupported,
+    /// Error: a derived sub (mirror of / image of) parses but is not compiled yet.
+    DerivedSubNotCompiled,
     /// Error: too many in-scope structures satisfy an auto type parameter's bound.
     AutoTypeParamPoolOverflow,
     /// Error: no candidate satisfies an auto type parameter's bound and constraints.
