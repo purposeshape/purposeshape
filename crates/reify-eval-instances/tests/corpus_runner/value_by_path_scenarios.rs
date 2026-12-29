@@ -379,6 +379,63 @@ fn an_argument_under_a_false_guard_gives_the_value_nothing() {
     }
 }
 
+/// Under a false guard nothing is given, so what the parameter answers for
+/// itself is no part of the value: a default that fails there, one the leaf
+/// decides for itself or a cycle, does not keep the value from its other
+/// readers.
+#[test]
+fn a_default_that_fails_under_a_false_guard_does_not_block_the_value() {
+    for (leaf, given) in [("Leaf", "5mm"), ("Leaf", "auto"), ("LeafR", "5mm")] {
+        let written = format!(
+            "structure def LeafR {{ param t : Length = self.w  param w : Length = self.t }}\n\
+             structure def MidQ {{ param k : Length = 7mm  sub leaf : {leaf} }}\n\
+             structure def Box {{ param p : MidQ  pub let kk = self.p.k }}\n{}",
+            top(
+                &format!("MidQ {{ leaf.t = {given} where self.g }}"),
+                "param g : Bool = false  sub n : MidQ  let k = v.k  let listed = \
+                 self.children.count  sub b : Box { p = self.m }  let count = set{self.m, \
+                 self.n}.count",
+            )
+        );
+        assert_answers(
+            &written,
+            &[],
+            &[
+                ("Top.k", millimetres(7.0)),
+                ("Top.listed", count(3)),
+                ("Top.b.kk", millimetres(7.0)),
+                ("Top.count", count(1)),
+            ],
+        );
+        let read = values(&written, &[], &["Top.m/as-value", "Top.n/as-value"]);
+        assert_eq!(read[0], read[1], "{leaf} given {given}");
+    }
+}
+
+/// Under a false guard nothing is given, so what the parameter answers for
+/// itself is no part of the value: over what the part between writes the
+/// parameter is not built (#10885), and the value answers what that part
+/// writes. Under a guard that holds the parameter is given, so the value is
+/// blocked and never answers the part between.
+#[test]
+fn over_what_the_part_between_writes_a_false_guard_leaves_the_value_that() {
+    let blocked = || failed(AnswerFailure::Blocked);
+    for (g, through, members) in [
+        ("false", millimetres(2.0), count(1)),
+        ("true", blocked(), blocked()),
+    ] {
+        let written = top(
+            "MidI { leaf.t = 5mm where self.g }",
+            &format!("param g : Bool = {g}  sub n : MidI  let count = set{{self.m, self.n}}.count"),
+        );
+        assert_answers(
+            &format!("structure def MidI {{ sub leaf : LeafP {{ t = 2mm }} }}\n{written}"),
+            &[],
+            &[("Top.through", through), ("Top.count", members)],
+        );
+    }
+}
+
 #[test]
 fn an_argument_under_a_guard_that_holds_is_carried_and_under_an_undefined_one_undefined() {
     let given = "leaf.t = 5mm where self.g";
