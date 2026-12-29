@@ -5459,7 +5459,7 @@ structure def Manifold {
         );
     }
 
-    /// entity.rs Tier-2 defensive `arm_member_type` wildcard arm (site :3672):
+    /// entity.rs Tier-2 defensive `arm_member_type` wildcard arm:
     /// a `MemberDecl::Constraint` (not Sub/Param/Let) in a match-arm member
     /// position must return `Type::Error` (poison sentinel), NOT a silent
     /// dimensionless `Real`.

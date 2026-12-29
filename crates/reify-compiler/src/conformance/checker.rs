@@ -296,10 +296,9 @@ pub(super) fn check_phase_resolve_structure_members(
                         // path, not a language default. Return the Type::Error poison sentinel
                         // so phase 5's member-vs-requirement check is suppressed by the
                         // producer-side wildcard in type_compat.rs
-                        // (implicitly_converts_to(Error, _) => true), matching the canonical
-                        // error-path exemplar at :110-131/:151/:166 in this file.
-                        // The diagnostic is already pushed above, so we return Type::Error
-                        // directly (not via make_poison_type).
+                        // (implicitly_converts_to(Error, _) => true), as on every error path of
+                        // `resolve_member_annotation_type` above. The diagnostic is already
+                        // pushed, so we return Type::Error directly (not via make_poison_type).
                         Type::Error
                     }
                 };

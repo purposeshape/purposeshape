@@ -14,55 +14,40 @@ use crate::reserved_names::{COLLECTION_AGGREGATION_MEMBERS, WILDCARD_STRUCTURE_K
 use crate::scope::CompilationScope;
 use crate::types::{TopologyTemplate, ValueCellKind, Visibility};
 
-/// The **acceptance policy** for an external `obj.member` projection: is it safe
-/// to LOWER this member name to a `Value::StructureInstance` field read?
+/// The acceptance policy for an external `obj.member` projection: is it safe
+/// to lower this member name to a `Value::StructureInstance` field read? Shared
+/// by the purpose-subject and the structure-receiver branches of
+/// [`member_access_on_structure_like`].
 ///
-/// Deliberately NOT the membership authority. That is
-/// [`member_path::resolve_hop`] (task #5424, contract C1-iv), which scans the
-/// full five-container union `value_cells ∪ guarded_groups[].members ∪
-/// sub_components ∪ ports ∪ realizations`. This predicate is narrower on
-/// purpose: it accepts `value_cells ∪ ports ∪ sub_components` only.
-///
-/// The two containers it omits are genuine members the resolver knows about,
-/// but accepting them here would lower to a projection the runtime cannot
-/// materialise — `StructureInstanceData.fields` excludes them, so the read
-/// silently evaluates to `Value::Undef`, exactly the pre-existing class already
-/// documented for ports/subs at the `member_known` note below. Trading today's
-/// loud `StructureMemberNotFound` for a silent undef is what PRD decision D9
-/// forbids, so the widening waits on the constructor/eval materialization half
-/// (#5935). #5430 (η) converts this site to the resolver; it may not widen
-/// acceptance before #5935 lands.
-///
-/// Used at both the purpose-subject concrete-subject validation path (task-2200)
-/// and the SIR-α entity-scope StructureRef member-access path (task-3540 /
-/// ds-sentinel L4, task #4649), so the two diagnostics stay in lockstep.
+/// Not the membership authority. That is [`member_path::resolve_hop`], which
+/// scans `value_cells ∪ guarded_groups[].members ∪ sub_components ∪ ports ∪
+/// realizations`. This predicate accepts only `value_cells ∪ ports ∪
+/// sub_components`: `StructureInstanceData.fields` excludes the other two, so
+/// accepting them would trade a loud `StructureMemberNotFound` for a silent
+/// `Value::Undef`. Widening waits on the constructor/eval materialization half
+/// (#5935); #5430 converts this site to the resolver and may not widen
+/// acceptance before that lands.
 fn template_has_member(template: &TopologyTemplate, name: &str) -> bool {
     template.value_cells.iter().any(|vc| vc.id.member == name)
         || template.ports.iter().any(|p| p.name == name)
         || template.sub_components.iter().any(|sc| sc.name == name)
 }
 
-/// Returns `true` if `template` declares a port named `port_name` with a
-/// nested `priv param` member named `member` (task #5171). Companion to
-/// [`member_path::resolve_hop`]'s `PrivateMember` verdict, but keyed by the
-/// port-qualified composite name `CompiledPort::members` cells actually carry
-/// (`ValueCellId.member == "<port_name>.<member>"`, set in entity.rs's
-/// port-member compilation), rather than a bare top-level member name.
+/// Whether `template` declares a port named `port_name` with a nested `priv
+/// param` member named `member`. Companion to [`member_path::resolve_hop`]'s
+/// `PrivateMember` verdict, keyed by the port-qualified composite name
+/// `CompiledPort::members` cells carry
+/// (`ValueCellId.member == "<port_name>.<member>"`).
 ///
-/// A separate helper is needed because the two-level `<sub>.<port>.<member>`
-/// access shape never reaches the resolver: the intermediate `<sub>.<port>`
-/// access does not resolve to a `Type::StructureRef` (ports are absent from
-/// `value_cells`), so the `Type::StructureRef` member-access block's priv gate
-/// is never entered for the outer `.<member>`. The AST-pattern branch in
-/// `compile_expr_guarded` (mirroring the cluster / keyed-sub branches) calls
-/// this directly instead. Retiring that shape — and with it this helper — is
-/// task η's (#5430), which routes the two-level matchers through
-/// `member_path::resolve_member_path`.
+/// The two-level `<sub>.<port>.<member>` access never reaches the resolver: the
+/// intermediate `<sub>.<port>` does not type as a `Type::StructureRef`, since
+/// ports are absent from `value_cells`. The AST-pattern branch in expr.rs's
+/// `compile_expr_guarded_with_expected_inner` calls this directly instead.
+/// #5430 retires that shape, and this helper with it, by routing the two-level
+/// matchers through `member_path::resolve_member_path`.
 ///
-/// The `kind == Param` guard mirrors the load-bearing guard on
-/// `member_path::value_cell_visibility`: a port may also declare `let` members,
-/// which default to `Visibility::Private` but are never externally accessible
-/// by name.
+/// Only a `Param` counts: a port's `let` members also default to
+/// `Visibility::Private`, but are never accessible by name from outside.
 pub(crate) fn port_member_is_priv(
     template: &TopologyTemplate,
     port_name: &str,
@@ -84,23 +69,17 @@ pub(crate) fn port_member_is_priv(
 }
 
 /// Resolve a `<sub>.<port>.<member>` receiver ident to the name of the structure
-/// that declares `<port>`, for the priv port-member gate in `compile_member_access`.
+/// that declares `<port>`, for the priv port-member gate in expr.rs's
+/// `compile_expr_guarded_with_expected_inner`.
 ///
 /// Two receiver sources, checked in order:
-///   1. A sub-component of the enclosing structure — its record's structure name
-///      (`scope.sub_facts`; the external-access receiver task #5171 handled:
-///      `h.secret.main` where `h` is a `sub`).
-///   2. A function-body param / local bound to a `Type::StructureRef(name)` —
-///      `scope.resolve(name)` (the fn-body receiver: `fn leak(m: PortHost) -> …
-///      { m.secret.main }`). Fn-body params/lets are registered into `scope.names`
-///      via `scope.register`, NOT as sub records, so the sub lookup misses
-///      them; this fallback lets the gate fire for the fn-body receiver too.
+///   1. A sub-component of the enclosing structure: its record's structure name
+///      (`scope.sub_facts`), as in `h.secret.main` where `h` is a `sub`.
+///   2. A function-body param or local bound to a `Type::StructureRef(name)`
+///      (`fn leak(m: PortHost) -> … { m.secret.main }`). These are registered in
+///      `scope.names`, not as sub records, so the sub lookup misses them.
 ///
-/// Returns the structure name (owned) or `None`. The caller keeps the
-/// `sub_name != "self"` / `!collection_sub_names` guards and the
-/// `port_member_is_priv` fire condition, so adding this receiver source cannot
-/// relax the gate or mis-claim cluster / keyed-sub accesses — it only widens
-/// *which receiver idents* the already-name-specific gate considers.
+/// `None` for any other receiver.
 pub(crate) fn receiver_structure_name(scope: &CompilationScope, sub_name: &str) -> Option<String> {
     if let Some(facts) = scope.sub_facts(sub_name) {
         return Some(facts.structure_name().to_owned());
@@ -111,18 +90,9 @@ pub(crate) fn receiver_structure_name(scope: &CompilationScope, sub_name: &str) 
     None
 }
 
-/// Emit the cross-sub geometry-access diagnostic via `make_poison_literal` (task-3397).
-///
-/// Used at all three sub-member-access sites (non-collection sub, bare collection
-/// sub, indexed collection sub) when the missing member is one of the sub's
-/// realizations (`SubFacts::has_realization`) — i.e. it exists as a `RealizationDecl` on the
-/// child template, but cross-sub geometry access is not yet supported in v0.1.
-///
-/// Centralising the wording here prevents drift across the three call sites and
-/// makes the keyword "geometry"+"not yet supported in v0.1" grep-findable in one
-/// place.  The anti-cascade contract is preserved: `make_poison_literal` returns
-/// `Type::Error`, so downstream type-checks short-circuit and no cascade
-/// diagnostics fire.
+/// The poison for a geometry-typed member read across a collection sub, which
+/// is not supported in v0.1. The one wording for both collection-sub sites
+/// (bare and indexed).
 #[track_caller]
 fn make_cross_sub_geometry_error(
     diagnostics: &mut Vec<Diagnostic>,
@@ -144,28 +114,16 @@ fn make_cross_sub_geometry_error(
 }
 
 /// Check whether `member` is a geometry realization on the sub named `sub_name`,
-/// and if so emit the cross-sub geometry diagnostic via `make_cross_sub_geometry_error`
-/// (task-3397).
+/// and if so emit the cross-sub geometry diagnostic via `make_cross_sub_geometry_error`.
 ///
-/// Returns `Some(poisoned_expr)` when the member is one of `sub_name`'s
-/// realizations (`SubFacts::has_realization`), so the caller can `return` early with
-/// `Type::Error` and skip the generic "unknown member" path.  Returns `None` when
-/// the member is not a realization, allowing the caller to fall through to its
-/// existing generic-error branch.
+/// `Some(poison)` when the member is one of `sub_name`'s realizations
+/// (`SubFacts::has_realization`); `None` lets the caller fall through to its
+/// generic "unknown member" branch.
 ///
-/// Used at the two **collection-sub** member-access sites (bare collection sub,
-/// indexed collection sub).  Collection-sub cross-sub geometry remains deferred
-/// in v0.1 because per-instance handles would require per-element realisation,
-/// which is out of scope.  The **non-collection** sub site uses the sibling
-/// helper [`try_resolve_cross_sub_geometry_value_ref`] instead, which produces a
-/// working value-ref (task 3441) rather than a diagnostic.
-///
-/// # Invariant (task-3420)
-///
-/// A sub with realizations always has a structure name: both live in the one
-/// `SubFacts` record, so the diagnostic below always names the child
-/// structure, never the sub instance. The invariant is structural; there is
-/// no state in which it can fail.
+/// Used at the two collection-sub member-access sites (bare and indexed), where
+/// per-instance handles would need per-element realisation. The non-collection
+/// sub site uses [`try_resolve_cross_sub_geometry_value_ref`], which produces a
+/// working value-ref.
 pub(crate) fn try_emit_cross_sub_geometry(
     scope: &CompilationScope<'_>,
     sub_name: &str,
@@ -186,69 +144,40 @@ pub(crate) fn try_emit_cross_sub_geometry(
     ))
 }
 
-/// **Non-collection** sub working path for cross-sub geometry access (task 3441).
+/// The cross-sub geometry read of a non-collection sub: `Some` value-ref when
+/// `<member>` is a geometry realisation on `<sub_name>`'s child structure
+/// (`SubFacts::has_realization`) or the sub is forward-declared, `None` to let
+/// the caller fall through to its "unknown member" branch. It emits no
+/// diagnostic.
 ///
-/// When `<sub_name>` is a non-collection sub of the current entity AND `<member>`
-/// is a geometry realisation on its child structure (per
-/// `SubFacts::has_realization`), this helper
-/// produces a synthetic `CompiledExpr` of kind
-/// `CompiledExprKind::CrossSubGeometryRef` (task 3508) whose entity stamp follows
-/// the same `format!("{}.{}", entity_name, sub_name)` convention the
-/// `MemberAccess` arm of expr.rs's `compile_expr_guarded_with_expected_inner`
-/// uses for scalar cross-sub member access, with `Type::Geometry`.
+/// The ref's entity stamp is `"<entity>.<sub>"`, as for a scalar cross-sub read.
+/// The eval side (engine_build.rs `seed_cross_sub_named_steps`) stamps that cell
+/// with a `Value::GeometryHandle` derived from the child's realization handle.
 ///
-/// Returns `None` when the member is neither a geometry realisation nor a
-/// forward-declared member, allowing the caller to fall through to its existing
-/// "unknown member" branch.
+/// # The two cases
 ///
-/// **No diagnostic emitted on success.**  After GHR-γ step-4 the
-/// `CrossSubGeometryRef` falls through to the standard `ValueCellDecl` path in
-/// entity.rs.  The eval side (engine_build.rs `seed_cross_sub_named_steps`)
-/// stamps the scoped value cell (`ValueCellId("<parent>.<sub>", member)`) with a
-/// `Value::GeometryHandle` derived from the child's realization handle.  The
-/// eval-time arm in `reify_expr::eval_expr` dereferences the scoped cell
-/// directly (GHR-γ step-8).
+/// A forward-declared sub's record has no member types and no realization names.
+/// Under the unified pass's order (`compile_builder/pass_schedule.rs`) that
+/// happens only when the target shares a read cycle with the parent and is
+/// declared after it, or is not a local structure.
 ///
-/// The collection-sub call sites continue to use [`try_emit_cross_sub_geometry`]
-/// to emit the v0.1 diagnostic until per-instance handles are implemented.
+/// * **Genuine geometry realization**: a `CrossSubGeometryRef`, which must only
+///   appear at bare-let top level, since `eval_expr` is `unreachable!()` on it.
 ///
-/// # Forward-declared sub (scalar fallback, task 3806 step-10)
+/// * **Forward-declared child**: a plain `ValueRef`, which the solver evaluates
+///   by snapshot lookup, so it is safe inside a constraint expression too.
+///   `phase_sub_override_autos` pushes the scoped Auto `ValueCellDecl` into the
+///   parent once all entities are compiled, and the solver resolves it against
+///   the parent's constraints.
 ///
-/// When the parent template is compiled before the child template (i.e., the sub's
-/// `structure_name` was not yet in `compiled_templates` at the time the parent's
-/// scope was built), the sub's record is forward-declared: it has no member
-/// types and no realization names. Under the unified pass's order
-/// (`compile_builder/pass_schedule.rs`) that happens only when the target
-/// shares a read cycle with the parent and is declared after it, or is not a
-/// local structure.
-///
-/// The two cases are handled differently to avoid a panic in eval:
-///
-/// * **Genuine geometry realization** (`SubFacts::has_realization`):
-///   emit `CrossSubGeometryRef` — the bare-let drop site in entity.rs silently drops
-///   it.  `CrossSubGeometryRef` must only appear at bare-let top-level (hence the
-///   `unreachable!()` guard in `eval_expr`).
-///
-/// * **Forward-declared child, non-geometry member**: emit `ValueCellRef(scoped_id,
-///   Type::Geometry)` instead.  `CrossSubGeometryRef` would panic in `eval_expr` when
-///   it appears inside a constraint BinOp (not at bare-let top-level), so we use
-///   `ValueCellRef` — which the solver evaluates by snapshot lookup, not by panicking.
-///   The deferred post-pass (`phase_sub_override_autos`) pushes the scoped Auto
-///   `ValueCellDecl` into the parent template once all entities are compiled, and
-///   the M3 solver resolves it against the parent's constraints.
-///
-/// Note: `geometry_operand.rs::try_resolve_cross_sub_geom_ref` still uses the combined
-/// `sub_member_is_cross_sub_geometry_or_forward_declared` predicate for GeomRef::Sub
-/// resolution; only the value-ref path (this function) distinguishes the two cases.
+/// `geometry_operand.rs::try_resolve_cross_sub_geom_ref` does not distinguish
+/// the two: it uses the combined
+/// `sub_member_is_cross_sub_geometry_or_forward_declared` predicate.
 pub(crate) fn try_resolve_cross_sub_geometry_value_ref(
     scope: &CompilationScope<'_>,
     sub_name: &str,
     member: &str,
 ) -> Option<CompiledExpr> {
-    // Split the two reasons a member might be absent from the sub's member types:
-    //   1. Genuine geometry realization — the member is one of its realizations.
-    //   2. Forward-declared child — the sub has a record but no member facts
-    //      (child not yet compiled).
     let facts = scope.sub_facts(sub_name)?;
     let has_realization = facts.has_realization(member);
     let is_forward_declared = facts.is_forward_declared();
@@ -261,73 +190,37 @@ pub(crate) fn try_resolve_cross_sub_geometry_value_ref(
     let scoped_id = ValueCellId::new(&scoped_entity, member);
 
     if has_realization {
-        // Genuine geometry member: emit the typed CrossSubGeometryRef discriminator
-        // so the bare-let drop site in entity.rs can recognise and silently drop it
-        // (V0.1 no-op with a warning).  Safe only at bare-let top-level; the
-        // `unreachable!()` in eval_expr guards this invariant.
+        // The typed discriminator lets entity.rs's bare-let drop site recognise it.
         Some(CompiledExpr::cross_sub_geometry_ref(scoped_id, Type::Geometry))
     } else {
-        // Forward-declared child (is_forward_declared, !has_realization):
-        // emit ValueCellRef so constraint expressions can be evaluated by the
-        // solver without panicking.  The static type is `Type::Error` — the child
-        // is not yet compiled, so the member's true type is genuinely unknown here.
-        //
-        // `Type::Error` (rather than the former `Type::Geometry` placeholder) is
-        // load-bearing for the type-hygiene comparison guard (task 4490): it
-        // propagates through arithmetic via `infer_binop_type`'s anti-cascade
-        // (`2 * Error → Error`) and is skipped by the guard's gradualism.  The old
-        // `Type::Geometry` placeholder instead yielded `Int` under `*`, so a
-        // forward-declared dimensional constraint like `2 * self.b.bore == 20mm`
-        // typed as `Int == Scalar[m]` and the guard false-positived.
-        //
-        // Eval is unaffected: the DimensionalSolver evaluates constraint operands
-        // numerically via `reify_expr::eval_expr(...).as_f64()` and never inspects
-        // an operand's static `Type`, so it produces identical residuals regardless
-        // of declaration order.  Regression guard:
-        // `reify_eval/tests/auto_sub_override_resolution.rs`
-        //   `sub_override_auto_forward_declared_dimensional_constraint_type_agnostic`
-        // (task 4123 step-1; placeholder type changed Geometry→Error for task 4490).
+        // The child is not compiled yet, so the member's type is unknown here.
+        // `Type::Error` is load-bearing: it propagates through arithmetic
+        // (`2 * Error → Error`) and the comparison guard skips it, where a concrete
+        // placeholder would raise a false dimension mismatch on a constraint like
+        // `2 * self.b.bore == 20mm`. The solver evaluates operands numerically and
+        // never reads an operand's static type.
         Some(CompiledExpr::value_ref(scoped_id, Type::Error))
     }
 }
 
 /// Resolve `<scope>.<cluster>.<inner>` against a per-arm member-type map for a
-/// match-arm decl group (task 2373).
+/// match-arm decl group.
 ///
 /// Shared by the `self.<cluster>.<inner>` and `<sub>.<cluster>.<inner>`
-/// branches in the `MemberAccess` arm of `compile_expr_guarded`. The two
-/// call sites differ only in:
+/// branches of expr.rs's `MemberAccess` arm, which differ only in:
 ///
 /// * `scoped_entity` — the entity stamp for the synthetic `ValueCellId`
 ///   (`scope.entity_name` for the inner case, `<entity>.<sub>` for the
 ///   external case),
 /// * `sub_qualifier` — diagnostic preamble fragment (`None` ⇒ "match-arm
-///   types"; `Some("bolt")` ⇒ "match-arm types of sub 'bolt'"),
-///
-/// while the per-arm lookup, missing-arm filter, divergent-types branch,
-/// and synthetic stamp construction are identical. Extracting them here
-/// avoids the ~70 lines of duplication called out in the post-impl review.
+///   types"; `Some("bolt")` ⇒ "match-arm types of sub 'bolt'").
 ///
 /// Returns a poison literal (`Type::Error`) on missing-arm or divergent-type
 /// diagnostics so downstream expressions don't cascade.
 ///
-/// # Empty `per_arm` invariant (review-cycle-1, blocking-fix; task 2373 step-22)
-///
-/// Empty `per_arm` is a producer-side bug. This guard is the single source of
-/// truth for the empty-per_arm "match-arm cluster has no resolvable arm
-/// structures" diagnostic for **both** call sites:
-///
-/// * `self.<cluster>.<inner>` (inner call site, in the `MemberAccess` arm of
-///   expr.rs's `compile_expr_guarded_with_expected_inner`) — task 2869
-///   removed the former `Some(arms) if !arms.is_empty()` precheck there and
-///   now passes `.map(Vec::as_slice).unwrap_or(&[])` directly, so `None` and
-///   `Some(empty)` both reach this guard.
-/// * `<sub>.<cluster>.<inner>` (external call site, in the same arm) — checked
-///   that the cluster entry exists before calling, but per_arm can still be
-///   empty if no arm structures resolved.
-///
-/// Centralizing here means any future call site is safe by construction and
-/// emits a uniform diagnostic without a separate precheck.
+/// An empty `per_arm` (no arm structure resolved) draws the "match-arm cluster
+/// has no resolvable arm structures" diagnostic here, so callers need no
+/// precheck.
 pub(crate) fn resolve_cluster_inner_member(
     per_arm: &[(String, std::collections::BTreeMap<String, Type>)],
     inner: &str,
@@ -337,10 +230,7 @@ pub(crate) fn resolve_cluster_inner_member(
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // Empty per_arm guard (task 2373 step-22): without this, the
-    // `missing.is_empty()` branch below would index `lookups[0]` and panic
-    // with index-out-of-bounds. Emit a uniform cluster-shape diagnostic and
-    // return a poison literal so downstream expressions don't cascade.
+    // `lookups[0]` below needs at least one arm.
     if per_arm.is_empty() {
         let qualifier_pre = match sub_qualifier {
             Some(s) => format!(" of sub '{}'", s),
@@ -425,28 +315,15 @@ pub(crate) fn resolve_cluster_inner_member(
     )
 }
 
-// ── compiler-type-hygiene ε1 step-2: extracted shared fall-through tail ────
-
 /// Collection-aggregation dispatch (`count`/`sum`/`keys`/`values`) or the
-/// generic "member access not yet supported" poison — the residual tail
-/// reached by every `MemberAccess` receiver-type arm once its own
-/// special-cased handling has been exhausted.
+/// generic "member access not yet supported" poison: the residual of every
+/// receiver-type handler of [`member_access_by_receiver_type`].
 ///
-/// Extracted verbatim (compiler-type-hygiene ε1 step-2, PRD
-/// docs/prds/v0_6/compiler-type-hygiene.md §7.4) from the former if-chain's
-/// final branch so the upcoming exhaustive `match &compiled_obj.result_type`
-/// (step-6) can point every plain `Type` variant — and the residual
-/// fall-through from the `TypeParam`/datum/feature handlers — at ONE named
-/// function. NO control-flow or message change from the pre-extraction
-/// behaviour.
-///
-/// Deliberately NOT hoisted ahead of the type-directed dispatch: the
-/// collection-aggregation check is name-directed but NOT order-independent
-/// — `structRef.count` / `traitObj.count` / a non-`ValueRef` `typeParam.count`
-/// must keep resolving via their own arms (StructureMemberNotFound /
-/// projection / poison), not the receiver-agnostic `Type::Int` arm below.
-/// Every caller reaches this function only as its OWN residual, preserving
-/// that precedence.
+/// Not to be hoisted ahead of the type-directed dispatch. The aggregation check
+/// is name-directed but not order-independent: `structRef.count` /
+/// `traitObj.count` / a non-`ValueRef` `typeParam.count` must resolve via their
+/// own handler (StructureMemberNotFound / projection / poison), not through the
+/// receiver-agnostic `Type::Int` arm below.
 fn member_access_aggregation_or_unsupported(
     compiled_obj: CompiledExpr,
     member: &str,
@@ -454,35 +331,22 @@ fn member_access_aggregation_or_unsupported(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
     if COLLECTION_AGGREGATION_MEMBERS.contains(&member) {
-        // Anti-cascade consumer (task-448 / task-1921 S4): if the object
-        // is already poisoned, propagate via propagate_poison() (a
-        // Literal node) rather than emitting a dead MethodCall that
-        // downstream passes could try to evaluate.  This is a consumer
-        // propagating an existing poison — NOT a new producer — so
-        // make_poison_literal does not apply (no new diagnostic is
-        // pushed).  Cross-reference: the poison policy in poison.rs's
-        // module header.
+        // A consumer of an existing poison, not a producer: propagate it rather
+        // than emit a dead MethodCall (poison policy: poison.rs's module header).
         if compiled_obj.result_type.is_error() {
             return propagate_poison();
         }
         // Infer result type from method and object type.
         //
-        // Wrong-receiver arms (ds-sentinel L4, task #4649): when the receiver
-        // is not the correct collection type for the aggregation member, emit a
-        // Severity::Error diagnostic and return Type::Error (anti-cascade poison).
-        // The incoming-poison short-circuit at :3674 guarantees this fires at
-        // most once per site (never double-fires on an already-poisoned receiver).
+        // A receiver that is not the member's collection type is an error and
+        // yields Type::Error. The poison short-circuit above means an
+        // already-poisoned receiver never draws a second diagnostic here.
         let result_type = match member {
-            // `count` is intentionally receiver-agnostic: it returns Type::Int for
-            // any collection receiver (List, Map, or sub-instance list) and is
-            // polymorphic by design. The forall-count synthesis path (which builds
-            // collection sizes over structure subs) relies on this arm being
-            // unconditional. Wrong-receiver poisoning is not applied here — task
-            // #4649's guard covers sum/keys/values only. If a genuinely non-collection
-            // receiver reaches this arm, the incoming-poison short-circuit at the top
-            // of this block has already filtered Type::Error objects, so any concrete
-            // type here is either a real collection or a type that may become one at
-            // runtime (e.g. a TraitObject whose concrete kind is unknown statically).
+            // `count` is intentionally receiver-agnostic: Type::Int for any
+            // receiver. The forall-count synthesis path (which builds collection
+            // sizes over structure subs) relies on this arm being unconditional,
+            // and a receiver may only become a collection at runtime (e.g. a
+            // TraitObject whose concrete kind is unknown statically).
             "count" => Type::Int,
             "sum" => match &compiled_obj.result_type {
                 Type::List(inner) => (**inner).clone(),
@@ -529,13 +393,10 @@ fn member_access_aggregation_or_unsupported(
                     .with_code(DiagnosticCode::AggregationReceiverNotCollection),
                 ),
             },
-            // task-2066 amend: this arm is structurally unreachable today — the outer
-            // `if COLLECTION_AGGREGATION_MEMBERS.contains(...)` guard constrains `member`
-            // to one of count/sum/keys/values, each of which has an explicit arm above.
-            // `debug_assert!(false, ...)` panics in debug/test builds to detect drift
-            // between the const and this match early; in release builds we fall back to an
-            // error diagnostic + Type::Error (anti-cascade policy) rather than an ICE.
-            // If you extend COLLECTION_AGGREGATION_MEMBERS, add a matching arm here.
+            // Unreachable: the COLLECTION_AGGREGATION_MEMBERS check above admits only
+            // the names with an arm. The debug_assert catches drift between the
+            // const and this match; a release build degrades to an error diagnostic
+            // rather than an ICE.
             _ => {
                 debug_assert!(
                     false,
@@ -555,16 +416,10 @@ fn member_access_aggregation_or_unsupported(
         };
         CompiledExpr::method_call(compiled_obj, member.to_string(), vec![], result_type)
     } else {
-        // Already-poisoned short-circuit: root-cause error was reported
-        // at the producer site, so we do not push a new diagnostic here.
-        // Use propagate_poison() — the no-assert consumer helper — per
-        // the poison policy in poison.rs's module header.
+        // Already poisoned: the root cause was reported at the producer.
         if compiled_obj.result_type.is_error() {
             return propagate_poison();
         }
-        // Anti-cascade (task-448/task-1921/task-1969): by-construction
-        // invariant — make_poison_literal pushes the diagnostic and
-        // returns the poison literal in one call.
         make_poison_literal(
             diagnostics,
             Diagnostic::error(format!("member access not yet supported: .{}", member))
@@ -572,7 +427,8 @@ fn member_access_aggregation_or_unsupported(
         )
     }
 }
-/// The fn-body declaration-order rule (task #5494, PRD stdlib-namespace D-8).
+
+/// The fn-body declaration-order rule (PRD stdlib-namespace D-8).
 ///
 /// A free fn's body and param defaults compile in source order, interleaved
 /// with structure templates, so they may use a module-local `structure def`'s
@@ -605,8 +461,6 @@ pub(crate) fn later_declared_structure_error(
     })
 }
 
-// ── compiler-type-hygiene ε1 step-4: named per-kind handlers ───────────────
-
 /// The member read `compiled_obj.member`, typed by the receiver's type.
 ///
 /// Called by the `MemberAccess` arm of `compile_expr_guarded_with_expected_inner`
@@ -619,47 +473,16 @@ pub(crate) fn member_access_by_receiver_type(
     span: reify_core::SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // ── compiler-type-hygiene ε1 step-6: exhaustive receiver-type match ─
+    // Exhaustive over `Type`, with no `_` arm (PRD
+    // docs/prds/v0_6/compiler-type-hygiene.md §7.4, INV-COMP-1): a new variant
+    // fails to compile here until its author decides its MemberAccess semantics.
     //
-    // THE RESHAPE (PRD docs/prds/v0_6/compiler-type-hygiene.md §7.4 /
-    // decision 8, INV-COMP-1). ONE exhaustive `match &compiled_obj
-    // .result_type` over all 39 `Type` variants, deliberately with NO
-    // `_` arm: a future 40th variant makes this fail to compile,
-    // forcing its author to make an explicit MemberAccess decision
-    // instead of silently inheriting the poison tail.
+    // Every variant appears in exactly one arm, so arm order cannot change which
+    // handler fires, and an already-poisoned receiver (`Type::Error`, in the tail
+    // arm) never reaches a special handler.
     //
-    // The four special-receiver arms below partition a set of 11
-    // variants that is DISJOINT from the 28-variant tail arm (and from
-    // each other) — every `Type` variant appears in EXACTLY one arm —
-    // so, unlike the pre-step-6 if-chain, arm order cannot change
-    // which handler fires. That disjointness is also why the former
-    // `!compiled_obj.result_type.is_error()` guards ahead of the
-    // StructureRef/TraitObject and TypeParam checks are dropped here:
-    // they are subsumed by exhaustiveness — `Type::Error` is its own
-    // discriminant, grouped into the tail arm below, so an
-    // already-poisoned receiver can no longer reach a special handler
-    // at all. It always lands on `member_access_aggregation_or_
-    // unsupported`, whose own `is_error()` short-circuit (unchanged
-    // since step-2) propagates the poison exactly as before.
-    //
-    // Each handler's OWN doc comment (below) documents the
-    // intra-handler precedence it preserves verbatim from the
-    // pre-extraction if-chain (e.g. purpose-subject reflection running
-    // before StructureInstance projection inside
-    // `member_access_on_structure_like`).
-    //
-    // Collection-aggregation (`count`/`sum`/`keys`/`values`) is
-    // deliberately NOT its own arm and NOT hoisted ahead of this
-    // match: it is name-directed but NOT order-independent across
-    // receiver KINDS — `structRef.count` / `traitObj.count` / a
-    // non-ValueRef `typeParam.count` must keep resolving via their own
-    // handler (StructureMemberNotFound / projection / poison), not
-    // the receiver-agnostic `Type::Int` arm inside the tail. So it
-    // stays the shared residual: the 28 plain variants below map to
-    // it directly, and the 3 fall-through handlers (TypeParam
-    // non-ValueRef, datum non-projection-member, feature
-    // aggregation-member) delegate to it internally as their own
-    // residual.
+    // Collection aggregation is not an arm of its own; see
+    // `member_access_aggregation_or_unsupported`.
     match &compiled_obj.result_type {
         Type::StructureRef(_) | Type::TraitObject(_) => {
             member_access_on_structure_like(compiled_obj, member, scope, span, diagnostics)
@@ -673,12 +496,8 @@ pub(crate) fn member_access_by_receiver_type(
         Type::Geometry | Type::Selector(_) | Type::AnySelector => {
             member_access_on_feature(compiled_obj, member, span, diagnostics)
         }
-        // The remaining 28 variants carry no special MemberAccess
-        // receiver-type semantics: collection-aggregation members
-        // (count/sum/keys/values) resolve here, and every other
-        // member is the generic unsupported-member poison.
-        // `Type::Error` is included here (not a fifth special arm) —
-        // see the module note above for why that is behavior-neutral.
+        // No special receiver semantics: an aggregation member resolves, and
+        // every other member is the generic unsupported-member poison.
         Type::Bool
         | Type::Int
         | Type::String
@@ -719,14 +538,11 @@ pub(crate) fn member_access_by_receiver_type(
 /// first: it holds a geometry handle, not a `StructureInstance`, so a field
 /// projection off it would evaluate to undef.
 ///
-/// Purpose-subject reflection (task-2181) runs next — its inner guard
-/// requires `Type::StructureRef(_)` specifically, so for any other
-/// `TraitObject` receiver it is a no-op and control falls straight through to
-/// task 3540 (SIR-α) `StructureInstance` field projection, which handles both
-/// `StructureRef` and the remaining `TraitObject` receivers uniformly. Every
-/// path through this function returns; the trailing `unreachable!` only guards
-/// the impossible case where a caller invokes this fn for a non-matching
-/// receiver type.
+/// Purpose-subject reflection runs next. Its guard requires a
+/// `Type::StructureRef(_)`, so any other `TraitObject` receiver falls through to
+/// the `StructureInstance` field projection, which handles both receiver types.
+/// Every path returns before the trailing `debug_assert!`, which catches a
+/// caller that invokes this fn for any other receiver type.
 fn member_access_on_structure_like(
     compiled_obj: CompiledExpr,
     member: &str,
@@ -738,50 +554,27 @@ fn member_access_on_structure_like(
         return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
     }
 
-    // ── Purpose-subject member access (task-2181) ──────────────────────
+    // ── Purpose-subject member access ──
     //
-    // Trigger: compiled_obj is a ValueRef whose entity stamp equals the
-    // current scope's entity name (= the purpose name) AND its type is
-    // StructureRef(_) AND we are NOT in entity scope.
+    // Fires for `subject.member` where `subject` is a purpose param of a
+    // structure type, outside entity scope.
     //
-    // The `!scope.is_entity_scope` guard prevents misfiring in entity
-    // bodies: `param material : Material` in a structure registers
-    // `material` as Type::StructureRef("Material") when Material is a
-    // known structure name.  Without the guard, `material.density` in a
-    // structure constraint would silently emit
-    // `ValueRef(entity_name, "density")` — a cell that doesn't exist —
-    // rather than the correct "member access not yet supported" error.
-    // Purpose scopes have is_entity_scope=false (`traits::compile_purpose`
-    // uses CompilationScope::new); entity scopes set is_entity_scope=true
-    // (`entity::compile_entity`).
+    // The `!scope.is_entity_scope` guard keeps it out of entity bodies:
+    // `param material : Material` in a structure registers `material` as
+    // Type::StructureRef("Material"), and without the guard `material.density`
+    // would silently emit a ref to a cell that does not exist. Purpose scopes
+    // have is_entity_scope=false (`traits::compile_purpose`); entity scopes set
+    // it (`entity::compile_entity`).
     //
-    // Combining the outer type-check with the inner ValueRef pattern into
-    // a single `if let` removes a statically infallible inner match and
-    // makes the control flow unambiguous — no implicit fall-through.
+    // `purpose_param_root` answers only for names registered through
+    // `register_purpose_param`, so any other name in a purpose scope takes the
+    // ordinary member-access path.
     //
-    // Anti-cascade: this branch is placed AFTER the compile_obj call so
-    // the existing `is_error()` poison short-circuit below still fires
-    // for already-poisoned subjects.
-    //
-    // Per-param stamp invariant (task-2181 β, PRD §4.1 contract C1):
-    // When a purpose param identifier (e.g. `subject`) is accessed as
-    // `subject.mass`, the member-ref compiles to a ValueCellId whose
-    // entity stamp is `format!("{}::{}", purpose_name, param_name)` —
-    // e.g. `"lightweight::subject"`. This makes each param's refs
-    // disjoint even in multi-param purposes. `activate_purpose` (task β)
-    // remaps each per-param stamp to the bound entity_ref via a per-param
-    // `remap_entity(format!("{}::{}", purpose_name, param.name), entity_ref)`
-    // loop; task γ adds `activate_purpose_with_bindings` for independent
-    // per-param entity bindings.
-    //
-    // The `let Some(param_root) = scope.purpose_param_root(&id.member)` conjunct
-    // guards forward-compatibility for task δ (let-bindings in purpose bodies):
-    // future lets will register via `scope.register` with the same
-    // entity_name, but NOT via `register_purpose_param`, so they will
-    // NOT trigger this branch and will instead fall through to the
-    // normal member-access path. Binding `param_root` directly in the guard
-    // eliminates the duplicate lookup that was previously needed inside the
-    // `else` branch below (reviewer suggestion code_reuse_efficiency).
+    // Stamp invariant (docs/prds/v0_6/purposes-completion.md §4.1, C1): the
+    // member ref's entity is `"<purpose>::<param>"`, e.g.
+    // `"lightweight::subject"`, so each param's refs are disjoint in a
+    // multi-param purpose. Activation remaps each stamp to the entity bound to
+    // that param.
     if let CompiledExprKind::ValueRef(ref id) = compiled_obj.kind
         && matches!(&compiled_obj.result_type, Type::StructureRef(_))
         && id.entity == scope.entity_name
@@ -789,61 +582,24 @@ fn member_access_on_structure_like(
         && let Some(param_root) = scope.purpose_param_root(&id.member)
     {
         if let Some(query_kind) = ReflectiveQueryKind::from_member_name(member) {
-            // Reflective-aggregation placeholder (task-2289).
-            //
-            // Emits the marker variant `PurposeReflectiveAggregation`,
-            // which `Engine::activate_purpose` (in
-            // `crates/reify-eval/src/engine_purposes.rs`) walks and
-            // replaces with a populated `ListLiteral` of `ValueRef`s
-            // built from `CompiledPurpose.resolved_queries`. Each
-            // reflective query yields the bound entity's admitted cells,
-            // flipping `forall p in subject.params: determined(p)` from
-            // a vacuous-true result to a real check.
-            //
-            // The compile-time placeholder element type stays
-            // `List<Real>`; activation refines each element's
-            // `result_type` from the looked-up `ValueCellNode.cell_type`.
-            //
-            // See `docs/notes/purpose-reflective-aggregation.md` for the
-            // full rationale and the §8 acceptance test in
-            // `crates/reify-eval/tests/purpose_activation.rs`.
+            // A placeholder that `Engine::activate_purpose` replaces with a
+            // `ListLiteral` of `ValueRef`s built from
+            // `CompiledPurpose.resolved_queries`, so that
+            // `forall p in subject.params: determined(p)` ranges over the bound
+            // entity's admitted cells instead of holding vacuously. The element
+            // type stays `List<Real>` until activation reads each cell's own type.
+            // Rationale: `docs/notes/purpose-reflective-aggregation.md`.
             return CompiledExpr::purpose_reflective_aggregation(
                 id.member.clone(),
                 query_kind,
                 Type::List(Box::new(Type::dimensionless_scalar())),
             );
         } else {
-            // Regular member access (e.g., `subject.mass`):
-            //   - Emit a ValueRef whose entity stamp equals the purpose
-            //     name (= scope.entity_name).  At activation time,
-            //     `activate_purpose` calls `remap_entity(purpose_name,
-            //     entity_ref)` which rewrites this ref to
-            //     `ValueCellId(entity_ref, member)` — exactly the bound
-            //     entity's member cell.
-            //   - Concrete-subject validation (task-2200): when the subject
-            //     type is a named structure (not the generic "Structure"
-            //     wildcard) and template_registry is available, verify that
-            //     `member` is declared in the template (value_cells, ports,
-            //     or sub_components).  If not found in any, emit
-            //     "has no member" and return a Type::Error poison so
-            //     downstream checks (e.g., `subject.bogus > 0`) do not
-            //     cascade.  Port/sub members fall through to the existing
-            //     CompiledExpr::value_ref emit — their type resolution is a
-            //     separate follow-up task.
-            //   - Wildcard path: when entity_kind == "Structure" or registry
-            //     lookup fails (no template by that name), fall through
-            //     silently — the generic form binds at activation time and
-            //     has no static template to validate against.
-            //   - Belt-and-braces: `struct_name != WILDCARD_STRUCTURE_KIND` makes
-            //     the wildcard-skip intent explicit even though a registry miss
-            //     (no template named "Structure") would also fall through.
-            //     Both guards are intentional: the name guard protects
-            //     against a hypothetical future stdlib "Structure" template;
-            //     the registry-miss guard covers other unregistered wildcard
-            //     kinds (e.g., "Occurrence").
-            //   - Type::dimensionless_scalar() is a compile-time fallback; member-type
-            //     resolution (e.g., Length vs. Mass) is a separate
-            //     follow-up task and is NOT addressed here.
+            // Regular member access (e.g., `subject.mass`). A subject of a named
+            // structure type is validated against that structure's template. The
+            // wildcard "Structure" and any other kind with no template of its name
+            // (e.g. "Occurrence") bind at activation and have nothing to validate
+            // against, so they pass through.
             let struct_name = match &compiled_obj.result_type {
                 Type::StructureRef(name) => name.clone(),
                 _ => unreachable!("outer guard ensures StructureRef"),
@@ -852,10 +608,6 @@ fn member_access_on_structure_like(
                 && let Some(registry) = scope.template_registry
                 && let Some(template) = registry.get(struct_name.as_str())
             {
-                // Accept members from value_cells, ports, or sub_components.
-                // Port/sub members are valid member kinds even if their type
-                // resolution is not yet implemented — only truly undeclared
-                // names get a "has no member" diagnostic.
                 let member_known = template_has_member(template, member);
                 if !member_known {
                     return make_poison_literal(
@@ -868,20 +620,11 @@ fn member_access_on_structure_like(
                         .with_code(DiagnosticCode::StructureMemberNotFound),
                     );
                 }
-                // E_PRIV_MEMBER_ACCESS (task #3978 δ): a purpose subject is an
-                // external view of the bound structure, so accessing a priv
-                // member through it is gated exactly like an external
-                // `obj.member` dot-access (sibling check at the StructureRef
-                // branch). The wildcard "Structure" subject is already excluded
-                // by the enclosing `struct_name != WILDCARD_STRUCTURE_KIND` guard.
-                //
-                // The verdict AND its rendering both come from the single
-                // member-shape authority (task #5424, C1-iv): this site decides
-                // only what to DO with a `PrivateMember` error, never what
-                // counts as one. `resolve_hop` maps an unknown member to
-                // `UnknownMember` and a wildcard / registry-miss / trait-object
-                // receiver to `Indeterminate`, so neither is treated as priv —
-                // identical to the helper this replaced.
+                // A purpose subject is an external view of the bound structure, so a
+                // `priv` member read through it is refused exactly like an external
+                // `obj.member`. `resolve_hop` decides what counts as private; this site
+                // decides only what to do about it. An unknown member or an
+                // indeterminate receiver is not `PrivateMember`.
                 if let Err(err @ member_path::MemberPathError::PrivateMember { .. }) =
                     member_path::resolve_hop(&compiled_obj.result_type, member, scope)
                     && let Some(diagnostic) = err.to_diagnostic(span)
@@ -889,73 +632,45 @@ fn member_access_on_structure_like(
                     return make_poison_literal(diagnostics, diagnostic);
                 }
             }
-            // Per-param stamp: encode `purpose_name::param_name` as the entity
-            // so each param's refs are disjoint (task-2181 β, PRD §4.1 C1).
-            // `param_root` is already bound by the outer `if let` guard's
-            // `let Some(param_root) = scope.purpose_param_root(&id.member)`
-            // conjunct — no second lookup or `.expect()` needed.
             let stamp_entity = format!("{}::{}", id.entity, param_root);
             let member_id = ValueCellId::new(&stamp_entity, member);
-            // W5 (task #4629): both wildcard "Structure" subjects AND concrete
-            // named purpose params use TypeParam("StructureMember").  Per-member type
-            // resolution is a separate task for both cases — concrete params cannot
-            // resolve their member types at compile time either.  TypeParam triggers
-            // the comparison guard's TypeParam early-return
-            // (emit_comparison_operand_diagnostics lines 353-357), silencing spurious
-            // dimension mismatches like `subject.a - subject.b > 0mm` where the member
-            // is actually a Length (valid) but types as Real under the dimensionless
-            // fallback.  Using dimensionless_scalar() for concrete params (the previous
-            // approach) caused false-positive DimensionMismatch errors after the B2
-            // suppression was removed.
+            // A purpose cannot type its subject's members at compile time.
+            // TypeParam makes the comparison guard
+            // (`emit_comparison_operand_diagnostics`) return early; a dimensionless
+            // fallback would raise a false mismatch on
+            // `subject.a - subject.b > 0mm`.
             return CompiledExpr::value_ref(
                 member_id,
                 Type::TypeParam("StructureMember".to_string()),
             );
         }
     }
-    // ── End purpose-subject member access ──────────────────────────────
 
-    // ── task 3540 (SIR-α): StructureInstance field projection ──────────
+    // ── StructureInstance field projection ──
     //
-    // Handler esc-3540-182 (A): when the object resolves to a
-    // structure/trait-typed value, `.member` projects the field out of
-    // the runtime `Value::StructureInstance`. This is the entity-scope
-    // member-access path for chains like
-    // `self.primary.material.youngs_modulus` — `self.primary.material`
-    // already resolves (via the `self.sub.member` branch of expr.rs's
-    // MemberAccess arm) to a value-ref whose runtime value is a
-    // `Value::StructureInstance`
-    // (the structure-def param/let default lowered by the
-    // StructureInstanceCtor path). Reuse `IndexAccess` with a
-    // string-literal key (handler (A)(1) — no new CompiledExprKind);
-    // the eval-side IndexAccess arm reads `fields[member]`.
+    // `.member` projects the field out of the runtime
+    // `Value::StructureInstance`, in chains like
+    // `self.primary.material.youngs_modulus`. It lowers to an `IndexAccess` with
+    // a string-literal key, whose eval arm reads `fields[member]`.
     //
-    // (A)(2) member-Type resolution: for a concrete `StructureRef`,
-    // resolve the declared field type from the structure-def template
-    // in `scope.template_registry` (esc-3540-177-threaded). For a
-    // `TraitObject` the concrete runtime type is not statically known
-    // (traits are not in `template_registry`); fall back to `Type::dimensionless_scalar()`
-    // — a permissive, non-poison type so the chain neither cascades nor
-    // is rejected. The runtime `Value` is whatever the field actually
-    // holds (e.g. a `Value::Scalar`), independent of this static type.
-    //
-    // The poison short-circuit must run first so an already-errored
-    // object propagates rather than being treated as a structure.
+    // The static type is the field's declared type, read from the structure's
+    // template in `scope.template_registry`. A `TraitObject`'s concrete type is
+    // not statically known, so it falls back to `Type::dimensionless_scalar()`, a
+    // permissive type under which the chain neither cascades nor is rejected; the
+    // runtime value is whatever the field holds.
     if !compiled_obj.result_type.is_error()
         && let Type::StructureRef(struct_name) | Type::TraitObject(struct_name) =
             &compiled_obj.result_type
     {
-        // task 5494: a fn-body receiver typed as a same-module structure declared
-        // BELOW the fn has no template yet. Checked BEFORE the permissive
-        // registry-miss fallback and the datum/priv branches below, so a `priv`
-        // member of a later-declared structure is never silently readable.
+        // A fn-body receiver typed as a same-module structure declared below the fn
+        // has no template yet. Checked before the permissive registry-miss fallback
+        // and the datum/priv branches below, so a `priv` member of a later-declared
+        // structure is never silently readable.
         if matches!(&compiled_obj.result_type, Type::StructureRef(_))
             && let Some(diagnostic) = later_declared_structure_error(scope, struct_name, span)
         {
             return make_poison_literal(diagnostics, diagnostic);
         }
-        // Split the lookup so we can distinguish "member present", "struct unknown",
-        // and "struct known but member absent" (ds-sentinel L4, task #4649).
         let template = scope
             .template_registry
             .and_then(|r| r.get(struct_name.as_str()));
@@ -966,47 +681,22 @@ fn member_access_on_structure_like(
                 .map(|vc| vc.cell_type.clone())
         });
 
-        // Poison only when: (1) receiver is concrete StructureRef, (2) struct IS
-        // in the registry, (3) struct_name is not the wildcard sentinel, AND
-        // (4) member is absent from value_cells, ports, AND sub_components.
-        //
-        // `template_has_member` is the single source of truth for membership
-        // across all three categories, shared with the purpose-subject sibling at
-        // :3374-3394 (via `template_has_member`) so a future member-kind addition
-        // updates both paths atomically (ds-sentinel L4, task #4649).
-        //
-        // NOTE: even for a "known" port/sub name, `resolved` (value_cells only)
-        // will be None and `member_type` falls back to `dimensionless_scalar()` via
-        // the `unwrap_or` below — a permissive non-poison type, preserving the
-        // existing runtime behaviour (StructureInstanceData.fields excludes
-        // ports/subs, so the access returns `Value::Undef` at runtime regardless).
-        //
-        // TraitObject (struct not in registry) and registry-miss keep the
-        // permissive dimensionless fallback byte-for-byte to preserve TraitObject
-        // behaviour and avoid false positives (ds-sentinel L4, task #4649).
-        //
-        // The `struct_name != WILDCARD_STRUCTURE_KIND` guard mirrors the explicit
-        // skip in the purpose-subject sibling at :3370 — belt-and-braces against a
-        // hypothetical future stdlib "Structure" template entering the registry.
+        // Only a concrete, non-wildcard StructureRef whose template is known is
+        // refused for a missing member, below. A TraitObject or a registry miss
+        // keeps the permissive dimensionless type. So does a port or sub name:
+        // `resolved` reads value_cells only, and the access returns
+        // `Value::Undef` at runtime (StructureInstanceData.fields excludes
+        // ports and subs).
         let member_known = template.is_some_and(|t| template_has_member(t, member));
-        // ── geometric-relations η: intrinsic self-datum on a sub ref ──
-        //
-        // An intrinsic self-datum projection on a sub-instance ref
-        // (`a.frame`, `a.origin`, `a.xy_plane`, …): origin/frame/x/y/z/
-        // *_plane are NOT declared members of the sub's structure, but
-        // every `StructureRef` carries the intrinsic identity-frame datums
-        // (the datum-projection table's `ReceiverKind::StructureAnchor`
-        // rows, whose `SelfDatum` binding evaluates only `self.<datum>`).
-        // Resolve the codomain via those rows and lower to the SAME cross-sub
-        // datum-access shape a declared member uses below (`IndexAccess {
-        // ValueRef(sub), Literal(String(member)) }`) — the node `reify-eval`'s
-        // `decode_operand` decodes as a sub datum and the relate-solve
-        // grounds/places against (e.g. `ground(a)` → `fasten(a.frame,
-        // self.frame)`). Placed BEFORE the "no member" poison so an
-        // intrinsic datum is accepted; a user-declared member of the same
-        // name still shadows (`member_known` is true → this is skipped and
-        // the declared-member path runs). TraitObject receivers have no
-        // `StructureAnchor` rows → `Unavailable` → unchanged.
+        // An intrinsic self-datum projection on a sub-instance ref (`a.frame`,
+        // `a.origin`, `a.xy_plane`, …). These are not declared members of the
+        // sub's structure, but every `StructureRef` carries the identity-frame
+        // datums (the datum-projection table's `ReceiverKind::StructureAnchor`
+        // rows). It lowers to the same `IndexAccess` shape a declared member uses
+        // below, which `reify-eval`'s `decode_operand` decodes as a sub datum for
+        // the relate-solve (e.g. `ground(a)` → `fasten(a.frame, self.frame)`).
+        // Checked before the "no member" poison; a declared member of the same
+        // name shadows the datum.
         if !member_known
             && let DatumProjectionResolution::Resolved(datum_type) =
                 datum_projection_result_type(&compiled_obj.result_type, member)
@@ -1014,28 +704,15 @@ fn member_access_on_structure_like(
             let key = CompiledExpr::literal(Value::String(member.to_string()), Type::String);
             return CompiledExpr::index_access(compiled_obj, key, datum_type);
         }
-        // E_PRIV_MEMBER_ACCESS (task #3978 δ; guarded/port members task #5171):
-        // a `priv` member (priv param / priv sub / priv port, including a priv
-        // param nested in a `guarded_groups[]` block) is hidden from external
-        // dot-access. Only a concrete `StructureRef` reaches a known template
-        // here; `self.member` and bare-name internal references are resolved
-        // by the earlier self/entity-scope branch (~:3106) and never reach
-        // this point, so this gates exactly the external `obj.member` access.
-        // Deliberately placed BEFORE the StructureMemberNotFound check below:
-        // a priv guarded-block member is NOT `member_known` (`template_has_member`
-        // doesn't scan `guarded_groups`), so without this ordering
-        // StructureMemberNotFound would fire first and the priv gate below
-        // would never be reached (task #5171). This is a no-op reorder for
-        // every OTHER priv member kind (top-level param / sub / port): those
-        // are already `member_known`, so StructureMemberNotFound never fired
-        // for them regardless of order.
+        // A `priv` member (param, sub or port, including a param nested in a
+        // guarded block) is hidden from an external `obj.member`. Internal
+        // references never reach this point: `self.member` and bare names resolve
+        // in the entity-scope branch of expr.rs's
+        // `compile_expr_guarded_with_expected_inner`.
         //
-        // The verdict and its rendering both come from the single member-shape
-        // authority (task #5424, C1-iv). The two explicit guards below are kept
-        // even though `resolve_hop` would independently answer "not priv" for
-        // both (a `TraitObject` receiver → `Indeterminate(TraitObjectReceiver)`,
-        // the wildcard → `Indeterminate(WildcardStructure)`): they document the
-        // ordering contract at this site rather than delegating it.
+        // This must run before the StructureMemberNotFound check below:
+        // `template_has_member` does not scan `guarded_groups`, so a priv member
+        // of a guarded block would otherwise be reported as unknown.
         if matches!(&compiled_obj.result_type, Type::StructureRef(_))
             && struct_name.as_str() != WILDCARD_STRUCTURE_KIND
             && let Err(err @ member_path::MemberPathError::PrivateMember { .. }) =
@@ -1064,21 +741,10 @@ fn member_access_on_structure_like(
         return CompiledExpr::index_access(compiled_obj, key, member_type);
     }
 
-    // Defensive fallback (reviewer amendment, robustness): every path above
-    // returns, so this is unreachable today — but reachability depends on
-    // the SIR-α block's guard above (`!is_error() && StructureRef |
-    // TraitObject`) staying unconditionally true whenever the caller invokes
-    // this fn, which holds only because the caller (the exhaustive
-    // `match &compiled_obj.result_type` in `compile_expr_guarded`) never
-    // dispatches here for anything else. That invariant is implicit rather
-    // than enforced by the type system, so a future edit narrowing the
-    // guard above could silently make this reachable. `debug_assert!`
-    // surfaces that drift loudly in debug/test builds (mirroring the
-    // analogous drift-guard in `member_access_aggregation_or_unsupported`,
-    // step-2); the release fallback degrades to the shared poison tail
-    // rather than panicking (ICE), consistent with the module's
-    // anti-cascade policy of poisoning instead of crashing on an
-    // unexpected receiver.
+    // Unreachable: the only caller, `member_access_by_receiver_type`, dispatches
+    // here for a StructureRef or a TraitObject alone, and every path above
+    // returns. The debug_assert catches a guard above narrowed past that; a
+    // release build degrades to the shared poison tail rather than an ICE.
     debug_assert!(
         false,
         "member_access_on_structure_like called with a receiver that is neither \
@@ -1089,12 +755,11 @@ fn member_access_on_structure_like(
 }
 
 /// `<param>.<member>` where the receiver's static type is a still-unresolved
-/// `Type::TypeParam` (the pre-monomorphization L2 path, task 4596).
+/// `Type::TypeParam` (the pre-monomorphization path).
 ///
 /// Returns `TypeParamMemberNotInBound` or a flat `ValueRef` when the receiver
-/// is itself a `ValueRef`; otherwise (a nested, non-`ValueRef` expression)
-/// falls through to the shared aggregation/poison tail — we cannot
-/// construct the flat key without the receiver's own member name.
+/// is itself a `ValueRef`. Any other receiver falls through to the shared
+/// aggregation/poison tail: the flat key needs the receiver's own member name.
 fn member_access_on_type_param(
     compiled_obj: CompiledExpr,
     member: &str,
@@ -1102,41 +767,22 @@ fn member_access_on_type_param(
     span: reify_core::SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // ── Type::TypeParam member access (task 4596) ───────────────────────
+    // Monomorphization rewrites a resolved type param to a StructureRef, which
+    // takes the structure path. This one runs inside the auto-type-param search
+    // loop, where the receiver's cell holds no
+    // `StructureInstance` yet, so an `IndexAccess` on it would evaluate to
+    // `Undef`. The search seeds the flat key
+    // `ValueCellId::new(param_member, field)` instead (`param_type_member` in
+    // auto_type_param.rs), so the node must be a `ValueRef` with exactly that
+    // key.
     //
-    // `<param>.<member>` where the receiver is a still-unresolved
-    // `Type::TypeParam(param_name)` (the un-monomorphized L2 path).
-    //
-    // α's monomorphization rewrite handles the post-resolve StructureRef
-    // path via the branch above; this branch handles the pre-resolve path
-    // inside the auto-type-param search loop.
-    //
-    // NODE SHAPE (critical — deviates from a naïve index_access):
-    // `eval_index_access` (reify-expr/src/lib.rs) only projects a field
-    // when the object evaluates to `Value::StructureInstance`.  Inside the
-    // search loop the `seal` cell has no StructureInstance (still TypeParam)
-    // and β seeds the FLAT key `ValueCellId::new(param_member, field)` —
-    // NOT a StructureInstance at `ValueCellId(entity, param)`.
-    // So `index_access(value_ref(seal), "thickness")` would evaluate to
-    // `Undef` and the constraint would stay `Indeterminate`, failing to
-    // unblock ζ.  The correct node is a FLAT
-    // `value_ref(ValueCellId::new(receiver_member, member), trait_member_type)`
-    // which `eval_expr ValueRef` resolves via direct `get_or_undef`, matching
-    // β's per-candidate seed key exactly
-    // (param_member == receiver's ValueCellId.member, per `param_type_member`
-    // in auto_type_param.rs).
-    //
-    // SOUNDNESS CONTRACT: this branch NEVER returns a node whose
-    // `result_type` is `Type::TypeParam(_)` and NEVER synthesizes a
-    // permissive placeholder type.  When no bound trait declares `member`,
-    // the impl-step-4 negative path below emits `TypeParamMemberNotInBound`
-    // and returns a poison literal.
+    // SOUNDNESS CONTRACT: this branch never returns a node whose `result_type`
+    // is `Type::TypeParam(_)` and never synthesizes a permissive placeholder
+    // type. When no bound trait declares `member`, it is refused below.
     let Type::TypeParam(param_name) = &compiled_obj.result_type else {
         unreachable!("member_access_on_type_param called with a non-TypeParam receiver")
     };
-    // Resolve the receiver's param-member name from the compiled_obj.
-    // The receiver must be a ValueRef (e.g. `ValueCellId(entity,"seal")`);
-    // its `.member` is the flat-key entity component β seeds under.
+    // The receiver's `.member` is the flat key's entity component.
     if let CompiledExprKind::ValueRef(ref receiver_id) = compiled_obj.kind {
         let receiver_member = receiver_id.member.clone();
         let bound_traits = scope
@@ -1155,17 +801,11 @@ fn member_access_on_type_param(
         });
 
         if let Some(member_type) = found_type {
-            // Positive path: emit the flat ValueRef that β's per-candidate
-            // ValueMap can resolve.
             return CompiledExpr::value_ref(
                 ValueCellId::new(receiver_member, member.to_string()),
                 member_type,
             );
         } else {
-            // Negative path (step-4): no bound trait declares `member`.
-            // Emit a targeted diagnostic and return a poison literal.
-            // Anti-cascade: one Error + one poison (never a TypeParam
-            // result_type, never a permissive placeholder).
             let bound_names = if bound_traits.is_empty() {
                 format!("(no bounds on type parameter '{param_name}')")
             } else {
@@ -1185,9 +825,6 @@ fn member_access_on_type_param(
             );
         }
     }
-    // If the receiver is not a ValueRef (e.g. a nested expr), fall
-    // through to the generic poison below — we cannot construct the
-    // flat key without the receiver's member name.
     member_access_aggregation_or_unsupported(compiled_obj, member, span, diagnostics)
 }
 
@@ -1201,9 +838,6 @@ fn member_access_on_type_param(
 /// - `member_access_on_structure_like`: a `DatumTrait` receiver, for any
 ///   member. The projection table has no trait-object rows, so that caller
 ///   always gets the `Unavailable` rejection.
-///
-/// Keeping the resolution in ONE place means a future diagnostic-message or
-/// lowering change is made once instead of drifting between copies.
 fn resolve_datum_projection_or_poison(
     compiled_obj: CompiledExpr,
     member: &str,
@@ -1287,28 +921,13 @@ fn member_access_on_datum(
     span: reify_core::SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // ── Datum-projection member access (geometric-relations β) ─────────
-    //
-    // `<datum>.<member>` where the receiver is a datum type
-    // (Axis/Plane/Frame/Direction) — or a `Point`, which has no datum
-    // projections — and `<member>` is a recognized datum-projection
-    // member name (a `DatumMember`). Consults the projection table
-    // (`reify_ir::datum_projection`, the single source of truth, through
-    // `datum_projection.rs`'s typing view) to type-check and lower the
-    // projection per the "implicit projection iff unique" rule.
-    //
-    // Placement: AFTER the StructureRef/TraitObject field-projection
-    // branch above (a datum is neither) and BEFORE the collection-
-    // aggregation / generic "member access not yet supported" fallthrough
-    // below, so datum projections are resolved rather than rejected as
-    // unsupported.  The receiver-type guard excludes `Type::Error`, so an
-    // already-poisoned object falls through to the poison short-circuits
-    // in the branches below (no double diagnostic).
-    //
-    // Lowering mirrors the collection-aggregation arm: a valid projection
-    // becomes a `MethodCall` (method = projection name, no args); eval
-    // dispatches the datum-projection method names on datum Values
-    // (the projection member names are disjoint from count/sum/keys/values).
+    // A recognized datum-projection member (a `DatumMember`) is typed and
+    // lowered by the projection table (`reify_ir::datum_projection`, through
+    // `datum_projection.rs`'s typing view) under the "implicit projection iff
+    // unique" rule. `Point` has no datum projections, so every such member is a
+    // typed rejection. A valid projection becomes a `MethodCall` with no args,
+    // which eval dispatches by name on the datum value; the projection names are
+    // disjoint from count/sum/keys/values.
     if DatumMember::from_name(member).is_some() {
         return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
     }
@@ -1323,31 +942,18 @@ fn member_access_on_feature(
     span: reify_core::SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // ── geometric-relations ε: feature→datum projections ───────────
+    // A feature receiver — `Type::Geometry` (a realized solid) or a topology
+    // selection — projects to the datum its trait bundle carries
+    // (`feature.axis : Axis`, `.plane : Plane`, `.point : Point3<Length>`,
+    // `.dir : Direction`). A geometry or selector has no other member-access
+    // semantics, so every member that is not an aggregation is a projection
+    // attempt, and an unrecognized one (`feature.foo`) is a typed rejection
+    // rather than the generic "unsupported" poison.
     //
-    // The same projection block also handles *feature* receivers —
-    // `Type::Geometry` (a realized solid) and `Type::Selector(_)` /
-    // `Type::AnySelector` (a topology selection) — projecting them to the
-    // datum their trait bundle carries (`feature.axis : Axis`,
-    // `.plane : Plane`, `.point : Point3<Length>`, `.dir : Direction`;
-    // design §2.2). Whereas a β *datum* receiver only enters here for a
-    // recognized projection member (a `DatumMember`), a feature
-    // receiver enters for *any* non-aggregation member: a geometry/selector
-    // has no other member-access semantics, so every such `.member` is a
-    // feature→datum projection attempt and an unrecognized one
-    // (`feature.foo`) is a typed rejection (`Unavailable` →
-    // `DatumProjectionUnavailable`), not a generic "unsupported" fallthrough.
-    // Collection-aggregation members (`count`/`sum`/`keys`/`values`) are
-    // excluded so a selector's aggregation still routes to the arm below.
-    //
-    // Lowering is a `MethodCall` (method = projection name, no args), the
-    // same NODE shape β uses — but the *eval* is kernel-backed: a feature
-    // receiver evaluates to a `Value::GeometryHandle`/`Value::Selector`, for
-    // which the pure `eval_datum_projection` returns `None` (→ `Undef`), and
-    // the `reify-eval` geometry_ops post-process patches the cell with the
-    // resolved feature-datum bundle projection. This is distinct from β's
-    // pure datum→datum `eval_datum_projection` (which fires only for an
-    // `Axis`/`Plane`/`Frame`/`Direction` runtime receiver).
+    // The node shape is the datum receivers', but the eval is kernel-backed: the
+    // pure `eval_datum_projection` returns `None` for a `Value::GeometryHandle` /
+    // `Value::Selector`, and `reify-eval`'s geometry_ops post-process patches the
+    // cell.
     if !COLLECTION_AGGREGATION_MEMBERS.contains(&member) {
         return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
     }
