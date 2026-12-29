@@ -262,6 +262,8 @@ pub enum DiagnosticCode {
     DefinitionCollision,
     /// Error: two modules of one program declare a field of the same name.
     DuplicateProgramField,
+    /// Error: a unit name is declared twice, against the stdlib prelude, an imported module or this module.
+    DuplicateUnitDeclaration,
     /// Warning: a declared geometry trait is taken as a user assertion, unchecked.
     TraitUserAsserted,
     /// Warning: a named topology selector resolves to the empty selection.

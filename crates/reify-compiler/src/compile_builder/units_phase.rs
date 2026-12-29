@@ -8,11 +8,11 @@
 //! provenance (stdlib / user-module / module-local).
 
 use reify_ast::UnitDecl;
-use reify_core::{Diagnostic, DiagnosticLabel};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions, seed_unit_winners};
-use crate::name_env;
+use crate::name_env::{self, Tier};
 use crate::type_resolution::compile_unit;
 use crate::types::{CompiledModule, CompiledUnit};
 use crate::units::UnitRegistry;
@@ -74,7 +74,7 @@ pub(crate) fn phase_units(
                     // Duplicate unit name — find the original entry to determine provenance.
                     let original = ctx.unit_registry.lookup(&dup_entry.name).unwrap();
                     match &original.source_module {
-                        Some(m) if m.starts_with("std/") => {
+                        Some(m) if name_env::module_tier(m) == Tier::Stdlib => {
                             // Original is a stdlib prelude unit.
                             // Emit a two-label diagnostic: primary is the user's
                             // duplicate decl; secondary is the prelude sentinel
@@ -84,6 +84,7 @@ pub(crate) fn phase_units(
                                     "duplicate unit declaration '{}' — already defined in stdlib prelude",
                                     dup_entry.name
                                 ))
+                                .with_code(DiagnosticCode::DuplicateUnitDeclaration)
                                 .with_label(DiagnosticLabel::new(
                                     dup_entry.span,
                                     "duplicate of stdlib unit",
@@ -99,18 +100,20 @@ pub(crate) fn phase_units(
                             // Emit a two-label diagnostic: primary is the user's
                             // duplicate decl; secondary is the prelude sentinel
                             // carrying provenance text.
+                            let module = m.to_dotted();
                             ctx.diagnostics.push(
                                 Diagnostic::error(format!(
-                                    "duplicate unit declaration '{}' — already defined in module '{}'",
-                                    dup_entry.name, m
+                                    "duplicate unit declaration '{}' — already defined in module '{module}'",
+                                    dup_entry.name
                                 ))
+                                .with_code(DiagnosticCode::DuplicateUnitDeclaration)
                                 .with_label(DiagnosticLabel::new(
                                     dup_entry.span,
-                                    format!("duplicate of unit from '{}'", m),
+                                    format!("duplicate of unit from '{module}'"),
                                 ))
                                 .with_label(DiagnosticLabel::new(
                                     original.span,
-                                    format!("defined in module '{}' prelude", m),
+                                    format!("defined in module '{module}' prelude"),
                                 )),
                             );
                         }
@@ -121,6 +124,7 @@ pub(crate) fn phase_units(
                                     "duplicate unit declaration '{}'",
                                     dup_entry.name
                                 ))
+                                .with_code(DiagnosticCode::DuplicateUnitDeclaration)
                                 .with_label(DiagnosticLabel::new(
                                     dup_entry.span,
                                     "duplicate declared here",

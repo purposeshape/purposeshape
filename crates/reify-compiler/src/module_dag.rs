@@ -290,7 +290,7 @@ impl ModuleDag {
     /// [`DiagnosticCode::UnknownStdModule`] Error when it has no such module.
     /// Needs no resolver, so a compile with no file can call it.
     pub(crate) fn follow_std(&mut self, module_path: &str) -> Result<(), Vec<Diagnostic>> {
-        if module_path == "std" {
+        if module_path == crate::name_env::STDLIB_ROOT_SEGMENT {
             return Err(vec![bare_std_import_diag(self.in_progress.last())]);
         }
         if self.insert_embedded_std(module_path)? {

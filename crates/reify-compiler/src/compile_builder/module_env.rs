@@ -277,7 +277,7 @@ pub(crate) fn seed_unit_winners(
             .expect("a bind over no own unit has no local candidates");
         registry.seed_prelude_unit(UnitEntry::from_compiled_for_prelude(
             winner.definition,
-            module.to_string(),
+            module.clone(),
         ));
     }
 }
