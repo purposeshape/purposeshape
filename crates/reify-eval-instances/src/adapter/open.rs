@@ -202,16 +202,15 @@ mod tests {
     /// The value of a `Plate` of the field `t` = 1 and the settled values
     /// `settled`, each by its key's text.
     fn plate_with(settled: &[(&str, Value)]) -> Value {
-        let settled = settled
-            .iter()
-            .map(|(key, value)| (Value::String((*key).to_owned()), value.clone()))
-            .collect();
+        let settled = Value::Map(
+            settled
+                .iter()
+                .map(|(key, value)| (Value::String((*key).to_owned()), value.clone()))
+                .collect(),
+        );
         minted(
             "Plate",
-            &[
-                ("t", Value::Int(1)),
-                (SETTLED_VALUES_FIELD, Value::Map(settled)),
-            ],
+            &[("t", Value::Int(1)), (SETTLED_VALUES_FIELD, settled)],
         )
     }
 

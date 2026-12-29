@@ -102,19 +102,18 @@ impl StructureValue {
 pub(crate) fn settled_values(
     data: &StructureInstanceData,
 ) -> Result<Vec<(HandedPath, Value)>, Unbuilt> {
-    let settled = match data.fields.get(SETTLED_VALUES_FIELD) {
-        None => return Ok(Vec::new()),
-        Some(Value::Map(settled)) => settled,
-        Some(_) => return Err(Unbuilt::OpeningDecidedValues),
-    };
-    settled
-        .iter()
-        .map(|(key, value)| match key {
-            Value::String(text) => Some((step_map::handed_path_of_text(text)?, value.clone())),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or(Unbuilt::OpeningDecidedValues)
+    match data.fields.get(SETTLED_VALUES_FIELD) {
+        None => Ok(Vec::new()),
+        Some(Value::Map(settled)) => settled
+            .iter()
+            .map(|(key, value)| match key {
+                Value::String(text) => Some((step_map::handed_path_of_text(text)?, value.clone())),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Unbuilt::OpeningDecidedValues),
+        Some(_) => Err(Unbuilt::OpeningDecidedValues),
+    }
 }
 
 #[cfg(test)]
