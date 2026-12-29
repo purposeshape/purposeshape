@@ -15,7 +15,8 @@ use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
     OutsideEngine, OutsideFailure, Path, Produced, Ref, Release, Request, RequestError, RequestId,
-    ResourceReach, Root, Section, Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
+    ResourceReach, Root, Section, Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value,
+    Wanted,
 };
 
 use crate::held_record::{Locked, Reading, Record, Thing, Witnessed};

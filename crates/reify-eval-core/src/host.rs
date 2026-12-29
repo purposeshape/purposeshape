@@ -43,17 +43,31 @@ impl Core {
     /// what other requests have caused. The path that would be one more
     /// than the budget allows ends the request instead, told as one
     /// `Event::Ended` with `RequestError::PathsBudgetExhausted`, and the
-    /// work no other live request waits on is dropped. A store budget
-    /// (`Budget::with_store_memory`) bounds the whole store while the
-    /// request is live, whichever request filed what: when the request
-    /// opens and after each result is filed, the store trims what nothing
-    /// live holds (`trim`), results reached only from trials first (contract
-    /// 5.5) and then, as the store chooses, those least recently reached,
-    /// until it fits. Where trimming all it may would not be enough, the
-    /// request is ended and nothing is trimmed for it, the tightest budget
-    /// first, then in the order the requests were opened, told as one
-    /// `Event::Ended` with `RequestError::StoreBudgetExhausted`, as a paths
-    /// budget ends one.
+    /// work no other live request waits on is dropped.
+    ///
+    /// A time budget (`Budget::with_time`) is a stopwatch on the clock the
+    /// host gives with it. It runs only while the request is owed an
+    /// answer: a request told every path it demands, final or pending,
+    /// spends nothing, and replacing its demand does not start the time
+    /// again. The time it waits for the confirmation of what its snapshot
+    /// inherited (below) counts. Once that is more than its limit, the
+    /// request is ended as a paths budget ends one, with
+    /// `RequestError::TimeBudgetExhausted`. The core has no timer of its
+    /// own: it reads the clock between the steps of its work, so a request
+    /// can run over by the length of a section that cannot be interrupted,
+    /// and a host blocked in `wait` learns of the end once a section is
+    /// delivered.
+    ///
+    /// A store budget (`Budget::with_store_memory`) bounds the whole store
+    /// while the request is live, whichever request filed what: when the
+    /// request opens and after each result is filed, the store trims what
+    /// nothing live holds (`trim`), results reached only from trials first
+    /// (contract 5.5) and then, as the store chooses, those least recently
+    /// reached, until it fits. Where trimming all it may would not be
+    /// enough, the request is ended and nothing is trimmed for it, the
+    /// tightest budget first, then in the order the requests were opened,
+    /// told as one `Event::Ended` with
+    /// `RequestError::StoreBudgetExhausted`, as a paths budget ends one.
     ///
     /// Each path is demanded at a priority (`Demand::at`). Among work ready
     /// at the same time, what a path of a higher priority needs starts

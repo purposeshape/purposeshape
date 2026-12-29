@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::answer::Answer;
 use crate::core_id::CoreId;
@@ -140,16 +141,21 @@ pub enum ClaimFailure {
 }
 
 /// Why the core ended a request. The core ends a request only when one of
-/// its budgets runs out: its paths budget, or its store budget, where
-/// trimming cannot meet it; a ring of waits, which would leave a request
-/// waiting for ever, answers "cycle" at every node of it instead (contract
-/// 7.7) and ends no request.
+/// its budgets runs out: its paths budget, its time budget, or its store
+/// budget, where trimming cannot meet it; a ring of waits, which would
+/// leave a request waiting for ever, answers "cycle" at every node of it
+/// instead (contract 7.7) and ends no request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestError {
     /// The request needed more paths resolved than its budget, `budget`,
     /// allows (contract 7.6). Nothing is stored for it: work only this
     /// request needed is dropped, and the answers it was told stay final.
     PathsBudgetExhausted { budget: u64 },
+    /// The request was owed an answer for longer than its time budget,
+    /// `budget`, allows, by the clock the budget gave (contract 7.6). Work
+    /// only this request needed is dropped and nothing is stored for it,
+    /// and the answers it was told stay final.
+    TimeBudgetExhausted { budget: Duration },
     /// The store held more than the request's store budget, `budget` bytes,
     /// allows once everything nothing live holds was trimmed (contract 5.5,
     /// 7.6): what is kept alone exceeds it. Of two live requests the store

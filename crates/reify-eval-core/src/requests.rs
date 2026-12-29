@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::time::Duration;
 
 use crate::budget::{Allowance, Budget};
 use crate::core_id::CoreId;
@@ -55,6 +56,8 @@ pub(crate) struct Requests {
     /// How many live requests with a bounded budget are on each snapshot
     /// that has one.
     bounded_on: CountOn<SnapshotId>,
+    /// The nodes each live request wants: it is owed an answer while it
+    /// wants one.
     wants: BTreeMap<RequestId, BTreeSet<NodeKey>>,
     /// The same relation seen from the node, with how each request wants
     /// it.
@@ -68,6 +71,9 @@ pub(crate) struct Requests {
     demands: BTreeMap<RequestId, BTreeMap<NodeKey, Priority>>,
     /// What each live request has spent of its budget.
     allowances: BTreeMap<RequestId, Allowance>,
+    /// The live requests with a time budget that are owed an answer: those
+    /// whose stopwatch runs.
+    timed: BTreeSet<RequestId>,
     /// The nodes each live request was told pending at, for a failure
     /// outside the inputs, and still demands: it is told each one's final
     /// answer once its snapshot has one, and nothing else there on the
@@ -91,6 +97,7 @@ impl Requests {
             inherited_at: CountOn::default(),
             demands: BTreeMap::new(),
             allowances: BTreeMap::new(),
+            timed: BTreeSet::new(),
             told_pending: BTreeMap::new(),
             pending_to: BTreeMap::new(),
             opened: 0,
@@ -157,6 +164,48 @@ impl Requests {
             }
         }
         exhausted
+    }
+
+    /// Each live request that has been owed an answer for longer than its
+    /// time budget allows, in request order, with its snapshot and that
+    /// budget. It reads the clock of each whose stopwatch runs, and none
+    /// else.
+    pub fn out_of_time(&self) -> Vec<(RequestId, SnapshotId, Duration)> {
+        let timed = self.timed.iter();
+        timed
+            .filter_map(|id| Some((*id, self.on[id], self.allowances[id].time_up()?)))
+            .collect()
+    }
+
+    /// Notes that the request `request` wants `key`, or no longer does, in
+    /// `wants` alone. The one place that relation changes while the request
+    /// is live, so the one that sees it come to be owed an answer and come
+    /// to be owed none, where its stopwatch starts and stops.
+    fn note_wanted(&mut self, request: RequestId, key: NodeKey, wanted: bool) {
+        let wants = self.wants.entry(request).or_default();
+        let was_owed = !wants.is_empty();
+        match wanted {
+            true => wants.insert(key),
+            false => wants.remove(&key),
+        };
+        let owed = !wants.is_empty();
+        if owed == was_owed {
+            return;
+        }
+        let allowance = self.allowances.get_mut(&request);
+        let Some(allowance) = allowance.filter(|allowance| allowance.bounds_time()) else {
+            return;
+        };
+        match owed {
+            true => {
+                allowance.start();
+                self.timed.insert(request);
+            }
+            false => {
+                allowance.stop();
+                self.timed.remove(&request);
+            }
+        }
     }
 
     /// Notes that the live request `request` demands `key` at `priority`
@@ -246,18 +295,14 @@ impl Requests {
         want: Option<Want>,
     ) -> Option<(NodeKey, Option<Priority>)> {
         let before = self.priority_wanted(key);
-        let wanted = self.wants.entry(request).or_default();
+        self.note_wanted(request, key, want.is_some());
         let wanting = self.wanted_by.entry(key).or_default();
         let gone = match want {
             Some(want) => {
-                wanted.insert(key);
                 self.inherited_at.add_all(want.raising(key));
                 wanting.insert(request, want)
             }
-            None => {
-                wanted.remove(&key);
-                wanting.remove(&request)
-            }
+            None => wanting.remove(&request),
         };
         if wanting.is_empty() {
             self.wanted_by.remove(&key);
@@ -308,9 +353,7 @@ impl Requests {
             return (BTreeSet::new(), Loosened::default());
         };
         for (request, want) in &wanting {
-            if let Some(wanted) = self.wants.get_mut(request) {
-                wanted.remove(key);
-            }
+            self.note_wanted(*request, *key, false);
             self.inherited_at.remove_all(want.raising(*key));
         }
         let loosened = waits.want(BTreeMap::from([(*key, None)]));
@@ -400,6 +443,7 @@ impl Requests {
             return (BTreeSet::new(), Loosened::default());
         };
         self.live_on.remove(snapshot);
+        self.timed.remove(&id);
         let allowance = self
             .allowances
             .remove(&id)
@@ -531,6 +575,7 @@ impl Fingerprinted for Requests {
             inherited_at: _,
             demands,
             allowances,
+            timed: _,
             told_pending: _,
             pending_to,
             opened: _,

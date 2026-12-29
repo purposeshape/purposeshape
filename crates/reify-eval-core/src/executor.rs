@@ -437,10 +437,8 @@ impl Executor {
             self.take_in(report);
         }
         loop {
-            self.drop_unawaited_bodies();
-            while let Some(key) = self.next_ready() {
+            while let Some(key) = self.next_step() {
                 self.advance(key);
-                self.drop_unawaited_bodies();
             }
             if self.walk_on() {
                 continue;
@@ -455,6 +453,15 @@ impl Executor {
         }
         self.refuse_stuck();
         Turn::Idle
+    }
+
+    /// The next ready node to step, once each request whose time budget has
+    /// run out is ended, and the bodies nobody waits for are dropped; none
+    /// where nothing is ready, and a walk is to be taken on.
+    fn next_step(&mut self) -> Option<NodeKey> {
+        self.end_out_of_time();
+        self.drop_unawaited_bodies();
+        self.next_ready()
     }
 
     /// Takes the entry of the ready queue whose turn it is: of the highest
@@ -1405,6 +1412,21 @@ impl Executor {
         });
         self.end_exhausted(ended);
         !self.unwanted(key)
+    }
+
+    /// Ends each request that has been owed an answer for longer than its
+    /// time budget allows. The core has no timer: this one place asks,
+    /// before each step of a turn (`next_step`).
+    fn end_out_of_time(&mut self) {
+        let out_of_time = self.requests.out_of_time();
+        if out_of_time.is_empty() {
+            return;
+        }
+        let ended = out_of_time.into_iter().map(|(request, snapshot, budget)| {
+            let error = RequestError::TimeBudgetExhausted { budget };
+            (request, snapshot, error)
+        });
+        self.end_exhausted(ended);
     }
 
     /// Ends each request of `ended`, whose budget ran out as its error

@@ -134,8 +134,7 @@ fn a_request_whose_clock_passes_its_time_budget_is_ended_with_one_error() {
     let paths = [sum.clone()];
     let fresh = toy::fresh_i64(t_model::with_t_kinds(), inputs, &paths);
     assert_eq!(fresh, [256]);
-    let (after, events) =
-        toy::evaluate_within(&mut core, &snapshot, &[&sum], Budget::unlimited());
+    let (after, events) = toy::evaluate_within(&mut core, &snapshot, &[&sum], Budget::unlimited());
     assert_eq!(toy::told_i64(&events, &after, &paths), fresh);
 }
 
@@ -230,11 +229,11 @@ fn the_time_a_request_waits_for_a_confirmation_counts() {
 fn a_request_told_pending_at_its_only_unanswered_path_spends_no_time() {
     let mut host = Host::new();
     let clock = Ticking::frozen();
-    let slow = toy::at("slow");
+    let slow = [toy::at("slow")];
     host.faults.arm(1);
     let request = host.ask(&["slow"], clock.budget(20));
     let events = host.run_through();
-    let pending = toy::the_answer(&events, &request, &slow);
+    let pending = toy::the_answer(&events, &request, &slow[0]);
     assert_eq!(toy::pending(pending), slow::SPENT);
 
     clock.advance(1000);
@@ -242,7 +241,7 @@ fn a_request_told_pending_at_its_only_unanswered_path_spends_no_time() {
     let events = host.run_through();
     for told in [&request, &other] {
         assert!(toy::endings(&events, told.id()).is_empty(), "{events:?}");
-        assert_eq!(toy::told_i64(&events, told, &[slow.clone()]), [60]);
+        assert_eq!(toy::told_i64(&events, told, &slow), [60]);
     }
 
     host.core

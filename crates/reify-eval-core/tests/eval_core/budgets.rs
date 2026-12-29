@@ -7,8 +7,8 @@
 //! stored for the end.
 
 use reify_eval_core::{
-    Answer, Budget, Core, Cx, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, Path, Previous, Produced, Ref, Request, RequestError, Snapshot, Turn,
+    Answer, Budget, Core, Cx, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome,
+    Path, Previous, Produced, Ref, Request, RequestError, Snapshot, Turn,
 };
 
 use crate::logged::{Logging, Runs, start_log};
@@ -127,11 +127,7 @@ fn budget_exhaustion_is_one_request_error_and_stores_nothing() {
     let mut core = t_model::with_t_kinds().build();
     let snapshot = core.snapshot(tree(20));
     let low = sum_down(16);
-    let a = core.evaluate(
-        &snapshot,
-        toy::demand([&root_sum()]),
-        Budget::paths(10_000),
-    );
+    let a = core.evaluate(&snapshot, toy::demand([&root_sum()]), Budget::paths(10_000));
     let b = core.evaluate(&snapshot, toy::demand([&low]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::Idle);
 
