@@ -49,8 +49,9 @@ impl AffectsByHanded {
     /// path a program writes (no library definition declares a sub for one to
     /// pass through); and an instance opened from a structure value that
     /// carries only some of the paths the instance it was read from is
-    /// handed, since a sub on the others is absent, where no instance of the
-    /// program is handed just those.
+    /// handed, since a sub on each of the others is absent or its argument's
+    /// guard is false, where no instance of the program is handed just those
+    /// it carries.
     ///
     /// The plain record counts too much there, since it keeps each argument
     /// the path would replace, with one exception, where it counts too
