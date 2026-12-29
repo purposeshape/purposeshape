@@ -17,20 +17,23 @@
 //! its declarer's own ([`WrittenArguments::for_parameter`]).
 //!
 //! One rule says which argument holds for a target, a parameter written by
-//! name or by path ([`holding`]): the cell reads by it, and the enumeration
-//! of the unknowns arguments write lists only an `auto` that holds
-//! ([`own_argument_holds`]; leaf ψ₄, introduced by #12087), so no unknown
-//! is listed that no cell reads, but one. The lines handed down hold what
-//! was written further out, never what is written further in. So a claim is
-//! listed by its outer writer even where an argument further in is written
-//! for the same parameter under a guard; the parameter reads neither, and
-//! answers [`crate::failure::Unbuilt::SeveralGuardedArguments`].
+//! name or by path ([`reify_eval_source::holding`]): the cell reads by it,
+//! and the enumeration of the unknowns arguments write lists only an `auto`
+//! that holds ([`reify_eval_source::own_argument_holds`]; leaf ψ₄,
+//! introduced by #12087), so no unknown is listed that no cell reads, but
+//! one. The lines handed down hold what was written further out, never what
+//! is written further in. So a claim is listed by its outer writer even
+//! where an argument further in is written for the same parameter under a
+//! guard; the parameter reads neither, and answers
+//! [`crate::failure::Unbuilt::SeveralGuardedArguments`].
 
 use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
-use reify_eval_source::{Argument, ArgumentScope, Guard, HandedPath, PathArgument, UnitId};
+use reify_eval_source::{
+    Argument, ArgumentScope, Guard, HandedPath, Holding, PathArgument, UnitId, holding,
+};
 
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
@@ -155,51 +158,6 @@ struct Writing<'a> {
     line: Option<usize>,
     argument: &'a Argument,
     site: Option<&'a AutoSite>,
-}
-
-/// What holds among the writers of one target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Holding {
-    /// The first, outermost first, then in written order.
-    First,
-    /// None: there are several, and one or more is guarded, which no rule
-    /// yet chooses among ([`crate::failure::Unbuilt::SeveralGuardedArguments`]).
-    SeveralGuarded,
-}
-
-/// What holds among the writers of one target, a parameter by name or by
-/// path, `guarded` saying for each, outermost first and then in written
-/// order, whether it is written under a braces guard: the first ("the
-/// outermost line holds", ruled 2026-12-15; of two unguarded arguments in
-/// one braces body the first, decision D19 of docs/prds/solve-on-the-core.md,
-/// specification 4.9), unless there are several and any is guarded; none
-/// where nothing is written.
-pub(crate) fn holding(guarded: &[bool]) -> Option<Holding> {
-    match guarded {
-        [] => None,
-        [_] => Some(Holding::First),
-        several if several.iter().any(|guarded| *guarded) => Some(Holding::SeveralGuarded),
-        _ => Some(Holding::First),
-    }
-}
-
-/// Whether `argument`, one of `own`, the arguments a declarer wrote for
-/// one target in one braces body or call in written order, holds for that
-/// target ([`holding`]), `outer` saying for each writer of it from further
-/// out, outermost first, whether it is guarded
-/// ([`WrittenArguments::handed_guards`]): only where none is, it is the
-/// first of `own`, and that holds.
-pub(crate) fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument) -> bool {
-    let guarded: Vec<bool> = outer
-        .iter()
-        .copied()
-        .chain(own.iter().map(|written| written.guard.is_some()))
-        .collect();
-    outer.is_empty()
-        && own
-            .first()
-            .is_some_and(|first| std::ptr::eq(*first, argument))
-        && holding(&guarded) == Some(Holding::First)
 }
 
 impl WrittenArguments {
