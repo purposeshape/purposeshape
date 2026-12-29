@@ -52,3 +52,72 @@ pub fn own_argument_holds(outer: &[bool], own: &[&Argument], argument: &Argument
             .is_some_and(|first| std::ptr::eq(*first, argument))
         && holding(&guarded) == Some(Holding::First)
 }
+
+/// Whether another argument holds in place of `argument`, one of `own`, so
+/// that what `argument` reads decides nothing ("what it replaces decides
+/// nothing there"); `outer` and `own` as [`own_argument_holds`] takes them.
+/// Where a writer is guarded and there are several, none holds, so none is
+/// replaced.
+pub(crate) fn decides_nothing(_outer: &[bool], _own: &[&Argument], _argument: &Argument) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decides_nothing;
+    use crate::affects_test_support::{accepted, name, table};
+    use crate::unit::Argument;
+
+    /// The arguments `Top`'s sub `sub` writes for `t` in its braces.
+    fn arguments_of(sub: &str) -> Vec<Argument> {
+        let output = accepted(
+            "structure def Leaf { param on : Bool = true  param t : Length = 1mm }\n\
+             structure def Top { sub one : Leaf { t = 2mm }  sub two : Leaf { t = 2mm  t = 3mm } \
+             sub guarded : Leaf { t = 2mm where on }  sub mixed : Leaf { t = 2mm  t = 3mm where \
+             on } }\n",
+        );
+        table(&output, "Top")
+            .iter()
+            .find(|member| member.name.as_ref() == Some(&name(sub)))
+            .expect("`Top` declares the sub")
+            .arguments
+            .clone()
+    }
+
+    /// Of the arguments of `sub`, with writers from further out guarded as
+    /// `outer` says, whether each decides nothing.
+    fn replaced(outer: &[bool], sub: &str) -> Vec<bool> {
+        let arguments = arguments_of(sub);
+        let own: Vec<&Argument> = arguments.iter().collect();
+        own.iter()
+            .map(|argument| decides_nothing(outer, &own, argument))
+            .collect()
+    }
+
+    #[test]
+    fn an_unguarded_writer_further_out_replaces_every_argument() {
+        assert_eq!(replaced(&[false], "one"), [true]);
+        assert_eq!(replaced(&[false, false], "two"), [true, true]);
+    }
+
+    #[test]
+    fn the_second_of_two_unguarded_arguments_is_replaced_by_the_first() {
+        assert_eq!(replaced(&[], "two"), [false, true]);
+    }
+
+    #[test]
+    fn the_only_writer_holds() {
+        assert_eq!(replaced(&[], "one"), [false]);
+        assert_eq!(replaced(&[], "guarded"), [false]);
+    }
+
+    /// None of several arguments holds where any is guarded, so none is
+    /// replaced.
+    #[test]
+    fn no_argument_is_replaced_where_a_writer_is_guarded() {
+        assert_eq!(replaced(&[true], "one"), [false]);
+        assert_eq!(replaced(&[false], "guarded"), [false]);
+        assert_eq!(replaced(&[], "mixed"), [false, false]);
+        assert_eq!(replaced(&[false, true], "two"), [false, false]);
+    }
+}

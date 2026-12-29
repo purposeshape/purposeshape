@@ -8,7 +8,7 @@ use std::path::Path;
 use reify_core::{DefinitionName, PathName, Severity};
 
 use crate::member_table::MemberTable;
-use crate::table_affects::{GapPlace, Source, TableAffects};
+use crate::table_affects::{GapPlace, HandedPath, Source, TableAffects};
 use crate::{SourceOutput, compile_entry};
 
 /// `source` compiled, with no error.
@@ -29,6 +29,13 @@ pub(crate) fn accepted(source: &str) -> SourceOutput {
 
 pub(crate) fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
+}
+
+/// The handed path `text` names, its names joined by `.`.
+pub(crate) fn handed_path(text: &str) -> HandedPath {
+    let mut names: Vec<PathName> = text.split('.').map(name).collect();
+    let parameter = names.pop().expect("a path names its parameter");
+    HandedPath::new(names, parameter).expect("a handed path passes through a sub")
 }
 
 /// The member table of `definition`.
