@@ -90,6 +90,7 @@
   "examples/geometric_relations/feature_datum_axis.ri",
   "examples/geometric_relations/global_float.ri",
   "examples/geometric_relations/tangent_roller.ri",
+  "examples/geometric_relations/tangent_roller_carried.ri",
   "examples/half_space.ri",
   "examples/imported_field/openvdb_stress.ri",
   "examples/integration_corner_cases.ri",

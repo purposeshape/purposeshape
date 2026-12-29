@@ -408,9 +408,15 @@ pub enum Type {
     /// (e.g., `Material` in `param material : Material`).
     /// Semantically: "any value whose structure conforms to this trait."
     /// Distinct from `StructureRef` (which denotes a concrete struct) and
-    /// `TypeParam` (which denotes an unresolved type variable). Call-site
-    /// conformance enforcement for trait-typed params is deferred; this
-    /// variant currently records the declaration only.
+    /// `TypeParam` (which denotes an unresolved type variable).
+    ///
+    /// Conformance is nominal: a named trait, its supertraits included, never a
+    /// structural bound (ruled by Leo 2026-08-28 on #5588). reify-compiler's
+    /// `conformance` module enforces it on `sub` and `connect` args and on
+    /// fn-call args. Two sites are exempt: a bare trait-typed param of a
+    /// structure constructor in expression position (#7957), and a `let`
+    /// annotation, except the datum traits (`reify_ir::DatumTrait`), whose let
+    /// must name a geometry let or param.
     TraitObject(String),
     /// Field type: a mapping from domain to codomain (e.g., Field<Point3, Scalar>).
     Field {

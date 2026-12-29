@@ -34,7 +34,7 @@
 use crate::datum_projection::DatumProjectionResolution;
 use reify_builtins::{BuiltinId, RelationKind};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type};
-use reify_ir::{CompiledExpr, CompiledExprKind};
+use reify_ir::{CompiledExpr, CompiledExprKind, DatumTrait};
 
 /// A relation's semantics beyond its registry row: how its operands are policed
 /// and which slot, if any, carries a dimensioned metric.
@@ -205,6 +205,9 @@ pub fn is_relation_shared_verb(name: &str) -> bool {
 ///   | sphere/plane      | `(Point, Plane)`/`(Plane, Point)` | 1 |
 ///   | sphere/sphere     | `(Point, Point)`           | 1    |
 ///
+///   A `CylindricalFeature` operand is a cylinder side and a
+///   `SphericalFeature` operand a sphere side, like `Axis` and `Point`.
+///
 ///   No blanket value satisfies all four: cylinder/plane pins the axis
 ///   perpendicular to the plane normal AND offsets it by the radius (2), while
 ///   the other three pin only a centre distance (1). The pre-5540 blanket `2`
@@ -258,10 +261,11 @@ pub(crate) fn relation_delta_dof(name: &str, args: &[CompiledExpr]) -> Option<u3
 /// So the operand pair — not the name — determines both the codimension and the
 /// residual form.
 ///
-/// Radii do NOT travel with the operands: the kernel's analytic-surface
-/// projection discards them, so this task carries them as trailing `Scalar`
-/// operands (`tangent(a, b, r)` / `tangent(a, b, r1, r2)`). The surface-carried
-/// `<HasAxis & HasRadius>` form is sibling task #5588.
+/// A `CylindricalFeature` / `SphericalFeature` operand carries its radius from
+/// the kernel (#6668's datum attributes), so `tangent(a, b)` takes no scalar
+/// (introduced by #5588). Trailing `Scalar` operands (`tangent(a, b, r)` /
+/// `tangent(a, b, r1, r2)`) are the explicit override, and the only form a bare
+/// `Axis` / `Point` operand can take.
 ///
 /// `reify-constraints` carries the twin of this classifier over `Value` (it
 /// drives the residual dispatch). The two cannot be shared: reify-constraints is
@@ -297,9 +301,10 @@ impl TangentCombo {
         }
     }
 
-    /// How many operands a `tangent` call in this combo takes: two datums plus
-    /// one radius per CURVED surface. A plane has no radius, so the plane combos
-    /// take 3 and the curved/curved combos take 4.
+    /// How many operands an explicit-radius `tangent` call in this combo takes:
+    /// two datums plus one radius per CURVED surface. A plane has no radius, so
+    /// the plane combos take 3 and the curved/curved combos take 4. The
+    /// radius-carrying call takes 2.
     fn arity(self) -> usize {
         match self {
             TangentCombo::CylPlane | TangentCombo::SpherePlane => 3,
@@ -307,15 +312,39 @@ impl TangentCombo {
         }
     }
 
-    /// The combo's reader-facing signature, listed by the unsupported-combo
-    /// diagnostic so it teaches the vocabulary rather than only rejecting.
-    fn describe(self) -> &'static str {
+    /// The feature trait whose binding carries the radius of this combo's curved
+    /// operands. Every curated combo's curved operands are of one surface kind.
+    fn feature(self) -> DatumTrait {
         match self {
-            TangentCombo::CylCyl => "cylinder/cylinder tangent(Axis, Axis, r1, r2)",
-            TangentCombo::CylPlane => "cylinder/plane tangent(Axis, Plane, r)",
-            TangentCombo::SpherePlane => "sphere/plane tangent(Point, Plane, r)",
-            TangentCombo::SphereSphere => "sphere/sphere tangent(Point, Point, r1, r2)",
+            TangentCombo::CylCyl | TangentCombo::CylPlane => DatumTrait::Cylindrical,
+            TangentCombo::SpherePlane | TangentCombo::SphereSphere => DatumTrait::Spherical,
         }
+    }
+
+    /// The explicit-radius call over bare datums, as every diagnostic spells it.
+    fn explicit_signature(self) -> &'static str {
+        match self {
+            TangentCombo::CylCyl => "tangent(Axis, Axis, r1, r2)",
+            TangentCombo::CylPlane => "tangent(Axis, Plane, r)",
+            TangentCombo::SpherePlane => "tangent(Point, Plane, r)",
+            TangentCombo::SphereSphere => "tangent(Point, Point, r1, r2)",
+        }
+    }
+
+    /// The combo's reader-facing signatures, listed by the unsupported-combo
+    /// diagnostic so it teaches the vocabulary rather than only rejecting.
+    fn describe(self) -> String {
+        let feature = self.feature().name();
+        let (surfaces, other) = match self {
+            TangentCombo::CylCyl => ("cylinder/cylinder", feature),
+            TangentCombo::CylPlane => ("cylinder/plane", "Plane"),
+            TangentCombo::SpherePlane => ("sphere/plane", "Plane"),
+            TangentCombo::SphereSphere => ("sphere/sphere", feature),
+        };
+        format!(
+            "{surfaces} tangent({feature}, {other}) or {}",
+            self.explicit_signature()
+        )
     }
 }
 
@@ -338,19 +367,58 @@ fn tangent_supported_combos() -> String {
         .join(", ")
 }
 
+/// The surface one `tangent` operand stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TangentSurface {
+    Cylinder,
+    Sphere,
+    Plane,
+}
+
+/// One `tangent` operand's surface, and whether it carries its own radius.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TangentSide {
+    surface: TangentSurface,
+    carries_radius: bool,
+}
+
+impl TangentSide {
+    fn is_curved(self) -> bool {
+        self.surface != TangentSurface::Plane
+    }
+}
+
+/// The side an operand type stands for: a cylinder is an `Axis` or a
+/// `CylindricalFeature`, a sphere a `Point` or a `SphericalFeature`, and only
+/// the feature traits carry a radius. `None` for a type that is no surface.
+fn tangent_side(ty: &Type) -> Option<TangentSide> {
+    let side = |surface, carries_radius| TangentSide {
+        surface,
+        carries_radius,
+    };
+    match ty {
+        Type::Axis => Some(side(TangentSurface::Cylinder, false)),
+        Type::Point { .. } => Some(side(TangentSurface::Sphere, false)),
+        Type::Plane => Some(side(TangentSurface::Plane, false)),
+        _ => match DatumTrait::of_type(ty)? {
+            DatumTrait::Cylindrical => Some(side(TangentSurface::Cylinder, true)),
+            DatumTrait::Spherical => Some(side(TangentSurface::Sphere, true)),
+        },
+    }
+}
+
 /// Classify a `tangent` call's first two operand types into one of the four
 /// curated combos, or `None` for a pair with no well-defined tangency (two
 /// planes never touch; a `Direction` carries no position; a `Frame` is not a
-/// surface datum).
+/// surface datum; a cylinder and a sphere are not curated).
 pub(crate) fn tangent_combo(a: &Type, b: &Type) -> Option<TangentCombo> {
-    match (a, b) {
-        (Type::Axis, Type::Axis) => Some(TangentCombo::CylCyl),
-        (Type::Axis, Type::Plane) | (Type::Plane, Type::Axis) => Some(TangentCombo::CylPlane),
-        (Type::Point { .. }, Type::Plane) | (Type::Plane, Type::Point { .. }) => {
-            Some(TangentCombo::SpherePlane)
-        }
-        (Type::Point { .. }, Type::Point { .. }) => Some(TangentCombo::SphereSphere),
-        _ => None,
+    use TangentSurface::{Cylinder, Plane, Sphere};
+    match (tangent_side(a)?.surface, tangent_side(b)?.surface) {
+        (Cylinder, Cylinder) => Some(TangentCombo::CylCyl),
+        (Cylinder, Plane) | (Plane, Cylinder) => Some(TangentCombo::CylPlane),
+        (Sphere, Plane) | (Plane, Sphere) => Some(TangentCombo::SpherePlane),
+        (Sphere, Sphere) => Some(TangentCombo::SphereSphere),
+        (Cylinder, Sphere) | (Sphere, Cylinder) | (Plane, Plane) => None,
     }
 }
 
@@ -668,7 +736,9 @@ fn check_projected_operands(
 
 /// Police a `tangent` call: classify the operand PAIR into one of the four
 /// curated combos, then check that the call carries exactly the radii that combo
-/// requires and that each radius slot is a `Length`.
+/// requires and that each radius slot is a `Length`. A 2-operand call carries
+/// every radius on its operands, so each curved operand must be a datum-trait
+/// feature; an explicit call carries one trailing radius per curved surface.
 ///
 /// This is the compile-time gate that removes tangent's silent no-solve. An
 /// operand shape the residual layer does not handle contributes ZERO Jacobian
@@ -729,6 +799,18 @@ fn check_tangent_operands(
         return;
     };
 
+    // The radius-carrying form: every curved operand carries its own radius.
+    if compiled_args.len() == 2 {
+        let bare: Vec<(&str, &Type)> = [("first", ta), ("second", tb)]
+            .into_iter()
+            .filter(|(_, ty)| tangent_side(ty).is_some_and(|s| s.is_curved() && !s.carries_radius))
+            .collect();
+        if !bare.is_empty() {
+            emit_tangent_radius_not_carried(name, &bare, combo, call_span, diagnostics);
+        }
+        return;
+    }
+
     // Arity: two datums + one radius per CURVED surface. A wrong count cannot be
     // repaired by inference — a single radius on a cylinder/cylinder call cannot
     // say which surface it belongs to — so it is an error, not a warning.
@@ -736,8 +818,8 @@ fn check_tangent_operands(
     if compiled_args.len() != expected_arity {
         let radii = expected_arity - 2;
         let msg = format!(
-            "{name}: {} takes {expected_arity} arguments ({radii} radius \
-             {}, one per curved surface), got {}",
+            "{name}: {} takes 2 arguments with every radius carried, or \
+             {expected_arity} arguments ({radii} radius {}, one per curved surface), got {}",
             combo.describe(),
             if radii == 1 { "operand" } else { "operands" },
             compiled_args.len()
@@ -775,6 +857,38 @@ fn check_tangent_operands(
             }
         }
     }
+}
+
+/// Emit the one `TangentOperandsUnsupported` of a 2-operand `tangent` whose
+/// curved operands `bare` (each its slot and type) carry no radius, naming every
+/// one and teaching both remedies: bind the feature trait, or pass the radii
+/// explicitly.
+fn emit_tangent_radius_not_carried(
+    name: &str,
+    bare: &[(&str, &Type)],
+    combo: TangentCombo,
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let operands = bare
+        .iter()
+        .map(|(slot, ty)| format!("the {slot} operand (`{}`)", format_relation_arg_ty(ty)))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    let feature = combo.feature().name();
+    let msg = format!(
+        "{name}: no radius on {operands}; bind the feature as a `{feature}` \
+         (`let f : {feature} = body`) or pass every radius explicitly: {}",
+        combo.explicit_signature(),
+    );
+    diagnostics.push(
+        Diagnostic::error(msg)
+            .with_code(DiagnosticCode::TangentOperandsUnsupported)
+            .with_label(DiagnosticLabel::new(
+                call_span,
+                format!("no radius on {operands}"),
+            )),
+    );
 }
 
 /// Emit the `TangentOperandsUnsupported` diagnostic for an operand pair with no
@@ -1386,6 +1500,43 @@ mod tests {
                 None,
                 "tangent's rot/trans split stays nominally undecidable — \
                  body_has_undecidable_kind_split gates on kinds.is_none()"
+            );
+        }
+    }
+
+    /// A datum-trait-typed operand placeholder (`CylindricalFeature` etc.).
+    fn trait_arg(name: &str) -> CompiledExpr {
+        arg(Type::TraitObject(name.to_string()))
+    }
+
+    /// A feature operand carrying its radius (task #5588) classifies as the
+    /// same combo as its bare datum, at the carried arity 2 and at the explicit
+    /// arity alike, and the kind split stays undecidable.
+    #[test]
+    fn relation_delta_dof_tangent_classifies_feature_operands() {
+        let cf = || trait_arg("CylindricalFeature");
+        let sf = || trait_arg("SphericalFeature");
+        let pl = || arg(Type::Plane);
+        let r = || arg(Type::length());
+        let cases: [(Vec<CompiledExpr>, u32, &str); 7] = [
+            (vec![cf(), pl()], 2, "(CylindricalFeature, Plane)"),
+            (vec![pl(), cf()], 2, "(Plane, CylindricalFeature)"),
+            (
+                vec![cf(), cf()],
+                1,
+                "(CylindricalFeature, CylindricalFeature)",
+            ),
+            (vec![sf(), pl()], 1, "(SphericalFeature, Plane)"),
+            (vec![pl(), sf()], 1, "(Plane, SphericalFeature)"),
+            (vec![sf(), sf()], 1, "(SphericalFeature, SphericalFeature)"),
+            (vec![cf(), pl(), r()], 2, "(CylindricalFeature, Plane, r)"),
+        ];
+        for (args, dof, what) in &cases {
+            assert_eq!(relation_delta_dof("tangent", args), Some(*dof), "{what}");
+            assert_eq!(
+                relation_delta_dof_kinds("tangent", args),
+                None,
+                "{what}: the kind split stays undecidable for joint_self_check"
             );
         }
     }

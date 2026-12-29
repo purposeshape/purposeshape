@@ -187,18 +187,19 @@ crate::macros::registry! {
     // The geometric-relation vocabulary. Every row types to `Type::Relation`,
     // a DOF-removal directive. offset, angle and distance take arity 3 only
     // (their arity-2 forms are the datum constructor and the geometry queries,
-    // which are NOT these rows), and tangent takes its two datums plus one
-    // radius per curved surface (reify-compiler's `TangentCombo::arity`).
+    // which are NOT these rows), and tangent takes its two datums, plus one
+    // radius per curved surface on the explicit form (reify-compiler's
+    // `TangentCombo::arity`).
     // reify-compiler's relation_signatures types these calls from these rows
     // and owns their operand policy (`relation_sig`), introduced by #8741. The
     // owning exhaustive binding of `RelationKind` (I-REG-2) is reify-constraints'
     // `relate_solve::residual_dispatch` (bound by S6 γ #8830).
     // Every arg slot is `Any`: operand policy is not encoded in the row.
     //
-    // tangent is ARTIFACT: the design doc rules only the 2-operand
-    // `<HasAxis & HasRadius>` surface form (#5588, pending). This row encodes
-    // #5540's trailing-radius 3|4 form, which #5588 keeps as the
-    // explicit-override path.
+    // tangent's 2-operand form is the design doc's radius-carrying surface
+    // form (§7, introduced by #5588): a CylindricalFeature/SphericalFeature
+    // operand carries its radius. Its 3|4 form is #5540's trailing-radius
+    // form, the explicit-override path.
     Relation => RelationKind, as_relation {
         Coincident {
             name: "coincident",
@@ -267,10 +268,10 @@ crate::macros::registry! {
         Tangent {
             name: "tangent",
             family: Relation,
-            arity: Range(3, 4),
+            arity: Range(2, 4),
             arg_slots: [Any, Any, Any, Any],
             result: Const(Type::Relation),
-            basis: Artifact
+            basis: Doc("docs/design/geometric-relations.md §7")
         },
         Fasten {
             name: "fasten",
@@ -337,9 +338,8 @@ crate::macros::registry! {
 /// The analysis reductions `von_mises`, `max_shear` and `principal_stresses`
 /// (ratified 2026-08-17, Leo, unblock of #6001) reproduce the legacy arg-aware
 /// reduction rather than the constrained-input, Pressure-fixed signature #2884
-/// actually rules, and no document or ruling decides `tangent`'s
-/// trailing-radius 3|4 arity. The per-row and group comments say why each was
-/// left unresolved; every other row cites a Ruling, a Physics derivation or a
+/// actually rules. The per-row and group comments say why each was left
+/// unresolved; every other row cites a Ruling, a Physics derivation or a
 /// design doc.
 // G-allow: intentional registry-table accessor — the I-REG-7 Artifact-basis ledger (PRD §7.3(7)), consumed by this module's artifact_basis_ledger_matches_the_reviewed_set lint test and by review, never by production code
 pub fn artifact_basis_rows() -> Vec<&'static str> {
@@ -386,7 +386,7 @@ mod tests {
         ("concentric", Arity::Exact(2)),
         ("flush", Arity::Exact(2)),
         ("offset", Arity::Exact(3)),
-        ("tangent", Arity::Range(3, 4)),
+        ("tangent", Arity::Range(2, 4)),
         ("fasten", Arity::Exact(2)),
         ("angle", Arity::Exact(3)),
         ("distance", Arity::Exact(3)),
@@ -596,7 +596,8 @@ mod tests {
 
     /// A relation row resolves at exactly its declared arity. The arity-2
     /// datum / geometry-query forms of `offset`, `angle` and `distance` stay
-    /// with their legacy families, and tangent's two arities are ONE row.
+    /// with their legacy families, and tangent's carried (2) and explicit
+    /// (3|4) arities are ONE row.
     #[test]
     fn lookup_resolves_relation_rows_only_at_their_declared_arity() {
         for (name, arity) in RELATION_ROWS {
@@ -610,7 +611,7 @@ mod tests {
                 );
             }
         }
-        for name in ["offset", "angle", "distance", "tangent"] {
+        for name in ["offset", "angle", "distance"] {
             assert_eq!(
                 lookup(name, 2),
                 None,
@@ -618,6 +619,7 @@ mod tests {
                  belongs to a legacy family"
             );
         }
+        assert_eq!(lookup("tangent", 2), Some(BuiltinId::Tangent));
         assert_eq!(lookup("tangent", 3), Some(BuiltinId::Tangent));
         assert_eq!(lookup("tangent", 4), Some(BuiltinId::Tangent));
     }
@@ -873,13 +875,11 @@ mod lint {
         /// Retiring those three is the analysis family's end-state migration —
         /// it needs τ-numeric's ArgSlot vocabulary + `E_BuiltinArgShape` wiring
         /// and leaf θ's corpus migration, and must land as one diff.
-        /// `tangent` encodes #5540's trailing-radius 3|4 arity, which no
-        /// document or ruling decides — the design doc rules only the
-        /// 2-operand surface form, pending #5588.
+        /// `tangent` left the ledger when #5588 landed the 2-operand form the
+        /// design doc rules (§7), with #5540's trailing radii as its override.
         /// Per PRD §7.3(7) this set is a claim, not an omission: every other
         /// row asserts an independent basis.
-        const EXPECTED_ARTIFACT_ROWS: &[&str] =
-            &["von_mises", "max_shear", "principal_stresses", "tangent"];
+        const EXPECTED_ARTIFACT_ROWS: &[&str] = &["von_mises", "max_shear", "principal_stresses"];
 
         let actual = artifact_basis_rows();
         assert_eq!(

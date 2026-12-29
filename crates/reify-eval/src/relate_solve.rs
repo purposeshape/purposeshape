@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_builtins::{Arity, BuiltinId, RelationKind, lookup, name_group, row_for};
-use reify_compiler::{CompiledModule, TopologyTemplate};
+use reify_compiler::{CompiledModule, SubComponentDecl, TopologyTemplate, ValueCellKind};
 use reify_constraints::relate_solve::{
     FrameSolution, FrameUnknown, Operand, Pose, RelationInstance, RelationPartition, ResidualRow,
     Twist, comparable_datum_operands, frame_failure_diagnostic, frame_value,
@@ -34,14 +34,17 @@ use reify_constraints::relate_solve::{
 use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
+use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, DatumAttrs, InfeasibilityCertificate, JointKind,
-    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, DatumAttrs, DatumTrait, InfeasibilityCertificate, JointKind,
+    NonFiniteEvaluation, ResidualSource, SolveFailureCause, UnOp, Value, ValueMap,
 };
 
 use crate::Engine;
 
 mod operand_attrs;
+
+pub use operand_attrs::{TraitRefusal, TraitRefusalCause};
 
 /// One `at auto` Frame unknown in a relate-solve scope.
 ///
@@ -117,6 +120,15 @@ pub struct RelateScope {
     /// The auto-FUL path ignores this field entirely: [`solve_relate_scope`]
     /// never reads it, so the solve is byte-identical with and without it.
     pub posed: Vec<String>,
+    /// The subs that override a param of their structure (`Roller(r: 9mm)`,
+    /// `{ r = 9mm }`, or either with `auto`), by instance name, in
+    /// sub-declaration order. Layered over the auto/ground split like
+    /// [`posed`](Self::posed).
+    ///
+    /// The realized datums and attributes are the structure's at its DEFAULT
+    /// params, so a `tangent` that would read a radius off such a sub is
+    /// refused ([`RelationMiss::OverriddenSubRadius`]).
+    pub overridden: Vec<String>,
 }
 
 /// Collect a compiled scope [`TopologyTemplate`] into the relate-solve's three
@@ -134,13 +146,15 @@ pub struct RelateScope {
 /// The same single walk also records the subs carrying a CONCRETE `at <pose>`
 /// into [`posed`](RelateScope::posed) — an additional classification layered over
 /// `ground`, not a partition of it; see that field for why the zero-auto arm
-/// needs it.
+/// needs it — and the subs overriding a param into
+/// [`overridden`](RelateScope::overridden).
 ///
 /// No solve is performed here — this is pure structural classification.
 pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
     let mut auto_unknowns = Vec::new();
     let mut ground = Vec::new();
     let mut posed = Vec::new();
+    let mut overridden = Vec::new();
 
     for sub in &template.sub_components {
         match &sub.auto_pose {
@@ -157,6 +171,9 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
         if sub.pose.is_some() {
             posed.push(sub.name.clone());
         }
+        if overrides_a_param(template, sub) {
+            overridden.push(sub.name.clone());
+        }
     }
 
     RelateScope {
@@ -164,7 +181,22 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
         relations: template.relations.clone(),
         ground,
         posed,
+        overridden,
     }
+}
+
+/// Whether `sub`, declared in `template`, overrides a param of its structure. A
+/// concrete override is one of the sub's `args`; an `auto` one is compiled to a
+/// cell of `template` scoped to the sub instead.
+fn overrides_a_param(template: &TopologyTemplate, sub: &SubComponentDecl) -> bool {
+    if !sub.args.is_empty() {
+        return true;
+    }
+    let instance = format!("{}.{}", template.name, sub.name);
+    template
+        .value_cells
+        .iter()
+        .any(|c| matches!(c.kind, ValueCellKind::Auto { .. }) && c.id.entity == instance)
 }
 
 /// The realized LOCAL datum `Value`s for a relate-solve scope's relation operands
@@ -175,11 +207,14 @@ pub fn collect_relate_scope(template: &TopologyTemplate) -> RelateScope {
 /// its sub's OWN frame (single-shot, pose-independent): the assembly placement is
 /// applied later (step-18, `ApplyTransform`), never baked into these local datums.
 /// Each datum's analytic attributes ride beside it, never in its `Value`
-/// ([`RealizedDatums::attrs`]).
+/// ([`RealizedDatums::attrs`]). A datum-trait operand whose feature does not
+/// conform resolves to `Value::Undef` and carries its refusal
+/// ([`RealizedDatums::refusal`]).
 #[derive(Debug, Clone, Default)]
 pub struct RealizedDatums {
     operands: HashMap<(String, String), Value>,
     attrs: HashMap<(String, String), DatumAttrs>,
+    refusals: HashMap<(String, String), TraitRefusal>,
 }
 
 impl RealizedDatums {
@@ -196,6 +231,12 @@ impl RealizedDatums {
     /// the realization can re-derive.
     pub fn attrs(&self, sub: &str, member: &str) -> Option<&DatumAttrs> {
         self.attrs.get(&(sub.to_string(), member.to_string()))
+    }
+
+    /// Why `sub.member`, a datum-trait operand, does not conform to its trait,
+    /// or `None` when it is no datum-trait operand or it conforms.
+    pub fn refusal(&self, sub: &str, member: &str) -> Option<&TraitRefusal> {
+        self.refusals.get(&(sub.to_string(), member.to_string()))
     }
 
     /// The number of distinct `(sub, member)` operands realized.
@@ -386,11 +427,12 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
 }
 
 /// One realize-only sub-build of the structures a set of operands names
-/// ([`realize_operands`]): its value map, and each operand's analytic attributes
-/// re-derived from that same build, keyed `(structure, member)` like the cells.
+/// ([`realize_operands`]): its value map, and what that same build taught about
+/// each operand cell (its analytic attributes, or a datum-trait operand's bound
+/// datum or refusal), keyed `(structure, member)` like the cells.
 struct RealizedStructures {
     values: ValueMap,
-    attrs: HashMap<(String, String), DatumAttrs>,
+    outcomes: HashMap<(String, String), operand_attrs::CellOutcome>,
 }
 
 /// Realize every structure `refs` names in ONE sub-build ([`realize_structures`])
@@ -407,33 +449,51 @@ fn realize_operands(
     let cells = refs
         .iter()
         .map(|r| (r.structure.as_str(), r.member.as_str()));
-    let attrs = operand_attrs::derive(cells, module, &values, engine);
-    RealizedStructures { values, attrs }
+    let outcomes = operand_attrs::derive(cells, module, &values, engine);
+    RealizedStructures { values, outcomes }
 }
 
 /// Resolve each operand `ref` to its realized LOCAL datum from a built value map.
 /// A structure's local datum cell is keyed `ValueCellId { entity: <Struct>, member:
 /// <datum> }`; the result is re-keyed by `(sub-instance, member)` for the solve. An
-/// operand whose structure datum is absent resolves to `Value::Undef`. The
-/// attributes, keyed `(structure, member)` like the cells, are re-keyed the same way.
+/// operand whose structure datum is absent resolves to `Value::Undef`. A
+/// datum-trait operand resolves to its bound datum instead of its raw feature,
+/// or to `Value::Undef` when refused, never to the raw geometry handle. The
+/// attributes and refusals, keyed `(structure, member)` like the cells, are
+/// re-keyed the same way.
 fn resolve_operands(refs: &[OperandRef], realized: &RealizedStructures) -> RealizedDatums {
-    let mut operands = HashMap::new();
-    let mut operand_attrs = HashMap::new();
+    use operand_attrs::CellOutcome;
+    let mut resolved = RealizedDatums::default();
     for r in refs {
-        let datum = realized
-            .values
-            .get(&ValueCellId::new(&r.structure, &r.member))
-            .cloned()
-            .unwrap_or(Value::Undef);
-        operands.insert((r.sub.clone(), r.member.clone()), datum);
-        if let Some(a) = realized.attrs.get(&(r.structure.clone(), r.member.clone())) {
-            operand_attrs.insert((r.sub.clone(), r.member.clone()), *a);
-        }
+        let key = (r.sub.clone(), r.member.clone());
+        let raw = || {
+            realized
+                .values
+                .get(&ValueCellId::new(&r.structure, &r.member))
+                .cloned()
+                .unwrap_or(Value::Undef)
+        };
+        let datum = match realized
+            .outcomes
+            .get(&(r.structure.clone(), r.member.clone()))
+        {
+            None => raw(),
+            Some(CellOutcome::Attrs(attrs)) => {
+                resolved.attrs.insert(key.clone(), *attrs);
+                raw()
+            }
+            Some(CellOutcome::Bound { datum, attrs }) => {
+                resolved.attrs.insert(key.clone(), *attrs);
+                datum.clone()
+            }
+            Some(CellOutcome::Refused(refusal)) => {
+                resolved.refusals.insert(key.clone(), *refusal);
+                Value::Undef
+            }
+        };
+        resolved.operands.insert(key, datum);
     }
-    RealizedDatums {
-        operands,
-        attrs: operand_attrs,
-    }
+    resolved
 }
 
 // ── Per-scope relate-solve orchestration (ζ steps 14/16/18) ──────────────────
@@ -766,6 +826,9 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// 1-based DECLARATION position — the diagnostic's only localiser, since which
 /// sub(s) such a member touches can't generally be read back out.
 ///
+/// A member over a datum-trait operand whose feature does not conform is coded
+/// [`DiagnosticCode::TypeNotConformingToTrait`] instead, and names that operand.
+///
 /// Only call this for a `Type::Relation` member (see [`build_relation_instances`]):
 /// a member the compiler already flagged as NOT `Type::Relation` gets an accurate
 /// diagnostic there (`crates/reify-compiler/src/entity.rs`'s
@@ -782,6 +845,13 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagnostic {
     let position = source + 1;
     let message = match miss {
+        RelationMiss::NonConformingOperand { operand, refusal } => {
+            return Diagnostic::error(format!(
+                "relate-block member {position} cannot be solved: {}.",
+                non_conforming_cause(&operand, &refusal)
+            ))
+            .with_code(DiagnosticCode::TypeNotConformingToTrait);
+        }
         RelationMiss::NotARelationCall => format!(
             "relate-block member {position} is not a direct call to a geometric \
              relation, so the relate-solve cannot verify it: every `relate {{}}` \
@@ -794,6 +864,14 @@ fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagno
              argument count it does not admit, so the relate-solve cannot verify it: \
              {}.",
             unadmitted_arity_cause(verb, argc)
+        ),
+        RelationMiss::OverriddenSubRadius { operand } => format!(
+            "relate-block member {position} cannot be solved: {}.",
+            overridden_sub_cause(&operand)
+        ),
+        RelationMiss::UnreadableTangentArg { index } => format!(
+            "relate-block member {position} cannot be solved: {}.",
+            unreadable_tangent_arg_cause(index)
         ),
     };
     Diagnostic::error(message).with_code(DiagnosticCode::RelateExpectsRelation)
@@ -870,7 +948,7 @@ pub fn solve_relate_scope_within(
     let skip_diagnostics: Vec<Diagnostic> = built
         .skipped
         .iter()
-        .map(|&(source, miss)| unconsumable_relation_diagnostic(source, miss))
+        .map(|(source, miss)| unconsumable_relation_diagnostic(*source, miss.clone()))
         .collect();
 
     // η trace-to-ground (B6): any `at auto` sub with no path (over the relation
@@ -1214,7 +1292,7 @@ fn static_verdict(
     tol: RelateTolerance,
 ) -> StaticVerdict {
     // 1. Not a call resolving to a Relation row. Counted, never dropped.
-    let inst = match relation_instance(rel, realized) {
+    let inst = match relation_instance(rel, scope, realized) {
         Ok(inst) => inst,
         Err(RelationMiss::NotARelationCall) => {
             return StaticVerdict::Unverifiable(
@@ -1228,6 +1306,15 @@ fn static_verdict(
                 "{}, so no residual form applies to it",
                 unadmitted_arity_cause(verb, argc)
             ));
+        }
+        Err(RelationMiss::NonConformingOperand { operand, refusal }) => {
+            return StaticVerdict::Unverifiable(non_conforming_cause(&operand, &refusal));
+        }
+        Err(RelationMiss::OverriddenSubRadius { operand }) => {
+            return StaticVerdict::Unverifiable(overridden_sub_cause(&operand));
+        }
+        Err(RelationMiss::UnreadableTangentArg { index }) => {
+            return StaticVerdict::Unverifiable(unreadable_tangent_arg_cause(index));
         }
     };
 
@@ -1571,7 +1658,7 @@ fn build_relation_instances<'a>(
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     for (source, rel) in scope.relations.iter().enumerate() {
-        let instance = match relation_instance(rel, realized) {
+        let instance = match relation_instance(rel, scope, realized) {
             Ok(instance) => instance,
             Err(miss) => {
                 // Only a `Type::Relation` member is this pass's business (see doc
@@ -1608,6 +1695,7 @@ fn build_relation_instances<'a>(
 /// so position in one is not an index into the other.
 fn relation_instance(
     rel: &CompiledExpr,
+    scope: &RelateScope,
     realized: &RealizedDatums,
 ) -> Result<RelationInstance, RelationMiss> {
     let CompiledExprKind::FunctionCall { function, args } = &rel.kind else {
@@ -1618,8 +1706,23 @@ fn relation_instance(
         return Err(RelationMiss::of_unresolved_call(&function.name, argc));
     };
     let mut operands = Vec::new();
-    for arg in args {
+    // The member each operand projects, aligned with `operands`; `None` for a
+    // scalar.
+    let mut members = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
         if let Some(opref) = decode_operand(arg) {
+            let is_radius = kind == RelationKind::Tangent && index >= TANGENT_DATUM_ARGS;
+            if is_radius && scope.overridden.contains(&opref.sub) {
+                return Err(RelationMiss::OverriddenSubRadius {
+                    operand: (opref.sub, opref.member),
+                });
+            }
+            if let Some(refusal) = realized.refusal(&opref.sub, &opref.member) {
+                return Err(RelationMiss::NonConformingOperand {
+                    operand: (opref.sub, opref.member),
+                    refusal: *refusal,
+                });
+            }
             let datum = realized
                 .get(&opref.sub, &opref.member)
                 .cloned()
@@ -1630,17 +1733,25 @@ fn relation_instance(
                 datum,
                 attrs,
             });
+            members.push(Some(opref.member));
         } else if let Some(scalar) = scalar_operand(arg) {
             operands.push(Operand {
                 sub: None,
                 datum: scalar,
                 attrs: None,
             });
+            members.push(None);
+        } else if kind == RelationKind::Tangent {
+            return Err(RelationMiss::UnreadableTangentArg { index });
         }
-        // An arg decoding as neither is silently absent from `operands` — a
-        // per-operand gap distinct from the whole-member skip in
-        // `build_relation_instances`, and not recorded in `skipped`
+        // An arg of any other relation decoding as neither is silently absent
+        // from `operands` — a per-operand gap distinct from the whole-member
+        // skip in `build_relation_instances`, and not recorded in `skipped`
         // (deferred to #7496).
+    }
+    if kind == RelationKind::Tangent && argc == TANGENT_DATUM_ARGS {
+        let radii = carried_radius_operands(&operands, &members, scope)?;
+        operands.extend(radii);
     }
     Ok(RelationInstance {
         kind,
@@ -1649,10 +1760,110 @@ fn relation_instance(
     })
 }
 
+/// How many leading arguments of a `tangent` are its datum pair; the rest are
+/// its explicit radii.
+const TANGENT_DATUM_ARGS: usize = 2;
+
+/// The trailing radius operands a 2-operand `tangent` carries: each curved
+/// operand's kernel radius, in operand order, which makes it #5540's explicit
+/// form (docs/design/geometric-relations.md §7). A curved operand with no
+/// radius is a [`RelationMiss::NonConformingOperand`], and one on a sub that
+/// overrides a param is a [`RelationMiss::OverriddenSubRadius`]: the radius in
+/// hand is the structure's default one, not that sub's.
+fn carried_radius_operands(
+    operands: &[Operand],
+    members: &[Option<String>],
+    scope: &RelateScope,
+) -> Result<Vec<Operand>, RelationMiss> {
+    let mut radii = Vec::new();
+    for (operand, member) in operands.iter().zip(members) {
+        let (Some(sub), Some(member)) = (&operand.sub, member) else {
+            continue;
+        };
+        let Some(trait_) = curved_trait(&operand.datum) else {
+            continue;
+        };
+        let Some(radius) = operand.attrs.and_then(|a| a.radius) else {
+            return Err(RelationMiss::NonConformingOperand {
+                operand: (sub.clone(), member.clone()),
+                refusal: TraitRefusal {
+                    trait_,
+                    cause: TraitRefusalCause::NoRadius,
+                },
+            });
+        };
+        if scope.overridden.contains(sub) {
+            return Err(RelationMiss::OverriddenSubRadius {
+                operand: (sub.clone(), member.clone()),
+            });
+        }
+        radii.push(Operand {
+            sub: None,
+            datum: Value::length(radius),
+            attrs: None,
+        });
+    }
+    Ok(radii)
+}
+
+/// The datum trait whose projection `datum` is: a curved tangent operand's
+/// axis or centre, or `None` for a plane or any other value.
+fn curved_trait(datum: &Value) -> Option<DatumTrait> {
+    let member = match datum {
+        Value::Axis { .. } => FeatureDatumMember::Axis,
+        Value::Point(_) => FeatureDatumMember::Point,
+        _ => return None,
+    };
+    DatumTrait::ALL
+        .into_iter()
+        .find(|t| t.projection() == member)
+}
+
+/// `` `roller.roll` is declared `CylindricalFeature`, but its feature carries 0
+/// axis datums, not exactly one ``: the cause both relate seams name for a
+/// [`RelationMiss::NonConformingOperand`].
+fn non_conforming_cause((sub, member): &(String, String), refusal: &TraitRefusal) -> String {
+    format!(
+        "`{sub}.{member}` is declared `{}`, but its feature {refusal}",
+        refusal.trait_.name()
+    )
+}
+
+/// The cause both relate seams name for a [`RelationMiss::OverriddenSubRadius`],
+/// with the literal explicit form as its remedy.
+fn overridden_sub_cause((sub, member): &(String, String)) -> String {
+    format!(
+        "`{sub}.{member}` carries the radius its structure has at default params, \
+         but sub `{sub}` overrides a param, so that radius may not be its own; pass \
+         every radius explicitly as a literal length, as in `tangent(a, b, 5mm)` or \
+         `tangent(a, b, 5mm, 7mm)`"
+    )
+}
+
+/// The cause both relate seams name for a
+/// [`RelationMiss::UnreadableTangentArg`]: what the solve reads at `index`.
+fn unreadable_tangent_arg_cause(index: usize) -> String {
+    let position = index + 1;
+    if index < TANGENT_DATUM_ARGS {
+        format!(
+            "argument {position} of `tangent` is not a `<sub>.<member>` datum, the \
+             only operand the relate-solve realizes: neither this structure's own \
+             datum nor a keyed sub's member is one; give the feature a plain sub of \
+             its own"
+        )
+    } else {
+        format!(
+            "argument {position} of `tangent` is a radius the relate-solve cannot \
+             read: write it as a literal length, as in `9mm`, not as a param or an \
+             expression"
+        )
+    }
+}
+
 /// Why [`relation_instance`] built no [`RelationInstance`] for a relate member.
 /// Both relate seams name it: [`unconsumable_relation_diagnostic`] on the auto-ful
 /// arm and [`static_verdict`]'s arm 1 on the zero-auto arm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RelationMiss {
     /// Not a call naming a relation verb: a call to a user-defined
     /// `fn ... -> Relation` wrapper, an alias to a `let`-bound Relation, an
@@ -1662,6 +1873,21 @@ enum RelationMiss {
     /// Relation row does not admit, e.g. `concentric(a, b, 5mm)`. The compiler
     /// accepts such a call, so this is reachable from `.ri` source.
     UnadmittedArity { verb: RelationKind, argc: usize },
+    /// The datum-trait operand `operand` (`(sub, member)`) does not conform to
+    /// its trait: its feature was refused at realization, or a 2-operand
+    /// `tangent` found no radius on it to carry.
+    NonConformingOperand {
+        operand: (String, String),
+        refusal: TraitRefusal,
+    },
+    /// A `tangent` would read a radius off `operand` (`(sub, member)`), its
+    /// 2-operand form's curved operand or an explicit radius argument, but that
+    /// sub is in [`RelateScope::overridden`], so the radius may not be its own.
+    OverriddenSubRadius { operand: (String, String) },
+    /// The `tangent` argument at `index` (0-based) is neither a
+    /// `<sub>.<member>` datum nor a literal scalar. An instance built without it
+    /// would have no residual row and read as satisfied.
+    UnreadableTangentArg { index: usize },
 }
 
 impl RelationMiss {
@@ -1702,14 +1928,19 @@ fn admitted_arguments(arity: Arity) -> String {
 }
 
 /// The literal scalar magnitude an operand expr denotes (the trailing metric of a
-/// `distance`/`angle`/`offset` DRIVE relation), or `None` if it is not a numeric
-/// literal. `Value::Scalar`'s SI magnitude is read by the residual forms via
-/// `as_f64`, so a `5mm` literal flows through as `0.005`.
+/// `distance`/`angle`/`offset` DRIVE relation, or a `tangent` radius), or `None`
+/// if it is not a numeric literal or a negated one: a signed `tangent` radius
+/// compiles to a negation. `Value::Scalar`'s SI magnitude is read by the residual
+/// forms via `as_f64`, so a `5mm` literal flows through as `0.005`.
 fn scalar_operand(expr: &CompiledExpr) -> Option<Value> {
     match &expr.kind {
         CompiledExprKind::Literal(v @ (Value::Scalar { .. } | Value::Real(_) | Value::Int(_))) => {
             Some(v.clone())
         }
+        CompiledExprKind::UnOp {
+            op: UnOp::Neg,
+            operand,
+        } => scalar_operand(operand).map(|v| -v),
         _ => None,
     }
 }
@@ -1761,9 +1992,11 @@ fn describe_demand(inst: &RelationInstance) -> String {
         RelationKind::Perpendicular => "perpendicular".to_string(),
         RelationKind::On => "incident".to_string(),
         // `tangent` is metric like distance/offset — its radii travel as trailing
-        // scalar operands (task 5540), so the phrase must name them. The bare word
-        // "tangent" told an author whose tangency could not be satisfied nothing at
-        // all about WHAT separation was demanded. The centre-distance target the
+        // scalar operands, written explicitly (task 5540) or carried by a
+        // CylindricalFeature/SphericalFeature operand and appended by
+        // `carried_radius_operands` (task 5588), so the phrase must name them. The
+        // bare word "tangent" told an author whose tangency could not be satisfied
+        // nothing at all about WHAT separation was demanded. The centre-distance target the
         // residual actually drives is `|r1 + r2|`, so it is spelled out too: that is
         // the number a conflicting placement is being measured against, and under the
         // signed-radius convention (a negative radius = internal tangency) it is not
@@ -2294,6 +2527,7 @@ mod test_fixtures {
         RealizedDatums {
             operands,
             attrs: HashMap::new(),
+            refusals: HashMap::new(),
         }
     }
 
@@ -3255,6 +3489,9 @@ structure PerpendicularScope {
 
 #[cfg(test)]
 mod tests_relation_kind;
+
+#[cfg(test)]
+mod tests_carried_radius;
 
 #[cfg(test)]
 mod tests_module_declares_relations;

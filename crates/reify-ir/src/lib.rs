@@ -29,6 +29,7 @@ pub mod completeness;
 pub mod constraint;
 pub mod datum_attrs;
 pub mod datum_projection;
+pub mod datum_trait;
 mod declared_partition;
 pub mod dense_sdf;
 pub mod direction;
@@ -114,6 +115,7 @@ pub use expr::{
     TAG_USER_FUNCTION_CALL, TAG_VALUE_REF, UnOp,
 };
 pub use datum_attrs::{DatumAttrs, DatumForm};
+pub use datum_trait::DatumTrait;
 pub use geometry::{
     AnalyticDatum, AnalyticDatumWireError,
     AttributeHistory, AxisSign, BRepKind, BooleanOpHistoryRecords, BooleanOpParents,

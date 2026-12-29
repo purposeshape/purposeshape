@@ -119,6 +119,7 @@ impl MemberKinds<'_> {
         let kinds = &mut self.kinds;
         walk_lets_and_params(self.members, true, &mut |member, _| {
             if let MemberDecl::Let(decl) = member
+                && !is_datum_trait_let(decl)
                 && let Some(kind @ LetKind::Value) = kinds.get_mut(&MemberKey::of(member))
                 && is_bare_cross_sub_geometry_alias(&decl.value, scope)
             {
@@ -194,7 +195,8 @@ fn least_fixpoint<'a>(
 /// the selector set fixed, the geometry lets and geometry params. Each
 /// occurrence's verdict is then taken against both final sets, in the
 /// precedence geometry > geometry list > rejected list > selector > value.
-/// Lists are classified for top-level lets only.
+/// Lists are classified for top-level lets only. A datum-trait let is a value
+/// whatever its initializer, and joins neither set.
 pub(crate) fn classify_members<'a>(
     members: &'a [MemberDecl],
     functions: &[CompiledFunction],
@@ -232,8 +234,10 @@ pub(crate) fn classify_members<'a>(
     let let_values: Vec<(&str, &reify_ast::Expr)> = occurrences
         .iter()
         .filter_map(|occurrence| match occurrence {
-            Occurrence::Let { decl, .. } => Some((decl.name.as_str(), &decl.value)),
-            Occurrence::Param { .. } => None,
+            Occurrence::Let { decl, .. } if !is_datum_trait_let(decl) => {
+                Some((decl.name.as_str(), &decl.value))
+            }
+            Occurrence::Let { .. } | Occurrence::Param { .. } => None,
         })
         .collect();
     let selectors = least_fixpoint(&let_values, |value, selectors| {
@@ -243,7 +247,10 @@ pub(crate) fn classify_members<'a>(
     let geometry_candidates: Vec<(&str, &reify_ast::Expr)> = occurrences
         .iter()
         .filter_map(|occurrence| match occurrence {
-            Occurrence::Let { decl, .. } => Some((decl.name.as_str(), &decl.value)),
+            Occurrence::Let { decl, .. } if !is_datum_trait_let(decl) => {
+                Some((decl.name.as_str(), &decl.value))
+            }
+            Occurrence::Let { .. } => None,
             Occurrence::Param {
                 member: MemberDecl::Param(decl),
                 geometry_default: Some(default),
@@ -262,10 +269,14 @@ pub(crate) fn classify_members<'a>(
                 member,
                 decl,
                 top_level,
-            } => (
-                MemberKey::of(member),
-                let_verdict(&decl.value, *top_level, functions, &geometry, &selectors),
-            ),
+            } => {
+                let kind = if is_datum_trait_let(decl) {
+                    LetKind::Value
+                } else {
+                    let_verdict(&decl.value, *top_level, functions, &geometry, &selectors)
+                };
+                (MemberKey::of(member), kind)
+            }
             Occurrence::Param {
                 member,
                 geometry_default,
@@ -283,6 +294,23 @@ pub(crate) fn classify_members<'a>(
         })
         .collect();
     MemberKinds { members, kinds }
+}
+
+/// Whether `decl` is annotated with a datum trait (`let roll :
+/// CylindricalFeature = body`): always a [`LetKind::Value`] that names the
+/// feature it binds, never a geometry alias or a selector, so its cell carries
+/// the trait type (a geometry let's cell is always `Type::Geometry`). A value
+/// realizes nothing, so `datum_trait_let` refuses an initializer that builds
+/// geometry rather than losing its body silently. That check does not run on a
+/// let inside a `where` block.
+fn is_datum_trait_let(decl: &reify_ast::LetDecl) -> bool {
+    matches!(
+        &decl.type_expr,
+        Some(reify_ast::TypeExpr {
+            kind: reify_ast::TypeExprKind::Named { name, type_args },
+            ..
+        }) if type_args.is_empty() && reify_ir::DatumTrait::from_name(name).is_some()
+    )
 }
 
 /// One let's verdict against the final geometry and selector sets.
@@ -434,6 +462,26 @@ mod tests {
                 &[("shifted", LetKind::Geometry), ("base", LetKind::Geometry)],
             );
         }
+    }
+
+    /// A datum-trait let is a value over a geometry let, a geometry call or a
+    /// selector, and an alias of it is no geometry alias (task #5588).
+    #[test]
+    fn a_datum_trait_let_is_a_value_whatever_its_initializer() {
+        assert_kinds(
+            "let body = cylinder(5mm, 10mm)\n\
+             let roll : CylindricalFeature = body\n\
+             let ball : SphericalFeature = sphere(4mm)\n\
+             let side : CylindricalFeature = faces(body)\n\
+             let again = roll",
+            &[
+                ("body", LetKind::Geometry),
+                ("roll", LetKind::Value),
+                ("ball", LetKind::Value),
+                ("side", LetKind::Value),
+                ("again", LetKind::Value),
+            ],
+        );
     }
 
     /// A chain declared in reverse dependency order is Geometry throughout.

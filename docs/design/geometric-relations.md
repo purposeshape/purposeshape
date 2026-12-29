@@ -96,6 +96,8 @@ A realized feature carries **datum-bearing traits**; each trait projects one or 
 | `Extruded` | `Direction` | prism ruling / extrude op |
 | `Vertex` | `Point` | always |
 
+The shipped `.ri` trait names for the `Cylindrical` and `Spherical` rows are `CylindricalFeature` and `SphericalFeature` (§7).
+
 **Provenance-independence** (a cylindrical hole has an `Axis` regardless of *how* it was built) is fundamentally a **resolve-time** property: it comes from the kernel's analytic surface/curve classification (`BRepAdaptor_Surface`/`Curve` → `GeomAbs_*` → `.Axis()`), which is provenance-independent for analytic geometry, **unioned** with construction-history datum-traits for the non-analytic tail (an oblique-swept-ellipse landing as a B-spline has no `GeomAbs_Cylinder`, but a `Revolute` history trait still yields its axis). More sources → more coverage; not absolute.
 
 **Deduplication** ("even more important"): the bundle is canonicalized by the *same* geometric equivalence the relation algebra uses — coaxial axes merge, coplanar planes merge, coincident points merge (within tolerance, §2.3). A cylinder revolved from a rectangle has a side-face axis, two end-arc axes, and a `Revolute` axis — all collapse to **one**. Multi-source redundancy is *robustness*: any source yields the datum; agreement confirms it; a genuine disagreement correctly *fails* to merge (a signal the feature isn't axial). Dedup is per-projection-target: `cylinder.axis` → one; `plate.axis` → ambiguous (select a sub-feature).
@@ -248,13 +250,13 @@ fn flush(a: Plane, b: Plane)           -> Relation = coincident(a, b)           
 fn offset(a: Plane, b: Plane, δ: Length) -> Relation = parallel(a,b) & on(a.point, b, δ)   // removes 3
 
 // Tangency is OPERAND-CONDITIONAL: four curated surface combos, not one signature.
-fn tangent(cyl: <HasAxis & HasRadius>, face: Plane) -> Relation =                  // removes 2
+fn tangent(cyl: CylindricalFeature, face: Plane) -> Relation =                     // removes 2
     perpendicular(cyl.axis, face.normal) & distance(cyl.axis, face, cyl.radius)
-fn tangent(a: <HasAxis & HasRadius>, b: <HasAxis & HasRadius>) -> Relation =       // removes 1
+fn tangent(a: CylindricalFeature, b: CylindricalFeature) -> Relation =             // removes 1
     distance(a.axis, b.axis, a.radius + b.radius)
-fn tangent(sph: <HasCentre & HasRadius>, face: Plane) -> Relation =                // removes 1
+fn tangent(sph: SphericalFeature, face: Plane) -> Relation =                       // removes 1
     distance(sph.centre, face, sph.radius)
-fn tangent(a: <HasCentre & HasRadius>, b: <HasCentre & HasRadius>) -> Relation =   // removes 1
+fn tangent(a: SphericalFeature, b: SphericalFeature) -> Relation =                 // removes 1
     distance(a.centre, b.centre, a.radius + b.radius)
 ```
 
@@ -271,19 +273,61 @@ axis runs parallel to the face. (`parallel(cyl.axis, face.normal)` would stand t
 cylinder on end, where the axis pierces the plane and the offset row could never
 read the radius.)
 
-**The `<HasAxis & HasRadius>` surface above is INTENDED, not shipped.** Trait-bound
-call-site conformance is deferred (`crates/reify-core/src/ty.rs`'s
-`Type::TraitObject` "records the declaration only"), and, more decisively, the
-kernel's analytic-surface projection DISCARDS the radius: a cylindrical face
-projects to a bare `Axis` and a spherical one to a bare centre `Point`, so a radius
-cannot reach the solver off the geometry at all. Task #5540 therefore ships the
-**trailing-scalar** form instead — `tangent(a, b, r)` for the single-radius combos
-and `tangent(a, b, r1, r2)` for the two-radius ones — reusing the metric-operand
-plumbing `distance`/`offset`/`angle` already run. Operands are the projected datums
-(`Axis` for a cylinder, `Point` for a sphere centre, `Plane` for a face), in either
-order for the asymmetric combos. Raising the surface-carried form above is sibling
-task #5588, which is blocked on that deferred trait-bound conformance. Worked
-example: `examples/geometric_relations/tangent_roller.ri`.
+**The operands carry the radii** (introduced by #5588). `CylindricalFeature : HasAxis +
+HasRadius` and `SphericalFeature : HasCentre + HasRadius` are nominal marker traits in
+`std.geometry.traits`. An author binds a feature to one and relates the binding:
+
+```reify
+let roll : CylindricalFeature = body      // in Roller
+let post : CylindricalFeature = body      // in Idler
+
+tangent(roller.roll, base.top_plane)      // the roller's radius, from the kernel
+tangent(roller.roll, idler.post)          // both radii, from the kernel
+```
+
+The let NAMES a feature that already has its own geometry let or param (here `body`); it
+realizes nothing itself. An initializer that builds geometry in place (`= cylinder(…)`, a
+user-fn call, a conditional) or reaches directly into a sub (`= self.<sub>.<member>`) is
+therefore a compile error coded `TypeNotConformingToTrait`. The remedy is to bind that
+geometry to a let first, then name the let. The check does not run on a let inside a `where`
+block.
+
+The binding is a relation operand and nothing else. A member read off it (`roll.axis`) is a
+compile error coded `DatumProjectionUnavailable`: project off the geometry let it names
+instead (`body.axis`).
+
+The traits are not named `Cylindrical` / `Spherical`, because the joint structures of those
+names in `kinematic.ri` win name resolution over a trait. At resolve time the realization projects
+the binding to its feature's unique axis (or centre) and reads the radius off that datum's
+kernel attributes (#6668). A feature that does not conform (no unique datum of that kind, a
+source surface that is not a cylinder or sphere, or no radius) is a coded error
+(`TypeNotConformingToTrait`) when the solve places a sub, and is counted unverifiable when
+every sub is grounded. It is never read as a tangency at a missing radius.
+
+The carried radius is the structure's at its **default params**, because datums are realized
+once per structure, not once per sub. A curved operand on a sub that overrides any param
+(`Roller(r: 9mm)`, `{ r = 9mm }`, or an `auto` override) therefore carries no radius: the
+2-operand call is an error (`RelateExpectsRelation`) when the solve places a sub, and is
+counted unverifiable when every sub is grounded. Pass the radii explicitly there, as literals.
+
+**Trailing scalars are the explicit override.** `tangent(a, b, r)` for the single-radius
+combos and `tangent(a, b, r1, r2)` for the two-radius ones (#5540) name the radii in the
+call. That is the form for a radius the surface does not have, such as a gear's pitch circle
+or a rope's centreline, and the only form for bare datum operands (`Axis` for a cylinder,
+`Point` for a sphere centre), which carry no radius. An explicit radius replaces the carried
+one: a call names every radius or none. `Plane` operands are written the same way in both
+forms, and the asymmetric combos take their operands in either order.
+
+**What the solve reads.** An explicit radius must be a literal length (`9mm`, `-9mm`). The one
+other accepted spelling is a sub's own `<sub>.<param>`, and only when that sub overrides no
+param, for the reason above. A scope param (`s`) or an expression (`2 * 4.5mm`) is refused.
+Both datum operands must be members of plain subs (`<sub>.<member>`): the scope's own datum or
+a keyed sub's member has no realized datum. Each refusal names the argument. It is an error
+(`RelateExpectsRelation`) when the solve places a sub, and is counted unverifiable when every
+sub is grounded.
+
+Worked examples: `examples/geometric_relations/tangent_roller_carried.ri` (carried) and
+`examples/geometric_relations/tangent_roller.ri` (explicit).
 
 **Signed radii select internal tangency.** The centre-distance target is `|r1 + r2|`,
 so two positive radii give external tangency (`r1 + r2`) and a negative radius gives

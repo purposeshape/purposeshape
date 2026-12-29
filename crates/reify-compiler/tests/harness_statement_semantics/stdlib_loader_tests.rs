@@ -99,9 +99,19 @@ fn materials_mechanical_traits_present() {
     }
 }
 
+/// The datum-bearing feature traits (task #5588): the capability markers, then
+/// every `reify_ir::DatumTrait` by its stdlib name.
+fn expected_datum_feature_traits() -> Vec<&'static str> {
+    ["HasAxis", "HasCentre", "HasRadius"]
+        .into_iter()
+        .chain(reify_ir::DatumTrait::ALL.map(reify_ir::DatumTrait::name))
+        .collect()
+}
+
 /// `std.geometry.traits` contains exactly the union of the inferred-marker set
-/// (`EXPECTED_GEOMETRY_TRAITS`) and the §3.10 supertrait set
-/// (`EXPECTED_GEOMETRY_SUPERTRAITS`) — same names, same total count. Single
+/// (`EXPECTED_GEOMETRY_TRAITS`), the §3.10 supertrait set
+/// (`EXPECTED_GEOMETRY_SUPERTRAITS`) and the datum-bearing feature traits
+/// ([`expected_datum_feature_traits`]) — same names, same total count. Single
 /// source of truth for the geometry trait set; per-module
 /// `geometry_traits_tests.rs` delegates to this rather than re-asserting names
 /// locally. Scoped to the geometry module specifically so the count assertion
@@ -121,15 +131,19 @@ fn geometry_traits_present() {
         .map(|t| t.name.as_str())
         .collect();
 
-    let expected_total = EXPECTED_GEOMETRY_TRAITS.len() + EXPECTED_GEOMETRY_SUPERTRAITS.len();
+    let datum_feature_traits = expected_datum_feature_traits();
+    let expected_total = EXPECTED_GEOMETRY_TRAITS.len()
+        + EXPECTED_GEOMETRY_SUPERTRAITS.len()
+        + datum_feature_traits.len();
     assert_eq!(
         trait_names.len(),
         expected_total,
-        "std.geometry.traits should contain exactly {} traits ({} markers + {} supertraits), \
-         got {}: {:?}",
+        "std.geometry.traits should contain exactly {} traits ({} markers + {} supertraits \
+         + {} datum-feature traits), got {}: {:?}",
         expected_total,
         EXPECTED_GEOMETRY_TRAITS.len(),
         EXPECTED_GEOMETRY_SUPERTRAITS.len(),
+        datum_feature_traits.len(),
         trait_names.len(),
         trait_names
     );
@@ -137,6 +151,7 @@ fn geometry_traits_present() {
     for name in EXPECTED_GEOMETRY_TRAITS
         .iter()
         .chain(EXPECTED_GEOMETRY_SUPERTRAITS)
+        .chain(&datum_feature_traits)
     {
         assert!(
             trait_names.contains(name),

@@ -3,7 +3,7 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId};
 use reify_ir::datum_projection::DatumMember;
-use reify_ir::{CompiledExpr, CompiledExprKind, ReflectiveQueryKind, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, DatumTrait, ReflectiveQueryKind, Value};
 
 use crate::datum_projection::{
     DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
@@ -715,13 +715,17 @@ pub(crate) fn member_access_by_receiver_type(
 /// `<receiver>.<member>` where the receiver's static type is
 /// `Type::StructureRef` or `Type::TraitObject`.
 ///
-/// Runs purpose-subject reflection (task-2181) FIRST — its inner guard
-/// requires `Type::StructureRef(_)` specifically, so for a `TraitObject`
-/// receiver it is a no-op and control falls straight through to task 3540
-/// (SIR-α) `StructureInstance` field projection, which handles both
-/// `StructureRef` and `TraitObject` receivers uniformly. Every path through
-/// this function returns; the trailing `unreachable!` only guards the
-/// impossible case where a caller invokes this fn for a non-matching
+/// A datum-trait receiver (`let roll : CylindricalFeature = body`) is refused
+/// first: it holds a geometry handle, not a `StructureInstance`, so a field
+/// projection off it would evaluate to undef.
+///
+/// Purpose-subject reflection (task-2181) runs next — its inner guard
+/// requires `Type::StructureRef(_)` specifically, so for any other
+/// `TraitObject` receiver it is a no-op and control falls straight through to
+/// task 3540 (SIR-α) `StructureInstance` field projection, which handles both
+/// `StructureRef` and the remaining `TraitObject` receivers uniformly. Every
+/// path through this function returns; the trailing `unreachable!` only guards
+/// the impossible case where a caller invokes this fn for a non-matching
 /// receiver type.
 fn member_access_on_structure_like(
     compiled_obj: CompiledExpr,
@@ -730,6 +734,10 @@ fn member_access_on_structure_like(
     span: reify_core::SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
+    if DatumTrait::of_type(&compiled_obj.result_type).is_some() {
+        return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
+    }
+
     // ── Purpose-subject member access (task-2181) ──────────────────────
     //
     // Trigger: compiled_obj is a ValueRef whose entity stamp equals the
@@ -1187,16 +1195,15 @@ fn member_access_on_type_param(
 /// projection member lookup, lowering to a `MethodCall` or the matching
 /// typed-rejection poison.
 ///
-/// Factored out of `member_access_on_datum` and `member_access_on_feature`
-/// (reviewer amendment, code_reuse_duplication): both callers guard entry
-/// with their own distinct receiver-kind condition
-/// (`DatumMember::from_name(member).is_some()` for a datum receiver;
-/// `!COLLECTION_AGGREGATION_MEMBERS.contains` for a feature receiver) but,
-/// once inside, resolved the projection via a byte-identical
-/// `match datum_projection_result_type(...)` — the pre-ε1-step-4 code shared
-/// this block once via a combined `if` guard. Keeping the resolution in ONE
-/// place means a future diagnostic-message or lowering change is made once
-/// instead of drifting between two copies.
+/// Each caller guards entry with its own receiver-kind condition:
+/// - `member_access_on_datum`: `DatumMember::from_name(member).is_some()`;
+/// - `member_access_on_feature`: `!COLLECTION_AGGREGATION_MEMBERS.contains`;
+/// - `member_access_on_structure_like`: a `DatumTrait` receiver, for any
+///   member. The projection table has no trait-object rows, so that caller
+///   always gets the `Unavailable` rejection.
+///
+/// Keeping the resolution in ONE place means a future diagnostic-message or
+/// lowering change is made once instead of drifting between copies.
 fn resolve_datum_projection_or_poison(
     compiled_obj: CompiledExpr,
     member: &str,
@@ -1222,6 +1229,19 @@ fn resolve_datum_projection_or_poison(
                 datum_projection_unavailable_hint(&compiled_obj.result_type, member)
             {
                 message.push_str(&format!("; use .{}", hint.as_str()));
+            }
+            // A datum-trait let is only a relation operand. Where the geometry
+            // let it names has the projection, teach that spelling.
+            if DatumTrait::of_type(&compiled_obj.result_type).is_some()
+                && matches!(
+                    datum_projection_result_type(&Type::Geometry, member),
+                    DatumProjectionResolution::Resolved(_)
+                )
+            {
+                message.push_str(&format!(
+                    "; it is only a relation operand, so project off the geometry let it \
+                     names, as in `body.{member}`"
+                ));
             }
             make_poison_literal(
                 diagnostics,

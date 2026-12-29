@@ -20,9 +20,9 @@
 //! unsupported arm is unreachable from `.ri`.
 //!
 //! The four supported combos, and the radius arity each requires (one radius per
-//! CURVED surface — radii travel as trailing `Scalar` operands because the
-//! kernel's analytic-surface projection discards them; the surface-carried
-//! `<HasAxis & HasRadius>` form is sibling task #5588):
+//! CURVED surface). These are the explicit forms, the only ones a bare `Axis` /
+//! `Point` can take; the radius-carrying 2-operand form (introduced by #5588) is
+//! pinned at the end of this file:
 //!
 //! | combo             | call                          | ΔDOF |
 //! |-------------------|-------------------------------|------|
@@ -40,7 +40,7 @@
 //! a PRD-evidence probe for this very silent no-solve — it calls
 //! `tangent(Axis, Axis)` and `tangent(Plane, Plane)`, both at arity 2, and pins
 //! today's exit-0 `All constraints satisfied.` This gate deliberately turns both
-//! into typed rejections: an arity error (cylinder/cylinder needs two radii) and
+//! into typed rejections: a missing-radius error (a bare `Axis` carries none) and
 //! an unsupported-combo error. That probe has no automated consumer: no
 //! probe-set entry and no Rust test target reads it, and while the GUI grammar
 //! corpus walk sweeps the directory it asserts only over its pinned
@@ -377,4 +377,157 @@ fn second_radius_slot_dimension_is_policed_too() {
          radius slot.\nAll diagnostics: {:#?}",
         all_messages(&module)
     );
+}
+
+// ── The radius-carrying form (task #5588) ──────────────────────────────────
+//
+// A `CylindricalFeature` / `SphericalFeature` operand carries its radius from
+// the kernel, so `tangent(a, b)` takes no trailing scalar; the trailing-scalar
+// form stays as the explicit override.
+
+/// Datum-trait features, a plane, and bare datums that carry no radius.
+const FEATURES: &str = "    let cyl5 = cylinder(5mm, 40mm)\n    \
+     let cyl7 = cylinder(7mm, 40mm)\n    \
+     let ball4 = sphere(4mm)\n    \
+     let ball6 = sphere(6mm)\n    \
+     let cf : CylindricalFeature = cyl5\n    \
+     let cf2 : CylindricalFeature = cyl7\n    \
+     let sf : SphericalFeature = ball4\n    \
+     let sf2 : SphericalFeature = ball6\n    \
+     param pl : Plane\n    param ax : Axis\n    param pt : Point3<Length>\n";
+
+fn compile_with_features(relation: &str) -> reify_compiler::CompiledModule {
+    compile_structure(&format!("{FEATURES}    let r = {relation}\n"))
+}
+
+/// Every error-severity diagnostic, for "compiles clean" assertions.
+fn error_messages(module: &reify_compiler::CompiledModule) -> Vec<&str> {
+    module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.as_str())
+        .collect()
+}
+
+/// (a) The carried form compiles clean for every combo, in both orders.
+#[test]
+fn the_radius_carrying_form_compiles_clean_for_every_combo() {
+    for relation in [
+        "tangent(cf, pl)",
+        "tangent(pl, cf)",
+        "tangent(cf, cf2)",
+        "tangent(sf, pl)",
+        "tangent(pl, sf)",
+        "tangent(sf, sf2)",
+    ] {
+        let module = compile_with_features(relation);
+        assert!(
+            error_messages(&module).is_empty(),
+            "{relation} carries every radius and must compile clean.\nAll diagnostics: {:#?}",
+            all_messages(&module)
+        );
+    }
+}
+
+/// (b) Trailing radii on feature operands are the explicit override.
+#[test]
+fn an_explicit_radius_overrides_on_feature_operands() {
+    for relation in ["tangent(cf, pl, 6mm)", "tangent(cf, cf2, 6mm, 7mm)"] {
+        let module = compile_with_features(relation);
+        assert!(
+            error_messages(&module).is_empty(),
+            "{relation} is the explicit-override form and must compile clean.\n\
+             All diagnostics: {:#?}",
+            all_messages(&module)
+        );
+    }
+}
+
+/// (c) A curved operand that carries no radius cannot take the carried form.
+/// The call draws one error, which says which operands lack a radius and
+/// teaches both remedies.
+#[test]
+fn a_carried_call_over_a_bare_datum_is_rejected_teaching_both_remedies() {
+    for (relation, bare, feature, explicit) in [
+        (
+            "tangent(ax, pl)",
+            "the first operand (`Axis`)",
+            "CylindricalFeature",
+            "tangent(Axis, Plane, r)",
+        ),
+        (
+            "tangent(cf, ax)",
+            "the second operand (`Axis`)",
+            "CylindricalFeature",
+            "tangent(Axis, Axis, r1, r2)",
+        ),
+        (
+            "tangent(ax, ax)",
+            "the first operand (`Axis`) or the second operand (`Axis`)",
+            "CylindricalFeature",
+            "tangent(Axis, Axis, r1, r2)",
+        ),
+        (
+            "tangent(pt, pt)",
+            "the first operand (`Point`) or the second operand (`Point`)",
+            "SphericalFeature",
+            "tangent(Point, Point, r1, r2)",
+        ),
+    ] {
+        let module = compile_with_features(relation);
+        let errs = combo_errors(&module);
+        assert_eq!(
+            errs.len(),
+            1,
+            "{relation}: exactly one E_TANGENT_OPERANDS_UNSUPPORTED.\nAll diagnostics: {:#?}",
+            all_messages(&module)
+        );
+        let msg = &errs[0].message;
+        for needle in [bare, "no radius", feature, explicit] {
+            assert!(
+                msg.contains(needle),
+                "{relation}: `{needle}` missing from: {msg}"
+            );
+        }
+    }
+}
+
+/// (d) One explicit radius on a two-curved-surface call cannot say which
+/// surface it overrides: it is the arity error, not a combo error.
+#[test]
+fn a_mixed_carried_and_explicit_call_is_an_arity_error() {
+    let module = compile_with_features("tangent(cf, cf2, 6mm)");
+    let errs = combo_errors(&module);
+    assert_eq!(
+        errs.len(),
+        1,
+        "All diagnostics: {:#?}",
+        all_messages(&module)
+    );
+    assert!(
+        errs[0].message.contains("got 3"),
+        "the arity error names the count: {}",
+        errs[0].message
+    );
+}
+
+/// (e) A cylinder/sphere pair has no curated combo, whatever carries the radii.
+#[test]
+fn a_cylinder_sphere_feature_pair_has_no_tangency() {
+    let module = compile_with_features("tangent(cf, sf)");
+    let errs = combo_errors(&module);
+    assert_eq!(
+        errs.len(),
+        1,
+        "All diagnostics: {:#?}",
+        all_messages(&module)
+    );
+    for needle in ["CylindricalFeature", "SphericalFeature", "no tangency"] {
+        assert!(
+            errs[0].message.contains(needle),
+            "`{needle}` missing from: {}",
+            errs[0].message
+        );
+    }
 }

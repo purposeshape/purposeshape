@@ -1036,8 +1036,8 @@ fn fasten_solve_grounds_sub_to_identity() {
 //
 // Radii travel as trailing `Length` scalar operands (`tangent(a, b, r)` /
 // `tangent(a, b, r1, r2)`), reusing the metric-operand plumbing `distance` /
-// `offset` / `angle` already run — the surface-carried `<HasAxis & HasRadius>`
-// form is sibling task #5588's, not this one's. Sign convention: the target
+// `offset` / `angle` already run. The radius-carrying form (introduced by #5588)
+// reaches the residual as these same operands. Sign convention: the target
 // separation is `|r1 + r2|`, so two positive radii mean EXTERNAL tangency and a
 // negative second radius means INTERNAL (`|r1 − |r2||`), with no branch.
 //
