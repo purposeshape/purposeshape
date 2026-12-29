@@ -93,7 +93,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 19;
+    const VERSION: u32 = 20;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         body(cx, Self::ID).await

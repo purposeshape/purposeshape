@@ -44,7 +44,7 @@ pub(crate) struct GeometryMemberKind;
 impl Kind for GeometryMemberKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::GEOMETRY_MEMBER;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         let kernel = match core_seam::need::<KernelChildren, _>(cx, &Ref::binding(KERNEL)).await {

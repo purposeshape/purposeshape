@@ -7,8 +7,7 @@
 //! a reference read by a `CrossSubGeometryRef`, or by a `ValueRef` typed
 //! geometry (`reify_eval_source::is_geometry_type`: a shape, a selector, or
 //! a list, set, keyed value or option of them), as a value, whose steps
-//! pass through a sub, a member's step
-//! followed by a member's or a braces step, before any open or as-value
+//! pass through a sub: a member's step followed by a member's or a braces
 //! step. Each such read asks, beside its member, the placement cell of
 //! every sub on its way, `<holder>/at[name]` below the reference's own
 //! root, in the same round (rule A), so a placement costs no round, and a
@@ -16,6 +15,18 @@
 //! not re-run when the sub moves. A sub's placement cell is declared only
 //! for a sub written with `at` (`crate::at_cells`), so one written with
 //! none reads absent and leaves the description as it is.
+//!
+//! A sub below an opened value is on the way as any other is: with
+//! `let v = self.m`, `v.leaf.body` asks `v/open/at[leaf]`, since that `at`
+//! is written inside the value. `m`'s own `at` is no part of the value, so
+//! the read is in the value's own frame. A member followed by an open step
+//! (`v`) is a cell holding a value and no sub, so it asks none. A sub
+//! before an open step is asked too; which frame a value's own geometry
+//! fields have, read through a placed sub, is open in #12728.
+//!
+//! A value met in mid-expression has one member read, at `/open[chain]`,
+//! in the value's own frame. A read on through a sub below it
+//! (`Mid().leaf.body`) is a compile error, so nothing is placed there.
 //!
 //! The value read is placed by each placement there is, the outermost
 //! sub's outermost, with no normalisation ([`composed`]), every shape it
@@ -65,23 +76,23 @@ pub(crate) fn placements(unit: &Unit, walked: Walked) -> HashMap<ValueCellId, Ve
 }
 
 /// The placement ref of each sub a value read `reference` passes through,
-/// outermost first; none for any other read.
+/// below an opened value too, outermost first; none for any other read.
 fn through_subs(reference: &Reference, walked: Walked) -> Vec<Ref> {
     if reference.read != ReferenceRead::Value {
         return Vec::new();
     }
     let steps = &reference.steps;
-    let mut placements = Vec::new();
-    for (at, step) in steps.iter().enumerate() {
-        match (step, steps.get(at + 1)) {
-            (PathStep::Open(_) | PathStep::AsValue, _) => break,
-            (PathStep::Member(sub), Some(PathStep::Member(_) | PathStep::Braces)) => {
-                placements.push(walked(&reference.root, &steps[..at]).step(step_map::at(sub)));
-            }
-            _ => {}
-        }
-    }
-    placements
+    steps
+        .windows(2)
+        .enumerate()
+        .filter_map(|(at, pair)| match pair {
+            [
+                PathStep::Member(sub),
+                PathStep::Member(_) | PathStep::Braces,
+            ] => Some(walked(&reference.root, &steps[..at]).step(step_map::at(sub))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `member`, a geometry value read through subs placed by `placements`,

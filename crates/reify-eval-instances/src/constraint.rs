@@ -28,7 +28,7 @@ pub(crate) struct ConstraintKind;
 impl Kind for ConstraintKind {
     type Out = Verdict;
     const ID: KindId = kind_ids::CONSTRAINT;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<Verdict> {
         if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
