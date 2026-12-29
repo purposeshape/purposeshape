@@ -357,10 +357,7 @@ fn unit_registry_resolves_a_tier_unit() {
     let env = f.main_env();
     let qq = env.units().lookup("qq").expect("std.lo's qq");
     assert_eq!(qq.factor, 0.5);
-    assert_eq!(
-        qq.source_module.as_deref(),
-        Some(f.std_lo.path.to_string().as_str())
-    );
+    assert_eq!(qq.source_module.as_ref(), Some(&f.std_lo.path));
 }
 
 /// (f) Two envs over one module bind the same definitions, and building one

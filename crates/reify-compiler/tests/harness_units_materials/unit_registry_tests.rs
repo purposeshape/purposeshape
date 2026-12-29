@@ -590,8 +590,9 @@ fn duplicate_unit_name_emits_error() {
     assert!(
         errors
             .iter()
-            .any(|d| d.message.contains("duplicate") && d.message.contains("mm")),
-        "error should mention 'duplicate' and 'mm'; got: {:?}",
+            .any(|d| d.code == Some(DiagnosticCode::DuplicateUnitDeclaration)
+                && d.message.contains("mm")),
+        "expected a DuplicateUnitDeclaration error naming 'mm'; got: {:?}",
         errors
     );
 }
@@ -1301,7 +1302,7 @@ fn prelude_unit_resolves_in_unit_conversion_expr() {
 // ─── step-11 (task-208): module-local duplicate of prelude unit ──────────────
 
 /// Module-local unit declaration with the same name as a prelude unit produces
-/// a "duplicate" error diagnostic.
+/// a `DuplicateUnitDeclaration` error.
 #[test]
 fn local_unit_duplicate_of_prelude_emits_error() {
     let source = "unit mm : Length = 0.002";
@@ -1310,8 +1311,9 @@ fn local_unit_duplicate_of_prelude_emits_error() {
     assert!(
         errors
             .iter()
-            .any(|d| { d.message.contains("duplicate") && d.message.contains("mm") }),
-        "expected a 'duplicate' error mentioning 'mm' when module-local unit shadows prelude, got: {:?}",
+            .any(|d| d.code == Some(DiagnosticCode::DuplicateUnitDeclaration)
+                && d.message.contains("mm")),
+        "expected a DuplicateUnitDeclaration error naming 'mm' when module-local unit shadows prelude, got: {:?}",
         errors
     );
 }
@@ -1502,7 +1504,7 @@ structure def TempCheck {
 // ─── step-22 (task-706): prelude unit collision diagnostic mentions stdlib ──
 
 /// When a module-local unit shadows a prelude unit, the diagnostic should:
-/// (1) contain 'duplicate' and the unit name,
+/// (1) be a `DuplicateUnitDeclaration` naming the unit,
 /// (2) mention 'stdlib prelude' so the user knows the original is built-in,
 /// (3) NOT include any label with SourceSpan::empty(0) (the misleading
 ///     prelude sentinel that points to byte 0 of the user's file).
@@ -1512,13 +1514,13 @@ fn prelude_unit_collision_diagnostic_mentions_stdlib() {
     let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
-    // (1) At least one error mentions 'duplicate' and 'mm'
-    let dup_diag = errors
-        .iter()
-        .find(|d| d.message.contains("duplicate") && d.message.contains("mm"));
+    // (1) One DuplicateUnitDeclaration error names 'mm'
+    let dup_diag = errors.iter().find(|d| {
+        d.code == Some(DiagnosticCode::DuplicateUnitDeclaration) && d.message.contains("mm")
+    });
     assert!(
         dup_diag.is_some(),
-        "expected a 'duplicate' error mentioning 'mm', got: {:?}",
+        "expected a DuplicateUnitDeclaration error naming 'mm', got: {:?}",
         errors
     );
     let dup_diag = dup_diag.unwrap();
@@ -1597,13 +1599,13 @@ fn cross_module_user_unit_collision_blames_source_module() {
     let user_module = compile_with_prelude(&user_parsed, &[dep_module]);
     let errors = errors_only(&user_module);
 
-    // (1) At least one error mentions 'duplicate' and 'myunit'
-    let dup_diag = errors
-        .iter()
-        .find(|d| d.message.contains("duplicate") && d.message.contains("myunit"));
+    // (1) One DuplicateUnitDeclaration error names 'myunit'
+    let dup_diag = errors.iter().find(|d| {
+        d.code == Some(DiagnosticCode::DuplicateUnitDeclaration) && d.message.contains("myunit")
+    });
     assert!(
         dup_diag.is_some(),
-        "expected a 'duplicate' error mentioning 'myunit', got: {:?}",
+        "expected a DuplicateUnitDeclaration error naming 'myunit', got: {:?}",
         errors
     );
     let dup_diag = dup_diag.unwrap();
@@ -1625,6 +1627,47 @@ fn cross_module_user_unit_collision_blames_source_module() {
     // (c) Two labels: labels[0] is the user's in-file dup decl span;
     // labels[1] is the prelude sentinel with provenance in its message.
     common::assert_prelude_collision_labels(dup_diag);
+}
+
+/// A duplicate of a unit from a nested user module names that module dotted, as
+/// source spells it in an import, in the message and in both labels.
+#[test]
+fn duplicate_unit_from_a_nested_user_module_is_coded_and_names_it_dotted() {
+    let dep_parsed = reify_syntax::parse(
+        "pub unit myunit : Length = 0.001",
+        ModulePath::from_dotted("a.b").unwrap(),
+    );
+    assert!(dep_parsed.errors.is_empty(), "{:?}", dep_parsed.errors);
+    let dep_module = compile(&dep_parsed);
+
+    let user_parsed = reify_syntax::parse(
+        "unit myunit : Length = 0.002",
+        ModulePath::single("user_module"),
+    );
+    assert!(user_parsed.errors.is_empty(), "{:?}", user_parsed.errors);
+    let user_module = compile_with_prelude(&user_parsed, &[dep_module]);
+
+    let errors = errors_only(&user_module);
+    let duplicates: Vec<_> = errors
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::DuplicateUnitDeclaration))
+        .collect();
+    let [duplicate] = duplicates[..] else {
+        panic!("expected one DuplicateUnitDeclaration error, got: {errors:?}");
+    };
+    assert!(
+        duplicate.message.contains("module 'a.b'") && !duplicate.message.contains("a/b"),
+        "the message names the module dotted: {}",
+        duplicate.message
+    );
+    common::assert_prelude_collision_labels(duplicate);
+    for label in &duplicate.labels {
+        assert!(
+            label.message.contains("'a.b'"),
+            "each label names the module dotted: {}",
+            label.message
+        );
+    }
 }
 
 // ── step-7 (task-416): affine unit referencing another affine unit is rejected ─
@@ -2093,7 +2136,8 @@ fn from_compiled_for_prelude_populates_shared_fields_and_prelude_defaults() {
         content_hash: hash,
     };
 
-    let entry = UnitEntry::from_compiled_for_prelude(&cu, "test/module".to_string());
+    let source = ModulePath::from_dotted("test.module").unwrap();
+    let entry = UnitEntry::from_compiled_for_prelude(&cu, source.clone());
 
     assert_eq!(entry.name, "newton");
     assert!(entry.is_pub);
@@ -2106,7 +2150,7 @@ fn from_compiled_for_prelude_populates_shared_fields_and_prelude_defaults() {
     assert_eq!(entry.offset, Some(2.5));
     assert_eq!(entry.content_hash, hash);
     assert!(entry.span.is_prelude(), "span must be the prelude sentinel");
-    assert_eq!(entry.source_module, Some("test/module".to_string()));
+    assert_eq!(entry.source_module, Some(source));
 }
 
 /// Pipeline integration: `from_compiled_for_prelude` correctly wires `span`
@@ -2149,8 +2193,10 @@ fn seeded_prelude_unit_carries_prelude_span_and_module_through_registry() {
 
     let dup_diag = errors
         .iter()
-        .find(|d| d.message.contains("duplicate") && d.message.contains("foo"))
-        .expect("expected a 'duplicate' error mentioning 'foo'");
+        .find(|d| {
+            d.code == Some(DiagnosticCode::DuplicateUnitDeclaration) && d.message.contains("foo")
+        })
+        .expect("expected a DuplicateUnitDeclaration error naming 'foo'");
 
     // span was set correctly by from_compiled_for_prelude: prelude label must
     // carry SourceSpan::prelude(), not SourceSpan::empty(0).

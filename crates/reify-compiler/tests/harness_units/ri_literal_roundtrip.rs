@@ -51,7 +51,7 @@
 //! table entry moved.
 
 use reify_compiler::{CompiledModule, UnitEntry, UnitRegistry, seed_prelude_units, stdlib_loader};
-use reify_core::{DiagnosticCode, DimensionVector};
+use reify_core::{DiagnosticCode, DimensionVector, ModulePath};
 use reify_ir::Value;
 use reify_ir::ri_literal::{RiLiteralError, value_to_ri_literal, value_to_ri_literal_with_unit};
 use reify_test_support::{cell_value, bootstrap_eval_source};
@@ -730,7 +730,7 @@ fn stdlib_unit_declarations_agree_bit_for_bit_with_the_builtin_table() {
              literal is actually multiplied by — value_to_ri_literal's \
              bit-exactness proof is against the built-in table and is now void \
              for this symbol.",
-            entry.source_module.as_deref().unwrap_or("?"),
+            source_module_name(entry),
             entry.factor,
             entry.factor.to_bits(),
             builtin_factor.to_bits()
@@ -1174,6 +1174,14 @@ fn named_derived_symbols_resolve_to_factor_one_in_the_stdlib_registry() {
     );
 }
 
+/// The dotted path of the module that declares `entry`, for a failure message.
+fn source_module_name(entry: &UnitEntry) -> String {
+    entry
+        .source_module
+        .as_ref()
+        .map_or_else(|| "?".to_string(), ModulePath::to_dotted)
+}
+
 /// The factor-one invariant both registry guards enforce: `entry` (for `sym`)
 /// has no offset, factor bits exactly `1.0`, and dimension `expected`.
 ///
@@ -1182,7 +1190,7 @@ fn named_derived_symbols_resolve_to_factor_one_in_the_stdlib_registry() {
 /// print, and `mag * factor == si_value` is exactly the identity the emitter
 /// rests on. `context` prefixes every message so a failure names its table row.
 fn assert_factor_one_entry(entry: &UnitEntry, sym: &str, expected: DimensionVector, context: &str) {
-    let module = entry.source_module.as_deref().unwrap_or("?");
+    let module = source_module_name(entry);
     assert!(
         entry.offset.is_none(),
         "{context}: {sym:?} is AFFINE in the registry (offset {:?}, declared in \

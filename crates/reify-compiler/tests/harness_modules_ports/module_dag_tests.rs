@@ -440,7 +440,7 @@ fn compiled_import_preserves_kind_and_is_pub() {
 /// When a module redeclares a unit exported by an imported user module,
 /// the diagnostic should:
 /// (a) mention the source module name ('dep'), NOT 'stdlib',
-/// (b) contain 'duplicate' and the unit name 'myunit',
+/// (b) be a `DuplicateUnitDeclaration` naming the unit 'myunit',
 /// (c) have no label with SourceSpan::empty(0).
 #[test]
 fn compile_project_detects_cross_module_unit_collision() {
@@ -460,12 +460,12 @@ fn compile_project_detects_cross_module_unit_collision() {
     let errors = common::compile_errors(&dir, "main.ri");
 
     // There should be a duplicate-unit error
-    let dup_diag = errors
-        .iter()
-        .find(|d| d.message.contains("duplicate") && d.message.contains("myunit"));
+    let dup_diag = errors.iter().find(|d| {
+        d.code == Some(DiagnosticCode::DuplicateUnitDeclaration) && d.message.contains("myunit")
+    });
     assert!(
         dup_diag.is_some(),
-        "expected a 'duplicate myunit' error, got: {:?}",
+        "expected a DuplicateUnitDeclaration error naming 'myunit', got: {:?}",
         errors
     );
     let dup_diag = dup_diag.unwrap();
@@ -493,11 +493,10 @@ fn compile_project_detects_cross_module_unit_collision() {
 
 /// When the entry module redeclares a unit that was imported from a stdlib
 /// module via `compile_project`, the diagnostic should:
-/// (a) contain 'duplicate' and the unit name ('thou', a pub unit of the
-///     embedded std.units),
+/// (a) be a `DuplicateUnitDeclaration` naming the unit ('thou', a pub unit of
+///     the embedded std.units),
 /// (b) mention 'stdlib prelude' — NOT a bare module name — because the
-///     source module path starts with "std/" which triggers the stdlib branch
-///     in `compile_with_prelude`,
+///     source module is of the stdlib tier,
 /// (c) have no label with SourceSpan::empty(0) (the misleading prelude sentinel).
 ///
 /// This exercises the stdlib collision path through the full `compile_project`
@@ -518,12 +517,12 @@ fn compile_project_stdlib_unit_collision_mentions_stdlib() {
     let errors = common::compile_errors(&dir, "main.ri");
 
     // (a) There must be a duplicate-unit error mentioning 'thou'
-    let dup_diag = errors
-        .iter()
-        .find(|d| d.message.contains("duplicate") && d.message.contains("thou"));
+    let dup_diag = errors.iter().find(|d| {
+        d.code == Some(DiagnosticCode::DuplicateUnitDeclaration) && d.message.contains("thou")
+    });
     assert!(
         dup_diag.is_some(),
-        "expected a 'duplicate thou' error, got: {:?}",
+        "expected a DuplicateUnitDeclaration error naming 'thou', got: {:?}",
         errors
     );
     let dup_diag = dup_diag.unwrap();

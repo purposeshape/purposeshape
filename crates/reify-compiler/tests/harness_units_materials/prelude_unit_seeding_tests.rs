@@ -51,7 +51,7 @@ fn seeding_is_pub_only_and_first_wins_with_one_collision_warning() {
         .lookup("foo")
         .expect("foo must be seeded from the prelude");
     assert_eq!(foo.factor, 1.0, "the first module must win");
-    assert_eq!(foo.source_module.as_deref(), Some("mod_a"));
+    assert_eq!(foo.source_module.as_ref(), Some(&mod_a.path));
 
     assert!(
         registry.lookup("hidden").is_none(),
