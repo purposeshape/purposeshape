@@ -7709,3 +7709,6 @@ mod type_param_default_tests;
 
 #[cfg(test)]
 mod type_param_env_tests;
+
+#[cfg(test)]
+mod applied_walk_tests;
