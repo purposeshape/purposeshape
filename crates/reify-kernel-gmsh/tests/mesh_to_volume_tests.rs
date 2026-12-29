@@ -793,3 +793,33 @@ fn a_p2_mesh_to_volume_leaves_every_sequence_option_at_its_resting_value() {
         );
     }
 }
+
+/// Task 13170: the mesh contract admits two closed boxes sharing an edge, but
+/// gmsh needs every edge shared by exactly two faces and must say so itself.
+#[test]
+fn trait_mesh_surface_to_volume_refuses_solids_touching_along_an_edge() {
+    let first = unit_cube_mesh();
+    let mut surface = first.clone();
+    let offset = (first.vertices.len() / 3) as u32;
+    surface.vertices.extend(
+        first
+            .vertices
+            .chunks_exact(3)
+            .flat_map(|v| [v[0] + 1.0, v[1] + 1.0, v[2]]),
+    );
+    surface
+        .indices
+        .extend(first.indices.iter().map(|&i| i + offset));
+
+    let kernel = GmshKernel::new();
+    let err = reify_ir::kernel_calls::mesh_surface_to_volume(
+        &kernel,
+        &validated(surface),
+        ElementOrderTag::P1,
+    )
+    .expect_err("gmsh cannot mesh an edge shared by four faces");
+    assert!(
+        err.to_string().contains("shared by 4 faces"),
+        "the refusal must name the shared edge; got: {err}"
+    );
+}

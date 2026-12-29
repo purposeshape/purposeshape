@@ -420,6 +420,42 @@ fn trait_producer_meshing_options() -> crate::MeshingOptions {
     }
 }
 
+/// gmsh's consumer capability on top of the mesh contract: no edge of the
+/// welded surface is shared by more than two faces.
+///
+/// The contract admits such an edge where two closed solids touch along it
+/// (Manifold ingests that surface), but HXT fails on it with no more than
+/// "HXT 3D mesh failed". Triangles with a repeated welded index, which only a
+/// waived witness can carry, are left to the repair pre-stage to drop.
+fn require_two_faces_per_edge(surface: &ValidatedMesh) -> Result<(), GeometryError> {
+    let (positions, remap) = surface.welded();
+    let edges: Vec<(u32, u32)> = surface
+        .mesh()
+        .indices
+        .chunks_exact(3)
+        .map(|t| [t[0], t[1], t[2]].map(|i| remap.as_slice()[i as usize]))
+        .filter(|&[a, b, c]| a != b && b != c && c != a)
+        .flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)])
+        .map(|(u, v)| (u.min(v), u.max(v)))
+        .collect();
+    let mut faces: HashMap<(u32, u32), usize> = HashMap::new();
+    for &edge in &edges {
+        *faces.entry(edge).or_default() += 1;
+    }
+    let Some(&(u, v)) = edges.iter().find(|edge| faces[edge] > 2) else {
+        return Ok(());
+    };
+    Err(GeometryError::OperationFailed(format!(
+        "Gmsh needs every surface edge shared by two faces, but the edge from {:?} to {:?} m \
+         is shared by {} faces (edges like it: {}). Solids that touch along an edge cannot be \
+         volume meshed: separate them or make them overlap.",
+        positions[u as usize],
+        positions[v as usize],
+        faces[&(u, v)],
+        faces.values().filter(|&&n| n > 2).count(),
+    )))
+}
+
 impl GeometryKernel for GmshKernel {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         Err(GeometryError::OperationFailed(
@@ -532,6 +568,7 @@ impl reify_ir::VolumeMeshing for GmshKernel {
         surface: &ValidatedMesh,
         element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
+        require_two_faces_per_edge(surface)?;
         let report = crate::mesh_surface_to_volume_with_diagnostics(
             surface.mesh(),
             &trait_producer_meshing_options(),
@@ -635,6 +672,7 @@ impl reify_ir::VolumeMeshing for GmshKernel {
         face_anchors: &[(GeometryHandleId, [f64; 3])],
         match_tolerance: f64,
     ) -> Result<VolumeMesh, GeometryError> {
+        require_two_faces_per_edge(surface)?;
         let attribution = crate::EntityAttribution {
             faces: face_anchors.to_vec(),
             edges: Vec::new(),

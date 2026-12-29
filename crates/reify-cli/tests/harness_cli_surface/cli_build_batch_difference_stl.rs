@@ -235,3 +235,58 @@ fn a_posed_assembly_of_the_batch_plate_never_leaves_a_partial_stl() {
         );
     }
 }
+
+/// Write `source`, build it to STL with the cargo-built `reify`, and return
+/// the written bytes.
+fn build_source_stl(source: &str) -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let source_path = dir.path().join("t.ri");
+    std::fs::write(&source_path, source).expect("failed to write t.ri");
+    let stl_path = dir.path().join("t.stl");
+    let (status, stdout, stderr) = run_reify(&[
+        "build",
+        source_path.to_str().expect("temp path is not valid UTF-8"),
+        "-o",
+        stl_path.to_str().expect("temp path is not valid UTF-8"),
+    ]);
+    assert!(
+        status.success(),
+        "reify build of {source:?} must exit 0; got {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        status.code()
+    );
+    std::fs::read(&stl_path).expect("failed to read the written STL")
+}
+
+/// Task 13170: square tools on a diagonal, each touching its neighbour along
+/// one vertical edge. The holes are planar, so the written mesh encloses
+/// exactly 60·40·4 − 3·6·6·4 = 9168 mm³.
+#[test]
+fn build_stl_of_a_plate_with_corner_touching_holes() {
+    let stl = build_source_stl(
+        "structure def P { let out = difference(box(60mm,40mm,4mm), \
+         linear_pattern(box(6mm,6mm,10mm), dir(1,1,0), 3, 8.48528137423857mm)) }",
+    );
+    let volume = binary_stl_enclosed_volume(&stl);
+    assert!(
+        (volume - 9168.0).abs() <= 0.1,
+        "the plate must enclose 9168 mm³; got {volume} mm³"
+    );
+}
+
+/// Task 13170: cylinders pitched at their own diameter, each touching its
+/// neighbour along a line. Each removes π·3²·2 mm³ (the cylinder's base is at
+/// mid-thickness), and the inscribed tessellation removes slightly less.
+#[test]
+fn build_stl_of_a_plate_with_tangent_holes() {
+    let stl = build_source_stl(
+        "structure def P { let out = difference(box(60mm,40mm,4mm), \
+         linear_pattern(cylinder(3mm,10mm), dir(1,0,0), 3, 6mm)) }",
+    );
+    let removed_exact = 3.0 * std::f64::consts::PI * 3.0 * 3.0 * 2.0;
+    let v_exact = 60.0 * 40.0 * 4.0 - removed_exact;
+    let volume = binary_stl_enclosed_volume(&stl);
+    assert!(
+        v_exact - 0.1 <= volume && volume <= v_exact + 0.02 * removed_exact,
+        "the plate must enclose about {v_exact} mm³; got {volume} mm³"
+    );
+}

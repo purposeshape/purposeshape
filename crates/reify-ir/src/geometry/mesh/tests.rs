@@ -150,12 +150,39 @@ fn reversed_winding_tetra_mesh() -> Mesh {
     }
 }
 
-/// Every contract fixture, labelled for assertion messages: two valid
-/// meshes, then at least one violation of each obligation.
+/// Two closed unit boxes, `[0,1]^3` and the same box moved by (1, 1, 0),
+/// touching along the vertical edge at x = y = 1. On the welded quotient four
+/// triangles meet there, two in each direction.
+fn edge_touching_boxes_mesh() -> Mesh {
+    #[rustfmt::skip]
+    let corners: [[f32; 3]; 8] = [
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+    ];
+    let box_indices: Vec<u32> = include!("../../box_triangle_indices.rs").to_vec();
+    let vertices: Vec<f32> = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|shift| corners.map(|[x, y, z]| [x + shift, y + shift, z]))
+        .flatten()
+        .collect();
+    let indices: Vec<u32> = [0, 8]
+        .into_iter()
+        .flat_map(|first| box_indices.iter().map(move |&i| i + first))
+        .collect();
+    Mesh {
+        vertices,
+        indices,
+        normals: None,
+    }
+}
+
+/// Every contract fixture, labelled for assertion messages: valid meshes,
+/// then at least one violation of each obligation.
 fn contract_fixtures() -> Vec<(&'static str, Mesh)> {
     vec![
         ("welded tetra", welded_tetra_mesh()),
         ("per-face-block tetra", per_face_block_tetra_mesh()),
+        ("edge-touching boxes", edge_touching_boxes_mesh()),
         ("NaN vertex", nan_vertex_mesh()),
         ("+Inf normal", inf_normal_mesh()),
         ("out-of-bounds index", oob_index_mesh()),
@@ -409,6 +436,27 @@ fn check_mesh_contract_rejects_reversed_winding() {
         MeshWitness::Edge { .. } => {}
         other => panic!("expected MeshWitness::Edge naming the offender, got {other:?}"),
     }
+}
+
+#[test]
+fn check_mesh_contract_accepts_solids_touching_along_an_edge() {
+    let witness = edge_touching_boxes_mesh()
+        .into_validated(0.0, MeshContractMode::Enforce)
+        .expect("two closed boxes sharing an edge are closed and consistently wound");
+    assert!(witness.waiver().is_none());
+}
+
+#[test]
+fn check_mesh_contract_rejects_duplicated_face() {
+    let mut mesh = welded_tetra_mesh();
+    mesh.indices.extend_from_within(..3);
+
+    let err = mesh
+        .check_mesh_contract(0.0)
+        .expect_err("a face emitted twice unbalances its three edges");
+    assert_eq!(err.invariant, MeshInvariant::ConsistentWinding);
+    assert_eq!(err.counts.reversed_edges, 3);
+    assert_eq!(err.counts.open_edges, 0);
 }
 
 /// Verdict-equivalence comparison shared by every `check_mesh_contract*`
