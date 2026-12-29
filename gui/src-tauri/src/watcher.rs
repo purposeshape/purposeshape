@@ -411,6 +411,19 @@ impl FileWatcher {
     }
 }
 
+/// The spelling the watcher reports changes to `file` under: its real path, or
+/// its directory's when `file` does not exist, or `file` as given when neither
+/// resolves.
+pub(crate) fn reported_path(file: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(file) {
+        return real;
+    }
+    match (file.parent().map(std::fs::canonicalize), file.file_name()) {
+        (Some(Ok(dir)), Some(name)) => dir.join(name),
+        _ => file.to_path_buf(),
+    }
+}
+
 /// Start a notify watch on `dir` that reports every event it sees to `sink`.
 fn watch_dir(dir: &Path, sink: EventSink) -> Result<RecommendedWatcher, String> {
     let mut watcher = RecommendedWatcher::new(
