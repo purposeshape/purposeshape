@@ -529,6 +529,7 @@ async fn handle_reify_update_source(
     let gs = reify_update_source_on_engine_and_refresh_baseline(
         &state.engine,
         &state.last_state,
+        state.watch_file.as_ref(),
         &file_path,
         &content,
     )

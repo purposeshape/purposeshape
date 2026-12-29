@@ -1155,18 +1155,10 @@ fn main() {
             let debug_bridge = Arc::new(reify_gui::debug::DebugBridge::new(app.handle().clone()));
             app.manage(debug_bridge.clone());
 
-            // A design the debug server opens is the one the file watcher follows.
-            let debug_watch_file: reify_gui::debug_server::WatchFile = {
-                let handle = app.handle().clone();
-                Arc::new(move |file: &Path| {
-                    let state: tauri::State<'_, AppState> = handle.state();
-                    let files = WatchedFiles {
-                        entry: file.to_path_buf(),
-                        imports: Vec::new(),
-                    };
-                    watch_file(&handle, &state, &files)
-                })
-            };
+            // A design the debug server opens or edits is the one the file watcher
+            // follows.
+            let debug_watch_file: reify_gui::debug_server::WatchFile =
+                Arc::new(follow_design(app.handle()));
 
             // The one debug server: started here under REIFY_DEBUG=1, or later by
             // set_mode("debug"). Bound in setup() because its deps only exist here;
