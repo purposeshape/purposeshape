@@ -26,6 +26,9 @@ def internal_error(err: BaseException) -> str:
 
 
 def emit(lines: tuple[str, ...]) -> None:
-    """Write each line to fd 2 with one unbuffered write, so it is never interleaved mid-line."""
+    """Write each line to fd 2 with one unbuffered write, so it is never interleaved mid-line.
+
+    A byte that is no UTF-8, which Python reads from the environment as a lone surrogate, prints as its escape.
+    """
     for line in lines:
-        os.write(2, f"{line}\n".encode("utf-8"))
+        os.write(2, f"{line}\n".encode("utf-8", "backslashreplace"))

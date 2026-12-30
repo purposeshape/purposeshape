@@ -296,7 +296,9 @@ class TestUnits:
         """The client's finished call, or why it did not finish.
 
         Its output goes to files, not pipes, so a child it leaves behind cannot
-        hold this read open; and however this is left, the call is over."""
+        hold this read open; a byte of it that is no UTF-8 is read as its escape,
+        so whatever the client said can be printed and kept; and however this is
+        left, the call is over."""
         call = None
         try:
             with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -308,7 +310,8 @@ class TestUnits:
                 call.wait(timeout=secs)
                 stdout.seek(0)
                 stderr.seek(0)
-                return CallResult.of(subprocess.CompletedProcess((), call.returncode, stdout.read(), stderr.read()))
+                said = [output.read().decode("utf-8", "backslashreplace") for output in (stdout, stderr)]
+                return CallResult(call.returncode, *said)
         except OSError as error:
             return f"cannot be made: {error}"
         except subprocess.TimeoutExpired:
