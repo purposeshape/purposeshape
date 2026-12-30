@@ -39,6 +39,7 @@
 
 use crate::fd_criteria::{RowSet, StiffnessScale, max_abs_coordinate};
 use crate::fd_matrix::assemble_d;
+use crate::fd_newton::newton_step;
 use crate::group_spec::{GroupSpec, GroupSpecDefect};
 use faer::Mat;
 use faer::linalg::solvers::Solve;
@@ -591,6 +592,11 @@ const SURFACE_EQUILIBRIUM_REL_TOL: f64 = 1e-11;
 /// iteration is a single assemble + faer solve (per axis), so the cap bounds the work.
 const MAX_SURFACE_ITERS: usize = 5000;
 
+/// The first iteration at which [`anchored_fixed_point`] tries a Newton step.
+/// The plain steps before it bring the free nodes near a form, whatever their
+/// seed, and a membrane that settles within them is left to them entirely.
+const FIRST_NEWTON_ITERATION: usize = 16;
+
 /// Solve the anchored Force-Density form-finding problem WITH isotropic NFDM
 /// surface (membrane) contributions (PRD §4, D1/D3 — γ / task 4414).
 ///
@@ -599,10 +605,12 @@ const MAX_SURFACE_ITERS: usize = 5000;
 /// the cotangent edge weights depend on geometry, the solve iterates a
 /// force-density fixed point: assemble `D` at the current geometry, solve the
 /// reduced anchored system `D_ff X_f = −D_fa X_a` for the free nodes, and repeat
-/// until the free coordinates settle. At a fixed point `x*`, `D(x*)·x* = 0` on
-/// the free rows — prestress-only equilibrium of the combined cable/strut +
-/// membrane network. With no surfaces this reduces to a single solve, identical
-/// to [`form_find_anchored`].
+/// until the free rows' net force `D(x)·x` vanishes. A fixed point still moving
+/// after its first iterations takes Newton steps too, which also follow how the
+/// weights change with the geometry, so a fine mesh does not slow it down. At a
+/// fixed point `x*`, `D(x*)·x* = 0` on the free rows — prestress-only
+/// equilibrium of the combined cable/strut + membrane network. With no surfaces
+/// this reduces to a single solve, identical to [`form_find_anchored`].
 ///
 /// `surfaces` are triangle corner index triples `(i, j, k)` into `nodes`;
 /// `surface_stresses` is the matching per-triangle isotropic stress `σ` (one per
@@ -657,9 +665,19 @@ pub fn form_find_anchored_surfaces(
 /// `D_ff X_f = −D_fa X_a` for the free nodes is exact (the line-only case).
 /// With surfaces the stencil weights depend on geometry, so it assembles `D` at
 /// the current geometry, stops once the free-node net force ‖(D·x)_free‖ has
-/// settled to ~0 (prestress-only equilibrium), and otherwise solves and repeats.
+/// settled to ~0 (prestress-only equilibrium), and otherwise steps and repeats.
 /// Free rows still out of equilibrium after `MAX_SURFACE_ITERS` iterations are
 /// [`FixedPointCapExhausted`].
+///
+/// The plain step solves for the free nodes with `D` frozen. It is safe but
+/// slow: along a mode the membrane barely resists, such as sliding a node along
+/// the surface, its error shrinks by a fraction of a percent per iteration. So
+/// from [`FIRST_NEWTON_ITERATION`] on, a Newton step ([`newton_step`]) takes its
+/// place wherever that step can be trusted, with one plain step after each. An
+/// untrusted step is dropped, never shortened to fit: shortened steps would
+/// shrink a collapsing triangle until its net force passed the stop test, and
+/// return the collapse as a form. Each refusal doubles the wait before the next
+/// attempt, so a membrane Newton never helps pays for about nine of them.
 fn anchored_fixed_point<S, E>(problem: &ForceDensityProblem<'_, S>) -> Result<Vec<[f64; 3]>, E>
 where
     S: TriangleStencil,
@@ -688,16 +706,15 @@ where
 
     let mut current = problem.nodes.to_vec();
     let mut relative_residual = f64::INFINITY;
+    let mut next_newton = FIRST_NEWTON_ITERATION;
     // Scalability ceiling: each iteration allocates a fresh dense n×n `D` in
-    // `assemble_combined_d` (via `Mat::zeros`) and factors a fresh nf×nf
-    // partial-pivot LU in `solve_reduced`. That is O(iters·n²) allocation churn
-    // and O(iters·nf³) factorization — fine for the small DSL-level examples and
-    // goldens here, but on a refined membrane mesh (where ~1–2k iterations are
-    // expected, see MAX_SURFACE_ITERS) this dense, allocate-per-iter approach
-    // dominates. A large mesh would need pre-allocated D / D_ff / RHS buffers
-    // reused across iterations (clear-and-refill instead of `zeros()`) and a
-    // sparse assembly with factor reuse.
-    for _ in 0..MAX_SURFACE_ITERS {
+    // `assemble_combined_d` (via `Mat::zeros`), and each plain step factors a
+    // fresh nf×nf partial-pivot LU in `solve_reduced`. That is O(iters·n²)
+    // allocation churn and O(iters·nf³) factorization. A stable tube takes about
+    // twenty iterations however fine its mesh, so this is fine for a thousand
+    // nodes; the Newton step's own factorization is sparse. A much larger mesh
+    // would need a sparse assembly and a sparse plain step as well.
+    for iteration in 0..MAX_SURFACE_ITERS {
         let d = assemble_at(&current)?;
 
         // Convergence is judged on the GAUGE-RELATIVE EQUILIBRIUM RESIDUAL of the
@@ -711,6 +728,25 @@ where
         relative_residual = stiffness.relative_residual(&current);
         if relative_residual <= SURFACE_EQUILIBRIUM_REL_TOL {
             return Ok(current);
+        }
+
+        if iteration == next_newton {
+            let local_matrix = |t: usize, [pi, pj, pk]: [[f64; 3]; 3]| {
+                S::local_matrix(pi, pj, pk, &problem.surface_stresses[t]).ok()
+            };
+            let stepped = newton_step(
+                stiffness.matrix(),
+                problem.surfaces,
+                local_matrix,
+                &current,
+                &free_indices,
+            );
+            if let Some(stepped) = stepped {
+                current = stepped;
+                next_newton = iteration + 2;
+                continue;
+            }
+            next_newton = 2 * iteration;
         }
 
         current = solve_free_nodes(&stiffness, &current)?;
