@@ -1,0 +1,30 @@
+tests = "a body given by path to a parameter of a sub further down is re-expressed through the inverse of the `at` of each sub on the path, the innermost last, so read back it is where it was written; a sub on the path with no `at` adds nothing."
+rule = "docs/prds/geometry-on-the-core.md 5.5 (\"A body handed down (Q22)\"); Leo's ruling Q22 of 2026-12-16, esc-10611-1: a body handed down into a sub with an `at` is \"Re-expressed; stays put\", and \"a body is always expressed in the frame of the instance that reads it\"."
+provenance = "#13204, found while #13200 was built; reproduces followup:13200:5e36d73a1bb0e81d (a body given by path to a leaf written with `at` was moved by that `at`, with no report)."
+needs = ["instance", "geometry-value", "path-argument"]
+answer_basis = '''
+traced from PRD 5.5 and Q22, and the printed forms of `body-handed-down-is-re-expressed`. Each sub of `Top` is given `box(5mm, 5mm, 5mm)` for `leaf.b`, printed `box(0.005 m, 0.005 m, 0.005 m)`, written in `Top`'s frame. `Mid` writes `leaf` at the move by (10, 0, 0) mm, printed `transform([1, 0, 0, 0]q, vec(0.01 m, 0 m, 0 m))`, with inverse the move by (-10, 0, 0) mm, printed `transform([1, 0, 0, 0]q, vec(-0.01 m, 0 m, 0 m))`. `m` has no `at`, so in `leaf`'s frame the box is that inverse placed over it, unnormalised, and `Top.through_m`, which reads it back through `leaf` (Q5), is `leaf`'s `at` placed over that, so the box is where it was written. `n` is written at the move by (0, 20, 0) mm, with inverse the move by (0, -20, 0) mm, printed `transform([1, 0, 0, 0]q, vec(0 m, -0.02 m, 0 m))`. The box is first expressed in `n`'s frame, by the inverse of `n`'s `at`, then in `leaf`'s, by the inverse of `leaf`'s, so `leaf`'s inverse is outermost; `Top.through_n` places that by `leaf`'s `at`, then by `n`'s, and each inverse meets its own placement in turn. `Plain` writes `leaf` with no `at`: in `p`, written with `n`'s `at`, the box is under the inverse of `p`'s `at` alone, and in `q`, written with none, it is as given.'''
+
+[[expect]]
+path = "Top.m.leaf.b"
+description = "placed(transform([1, 0, 0, 0]q, vec(-0.01 m, 0 m, 0 m)), box(0.005 m, 0.005 m, 0.005 m))"
+
+[[expect]]
+path = "Top.through_m"
+description = "placed(transform([1, 0, 0, 0]q, vec(0.01 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(-0.01 m, 0 m, 0 m)), box(0.005 m, 0.005 m, 0.005 m)))"
+
+[[expect]]
+path = "Top.n.leaf.b"
+description = "placed(transform([1, 0, 0, 0]q, vec(-0.01 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(0 m, -0.02 m, 0 m)), box(0.005 m, 0.005 m, 0.005 m)))"
+
+[[expect]]
+path = "Top.through_n"
+description = "placed(transform([1, 0, 0, 0]q, vec(0 m, 0.02 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(0.01 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(-0.01 m, 0 m, 0 m)), placed(transform([1, 0, 0, 0]q, vec(0 m, -0.02 m, 0 m)), box(0.005 m, 0.005 m, 0.005 m)))))"
+
+[[expect]]
+path = "Top.p.leaf.b"
+description = "placed(transform([1, 0, 0, 0]q, vec(0 m, -0.02 m, 0 m)), box(0.005 m, 0.005 m, 0.005 m))"
+
+[[expect]]
+path = "Top.q.leaf.b"
+description = "box(0.005 m, 0.005 m, 0.005 m)"

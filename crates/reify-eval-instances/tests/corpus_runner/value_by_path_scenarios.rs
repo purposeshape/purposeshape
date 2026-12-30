@@ -12,6 +12,7 @@
 use reify_core::InstancePath;
 use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt};
 use reify_eval_solve::ReferenceCandidates;
+use reify_expr::transform_inverse::inverse_transform;
 use reify_ir::{GeometryDescription, Value};
 
 use crate::answer_check::listed_unknowns;
@@ -332,11 +333,9 @@ fn a_shape_and_a_structure_value_by_path_read_the_same_through_a_let() {
                  structure def Top { sub m : MidB { leaf.b = box(5mm, 5mm, 5mm) }  let v = \
                  self.m  let direct = self.m.leaf.b  let through = v.leaf.b }";
     let read = values(shape, &[], &["Top.direct", "Top.through"]);
-    let given = GeometryDescription::operation("box", vec![mm(5.0), mm(5.0), mm(5.0)])
-        .expect("`box` of three lengths is a description");
     assert_eq!(
         read,
-        [Value::Geometry(given.clone()), Value::Geometry(given)]
+        [Value::Geometry(cube(5.0)), Value::Geometry(cube(5.0))]
     );
     assert_answers(
         "structure def Tool { param r : Length = 1mm }\n\
@@ -352,33 +351,226 @@ fn a_shape_and_a_structure_value_by_path_read_the_same_through_a_let() {
     );
 }
 
-/// A shape given by path to a leaf written with `at` is placed by that `at`
-/// at the sub and through the value alike. What the leaf's parameter holds
-/// is asked for, not written here: until #13204 lands, a shape given by path
-/// is not re-expressed by the inverse of that `at`, as one given by name is
-/// (Q22, docs/prds/geometry-on-the-core.md 5.5).
+/// The moves by 10 mm in x, by 20 mm in y and by 30 mm in z.
+const T1: &str = "transform3(orient_identity(), vec3(10mm, 0mm, 0mm))";
+const T2: &str = "transform3(orient_identity(), vec3(0mm, 20mm, 0mm))";
+const T3: &str = "transform3(orient_identity(), vec3(0mm, 0mm, 30mm))";
+
+/// `written` beside a leaf that holds shapes and `MidPl`, whose leaf is
+/// written with `at`.
+fn placed(written: &str) -> String {
+    format!(
+        "structure def LeafB {{ param b : Solid = box(1mm, 1mm, 1mm)  param a : Solid = box(2mm, \
+         2mm, 2mm)  param l : List<Solid> = [] }}\n\
+         structure def MidPl {{ sub leaf : LeafB at {T1} }}\n{written}"
+    )
+}
+
+/// The box of `side` millimetres.
+fn cube(side: f64) -> GeometryDescription {
+    GeometryDescription::operation("box", vec![mm(side), mm(side), mm(side)])
+        .expect("`box` of three lengths is a description")
+}
+
+/// `shape` placed by `at`, what the placement of a sub answers.
+fn placed_by(at: &Value, shape: GeometryDescription) -> GeometryDescription {
+    GeometryDescription::placed(at.clone(), shape).expect("a sub's placement is a transform")
+}
+
+/// `shape` re-expressed below the placements `through`, outermost first
+/// (Q22): placed by the inverse of each, so the innermost's is outermost.
+fn re_expressed(through: &[Value], shape: GeometryDescription) -> GeometryDescription {
+    through.iter().fold(shape, |shape, at| {
+        let inverse = inverse_transform(at).expect("a sub's placement has an inverse");
+        placed_by(&inverse, shape)
+    })
+}
+
+/// Asserts that `parameter`, given `given` by path in `written`, answers it
+/// re-expressed below the placements asked for at each of `through`,
+/// outermost first.
+fn assert_re_expressed(
+    written: &str,
+    parameter: &str,
+    through: &[&str],
+    given: GeometryDescription,
+) {
+    let paths: Vec<&str> = through.iter().copied().chain([parameter]).collect();
+    let mut read = values(&placed(written), &[], &paths);
+    let answered = read.pop().expect("the parameter is asked for");
+    assert_eq!(
+        answered,
+        Value::Geometry(re_expressed(&read, given)),
+        "`{parameter}` in {written}"
+    );
+}
+
+/// A shape given by path to a leaf written with `at` is re-expressed by the
+/// inverse of that `at`, as one given by name is (Q22,
+/// docs/prds/geometry-on-the-core.md 5.5), so read back from the instance
+/// that wrote it, it is where it was written. The value of the sub carries
+/// it as the leaf holds it, and it is not re-expressed again there. The
+/// reproducing test for the defect `followup:13200:5e36d73a1bb0e81d`.
 #[test]
-fn a_shape_by_path_to_a_placed_leaf_is_placed_the_same_through_a_let() {
-    let written = "structure def LeafB { param b : Solid = box(1mm, 1mm, 1mm) }\n\
-                   structure def MidPl { \
-                   sub leaf : LeafB at transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }\n\
-                   structure def Top { sub m : MidPl { leaf.b = box(5mm, 5mm, 5mm) }  \
-                   let v = self.m  let direct = self.m.leaf.b  let through = v.leaf.b }";
+fn a_shape_by_path_to_a_placed_leaf_stays_put_and_reads_the_same_through_a_let() {
+    let written = placed(
+        "structure def Top { sub m : MidPl { leaf.b = box(5mm, 5mm, 5mm) }  let v = self.m  let \
+         direct = self.m.leaf.b  let through = v.leaf.b }",
+    );
     let paths = [
+        "Top.m/at[leaf]",
+        "Top.m.leaf.b",
         "Top.direct",
         "Top.through",
-        "Top.v/open/at[leaf]",
         "Top.v/open.leaf.b",
     ];
-    let [direct, through, at, Value::Geometry(leaf_b)] = &values(written, &[], &paths)[..] else {
-        panic!("one value per path, the leaf's own a shape");
+    let [at, leaf_b, direct, through, opened_leaf_b] = &values(&written, &[], &paths)[..] else {
+        panic!("one value per path");
     };
+    let in_the_leaf = re_expressed(std::slice::from_ref(at), cube(5.0));
+    assert_eq!(*leaf_b, Value::Geometry(in_the_leaf.clone()));
+    assert_eq!(*direct, Value::Geometry(placed_by(at, in_the_leaf)));
     assert_eq!(through, direct);
-    let placed = GeometryDescription::placed(at.clone(), leaf_b.clone());
-    assert_eq!(
-        *through,
-        Value::Geometry(placed.expect("a placement is a transform"))
+    assert_eq!(opened_leaf_b, leaf_b);
+}
+
+/// Each sub a path passes through that is written with `at` re-expresses
+/// the shape, the innermost last; one written with none adds nothing. A sub
+/// of a keyed collection is one written with none.
+#[test]
+fn a_shape_by_path_is_re_expressed_by_every_placement_on_its_way() {
+    let two =
+        format!("structure def Top {{ sub m : MidPl {{ leaf.b = box(5mm, 5mm, 5mm) }} at {T2} }}");
+    let three = format!(
+        "structure def Hold {{ sub m : MidPl at {T2} }}\n\
+         structure def Top {{ sub h : Hold {{ m.leaf.b = box(5mm, 5mm, 5mm) }} at {T3} }}"
     );
+    for (written, parameter, through) in [
+        (
+            two.as_str(),
+            "Top.m.leaf.b",
+            &["Top/at[m]", "Top.m/at[leaf]"][..],
+        ),
+        (
+            three.as_str(),
+            "Top.h.m.leaf.b",
+            &["Top/at[h]", "Top.h/at[m]", "Top.h.m/at[leaf]"],
+        ),
+        (
+            "structure def HoldU { sub m : MidPl }\n\
+             structure def Top { sub u : HoldU { m.leaf.b = box(5mm, 5mm, 5mm) } }",
+            "Top.u.m.leaf.b",
+            &["Top.u.m/at[leaf]"],
+        ),
+        (
+            "structure def Top { sub ks : Keyed<MidPl> { \"a\" => { leaf.b = box(5mm, 5mm, 5mm) \
+             } } }",
+            "Top.ks[\"a\"].leaf.b",
+            &["Top.ks[\"a\"]/at[leaf]"],
+        ),
+    ] {
+        assert_re_expressed(written, parameter, through, cube(5.0));
+    }
+}
+
+/// A list given by path has each of its shapes re-expressed.
+#[test]
+fn a_list_of_shapes_by_path_has_each_shape_re_expressed() {
+    let written = placed(
+        "structure def Top { sub m : MidPl { leaf.l = [box(5mm, 5mm, 5mm), box(6mm, 6mm, 6mm)] } }",
+    );
+    let read = values(&written, &[], &["Top.m/at[leaf]", "Top.m.leaf.l"]);
+    let each = [5.0, 6.0].map(|side| Value::Geometry(re_expressed(&read[..1], cube(side))));
+    assert_eq!(read[1], Value::List(each.to_vec()));
+}
+
+/// Under a braces guard the argument is re-expressed where the guard holds;
+/// where it does not, the leaf's own default, written in the leaf's own
+/// frame, is as it is. So too where the part between gives the leaf another
+/// shape by name.
+#[test]
+fn a_guarded_shape_by_path_is_re_expressed_and_the_leaf_s_own_default_is_not() {
+    for by_name in ["", "{ a = box(3mm, 3mm, 3mm) }"] {
+        for g in [true, false] {
+            let written = placed(&format!(
+                "structure def MidA {{ sub leaf : LeafB {by_name} at {T1} }}\n\
+                 structure def Top {{ param g : Bool = {g}  sub m : MidA {{ leaf.b = box(5mm, \
+                 5mm, 5mm) where self.g }} }}"
+            ));
+            let read = values(
+                &written,
+                &[],
+                &["Top.m/at[leaf]", "Top.m.leaf.b", "Top.m.leaf.a"],
+            );
+            let b = if g {
+                re_expressed(&read[..1], cube(5.0))
+            } else {
+                cube(1.0)
+            };
+            assert_eq!(read[1], Value::Geometry(b), "`g` {g}, {by_name:?}");
+            let a = if by_name.is_empty() {
+                cube(2.0)
+            } else {
+                re_expressed(&read[..1], cube(3.0))
+            };
+            assert_eq!(read[2], Value::Geometry(a), "`g` {g}, {by_name:?}");
+        }
+    }
+}
+
+/// A shape by path over one the part between gives the leaf by name: the
+/// outer one holds, re-expressed by the placements on its own way.
+#[test]
+fn a_shape_by_path_over_one_by_name_is_re_expressed_on_its_own_way() {
+    assert_re_expressed(
+        &format!(
+            "structure def MidB {{ sub leaf : LeafB {{ b = box(3mm, 3mm, 3mm) }} at {T1} }}\n\
+             structure def Top {{ sub m : MidB {{ leaf.b = box(5mm, 5mm, 5mm) }} at {T2} }}"
+        ),
+        "Top.m.leaf.b",
+        &["Top/at[m]", "Top.m/at[leaf]"],
+        cube(5.0),
+    );
+}
+
+/// The second output gives an argument whose path passes through a sub of a
+/// generic definition no type; it is re-expressed as any other shape is.
+#[test]
+fn a_shape_by_path_through_a_sub_of_a_generic_definition_is_re_expressed() {
+    assert_re_expressed(
+        &format!(
+            "trait Tr {{}}\n\
+             structure def Foo : Tr {{}}\n\
+             structure def Gen<T: Tr> {{ param k : Length = 1mm  sub leaf : LeafB at {T1} }}\n\
+             structure def Outer {{ sub g : Gen<Foo> }}\n\
+             structure def Top {{ sub o : Outer {{ g.leaf.b = box(5mm, 5mm, 5mm) }} }}"
+        ),
+        "Top.o.g.leaf.b",
+        &["Top.o.g/at[leaf]"],
+        cube(5.0),
+    );
+}
+
+/// A shape below a placement with no value is undefined, and one below a
+/// placement that fails is blocked by it, as one given by name is.
+#[test]
+fn a_shape_by_path_below_a_placement_with_no_value_has_none() {
+    let below = |mid: &str| {
+        placed(&format!(
+            "structure def MidT {{ {mid} }}\n\
+             structure def Top {{ sub m : MidT {{ leaf.b = box(5mm, 5mm, 5mm) }} }}"
+        ))
+    };
+    for (mid, answer) in [
+        (
+            "param x : Length = undef  sub leaf : LeafB at transform3(orient_identity(), \
+             vec3(self.x, 0mm, 0mm))",
+            undefined(),
+        ),
+        ("sub leaf : LeafB at auto", failed(AnswerFailure::Blocked)),
+    ] {
+        assert_answers(&below(mid), &[], &[("Top.m.leaf.b", answer)]);
+    }
 }
 
 /// `Top`, whose `g` is `g`, its sub `m` a `MidP` given `given`, `n` one given

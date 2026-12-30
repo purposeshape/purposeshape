@@ -1,0 +1,17 @@
+structure def Leaf {
+    param b : Solid = box(1mm, 1mm, 1mm)
+}
+structure def Mid {
+    sub leaf : Leaf at transform3(orient_identity(), vec3(10mm, 0mm, 0mm))
+}
+structure def Plain {
+    sub leaf : Leaf
+}
+structure def Top {
+    sub m : Mid { leaf.b = box(5mm, 5mm, 5mm) }
+    sub n : Mid { leaf.b = box(5mm, 5mm, 5mm) } at transform3(orient_identity(), vec3(0mm, 20mm, 0mm))
+    sub p : Plain { leaf.b = box(5mm, 5mm, 5mm) } at transform3(orient_identity(), vec3(0mm, 20mm, 0mm))
+    sub q : Plain { leaf.b = box(5mm, 5mm, 5mm) }
+    let through_m = self.m.leaf.b
+    let through_n = self.n.leaf.b
+}
