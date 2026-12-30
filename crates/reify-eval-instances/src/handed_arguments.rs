@@ -18,6 +18,13 @@
 //! instances handed equal lines are equal in content, and one handed a line
 //! differs from one handed none (scenario P1).
 //!
+//! What a line passed on its way is part of its content for one kind of
+//! argument alone: one that may be a shape keeps the placements of the subs
+//! it was handed down through, by which it is re-expressed
+//! ([`crate::handed_placements`], introduced by #13204). A length keeps
+//! none, so instances handed equal lengths share, wherever the subs on the
+//! way are placed.
+//!
 //! The hand-off rule ([`handed_to`]): the sub `h` of an instance `X`
 //! receives, outermost first, each line `X` was itself handed whose next hop
 //! is `h`, then the line of `X`'s declarer's path arguments whose next hop
@@ -47,6 +54,7 @@ use reify_eval_source::{Argument, PathArgument};
 
 use crate::auto_sites::AutosAt;
 use crate::content::hash_argument;
+use crate::handed_placements::{WayDown, may_be_a_shape};
 
 /// An argument a line hands down: the subs still to pass through below the
 /// instance holding the line, outermost first, and the argument, its
@@ -59,6 +67,9 @@ pub(crate) struct HandedArgument {
     /// For an argument written `auto`, a claim, its site at its writer;
     /// none for every other.
     pub(crate) site: Option<AutoSite>,
+    /// For an argument that may be a shape, its way from the braces it is
+    /// written in to the instance holding the line; none for every other.
+    pub(crate) way: Option<WayDown>,
 }
 
 impl HandedArgument {
@@ -69,6 +80,7 @@ impl HandedArgument {
             below: rest.to_vec(),
             argument: self.argument.clone(),
             site: self.site.clone(),
+            way: self.way.as_ref().map(|way| way.entering(sub)),
         })
     }
 
@@ -107,6 +119,14 @@ impl HandedLine {
         self.up
     }
 
+    /// The line, received by a sub written with `at`.
+    pub(crate) fn received_by_a_placed_sub(mut self) -> Self {
+        for argument in &mut self.arguments {
+            argument.way = argument.way.take().map(WayDown::sub_is_placed);
+        }
+        self
+    }
+
     /// The line the sub `sub` receives of this one: its arguments whose
     /// next hop is `sub`, that hop stripped, one instance further down;
     /// none where no argument passes through `sub`.
@@ -132,11 +152,13 @@ impl Hash for HandedLine {
             below,
             argument,
             site,
+            way,
         } in &self.arguments
         {
             below.hash(state);
             hash_argument(argument, state);
             site.hash(state);
+            way.hash(state);
         }
         self.up.hash(state);
     }
@@ -159,12 +181,15 @@ pub(crate) enum LineFrom {
 /// was handed, each one whose next hop is `sub`; then, of `paths`, the
 /// arguments its declarer, `writer`, wrote by path in its braces, those
 /// whose first hop is `sub`, as one line, each written `auto` sited at
-/// `anchor`, what those braces are written for.
+/// `anchor`, what those braces are written for, and each that may be a shape
+/// with its way begun at `placed`, the name of the sub those braces are
+/// written on where it is written with `at`.
 pub(crate) fn handed_to(
     sub: &PathName,
     handed: &[HandedLine],
     writer: &DefinitionName,
     anchor: Option<&AutoAnchor>,
+    placed: Option<&PathName>,
     paths: &[PathArgument],
 ) -> Vec<(HandedLine, LineFrom)> {
     let passed_on = handed
@@ -182,6 +207,7 @@ pub(crate) fn handed_to(
                     AutosAt::of_path(anchor, &path.through, &path.argument.parameter)
                         .whole_argument()
                 }),
+                way: may_be_a_shape(&path.argument).then(|| WayDown::from_braces_of(placed)),
             })
             .collect(),
         up: 0,

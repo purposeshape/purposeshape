@@ -120,7 +120,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {

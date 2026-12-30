@@ -37,10 +37,11 @@
 //! geometry member whose row is this crate's geometry member kind is
 //! evaluated as such a cell is, and declared with a cell's bindings and the
 //! kinds of its kernel children the kernel slot names
-//! ([`declarations::geometry_member`]). A sub written with `at` and given an
-//! argument for a geometry parameter carries its own name, which each of
-//! its geometry members its writer gives an argument reads its placement
-//! through, to re-express the shape it is handed ([`crate::handed_down`]).
+//! ([`declarations::geometry_member`]). One given an argument, by name or by
+//! path, is declared with the placements that argument is re-expressed by
+//! ([`crate::handed_placements`], [`crate::handed_down`]). For that, the
+//! arguments a sub written with `at` is given keep its name, and each line
+//! it receives counts its `at`.
 //! A member whose row names a kind
 //! supplied from outside this crate, a geometry member's, is declared with
 //! exactly a cell's bindings for its own unit where it has one
@@ -59,7 +60,7 @@ use reify_core::{AutoSite, DefinitionName, PathName, Type};
 use reify_eval_core::{Declaration, InputKey, KindId};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, DeclaredType, Guard, HandedPath, KeyedEntry, Member,
-    MemberKind, MemberTable, is_geometry_type,
+    MemberKind, MemberTable,
 };
 
 use crate::auto_sites::AutosAt;
@@ -70,6 +71,7 @@ use crate::declarations::{
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::{GivenArguments, HandedToSub};
 use crate::guards::GuardTest;
+use crate::handed_placements::HandedPlacement;
 use crate::kernel_slot::KernelChildren;
 use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
@@ -217,13 +219,10 @@ pub(crate) fn writes_unknown_or_objective(
 pub(crate) enum Evaluation {
     /// By the kind its row gives, instantiating, where the member is a sub,
     /// as each of `subs` says, one per declaration of its name in table
-    /// order; none where it is no sub. `placed` is the sub's name where it
-    /// is written with `at` and given an argument for a geometry parameter
-    /// ([`declarations::placed_sub`]).
+    /// order; none where it is no sub.
     Kind {
         kind: KindId,
         subs: Vec<Instantiation>,
-        placed: Option<PathName>,
     },
     /// By the collection kind.
     Collection(Box<Collection>),
@@ -235,10 +234,12 @@ pub(crate) enum Evaluation {
     /// By the cell kind, from `source`.
     Cell(CellSource),
     /// By the geometry member kind, from `source` as a cell is, its kernel
-    /// children of the kinds `kernel` names.
+    /// children of the kinds `kernel` names, and the shape an argument gives
+    /// it re-expressed by `placements`, outermost first.
     Geometry {
         source: CellSource,
         kernel: KernelChildren,
+        placements: Vec<HandedPlacement>,
     },
     /// By the unknown kind.
     Unknown,
@@ -252,7 +253,7 @@ impl Evaluation {
     /// instances, or a port.
     fn declares_a_summary(&self) -> bool {
         match self {
-            Evaluation::Kind { kind, subs, .. } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
+            Evaluation::Kind { kind, subs } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) | Evaluation::Port(_) => true,
             Evaluation::Supplied { .. }
             | Evaluation::Cell(_)
@@ -265,22 +266,18 @@ impl Evaluation {
     /// The child evaluated so, declared at `place`.
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
         match self {
-            Evaluation::Kind { kind, subs, placed } => {
-                let member = declarations::member(*kind, subs, place.at_root);
-                match placed {
-                    Some(sub) => declarations::placed_sub(member, sub),
-                    None => member,
-                }
-            }
+            Evaluation::Kind { kind, subs } => declarations::member(*kind, subs, place.at_root),
             Evaluation::Collection(collection) => {
                 declarations::collection(collection, place.at_root)
             }
             Evaluation::Port(port) => declarations::port(port, place),
             Evaluation::Supplied { kind, source } => declarations::supplied(*kind, source, place),
             Evaluation::Cell(source) => declarations::cell(source, place),
-            Evaluation::Geometry { source, kernel } => {
-                declarations::geometry_member(source, *kernel, place)
-            }
+            Evaluation::Geometry {
+                source,
+                kernel,
+                placements,
+            } => declarations::geometry_member(source, *kernel, placements, place),
             Evaluation::Unknown => declarations::unknown(place, &[]),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
@@ -435,7 +432,6 @@ fn several(
                     )
                 })
                 .collect(),
-            placed: None,
         },
         Some(_) => Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
     }
@@ -471,6 +467,11 @@ fn by_row(
             Evaluation::Cell(source) => Evaluation::Geometry {
                 source,
                 kernel: member_kinds.kernel().member_children(),
+                placements: scope
+                    .arguments
+                    .and_then(GivenArguments::written)
+                    .map(|written| written.placements_for_parameter(name))
+                    .unwrap_or_default(),
             },
             other => other,
         };
@@ -509,32 +510,16 @@ fn by_row(
     }
     Evaluation::Kind {
         kind,
-        placed: sub.as_ref().and_then(|_| placed_sub(name, deciding)),
         subs: sub.into_iter().collect(),
     }
-}
-
-/// The name of the sub `name`, declared by `member`, where it is written
-/// with `at` and given an argument for a geometry parameter: what each of
-/// its geometry members its writer gives an argument reads its placement
-/// through, to re-express the shape it is handed (PRD geometry-on-the-core
-/// 5.5, Q22). None for every other member, so a sub's declaration carries
-/// its name only where a shape handed down to it needs it.
-fn placed_sub(name: &PathName, member: &Member) -> Option<PathName> {
-    let handed_a_shape = member.arguments.iter().any(|argument| {
-        argument
-            .parameter_type
-            .as_ref()
-            .is_some_and(is_geometry_type)
-    });
-    (member.at.is_some() && handed_a_shape).then(|| name.clone())
 }
 
 /// What the declaration `member` of `name`, written where `scope` says,
 /// instantiates: its definition, with the arguments and the braces the
 /// definition whose text it is wrote, and what the instance given `scope`'s
-/// arguments hands it by path ([`GivenArguments::handed_to`]); nothing where
-/// its type gives no definition.
+/// arguments hands it by path ([`GivenArguments::handed_to`]), each marked
+/// where the sub is written with `at`; nothing where its type gives no
+/// definition.
 fn instantiation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Option<Instantiation> {
     let writer = scope.site.owner();
     match &member.declared_type {
@@ -543,7 +528,14 @@ fn instantiation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Option<
                 .arguments
                 .map(|given| given.handed_to(name))
                 .unwrap_or_default();
-            let (lines, handed) = lines.into_iter().unzip();
+            let placed = member.at.as_ref().map(|_| name);
+            let (lines, handed) = lines
+                .into_iter()
+                .map(|(line, from)| match placed {
+                    Some(_) => (line.received_by_a_placed_sub(), from),
+                    None => (line, from),
+                })
+                .unzip();
             Some(Instantiation {
                 definition: definition.clone(),
                 arguments: WrittenArguments::new(
@@ -552,6 +544,7 @@ fn instantiation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Option<
                     member.arguments.clone(),
                     member.path_arguments.clone(),
                 )
+                .placed(placed)
                 .handed(lines)
                 .handed_values(values),
                 braces: written_braces(writer, member.braces.as_ref()),

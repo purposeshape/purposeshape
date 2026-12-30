@@ -54,6 +54,19 @@ pub(crate) fn placed(at: &Value, value: &Value) -> Result<Value, Unbuilt> {
     }
 }
 
+/// Whether `value` is a shape or a selector, or a list, set, keyed value or
+/// option that holds one at any depth: what a placement bears on.
+pub(crate) fn holds_geometry(value: &Value) -> bool {
+    match value {
+        Value::Geometry(_) | Value::Selector(_) => true,
+        Value::List(elements) => elements.iter().any(holds_geometry),
+        Value::Set(elements) => elements.iter().any(holds_geometry),
+        Value::Map(entries) => entries.values().any(holds_geometry),
+        Value::Option(Some(inner)) => holds_geometry(inner),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};

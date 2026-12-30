@@ -45,6 +45,7 @@ mod guards;
 mod handed_arguments;
 mod handed_cells;
 mod handed_down;
+mod handed_placements;
 mod host;
 mod instance;
 mod kernel_slot;

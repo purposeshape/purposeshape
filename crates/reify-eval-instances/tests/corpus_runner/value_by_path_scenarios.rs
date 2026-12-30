@@ -551,6 +551,50 @@ fn a_shape_by_path_through_a_sub_of_a_generic_definition_is_re_expressed() {
     );
 }
 
+/// A claimed shape is decided where the claim is written, so the leaf holds
+/// it re-expressed as it would a shape written there, under a guard or not,
+/// as it does one claimed by name.
+#[test]
+fn a_claimed_shape_is_re_expressed_as_a_written_one_is() {
+    let by_name = format!("sub leaf : LeafB {{ b = auto }} at {T1}");
+    let by_path = |guard: &str| format!("sub m : MidPl {{ leaf.b = auto {guard} }} at {T2}");
+    for (sub, unknown, parameter, through) in [
+        (
+            by_name,
+            "Top/auto[leaf.b]",
+            "Top.leaf.b",
+            &["Top/at[leaf]"][..],
+        ),
+        (
+            by_path(""),
+            "Top/auto[m.leaf.b]",
+            "Top.m.leaf.b",
+            &["Top/at[m]", "Top.m/at[leaf]"],
+        ),
+        (
+            by_path("where self.g"),
+            "Top/auto[m.leaf.b]",
+            "Top.m.leaf.b",
+            &["Top/at[m]", "Top.m/at[leaf]"],
+        ),
+    ] {
+        let written = placed(&format!(
+            "structure def Top {{ param g : Bool = true  {sub} }}"
+        ));
+        let ats = values(&written, &[], through);
+        assert_in_both_orders(
+            &format!("{PARTS}{written}\n"),
+            "Top",
+            &solve_kinds(),
+            Some(&candidates(&[(unknown, &[Value::Geometry(cube(5.0))])])),
+            &[(
+                parameter,
+                HostAnswer::Value(Value::Geometry(re_expressed(&ats, cube(5.0)))),
+            )],
+        );
+    }
+}
+
 /// A shape below a placement with no value is undefined, and one below a
 /// placement that fails is blocked by it, as one given by name is.
 #[test]

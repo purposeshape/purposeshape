@@ -22,6 +22,13 @@
 //! writer, so nothing of where the value was read enters the content of what
 //! it opens to. It is written further out than every line, under no guard.
 //!
+//! For what may be a shape they also say which placements it is re-expressed
+//! by ([`crate::handed_placements`], introduced by #13204): one the declarer
+//! wrote by the `at` of the sub itself, whose name they keep where it is
+//! written with one and given what may be a shape; a line's by those on its
+//! way; and a value from an opened instance by none, since it is carried in
+//! the frame of the leaf it is for.
+//!
 //! One rule says which argument holds for a target, a parameter written by
 //! name or by path ([`reify_eval_source::holding`]): the cell reads by it,
 //! and the enumeration of the unknowns arguments write lists only an `auto`
@@ -45,6 +52,7 @@ use reify_eval_source::{
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
 use crate::handed_arguments::{self, HandedLine, LineFrom};
+use crate::handed_placements::{HandedPlacement, WayDown, may_be_a_shape};
 use crate::made_arguments::{MadeArgument, ValuesByPath};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +70,9 @@ pub(crate) struct WrittenArguments {
     /// The values handed down to the instance from one opened from a
     /// structure value above it.
     values: ValuesByPath,
+    /// The sub's own name, kept only where it is written with `at` and the
+    /// declarer gives it what may be a shape.
+    placed: Option<PathName>,
 }
 
 /// What a declarer wrote arguments for, as the anchor of the unknowns they
@@ -170,11 +181,12 @@ enum Writing<'a> {
     /// A value handed down from an opened instance above.
     Value(&'a MadeArgument),
     /// An argument handed down on the line at its index, with its claim's
-    /// site where it is written `auto`.
+    /// site where it is written `auto` and its way where it may be a shape.
     Line {
         line: usize,
         argument: &'a Argument,
         site: Option<&'a AutoSite>,
+        way: Option<&'a WayDown>,
     },
     /// An argument written by the declarer.
     Own(&'a Argument),
@@ -211,6 +223,19 @@ impl WrittenArguments {
             paths,
             handed: Vec::new(),
             values: ValuesByPath::default(),
+            placed: None,
+        }
+    }
+
+    /// These arguments, of the sub `sub` where it is written with `at`: kept
+    /// where any of them, by name or by path, may be a shape, which is then
+    /// re-expressed by that placement.
+    pub(crate) fn placed(self, sub: Option<&PathName>) -> Self {
+        let by_path = self.paths.iter().map(|path| &path.argument);
+        let gives_a_shape = self.arguments.iter().chain(by_path).any(may_be_a_shape);
+        Self {
+            placed: sub.filter(|_| gives_a_shape).cloned(),
+            ..self
         }
     }
 
@@ -242,6 +267,7 @@ impl WrittenArguments {
             &self.handed,
             &self.writer,
             self.written_for.as_ref().map(WrittenFor::anchor),
+            self.placed.as_ref(),
             &self.paths,
         )
     }
@@ -330,6 +356,16 @@ impl WrittenArguments {
         writings
     }
 
+    /// Each writer of `path` below the instance, outermost first: those
+    /// handed down ([`WrittenArguments::handed_writings`]), then the
+    /// declarer's own by path.
+    fn writings_by(&self, path: &HandedPath) -> Vec<Writing<'_>> {
+        let mut writings = self.handed_writings(path.through(), path.parameter());
+        let own = own_by_path(&self.paths, path.through(), path.parameter());
+        writings.extend(own.into_iter().map(Writing::Own));
+        writings
+    }
+
     /// Each writer handed down for `parameter` below the instance's subs
     /// `below`, its own where that is empty: the value from an opened
     /// instance above, then each line's arguments, in line order and then
@@ -345,6 +381,7 @@ impl WrittenArguments {
                     line,
                     argument: &argument.argument,
                     site: argument.site.as_ref(),
+                    way: argument.way.as_ref(),
                 })
         });
         value.map(Writing::Value).into_iter().chain(lines).collect()
@@ -384,10 +421,36 @@ impl WrittenArguments {
     /// answers among those of a parameter of the instance itself; none where
     /// nothing is handed by `path`.
     pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
-        let mut writings = self.handed_writings(path.through(), path.parameter());
-        let own = own_by_path(&self.paths, path.through(), path.parameter());
-        writings.extend(own.into_iter().map(Writing::Own));
-        self.chosen(writings)
+        self.chosen(self.writings_by(path))
+    }
+
+    /// The placements what was written for `parameter`
+    /// ([`WrittenArguments::for_parameter`]) is re-expressed by, outermost
+    /// first; none for what is no shape, or is not given.
+    pub(crate) fn placements_for_parameter(&self, parameter: &PathName) -> Vec<HandedPlacement> {
+        self.placements_of(self.writings(parameter).first())
+    }
+
+    /// The placements what is handed by `path`
+    /// ([`WrittenArguments::for_handed`]) is re-expressed by down to the
+    /// instance given these, outermost first. The `at` of the sub it is
+    /// handed on to is not among them.
+    pub(crate) fn placements_for_handed(&self, path: &HandedPath) -> Vec<HandedPlacement> {
+        self.placements_of(self.writings_by(path).first())
+    }
+
+    /// The placements what `writing`, the outermost writer of its target,
+    /// writes is re-expressed by: the one [`WrittenArguments::chosen`]
+    /// answers from.
+    fn placements_of(&self, writing: Option<&Writing<'_>>) -> Vec<HandedPlacement> {
+        let way = match writing {
+            Some(Writing::Line { way, .. }) => way.cloned(),
+            Some(Writing::Own(argument)) if may_be_a_shape(argument) => {
+                Some(WayDown::from_braces_of(self.placed.as_ref()))
+            }
+            Some(Writing::Own(_) | Writing::Value(_)) | None => None,
+        };
+        way.map_or_else(Vec::new, |way| way.placements().to_vec())
     }
 
     /// What `written`, the writers of one target outermost first, give it
@@ -403,6 +466,7 @@ impl WrittenArguments {
                 line,
                 argument,
                 site,
+                way: _,
             } => (Some((line, site)), argument),
             Writing::Own(argument) => (None, argument),
         };
@@ -555,6 +619,7 @@ impl Hash for WrittenArguments {
         hash_path_arguments(&self.paths, state);
         self.handed.hash(state);
         self.values.hash(state);
+        self.placed.hash(state);
     }
 }
 
