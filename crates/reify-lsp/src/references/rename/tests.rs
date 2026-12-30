@@ -1,9 +1,11 @@
 use super::*;
 use crate::convert::offset_to_position;
-use crate::references::derived_fixture::parse_derived_fixture;
+use crate::references::derived_fixture::{derivation_of, parse_derived_fixture};
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{find_sub, occurrences, span_of};
+use reify_ast::SubForm;
 use reify_core::{DiagnosticCode, ModulePath};
+use reify_test_support::specialization_fixtures::keyed_entries;
 use tower_lsp::lsp_types::Range;
 
 /// Assert that all four rename/reference producers (`prepare_rename`,
@@ -646,11 +648,6 @@ fn member_access_field_segment_refusal_descends_into_port_body() {
     // `MemberDecl::child_scopes` yields for a port to the cursor's expression walk.
     // A regression that dropped port bodies while keeping guarded branches
     // would pass the existing nested-scope test but fail here.
-    //
-    // Note: Sub specialization bodies (`body: Some(...)` on `SubDecl`) are not
-    // producible by the current parser (grammar update pending), so the port
-    // body is the closest parser-reachable sibling to cover the child-scope
-    // descent.
     let source = "\
 structure S {
     param diameter: Length = 5mm
@@ -759,7 +756,7 @@ fn member_access_field_segment_refuses_in_indexed_sub_domain() {
     // cursor on that `.count` segment must refuse (None) on all four
     // producers — the identical wrong-rename vector as
     // `member_access_field_segment_refuses_when_colliding_with_local`, just
-    // reached through `SubDecl::index_domain` instead of a plain `let` value.
+    // reached through `IndexClause::domain` instead of a plain `let` value.
     let source = "\
 structure S {
     param count: Int = 4
@@ -775,8 +772,11 @@ structure S {
     // guard clause must reach instead, so this test doesn't break for an
     // unrelated reason once #5482 elaboration lands.
     assert!(
-        find_sub(&parsed, "xs").index_domain.is_some(),
-        "fixture must actually lower an index_domain for the guard to refuse against"
+        matches!(
+            &find_sub(&parsed, "xs").form,
+            SubForm::Instantiation { index: Some(_), .. }
+        ),
+        "fixture must actually lower an index domain for the guard to refuse against"
     );
 
     // d[0] = `param count` decl, d[1] = `.count` segment in `cfg.count`,
@@ -816,7 +816,7 @@ fn member_access_field_segment_refuses_in_inline_relate_block() {
     // segment inside the inline `sub … at … where { }` relate block's
     // relation expression `concentric(bolt.axis, 1)` (task δ 4384). Same
     // wrong-rename vector as the indexed-sub domain case above (step-3),
-    // reached through `SubDecl::relate_relations` instead of `index_domain`.
+    // reached through `SubDecl::relate_relations` instead of `IndexClause::domain`.
     let source = "\
 structure S {
     param axis: Int = 4
@@ -871,7 +871,7 @@ fn member_access_field_segment_refuses_in_keyed_param_override() {
     // Same wrong-rename vector as the indexed-sub-domain / inline-relate-
     // block cases above, reached through
     // `KeyedSubMemberEntry.param_overrides` instead of
-    // `SubDecl::index_domain` / `relate_relations`.
+    // `IndexClause::domain` / `SubDecl::relate_relations`.
     let source = "\
 structure S {
     param area: Length = 4mm
@@ -887,14 +887,10 @@ structure S {
         "keyed-override fixture must parse clean: {:?}",
         parsed.errors
     );
-    let sub = find_sub(&parsed, "b");
+    let entries = keyed_entries(find_sub(&parsed, "b"));
+    assert_eq!(entries.len(), 1, "fixture must lower one keyed entry");
     assert_eq!(
-        sub.keyed_members.len(),
-        1,
-        "fixture must lower one keyed entry"
-    );
-    assert_eq!(
-        sub.keyed_members[0].param_overrides.len(),
+        entries[0].param_overrides.len(),
         1,
         "fixture must actually lower a param_overrides entry for the guard to refuse against"
     );
@@ -976,7 +972,7 @@ structure S {
     }
 }";
     let parsed = parse_derived_fixture(source, "unit_b");
-    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    let derivation = derivation_of(&parsed, "unit_b");
     assert_eq!(
         derivation.param_overrides.len(),
         1,

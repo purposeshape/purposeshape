@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_ast::{
-    Declaration, Expr, ExprKind, FieldSource, FnDef, MatchPattern, MemberDecl, ParsedModule,
-    SubDecl, walk_all_member_bodies,
+    ColonBody, Declaration, Expr, ExprKind, FieldSource, FnDef, MatchPattern, MemberDecl,
+    ParsedModule, SubDecl, SubForm, SubParamOverride, walk_all_member_bodies,
 };
 use reify_core::SourceSpan;
 
@@ -167,24 +167,35 @@ impl Finder<'_> {
         if guarded {
             self.meet(MeaningTest::SubUnderGuard, sub.span);
         }
-        let overrides = sub
-            .spec_param_overrides
-            .iter()
-            .chain(sub.keyed_members.iter().flat_map(|e| &e.param_overrides));
-        let guards = overrides.clone().filter_map(|o| o.guard.as_ref());
+        let SubForm::Colon {
+            structure_name,
+            body: Some(body),
+            ..
+        } = &sub.form
+        else {
+            return;
+        };
+        let (overrides, holds_members): (Vec<&SubParamOverride>, bool) = match body {
+            ColonBody::Members { members, overrides } => {
+                (overrides.iter().collect(), !members.is_empty())
+            }
+            ColonBody::Keyed(entries) => (
+                entries.iter().flat_map(|e| &e.param_overrides).collect(),
+                entries.iter().any(|e| !e.overrides.is_empty()),
+            ),
+        };
+        let guards = overrides.iter().filter_map(|o| o.guard.as_ref());
         for guard in guards.clone() {
             self.expr(&guard.condition);
         }
-        let holds_members = sub.body.as_ref().is_some_and(|body| !body.is_empty())
-            || sub.keyed_members.iter().any(|e| !e.overrides.is_empty());
         if holds_members || guards.count() > 0 {
             self.meet(MeaningTest::BracesHoldMoreThanAssignments, sub.span);
         }
-        let assignments: Vec<&Expr> = overrides.map(|o| &o.value).collect();
+        let assignments: Vec<&Expr> = overrides.iter().map(|o| &o.value).collect();
         if assignments.is_empty() {
             return;
         }
-        let Some(declared) = (self.declared_names)(&sub.structure_name) else {
+        let Some(declared) = (self.declared_names)(structure_name) else {
             return;
         };
         for value in assignments {

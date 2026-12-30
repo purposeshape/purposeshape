@@ -15,17 +15,17 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_ast::{
-    Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConstraintDecl, ConstraintDef,
-    ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
-    FieldDef, FieldSource, FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl,
-    ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl, ImportDecl, JointDef,
-    JointDofField, KeyedSubMemberEntry, LambdaParam, LetDecl, MatchArm, MatchArmDeclArmDecl,
-    MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl, MetaBlockDecl, MinimizeDecl,
-    ModuleDecl, OccurrenceDef, ParamDecl, ParsedModule, PortDecl, PortRef, PurposeApplicationDecl,
-    PurposeDef, PurposeParam, RelateDecl, SketchDecl, StringPart, StructureDef, SubDecl,
-    SubDerivation, SubDerivationKind, SubDisposition, SubParamOverride, TraitBoundRef, TraitDecl,
-    TypeAliasDecl, TypeExpr, TypeExprKind, TypeParamDecl, UnitDecl, UnitExpr, VariantPayload,
-    WhereClause,
+    Annotation, AssociatedTypeDecl, ChainDecl, ColonBody, ConnectDecl, ConstraintDecl,
+    ConstraintDef, ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr,
+    ExprKind, FieldDef, FieldSource, FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl,
+    ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl, ImportDecl, IndexClause,
+    JointDef, JointDofField, KeyedSubMemberEntry, LambdaParam, LetDecl, MatchArm,
+    MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl,
+    MetaBlockDecl, MinimizeDecl, ModuleDecl, OccurrenceDef, ParamDecl, ParsedModule, PortDecl,
+    PortRef, PurposeApplicationDecl, PurposeDef, PurposeParam, RelateDecl, SketchDecl, StringPart,
+    StructureDef, SubDecl, SubDerivation, SubDerivationKind, SubDisposition, SubForm,
+    SubParamOverride, TraitBoundRef, TraitDecl, TypeAliasDecl, TypeExpr, TypeExprKind,
+    TypeParamDecl, UnitDecl, UnitExpr, VariantPayload, WhereClause,
 };
 use reify_core::SourceSpan;
 
@@ -721,62 +721,85 @@ impl Collector {
     fn sub(&mut self, sub: &SubDecl) {
         let SubDecl {
             name,
-            structure_name,
-            type_args,
-            args,
-            is_collection: _,
+            form,
             where_clause,
-            body,
-            spec_param_overrides,
-            keyed_members,
             is_aux: _,
             is_priv: _,
             pose_expr,
-            index_binder,
-            index_domain,
             relate_relations,
-            derivation,
             span: _,
             content_hash: _,
         } = sub;
         self.bind_value(name);
-        // Empty on a derived sub, whose prototype is a sibling sub instead.
-        if !structure_name.is_empty() {
-            self.use_name(structure_name, NameRole::Callee);
-        }
-        for type_arg in type_args {
-            self.type_expr(type_arg);
-        }
-        for (_, arg) in args {
-            self.visit_expr(arg);
-        }
-        for param_override in spec_param_overrides {
-            self.param_override(param_override);
-        }
+        self.sub_form(form);
         self.where_clause(where_clause.as_ref());
-        if let Some(body) = body {
-            self.members(body);
-        }
-        for entry in keyed_members {
-            let KeyedSubMemberEntry {
-                key: _,
-                overrides,
-                param_overrides,
-                span: _,
-            } = entry;
-            self.members(overrides);
-            for param_override in param_overrides {
-                self.param_override(param_override);
-            }
-        }
-        if let Some(binder) = index_binder {
-            self.bind_value(&binder.name);
-        }
-        for expr in pose_expr.iter().chain(index_domain).chain(relate_relations) {
+        for expr in pose_expr.iter().chain(relate_relations) {
             self.visit_expr(expr);
         }
-        if let Some(derivation) = derivation {
-            self.sub_derivation(derivation);
+    }
+
+    fn sub_form(&mut self, form: &SubForm) {
+        match form {
+            SubForm::Instantiation {
+                structure_name,
+                type_args,
+                args,
+                index,
+            } => {
+                self.use_name(structure_name, NameRole::Callee);
+                for type_arg in type_args {
+                    self.type_expr(type_arg);
+                }
+                for (_, arg) in args {
+                    self.visit_expr(arg);
+                }
+                if let Some(IndexClause { binder, domain }) = index {
+                    self.bind_value(&binder.name);
+                    self.visit_expr(domain);
+                }
+            }
+            SubForm::Collection { structure_name } => {
+                self.use_name(structure_name, NameRole::Callee);
+            }
+            SubForm::Colon {
+                structure_name,
+                type_args,
+                body,
+            } => {
+                self.use_name(structure_name, NameRole::Callee);
+                for type_arg in type_args {
+                    self.type_expr(type_arg);
+                }
+                if let Some(body) = body {
+                    self.colon_body(body);
+                }
+            }
+            SubForm::Derived(derivation) => self.sub_derivation(derivation),
+        }
+    }
+
+    fn colon_body(&mut self, body: &ColonBody) {
+        match body {
+            ColonBody::Members { members, overrides } => {
+                for param_override in overrides {
+                    self.param_override(param_override);
+                }
+                self.members(members);
+            }
+            ColonBody::Keyed(entries) => {
+                for KeyedSubMemberEntry {
+                    key: _,
+                    overrides,
+                    param_overrides,
+                    span: _,
+                } in entries
+                {
+                    self.members(overrides);
+                    for param_override in param_overrides {
+                        self.param_override(param_override);
+                    }
+                }
+            }
         }
     }
 

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use reify_ast::{Declaration, Expr, ExprKind, FnDef, MemberDecl, StringPart};
+use reify_ast::{ColonBody, Declaration, Expr, ExprKind, FnDef, MemberDecl, StringPart, SubForm};
 use reify_core::{ModulePath, PathName, SourceSpan};
 use reify_eval_source::{Definition, Member, MemberOrigin, UnitId};
 
@@ -177,8 +177,14 @@ fn member_units<'w>(decl: &'w MemberDecl, member: &Member) -> Vec<(UnitId, &'w E
 /// The members a sub's braces hold besides its assignments; `None` for a
 /// sub with no braces and every other form.
 pub fn braces_members(decl: &MemberDecl) -> Option<&[MemberDecl]> {
-    match decl {
-        MemberDecl::Sub(sub) => sub.body.as_deref(),
+    let MemberDecl::Sub(sub) = decl else {
+        return None;
+    };
+    match &sub.form {
+        SubForm::Colon {
+            body: Some(ColonBody::Members { members, .. }),
+            ..
+        } => Some(members),
         _ => None,
     }
 }
@@ -233,19 +239,23 @@ pub fn own_expression(decl: &MemberDecl) -> Option<&Expr> {
 }
 
 /// The arguments the member `decl` writes, in source order, each its value
-/// and its guard's condition: a sub's call-form arguments then its braces
+/// and its guard's condition: a sub's call-form arguments or its braces
 /// assignments, or an applied constraint definition's arguments.
 fn argument_expressions(decl: &MemberDecl) -> Vec<(&Expr, Option<&Expr>)> {
     match decl {
-        MemberDecl::Sub(sub) => sub
-            .args
-            .iter()
-            .map(|(_, value)| (value, None))
-            .chain(
-                sub.guarded_spec_param_overrides()
-                    .map(|(_, value, guard)| (value, guard.map(|clause| &clause.condition))),
-            )
-            .collect(),
+        MemberDecl::Sub(sub) => match &sub.form {
+            SubForm::Instantiation { args, .. } => {
+                args.iter().map(|(_, value)| (value, None)).collect()
+            }
+            SubForm::Colon {
+                body: Some(ColonBody::Members { overrides, .. }),
+                ..
+            } => overrides
+                .iter()
+                .map(|o| (&o.value, o.guard.as_ref().map(|clause| &clause.condition)))
+                .collect(),
+            _ => Vec::new(),
+        },
         MemberDecl::ConstraintInst(applied) => applied
             .args
             .iter()

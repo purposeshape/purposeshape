@@ -234,7 +234,7 @@ pub(crate) fn span_of(start: usize, text: &str) -> SourceSpan {
 
 /// Locate the `MemberDecl::Sub` named `sub_name` among the parsed
 /// module's top-level structure members. Used to assert directly on an
-/// AST field (e.g. `index_domain.is_some()`) instead of on an interim
+/// AST field (e.g. that its form holds an `index`) instead of on an interim
 /// parser diagnostic's wording, which is not the behavior under test and
 /// would break for an unrelated reason once that diagnostic is retired.
 pub(crate) fn find_sub<'a>(parsed: &'a ParsedModule, sub_name: &str) -> &'a SubDecl {

@@ -12,7 +12,6 @@ use crate::group::held_branches;
 use crate::inherited_members::{InheritedMember, inherited_members};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget};
 use crate::specialisation::Substitution;
-use crate::table_collections::element_written;
 
 /// A type argument of a sub whose target is generic that gives no
 /// definition: the sub instantiates nothing.
@@ -149,14 +148,15 @@ impl<'m> ResolvedSubs<'m> {
             resolved.record_argument(argument, modules);
         }
         for (sub, module) in subs {
-            let Some(target) = module.sub_target(element_written(sub)) else {
+            let element = sub.form.element_structure_name();
+            let Some(target) = element.and_then(|element| module.sub_target(element)) else {
                 continue;
             };
             let resolution = if target.template.type_params.is_empty() {
                 Resolution::Target(target)
             } else {
                 let written = Written {
-                    arguments: written_arguments(sub),
+                    arguments: sub.form.element_type_args(),
                     span: sub.span,
                     owner,
                     substitution,
@@ -273,19 +273,6 @@ fn subs_written(decl: &MemberDecl) -> Box<dyn Iterator<Item = &SubDecl> + '_> {
                 .flatten()
                 .flat_map(subs_written),
         ),
-    }
-}
-
-/// The type arguments written for `sub`'s target. A keyed sub's target is its
-/// element, so they are the element's own; a list sub's element is written
-/// as its target, so it has none.
-fn written_arguments(sub: &SubDecl) -> &[TypeExpr] {
-    if sub.keyed_members.is_empty() {
-        return &sub.type_args;
-    }
-    match sub.type_args.first().map(|element| &element.kind) {
-        Some(TypeExprKind::Named { type_args, .. }) => type_args,
-        _ => &[],
     }
 }
 

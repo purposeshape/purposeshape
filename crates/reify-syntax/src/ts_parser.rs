@@ -1097,7 +1097,7 @@ impl<'a> Lowering<'a> {
     ///
     /// **Encoding contract for the resolution phase (task ν).** A qualified
     /// reference rides DOT-JOINED in the existing `String` name slots —
-    /// `TypeExprKind::Named { name }`, `SubDecl::structure_name`,
+    /// `TypeExprKind::Named { name }`, `SubForm`'s `structure_name`,
     /// `ExprKind::FunctionCall { name }` — with no new AST variant, because `.`
     /// is not a legal identifier character and `name.contains('.')` is therefore
     /// an unambiguous discriminator for ν's rewrite. Rationale and alternatives:
@@ -2996,8 +2996,9 @@ impl<'a> Lowering<'a> {
             .namespaced_name_text(struct_node)
             .unwrap_or_else(|| self.node_text(struct_node).to_string());
 
-        // Detect collection form: `sub name : List<StructName>` by looking for
-        // the anonymous `'List'` keyword token among the DIRECT children. An
+        // Which arm this is: an anonymous `'List'` keyword token among the
+        // DIRECT children is the collection's, `sub name : List<StructName>`,
+        // and a `'='` the instantiation's; the colon arm has neither. An
         // anonymous token's `kind()` IS its literal text, so `kind() == "List"`
         // matches exactly the collection arm's keyword and nothing else.
         //
@@ -3009,122 +3010,35 @@ impl<'a> Lowering<'a> {
         // (`sub xs[List in 0..4] = Foo(a: 1)`) or a domain that is the bare
         // identifier `List` (`sub xs[i in List] = Foo(a: 1)`). Any of those
         // silently flipped an *instantiation* into the collection form, which
-        // discards `type_args` and skips the `named_argument_list` loop below.
-        // The fallback was never load-bearing: the keyword token is always a
-        // direct child with kind `"List"`, pinned by
+        // holds neither its type arguments nor its named arguments. The fallback
+        // was never load-bearing: the keyword token is always a direct child
+        // with kind `"List"`, pinned by
         // `sub_decl_specialization_body_parser_tests::sub_decl_cst_shape_for_list_collection`
         // and by the `List`-named binder/domain cases in
         // `indexed_sub_instantiation_parser_tests`.
-        let mut is_collection = false;
-        {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                if child.kind() == "List" {
-                    is_collection = true;
-                    break;
-                }
-            }
-        }
-
-        // Extract optional type arguments: Box<Bolt> (only for non-collection form)
-        let type_args = if is_collection {
-            Vec::new()
-        } else {
-            self.lower_type_args_from_node(node)
+        let mut cursor = node.walk();
+        let arm = node
+            .children(&mut cursor)
+            .map(|child| child.kind())
+            .find(|kind| matches!(*kind, "List" | "="));
+        let form = match arm {
+            Some("List") => SubForm::Collection { structure_name },
+            Some(_) => SubForm::Instantiation {
+                structure_name,
+                type_args: self.lower_type_args_from_node(node),
+                args: self.lower_sub_args(node),
+                index: self.lower_sub_index(node, &name),
+            },
+            None => SubForm::Colon {
+                structure_name,
+                type_args: self.lower_type_args_from_node(node),
+                body: node
+                    .child_by_field_name("body")
+                    .map(|body_node| self.lower_colon_body(body_node)),
+            },
         };
-
-        let mut args = Vec::new();
-        if !is_collection {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                if child.kind() == "named_argument_list" {
-                    let mut arg_cursor = child.walk();
-                    for arg_child in child.children(&mut arg_cursor) {
-                        if arg_child.kind() == "named_argument"
-                            && let Some(pair) = self.lower_named_arg(arg_child)
-                        {
-                            args.push(pair);
-                        }
-                    }
-                }
-            }
-        }
 
         let where_clause = self.lower_where_clause(node);
-
-        // Lower the optional body field: either `specialization_body` or
-        // `keyed_member_block` (task 3929, PRD §2.2).
-        //
-        // γ = task 3806: a specialization_body's param_assignment children are
-        // collected into `spec_param_overrides` (PRD §4.2) so an overridden
-        // auto-binding resolves identically to a param-default auto. Populated in
-        // the specialization_body arm of the match below.
-        let mut spec_param_overrides: Vec<SubParamOverride> = Vec::new();
-        // The two body kinds are mutually exclusive by construction:
-        //   specialization_body → body: Some(_), keyed_members: empty
-        //   keyed_member_block  → body: None,    keyed_members: non-empty
-        //   no body field       → body: None,    keyed_members: empty
-        let (body, keyed_members) = match node.child_by_field_name("body") {
-            None => (None, Vec::new()),
-            Some(body_node) if body_node.kind() == "keyed_member_block" => {
-                // Keyed block: `{ "k1" => { overrides }  "k2" => { overrides } }`
-                // Iterate the named keyed_member_entry children; anonymous `{`/`}`
-                // tokens are skipped by `named_children`.
-                let mut entries = Vec::new();
-                let mut cursor = body_node.walk();
-                for entry in body_node.named_children(&mut cursor) {
-                    if entry.kind() != "keyed_member_entry" {
-                        continue;
-                    }
-                    let key_node = match entry.child_by_field_name("key") {
-                        Some(n) => n,
-                        // Missing `key` or `overrides` field can only occur on
-                        // ERROR CST nodes (the grammar makes both fields mandatory).
-                        // The ERROR node itself surfaces a diagnostic to the user;
-                        // silently skipping the entry here keeps downstream consumers
-                        // from seeing a half-populated keyed_members Vec.
-                        None => continue,
-                    };
-                    let overrides_node = match entry.child_by_field_name("overrides") {
-                        Some(n) => n,
-                        None => continue, // same rationale as the `key` arm above
-                    };
-                    // The key is a string_literal, decoded at the boundary exactly as a
-                    // `vs["k"]` index expression is through `lower_expr`.
-                    let key = self.string_literal_value(key_node);
-                    // The override body is a specialization_body too: its members
-                    // become `overrides`, and its `param = value` assignments this
-                    // entry's `param_overrides` (task 3931 γ), exactly as on the
-                    // specialization_body arm below.
-                    let MemberList {
-                        members: overrides,
-                        caller_owned: assignments,
-                        ..
-                    } = self.lower_container_members(overrides_node, &SPECIALIZATION_BODY);
-                    let param_overrides = self.lower_param_assignments(&assignments);
-                    let span = self.span(entry);
-                    entries.push(KeyedSubMemberEntry {
-                        key,
-                        overrides,
-                        param_overrides,
-                        span,
-                    });
-                }
-                (None, entries)
-            }
-            Some(body_node) => {
-                // specialization_body: `{ repeat(param_assignment | _member) }`. Each
-                // param_assignment becomes one SubParamOverride (name, value, guard) of
-                // `spec_param_overrides` (PRD §4.2), auto or not.
-                let MemberList {
-                    members,
-                    caller_owned: assignments,
-                    ..
-                } = self.lower_container_members(body_node, &SPECIALIZATION_BODY);
-                spec_param_overrides = self.lower_param_assignments(&assignments);
-                (Some(members), Vec::new())
-            }
-        };
 
         // Detect 'aux' modifier (PRD §2.2, task 3899 step-6).
         let is_aux = self.has_aux_keyword(node);
@@ -3150,130 +3064,183 @@ impl<'a> Lowering<'a> {
             .map(|n| self.lower_relation_members(n))
             .unwrap_or_default();
 
-        // Lower the optional indexer clause `[<binder> in <domain>]` from the
-        // instantiation arm (indexed-sub-instantiation.md §3.1, task α). The
-        // grammar exposes the two halves as the named fields "binder" and
-        // "domain"; both are absent on the other arms, so both lower to None
-        // there. The binder keeps its own narrow span (an unused-binder
-        // diagnostic must underline the binder alone).
-        //
-        // The two halves are lowered JOINTLY, not independently, so the
-        // both-`Some`-or-both-`None` pairing invariant documented on
-        // `SubDecl::index_binder` is enforced by this code rather than merely
-        // asserted: the grammar admits the clause as one indivisible
-        // `optional(seq(…))`, but `lower_expr` can still return `None` (an
-        // unhandled node kind, or a nested lowering failure), which an
-        // independent `.and_then(…)` would turn into a half-populated
-        // `Some(binder)` / `None(domain)` pair. β types the domain and may
-        // reasonably `expect(...)` the pair; a half-populated `SubDecl` would be
-        // a latent panic there. So a failed domain lowering drops BOTH halves
-        // and emits a diagnostic instead of silently degrading to a plain sub.
-        //
-        // Domain lowering uses plain `lower_expr`, NOT `lower_binding_value`:
-        // unlike `at <pose>`, the domain is not an `auto` binding site. α stores
-        // it syntactically only — checking it is a `Range<Int>` is task β's.
-        let (index_binder, index_domain) = match (
-            node.child_by_field_name("binder"),
-            node.child_by_field_name("domain"),
-        ) {
-            (Some(binder_node), Some(domain_node)) => match self.lower_expr(domain_node) {
-                Some(domain) => {
-                    // TODO(#5482): delete this interim rejection when β wires
-                    // the count cell.
-                    //
-                    // The pair is still POPULATED above and below — the AST
-                    // contract is what β builds on, so this diagnostic is a
-                    // guard, not a lowering failure. Without it α would leave a
-                    // silent-miscompile window open: the clause lowers, nothing
-                    // reads it, and the declaration elaborates to exactly ONE
-                    // instance with the binder resolving against nothing.
-                    //
-                    // Reported as an ERROR rather than a warning because the
-                    // parse layer has no warning channel at all (`ParseError`
-                    // carries no severity), and error matches the pre-α baseline
-                    // where this very source was a hard parse error. Emitting a
-                    // lowering-pass semantic rejection over this channel is the
-                    // established shape in this file — cf. `unknown port
-                    // direction` and `unsupported forall body kind`.
-                    //
-                    // Spanned binder-start..domain-end: the two named fields
-                    // are the stable, field-derived way to reach the clause
-                    // interior. `self.span(node)` would underline the whole
-                    // sub, and the `[`/`]` tokens are anonymous.
-                    self.errors.push_error(
-                        format!(
-                            "indexed sub instantiation `sub {name}[{} in …]` is not yet \
-                             elaborated (#5482): the indexer clause parses but no compiler \
-                             pass reads it, so this declares exactly ONE `{name}` instance \
-                             rather than one per index. Remove the indexer clause until \
-                             indexed-sub elaboration (#5482) lands.",
-                            self.node_text(binder_node),
-                        ),
-                        SourceSpan::new(
-                            binder_node.start_byte() as u32,
-                            domain_node.end_byte() as u32,
-                        ),
-                    );
-                    (
-                        Some(SpannedIdent {
-                            name: self.node_text(binder_node).to_string(),
-                            span: self.span(binder_node),
-                        }),
-                        Some(domain),
-                    )
-                }
-                // Distinct from the rejection above, and deliberately so: this
-                // arm reports a MALFORMED domain and drops the pair; that one
-                // reports a well-formed but unelaborated clause and KEEPS it.
-                //
-                // Reachable on a clean CST, not only on ERROR recovery: the
-                // domain `a.(b)` is an `instance_qualified_access`, which the
-                // grammar admits with ANY `$._expression` inside the parens and
-                // `lower_instance_qualified_access` then rejects for the missing
-                // `::`, returning None. Pinned by
-                // `malformed_indexer_domain_is_reported_and_drops_both_halves`
-                // in reify-syntax's harness_syntax_grammar::indexed_sub_instantiation
-                // parser tests.
-                None => {
-                    self.errors.push_error(
-                        format!(
-                            "invalid indexer domain for `sub {name}[{} in …]`: the domain \
-                             expression could not be lowered",
-                            self.node_text(binder_node),
-                        ),
-                        self.span(domain_node),
-                    );
-                    (None, None)
-                }
-            },
-            // A half-present field pair is unreachable through the grammar (the
-            // clause is one indivisible `optional(seq(…))`); it can only arise
-            // on an ERROR CST node, which already surfaces its own diagnostic.
-            // Dropping both halves keeps the pairing invariant total.
-            _ => (None, None),
-        };
-
         Some(SubDecl {
             name,
-            structure_name,
-            type_args,
-            args,
-            is_collection,
+            form,
             where_clause,
-            body,
-            spec_param_overrides,
-            keyed_members,
             is_aux,
             is_priv: self.has_priv_keyword(node),
             pose_expr,
-            index_binder,
-            index_domain,
             relate_relations,
-            // The derived arm returns early from `lower_sub` above, so this
-            // construction site is reached only by the three non-derived arms.
-            derivation: None,
             span: self.span(node),
             content_hash: self.content_hash(node),
+        })
+    }
+
+    /// The named constructor arguments of an instantiation, in source order.
+    fn lower_sub_args(&mut self, node: tree_sitter::Node) -> Vec<(String, Expr)> {
+        let mut args = Vec::new();
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() == "named_argument_list" {
+                let mut arg_cursor = child.walk();
+                for arg_child in child.children(&mut arg_cursor) {
+                    if arg_child.kind() == "named_argument"
+                        && let Some(pair) = self.lower_named_arg(arg_child)
+                    {
+                        args.push(pair);
+                    }
+                }
+            }
+        }
+        args
+    }
+
+    /// Lower the braces of a colon-form sub: either `specialization_body` or
+    /// `keyed_member_block` (task 3929, PRD §2.2). Their `param = value`
+    /// assignments are kept apart from their members, auto or not (PRD §4.2),
+    /// so an overridden auto-binding resolves identically to a param-default
+    /// auto.
+    fn lower_colon_body(&mut self, body_node: tree_sitter::Node) -> ColonBody {
+        if body_node.kind() != "keyed_member_block" {
+            // specialization_body: `{ repeat(param_assignment | _member) }`.
+            let MemberList {
+                members,
+                caller_owned: assignments,
+                ..
+            } = self.lower_container_members(body_node, &SPECIALIZATION_BODY);
+            let overrides = self.lower_param_assignments(&assignments);
+            return ColonBody::Members { members, overrides };
+        }
+        // Keyed block: `{ "k1" => { overrides }  "k2" => { overrides } }`
+        // Iterate the named keyed_member_entry children; anonymous `{`/`}`
+        // tokens are skipped by `named_children`.
+        let mut entries = Vec::new();
+        let mut cursor = body_node.walk();
+        for entry in body_node.named_children(&mut cursor) {
+            if entry.kind() != "keyed_member_entry" {
+                continue;
+            }
+            let key_node = match entry.child_by_field_name("key") {
+                Some(n) => n,
+                // Missing `key` or `overrides` field can only occur on
+                // ERROR CST nodes (the grammar makes both fields mandatory).
+                // The ERROR node itself surfaces a diagnostic to the user;
+                // silently skipping the entry here keeps downstream consumers
+                // from seeing a half-populated entry.
+                None => continue,
+            };
+            let overrides_node = match entry.child_by_field_name("overrides") {
+                Some(n) => n,
+                None => continue, // same rationale as the `key` arm above
+            };
+            // The key is a string_literal, decoded at the boundary exactly as a
+            // `vs["k"]` index expression is through `lower_expr`.
+            let key = self.string_literal_value(key_node);
+            // The override body is a specialization_body too: its members
+            // become `overrides`, and its `param = value` assignments this
+            // entry's `param_overrides` (task 3931 γ), exactly as above.
+            let MemberList {
+                members: overrides,
+                caller_owned: assignments,
+                ..
+            } = self.lower_container_members(overrides_node, &SPECIALIZATION_BODY);
+            let param_overrides = self.lower_param_assignments(&assignments);
+            let span = self.span(entry);
+            entries.push(KeyedSubMemberEntry {
+                key,
+                overrides,
+                param_overrides,
+                span,
+            });
+        }
+        ColonBody::Keyed(entries)
+    }
+
+    /// Lower the optional indexer clause `[<binder> in <domain>]` of the
+    /// instantiation `sub <name>` (indexed-sub-instantiation.md §3.1, task α).
+    /// The grammar exposes the two halves as the named fields "binder" and
+    /// "domain".
+    ///
+    /// `lower_expr` can return `None` for the domain (an unhandled node kind,
+    /// or a nested lowering failure): then there is no clause, and a diagnostic
+    /// says so rather than silently degrading to a plain sub.
+    ///
+    /// Domain lowering uses plain `lower_expr`, NOT `lower_binding_value`:
+    /// unlike `at <pose>`, the domain is not an `auto` binding site. α stores
+    /// it syntactically only — checking it is a `Range<Int>` is task β's.
+    fn lower_sub_index(&mut self, node: tree_sitter::Node, name: &str) -> Option<IndexClause> {
+        // A half-present field pair is unreachable through the grammar (the
+        // clause is one indivisible `optional(seq(…))`); it can only arise
+        // on an ERROR CST node, which already surfaces its own diagnostic.
+        let binder_node = node.child_by_field_name("binder")?;
+        let domain_node = node.child_by_field_name("domain")?;
+        let Some(domain) = self.lower_expr(domain_node) else {
+            // Distinct from the rejection below, and deliberately so: this
+            // one reports a MALFORMED domain and drops the clause; that one
+            // reports a well-formed but unelaborated clause and KEEPS it.
+            //
+            // Reachable on a clean CST, not only on ERROR recovery: the
+            // domain `a.(b)` is an `instance_qualified_access`, which the
+            // grammar admits with ANY `$._expression` inside the parens and
+            // `lower_instance_qualified_access` then rejects for the missing
+            // `::`, returning None. Pinned by
+            // `malformed_indexer_domain_is_reported_and_leaves_no_index_clause`
+            // in reify-syntax's harness_syntax_grammar::indexed_sub_instantiation
+            // parser tests.
+            self.errors.push_error(
+                format!(
+                    "invalid indexer domain for `sub {name}[{} in …]`: the domain \
+                     expression could not be lowered",
+                    self.node_text(binder_node),
+                ),
+                self.span(domain_node),
+            );
+            return None;
+        };
+        // TODO(#5482): delete this interim rejection when β wires
+        // the count cell.
+        //
+        // The clause is still KEPT in the AST, whose contract is what β builds
+        // on, so this diagnostic is a guard, not a lowering failure. Without it
+        // α would leave a silent-miscompile window open: the clause lowers,
+        // nothing reads it, and the declaration elaborates to exactly ONE
+        // instance with the binder resolving against nothing.
+        //
+        // Reported as an ERROR rather than a warning because the
+        // parse layer has no warning channel at all (`ParseError`
+        // carries no severity), and error matches the pre-α baseline
+        // where this very source was a hard parse error. Emitting a
+        // lowering-pass semantic rejection over this channel is the
+        // established shape in this file — cf. `unknown port
+        // direction` and `unsupported forall body kind`.
+        //
+        // Spanned binder-start..domain-end: the two named fields
+        // are the stable, field-derived way to reach the clause
+        // interior. `self.span(node)` would underline the whole
+        // sub, and the `[`/`]` tokens are anonymous.
+        self.errors.push_error(
+            format!(
+                "indexed sub instantiation `sub {name}[{} in …]` is not yet \
+                 elaborated (#5482): the indexer clause parses but no compiler \
+                 pass reads it, so this declares exactly ONE `{name}` instance \
+                 rather than one per index. Remove the indexer clause until \
+                 indexed-sub elaboration (#5482) lands.",
+                self.node_text(binder_node),
+            ),
+            SourceSpan::new(
+                binder_node.start_byte() as u32,
+                domain_node.end_byte() as u32,
+            ),
+        );
+        Some(IndexClause {
+            // Its own narrow span: an unused-binder diagnostic must underline
+            // the binder alone.
+            binder: SpannedIdent {
+                name: self.node_text(binder_node).to_string(),
+                span: self.span(binder_node),
+            },
+            domain,
         })
     }
 
@@ -3282,9 +3249,7 @@ impl<'a> Lowering<'a> {
     ///
     /// Split out of `lower_sub` rather than inlined because the derived arm
     /// shares almost nothing with the other three: no `structure_name`, no
-    /// constructor args, no type args, no specialization body. Every one of
-    /// those fields is set to its empty value here, upholding the discriminator
-    /// invariant documented on `SubDecl::derivation` AT THE SINGLE PRODUCER.
+    /// constructor args, no type args, no specialization body.
     ///
     /// `at <pose>` and the inline relate-block are still lowered: placement of
     /// a derived sub is derived, so an explicit `at` is an error — but it is
@@ -3301,8 +3266,7 @@ impl<'a> Lowering<'a> {
         name: String,
         derivation_node: tree_sitter::Node,
     ) -> Option<SubDecl> {
-        // JOINT lowering, the discipline already documented on `index_binder`:
-        // if the derivation cannot be lowered whole, `lower_sub_derivation`
+        // If the derivation cannot be lowered whole, `lower_sub_derivation`
         // pushes a diagnostic and returns None, and the declaration is dropped
         // rather than emitted with a half-populated `SubDerivation`.
         let derivation =
@@ -3318,23 +3282,13 @@ impl<'a> Lowering<'a> {
 
         Some(SubDecl {
             name,
-            // ── the discriminator invariant, upheld here ──
-            structure_name: String::new(),
-            type_args: Vec::new(),
-            args: Vec::new(),
-            is_collection: false,
-            body: None,
-            spec_param_overrides: Vec::new(),
-            keyed_members: Vec::new(),
-            // ── fields the derived arm genuinely carries ──
+            form: SubForm::Derived(Box::new(derivation)),
+            // The arm's grammar writes no `where` of the sub's own.
             where_clause: None,
             is_aux: self.has_aux_keyword(node),
             is_priv: self.has_priv_keyword(node),
             pose_expr,
-            index_binder: None,
-            index_domain: None,
             relate_relations,
-            derivation: Some(Box::new(derivation)),
             span: self.span(node),
             content_hash: self.content_hash(node),
         })
@@ -4552,23 +4506,16 @@ impl<'a> Lowering<'a> {
 
         let sub_decl = SubDecl {
             name: self.node_text(name_node).to_string(),
-            structure_name: self.node_text(structure_name_node).to_string(),
-            type_args: vec![],
-            args: vec![],
-            is_collection: false,
+            form: SubForm::Colon {
+                structure_name: self.node_text(structure_name_node).to_string(),
+                type_args: Vec::new(),
+                body: None,
+            },
             where_clause: None,
-            body: None,
-            spec_param_overrides: vec![],
-            keyed_members: Vec::new(),
             is_aux: false,
             is_priv: false,
             pose_expr: None,
-            index_binder: None,
-            index_domain: None,
             relate_relations: Vec::new(),
-            // The match-arm sub grammar is `sub name : structure_name` only —
-            // no derivation clause is reachable here.
-            derivation: None,
             span: self.span(member_node),
             content_hash: self.content_hash(member_node),
         };

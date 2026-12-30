@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use reify_ast::{Expr, ExprKind, FnDef, MemberDecl};
+use reify_ast::{ColonBody, Expr, ExprKind, FnDef, MemberDecl, SubForm};
 use reify_core::{DefinitionName, PathName, Severity, SourceSpan};
 use reify_eval_source::{
     Argument, ArgumentScope, Definition, Marks, Member, MemberOrigin, SourceOutput, UnitId,
@@ -152,12 +152,18 @@ fn braces_members_owning_a_unit(decl: &MemberDecl, errors: &[SourceSpan]) -> Vec
     let MemberDecl::Sub(sub) = decl else {
         return Vec::new();
     };
-    if sub.where_clause.is_some() || sub.is_collection || !sub.keyed_members.is_empty() {
+    let SubForm::Colon {
+        body: Some(ColonBody::Members { members, .. }),
+        ..
+    } = &sub.form
+    else {
+        return Vec::new();
+    };
+    if sub.where_clause.is_some() {
         return Vec::new();
     }
-    sub.body
+    members
         .iter()
-        .flatten()
         .enumerate()
         .filter(|(_, member)| {
             matches!(member, MemberDecl::Let(_) | MemberDecl::Constraint(_))
@@ -191,28 +197,39 @@ fn writes_auto(expr: &Expr) -> bool {
 }
 
 /// The arguments the written member `decl` must list, in source order: an
-/// unguarded single sub's call-form arguments, then its braces assignments
+/// unguarded single sub's call-form arguments, or its braces assignments
 /// named by one parameter's name (an assignment written by path lists none),
 /// and an unguarded applied constraint definition's arguments. Each has a
 /// unit, guarded or not, unless it is written `auto`. `None` for every
 /// other member.
 fn expected_arguments(decl: &MemberDecl) -> Option<Vec<ExpectedArgument<'_>>> {
     match decl {
-        MemberDecl::Sub(sub)
-            if sub.where_clause.is_none() && !sub.is_collection && sub.keyed_members.is_empty() =>
-        {
-            let braces = sub
-                .guarded_spec_param_overrides()
-                .filter_map(|(path, value, guard)| {
-                    Some(ExpectedArgument {
-                        parameter: path.as_name()?.name.as_str(),
-                        written: ArgumentScope::Braces,
-                        guarded: guard.is_some(),
-                        unknown: is_auto(value),
+        MemberDecl::Sub(sub) if sub.where_clause.is_none() => match &sub.form {
+            SubForm::Instantiation { args, .. } => Some(args.iter().map(call_argument).collect()),
+            SubForm::Colon { body: None, .. } => Some(Vec::new()),
+            SubForm::Colon {
+                body: Some(ColonBody::Members { overrides, .. }),
+                ..
+            } => Some(
+                overrides
+                    .iter()
+                    .filter_map(|o| {
+                        Some(ExpectedArgument {
+                            parameter: o.name.as_name()?.name.as_str(),
+                            written: ArgumentScope::Braces,
+                            guarded: o.guard.is_some(),
+                            unknown: is_auto(&o.value),
+                        })
                     })
-                });
-            Some(sub.args.iter().map(call_argument).chain(braces).collect())
-        }
+                    .collect(),
+            ),
+            SubForm::Collection { .. }
+            | SubForm::Colon {
+                body: Some(ColonBody::Keyed(_)),
+                ..
+            }
+            | SubForm::Derived(_) => None,
+        },
         MemberDecl::ConstraintInst(applied) if applied.where_clause.is_none() => {
             Some(applied.args.iter().map(call_argument).collect())
         }

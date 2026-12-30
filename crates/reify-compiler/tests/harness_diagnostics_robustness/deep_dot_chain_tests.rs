@@ -10,7 +10,7 @@
 //! helpers from `reify-test-support`, mirroring the style of
 //! `import_warning_tests.rs` and `diagnostic_coverage_checkpoint.rs`.
 
-use reify_ast::{Declaration, ExprKind, MemberDecl};
+use reify_ast::{ColonBody, Declaration, ExprKind, MemberDecl, SubForm};
 use reify_core::{DiagnosticCode, ModulePath};
 use reify_test_support::{bootstrap_compile_source, warnings_only};
 
@@ -375,7 +375,7 @@ structure S {
     assert_deep_chain_warning_count(source, 1, "Constraint.expr");
 }
 
-/// Position 4: `MemberDecl::Sub.args`.
+/// Position 4: `SubForm::Instantiation.args`.
 #[test]
 fn walker_visits_sub_args() {
     let source = r#"
@@ -384,11 +384,11 @@ structure S {
     sub s = Connector(p: a.b.c.d.e)
 }
 "#;
-    assert_deep_chain_warning_count(source, 1, "Sub.args");
+    assert_deep_chain_warning_count(source, 1, "SubForm::Instantiation.args");
 }
 
-/// Position 37: `MemberDecl::Sub.spec_param_overrides[*].value` — a param override
-/// value in a specialization body.
+/// Position 37: `ColonBody::Members.overrides[*].value` — a param override value in a
+/// specialization body.
 #[test]
 fn walker_visits_sub_specialization_param_override_value() {
     let source = r#"
@@ -399,19 +399,23 @@ structure S { sub p : Plate { t = a.b.c.d.e } }
         matches!(
             structure_s_members(source).as_slice(),
             [MemberDecl::Sub(s)] if matches!(
-                s.spec_param_overrides.as_slice(),
-                [o] if o.name.to_string() == "t"
-                    && matches!(o.value.kind, ExprKind::MemberAccess { .. })
+                &s.form,
+                SubForm::Colon { body: Some(ColonBody::Members { overrides, .. }), .. }
+                    if matches!(
+                        overrides.as_slice(),
+                        [o] if o.name.to_string() == "t"
+                            && matches!(o.value.kind, ExprKind::MemberAccess { .. })
+                    )
             )
         ),
         "fixture must lower to exactly one Sub whose only spec param override is \
          `t = a.b.c.d.e`"
     );
-    assert_deep_chain_warning_count(source, 1, "Sub.spec_param_overrides[*].value");
+    assert_deep_chain_warning_count(source, 1, "ColonBody::Members.overrides[*].value");
 }
 
-/// Position 38: `MemberDecl::Sub.keyed_members[].param_overrides[*].value` — a param
-/// override value in a keyed entry.
+/// Position 38: `ColonBody::Keyed[].param_overrides[*].value` — a param override value
+/// in a keyed entry.
 #[test]
 fn walker_visits_keyed_entry_param_override_value() {
     let source = r#"
@@ -422,18 +426,22 @@ structure S { sub vents : Keyed<Vent> { "intake" => { area = a.b.c.d.e } } }
         matches!(
             structure_s_members(source).as_slice(),
             [MemberDecl::Sub(s)] if matches!(
-                s.keyed_members.as_slice(),
-                [entry] if matches!(
-                    entry.param_overrides.as_slice(),
-                    [o] if o.name.to_string() == "area"
-                        && matches!(o.value.kind, ExprKind::MemberAccess { .. })
-                )
+                &s.form,
+                SubForm::Colon { body: Some(ColonBody::Keyed(entries)), .. }
+                    if matches!(
+                        entries.as_slice(),
+                        [entry] if matches!(
+                            entry.param_overrides.as_slice(),
+                            [o] if o.name.to_string() == "area"
+                                && matches!(o.value.kind, ExprKind::MemberAccess { .. })
+                        )
+                    )
             )
         ),
         "fixture must lower to exactly one Sub whose single keyed entry's only param \
          override is `area = a.b.c.d.e`"
     );
-    assert_deep_chain_warning_count(source, 1, "Sub.keyed_members[].param_overrides[*].value");
+    assert_deep_chain_warning_count(source, 1, "ColonBody::Keyed[].param_overrides[*].value");
 }
 
 /// Position 5: `MemberDecl::Minimize.expr`.
@@ -968,7 +976,7 @@ structure S {
     assert_deep_chain_warning_count(source, 1, "Port.members (nested Let.value)");
 }
 
-/// Position 33: `MemberDecl::Sub.body` — chain nested in a specialization body.
+/// Position 33: `ColonBody::Members.members` — chain nested in a specialization body.
 #[test]
 fn walker_recurses_into_sub_specialization_body() {
     let source = r#"
@@ -981,14 +989,17 @@ structure S {
     assert!(
         matches!(
             structure_s_members(source).as_slice(),
-            [MemberDecl::Sub(s)] if s.body.is_some()
+            [MemberDecl::Sub(s)] if matches!(
+                s.form,
+                SubForm::Colon { body: Some(ColonBody::Members { .. }), .. }
+            )
         ),
         "fixture must lower to exactly one Sub that opens a specialization body"
     );
-    assert_deep_chain_warning_count(source, 1, "Sub.body (nested Let.value)");
+    assert_deep_chain_warning_count(source, 1, "ColonBody::Members.members (nested Let.value)");
 }
 
-/// Position 34: `MemberDecl::Sub.keyed_members[].overrides` — chain nested in a
+/// Position 34: `ColonBody::Keyed[].overrides` — chain nested in a
 /// keyed entry's overrides.
 #[test]
 fn walker_recurses_into_keyed_sub_overrides() {
@@ -1000,15 +1011,14 @@ structure S {
     assert!(
         matches!(
             structure_s_members(source).as_slice(),
-            [MemberDecl::Sub(s)] if s.body.is_none() && s.keyed_members.len() == 1
+            [MemberDecl::Sub(s)] if matches!(
+                &s.form,
+                SubForm::Colon { body: Some(ColonBody::Keyed(entries)), .. } if entries.len() == 1
+            )
         ),
         "fixture must lower to exactly one Sub with a single keyed entry and no body"
     );
-    assert_deep_chain_warning_count(
-        source,
-        1,
-        "Sub.keyed_members[].overrides (nested Let.value)",
-    );
+    assert_deep_chain_warning_count(source, 1, "ColonBody::Keyed[].overrides (nested Let.value)");
 }
 
 /// Position 36: `MemberDecl::Sketch.members` — chain nested in a sketch body.

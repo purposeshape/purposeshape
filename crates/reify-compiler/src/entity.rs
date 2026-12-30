@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use reify_ast::{ColonBody, KeyedSubMemberEntry, SubForm, SubParamOverride};
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
     RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
@@ -1336,6 +1337,11 @@ pub(crate) fn compile_entity(
                 for arm in &m.arms {
                     match &*arm.member {
                         reify_ast::MemberDecl::Sub(sub) => {
+                            // The grammar writes no derived sub in an arm.
+                            let Some(structure_name) = sub.form.structure_name() else {
+                                arms.push(None);
+                                continue;
+                            };
                             // Each arm's sub is recorded like a plain sub so that
                             // `self.<arm-sub>.<member>` qualified access resolves.
                             //
@@ -1350,11 +1356,11 @@ pub(crate) fn compile_entity(
                             // DisplayStyle`) recorded no member facts.
                             arms.push(Some(MatchArmSub {
                                 sub_name: &sub.name,
-                                structure_name: &sub.structure_name,
+                                structure_name,
                                 child: resolve_sub_target_template(
                                     compiled_templates,
                                     prelude,
-                                    &sub.structure_name,
+                                    structure_name,
                                 ),
                             }));
                         }
@@ -1457,7 +1463,12 @@ pub(crate) fn compile_entity(
                     // Poisoned by name, so a read of it adds no error to its refusal.
                     scope.register(&sub.name, Type::Error);
                 }
-                let effective_structure_name = instantiated.unwrap_or(sub).element_structure_name();
+                // Empty when that is `None`. The record is still made: `connect.rs`
+                // takes a name with one for a sub, and reports any other as
+                // undeclared.
+                let effective_structure_name = instantiated
+                    .and_then(SubForm::element_structure_name)
+                    .unwrap_or_default();
                 // task 5867: module-first, prelude-fallback. A bare
                 // `find_template` here is module-only, so a prelude-typed sub
                 // (`sub tol = DimensionalTolerance(…)`) was recorded
@@ -1493,22 +1504,6 @@ pub(crate) fn compile_entity(
                 scope.record_sub(&sub.name, effective_structure_name, child, |name| {
                     resolve_sub_target_template(compiled_templates, prelude, name)
                 });
-                if sub.is_collection {
-                    scope.collection_sub_names.insert(sub.name.clone());
-                }
-                // Keyed sub (task 3931 γ): record its author-assigned key set so
-                // `coll["key"]` access resolution (expr.rs) can gate on it and
-                // detect missing keys. Keyed subs are absent from
-                // `collection_sub_names` (is_collection == false), hence this
-                // dedicated map. Keys are the raw entry keys (pre-dedupe; the
-                // membership set naturally collapses duplicates).
-                if !sub.keyed_members.is_empty() {
-                    scope
-                        .keyed_sub_keys
-                        .entry(sub.name.clone())
-                        .or_default()
-                        .extend(sub.keyed_members.iter().map(|e| e.key.clone()));
-                }
                 outside_decl_spans
                     .entry(sub.name.clone())
                     .or_insert(sub.span);
@@ -1525,15 +1520,38 @@ pub(crate) fn compile_entity(
                     );
                 }
 
-                // Duplicate keyed-member key detection (task 3930 β): each member
-                // of a `Keyed<T>` sub-collection carries an author-assigned String
-                // key that must be unique within the collection. Gated on a
-                // non-empty keyed block so plain/positional subs are unaffected.
-                if !sub.keyed_members.is_empty() {
-                    diagnostics.extend(crate::diagnostics::check_duplicate_member_keys(
-                        &sub.name,
-                        &sub.keyed_members,
-                    ));
+                match &sub.form {
+                    SubForm::Collection { .. } => {
+                        scope.collection_sub_names.insert(sub.name.clone());
+                    }
+                    // Keyed sub (task 3931 γ): record its author-assigned key set so
+                    // `coll["key"]` access resolution (expr.rs) can gate on it and
+                    // detect missing keys. Keyed subs are absent from
+                    // `collection_sub_names`, hence this dedicated map. Keys are the
+                    // raw entry keys (pre-dedupe; the membership set naturally
+                    // collapses duplicates).
+                    SubForm::Colon {
+                        body: Some(ColonBody::Keyed(entries)),
+                        ..
+                    } => {
+                        scope
+                            .keyed_sub_keys
+                            .entry(sub.name.clone())
+                            .or_default()
+                            .extend(entries.iter().map(|e| e.key.clone()));
+                        // Each member of a `Keyed<T>` sub-collection carries an
+                        // author-assigned String key that must be unique within
+                        // the collection (task 3930 β).
+                        diagnostics.extend(crate::diagnostics::check_duplicate_member_keys(
+                            &sub.name, entries,
+                        ));
+                    }
+                    SubForm::Instantiation { .. }
+                    | SubForm::Colon {
+                        body: None | Some(ColonBody::Members { .. }),
+                        ..
+                    }
+                    | SubForm::Derived(_) => {}
                 }
             }
             reify_ast::MemberDecl::MetaBlock(meta) => {
@@ -2095,16 +2113,56 @@ pub(crate) fn compile_entity(
                     }
                 }
             }
-            // Refused by `compile_builder::derived_sub_check`.
-            reify_ast::MemberDecl::Sub(sub) if sub.derivation.is_some() => {}
             reify_ast::MemberDecl::Sub(sub) => {
+                // What the sub's form writes; a list its form cannot write is
+                // empty.
+                let mut args: &[(String, reify_ast::Expr)] = &[];
+                let mut overrides: &[SubParamOverride] = &[];
+                let mut body_members: &[reify_ast::MemberDecl] = &[];
+                let mut keyed_entries: &[KeyedSubMemberEntry] = &[];
+                let mut is_list = false;
+                let (structure_name, type_args): (&str, &[reify_ast::TypeExpr]) = match &sub.form {
+                    SubForm::Instantiation {
+                        structure_name,
+                        type_args,
+                        args: written,
+                        // The parser refuses an index until #5482 reads it.
+                        index: _,
+                    } => {
+                        args = written;
+                        (structure_name, type_args)
+                    }
+                    SubForm::Collection { structure_name } => {
+                        is_list = true;
+                        (structure_name, &[])
+                    }
+                    SubForm::Colon {
+                        structure_name,
+                        type_args,
+                        body,
+                    } => {
+                        match body {
+                            Some(ColonBody::Members {
+                                members,
+                                overrides: written,
+                            }) => {
+                                body_members = members;
+                                overrides = written;
+                            }
+                            Some(ColonBody::Keyed(entries)) => keyed_entries = entries,
+                            None => {}
+                        }
+                        (structure_name, type_args)
+                    }
+                    // Refused by `compile_builder::derived_sub_check`.
+                    SubForm::Derived(_) => continue,
+                };
                 // Filter out `auto`/`auto(free)` args — those become scoped Auto cells
                 // in the parent's value_cells (loop below); the Undef literal they would
                 // otherwise compile to must not be the arg-map source of truth (task 3810/ε).
                 // `mut` because the non-auto specialization-body override loop below
                 // (task 4694/ε) injects concrete overrides into this arg map.
-                let mut compiled_args: Vec<(String, CompiledExpr)> = sub
-                    .args
+                let mut compiled_args: Vec<(String, CompiledExpr)> = args
                     .iter()
                     .filter(|(_, expr)| extract_auto_free(expr).is_none())
                     .map(|(name, expr)| (name.clone(), compile_expr(expr, &scope, diagnostics)))
@@ -2116,7 +2174,7 @@ pub(crate) fn compile_entity(
                 let LoweredSubTypeArgs {
                     types: resolved_type_args,
                     auto_clauses,
-                } = lower_sub_type_args(&sub.type_args, &entity_ctx, diagnostics);
+                } = lower_sub_type_args(type_args, &entity_ctx, diagnostics);
 
                 // Defer `auto:` resolution to the post-pass: one request per Sub
                 // carrying every auto-clause, located by owner + sub-index so
@@ -2128,7 +2186,7 @@ pub(crate) fn compile_entity(
                 // `sub_components.len()` here as the predicted index.
                 if !auto_clauses.is_empty() {
                     pending_auto_resolutions.push(AutoResolutionRequest {
-                        target_name: sub.structure_name.clone(),
+                        target_name: structure_name.to_owned(),
                         auto_clauses,
                         owner_structure: entity_name.to_string(),
                         sub_index: sub_components.len(),
@@ -2143,7 +2201,7 @@ pub(crate) fn compile_entity(
                 {
                     pending_bound_checks.push(PendingBoundCheck::SubComponent {
                         type_args: resolved_type_args.clone(),
-                        target_name: sub.structure_name.clone(),
+                        target_name: structure_name.to_owned(),
                         span: sub.span,
                     });
                 }
@@ -2151,7 +2209,7 @@ pub(crate) fn compile_entity(
                 // TraitArgConformance: defer one check per named arg so that
                 // forward-referenced target structures (and their param types)
                 // are available in the template registry during the post-pass.
-                // Zip sub.args (carries the original Expr with its source span)
+                // Zip args (carries the original Expr with its source span)
                 // with compiled_args so we can use per-arg spans in diagnostics.
                 // The full CompiledExpr is stored so the conformance walker can
                 // recurse into nested OptionSome / ListLiteral / SetLiteral /
@@ -2163,10 +2221,10 @@ pub(crate) fn compile_entity(
                 // `tests/harness_traits/trait_arg_conformance_bench.rs` for the timing bench
                 // (run with `--test harness_traits -- trait_arg_conformance_bench:: --ignored --nocapture`).
                 for ((_, arg_expr), (arg_name, compiled_arg)) in
-                    sub.args.iter().zip(compiled_args.iter())
+                    args.iter().zip(compiled_args.iter())
                 {
                     pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
-                        target_name: sub.structure_name.clone(),
+                        target_name: structure_name.to_owned(),
                         arg_name: arg_name.clone(),
                         compiled_arg: compiled_arg.clone(), // O(tree-size) — see cost note above
                         span: arg_expr.span,
@@ -2209,7 +2267,7 @@ pub(crate) fn compile_entity(
                 // `None` (the placement is solver-determined; the relate-solve writes
                 // the solved `Frame` back and `eval_sub_pose`'s auto arm places it).
                 // A concrete `at <pose>` compiles and stores into `pose` as before.
-                let (pose, auto_pose) = if sub.is_collection {
+                let (pose, auto_pose) = if is_list {
                     if let Some(pose_expr) = &sub.pose_expr {
                         diagnostics.push(
                             Diagnostic::error(
@@ -2267,8 +2325,7 @@ pub(crate) fn compile_entity(
                 // colliding cells would be a latent trap for any future stage that
                 // consumes an error-carrying template.
                 let mut seen_keyed = HashSet::new();
-                let keyed_members: Vec<reify_ir::MemberKey> = sub
-                    .keyed_members
+                let keyed_members: Vec<reify_ir::MemberKey> = keyed_entries
                     .iter()
                     .filter(|e| seen_keyed.insert(e.key.as_str()))
                     .map(|e| reify_ir::MemberKey::new(&e.key))
@@ -2286,15 +2343,15 @@ pub(crate) fn compile_entity(
                     Vec<(String, CompiledExpr)>,
                 )> = Vec::new();
                 // The *element* structure name for the absent-override diagnostic:
-                // a keyed sub's `sub.structure_name` is the wrapper "Keyed", so use
+                // a keyed sub's `structure_name` is the wrapper "Keyed", so use
                 // the resolved element type recorded in the pre-pass (the sub
                 // record's structure name is `effective_structure_name`, e.g.
                 // "Vent" for `Keyed<Vent>`), falling back to `structure_name`.
                 let element_structure_name = scope.sub_facts(&sub.name).map_or_else(
-                    || sub.structure_name.clone(),
+                    || structure_name.to_owned(),
                     |f| f.structure_name().to_owned(),
                 );
-                for entry in &sub.keyed_members {
+                for entry in keyed_entries {
                     if !seen_keyed_overrides.insert(entry.key.as_str()) {
                         continue; // keep-first dedupe (mirrors keyed_members)
                     }
@@ -2309,7 +2366,7 @@ pub(crate) fn compile_entity(
                     {
                         // Validate the override names a real param on the element
                         // structure before injecting it — mirrors the
-                        // `spec_param_overrides` three-case lookup (Case 1/2/3 below).
+                        // body-override three-case lookup (Case 1/2/3 below).
                         // Without this guard an unknown name (e.g. `aera` for `area`)
                         // is silently dropped by `elaborate_child_params_only`
                         // (unfold.rs:336) and the user gets the default with NO
@@ -2337,7 +2394,7 @@ pub(crate) fn compile_entity(
                             // Case 1 (None: forward-declared child) and Case 3
                             // (member found): inject optimistically. The
                             // forward-declared typo gap parallels the auto /
-                            // spec_param_overrides post-pass gap.
+                            // body-override post-pass gap.
                             _ => {
                                 let compiled = compile_expr(override_expr, &scope, diagnostics);
                                 compiled_overrides.push((override_name.to_string(), compiled));
@@ -2349,7 +2406,7 @@ pub(crate) fn compile_entity(
                 }
 
                 // Non-auto specialization-body overrides (task 4694, ε-slice):
-                // For each `(name, expr)` in spec_param_overrides where the value is
+                // For each `(name, expr)` of the body's overrides where the value is
                 // NOT `auto` / `auto(free)` (i.e. a concrete literal or expression),
                 // compile the override in the PARENT scope and inject it into
                 // `compiled_args`.  The eval args-precedence path
@@ -2358,18 +2415,9 @@ pub(crate) fn compile_entity(
                 // runtime with ZERO eval-crate / graph.rs changes.
                 //
                 // This injection happens AFTER the TraitArgConformance zip above
-                // (which zips `sub.args` with `compiled_args` and must see the
+                // (which zips `args` with `compiled_args` and must see the
                 // original lengths) and BEFORE the `SubComponentDecl { args: compiled_args }`
                 // push below (which moves `compiled_args` into the struct).
-                //
-                // Grammar-level exclusivity (amend 4694, suggestion 3):
-                //   The grammar has two mutually exclusive sub forms:
-                //     – instantiation form:     `sub name = StructName(args)`  → `sub.args` non-empty
-                //     – specialization form:    `sub name : StructName { body }`→ `spec_param_overrides` non-empty
-                //   A single sub declaration cannot carry BOTH parenthetical constructor
-                //   args AND a specialization body.  Therefore when this loop runs,
-                //   `sub.args` is always empty and no constructor-arg/body-override
-                //   conflict is possible at parse time.
                 //
                 // Duplicate body override detection (amend 4694, suggestion 1):
                 //   A specialization body may repeat a member name (e.g.
@@ -2399,9 +2447,7 @@ pub(crate) fn compile_entity(
                 //   Case 3 — child compiled, member found: inject the arg.
                 let mut reported_absent_non_auto: HashSet<&str> = HashSet::new();
                 let mut injected_non_auto: HashSet<String> = HashSet::new();
-                for (override_name, override_expr) in
-                    one_name_assignments(&sub.spec_param_overrides)
-                {
+                for (override_name, override_expr) in one_name_assignments(overrides) {
                     // Skip auto / auto(free) entries — handled below by the auto loop.
                     if extract_auto_free(override_expr).is_some() {
                         continue;
@@ -2429,7 +2475,7 @@ pub(crate) fn compile_entity(
                             // Conformance check deferred to the post-pass.
                             // O(tree-size) clone — same cost note as constructor args above.
                             pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
-                                target_name: sub.structure_name.clone(),
+                                target_name: structure_name.to_owned(),
                                 arg_name: override_name.to_string(),
                                 compiled_arg: compiled_override.clone(),
                                 span: override_expr.span,
@@ -2443,7 +2489,7 @@ pub(crate) fn compile_entity(
                                     compile_expr(override_expr, &scope, diagnostics);
                                 // Conformance check deferred to the post-pass.
                                 pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
-                                    target_name: sub.structure_name.clone(),
+                                    target_name: structure_name.to_owned(),
                                     arg_name: override_name.to_string(),
                                     compiled_arg: compiled_override.clone(),
                                     span: override_expr.span,
@@ -2454,7 +2500,7 @@ pub(crate) fn compile_entity(
                                 diagnostics.push(
                                     Diagnostic::error(format!(
                                         "sub `{}`: override for `{}` — no such param in `{}`",
-                                        sub.name, override_name, sub.structure_name
+                                        sub.name, override_name, structure_name
                                     ))
                                     .with_label(
                                         DiagnosticLabel::new(
@@ -2470,7 +2516,7 @@ pub(crate) fn compile_entity(
 
                 sub_components.push(SubComponentDecl {
                     name: sub.name.clone(),
-                    structure_name: sub.structure_name.clone(),
+                    structure_name: structure_name.to_owned(),
                     // `priv sub` → hidden from external dot-access (task #3978 δ).
                     visibility: if sub.is_priv {
                         Visibility::Private
@@ -2479,7 +2525,7 @@ pub(crate) fn compile_entity(
                     },
                     args: compiled_args,
                     type_args: resolved_type_args,
-                    is_collection: sub.is_collection,
+                    is_collection: is_list,
                     keyed_members,
                     keyed_member_overrides,
                     count_cell: None,
@@ -2493,14 +2539,14 @@ pub(crate) fn compile_entity(
 
                 // Shared dedup set for absent-member diagnostics: covers both the
                 // paren-form auto args loop (task 3810/ε) and the body-form
-                // spec_param_overrides loop (task 3806/γ).
+                // override loop (task 3806/γ).
                 let mut reported_absent: HashSet<&str> = HashSet::new();
 
                 // Sub paren-form auto args (task 3810/ε step-4):
-                // For each `(name, expr)` in sub.args where the value is `auto`/`auto(free)`,
+                // For each `(name, expr)` in args where the value is `auto`/`auto(free)`,
                 // push a scoped ValueCellDecl using the same three-case lookup as the
-                // body-form (spec_param_overrides) loop below.
-                for (arg_name, arg_expr) in &sub.args {
+                // body-form override loop below.
+                for (arg_name, arg_expr) in args {
                     let Some(free) = extract_auto_free(arg_expr) else {
                         continue;
                     };
@@ -2510,7 +2556,7 @@ pub(crate) fn compile_entity(
                             pending_sub_override_autos.push(PendingSubOverrideAuto {
                                 parent_entity_name: entity_name.to_string(),
                                 sub_name: sub.name.clone(),
-                                sub_structure_name: sub.structure_name.clone(),
+                                sub_structure_name: structure_name.to_owned(),
                                 override_member: arg_name.clone(),
                                 free,
                                 span: arg_expr.span,
@@ -2523,7 +2569,7 @@ pub(crate) fn compile_entity(
                                     diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}`: arg `{}` — no such param in `{}`",
-                                            sub.name, arg_name, sub.structure_name
+                                            sub.name, arg_name, structure_name
                                         ))
                                         .with_label(DiagnosticLabel::new(
                                             arg_expr.span,
@@ -2535,7 +2581,7 @@ pub(crate) fn compile_entity(
                             Some(ty) => {
                                 // Case 3: child compiled, member found — push inline.
                                 // Dedup guard: O(n) scan per auto arg (same as the
-                                // spec_param_overrides loop below). At current entity sizes
+                                // body-form override loop below). At current entity sizes
                                 // this is negligible; if auto-arg counts grow large, replace
                                 // the scan with a HashSet built once before both loops.
                                 let scoped_entity = format!("{}.{}", entity_name, sub.name);
@@ -2569,7 +2615,7 @@ pub(crate) fn compile_entity(
                 }
 
                 // Sub-instance auto overrides (task 3806, γ-slice):
-                // For each `(name, expr)` in spec_param_overrides where the value is
+                // For each `(name, expr)` of the body's overrides where the value is
                 // `auto` / `auto(free)`, push a scoped
                 // `ValueCellDecl { kind: Auto { free }, … }` into the PARENT template's
                 // `value_cells` under id `ValueCellId("<entity>.<sub>", "<member>")`.
@@ -2582,9 +2628,7 @@ pub(crate) fn compile_entity(
                 // The `reported_absent` dedup set (task 4123 amendment, suggestion 2) is
                 // hoisted above the paren-form auto-args loop (task 3810/ε) so both auto
                 // loops share one set; it is NOT re-declared here.
-                for (override_name, override_expr) in
-                    one_name_assignments(&sub.spec_param_overrides)
-                {
+                for (override_name, override_expr) in one_name_assignments(overrides) {
                     let Some(free) = extract_auto_free(override_expr) else {
                         continue; // non-auto: already injected into compiled_args above
                     };
@@ -2610,7 +2654,7 @@ pub(crate) fn compile_entity(
                             pending_sub_override_autos.push(PendingSubOverrideAuto {
                                 parent_entity_name: entity_name.to_string(),
                                 sub_name: sub.name.clone(),
-                                sub_structure_name: sub.structure_name.clone(),
+                                sub_structure_name: structure_name.to_owned(),
                                 override_member: override_name.to_string(),
                                 free,
                                 span: override_expr.span,
@@ -2626,7 +2670,7 @@ pub(crate) fn compile_entity(
                                         diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}`: override for `{}` — no such param in `{}`",
-                                            sub.name, override_name, sub.structure_name
+                                            sub.name, override_name, structure_name
                                         ))
                                         .with_label(DiagnosticLabel::new(
                                             override_expr.span,
@@ -2678,16 +2722,16 @@ pub(crate) fn compile_entity(
                 }
 
                 // W_SUBBODY_OBJECTIVE_IGNORED (task 4823, PRD §3.4/§4):
-                // Iterate the immediate sub.body for minimize/maximize decls and emit
+                // Iterate the immediate body members for minimize/maximize decls and emit
                 // one Warning per occurrence.  Per-occurrence objectives in a
                 // specialization body are currently deferred to whole-model objective
                 // coupling (M-WHOLE, #4785, docs/prds/v0_6/whole-model-objective-coupling.md).
                 // Detection is non-recursive (immediate body only); nested `sub inner`
                 // is already an E_SPECIALIZATION_FORBIDDEN_DECL error, so objectives
-                // inside it are moot.  Keyed-member-block overrides (sub.keyed_members)
+                // inside it are moot.  Keyed-member-block overrides (`keyed_entries`)
                 // are a separate construct outside the specialization_body form and are
                 // not inspected here — also M-WHOLE's domain.
-                for body_member in sub.body.iter().flatten() {
+                for body_member in body_members {
                     let obj_span = match body_member {
                         reify_ast::MemberDecl::Minimize(m) => Some(m.span),
                         reify_ast::MemberDecl::Maximize(m) => Some(m.span),
@@ -4160,9 +4204,42 @@ fn compile_match_arm_decl_group(
         // Skip here to avoid a second misleading "could not resolve type" diagnostic
         // from arm_member_type attempting scope.resolve on an unregistered name.
         // (Suggestion 2 from review: suppress duplicate diagnostics for Param/Let arms.)
-        if !matches!(&*arm.member, reify_ast::MemberDecl::Sub(_)) {
+        let reify_ast::MemberDecl::Sub(sub) = &*arm.member else {
             continue;
-        }
+        };
+
+        // What the sub's form writes; a list its form cannot write is empty.
+        // The grammar writes only a bare colon sub in an arm: any other form
+        // reaches here from a hand-constructed module alone.
+        let mut args: &[(String, reify_ast::Expr)] = &[];
+        let mut has_body = false;
+        let mut is_list = false;
+        let (structure_name, type_args): (&str, &[reify_ast::TypeExpr]) = match &sub.form {
+            SubForm::Instantiation {
+                structure_name,
+                type_args,
+                args: written,
+                // The parser refuses an index until #5482 reads it.
+                index: _,
+            } => {
+                args = written;
+                (structure_name, type_args)
+            }
+            SubForm::Collection { structure_name } => {
+                is_list = true;
+                (structure_name, &[])
+            }
+            SubForm::Colon {
+                structure_name,
+                type_args,
+                body,
+            } => {
+                has_body = body.is_some();
+                (structure_name, type_args)
+            }
+            // Refused by `compile_builder::derived_sub_check`.
+            SubForm::Derived(_) => continue,
+        };
 
         // Synthesise the per-arm guard expression.
         // For a single pattern: `discriminant == EnumType.Variant`
@@ -4183,144 +4260,137 @@ fn compile_match_arm_decl_group(
         // Record the arm type from the member declaration.
         let arm_type = arm_member_type(&arm.member, scope, diagnostics, arm.span);
 
-        // Compile Sub members directly into sub_components with the per-arm guard.
-        if let reify_ast::MemberDecl::Sub(sub) = &*arm.member {
-            // suggestion 1: where_clause and body are not yet supported inside
-            // match-arm subs — emit a diagnostic so users get explicit feedback
-            // rather than silent data loss.
-            if sub.where_clause.is_some() || sub.body.is_some() {
+        // Compile the sub directly into sub_components with the per-arm guard.
+        //
+        // suggestion 1: where_clause and body are not yet supported inside
+        // match-arm subs — emit a diagnostic so users get explicit feedback
+        // rather than silent data loss.
+        if sub.where_clause.is_some() || has_body {
+            diagnostics.push(
+                Diagnostic::error(
+                    "where clauses and bodies are not yet supported \
+                     in match-arm sub declarations",
+                )
+                .with_label(DiagnosticLabel::new(
+                    arm.span,
+                    "unsupported: where/body in match arm (future task)",
+                )),
+            );
+        }
+
+        let compiled_args: Vec<(String, CompiledExpr)> = args
+            .iter()
+            .map(|(name, expr)| (name.clone(), compile_expr(expr, scope, diagnostics)))
+            .collect();
+
+        // The same lowering as the non-arm Sub path (`lower_sub_type_args`):
+        // a non-Named entry is reported and yields Type::Error (poison
+        // sentinel), preserving positional alignment for the bound checks,
+        // and an `auto:` slot becomes a placeholder plus an `AutoClause`.
+        let LoweredSubTypeArgs {
+            types: resolved_type_args,
+            auto_clauses,
+        } = lower_sub_type_args(type_args, rctx, diagnostics);
+
+        // Defer `auto:` resolution: one request per match-arm Sub, located
+        // by owner + sub-index. Match-arm clusters reuse `sub_name`
+        // across every arm (per the cluster's `logical_name` invariant),
+        // so a name-only lookup in the post-pass would map every arm's
+        // request to arm[0]'s `SubComponentDecl`, dropping every other
+        // arm's resolved candidate. `sub_components.len()` here is the
+        // index at which the matching `SubComponentDecl` is about to be
+        // pushed (the following `sub_components.push(...)` is the only
+        // path that grows the vec for this arm), so the index uniquely
+        // identifies the right entry regardless of name collisions.
+        if !auto_clauses.is_empty() {
+            pending_auto_resolutions.push(AutoResolutionRequest {
+                target_name: structure_name.to_owned(),
+                auto_clauses,
+                owner_structure: entity_name.to_string(),
+                sub_index: sub_components.len(),
+            });
+        }
+
+        // suggestion 2: push one PendingBoundCheck::SubComponent + one
+        // TraitArgConformance per arg, mirroring the non-arm Sub path
+        // (entity.rs:984-1013) so trait-bound violations inside match arms
+        // are caught in the post-compilation pass.
+        pending_bound_checks.push(PendingBoundCheck::SubComponent {
+            type_args: resolved_type_args.clone(),
+            target_name: structure_name.to_owned(),
+            span: sub.span,
+        });
+        for ((_, arg_expr), (arg_name, compiled_arg)) in args.iter().zip(compiled_args.iter()) {
+            pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
+                target_name: structure_name.to_owned(),
+                arg_name: arg_name.clone(),
+                compiled_arg: compiled_arg.clone(),
+                span: arg_expr.span,
+            });
+        }
+
+        // Mirror the collection+`at` rejection from the main sub-lowering path
+        // (entity.rs ~1420) so the semantic rule is enforced uniformly.
+        let pose = if is_list {
+            if let Some(pose_expr) = &sub.pose_expr {
                 diagnostics.push(
                     Diagnostic::error(
-                        "where clauses and bodies are not yet supported \
-                         in match-arm sub declarations",
+                        "'at' placement is not supported on collection subs; \
+                         per-element placement is out of scope in v1",
                     )
+                    .with_code(DiagnosticCode::AtOnCollectionSub)
                     .with_label(DiagnosticLabel::new(
-                        arm.span,
-                        "unsupported: where/body in match arm (future task)",
+                        pose_expr.span,
+                        "'at' not allowed on collection sub",
                     )),
                 );
             }
+            None
+        } else {
+            sub.pose_expr
+                .as_ref()
+                .map(|e| compile_expr(e, scope, diagnostics))
+        };
 
-            let compiled_args: Vec<(String, CompiledExpr)> = sub
-                .args
-                .iter()
-                .map(|(name, expr)| (name.clone(), compile_expr(expr, scope, diagnostics)))
-                .collect();
-
-            // The same lowering as the non-arm Sub path (`lower_sub_type_args`):
-            // a non-Named entry is reported and yields Type::Error (poison
-            // sentinel), preserving positional alignment for the bound checks,
-            // and an `auto:` slot becomes a placeholder plus an `AutoClause`.
-            let LoweredSubTypeArgs {
-                types: resolved_type_args,
-                auto_clauses,
-            } = lower_sub_type_args(&sub.type_args, rctx, diagnostics);
-
-            // Defer `auto:` resolution: one request per match-arm Sub, located
-            // by owner + sub-index. Match-arm clusters reuse `sub_name`
-            // across every arm (per the cluster's `logical_name` invariant),
-            // so a name-only lookup in the post-pass would map every arm's
-            // request to arm[0]'s `SubComponentDecl`, dropping every other
-            // arm's resolved candidate. `sub_components.len()` here is the
-            // index at which the matching `SubComponentDecl` is about to be
-            // pushed (the following `sub_components.push(...)` is the only
-            // path that grows the vec for this arm), so the index uniquely
-            // identifies the right entry regardless of name collisions.
-            if !auto_clauses.is_empty() {
-                pending_auto_resolutions.push(AutoResolutionRequest {
-                    target_name: sub.structure_name.clone(),
-                    auto_clauses,
-                    owner_structure: entity_name.to_string(),
-                    sub_index: sub_components.len(),
-                });
-            }
-
-            // suggestion 2: push one PendingBoundCheck::SubComponent + one
-            // TraitArgConformance per arg, mirroring the non-arm Sub path
-            // (entity.rs:984-1013) so trait-bound violations inside match arms
-            // are caught in the post-compilation pass.
-            pending_bound_checks.push(PendingBoundCheck::SubComponent {
-                type_args: resolved_type_args.clone(),
-                target_name: sub.structure_name.clone(),
-                span: sub.span,
-            });
-            for ((_, arg_expr), (arg_name, compiled_arg)) in
-                sub.args.iter().zip(compiled_args.iter())
-            {
-                pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
-                    target_name: sub.structure_name.clone(),
-                    arg_name: arg_name.clone(),
-                    compiled_arg: compiled_arg.clone(),
-                    span: arg_expr.span,
-                });
-            }
-
-            // Mirror the collection+`at` rejection from the main sub-lowering path
-            // (entity.rs ~1420) so the semantic rule is enforced uniformly.
-            // Although the grammar currently hardcodes `is_collection: false` for
-            // match-arm subs, the AST field may be true if the module was
-            // hand-constructed; guarding on `sub.is_collection` is defensive.
-            let pose = if sub.is_collection {
-                if let Some(pose_expr) = &sub.pose_expr {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            "'at' placement is not supported on collection subs; \
-                             per-element placement is out of scope in v1",
-                        )
-                        .with_code(DiagnosticCode::AtOnCollectionSub)
-                        .with_label(DiagnosticLabel::new(
-                            pose_expr.span,
-                            "'at' not allowed on collection sub",
-                        )),
-                    );
-                }
-                None
+        sub_components.push(SubComponentDecl {
+            name: sub.name.clone(),
+            structure_name: structure_name.to_owned(),
+            // `priv sub` → hidden from external dot-access (task #3978 δ).
+            visibility: if sub.is_priv {
+                Visibility::Private
             } else {
-                sub.pose_expr
-                    .as_ref()
-                    .map(|e| compile_expr(e, scope, diagnostics))
-            };
+                Visibility::Public
+            },
+            args: compiled_args,
+            type_args: resolved_type_args,
+            is_collection: false,
+            keyed_members: Vec::new(),
+            keyed_member_overrides: Vec::new(),
+            count_cell: None,
+            guard_state: GuardState::Compiled(Box::new(arm_guard_expr.clone())),
+            pose,
+            // Match-arm subs with `at auto` are outside ζ's §1/B1–B5 scope
+            // (task 4386); no auto-pose spec is threaded on this path.
+            auto_pose: None,
+            is_aux: sub.is_aux,
+            span: sub.span,
+            content_hash: sub.content_hash,
+        });
 
-            sub_components.push(SubComponentDecl {
-                name: sub.name.clone(),
-                structure_name: sub.structure_name.clone(),
-                // `priv sub` → hidden from external dot-access (task #3978 δ).
-                visibility: if sub.is_priv {
-                    Visibility::Private
-                } else {
-                    Visibility::Public
-                },
-                args: compiled_args,
-                type_args: resolved_type_args,
-                is_collection: false,
-                keyed_members: Vec::new(),
-                keyed_member_overrides: Vec::new(),
-                count_cell: None,
-                guard_state: GuardState::Compiled(Box::new(arm_guard_expr.clone())),
-                pose,
-                // Match-arm subs with `at auto` are outside ζ's §1/B1–B5 scope
-                // (task 4386); no auto-pose spec is threaded on this path.
-                auto_pose: None,
-                is_aux: sub.is_aux,
-                span: sub.span,
-                content_hash: sub.content_hash,
-            });
-
-            // Collect per-arm member types for match_arm_group_arm_member_types.
-            // Always push an entry (empty BTreeMap on a lookup miss) so the
-            // per-arm Vec length always equals the cluster's Sub-arm count — preserving
-            // the invariant that review suggestion 1 established in the pre-pass.
-            // (task 2872: moved here from the pre-pass so insertion is atomic with
-            // register_match_arm_group; see the if !group_arms.is_empty() block below.)
-            //
-            // task 5867 widened the LOOKUP to module-first/prelude-fallback; the
-            // always-push discipline above is unchanged.
-            let arm_member_types =
-                resolve_sub_target_template(compiled_templates, prelude, &sub.structure_name)
-                    .map(member_type_map_from_template)
-                    .unwrap_or_default();
-            per_arm_member_maps.push((sub.structure_name.clone(), arm_member_types));
-        }
+        // Collect per-arm member types for match_arm_group_arm_member_types.
+        // Always push an entry (empty BTreeMap on a lookup miss) so the
+        // per-arm Vec length always equals the cluster's Sub-arm count — preserving
+        // the invariant that review suggestion 1 established in the pre-pass.
+        // (task 2872: moved here from the pre-pass so insertion is atomic with
+        // register_match_arm_group; see the if !group_arms.is_empty() block below.)
+        //
+        // task 5867 widened the LOOKUP to module-first/prelude-fallback; the
+        // always-push discipline above is unchanged.
+        let arm_member_types =
+            resolve_sub_target_template(compiled_templates, prelude, structure_name)
+                .map(member_type_map_from_template)
+                .unwrap_or_default();
+        per_arm_member_maps.push((structure_name.to_owned(), arm_member_types));
 
         // Add an empty CompiledGuardedGroup so the guard cell participates in
         // the reference-safety sweep and guard_parent_map machinery.
@@ -4550,7 +4620,11 @@ fn arm_member_type(
     span: SourceSpan,
 ) -> Type {
     match member {
-        reify_ast::MemberDecl::Sub(s) => Type::StructureRef(s.structure_name.clone()),
+        reify_ast::MemberDecl::Sub(s) => s
+            .form
+            .structure_name()
+            // A derived sub names none, and is refused where it is written.
+            .map_or(Type::Error, |name| Type::StructureRef(name.to_owned())),
         reify_ast::MemberDecl::Param(p) => {
             // Pre-pass registers this name; resolution failure here is a pass-1 invariant
             // violation. See `emit_ice_unresolved` for the full rationale.

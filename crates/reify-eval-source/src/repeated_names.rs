@@ -35,6 +35,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use crate::group::BranchCondition;
 use crate::guard::Guard;
 use crate::member_kind::MemberKind;
+use crate::table_collections::list_or_keyed;
 use crate::unit::Units;
 
 /// The guards a declaration is written under, outermost first: each one, and
@@ -169,9 +170,7 @@ fn written_as(decl: &MemberDecl) -> (&'static str, SourceSpan) {
     match decl {
         MemberDecl::Param(param) => ("param", param.span),
         MemberDecl::Let(binding) => ("let", binding.span),
-        MemberDecl::Sub(sub) if sub.is_collection || !sub.keyed_members.is_empty() => {
-            ("collection", sub.span)
-        }
+        MemberDecl::Sub(sub) if list_or_keyed(sub).is_some() => ("collection", sub.span),
         MemberDecl::Sub(sub) => ("sub", sub.span),
         MemberDecl::Port(port) => ("port", port.span),
         MemberDecl::Sketch(sketch) => ("sketch", sketch.span),

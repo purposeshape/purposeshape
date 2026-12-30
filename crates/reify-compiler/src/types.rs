@@ -1248,7 +1248,7 @@ pub struct SubComponentDecl {
     /// Distinct from `is_collection` (the positional `List<T>` form): a
     /// non-empty `keyed_members` marks a `Keyed<T>` sub whose members are
     /// addressed by these String keys rather than by position. Populated from
-    /// the AST `SubDecl.keyed_members` at the lowering site; γ/δ consume it to
+    /// the AST `ColonBody::Keyed` at the lowering site; γ/δ consume it to
     /// resolve `coll["key"]` access.
     pub keyed_members: Vec<reify_ir::MemberKey>,
     /// Per-key parameter overrides for a `Keyed<T>` sub (task 3931 γ).

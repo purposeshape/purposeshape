@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use reify_ast::{
     ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
     JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, MemberScope, ParsedModule,
-    PurposeParam, ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
+    PurposeParam, ScopeOrigin, SubForm, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
 };
 use reify_core::SourceSpan;
 
@@ -1027,7 +1027,7 @@ fn collect_uses(members: &[MemberDecl], name: &str, depth: usize, out: &mut Vec<
     }
     for member in members {
         if let MemberDecl::Sub(sub) = member
-            && let Some(derivation) = &sub.derivation
+            && let SubForm::Derived(derivation) = &sub.form
             && derivation.prototype.name == name
         {
             out.push(derivation.prototype.span);

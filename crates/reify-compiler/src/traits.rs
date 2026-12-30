@@ -218,14 +218,16 @@ pub(crate) fn compile_trait(
                     });
                 }
             }
-            // Refused by `compile_builder::derived_sub_check`.
-            reify_ast::MemberDecl::Sub(sub_decl) if sub_decl.derivation.is_some() => {}
             reify_ast::MemberDecl::Sub(sub_decl) => {
-                required_members.push(TraitRequirement {
-                    name: sub_decl.name.clone(),
-                    kind: RequirementKind::Sub(sub_decl.structure_name.clone()),
-                    span: sub_decl.span,
-                });
+                // A derived sub names no structure to require; it is refused by
+                // `compile_builder::derived_sub_check`.
+                if let Some(structure_name) = sub_decl.form.structure_name() {
+                    required_members.push(TraitRequirement {
+                        name: sub_decl.name.clone(),
+                        kind: RequirementKind::Sub(structure_name.to_owned()),
+                        span: sub_decl.span,
+                    });
+                }
             }
             reify_ast::MemberDecl::Fn(fn_def) => {
                 // Associated function (task 3939 δ). A bodyless fn is a required

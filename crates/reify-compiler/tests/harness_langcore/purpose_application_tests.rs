@@ -6,7 +6,7 @@
 //! that compile does not check an applied purpose. It must say so loudly, once
 //! per line, and change nothing else it produces: scenario C4.
 
-use reify_ast::{Declaration, MemberDecl, ParsedModule};
+use reify_ast::{ColonBody, Declaration, MemberDecl, ParsedModule, SubForm};
 use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity, SourceSpan};
 
 use crate::common::{first_differing_line, render};
@@ -100,14 +100,20 @@ fn strip_applications(members: &mut Vec<MemberDecl>) -> usize {
             MemberDecl::GuardedGroup(group) => {
                 strip_applications(&mut group.members) + strip_applications(&mut group.else_members)
             }
-            MemberDecl::Sub(sub) => {
-                sub.body.as_mut().map_or(0, strip_applications)
-                    + sub
-                        .keyed_members
-                        .iter_mut()
-                        .map(|entry| strip_applications(&mut entry.overrides))
-                        .sum::<usize>()
-            }
+            MemberDecl::Sub(sub) => match &mut sub.form {
+                SubForm::Colon {
+                    body: Some(ColonBody::Members { members, .. }),
+                    ..
+                } => strip_applications(members),
+                SubForm::Colon {
+                    body: Some(ColonBody::Keyed(entries)),
+                    ..
+                } => entries
+                    .iter_mut()
+                    .map(|entry| strip_applications(&mut entry.overrides))
+                    .sum(),
+                _ => 0,
+            },
             MemberDecl::Port(port) => strip_applications(&mut port.members),
             MemberDecl::Sketch(sketch) => strip_applications(&mut sketch.members),
             _ => 0,

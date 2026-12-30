@@ -297,8 +297,8 @@ fn collect_trait_bound_uses(
 /// Four categories, and the match over them is WILDCARD-FREE so a new
 /// `MemberDecl` variant is a compile error rather than a silently uncollected
 /// use site:
-/// - a `sub binding = Name(...)` CONSTRUCTION site, whose `structure_name` is a
-///   plain `String`; the emitted span is the first whole-word `name` token
+/// - a `sub binding = Name(...)` CONSTRUCTION site, or a `sub binding : Name`,
+///   whose `SubForm::structure_name` is a plain string; the emitted span is the first whole-word `name` token
 ///   inside the `sub` statement, i.e. the construction token;
 /// - a `constraint Name(...)` INSTANTIATION, whose `name` is a plain `String`
 ///   for the same reason and is narrowed the same way;
@@ -325,10 +325,10 @@ fn collect_decl_name_uses_in_members(
     for member in members {
         match member {
             MemberDecl::Sub(s) => {
-                if s.structure_name == name {
+                if s.form.structure_name() == Some(name) {
                     out.push(name_token_span(source, s.span, name));
                 }
-                for arg in &s.type_args {
+                for arg in s.form.type_args() {
                     collect_type_name_uses(arg, source, name, out);
                 }
             }
@@ -406,7 +406,7 @@ fn collect_decl_name_uses_in_members(
 /// Both members carry the applied name as a plain `String` with no span of its
 /// own, so the token is narrowed out of the member's `span` — the first
 /// whole-word `name` inside `constraint Name(args…)` / `purpose Name(args…)`,
-/// which is the name token. Exactly the treatment `SubDecl.structure_name`
+/// which is the name token. Exactly the treatment `SubForm::structure_name`
 /// gets, for exactly the same reason.
 ///
 /// Shared by the `MemberDecl::ConstraintInst` arm, the
@@ -460,7 +460,7 @@ fn collect_type_name_uses_in_expr(
 /// span pushed there would be filtered straight back out — inert, and
 /// misleading to the next reader. This traversal is the existing binding-free
 /// home for exactly this shape of problem; it was created because
-/// `SubDecl.structure_name` is a plain `String` invisible to
+/// `SubForm::structure_name` is a plain string invisible to
 /// `collect_idents_in_expr`, and a type expression is invisible to it for the
 /// same structural reason.
 ///

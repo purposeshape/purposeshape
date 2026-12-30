@@ -1277,7 +1277,7 @@ pub(super) fn check_phase_check_members_against_requirements(
                     if let reify_ast::MemberDecl::Sub(s) = m {
                         s.name == req.name
                             && instantiated_sub(s, structure.members)
-                                .is_none_or(|s| s.structure_name == *structure_name)
+                                .is_none_or(|form| form.structure_name() == Some(structure_name))
                     } else {
                         false
                     }

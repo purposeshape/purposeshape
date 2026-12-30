@@ -7,6 +7,7 @@
 
 use reify_ast::*;
 use reify_core::{ContentHash, ModulePath};
+use reify_test_support::specialization_fixtures::{keyed_entries, specialization_body};
 
 fn parse_clean(source: &str) -> ParsedModule {
     let module = reify_syntax::parse(source, ModulePath::single("test"));
@@ -108,15 +109,11 @@ fn a_subs_braces_carry_the_line_beside_an_assignment() {
         "structure def Rig {\n  sub bracket : Bracket {\n    t = 6mm\n    purpose robust(self)\n  }\n}\n",
     );
     let sub = the_sub(&structure(&module, "Rig").members, "bracket");
-    let body = sub.body.as_ref().expect("the sub has braces");
+    let (body, overrides) = specialization_body(sub);
     let found = applications(body);
     assert_eq!(found.len(), 1);
     assert_robust(found[0]);
-    let overridden: Vec<String> = sub
-        .spec_param_overrides
-        .iter()
-        .map(|o| o.name.to_string())
-        .collect();
+    let overridden: Vec<String> = overrides.iter().map(|o| o.name.to_string()).collect();
     assert_eq!(overridden, ["t"]);
 }
 
@@ -126,8 +123,9 @@ fn a_keyed_entry_carries_the_line() {
         "structure def Rig {\n  sub vents : Keyed<Vent> {\n    \"intake\" => { purpose robust(self) }\n  }\n}\n",
     );
     let sub = the_sub(&structure(&module, "Rig").members, "vents");
-    assert_eq!(sub.keyed_members.len(), 1);
-    let found = applications(&sub.keyed_members[0].overrides);
+    let entries = keyed_entries(sub);
+    assert_eq!(entries.len(), 1);
+    let found = applications(&entries[0].overrides);
     assert_eq!(found.len(), 1);
     assert_robust(found[0]);
 }

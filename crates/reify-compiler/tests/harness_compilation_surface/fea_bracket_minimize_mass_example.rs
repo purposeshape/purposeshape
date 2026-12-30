@@ -70,7 +70,7 @@
 //! `where <predicate>` on the next) and the identically-broken `maximize` arm both
 //! escape it.
 
-use reify_ast::{Declaration, MemberDecl};
+use reify_ast::{ColonBody, Declaration, MemberDecl, SubForm};
 use reify_core::{ModulePath, Severity};
 use reify_ir::{CompiledExpr, CompiledExprKind, ObjectiveSense, Value};
 
@@ -374,8 +374,12 @@ fn assert_no_objective_guard(members: &[MemberDecl]) {
                 assert_no_objective_guard(&g.else_members);
             }
             MemberDecl::Sub(sub) => {
-                if let Some(body) = &sub.body {
-                    assert_no_objective_guard(body);
+                if let SubForm::Colon {
+                    body: Some(ColonBody::Members { members, .. }),
+                    ..
+                } = &sub.form
+                {
+                    assert_no_objective_guard(members);
                 }
             }
             MemberDecl::Port(port) => assert_no_objective_guard(&port.members),

@@ -5,23 +5,18 @@
 //! Leaf A-alpha of `docs/prds/v0_6/assembly-derivation-toolbox.md` (task #6615).
 //! The CST half of the contract lives in
 //! `tree-sitter-reify/tests/derived_sub_grammar_tests.rs`; this file pins that
-//! the new `derivation` CST field actually reaches `SubDecl::derivation`.
+//! the `derivation` CST field actually reaches `SubForm::Derived`.
 //!
 //! Registered in `crates/reify-syntax/tests/harness_syntax/main.rs` — that harness
 //! root is a single integration-test compile unit (task #5275), so an
 //! unregistered file here is never compiled and its tests silently do not run.
-//!
-//! # TDD status
-//!
-//! Every test below is **RED before the AST/lowering steps** — and RED as a
-//! COMPILE error, not an assertion failure, because `SubDecl` has no
-//! `derivation` field yet (the same shape the sibling
-//! `keyed_sub_member_block_parser_tests` used for `keyed_members`). They go
-//! GREEN once the types land and `lower_sub` populates them.
 
 use reify_ast::ast::ExprKind;
-use reify_ast::decl::{Declaration, MemberDecl, SubDecl, SubDerivationKind, SubDispositionKind};
+use reify_ast::decl::{
+    Declaration, MemberDecl, SubDecl, SubDerivationKind, SubDispositionKind, SubForm,
+};
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::derivation;
 
 /// Parse `source` and return the first structure's first `sub` member,
 /// asserting the parse produced no errors.
@@ -69,7 +64,7 @@ fn path_names(disposition: &reify_ast::decl::SubDisposition) -> Vec<String> {
         .collect()
 }
 
-/// PRIMARY AST SIGNAL — the mirror arm lowers into `SubDecl::derivation`.
+/// PRIMARY AST SIGNAL — the mirror arm lowers into `SubForm::Derived`.
 ///
 /// The prototype span is asserted to cover the prototype token ALONE: A-beta
 /// (#6616) underlines exactly that span for its unknown / non-sibling /
@@ -84,10 +79,7 @@ fn mirror_arm_lowers_into_sub_derivation() {
     }
 }";
     let sub = parse_first_sub(SRC);
-    let derivation = sub
-        .derivation
-        .as_ref()
-        .expect("the mirror arm must lower into SubDecl::derivation");
+    let derivation = derivation(&sub);
 
     match &derivation.kind {
         SubDerivationKind::Mirror { plane } => assert_eq!(ident_name(plane), "plane_yz"),
@@ -146,7 +138,7 @@ fn image_arm_lowers_with_param_resets_separated_from_overrides() {
     }
 }",
     );
-    let derivation = sub.derivation.as_ref().expect("expected a derivation");
+    let derivation = derivation(&sub);
 
     match &derivation.kind {
         SubDerivationKind::Image { transform } => assert_eq!(ident_name(transform), "c2_z"),
@@ -190,7 +182,7 @@ fn dispositions_preserve_source_order_and_split_dotted_paths() {
     }
 }",
     );
-    let dispositions = &sub.derivation.as_ref().expect("expected a derivation").dispositions;
+    let dispositions = &derivation(&sub).dispositions;
 
     let summary: Vec<(bool, Vec<String>, bool)> = dispositions
         .iter()
@@ -234,7 +226,7 @@ fn derived_overrides_admit_auto_binding_values() {
     }
 }",
     );
-    let overrides = &sub.derivation.as_ref().expect("expected a derivation").param_overrides;
+    let overrides = &derivation(&sub).param_overrides;
     assert_eq!(overrides.len(), 2);
     assert!(
         matches!(overrides[0].value.kind, ExprKind::Auto { free: false, .. }),
@@ -260,7 +252,7 @@ fn derived_body_members_lower_as_let_and_constraint() {
     }
 }",
     );
-    let members = &sub.derivation.as_ref().expect("expected a derivation").members;
+    let members = &derivation(&sub).members;
     assert_eq!(members.len(), 2, "got {members:?}");
     assert!(matches!(members[0], MemberDecl::Let(_)), "got {:?}", members[0]);
     assert!(
@@ -281,7 +273,7 @@ fn derived_body_members_lower_as_let_and_constraint() {
 #[test]
 fn explicit_at_on_a_derived_sub_lowers_without_a_parse_error() {
     let sub = parse_first_sub("structure S { sub b = mirror of a across P { } at origin }");
-    assert!(sub.derivation.is_some());
+    assert!(matches!(sub.form, SubForm::Derived(_)));
     let pose = sub
         .pose_expr
         .as_ref()
@@ -289,50 +281,17 @@ fn explicit_at_on_a_derived_sub_lowers_without_a_parse_error() {
     assert_eq!(ident_name(pose), "origin");
 }
 
-/// THE DISCRIMINATOR INVARIANT.
-///
-/// When `derivation.is_some()`, every specialization-scope field is empty. The
-/// derived arm shares no surface with the other three, so a consumer that sees
-/// a derivation can rely on those fields carrying no meaning — and, critically,
-/// existing compiler consumers that read `structure_name` / `args` /
-/// `is_collection` as specialization-scope signals cannot mistake a derived sub
-/// for one of their own.
-///
-/// Asserted here, at the AST layer, because `lower_sub` is the single producer
-/// and this is the contract A-beta (#6616) builds on.
-#[test]
-fn derived_sub_leaves_every_specialization_scope_field_empty() {
-    for source in [
-        "structure S { sub b = mirror of a across P { z = 1mm  keep k } }",
-        "structure S { sub b = image of a under T { } at origin }",
-        "structure S { priv aux sub b = mirror of a across P { let g = 1mm } }",
-    ] {
-        let sub = parse_first_sub(source);
-        assert!(sub.derivation.is_some(), "{source}");
-        assert!(sub.structure_name.is_empty(), "{source}: structure_name");
-        assert!(sub.body.is_none(), "{source}: body");
-        assert!(
-            sub.spec_param_overrides.is_empty(),
-            "{source}: spec_param_overrides"
-        );
-        assert!(sub.keyed_members.is_empty(), "{source}: keyed_members");
-        assert!(sub.args.is_empty(), "{source}: args");
-        assert!(sub.type_args.is_empty(), "{source}: type_args");
-        assert!(!sub.is_collection, "{source}: is_collection");
-    }
-}
-
 /// `priv` and `aux` still reach the derived arm's `SubDecl`.
 #[test]
 fn derived_sub_preserves_priv_and_aux_modifiers() {
     let sub = parse_first_sub("structure S { priv aux sub b = mirror of a across P { } }");
-    assert!(sub.derivation.is_some());
+    assert!(matches!(sub.form, SubForm::Derived(_)));
     assert!(sub.is_priv, "`priv` must reach the derived arm's SubDecl");
     assert!(sub.is_aux, "`aux` must reach the derived arm's SubDecl");
 }
 
-/// Regression floor — the three PRE-EXISTING `sub` arms all lower with
-/// `derivation == None`, so nothing that already worked starts looking derived.
+/// Regression floor — none of the three PRE-EXISTING `sub` arms lowers to a
+/// derived form, so nothing that already worked starts looking derived.
 #[test]
 fn existing_sub_arms_lower_with_no_derivation() {
     for source in [
@@ -342,7 +301,7 @@ fn existing_sub_arms_lower_with_no_derivation() {
     ] {
         let sub = parse_first_sub(source);
         assert!(
-            sub.derivation.is_none(),
+            !matches!(sub.form, SubForm::Derived(_)),
             "{source}: a pre-existing arm must not lower a derivation"
         );
     }
@@ -355,7 +314,7 @@ fn existing_sub_arms_lower_with_no_derivation() {
 /// it, so an override the source made CONDITIONAL must not reach A-beta (#6616)
 /// indistinguishable from an unconditional one — A-beta would then apply it
 /// unconditionally. The specialization arm keeps its assignment guards the
-/// same way, in each `SubDecl::spec_param_overrides` entry's `guard`.
+/// same way, in each `ColonBody::Members` override's `guard`.
 #[test]
 fn guarded_override_keeps_its_where_guard() {
     let sub = parse_first_sub(
@@ -366,11 +325,7 @@ fn guarded_override_keeps_its_where_guard() {
     }
 }",
     );
-    let overrides = &sub
-        .derivation
-        .as_ref()
-        .expect("expected a derivation")
-        .param_overrides;
+    let overrides = &derivation(&sub).param_overrides;
     assert_eq!(overrides.len(), 2);
 
     let guard = overrides[0]
@@ -399,7 +354,7 @@ fn override_names_and_disposition_path_segments_carry_their_own_spans() {
     }
 }";
     let sub = parse_first_sub(SRC);
-    let derivation = sub.derivation.as_ref().expect("expected a derivation");
+    let derivation = derivation(&sub);
 
     let name_span = derivation.param_overrides[0].name.span();
     assert_eq!(
@@ -433,7 +388,7 @@ fn derived_sub_lowers_its_at_pose_relate_tail() {
     let sub = parse_first_sub(
         "structure S { sub b = mirror of a across P { } at origin where { coincident(a.f, b.f) } }",
     );
-    assert!(sub.derivation.is_some());
+    assert!(matches!(sub.form, SubForm::Derived(_)));
     assert_eq!(
         ident_name(sub.pose_expr.as_ref().expect("expected a pose")),
         "origin"
@@ -457,7 +412,7 @@ fn derived_body_override_and_reset_named_by_a_path_lower_their_hops() {
     }
 }";
     let sub = parse_first_sub(SRC);
-    let derivation = sub.derivation.as_ref().expect("expected a derivation");
+    let derivation = derivation(&sub);
 
     assert_eq!(derivation.param_overrides.len(), 1);
     let name = &derivation.param_overrides[0].name;

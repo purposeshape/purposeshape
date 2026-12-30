@@ -8,8 +8,9 @@
 //! User-observable signal:
 //!   cargo test -p reify-syntax -- keyed_sub_member_block
 
-use reify_ast::{Declaration, ExprKind, MemberDecl, UnitExpr};
+use reify_ast::{Declaration, ExprKind, MemberDecl, SubForm, UnitExpr};
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::{keyed_entries, specialization_body};
 
 use crate::common::{find_cst_node, make_ts_parser};
 
@@ -292,11 +293,9 @@ fn parse_first_sub(source: &str) -> reify_ast::SubDecl {
     sub.clone()
 }
 
-/// PRIMARY AST SIGNAL: the keyed sub lowers to a SubDecl with keyed_members populated.
-///
-/// Fails today: `SubDecl` has no `keyed_members` field (compile error until step-4).
+/// PRIMARY AST SIGNAL: the keyed sub lowers to `ColonBody::Keyed`, entry by entry.
 #[test]
-fn keyed_sub_lowers_to_keyed_members_populated() {
+fn keyed_sub_lowers_to_keyed_entries() {
     let source = r#"structure S {
         sub vents : Keyed<Vent> {
             "intake"  => { area = 5mm }
@@ -306,30 +305,24 @@ fn keyed_sub_lowers_to_keyed_members_populated() {
 
     let sub = parse_first_sub(source);
 
+    let entries = keyed_entries(&sub);
     assert_eq!(
-        sub.keyed_members.len(),
+        entries.len(),
         2,
-        "keyed sub must lower to keyed_members with 2 entries, got: {}",
-        sub.keyed_members.len(),
+        "keyed sub must lower to 2 entries, got: {}",
+        entries.len(),
     );
 
     // Keys must be unquoted.
     assert_eq!(
-        sub.keyed_members[0].key, "intake",
-        "first keyed_member key must be \"intake\" (unquoted), got: {:?}",
-        sub.keyed_members[0].key,
+        entries[0].key, "intake",
+        "first entry's key must be \"intake\" (unquoted), got: {:?}",
+        entries[0].key,
     );
     assert_eq!(
-        sub.keyed_members[1].key, "exhaust",
-        "second keyed_member key must be \"exhaust\" (unquoted), got: {:?}",
-        sub.keyed_members[1].key,
-    );
-
-    // body must be None for a keyed sub.
-    assert!(
-        sub.body.is_none(),
-        "keyed sub body must be None (overrides live in keyed_members), got: {:?}",
-        sub.body,
+        entries[1].key, "exhaust",
+        "second entry's key must be \"exhaust\" (unquoted), got: {:?}",
+        entries[1].key,
     );
 }
 
@@ -348,19 +341,20 @@ fn keyed_sub_first_entry_overrides_contain_area() {
     }"#;
 
     let sub = parse_first_sub(source);
-    assert_eq!(sub.keyed_members.len(), 2, "expected 2 entries");
+    let entries = keyed_entries(&sub);
+    assert_eq!(entries.len(), 2, "expected 2 entries");
 
     // `area = 5mm` is a param_assignment in the CST; task 3931 collects it into
-    // the keyed entry's `param_overrides` (mirroring SubDecl.spec_param_overrides).
+    // the keyed entry's `param_overrides` (mirroring `ColonBody::Members`' overrides).
     assert!(
-        !sub.keyed_members[0].param_overrides.is_empty(),
+        !entries[0].param_overrides.is_empty(),
         "first keyed entry param_overrides must be non-empty (contains `area = 5mm`), got {:?}",
-        sub.keyed_members[0].param_overrides,
+        entries[0].param_overrides,
     );
     assert!(
-        !sub.keyed_members[1].param_overrides.is_empty(),
+        !entries[1].param_overrides.is_empty(),
         "second keyed entry param_overrides must be non-empty (contains `area = 8mm`), got {:?}",
-        sub.keyed_members[1].param_overrides,
+        entries[1].param_overrides,
     );
 }
 
@@ -379,15 +373,11 @@ fn keyed_sub_entries_carry_param_overrides() {
     }"#;
 
     let sub = parse_first_sub(source);
-    assert_eq!(sub.keyed_members.len(), 2, "expected 2 entries");
+    let entries = keyed_entries(&sub);
+    assert_eq!(entries.len(), 2, "expected 2 entries");
 
     // Each entry carries exactly one (name, value) override.
-    for (i, (entry, expected_value)) in sub
-        .keyed_members
-        .iter()
-        .zip([5.0_f64, 8.0_f64])
-        .enumerate()
-    {
+    for (i, (entry, expected_value)) in entries.iter().zip([5.0_f64, 8.0_f64]).enumerate() {
         assert_eq!(
             entry.param_overrides.len(),
             1,
@@ -418,40 +408,25 @@ fn keyed_sub_entries_carry_param_overrides() {
     }
 }
 
-/// Regression: `sub xs : List<Foo>` lowers to `is_collection == true` with empty keyed_members.
-///
-/// Fails today: compile error (no keyed_members field on SubDecl).
+/// Regression: `sub xs : List<Foo>` lowers to a collection, not to a keyed block.
 #[test]
-fn regression_collection_form_has_empty_keyed_members() {
+fn regression_collection_form_is_no_keyed_block() {
     let source = "structure S { sub xs : List<Foo> }";
     let sub = parse_first_sub(source);
     assert!(
-        sub.is_collection,
-        "REGRESSION: collection form must have is_collection == true",
-    );
-    assert!(
-        sub.keyed_members.is_empty(),
-        "REGRESSION: collection form must have empty keyed_members, got {} entries",
-        sub.keyed_members.len(),
+        matches!(sub.form, SubForm::Collection { .. }),
+        "REGRESSION: `List<Foo>` must lower to the collection form, got {sub:?}",
     );
 }
 
-/// Regression: `sub n : Foo {{ let a = 1mm }}` lowers to `body == Some(_)` with empty keyed_members.
-///
-/// Fails today: compile error (no keyed_members field on SubDecl).
+/// Regression: `sub n : Foo { let a = 1mm }` lowers to a specialization body, not
+/// to a keyed block.
 #[test]
-fn regression_specialization_body_has_empty_keyed_members() {
+fn regression_specialization_body_is_no_keyed_block() {
     let source = "structure S { sub n : Foo { let a = 1mm } }";
     let sub = parse_first_sub(source);
-    assert!(
-        sub.body.is_some(),
-        "REGRESSION: specialization body form must have body == Some(_)",
-    );
-    assert!(
-        sub.keyed_members.is_empty(),
-        "REGRESSION: specialization body form must have empty keyed_members, got {} entries",
-        sub.keyed_members.len(),
-    );
+    let (members, _) = specialization_body(&sub);
+    assert_eq!(members.len(), 1);
 }
 
 /// A keyed entry's braces assignment keeps its `where` guard on its own
@@ -469,7 +444,7 @@ fn keyed_entry_assignment_guard_is_kept() {
     }"#;
     let vents = parse_first_sub(source);
 
-    let overrides = &vents.keyed_members[0].param_overrides;
+    let overrides = &keyed_entries(&vents)[0].param_overrides;
     assert_eq!(
         overrides
             .iter()

@@ -43,10 +43,10 @@ pub use ast::{
 // `reify_ast::ParsedModule` (etc.) resolves correctly alongside the module-path
 // form `reify_ast::decl::ParsedModule`.
 pub use decl::{
-    Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
+    Annotation, AssociatedTypeDecl, ChainDecl, ColonBody, ConnectDecl, ConnectOp, ConstraintDecl,
     ConstraintDef, ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl,
     FieldDef, FieldSource, FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl,
-    ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl, ImportDecl,
+    ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl, ImportDecl, IndexClause,
     JointDef, JointDofField,
     LetDecl, MAX_MEMBER_NESTING_DEPTH, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MaximizeDecl,
     MemberDecl, MemberSpanInfo, MetaBlockDecl, MinimizeDecl, ModuleDecl, NumberClass,
@@ -54,7 +54,7 @@ pub use decl::{
     PragmaValue, KeyedSubMemberEntry, PurposeApplicationDecl, PurposeDef, PurposeParam, RelateDecl,
     SketchDecl,
     StructureDef, SubDecl, SubDerivation, SubDerivationKind, SubDisposition, SubDispositionKind,
-    SubParamOverride,
+    SubForm, SubParamOverride,
     TraitBoundRef, TraitDecl, TypeAliasDecl, TypeParamDecl, UnitDecl, VariantPayload, WhereClause,
     classify_number_literal, find_named_member_span, find_param_default_expr,
     find_param_default_span, has_test_annotation,

@@ -8,7 +8,7 @@
 //! what it used to drop. Compiling both trees and comparing the outputs is
 //! therefore the claim itself.
 
-use reify_ast::{Declaration, MemberDecl, ParsedModule, WhereClause};
+use reify_ast::{ColonBody, Declaration, MemberDecl, ParsedModule, SubForm, WhereClause};
 use reify_core::{ModulePath, Severity};
 
 use crate::common::{first_differing_line, render};
@@ -54,16 +54,20 @@ fn clear_kept_guards(module: &mut ParsedModule) -> usize {
         };
         for member in &mut structure.members {
             match member {
-                MemberDecl::Sub(sub) => {
-                    for o in &mut sub.spec_param_overrides {
-                        clear(&mut o.guard);
-                    }
-                    for entry in &mut sub.keyed_members {
-                        for o in &mut entry.param_overrides {
-                            clear(&mut o.guard);
-                        }
-                    }
-                }
+                MemberDecl::Sub(sub) => match &mut sub.form {
+                    SubForm::Colon {
+                        body: Some(ColonBody::Members { overrides, .. }),
+                        ..
+                    } => overrides.iter_mut().for_each(|o| clear(&mut o.guard)),
+                    SubForm::Colon {
+                        body: Some(ColonBody::Keyed(entries)),
+                        ..
+                    } => entries
+                        .iter_mut()
+                        .flat_map(|entry| &mut entry.param_overrides)
+                        .for_each(|o| clear(&mut o.guard)),
+                    _ => {}
+                },
                 MemberDecl::Port(port) => clear(&mut port.where_clause),
                 _ => {}
             }

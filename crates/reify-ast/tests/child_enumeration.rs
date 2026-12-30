@@ -11,16 +11,16 @@
 //! which pins DIRECT.
 
 use reify_ast::{
-    Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
+    Annotation, AssociatedTypeDecl, ChainDecl, ColonBody, ConnectDecl, ConnectOp, ConstraintDecl,
     ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
     FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl, ForallConstraintBody,
-    ForallConstraintDecl, GuardedGroupDecl, KeyedSubMemberEntry, LambdaParam, LetDecl, MatchArm,
-    MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl,
+    ForallConstraintDecl, GuardedGroupDecl, IndexClause, KeyedSubMemberEntry, LambdaParam, LetDecl,
+    MatchArm, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl,
     MemberScope, MetaBlockDecl, MinimizeDecl, ModuleDecl, OccurrenceDef, ParamDecl, PortDecl,
     PortRef, PurposeApplicationDecl, PurposeDef, QuantifierKind, RelateDecl, ScopeOrigin,
     SketchDecl, StringPart, StructureDef, SubDecl, SubDerivation, SubDerivationKind,
-    SubDisposition, SubDispositionKind, SubParamOverride, TraitDecl, TypeExpr, TypeExprKind,
-    UnitExpr, WhereClause,
+    SubDisposition, SubDispositionKind, SubForm, SubParamOverride, TraitDecl, TypeExpr,
+    TypeExprKind, UnitExpr, WhereClause,
 };
 use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
 
@@ -508,75 +508,90 @@ fn match_arm_group(arms: Vec<(&str, MemberDecl)>) -> MemberDecl {
     })
 }
 
-/// A bare instantiation `sub <name> = Foo()`: opens no child scope.
-fn bare_sub(name: &str) -> SubDecl {
+/// A sub of the form `form`, with nothing else declared.
+fn sub(name: &str, form: SubForm) -> SubDecl {
     SubDecl {
         name: name.to_string(),
-        structure_name: "Foo".to_string(),
-        type_args: Vec::new(),
-        args: Vec::new(),
-        is_collection: false,
+        form,
         where_clause: None,
-        body: None,
-        spec_param_overrides: Vec::new(),
-        keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: Vec::new(),
-        derivation: None,
         span: no_span(),
         content_hash: ContentHash(0),
     }
 }
 
-/// `sub <name> : Foo { members }`.
-fn sub_with_body(name: &str, members: Vec<MemberDecl>) -> SubDecl {
-    SubDecl {
-        body: Some(members),
-        ..bare_sub(name)
+/// `sub <name> [index] = Foo(args)`: opens no child scope.
+fn instantiation(name: &str, args: Vec<(String, Expr)>, index: Option<IndexClause>) -> SubDecl {
+    sub(
+        name,
+        SubForm::Instantiation {
+            structure_name: "Foo".to_string(),
+            type_args: Vec::new(),
+            args,
+            index,
+        },
+    )
+}
+
+/// `sub <name> : Foo { body }`.
+fn colon_sub(name: &str, body: ColonBody) -> SubDecl {
+    sub(
+        name,
+        SubForm::Colon {
+            structure_name: "Foo".to_string(),
+            type_args: Vec::new(),
+            body: Some(body),
+        },
+    )
+}
+
+/// `sub <name> : Foo { overrides members }`.
+fn sub_with_body(
+    name: &str,
+    overrides: Vec<SubParamOverride>,
+    members: Vec<MemberDecl>,
+) -> SubDecl {
+    colon_sub(name, ColonBody::Members { members, overrides })
+}
+
+/// `"<key>" => { param_overrides overrides }`.
+fn keyed_entry(
+    key: &str,
+    param_overrides: Vec<SubParamOverride>,
+    overrides: Vec<MemberDecl>,
+) -> KeyedSubMemberEntry {
+    KeyedSubMemberEntry {
+        key: key.to_string(),
+        overrides,
+        param_overrides,
+        span: no_span(),
     }
 }
 
-/// `sub <name> : Foo { "k" => { overrides } … }`.
-fn keyed_sub(name: &str, entries: Vec<(&str, Vec<MemberDecl>)>) -> SubDecl {
-    SubDecl {
-        keyed_members: entries
-            .into_iter()
-            .map(|(key, overrides)| KeyedSubMemberEntry {
-                key: key.to_string(),
-                overrides,
-                param_overrides: Vec::new(),
-                span: no_span(),
-            })
-            .collect(),
-        ..bare_sub(name)
-    }
-}
-
-/// `sub <name> = mirror of a across <plane> { members }`. Upholds SubDecl's
-/// discriminator invariant: every specialization-scope field is empty.
-fn derived_sub(name: &str, members: Vec<MemberDecl>) -> SubDecl {
-    SubDecl {
-        structure_name: String::new(),
-        derivation: Some(Box::new(SubDerivation {
-            kind: SubDerivationKind::Mirror {
-                plane: leaf("plane", 1),
-            },
-            prototype: SpannedIdent {
-                name: "a".to_string(),
-                span: no_span(),
-            },
-            param_overrides: Vec::new(),
-            param_resets: Vec::new(),
-            dispositions: Vec::new(),
-            members,
+/// The clause `mirror of a across <plane> { members }`.
+fn mirror_of_a(members: Vec<MemberDecl>) -> SubDerivation {
+    SubDerivation {
+        kind: SubDerivationKind::Mirror {
+            plane: leaf("plane", 1),
+        },
+        prototype: SpannedIdent {
+            name: "a".to_string(),
             span: no_span(),
-        })),
-        ..bare_sub(name)
+        },
+        param_overrides: Vec::new(),
+        param_resets: Vec::new(),
+        dispositions: Vec::new(),
+        members,
+        span: no_span(),
     }
+}
+
+/// `sub <name> = <derivation>`.
+fn derived_sub(name: &str, derivation: SubDerivation) -> SubDecl {
+    sub(name, SubForm::Derived(Box::new(derivation)))
 }
 
 /// The names of the params in each child scope `member` opens, scope by scope.
@@ -614,14 +629,17 @@ fn child_scopes_yields_each_scope_a_member_opens() {
         ("Sketch body", sketch(vec![param("a")]), names(&[&["a"]])),
         (
             "Sub with a specialization body",
-            MemberDecl::Sub(sub_with_body("s", vec![param("a"), param("b")])),
+            MemberDecl::Sub(sub_with_body("s", Vec::new(), vec![param("a"), param("b")])),
             names(&[&["a", "b"]]),
         ),
         (
             "keyed Sub: one scope per entry, in entry order",
-            MemberDecl::Sub(keyed_sub(
+            MemberDecl::Sub(colon_sub(
                 "s",
-                vec![("k1", vec![param("a")]), ("k2", vec![param("b")])],
+                ColonBody::Keyed(vec![
+                    keyed_entry("k1", Vec::new(), vec![param("a")]),
+                    keyed_entry("k2", Vec::new(), vec![param("b")]),
+                ]),
             )),
             names(&[&["a"], &["b"]]),
         ),
@@ -632,12 +650,12 @@ fn child_scopes_yields_each_scope_a_member_opens() {
         ),
         (
             "derived Sub: the derived body",
-            MemberDecl::Sub(derived_sub("s", vec![param("a")])),
+            MemberDecl::Sub(derived_sub("s", mirror_of_a(vec![param("a")]))),
             names(&[&["a"]]),
         ),
         (
             "bare-instantiation Sub",
-            MemberDecl::Sub(bare_sub("s")),
+            MemberDecl::Sub(instantiation("s", Vec::new(), None)),
             Vec::new(),
         ),
         ("Param", param("a"), Vec::new()),
@@ -739,9 +757,7 @@ fn real_type() -> TypeExpr {
 /// carries, and yielding it before the operand is the walk order, not source
 /// order.
 fn derived_sub_with_every_part(kind: SubDerivationKind) -> MemberDecl {
-    let mut sub = derived_sub("b", vec![param_with_default("inner", 90)]);
-    sub.pose_expr = Some(leaf("pose", 1));
-    let derivation = sub.derivation.as_mut().expect("a derived sub");
+    let mut derivation = mirror_of_a(vec![param_with_default("inner", 90)]);
     derivation.kind = kind;
     derivation.param_overrides = vec![
         SubParamOverride {
@@ -770,7 +786,10 @@ fn derived_sub_with_every_part(kind: SubDerivationKind) -> MemberDecl {
             span: no_span(),
         },
     ];
-    MemberDecl::Sub(sub)
+    MemberDecl::Sub(SubDecl {
+        pose_expr: Some(leaf("pose", 1)),
+        ..derived_sub("b", derivation)
+    })
 }
 
 #[test]
@@ -801,40 +820,69 @@ fn derived_sub_yields_its_operand_override_values_and_guards_and_using_plane() {
 }
 
 #[test]
-fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
+fn an_indexed_instantiation_yields_its_own_expressions() {
+    let index = IndexClause {
+        binder: ident("i"),
+        domain: leaf("domain", 4),
+    };
+    let indexed = MemberDecl::Sub(SubDecl {
+        pose_expr: Some(leaf("pose", 3)),
+        relate_relations: vec![leaf("relation", 5)],
+        where_clause: where_at(6),
+        ..instantiation("s", named(&[("a", 1), ("b", 2)]), Some(index))
+    });
+    assert_eq!(
+        direct_expr_spans(&indexed),
+        spans(&[1, 2, 3, 4, 5, 6]),
+        "args, pose, index domain, relations, then where"
+    );
+}
+
+#[test]
+fn a_specialized_sub_yields_its_override_values_but_not_braces_guards() {
     let specialization = MemberDecl::Sub(SubDecl {
-        args: named(&[("a", 1), ("b", 2)]),
-        spec_param_overrides: vec![assignment("t", 3, where_at(90))],
-        pose_expr: Some(leaf("pose", 4)),
-        index_binder: Some(ident("i")),
-        index_domain: Some(leaf("domain", 5)),
-        relate_relations: vec![leaf("relation", 6)],
-        where_clause: where_at(7),
-        body: Some(vec![param_with_default("inner", 91)]),
-        ..bare_sub("s")
+        pose_expr: Some(leaf("pose", 3)),
+        relate_relations: vec![leaf("relation", 4)],
+        where_clause: where_at(5),
+        ..sub_with_body(
+            "s",
+            vec![assignment("t", 1, where_at(90)), assignment("w", 2, None)],
+            vec![param_with_default("inner", 91)],
+        )
     });
     assert_eq!(
         direct_expr_spans(&specialization),
-        spans(&[1, 2, 3, 4, 5, 6, 7]),
-        "args, override values, pose, index domain, relations, then where; never the braces \
-         guard (90) or the body's members (91)"
+        spans(&[1, 2, 3, 4, 5]),
+        "override values, pose, relations, then where; never the braces guard (90) or the \
+         body's members (91)"
     );
+}
 
-    let mut keyed = keyed_sub(
-        "k",
-        vec![
-            ("intake", vec![param_with_default("inner", 92)]),
-            ("exhaust", Vec::new()),
-        ],
-    );
-    keyed.where_clause = where_at(1);
-    keyed.keyed_members[0].param_overrides = vec![assignment("area", 2, where_at(93))];
-    keyed.keyed_members[1].param_overrides = vec![
-        assignment("area", 3, None),
-        assignment("depth", 4, where_at(94)),
-    ];
+#[test]
+fn a_keyed_sub_yields_its_where_and_entry_values_but_not_braces_guards() {
+    let keyed = MemberDecl::Sub(SubDecl {
+        where_clause: where_at(1),
+        ..colon_sub(
+            "k",
+            ColonBody::Keyed(vec![
+                keyed_entry(
+                    "intake",
+                    vec![assignment("area", 2, where_at(93))],
+                    vec![param_with_default("inner", 92)],
+                ),
+                keyed_entry(
+                    "exhaust",
+                    vec![
+                        assignment("area", 3, None),
+                        assignment("depth", 4, where_at(94)),
+                    ],
+                    Vec::new(),
+                ),
+            ]),
+        )
+    });
     assert_eq!(
-        direct_expr_spans(&MemberDecl::Sub(keyed)),
+        direct_expr_spans(&keyed),
         spans(&[1, 2, 3, 4]),
         "the sub's where, then each entry's override values in entry order; never an entry's \
          braces guards (93, 94) or its overrides' members (92)"

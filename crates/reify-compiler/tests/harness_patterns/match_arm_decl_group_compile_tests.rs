@@ -12,11 +12,14 @@
 //! populates it.
 
 use reify_ast::{
-    Declaration, EnumDecl, Expr, ExprKind, LetDecl, MatchArmDeclArmDecl, MatchArmDeclGroupDecl,
-    MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, TypeExpr, TypeExprKind,
+    ColonBody, Declaration, EnumDecl, Expr, ExprKind, KeyedSubMemberEntry, LetDecl,
+    MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MemberDecl, ParamDecl, ParsedModule, StructureDef,
+    SubDecl, SubDerivation, SubDerivationKind, SubForm, TypeExpr, TypeExprKind,
 };
 use reify_compiler::{CompiledModule, GuardedDeclGroup};
-use reify_core::{ContentHash, ModulePath, Severity, SourceSpan, Type};
+use reify_core::{
+    ContentHash, Diagnostic, DiagnosticCode, ModulePath, Severity, SourceSpan, SpannedIdent, Type,
+};
 use reify_ir::Value;
 use reify_test_support::{
     cell_value, bootstrap_compile_source_with_stdlib, bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib,
@@ -71,22 +74,63 @@ fn sub_member_with_span(name: &str, structure_name: &str, span: SourceSpan) -> M
     MemberDecl::Sub(SubDecl {
         is_priv: false,
         name: name.to_string(),
-        structure_name: structure_name.to_string(),
-        type_args: vec![],
-        args: vec![],
-        is_collection: false,
+        form: SubForm::Colon {
+            structure_name: structure_name.to_string(),
+            type_args: vec![],
+            body: None,
+        },
         where_clause: None,
-        body: None,
-        spec_param_overrides: vec![],
-        keyed_members: vec![],
         is_aux: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: vec![],
-        derivation: None,
         span,
         content_hash: ContentHash(0),
+    })
+}
+
+/// `sub <name> : <structure_name> { "a" => { } }`.
+fn keyed_sub_member(name: &str, structure_name: &str) -> MemberDecl {
+    let MemberDecl::Sub(sub) = sub_member(name, structure_name) else {
+        unreachable!("`sub_member` builds a sub");
+    };
+    let entry = KeyedSubMemberEntry {
+        key: "a".to_string(),
+        overrides: vec![],
+        param_overrides: vec![],
+        span: zero_span(),
+    };
+    MemberDecl::Sub(SubDecl {
+        form: SubForm::Colon {
+            structure_name: structure_name.to_string(),
+            type_args: vec![],
+            body: Some(ColonBody::Keyed(vec![entry])),
+        },
+        ..sub
+    })
+}
+
+/// `sub <name> = mirror of <prototype> across plane_yz { }`.
+fn derived_sub_member(name: &str, prototype: &str) -> MemberDecl {
+    let MemberDecl::Sub(sub) = sub_member(name, "unused") else {
+        unreachable!("`sub_member` builds a sub");
+    };
+    let derivation = SubDerivation {
+        kind: SubDerivationKind::Mirror {
+            plane: make_ident_expr("plane_yz"),
+        },
+        prototype: SpannedIdent {
+            name: prototype.to_string(),
+            span: zero_span(),
+        },
+        param_overrides: vec![],
+        param_resets: vec![],
+        dispositions: vec![],
+        members: vec![],
+        span: zero_span(),
+    };
+    MemberDecl::Sub(SubDecl {
+        form: SubForm::Derived(Box::new(derivation)),
+        ..sub
     })
 }
 
@@ -1202,6 +1246,118 @@ fn match_arm_decl_group_mismatched_arm_names_does_not_orphan_per_arm_member_type
     // (c) The assert! in compile_entity verifies key-set parity unconditionally across all
     // build profiles — if it fires, this test panics before reaching here. No explicit
     // assertion needed; reaching this line proves the invariant holds.
+}
+
+/// The module of `enum HeadType { Hex, Socket }`, empty structures `HexHead`
+/// and `SocketHead`, and a `Bolt` that matches its `head_type` over `arms`.
+fn bolt_with_head_arms(arms: Vec<MatchArmDeclArmDecl>) -> ParsedModule {
+    let match_group = MemberDecl::MatchArmDeclGroup(MatchArmDeclGroupDecl {
+        discriminant: make_ident_expr("head_type"),
+        arms,
+        span: zero_span(),
+        content_hash: ContentHash(0),
+    });
+    let bolt = Declaration::Structure(StructureDef {
+        name: "Bolt".to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: vec![],
+        trait_bounds: vec![],
+        members: vec![param_member("head_type", "HeadType"), match_group],
+        span: zero_span(),
+        content_hash: ContentHash(0),
+        pragmas: vec![],
+        annotations: vec![],
+    });
+    ParsedModule {
+        path: ModulePath::single("test_head_arms"),
+        declarations: vec![
+            Declaration::Enum(EnumDecl {
+                name: "HeadType".to_string(),
+                doc: None,
+                is_pub: false,
+                type_params: vec![],
+                variants: vec!["Hex".into(), "Socket".into()],
+                span: zero_span(),
+                content_hash: ContentHash(0),
+                annotations: vec![],
+            }),
+            empty_structure("HexHead"),
+            empty_structure("SocketHead"),
+            bolt,
+        ],
+        errors: vec![],
+        content_hash: ContentHash(0),
+        pragmas: vec![],
+        declared_module_path: None,
+        unattached_cfg: Vec::new(),
+    }
+}
+
+/// The one error `compiled` reports.
+fn sole_error(compiled: &CompiledModule) -> &Diagnostic {
+    let errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    let [error] = errors[..] else {
+        panic!("expected exactly one error, got {errors:#?}");
+    };
+    error
+}
+
+/// A keyed block in an arm's sub is refused as a specialization body is: the
+/// arm compile lowers neither, so its entries would be lost silently. No `.ri`
+/// source reaches this, since an arm's grammar writes no braces.
+#[test]
+fn match_arm_decl_group_keyed_arm_sub_is_refused_at_its_arm() {
+    let arm_span = span_at(40, 70);
+    let keyed_arm = MatchArmDeclArmDecl {
+        span: arm_span,
+        ..match_arm_decl("Hex", keyed_sub_member("head", "HexHead"))
+    };
+
+    let compiled = reify_compiler::compile(&bolt_with_head_arms(vec![
+        keyed_arm,
+        match_arm_decl("Socket", sub_member("head", "SocketHead")),
+    ]));
+
+    let refusal = sole_error(&compiled);
+    assert_eq!(
+        refusal.message,
+        "where clauses and bodies are not yet supported in match-arm sub declarations"
+    );
+    let labelled: Vec<_> = refusal.labels.iter().map(|label| label.span).collect();
+    assert_eq!(labelled, [arm_span]);
+}
+
+/// A derived sub in an arm is refused, and skipped like an arm of any other
+/// kind the compile does not lower: the cluster holds the arms it lowered, and
+/// no guard is made for the skipped one. No `.ri` source reaches this either.
+#[test]
+fn match_arm_decl_group_derived_arm_sub_is_refused_and_skipped() {
+    let compiled = reify_compiler::compile(&bolt_with_head_arms(vec![
+        match_arm_decl("Hex", derived_sub_member("head", "body")),
+        match_arm_decl("Socket", sub_member("head", "SocketHead")),
+    ]));
+
+    assert_eq!(
+        sole_error(&compiled).code,
+        Some(DiagnosticCode::DerivedSubNotCompiled)
+    );
+    let arm_types: Vec<_> = head_cluster(&compiled)
+        .arms
+        .iter()
+        .map(|arm| &arm.arm_type)
+        .collect();
+    assert_eq!(arm_types, [&Type::StructureRef("SocketHead".to_string())]);
+    let bolt = compiled
+        .templates
+        .iter()
+        .find(|t| t.name == "Bolt")
+        .expect("Bolt template should be compiled");
+    assert_eq!(bolt.guarded_groups.len(), 1, "one guard per lowered arm");
 }
 
 /// suggestion 4: arms with mismatched logical names emit a diagnostic.

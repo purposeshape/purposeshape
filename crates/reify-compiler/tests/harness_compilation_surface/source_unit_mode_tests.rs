@@ -1940,7 +1940,8 @@ fn braces_names_resolve_against_two_scopes() {
     let parsed = reify_syntax::parse(BRACES_SOURCE, reify_core::ModulePath::single("unit_mode"));
     let m = parsed_sub(&parsed, "Rig", "m");
     let mut guards = Vec::new();
-    for (path, value, guard) in m.guarded_spec_param_overrides() {
+    let (_, overrides) = reify_test_support::specialization_fixtures::specialization_body(m);
+    for (path, value, guard) in overrides.iter().map(reify_ast::SubParamOverride::as_parts) {
         let name = path.as_name().expect("a one-name assignment").name.as_str();
         let guard = guard.unwrap_or_else(|| panic!("`{name}` has no guard"));
         let (unit, diagnostics) = in_braces(&guard.condition);
@@ -1966,7 +1967,10 @@ fn braces_names_resolve_against_two_scopes() {
     // The call form of a sub needs no mode of its own: its argument is
     // written in, and read against, the writer (D10(g)).
     let p = parsed_sub(&parsed, "Rig", "p");
-    let (_, argument) = &p.args[0];
+    let reify_ast::SubForm::Instantiation { args, .. } = &p.form else {
+        panic!("`p` is written in the call form: {p:?}");
+    };
+    let (_, argument) = &args[0];
     let (unit, diagnostics) = compile_unit_named(argument, SourceUnitNames::Own, &rig, &module);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let shapes: Vec<_> = unit.references.iter().map(shape).collect();

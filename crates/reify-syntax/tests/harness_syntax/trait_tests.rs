@@ -438,9 +438,9 @@ fn parse_sub_with_type_args() {
     };
 
     assert_eq!(sub.name, "part");
-    assert_eq!(sub.structure_name, "Box");
-    assert_eq!(sub.type_args.len(), 1);
-    let (arg0_name, _) = as_named(&sub.type_args[0]);
+    assert_eq!(sub.form.structure_name(), Some("Box"));
+    assert_eq!(sub.form.type_args().len(), 1);
+    let (arg0_name, _) = as_named(&sub.form.type_args()[0]);
     assert_eq!(arg0_name, "Bolt");
 }
 

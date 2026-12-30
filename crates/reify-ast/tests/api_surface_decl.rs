@@ -15,15 +15,15 @@
 
 // ── flat root imports ────────────────────────────────────────────────────────
 use reify_ast::{
-    Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
+    Annotation, AssociatedTypeDecl, ChainDecl, ColonBody, ConnectDecl, ConnectOp, ConstraintDecl,
     ConstraintDef, ConstraintInstDecl, Declaration, EnumDecl, EnumVariantDecl, Expr, ExprKind,
     FieldDef, FieldSource, FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl,
     ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl, ImportDecl, ImportKind,
-    LetDecl, MAX_MEMBER_NESTING_DEPTH, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MaximizeDecl,
-    MemberDecl, MemberSpanInfo, MetaBlockDecl, MinimizeDecl, ModuleDecl, NumberClass,
+    IndexClause, LetDecl, MAX_MEMBER_NESTING_DEPTH, MatchArmDeclArmDecl, MatchArmDeclGroupDecl,
+    MaximizeDecl, MemberDecl, MemberSpanInfo, MetaBlockDecl, MinimizeDecl, ModuleDecl, NumberClass,
     OccurrenceDef, ParamDecl, ParseError, ParsedModule, PortDecl, PortRef, Pragma, PragmaArg,
-    PragmaValue, PurposeDef, PurposeParam, StructureDef, SubDecl, TraitBoundRef, TraitDecl,
-    TypeAliasDecl, TypeParamDecl, UnitDecl, VariantPayload, WhereClause, classify_number_literal,
+    PragmaValue, PurposeDef, PurposeParam, StructureDef, SubDecl, SubForm, TraitBoundRef,
+    TraitDecl, TypeAliasDecl, TypeParamDecl, UnitDecl, VariantPayload, WhereClause, classify_number_literal,
     find_named_member_span, find_param_default_span, has_test_annotation,
     walk_specialization_scope_members,
 };

@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_ast::{
-    ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl, ParamDecl,
-    PortDecl, PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
+    ColonBody, ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl,
+    ParamDecl, PortDecl, PurposeApplicationDecl, SubDecl, SubForm, TraitBoundRef, TypeExpr,
+    TypeExprKind,
 };
 use reify_compiler::{
     CompilationScope, CompiledSourceUnit, CompiledTrait, ElementBinder, SourceUnitNames,
@@ -48,7 +49,7 @@ use crate::sub_placement::{self, At};
 use crate::subject_path::InstanceOf;
 use crate::subject_reads::SubjectCheck;
 use crate::table_affects::TableAffects;
-use crate::table_collections::{TableCollections, element_written, list_or_keyed};
+use crate::table_collections::TableCollections;
 use crate::table_reads::TableReads;
 use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
 use crate::unit::{
@@ -128,11 +129,11 @@ pub struct Member {
     /// which are its arguments, lowered as a definition's members are; `None`
     /// for a sub with no braces and for every other form.
     pub braces: Option<MemberTable>,
-    /// Whether the body the member is written in cannot hold it, or a member
-    /// that holds it (PRD 5.7): a sub's braces, or a purpose's body. It is
-    /// listed with its branches alone, with no units, arguments, collection
-    /// or braces. Always `false` for a structure or occurrence definition's
-    /// own or inherited member.
+    /// Whether the member is not lowered: the body it is written in, a sub's
+    /// braces or a purpose's body, cannot hold it or a member that holds it
+    /// (PRD 5.7), or it is a derived sub (`mirror of a …`), wherever written.
+    /// It is listed with its branches alone, with no units, arguments,
+    /// collection or braces.
     pub rejected: bool,
     /// Whether the member is written `aux`, a `let` or a sub
     /// (geometry-on-the-core 5.8): its instance's display list lists it
@@ -894,8 +895,8 @@ impl LoweredForm {
     }
 
     /// The table entry of the member `decl`, written `written`, whose form
-    /// this is: `guard` is its own guard, `rejected` whether the body it is
-    /// written in cannot hold it, and `objective` its objective's sense and
+    /// this is: `guard` is its own guard, `rejected` what
+    /// [`Lowering::rejects`] says of it, and `objective` its objective's sense and
     /// line. A rejected member keeps the marks its declaration gives.
     fn into_member(
         self,
@@ -1079,9 +1080,9 @@ impl<'l> Lowering<'l> {
     /// written in a sub's braces that the braces cannot hold is reported and
     /// listed with its branches alone, with no units, arguments, collection
     /// or braces, and what it holds is rejected with it, unreported. So is a
-    /// member a purpose's body cannot hold. Its guard takes its `k` before
-    /// the members a block holds are lowered, so guards are numbered
-    /// pre-order. A member written in a sub's braces reads the braces' scope,
+    /// member a purpose's body cannot hold, and a derived sub in any body. Its
+    /// guard takes its `k` before the members a block holds are lowered, so
+    /// guards are numbered pre-order. A member written in a sub's braces reads the braces' scope,
     /// guards and `let` types, never the definition's. The form is then
     /// dispatched on once: each arm lowers one form, and
     /// [`LoweredForm::into_member`] gives it the marks its declaration gives.
@@ -1147,10 +1148,14 @@ impl<'l> Lowering<'l> {
         )
     }
 
-    /// Whether the body `written` says the member `decl` is written in
-    /// cannot hold it: a sub's braces, a purpose's body, or a member that
-    /// holds it, which is rejected with it. A rejection is reported here, once,
-    /// unless a member that holds `decl` was rejected and reported it.
+    /// Whether `decl` is not lowered: the body `written` says it is written in
+    /// cannot hold it (a sub's braces, a purpose's body, or a member that
+    /// holds it, which is rejected with it), or it is a derived sub. A body's
+    /// rejection is reported here, once, unless a member that holds `decl` was
+    /// rejected and reported it. A derived sub is not:
+    /// [`derived_sub_refusals`](reify_compiler::derived_sub_refusals) reports
+    /// it where it is written, and a trait's is lowered here once for every
+    /// definition that conforms.
     fn rejects(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> bool {
         let rejection = match (written.braces, self.purpose()) {
             _ if written.held_by_rejected => None,
@@ -1160,7 +1165,14 @@ impl<'l> Lowering<'l> {
             (None, Some(purpose)) => purpose_body::rejection(decl, purpose),
             (None, None) => None,
         };
-        let rejected = written.held_by_rejected || rejection.is_some();
+        let derived = matches!(
+            decl,
+            MemberDecl::Sub(SubDecl {
+                form: SubForm::Derived(_),
+                ..
+            })
+        );
+        let rejected = written.held_by_rejected || rejection.is_some() || derived;
         self.diagnostics.extend(rejection);
         rejected
     }
@@ -1217,8 +1229,8 @@ impl<'l> Lowering<'l> {
         }
     }
 
-    /// What a member the body rejects lowers to: the branches it holds, each
-    /// member of them rejected with it, and no declared type, unit, arguments,
+    /// What a rejected member lowers to: the branches it holds, each member
+    /// of them rejected with it, and no declared type, unit, arguments,
     /// collection or braces. A rejected member is recorded for no rule.
     fn rejected_member(
         &mut self,
@@ -1398,10 +1410,14 @@ impl<'l> Lowering<'l> {
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
         let written = site.written;
-        for argument in &sub.type_args {
+        for argument in sub.form.type_args() {
             definitions_named(argument, written.names, &mut self.type_arguments);
         }
-        let declared_type = self.sub_definition(sub, written.names);
+        let element = sub
+            .form
+            .element_structure_name()
+            .expect("a sub that names no structure is derived, which `rejects` keeps from here");
+        let declared_type = self.sub_definition(sub, element, written.names);
         let declared = self.declare(decl, declared_type, site);
         let collection = self.collection(sub, written, site.own);
         let at = sub_placement::lower(
@@ -1411,15 +1427,14 @@ impl<'l> Lowering<'l> {
             self.diagnostics,
             &mut self.units,
         );
-        let single = list_or_keyed(sub).is_none();
-        let (arguments, path_arguments, braces) = if single {
-            let (written, braces) =
-                self.written_instance(&WrittenInstance::of_sub(sub), written, site.own);
+        let instance = WrittenInstance::of_sub(sub);
+        let (arguments, path_arguments, braces) = if let Some(instance) = &instance {
+            let (written, braces) = self.written_instance(instance, written, site.own);
             (written.arguments, written.paths, braces)
         } else {
             (Vec::new(), Vec::new(), None)
         };
-        if single
+        if instance.is_some()
             && written.braces.is_none()
             && written.port.is_none()
             && let Some(target) = recursion_target(&declared.declared_type)
@@ -1693,12 +1708,17 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> Option<CollectionMember> {
-        if list_or_keyed(sub)? {
-            return Some(CollectionMember::List);
-        }
+        let written_entries = match &sub.form {
+            SubForm::Collection { .. } => return Some(CollectionMember::List),
+            SubForm::Colon {
+                body: Some(ColonBody::Keyed(entries)),
+                ..
+            } => entries,
+            _ => return None,
+        };
         let mut first_spans: BTreeMap<&str, SourceSpan> = BTreeMap::new();
         let mut entries = Vec::new();
-        for entry in &sub.keyed_members {
+        for entry in written_entries {
             if let Some(first) = first_spans.get(entry.key.as_str()) {
                 self.diagnostics
                     .push(key_written_again(sub, &entry.key, entry.span, *first));
@@ -2114,13 +2134,17 @@ impl<'l> Lowering<'l> {
         (declared_type, OwnUnit::Compiled(Box::new(compiled)))
     }
 
-    /// The definition `sub` instantiates: a keyed sub's element, else its
-    /// written target; for a generic one, the specialisation its type
-    /// arguments give. An argument that gives no definition is the sub's
+    /// The definition `sub` instantiates, written `element`: a keyed sub's
+    /// element, else its written target; for a generic one, the specialisation
+    /// its type arguments give. An argument that gives no definition is the sub's
     /// outcome, not a diagnostic. In a purpose's body it is the definition
     /// its written target binds to in the module `names`.
-    fn sub_definition(&mut self, sub: &SubDecl, names: &ModuleContext<'_>) -> DeclaredType {
-        let element = element_written(sub);
+    fn sub_definition(
+        &mut self,
+        sub: &SubDecl,
+        element: &str,
+        names: &ModuleContext<'_>,
+    ) -> DeclaredType {
         match resolved_sub(self.subs, sub.span, &sub.name, element, names) {
             Some(Ok(target)) => {
                 if !target.name.type_arguments().is_empty() {

@@ -9,19 +9,19 @@
 
 use crate::ast::Expr;
 use crate::decl::{
-    AssociatedTypeDecl, ChainDecl, ConnectDecl, ConstraintDecl, ConstraintInstDecl,
+    AssociatedTypeDecl, ChainDecl, ColonBody, ConnectDecl, ConstraintDecl, ConstraintInstDecl,
     ForallConnectBody, ForallConnectDecl, ForallConstraintBody, ForallConstraintDecl,
-    GuardedGroupDecl, KeyedSubMemberEntry, LetDecl, MatchArmDeclGroupDecl, MaximizeDecl,
-    MemberDecl, MetaBlockDecl, MinimizeDecl, ParamDecl, PortDecl, PortRef, PurposeApplicationDecl,
-    RelateDecl, SketchDecl, SubDecl, SubDerivation, SubDerivationKind, SubDisposition,
-    SubParamOverride, WhereClause,
+    GuardedGroupDecl, IndexClause, KeyedSubMemberEntry, LetDecl, MatchArmDeclGroupDecl,
+    MaximizeDecl, MemberDecl, MetaBlockDecl, MinimizeDecl, ParamDecl, PortDecl, PortRef,
+    PurposeApplicationDecl, RelateDecl, SketchDecl, SubDecl, SubDerivation, SubDerivationKind,
+    SubDisposition, SubForm, SubParamOverride, WhereClause,
 };
 
 impl MemberDecl {
     /// Apply `visit` to every expression this member carries DIRECTLY, in
     /// reify-lsp's established walk order, each `where` condition after the
     /// expressions it guards. For a sub that order is NOT source order: the
-    /// sub's own expressions come first (args, override values, pose, index
+    /// sub's own expressions come first (args or override values, pose, index
     /// domain, relations, then its `where`), then each keyed entry's override
     /// values, then its derivation's (operand, each override's value and
     /// guard, each disposition's `using` plane) — although the grammar puts
@@ -248,38 +248,59 @@ fn visit_chain<'a>(chain: &'a ChainDecl, visit: &mut dyn FnMut(&'a Expr)) {
     elements.iter().for_each(visit);
 }
 
-/// A sub's own expressions, then each keyed entry's override values, then its
+/// A sub's own expressions, then each keyed entry's override values, or its
 /// derivation's.
 fn visit_sub<'a>(sub: &'a SubDecl, visit: &mut dyn FnMut(&'a Expr)) {
     let SubDecl {
         name: _,
-        structure_name: _,
-        type_args: _,
-        args,
-        is_collection: _,
+        form,
         where_clause,
-        // Child scope, reached through `MemberDecl::child_scopes`.
-        body: _,
-        spec_param_overrides,
-        keyed_members,
         is_aux: _,
         is_priv: _,
         pose_expr,
-        index_binder: _,
-        index_domain,
         relate_relations,
-        derivation,
         span: _,
         content_hash: _,
     } = sub;
-    args.iter().for_each(|(_, arg)| visit(arg));
-    // Walking a braces guard is owned by #10677.
-    spec_param_overrides.iter().for_each(|o| visit(&o.value));
+    let mut index_domain = None;
+    let mut keyed_entries: &[KeyedSubMemberEntry] = &[];
+    let mut derivation = None;
+    match form {
+        SubForm::Instantiation {
+            structure_name: _,
+            type_args: _,
+            args,
+            index,
+        } => {
+            args.iter().for_each(|(_, arg)| visit(arg));
+            index_domain = index
+                .as_ref()
+                .map(|IndexClause { binder: _, domain }| domain);
+        }
+        SubForm::Collection { structure_name: _ } => {}
+        SubForm::Colon {
+            structure_name: _,
+            type_args: _,
+            body,
+        } => match body {
+            Some(ColonBody::Members {
+                // Child scope, reached through `MemberDecl::child_scopes`.
+                members: _,
+                overrides,
+            }) => {
+                // Walking a braces guard is owned by #10677.
+                overrides.iter().for_each(|o| visit(&o.value));
+            }
+            Some(ColonBody::Keyed(entries)) => keyed_entries = entries,
+            None => {}
+        },
+        SubForm::Derived(derived) => derivation = Some(derived),
+    }
     pose_expr.iter().for_each(&mut *visit);
-    index_domain.iter().for_each(&mut *visit);
+    index_domain.into_iter().for_each(&mut *visit);
     relate_relations.iter().for_each(&mut *visit);
     visit_where(where_clause, visit);
-    for entry in keyed_members {
+    for entry in keyed_entries {
         visit_keyed_entry(entry, visit);
     }
     if let Some(derivation) = derivation {

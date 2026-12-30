@@ -211,12 +211,13 @@ structure S {
     // These two are the ONLY compiler-side tests with the power to catch a walk
     // wired to the wrong member-recursion set. `GuardedGroup` and
     // `MatchArmDeclGroup` are recursed unconditionally, so no set value can
-    // switch them off; `SubDecl.body` and `PortDecl.members` are the two cells
+    // switch them off; a sub's overrides and `PortDecl.members` are the two cells
     // that actually differ between sets.
 
     /// `priv let` inside a `sub`'s specialization-override body is found.
     ///
-    /// Fails if the walk is wired to a recursion set that skips `SubDecl.body`.
+    /// Fails if the walk is wired to a recursion set that skips
+    /// `ColonBody::Members`.
     #[test]
     fn priv_let_inside_sub_body_is_detected() {
         let source = r#"
@@ -234,14 +235,17 @@ structure S {
             [reify_ast::MemberDecl::Sub(s)] => s,
             other => panic!("fixture must lower to exactly one Sub member, got {other:#?}"),
         };
-        let body = sub
-            .body
-            .as_ref()
-            .expect("the sub must open a specialization scope (body: Some)");
+        let reify_ast::SubForm::Colon {
+            body: Some(reify_ast::ColonBody::Members { members: body, .. }),
+            ..
+        } = &sub.form
+        else {
+            panic!("the sub must open a specialization scope, got {sub:#?}");
+        };
         assert!(
             body.iter()
                 .any(|m| matches!(m, reify_ast::MemberDecl::Let(l) if l.is_priv)),
-            "the `priv let` must live INSIDE SubDecl.body, got {body:#?}"
+            "the `priv let` must live INSIDE the specialization body, got {body:#?}"
         );
 
         let redundant = priv_redundant_diags(&members);
@@ -348,9 +352,9 @@ structure S {
     /// `priv let` inside a keyed sub entry's overrides is found.
     ///
     /// `sub p : Foo { "a" => { … } }` lowers its overrides into
-    /// `SubDecl.keyed_members[].overrides` with `body: None`, so this is a
-    /// recursion site distinct from the `SubDecl.body` test above — and the one
-    /// the pass was blind to before task 6958.
+    /// `ColonBody::Keyed`, so this is a recursion site distinct from the
+    /// `ColonBody::Members` test above — and the one the pass was blind to
+    /// before task 6958.
     #[test]
     fn priv_let_inside_keyed_sub_overrides_is_detected() {
         let members = parse_first_structure_members(
@@ -361,7 +365,7 @@ structure S {
             overrides
                 .iter()
                 .any(|m| matches!(m, reify_ast::MemberDecl::Let(l) if l.is_priv)),
-            "the `priv let` must live INSIDE keyed_members[0].overrides, got {overrides:#?}"
+            "the `priv let` must live INSIDE the keyed entry's overrides, got {overrides:#?}"
         );
 
         let redundant = priv_redundant_diags(&members);
@@ -388,7 +392,7 @@ structure S {
             overrides
                 .iter()
                 .any(|m| matches!(m, reify_ast::MemberDecl::Constraint(c) if c.is_priv)),
-            "the `priv constraint` must live INSIDE keyed_members[0].overrides, got {overrides:#?}"
+            "the `priv constraint` must live INSIDE the keyed entry's overrides, got {overrides:#?}"
         );
 
         let redundant = priv_redundant_diags(&members);

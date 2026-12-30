@@ -16,6 +16,7 @@
 
 use reify_ast::{Declaration, LetDecl, MemberDecl, SubDecl};
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::specialization_body;
 
 // ── Test helpers ──────────────────────────────────────────────────────────
 
@@ -169,7 +170,7 @@ fn sub_with_at_pose_has_pose_expr() {
     );
 }
 
-/// `sub c : T { } at p` lowers to `pose_expr.is_some()` AND `body.is_some()`.
+/// `sub c : T { } at p` lowers to `pose_expr.is_some()` AND a specialization body.
 ///
 /// Behavioral RED until step-6.
 #[test]
@@ -181,10 +182,8 @@ fn sub_with_body_and_at_has_both() {
         sub.pose_expr.is_some(),
         "`sub c : T {{ }} at p` must lower to pose_expr.is_some()"
     );
-    assert!(
-        sub.body.is_some(),
-        "`sub c : T {{ }} at p` must lower to body.is_some()"
-    );
+    let (body, overrides) = specialization_body(sub);
+    assert!(body.is_empty() && overrides.is_empty(), "got {sub:?}");
 }
 
 /// Instantiation-arm pose: `sub bolt = Foo() at p` lowers to `pose_expr.is_some()`.

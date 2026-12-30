@@ -302,7 +302,8 @@ structure Parent {
 fn match_arm_sub_pose_is_lowered() {
     use reify_ast::{
         Declaration, EnumDecl, Expr, ExprKind, MatchArmDeclArmDecl, MatchArmDeclGroupDecl,
-        MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, TypeExpr, TypeExprKind,
+        MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, SubForm, TypeExpr,
+        TypeExprKind,
     };
     use reify_core::{ContentHash, ModulePath, SourceSpan};
 
@@ -350,20 +351,15 @@ fn match_arm_sub_pose_is_lowered() {
         MemberDecl::Sub(SubDecl {
             is_priv: false,
             name: "comp".to_string(),
-            structure_name: structure.to_string(),
-            type_args: vec![],
-            args: vec![],
-            is_collection: false,
+            form: SubForm::Colon {
+                structure_name: structure.to_string(),
+                type_args: vec![],
+                body: None,
+            },
             where_clause: None,
-            body: None,
-            spec_param_overrides: vec![],
-            keyed_members: vec![],
             is_aux: false,
             pose_expr: Some(ident_expr("kind")),
-            index_binder: None,
-            index_domain: None,
             relate_relations: vec![],
-            derivation: None,
             span: zero_span(),
             content_hash: ContentHash(0),
         })
@@ -463,7 +459,7 @@ fn match_arm_sub_pose_is_lowered() {
 /// The rejection itself — why it exists, what it says, where it is spanned — is
 /// pinned once, in reify-syntax
 /// (`harness_syntax_grammar::indexed_sub_instantiation_parser_tests`), with the
-/// rationale at the `TODO(#5482)` site in `lower_sub`. This test deliberately
+/// rationale at the `TODO(#5482)` site in `lower_sub_index`. This test deliberately
 /// asserts only what that crate cannot see: that the rejection survives the
 /// compile pipeline, and the elaboration shape it is guarding against.
 ///

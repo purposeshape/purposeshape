@@ -7,7 +7,7 @@
 //! production and produces a well-formed CST (zero ERROR nodes). Both permitted and
 //! forbidden body member kinds must parse — rejection of forbidden kinds is deferred
 //! to the downstream validator (task 3571/3573).
-//! AST-shape assertions (lowering to `SubDecl.body: Some(...)`) are deferred to
+//! AST-shape assertions (lowering to `ColonBody::Members`) are deferred to
 //! sibling task 3571.
 
 use reify_core::ModulePath;
@@ -292,11 +292,11 @@ fn sub_decl_specialization_body_rejects_malformed_assignment() {
 
 // ── D4 collection / instantiation non-regression guard ───────────────────────
 
-/// Regression: `structure S { sub a = Foo() }` still lowers to a `MemberDecl::Sub`
-/// with `is_collection == false`, `body.is_none()`, and `structure_name == "Foo"`.
+/// Regression: `structure S { sub a = Foo() }` still lowers to an instantiation of
+/// `Foo`.
 #[test]
 fn sub_decl_instantiation_form_regression() {
-    use reify_ast::{Declaration, MemberDecl};
+    use reify_ast::{Declaration, MemberDecl, SubForm};
     let source = "structure S { sub a = Foo() }";
     let module = reify_syntax::parse(source, ModulePath::single("test"));
     let Declaration::Structure(s) = &module.declarations[0] else {
@@ -305,16 +305,18 @@ fn sub_decl_instantiation_form_regression() {
     let MemberDecl::Sub(sub) = s.members.iter().find(|m| matches!(m, MemberDecl::Sub(_))).expect("expected a Sub member") else {
         unreachable!()
     };
-    assert!(!sub.is_collection, "instantiation form must have is_collection == false");
-    assert!(sub.body.is_none(), "instantiation form must have body == None");
-    assert_eq!(sub.structure_name, "Foo", "structure_name must be 'Foo'");
+    assert!(
+        matches!(sub.form, SubForm::Instantiation { .. }),
+        "got {sub:?}"
+    );
+    assert_eq!(sub.form.structure_name(), Some("Foo"));
 }
 
-/// Regression: `structure S { sub a : List<Foo> }` still lowers with
-/// `is_collection == true`, `body.is_none()`, `structure_name == "Foo"`.
+/// Regression: `structure S { sub a : List<Foo> }` still lowers to a collection of
+/// `Foo`.
 #[test]
 fn sub_decl_collection_form_regression() {
-    use reify_ast::{Declaration, MemberDecl};
+    use reify_ast::{Declaration, MemberDecl, SubForm};
     let source = "structure S { sub a : List<Foo> }";
     let module = reify_syntax::parse(source, ModulePath::single("test"));
     let Declaration::Structure(s) = &module.declarations[0] else {
@@ -323,9 +325,11 @@ fn sub_decl_collection_form_regression() {
     let MemberDecl::Sub(sub) = s.members.iter().find(|m| matches!(m, MemberDecl::Sub(_))).expect("expected a Sub member") else {
         unreachable!()
     };
-    assert!(sub.is_collection, "collection form must have is_collection == true");
-    assert!(sub.body.is_none(), "collection form must have body == None");
-    assert_eq!(sub.structure_name, "Foo", "structure_name must be 'Foo'");
+    assert!(
+        matches!(sub.form, SubForm::Collection { .. }),
+        "got {sub:?}"
+    );
+    assert_eq!(sub.form.structure_name(), Some("Foo"));
 }
 
 // ── D4 List/specialization explicit-precedence invariant lock ─────────────────
@@ -362,7 +366,7 @@ fn sub_decl_collection_form_regression() {
 // confirmed before commit.
 
 /// Non-List specialization: `sub a : Foo<Bar>` must route to the specialization
-/// arm (`is_collection==false`) — the bare `'List'` token must NOT capture
+/// arm (`SubForm::Colon`) — the bare `'List'` token must NOT capture
 /// non-List identifiers (they don't equal-length-match `'List'`).
 ///
 /// Note: this is distinct from `sub_decl_instantiation_form_regression`, which
@@ -370,7 +374,7 @@ fn sub_decl_collection_form_regression() {
 /// exercises `sub a : Ident<…>` (the colon / type-args specialization form).
 #[test]
 fn sub_decl_non_list_specialization_arm() {
-    use reify_ast::{Declaration, MemberDecl};
+    use reify_ast::{Declaration, MemberDecl, SubForm};
     let source = "structure S { sub a : Foo<Bar> }";
     let module = reify_syntax::parse(source, ModulePath::single("test"));
     let Declaration::Structure(s) = &module.declarations[0] else {
@@ -385,15 +389,15 @@ fn sub_decl_non_list_specialization_arm() {
         unreachable!()
     };
     assert!(
-        !sub.is_collection,
+        matches!(sub.form, SubForm::Colon { .. }),
         "INVARIANT BROKEN: `sub a : Foo<Bar>` must parse via the specialization arm \
-         (is_collection==false). The bare `'List'` token must NOT capture non-List \
+         (SubForm::Colon). The bare `'List'` token must NOT capture non-List \
          identifiers — they don't equal-length-match `List`.",
     );
     assert_eq!(
-        sub.structure_name, "Foo",
-        "specialization form `sub a : Foo<Bar>` structure_name must be 'Foo', got: {:?}",
-        sub.structure_name,
+        sub.form.structure_name(),
+        Some("Foo"),
+        "specialization form `sub a : Foo<Bar>` structure_name must be 'Foo'",
     );
 }
 
@@ -402,7 +406,7 @@ fn sub_decl_non_list_specialization_arm() {
 /// (8 chars) over 'List' (4 chars) before any tie-break kicks in.
 #[test]
 fn sub_decl_listicle_longest_match() {
-    use reify_ast::{Declaration, MemberDecl};
+    use reify_ast::{Declaration, MemberDecl, SubForm};
     let source = "structure S { sub a : Listicle<Foo> }";
     let module = reify_syntax::parse(source, ModulePath::single("test"));
     let Declaration::Structure(s) = &module.declarations[0] else {
@@ -417,17 +421,16 @@ fn sub_decl_listicle_longest_match() {
         unreachable!()
     };
     assert!(
-        !sub.is_collection,
+        matches!(sub.form, SubForm::Colon { .. }),
         "LONGEST-MATCH REGRESSION: `sub a : Listicle<Foo>` must parse via the \
-         specialization arm (is_collection==false). Rule #1 (longest-match) must \
+         specialization arm (SubForm::Colon). Rule #1 (longest-match) must \
          take 'Listicle' (8 chars) over 'List' (4 chars) before any tie-break \
          kicks in.",
     );
     assert_eq!(
-        sub.structure_name, "Listicle",
-        "specialization form `sub a : Listicle<Foo>` structure_name must be 'Listicle', \
-         got: {:?}",
-        sub.structure_name,
+        sub.form.structure_name(),
+        Some("Listicle"),
+        "specialization form `sub a : Listicle<Foo>` structure_name must be 'Listicle'",
     );
 }
 
