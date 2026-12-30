@@ -20,6 +20,10 @@ offline workspace written to a tempdir:
   requires `extra`, and a build script declaring build.rs, data/ and BETA_KNOB;
 - gamma: a lib only, with a dependency on alpha that only Windows builds take.
 
+The run then goes through reify's own target runner under the test-unit cache's
+stand-in client (task 12929, β2), so its prefix is shown on what nextest really
+sets and does.
+
 After a pass is named, built and listed, describe-test-programs.py writes its
 begin and open documents (A8.4); the fixture carries stand-ins for reify's
 launch files, so the documents describe a checkout laid out like reify.
@@ -42,18 +46,23 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
+RUNNER = REPO_ROOT / ".cargo" / "run-with-occt.sh"
 NAME_SCRIPT = REPO_ROOT / "scripts" / "name-test-programs.py"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-test-programs.py"
 DESCRIBE_SCRIPT = REPO_ROOT / "scripts" / "describe-test-programs.py"
+sys.path.insert(0, str(INFRA_DIR))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from units_client_stand_in import StandIn  # noqa: E402
+
 import harness_layout  # noqa: E402
 import rust_lexed_source  # noqa: E402
 from canon_run import STAMP_NAME  # noqa: E402
-from reify_verify import programs  # noqa: E402
+from reify_verify import programs, testunits  # noqa: E402
 
 # The fixture sits outside the repo, where rustup would pick each host's floating default. Cargo's
 # target layout and records are its version's own (1.98 builds test binaries in deps/, 1.100 does
@@ -206,9 +215,13 @@ def setUpModule():
 class FixtureWorkspace(unittest.TestCase):
     """Runs the scripts and cargo in the shared fixture. A selection's split and old listing are made once."""
 
-    @staticmethod
-    def run_in_fixture(argv: list[str]) -> subprocess.CompletedProcess:
-        return subprocess.run(argv, env=Fixture.env, cwd=Fixture.workspace, capture_output=True, text=True)
+    # What a class adds to the fixture's environment, for every command it runs.
+    extra_env: dict[str, str] = {}
+
+    @classmethod
+    def run_in_fixture(cls, argv: list[str]) -> subprocess.CompletedProcess:
+        env = {**Fixture.env, **cls.extra_env}
+        return subprocess.run(argv, env=env, cwd=Fixture.workspace, capture_output=True, text=True)
 
     @staticmethod
     def cargo(args: list[str]) -> subprocess.CompletedProcess:
@@ -749,6 +762,87 @@ class TestDescribeOpenOnAStampedTarget(FixtureWorkspace):
             files["binaries"], lambda binaries: binaries["rust-build-meta"].update({"target-directory": elsewhere})
         )
         self.assert_no_open_document(files, self.describe_open(files), "other-target")
+
+
+class TestUnitsPrefix(FixtureWorkspace):
+    """A run through reify's target runner, in a test-unit cache session, under a real nextest (task 12929)."""
+
+    CONFIG = '[profile.default]\nretries = 0\n\n[profile.default.junit]\npath = "units-prefix.xml"\nstore-success-output = true\n'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.policy = tomllib.loads((REPO_ROOT / testunits.POLICY_FILE).read_text(encoding="utf-8"))
+        cls.config = Fixture.root / "units-prefix-config.toml"
+        cls.config.write_text(cls.CONFIG, encoding="utf-8")
+        cls.report = Fixture.workspace / "target" / "nextest" / "default" / "units-prefix.xml"
+
+    def setUp(self):
+        self.files_ = self.split("workspace", SELECTIONS["workspace"])
+        host = json.loads(self.files_["binaries"].read_text(encoding="utf-8"))["rust-build-meta"]["target-platforms"][0]
+        scratch = tempfile.mkdtemp(prefix="units-prefix.", dir=self.root)
+        self.stand_in = StandIn(Path(scratch))
+        self.report.unlink(missing_ok=True)
+        type(self).extra_env = {
+            f"CARGO_TARGET_{host['triple'].upper().replace('-', '_')}_RUNNER": str(RUNNER),
+            **self.stand_in.env,
+            testunits.PASS_ENV: "debug",
+            testunits.POLICY_ENV: str(REPO_ROOT / testunits.POLICY_FILE),
+            testunits.LIMIT_ENV: "1200",
+        }
+        self.addCleanup(setattr, type(self), "extra_env", {})
+
+    def run_tests(self) -> subprocess.CompletedProcess:
+        return self.reuse(self.files_, "run", "--no-fail-fast", "--config-file", str(self.config))
+
+    def cases(self) -> dict[str, ElementTree.Element]:
+        """The JUnit report's testcases by unit id."""
+        return {
+            f"{case.get('classname')}@debug${case.get('name')}": case
+            for case in ElementTree.parse(self.report).iter("testcase")
+        }
+
+    def units(self) -> set[str]:
+        """The listing's tests as unit ids."""
+        matched, _ = listed(self.split_listing(self.files_))
+        return {f"{binary_id}@debug${test}" for binary_id, tests in matched.items() for test in tests}
+
+    def test_each_test_is_one_run_call_and_a_listing_or_cargo_run_is_none(self):
+        units = self.units()
+        self.assertTrue(units)
+        started = self.cargo(["run", "--quiet", "-p", "alpha", "--bin", "alpha-bin"])
+        self.assertEqual((started.returncode, self.stand_in.calls()), (0, ()))
+        outcome = self.run_tests()
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertEqual(sorted(call.value("--unit") for call in self.stand_in.calls()), sorted(units))
+        self.assertEqual({call.value("--attempt") for call in self.stand_in.calls()}, {"1"})
+        self.assertEqual({unit: list(case) for unit, case in self.cases().items() if case.find("failure") is not None}, {})
+
+    def test_nextest_sets_each_of_its_variables_the_policy_removes(self):
+        removed = {row["name"] for row in self.policy["remove"] if row["name"].startswith("NEXTEST_")}
+        self.assertTrue(removed)
+        self.assertEqual(self.run_tests().returncode, 0)
+        for call in self.stand_in.calls():
+            self.assertEqual(removed - set(call.env), set(), call.value("--unit"))
+
+    def test_a_replayed_test_is_a_pass_nextest_reports(self):
+        self.stand_in.replays()
+        outcome = self.run_tests()
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertEqual(set(self.cases()), self.units())
+        for unit, case in self.cases().items():
+            with self.subTest(unit=unit):
+                self.assertIsNone(case.find("failure"))
+                self.assertNotIn("running 1 test", case.findtext("system-out", ""), "the test itself never started")
+
+    def test_a_client_that_fails_before_the_test_is_one_failed_test_never_started(self):
+        self.stand_in.refuses_to_run(1)
+        outcome = self.run_tests()
+        self.assertEqual(outcome.returncode, 100, outcome.stderr)
+        self.assertEqual(len(self.stand_in.calls()), len(self.units()))
+        for unit, case in self.cases().items():
+            with self.subTest(unit=unit):
+                self.assertIsNotNone(case.find("failure"))
+                self.assertNotIn("running 1 test", case.findtext("system-out", ""))
 
 
 if __name__ == "__main__":
