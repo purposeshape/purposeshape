@@ -367,3 +367,6 @@ pub(crate) fn ordered<T: Clone + Eq + Hash + Ord>(set: &HashSet<T>, order: &[T])
     listed.extend(rest.into_iter().cloned());
     listed
 }
+
+#[cfg(test)]
+mod tests;
