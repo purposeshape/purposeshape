@@ -4204,9 +4204,42 @@ fn compile_match_arm_decl_group(
         // Skip here to avoid a second misleading "could not resolve type" diagnostic
         // from arm_member_type attempting scope.resolve on an unregistered name.
         // (Suggestion 2 from review: suppress duplicate diagnostics for Param/Let arms.)
-        if !matches!(&*arm.member, reify_ast::MemberDecl::Sub(_)) {
+        let reify_ast::MemberDecl::Sub(sub) = &*arm.member else {
             continue;
-        }
+        };
+
+        // What the sub's form writes; a list its form cannot write is empty.
+        // The grammar writes only a bare colon sub in an arm: any other form
+        // reaches here from a hand-constructed module alone.
+        let mut args: &[(String, reify_ast::Expr)] = &[];
+        let mut has_body = false;
+        let mut is_list = false;
+        let (structure_name, type_args): (&str, &[reify_ast::TypeExpr]) = match &sub.form {
+            SubForm::Instantiation {
+                structure_name,
+                type_args,
+                args: written,
+                // The parser refuses an index until #5482 reads it.
+                index: _,
+            } => {
+                args = written;
+                (structure_name, type_args)
+            }
+            SubForm::Collection { structure_name } => {
+                is_list = true;
+                (structure_name, &[])
+            }
+            SubForm::Colon {
+                structure_name,
+                type_args,
+                body,
+            } => {
+                has_body = body.is_some();
+                (structure_name, type_args)
+            }
+            // Refused by `compile_builder::derived_sub_check`.
+            SubForm::Derived(_) => continue,
+        };
 
         // Synthesise the per-arm guard expression.
         // For a single pattern: `discriminant == EnumType.Variant`
@@ -4227,149 +4260,137 @@ fn compile_match_arm_decl_group(
         // Record the arm type from the member declaration.
         let arm_type = arm_member_type(&arm.member, scope, diagnostics, arm.span);
 
-        // Compile Sub members directly into sub_components with the per-arm guard.
-        // A derived sub, which the grammar writes in no arm, names no structure
-        // to compile.
-        if let reify_ast::MemberDecl::Sub(sub) = &*arm.member
-            && let Some(structure_name) = sub.form.structure_name()
-        {
-            // suggestion 1: where_clause and body are not yet supported inside
-            // match-arm subs — emit a diagnostic so users get explicit feedback
-            // rather than silent data loss.
-            let has_body = matches!(sub.form, SubForm::Colon { body: Some(_), .. });
-            if sub.where_clause.is_some() || has_body {
+        // Compile the sub directly into sub_components with the per-arm guard.
+        //
+        // suggestion 1: where_clause and body are not yet supported inside
+        // match-arm subs — emit a diagnostic so users get explicit feedback
+        // rather than silent data loss.
+        if sub.where_clause.is_some() || has_body {
+            diagnostics.push(
+                Diagnostic::error(
+                    "where clauses and bodies are not yet supported \
+                     in match-arm sub declarations",
+                )
+                .with_label(DiagnosticLabel::new(
+                    arm.span,
+                    "unsupported: where/body in match arm (future task)",
+                )),
+            );
+        }
+
+        let compiled_args: Vec<(String, CompiledExpr)> = args
+            .iter()
+            .map(|(name, expr)| (name.clone(), compile_expr(expr, scope, diagnostics)))
+            .collect();
+
+        // The same lowering as the non-arm Sub path (`lower_sub_type_args`):
+        // a non-Named entry is reported and yields Type::Error (poison
+        // sentinel), preserving positional alignment for the bound checks,
+        // and an `auto:` slot becomes a placeholder plus an `AutoClause`.
+        let LoweredSubTypeArgs {
+            types: resolved_type_args,
+            auto_clauses,
+        } = lower_sub_type_args(type_args, rctx, diagnostics);
+
+        // Defer `auto:` resolution: one request per match-arm Sub, located
+        // by owner + sub-index. Match-arm clusters reuse `sub_name`
+        // across every arm (per the cluster's `logical_name` invariant),
+        // so a name-only lookup in the post-pass would map every arm's
+        // request to arm[0]'s `SubComponentDecl`, dropping every other
+        // arm's resolved candidate. `sub_components.len()` here is the
+        // index at which the matching `SubComponentDecl` is about to be
+        // pushed (the following `sub_components.push(...)` is the only
+        // path that grows the vec for this arm), so the index uniquely
+        // identifies the right entry regardless of name collisions.
+        if !auto_clauses.is_empty() {
+            pending_auto_resolutions.push(AutoResolutionRequest {
+                target_name: structure_name.to_owned(),
+                auto_clauses,
+                owner_structure: entity_name.to_string(),
+                sub_index: sub_components.len(),
+            });
+        }
+
+        // suggestion 2: push one PendingBoundCheck::SubComponent + one
+        // TraitArgConformance per arg, mirroring the non-arm Sub path
+        // (entity.rs:984-1013) so trait-bound violations inside match arms
+        // are caught in the post-compilation pass.
+        pending_bound_checks.push(PendingBoundCheck::SubComponent {
+            type_args: resolved_type_args.clone(),
+            target_name: structure_name.to_owned(),
+            span: sub.span,
+        });
+        for ((_, arg_expr), (arg_name, compiled_arg)) in args.iter().zip(compiled_args.iter()) {
+            pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
+                target_name: structure_name.to_owned(),
+                arg_name: arg_name.clone(),
+                compiled_arg: compiled_arg.clone(),
+                span: arg_expr.span,
+            });
+        }
+
+        // Mirror the collection+`at` rejection from the main sub-lowering path
+        // (entity.rs ~1420) so the semantic rule is enforced uniformly.
+        let pose = if is_list {
+            if let Some(pose_expr) = &sub.pose_expr {
                 diagnostics.push(
                     Diagnostic::error(
-                        "where clauses and bodies are not yet supported \
-                         in match-arm sub declarations",
+                        "'at' placement is not supported on collection subs; \
+                         per-element placement is out of scope in v1",
                     )
+                    .with_code(DiagnosticCode::AtOnCollectionSub)
                     .with_label(DiagnosticLabel::new(
-                        arm.span,
-                        "unsupported: where/body in match arm (future task)",
+                        pose_expr.span,
+                        "'at' not allowed on collection sub",
                     )),
                 );
             }
+            None
+        } else {
+            sub.pose_expr
+                .as_ref()
+                .map(|e| compile_expr(e, scope, diagnostics))
+        };
 
-            let args: &[(String, reify_ast::Expr)] = match &sub.form {
-                SubForm::Instantiation { args, .. } => args,
-                _ => &[],
-            };
-            let compiled_args: Vec<(String, CompiledExpr)> = args
-                .iter()
-                .map(|(name, expr)| (name.clone(), compile_expr(expr, scope, diagnostics)))
-                .collect();
-
-            // The same lowering as the non-arm Sub path (`lower_sub_type_args`):
-            // a non-Named entry is reported and yields Type::Error (poison
-            // sentinel), preserving positional alignment for the bound checks,
-            // and an `auto:` slot becomes a placeholder plus an `AutoClause`.
-            let LoweredSubTypeArgs {
-                types: resolved_type_args,
-                auto_clauses,
-            } = lower_sub_type_args(sub.form.type_args(), rctx, diagnostics);
-
-            // Defer `auto:` resolution: one request per match-arm Sub, located
-            // by owner + sub-index. Match-arm clusters reuse `sub_name`
-            // across every arm (per the cluster's `logical_name` invariant),
-            // so a name-only lookup in the post-pass would map every arm's
-            // request to arm[0]'s `SubComponentDecl`, dropping every other
-            // arm's resolved candidate. `sub_components.len()` here is the
-            // index at which the matching `SubComponentDecl` is about to be
-            // pushed (the following `sub_components.push(...)` is the only
-            // path that grows the vec for this arm), so the index uniquely
-            // identifies the right entry regardless of name collisions.
-            if !auto_clauses.is_empty() {
-                pending_auto_resolutions.push(AutoResolutionRequest {
-                    target_name: structure_name.to_owned(),
-                    auto_clauses,
-                    owner_structure: entity_name.to_string(),
-                    sub_index: sub_components.len(),
-                });
-            }
-
-            // suggestion 2: push one PendingBoundCheck::SubComponent + one
-            // TraitArgConformance per arg, mirroring the non-arm Sub path
-            // (entity.rs:984-1013) so trait-bound violations inside match arms
-            // are caught in the post-compilation pass.
-            pending_bound_checks.push(PendingBoundCheck::SubComponent {
-                type_args: resolved_type_args.clone(),
-                target_name: structure_name.to_owned(),
-                span: sub.span,
-            });
-            for ((_, arg_expr), (arg_name, compiled_arg)) in args.iter().zip(compiled_args.iter()) {
-                pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
-                    target_name: structure_name.to_owned(),
-                    arg_name: arg_name.clone(),
-                    compiled_arg: compiled_arg.clone(),
-                    span: arg_expr.span,
-                });
-            }
-
-            // Mirror the collection+`at` rejection from the main sub-lowering path
-            // (entity.rs ~1420) so the semantic rule is enforced uniformly.
-            // The grammar writes only a bare colon sub in an arm; a collection
-            // reaches here from a hand-constructed module alone.
-            let pose = if matches!(sub.form, SubForm::Collection { .. }) {
-                if let Some(pose_expr) = &sub.pose_expr {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            "'at' placement is not supported on collection subs; \
-                             per-element placement is out of scope in v1",
-                        )
-                        .with_code(DiagnosticCode::AtOnCollectionSub)
-                        .with_label(DiagnosticLabel::new(
-                            pose_expr.span,
-                            "'at' not allowed on collection sub",
-                        )),
-                    );
-                }
-                None
+        sub_components.push(SubComponentDecl {
+            name: sub.name.clone(),
+            structure_name: structure_name.to_owned(),
+            // `priv sub` → hidden from external dot-access (task #3978 δ).
+            visibility: if sub.is_priv {
+                Visibility::Private
             } else {
-                sub.pose_expr
-                    .as_ref()
-                    .map(|e| compile_expr(e, scope, diagnostics))
-            };
+                Visibility::Public
+            },
+            args: compiled_args,
+            type_args: resolved_type_args,
+            is_collection: false,
+            keyed_members: Vec::new(),
+            keyed_member_overrides: Vec::new(),
+            count_cell: None,
+            guard_state: GuardState::Compiled(Box::new(arm_guard_expr.clone())),
+            pose,
+            // Match-arm subs with `at auto` are outside ζ's §1/B1–B5 scope
+            // (task 4386); no auto-pose spec is threaded on this path.
+            auto_pose: None,
+            is_aux: sub.is_aux,
+            span: sub.span,
+            content_hash: sub.content_hash,
+        });
 
-            sub_components.push(SubComponentDecl {
-                name: sub.name.clone(),
-                structure_name: structure_name.to_owned(),
-                // `priv sub` → hidden from external dot-access (task #3978 δ).
-                visibility: if sub.is_priv {
-                    Visibility::Private
-                } else {
-                    Visibility::Public
-                },
-                args: compiled_args,
-                type_args: resolved_type_args,
-                is_collection: false,
-                keyed_members: Vec::new(),
-                keyed_member_overrides: Vec::new(),
-                count_cell: None,
-                guard_state: GuardState::Compiled(Box::new(arm_guard_expr.clone())),
-                pose,
-                // Match-arm subs with `at auto` are outside ζ's §1/B1–B5 scope
-                // (task 4386); no auto-pose spec is threaded on this path.
-                auto_pose: None,
-                is_aux: sub.is_aux,
-                span: sub.span,
-                content_hash: sub.content_hash,
-            });
-
-            // Collect per-arm member types for match_arm_group_arm_member_types.
-            // Always push an entry (empty BTreeMap on a lookup miss) so the
-            // per-arm Vec length always equals the cluster's Sub-arm count — preserving
-            // the invariant that review suggestion 1 established in the pre-pass.
-            // (task 2872: moved here from the pre-pass so insertion is atomic with
-            // register_match_arm_group; see the if !group_arms.is_empty() block below.)
-            //
-            // task 5867 widened the LOOKUP to module-first/prelude-fallback; the
-            // always-push discipline above is unchanged.
-            let arm_member_types =
-                resolve_sub_target_template(compiled_templates, prelude, structure_name)
-                    .map(member_type_map_from_template)
-                    .unwrap_or_default();
-            per_arm_member_maps.push((structure_name.to_owned(), arm_member_types));
-        }
+        // Collect per-arm member types for match_arm_group_arm_member_types.
+        // Always push an entry (empty BTreeMap on a lookup miss) so the
+        // per-arm Vec length always equals the cluster's Sub-arm count — preserving
+        // the invariant that review suggestion 1 established in the pre-pass.
+        // (task 2872: moved here from the pre-pass so insertion is atomic with
+        // register_match_arm_group; see the if !group_arms.is_empty() block below.)
+        //
+        // task 5867 widened the LOOKUP to module-first/prelude-fallback; the
+        // always-push discipline above is unchanged.
+        let arm_member_types =
+            resolve_sub_target_template(compiled_templates, prelude, structure_name)
+                .map(member_type_map_from_template)
+                .unwrap_or_default();
+        per_arm_member_maps.push((structure_name.to_owned(), arm_member_types));
 
         // Add an empty CompiledGuardedGroup so the guard cell participates in
         // the reference-safety sweep and guard_parent_map machinery.
