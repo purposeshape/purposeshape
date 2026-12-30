@@ -176,9 +176,21 @@ impl SurfaceStressDefect {
     }
 }
 
+/// The verdict of an anchored surface fixed point whose free rows did not reach
+/// `SURFACE_EQUILIBRIUM_REL_TOL` within `MAX_SURFACE_ITERS` iterations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FixedPointCapExhausted {
+    /// The iteration cap that was spent.
+    pub max_iterations: usize,
+    /// The free rows' relative equilibrium residual at the last iterate checked.
+    pub relative_residual: f64,
+    /// The relative residual the free rows had to reach.
+    pub tolerance: f64,
+}
+
 /// Reason an anchored form-find solve is infeasible. Surfaced by the trampoline
 /// as an `E_FormFindInfeasible` diagnostic (PRD §8.1 contract).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FormFindError {
     /// The input violates the force-density input contract.
     Input(ForceDensityInputError),
@@ -191,11 +203,20 @@ pub enum FormFindError {
     /// corners) during the cotangent fixed point, where its weights
     /// `cot(θ) = (e_a·e_b)/(2·Area)` diverge. (γ / NFDM surfaces.)
     DegenerateTriangle,
+    /// The cotangent fixed point spent its iteration cap before the free nodes
+    /// reached equilibrium. (γ / NFDM surfaces.)
+    DidNotConverge(FixedPointCapExhausted),
 }
 
 impl From<ForceDensityInputError> for FormFindError {
     fn from(input: ForceDensityInputError) -> Self {
         FormFindError::Input(input)
+    }
+}
+
+impl From<FixedPointCapExhausted> for FormFindError {
+    fn from(cap: FixedPointCapExhausted) -> Self {
+        FormFindError::DidNotConverge(cap)
     }
 }
 
@@ -215,7 +236,8 @@ pub struct FormFindSolve {
     /// equilibrium form was solved holding these σ fixed, so the echo is the
     /// physically-carried per-triangle stress. (γ / NFDM surfaces.)
     pub surface_stresses: Vec<f64>,
-    /// Whether the solve succeeded (non-singular `D_ff`).
+    /// Always `true` on `Ok`: a fixed point that exhausts its cap is
+    /// [`FormFindError::DidNotConverge`].
     pub converged: bool,
 }
 
@@ -564,9 +586,9 @@ const SURFACE_EQUILIBRIUM_REL_TOL: f64 = 1e-11;
 /// linearly with a rate that approaches 1 under mesh refinement, so a fine
 /// membrane can need ~1–2k solves to reach [`SURFACE_EQUILIBRIUM_REL_TOL`]; the cap
 /// is a generous backstop above that, reached only by a pathological /
-/// non-settling input (which then honestly reports `converged == false`). Each
+/// non-settling input (which then fails with [`FixedPointCapExhausted`]). Each
 /// iteration is a single assemble + faer solve (per axis), so the cap bounds
-/// worst-case work without affecting well-posed inputs that break out early.
+/// worst-case work without affecting well-posed inputs that settle early.
 const MAX_SURFACE_ITERS: usize = 5000;
 
 /// Solve the anchored Force-Density form-finding problem WITH isotropic NFDM
@@ -591,6 +613,8 @@ const MAX_SURFACE_ITERS: usize = 5000;
 /// - [`FormFindError::Input`] — the input violates the [`ForceDensityInputError`]
 ///   contract (lengths, node indices, q signs, σ tension, input triangles).
 /// - [`FormFindError::DegenerateTriangle`] — a triangle degenerated mid-iteration.
+/// - [`FormFindError::DidNotConverge`] — the free nodes did not reach
+///   equilibrium within the iteration cap.
 /// - [`FormFindError::EmptyFreeSet`] — every node anchored.
 /// - [`FormFindError::SingularReducedStiffness`] — rank-deficient `D_ff`.
 pub fn form_find_anchored_surfaces(
@@ -611,52 +635,59 @@ pub fn form_find_anchored_surfaces(
         surfaces,
         surface_stresses,
     )?;
-    let equilibrium = anchored_fixed_point::<_, FormFindError>(&problem)?;
+    let nodes = anchored_fixed_point::<_, FormFindError>(&problem)?;
 
     // Per-member axial force Nᵢ = qᵢ · Lᵢ on the solved geometry, in
     // struts-then-cables member order (the input ordering).
-    let member_forces = member_axial_forces(members, q, &equilibrium.nodes);
+    let member_forces = member_axial_forces(members, q, &nodes);
 
     Ok(FormFindSolve {
-        nodes: equilibrium.nodes,
+        nodes,
         member_forces,
         force_densities: q.to_vec(),
         surface_stresses: surface_stresses.to_vec(),
-        converged: equilibrium.converged,
+        converged: true,
     })
 }
 
-/// Where the anchored fixed point stopped.
-struct AnchoredEquilibrium {
-    /// Node coordinates in input order, anchors unchanged.
-    nodes: Vec<[f64; 3]>,
-    /// Whether the free rows reached equilibrium within the iteration cap.
-    converged: bool,
-}
-
-/// The one anchored force-density fixed point, for any surface stencil `S`.
+/// The one anchored force-density fixed point, for any surface stencil `S`:
+/// the equilibrium node coordinates in input order, anchors unchanged.
 ///
-/// Assemble `D` at the current geometry, stop once the free rows are in
-/// equilibrium, otherwise solve the reduced anchored system
-/// `D_ff X_f = −D_fa X_a` for the free nodes and repeat. With no surfaces `D`
-/// is geometry-independent, so a single solve is exact (the line-only case);
-/// with surfaces the stencil weights depend on geometry, so it re-assembles and
-/// re-solves until the free-node net force ‖(D·x)_free‖ settles to ~0
-/// (prestress-only equilibrium).
-fn anchored_fixed_point<S, E>(
-    problem: &ForceDensityProblem<'_, S>,
-) -> Result<AnchoredEquilibrium, E>
+/// With no surfaces `D` is geometry-independent, so one reduced solve
+/// `D_ff X_f = −D_fa X_a` for the free nodes is exact (the line-only case).
+/// With surfaces the stencil weights depend on geometry, so it assembles `D` at
+/// the current geometry, stops once the free-node net force ‖(D·x)_free‖ has
+/// settled to ~0 (prestress-only equilibrium), and otherwise solves and repeats.
+/// Free rows still out of equilibrium after `MAX_SURFACE_ITERS` iterations are
+/// [`FixedPointCapExhausted`].
+fn anchored_fixed_point<S, E>(problem: &ForceDensityProblem<'_, S>) -> Result<Vec<[f64; 3]>, E>
 where
     S: TriangleStencil,
-    E: From<S::Error> + From<ReducedSolveFailure>,
+    E: From<S::Error> + From<ReducedSolveFailure> + From<FixedPointCapExhausted>,
 {
     let (free_indices, anchor_indices) = problem.anchor_partition()?;
-    let n = problem.nodes.len();
-    let surfaces = problem.surfaces;
+    let assemble_at = |nodes: &[[f64; 3]]| {
+        assemble_combined_d::<S>(
+            problem.nodes.len(),
+            problem.members,
+            problem.q(),
+            problem.surfaces,
+            problem.surface_stresses,
+            nodes,
+        )
+    };
+    let solve_free_nodes = |stiffness: &StiffnessScale<'_>, nodes: &[[f64; 3]]| {
+        solve_reduced(stiffness, nodes, &free_indices, &anchor_indices)
+    };
+
+    if problem.surfaces.is_empty() {
+        let d = assemble_at(problem.nodes)?;
+        let stiffness = StiffnessScale::of(&d, RowSet::Free(&free_indices));
+        return Ok(solve_free_nodes(&stiffness, problem.nodes)?);
+    }
 
     let mut current = problem.nodes.to_vec();
-    let mut converged = false;
-    let max_iters = if surfaces.is_empty() { 1 } else { MAX_SURFACE_ITERS };
+    let mut relative_residual = f64::INFINITY;
     // Scalability ceiling: each iteration allocates a fresh dense n×n `D` in
     // `assemble_combined_d` (via `Mat::zeros`) and factors a fresh nf×nf
     // partial-pivot LU in `solve_reduced`. That is O(iters·n²) allocation churn
@@ -666,15 +697,8 @@ where
     // dominates. A large mesh would need pre-allocated D / D_ff / RHS buffers
     // reused across iterations (clear-and-refill instead of `zeros()`) and a
     // sparse assembly with factor reuse.
-    for _ in 0..max_iters {
-        let d = assemble_combined_d::<S>(
-            n,
-            problem.members,
-            problem.q(),
-            surfaces,
-            problem.surface_stresses,
-            &current,
-        )?;
+    for _ in 0..MAX_SURFACE_ITERS {
+        let d = assemble_at(&current)?;
 
         // Convergence is judged on the GAUGE-RELATIVE EQUILIBRIUM RESIDUAL of the
         // current geometry under the freshly-assembled `D` — the honest physical
@@ -684,27 +708,19 @@ where
         // `D` serves both this stop test and the solve's singular guard. At a
         // force-density fixed point `D(x*)·x*` ≈ 0 on the free rows.
         let stiffness = StiffnessScale::of(&d, RowSet::Free(&free_indices));
-        if !surfaces.is_empty()
-            && stiffness.relative_residual(&current) <= SURFACE_EQUILIBRIUM_REL_TOL
-        {
-            converged = true;
-            break;
+        relative_residual = stiffness.relative_residual(&current);
+        if relative_residual <= SURFACE_EQUILIBRIUM_REL_TOL {
+            return Ok(current);
         }
 
-        let solved = solve_reduced(&stiffness, &current, &free_indices, &anchor_indices)?;
-        current = solved;
-
-        // Line-only path: `D` is geometry-independent, so the single solve above
-        // is already the exact equilibrium — no iteration needed.
-        if surfaces.is_empty() {
-            converged = true;
-            break;
-        }
+        current = solve_free_nodes(&stiffness, &current)?;
     }
-    Ok(AnchoredEquilibrium {
-        nodes: current,
-        converged,
-    })
+    Err(FixedPointCapExhausted {
+        max_iterations: MAX_SURFACE_ITERS,
+        relative_residual,
+        tolerance: SURFACE_EQUILIBRIUM_REL_TOL,
+    }
+    .into())
 }
 
 /// Scatter each surface triangle's local stencil `L_T` (at `nodes`) into `d` at
@@ -945,7 +961,7 @@ impl AnisotropicSurfaceStress {
 /// Separate from [`FormFindError`] because the anisotropic stencil has a
 /// failure mode of its own, [`AnisoFormFindError::DegenerateMaterialFrame`];
 /// the input vocabulary is shared through [`ForceDensityInputError`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnisoFormFindError {
     /// The input violates the force-density input contract.
     Input(ForceDensityInputError),
@@ -959,11 +975,20 @@ pub enum AnisoFormFindError {
     /// `warp_dir` is parallel (or nearly so) to the triangle normal, so its
     /// in-plane projection is negligible and the material frame is undefined.
     DegenerateMaterialFrame,
+    /// The surface fixed point spent its iteration cap before the free nodes
+    /// reached equilibrium.
+    DidNotConverge(FixedPointCapExhausted),
 }
 
 impl From<ForceDensityInputError> for AnisoFormFindError {
     fn from(input: ForceDensityInputError) -> Self {
         AnisoFormFindError::Input(input)
+    }
+}
+
+impl From<FixedPointCapExhausted> for AnisoFormFindError {
+    fn from(cap: FixedPointCapExhausted) -> Self {
+        AnisoFormFindError::DidNotConverge(cap)
     }
 }
 
@@ -980,7 +1005,8 @@ pub struct AnisoFormFindSolve {
     /// surface, in declaration order). Populated after the fixed-point loop
     /// converges by calling [`recover_principal_stress`] per triangle.
     pub principal_stresses: Vec<PrincipalStress>,
-    /// Whether the fixed-point loop converged.
+    /// Always `true` on `Ok`: a fixed point that exhausts its cap is
+    /// [`AnisoFormFindError::DidNotConverge`].
     pub converged: bool,
 }
 
@@ -1002,6 +1028,8 @@ pub struct AnisoFormFindSolve {
 /// - [`AnisoFormFindError::DegenerateTriangle`] — a triangle degenerated
 ///   mid-iteration or at the solved geometry.
 /// - [`AnisoFormFindError::DegenerateMaterialFrame`] — `warp_dir ∥ n` for a triangle.
+/// - [`AnisoFormFindError::DidNotConverge`] — the free nodes did not reach
+///   equilibrium within the iteration cap.
 /// - [`AnisoFormFindError::EmptyFreeSet`] — every node anchored.
 /// - [`AnisoFormFindError::SingularReducedStiffness`] — rank-deficient `D_ff`.
 pub fn form_find_anchored_surfaces_aniso(
@@ -1022,8 +1050,7 @@ pub fn form_find_anchored_surfaces_aniso(
         surfaces,
         surface_prestress,
     )?;
-    let equilibrium = anchored_fixed_point::<_, AnisoFormFindError>(&problem)?;
-    let out_nodes = equilibrium.nodes;
+    let out_nodes = anchored_fixed_point::<_, AnisoFormFindError>(&problem)?;
 
     let member_forces = member_axial_forces(members, q, &out_nodes);
 
@@ -1049,7 +1076,7 @@ pub fn form_find_anchored_surfaces_aniso(
         member_forces,
         force_densities: q.to_vec(),
         principal_stresses,
-        converged: equilibrium.converged,
+        converged: true,
     })
 }
 

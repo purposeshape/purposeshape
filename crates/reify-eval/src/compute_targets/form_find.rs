@@ -46,7 +46,8 @@
 //!
 //! Infeasible input — a malformed `Value`, an out-of-range member/anchor index,
 //! a per-member sign violation, a singular reduced system, or an empty free set
-//! — returns [`ComputeOutcome::Failed`] carrying a single `E_FormFindInfeasible`
+//! — and a membrane whose cotangent fixed point exhausts its iteration cap both
+//! return [`ComputeOutcome::Failed`] carrying a single `E_FormFindInfeasible`
 //! `Diagnostic::error`. The mnemonic lives in the message text (not a
 //! `reify-core` `DiagnosticCode` variant — that enum is a closed compiler-origin
 //! set, out of scope here). The trampoline never panics and never returns a
@@ -273,10 +274,11 @@ fn build_result(solve: &FormFindSolve) -> Value {
 
 /// INV-PD-2's C1′ declaration for the `FormFindResult` `solver::form_find`
 /// builds through [`build_result`]: every field is the anchored kernel's
-/// solve. `converged` is the kernel's own flag, and `surface_stresses` the
-/// per-triangle echo of the prescribed σ the form was solved under, empty
-/// exactly when the structure has no surfaces (a non-empty `surfaces` with no
-/// stresses fails the kernel's count check), so the empty list is the answer.
+/// solve. `converged` is the kernel's own flag, `true` on every `Ok` (a capped
+/// fixed point is an error), and `surface_stresses` the per-triangle echo of the
+/// prescribed σ the form was solved under, empty exactly when the structure has
+/// no surfaces (a non-empty `surfaces` with no stresses fails the kernel's count
+/// check), so the empty list is the answer.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
 // G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate
@@ -367,6 +369,15 @@ fn describe(e: FormFindError) -> Cow<'static, str> {
              and node coordinates"
                 .into()
         }
+        FormFindError::DidNotConverge(cap) => format!(
+            "the form did not converge — the cotangent fixed point used its whole \
+             {}-iteration cap with the free nodes' relative equilibrium residual still \
+             {:.3e}, above its {:.0e} tolerance; a membrane whose surface stress nearly \
+             or wholly collapses it against the cable force densities settles slowly or \
+             never, so lower that surface stress or raise the force densities",
+            cap.max_iterations, cap.relative_residual, cap.tolerance
+        )
+        .into(),
         FormFindError::Input(ForceDensityInputError::NonTensionSurfaceStress { .. }) => {
             "non-tension surface stress — every membrane surface requires σ > 0 \
              (tension); a slack or compressed surface (σ ≤ 0) is infeasible prestress"

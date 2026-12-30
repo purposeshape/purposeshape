@@ -827,10 +827,10 @@ pub use joint_stiffness::{JointStiffness, add_joint_stiffness};
 // Task 8628 (solver-crates-layering η): ForceDensityInputError / IndexedInput are
 // the one input vocabulary, nested as `Input(..)` in every form-find error enum.
 pub use form_find::{
-    AnisoFormFindError, AnisoFormFindSolve, AnisotropicSurfaceStress, ForceDensityInputError,
-    FormFindError, FormFindSolve, IndexedInput, MemberKind, PrincipalStress, RealInput,
-    SurfaceStressDefect, form_find_anchored, form_find_anchored_surfaces,
-    form_find_anchored_surfaces_aniso,
+    AnisoFormFindError, AnisoFormFindSolve, AnisotropicSurfaceStress, FixedPointCapExhausted,
+    ForceDensityInputError, FormFindError, FormFindSolve, IndexedInput, MemberKind,
+    PrincipalStress, RealInput, SurfaceStressDefect, form_find_anchored,
+    form_find_anchored_surfaces, form_find_anchored_surfaces_aniso,
 };
 // Task 9273 (solver-crates-layering φ-ff): why a force-density or Gram matrix has
 // no dense spectrum, nested as `Spectrum(..)` in FreeFormError and StabilityError.
