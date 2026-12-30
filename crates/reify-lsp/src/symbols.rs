@@ -2,7 +2,9 @@
 //! parsed module: one symbol per named declaration, with members, enum
 //! variants and purpose-nested structures as its children.
 
-use reify_ast::{Declaration, EnumDecl, MemberScope, ParsedModule, ScopeOrigin};
+use reify_ast::{
+    ColonBody, Declaration, EnumDecl, MemberScope, ParsedModule, ScopeOrigin, SubForm,
+};
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{DocumentSymbol, Range, SymbolKind, Url};
 
@@ -243,11 +245,13 @@ fn members_to_symbols_depth(
             // sub-components nest their specialization-body members (when the
             // `sub` opens a `{ … }` body) as grandchildren; a bare `sub` is a leaf.
             MemberDecl::Sub(s) => {
-                let body = s
-                    .body
-                    .as_ref()
-                    .map(|b| members_to_symbols_depth(source, b, depth + 1))
-                    .unwrap_or_default();
+                let body = match &s.form {
+                    SubForm::Colon {
+                        body: Some(ColonBody::Members { members, .. }),
+                        ..
+                    } => members_to_symbols_depth(source, members, depth + 1),
+                    _ => Vec::new(),
+                };
                 symbols.push(make_symbol(
                     &s.name,
                     SymbolKind::OBJECT,

@@ -11,7 +11,8 @@ use std::cell::OnceCell;
 
 use reify_ast::{
     ChainDecl, Declaration, Expr, ExprKind, ForallConnectBody, ImportBinding,
-    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, walk_all_member_bodies,
+    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, SubForm,
+    walk_all_member_bodies,
 };
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
@@ -161,9 +162,9 @@ pub(crate) fn lost_to_recovery(parsed: &ParsedModule, offset: usize) -> bool {
 /// Only a same-file `sub` base is followed: `base` must be an identifier that
 /// resolves to a local `sub` binding, whose structure must be declared in this
 /// file (top-level or nested in a purpose). The answer is the binding of
-/// `member` visible at that structure's top level. Anything else (a port
-/// path, an imported structure, a chained segment) is `None` rather than a
-/// guess.
+/// `member` visible at that structure's top level. Anything else (a derived
+/// sub, a port path, an imported structure, a chained segment) is `None`
+/// rather than a guess.
 pub(crate) fn resolve_member_segment<'a>(
     parsed: &'a ParsedModule,
     source: &str,
@@ -179,11 +180,12 @@ pub(crate) fn resolve_member_segment<'a>(
     let Some(MemberDecl::Sub(sub)) = sub.member else {
         return None;
     };
+    let structure_name = sub.form.structure_name()?;
     let structure = parsed
         .declarations
         .iter()
         .flat_map(Declaration::member_scopes)
-        .find(|scope| scope.owner == sub.structure_name)?;
+        .find(|scope| scope.owner == structure_name)?;
     let mut bindings = collect_bindings(structure.members, structure.owner, member, source);
     let index = bindings
         .iter()
@@ -342,7 +344,7 @@ fn prototype_token_at(members: &[MemberDecl], offset: usize, depth: usize) -> bo
         let own = matches!(
             member,
             MemberDecl::Sub(sub)
-                if sub.derivation.as_ref().is_some_and(|d| contains(d.prototype.span, offset))
+                if matches!(&sub.form, SubForm::Derived(d) if contains(d.prototype.span, offset))
         );
         own || member
             .child_scopes()

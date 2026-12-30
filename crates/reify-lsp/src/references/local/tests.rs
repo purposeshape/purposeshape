@@ -1,8 +1,8 @@
 use super::*;
 use crate::convert::offset_to_position;
-use crate::references::derived_fixture::parse_derived_fixture;
+use crate::references::derived_fixture::{derivation_of, parse_derived_fixture};
 use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, find_sub, occurrences, span_of};
-use reify_ast::MemberDecl;
+use reify_ast::{ColonBody, MemberDecl, SubForm};
 use reify_core::ModulePath;
 
 /// Whether `span` lies fully within the byte range `[lo, hi)`.
@@ -165,7 +165,7 @@ fn collect_references_include_declaration_toggle() {
 fn collect_references_reaches_indexed_sub_domain_use() {
     // `n` is used only inside the indexer clause's domain expression
     // (`sub xs[i in 0..n] = …`), never in the sub's args/pose/where. Before
-    // this fix, the sub use-walk never walked `SubDecl::index_domain`,
+    // this fix, the sub use-walk never walked `IndexClause::domain`,
     // so a find-references/rename query rooted at the `param n` decl missed
     // this use entirely (silent miss — no compile error, since #5481 added
     // the AST fields with zero struct-pattern destructures elsewhere).
@@ -175,18 +175,20 @@ structure S {
     sub xs[i in 0..n] = Hole(bore: 3mm)
 }";
     let parsed = reify_syntax::parse(source, ModulePath::single("indexed_sub"));
-    // The indexer clause lowers to a fully-populated `index_binder`/
-    // `index_domain` pair (both are the AST contract β builds on), though
-    // it also travels with an interim #5482 ERROR-severity diagnostic
-    // until compiler elaboration lands — see the doc comment on
-    // `SubDecl::index_binder` (crates/reify-ast/src/decl.rs). That
+    // The indexer clause lowers to an `IndexClause` (the AST contract β
+    // builds on), though it also travels with an interim #5482
+    // ERROR-severity diagnostic until compiler elaboration lands — see the
+    // doc comment on `IndexClause` (crates/reify-ast/src/decl.rs). That
     // diagnostic is not the behavior under test, so assert directly on the
     // AST field the walker must reach instead of on the diagnostic's
     // wording (which would break for an unrelated reason once #5482
     // elaboration lands and the diagnostic is retired).
     assert!(
-        find_sub(&parsed, "xs").index_domain.is_some(),
-        "fixture must actually lower an index_domain for the walker to reach"
+        matches!(
+            &find_sub(&parsed, "xs").form,
+            SubForm::Instantiation { index: Some(_), .. }
+        ),
+        "fixture must actually lower an index domain for the walker to reach"
     );
 
     // The 1-char identifier `n` is not safe to locate via `occurrences`
@@ -207,13 +209,13 @@ structure S {
     );
 }
 
-// --- task #5579 (amendment): index_binder shadow — pin the deliberate
-// current behavior of NOT registering `index_binder` as a binding site ---
+// --- task #5579 (amendment): index binder shadow — pin the deliberate
+// current behavior of NOT registering `IndexClause::binder` as a binding site ---
 
 #[test]
 fn collect_references_from_outer_param_reaches_shadowed_index_binder_use() {
     // `i` is declared twice here: once as an outer `param i`, and again as
-    // the indexed-sub's own `index_binder` (`sub xs[i in 0..4] = …`).
+    // the indexed-sub's own binder (`sub xs[i in 0..4] = …`).
     // `MemberDecl::for_each_direct_expr` yields the index domain but not the
     // binder, which is a binding site rather than a use, and
     // `collect_bindings_in_scope` does not register the binder either
@@ -236,10 +238,12 @@ structure S {
     // why this fixture is not asserted parse-clean: the indexed form
     // always travels with an interim #5482 diagnostic, unrelated to the
     // shadow under test here.
-    let sub = find_sub(&parsed, "xs");
     assert!(
-        sub.index_binder.is_some(),
-        "fixture must actually lower an index_binder for the shadow to exist"
+        matches!(
+            &find_sub(&parsed, "xs").form,
+            SubForm::Instantiation { index: Some(_), .. }
+        ),
+        "fixture must actually lower an index binder for the shadow to exist"
     );
 
     // The 1-char identifier `i` is not safe to locate via `occurrences`
@@ -271,7 +275,7 @@ fn collect_references_reaches_inline_relate_block_use() {
     // relation expression (task δ 4384), never in the sub's args/pose/
     // where. Mirrors `collect_references_reaches_indexed_sub_domain_use`
     // above, but for `SubDecl::relate_relations` instead of
-    // `index_domain` — this is the positive reachability counterpart to
+    // `IndexClause::domain` — this is the positive reachability counterpart to
     // `member_access_field_segment_refuses_in_inline_relate_block`, which
     // only exercises the separate member-segment refusal and would stay
     // green even if the sub's direct expressions, as
@@ -423,7 +427,7 @@ structure S {
 #[test]
 fn collect_references_reaches_sub_spec_param_override_use() {
     // `margin` is used only inside the sub's specialization-body param
-    // override value (`SubDecl::spec_param_overrides`), never in its
+    // override value (`ColonBody::Members`' overrides), never in its
     // args/pose/where/index-domain.
     let source = "\
 structure S {
@@ -437,8 +441,14 @@ structure S {
         parsed.errors
     );
     assert!(
-        !find_sub(&parsed, "b").spec_param_overrides.is_empty(),
-        "fixture must actually lower a spec_param_overrides entry for the \
+        matches!(
+            &find_sub(&parsed, "b").form,
+            SubForm::Colon {
+                body: Some(ColonBody::Members { overrides, .. }),
+                ..
+            } if !overrides.is_empty()
+        ),
+        "fixture must actually lower a specialization-body override for the \
          walker to reach"
     );
 
@@ -470,12 +480,12 @@ fn collect_references_reaches_sub_keyed_param_override_use() {
     // `margin` is used only inside a KEYED block's `param_overrides`
     // value (`KeyedSubMemberEntry.param_overrides`, task 3931 γ) — distinct
     // from `collect_references_reaches_sub_spec_param_override_use` above,
-    // which covers the sub-level `spec_param_overrides` of a plain
+    // which covers the overrides of a plain
     // (non-keyed) specialization body. Before this fix, neither
     // the sub use-walk nor the member-segment refusal's
     // `MemberDecl::Sub` arm walked any keyed entry's `param_overrides` —
     // the identical silent find-references/rename miss this task closes
-    // for `index_domain`, just one level deeper (inside `keyed_members`).
+    // for the index domain, just one level deeper (inside `ColonBody::Keyed`).
     let source = "\
 structure S {
     param margin: Length = 1mm
@@ -489,14 +499,16 @@ structure S {
         "keyed-override fixture must parse clean: {:?}",
         parsed.errors
     );
-    let sub = find_sub(&parsed, "b");
+    let SubForm::Colon {
+        body: Some(ColonBody::Keyed(entries)),
+        ..
+    } = &find_sub(&parsed, "b").form
+    else {
+        panic!("fixture must lower a keyed block");
+    };
+    assert_eq!(entries.len(), 1, "fixture must lower one keyed entry");
     assert_eq!(
-        sub.keyed_members.len(),
-        1,
-        "fixture must lower one keyed entry"
-    );
-    assert_eq!(
-        sub.keyed_members[0].param_overrides.len(),
+        entries[0].param_overrides.len(),
         1,
         "fixture must actually lower a param_overrides entry for the walker to reach"
     );
@@ -1279,7 +1291,7 @@ structure S {
     }
 }";
     let parsed = parse_derived_fixture(source, "unit_b");
-    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    let derivation = derivation_of(&parsed, "unit_b");
     assert!(
         derivation.param_overrides[0].guard.is_some(),
         "fixture must lower the override's `where` guard"
@@ -1313,7 +1325,7 @@ structure S {
     }
 }";
     let parsed = parse_derived_fixture(source, "unit_b");
-    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    let derivation = derivation_of(&parsed, "unit_b");
     assert!(
         derivation.dispositions[0].using_plane.is_some(),
         "fixture must lower the disposition's `using` plane"
@@ -1353,12 +1365,7 @@ structure S {
 }";
     let parsed = parse_derived_fixture(source, "unit_b");
     assert_eq!(
-        find_sub(&parsed, "unit_b")
-            .derivation
-            .as_ref()
-            .unwrap()
-            .members
-            .len(),
+        derivation_of(&parsed, "unit_b").members.len(),
         2,
         "fixture must lower the derived body's let and constraint"
     );
@@ -1391,7 +1398,7 @@ structure S {
     }
 }";
     let parsed = parse_derived_fixture(source, "unit_b");
-    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    let derivation = derivation_of(&parsed, "unit_b");
     assert_eq!(
         (derivation.param_overrides.len(), derivation.members.len()),
         (1, 2),
