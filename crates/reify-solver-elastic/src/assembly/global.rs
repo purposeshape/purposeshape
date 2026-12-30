@@ -794,29 +794,6 @@ mod tests {
         k.get(i, j).copied().unwrap_or(0.0)
     }
 
-    /// Empty `elements` slice → `3N × 3N` all-zero sparse matrix.
-    ///
-    /// Pins the empty-input contract through every `AssemblyMode` variant:
-    /// the matrix is `3 * n_nodes` square (`D` defaults to 3) and stores
-    /// nothing.
-    #[test]
-    fn empty_elements_returns_zero_3n_by_3n_sparse_matrix() {
-        let n_nodes = 4;
-        for mode in [
-            AssemblyMode::Deterministic,
-            AssemblyMode::Parallel { threads: 1 },
-        ] {
-            let k = assemble_global_stiffness(n_nodes, &[], mode);
-            assert_eq!(k.nrows(), 3 * n_nodes, "mode = {mode:?}");
-            assert_eq!(k.ncols(), 3 * n_nodes, "mode = {mode:?}");
-            assert_eq!(
-                k.compute_nnz(),
-                0,
-                "no elements ⇒ zero stored entries (mode = {mode:?})",
-            );
-        }
-    }
-
     /// Build a P1 K_e at the unit reference tet for a stiffer-or-softer
     /// material. We reuse the unit-tet geometry so the only difference
     /// between two K_e instances is the linear `E` scaling — making the
@@ -851,7 +828,7 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        let k = assemble_global_stiffness(4, &[element], AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(4, &[element], 1);
         assert_eq!(k.nrows(), 12);
         assert_eq!(k.ncols(), 12);
 
@@ -913,7 +890,7 @@ mod tests {
             },
         ];
         let n_nodes = 5;
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
         assert_eq!(k.nrows(), 15);
         assert_eq!(k.ncols(), 15);
 
@@ -956,114 +933,6 @@ mod tests {
         }
     }
 
-    /// Mismatched `connectivity.len()` and `k_e.n_dofs` panics with a
-    /// descriptive message.
-    ///
-    /// 4-node connectivity paired with a 30-DOF P2 K_e — `4 * 3 = 12 ≠ 30`,
-    /// so the per-element contract `connectivity.len() * 3 == k_e.n_dofs`
-    /// is violated. The panic message must mention the offending element id
-    /// and both observed dimensions to make debugging single-element
-    /// failures in a 100K-element mesh tractable.
-    #[test]
-    #[should_panic(expected = "k_e.n_dofs")]
-    fn mismatched_connectivity_length_and_k_e_n_dofs_panics() {
-        let mat = dimensionless_steel_like();
-        let phys = scaled_p2_phys_nodes(1.0);
-        let k_e_p2 = element_stiffness_p2(&phys, &mat);
-        assert_eq!(k_e_p2.n_dofs, 30);
-
-        let conn = [0usize, 1, 2, 3]; // 4 nodes — incompatible with 30 DOFs.
-        let element = AssemblyElement {
-            id: 7,
-            connectivity: &conn,
-            k_e: &k_e_p2,
-        };
-        let _ = assemble_global_stiffness(10, &[element], AssemblyMode::Deterministic);
-    }
-
-    /// `k_e.n_dofs` not divisible by `connectivity.len()` panics with a
-    /// descriptive message containing both `"k_e.n_dofs"` (so the existing
-    /// `mismatched_connectivity_length_and_k_e_n_dofs_panics` substring
-    /// match still locks the same code path) and `"divisible by"` (so the
-    /// new contract's intent — "the per-element DOFs-per-node must be
-    /// integer" — is named explicitly in the message).
-    ///
-    /// Uses a synthetic `ElementStiffness::zeros(20)` (3 nodes, 20 DOFs ⇒
-    /// 20 % 3 = 2, not divisible). `ElementStiffness::zeros` is `pub` so
-    /// the test does not depend on a real element kernel; the panic fires
-    /// in the entry-point's per-element divisibility assertion before any
-    /// emission happens.
-    #[test]
-    #[should_panic(expected = "k_e.n_dofs (= 20) is not divisible by")]
-    fn non_divisible_n_dofs_per_node_panics_with_descriptive_message() {
-        let k_e = ElementStiffness::zeros(20);
-        let conn = [0usize, 1, 2]; // 3 nodes — 20 % 3 = 2 ≠ 0.
-        let element = AssemblyElement {
-            id: 13,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_global_stiffness(3, &[element], AssemblyMode::Deterministic);
-    }
-
-    /// Pins the `n_local > 0` guard: empty connectivity slice ⇒ panic.
-    #[test]
-    #[should_panic(expected = "empty connectivity")]
-    fn empty_connectivity_panics() {
-        let k_e = ElementStiffness::zeros(3);
-        let element = AssemblyElement {
-            id: 7,
-            connectivity: &[],
-            k_e: &k_e,
-        };
-        let _ = assemble_global_stiffness(1, &[element], AssemblyMode::Deterministic);
-    }
-
-    /// Pins the `dofs_per_node >= 1` guard: zero-DOF kernel ⇒ panic.
-    #[test]
-    #[should_panic(expected = "dofs_per_node = 0")]
-    fn zero_dofs_per_node_panics() {
-        let k_e = ElementStiffness::zeros(0);
-        let conn = [0usize]; // n_local = 1; 0 % 1 = 0 (guard 2 passes); 0 / 1 = 0 (guard 3 fires).
-        let element = AssemblyElement {
-            id: 5,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_global_stiffness(1, &[element], AssemblyMode::Deterministic);
-    }
-
-    /// Out-of-range connectivity entry (`>= n_nodes`) panics with a
-    /// descriptive message naming the offending element id and node id.
-    #[test]
-    #[should_panic(expected = "AssemblyElement")]
-    fn out_of_range_connectivity_entry_panics() {
-        let mat = dimensionless_steel_like();
-        let k_e = element_stiffness_p1(&UNIT_TET_P1, &mat);
-
-        let conn = [0usize, 1, 2, 5]; // node 5 ≥ n_nodes = 4.
-        let element = AssemblyElement {
-            id: 42,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_global_stiffness(4, &[element], AssemblyMode::Deterministic);
-    }
-
-    /// `AssemblyMode::Parallel { threads: 0 }` panics rather than
-    /// auto-falling-back to single-threaded.
-    ///
-    /// Per the design decision pinned in plan.json: auto-fallback masks
-    /// caller bugs (e.g. `ElasticOptions.threads` defaulting to 0 from a
-    /// misread config); the policy that "tiny problems run
-    /// single-threaded" lives in PRD task #16's `ElasticOptions`
-    /// resolution layer, not in this primitive.
-    #[test]
-    #[should_panic(expected = "AssemblyMode::Parallel")]
-    fn parallel_mode_with_zero_threads_panics() {
-        let _ = assemble_global_stiffness(4, &[], AssemblyMode::Parallel { threads: 0 });
-    }
-
     /// Global K is symmetric within FP tolerance on the fan mesh from
     /// step-13.
     ///
@@ -1102,7 +971,7 @@ mod tests {
             })
             .collect();
 
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
         let dim = 3 * n_nodes;
         // Iterate the upper triangle only — `(i, j)` and `(j, i)` describe
         // the same unordered pair, so checking `j in i..dim` halves the loop
@@ -1145,8 +1014,7 @@ mod tests {
                 k_e: &k_e,
             })
             .collect();
-        let _ =
-            assemble_global_stiffness(137 + 3, &elements, AssemblyMode::Parallel { threads: 8 });
+        let _ = assemble_uncancelled(137 + 3, &elements, 8);
     }
 
     /// Single P2 element with identity connectivity `[0..10]` → K_global
@@ -1174,7 +1042,7 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        let k = assemble_global_stiffness(10, &[element], AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(10, &[element], 1);
         assert_eq!(k.nrows(), 30);
         assert_eq!(k.ncols(), 30);
 
@@ -1198,7 +1066,7 @@ mod tests {
     /// handles `n_local = 8`, `d_e = 3`. Identity connectivity ⇒ no
     /// FP-summation reordering ⇒ bit-equality is achievable, not just
     /// tolerance-equality. The 24×24 dim assertion is the first regression
-    /// pin for the hex element kind in `assemble_global_stiffness`.
+    /// pin for the hex element kind in `assemble_stiffness`.
     ///
     /// Pure-hex mesh ⇒ `D = max(d_e) = 3` (NOT 6 — shell isn't present),
     /// so `K.nrows() == 24` and `K.ncols() == 24`, not 48.
@@ -1215,7 +1083,7 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        let k = assemble_global_stiffness(8, &[element], AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(8, &[element], 1);
 
         // Pure-hex mesh ⇒ D = 3 (NOT 6), so dim = 3 · 8 = 24 (NOT 48).
         assert_eq!(
@@ -1247,7 +1115,7 @@ mod tests {
     /// Single P1 wedge element with identity connectivity `[0..6]` → K_global
     /// equals K_e bit-for-bit at every entry.
     ///
-    /// First regression test for `n_local = 6` in `assemble_global_stiffness`.
+    /// First regression test for `n_local = 6` in `assemble_stiffness`.
     /// Pins that the D-agnostic scatter handles the wedge's 6-node
     /// footprint (`d_e = 3`, `n_dofs = 18`) at identity connectivity.
     ///
@@ -1267,7 +1135,7 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        let k = assemble_global_stiffness(6, &[element], AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(6, &[element], 1);
 
         assert_eq!(
             k.nrows(),
@@ -1318,7 +1186,7 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        let k = assemble_global_stiffness(10, &[element], AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(10, &[element], 1);
 
         // Pure-P2 mesh ⇒ max(d_e) = 3 ⇒ dim = 30 (NOT 60).
         assert_eq!(
@@ -1393,7 +1261,7 @@ mod tests {
             },
         ];
         let n_nodes = 6;
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
 
         // (i) dim = 6 · n_nodes (max(d_e) = max(3, 6) = 6).
         assert_eq!(k.nrows(), 36);
@@ -1511,7 +1379,7 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        let k = assemble_global_stiffness(3, &[element], AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(3, &[element], 1);
         // 6 DOFs/node × 3 nodes = 18.
         assert_eq!(k.nrows(), 18);
         assert_eq!(k.ncols(), 18);
@@ -1592,7 +1460,7 @@ mod tests {
             },
         ];
         let n_nodes = 16;
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
 
         // (a) dim = 3 · n_nodes (max(d_e) = 3, NOT 6).
         let dim = 3 * n_nodes;
@@ -1815,7 +1683,7 @@ mod tests {
             },
         ];
         let n_nodes = 8;
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
 
         // Mixed mesh ⇒ max(d_e) = 6 ⇒ global dim = 6 · 8 = 48.
         let dim = 6 * n_nodes;
@@ -1889,7 +1757,7 @@ mod tests {
             },
         ];
         let n_nodes = 16;
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
 
         // Pure-volume mesh ⇒ max(d_e) = 3 ⇒ dim = 48.
         let dim = 3 * n_nodes;
@@ -1918,8 +1786,7 @@ mod tests {
     /// examples empty.
     ///
     /// Pins the empty-input contract for `detect_orphan_dofs`, paralleling
-    /// `empty_elements_returns_zero_3n_by_3n_sparse_matrix` for
-    /// `assemble_global_stiffness`.
+    /// `assemble_stiffness_empty_elements_gives_3n_square_zero_nnz`.
     #[test]
     fn detect_orphan_dofs_empty_elements_returns_zero_summary() {
         let summary = detect_orphan_dofs(4, &[]);
@@ -1951,7 +1818,7 @@ mod tests {
     /// in the assembled global K.
     ///
     /// Builds the mixed tet+shell fixture, assembles K with
-    /// `assemble_global_stiffness`, then calls `detect_orphan_dofs` and
+    /// `assemble_stiffness`, then calls `detect_orphan_dofs` and
     /// verifies that for every `(node, α)` in `examples`, the entire row
     /// `D*node + α` and column `D*node + α` in K are zero.
     ///
@@ -1959,7 +1826,7 @@ mod tests {
     /// pattern: a regression in either (e.g. wrong d_e formula, wrong axis
     /// mapping) surfaces here rather than silently producing a wrong matrix.
     #[test]
-    fn detect_orphan_dofs_consistent_with_assemble_global_stiffness_emission() {
+    fn detect_orphan_dofs_consistent_with_assemble_stiffness_emission() {
         let mat = dimensionless_steel_like();
         let k_e_tet = element_stiffness_p1(&UNIT_TET_P1, &mat);
         let k_e_shell = shell_element_stiffness(&UNIT_TRI, SHELL_T, &mat);
@@ -1979,7 +1846,7 @@ mod tests {
             },
         ];
 
-        let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let k = assemble_uncancelled(n_nodes, &elements, 1);
         let summary = detect_orphan_dofs(n_nodes, &elements);
 
         // D = 6; dim = 6 * n_nodes = 36.
@@ -2419,7 +2286,7 @@ mod tests {
 
     // ─── assembly-level determinism guards ───────────────────────────────────
 
-    /// 32 sequential `AssemblyMode::Deterministic` assemblies of the shared-DOF
+    /// 32 sequential one-thread assemblies of the shared-DOF
     /// 3×3×3 box mesh produce bit-identical K (stored values AND sparsity
     /// pattern): K is a pure function of `(n_nodes, elements)`, whatever the
     /// load or scheduling.
@@ -2443,8 +2310,7 @@ mod tests {
             .collect();
 
         // Reference assembly (repeat 0).
-        let reference =
-            assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let reference = assemble_uncancelled(n_nodes, &elements, 1);
         let (ref_sym, ref_vals) = reference.parts();
 
         // Sanity: K is non-trivial.
@@ -2455,7 +2321,7 @@ mod tests {
 
         // 31 further repeats must be bit-identical.
         for repeat in 1..32_usize {
-            let k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+            let k = assemble_uncancelled(n_nodes, &elements, 1);
             let (sym, vals) = k.parts();
 
             // Sparsity pattern.
@@ -2484,27 +2350,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// `AssemblyMode::Deterministic` on the shared-DOF 3×3×3 box mesh (up to
-    /// 48 contributions per entry) is the encounter-order fold — same
-    /// entries, same summation order, same bits (PRD S6).
-    #[test]
-    fn deterministic_assembly_matches_encounter_order_reference() {
-        let mat = dimensionless_steel_like();
-        let (n_nodes, ke_list, conns) = build_shared_dof_box_3x3x3(&mat);
-        let elements = elements_of(&conns, &ke_list);
-
-        let k_det = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
-        assert!(
-            k_det.val().iter().any(|&v| v != 0.0),
-            "K is all-zero — fixture may be degenerate",
-        );
-        assert_csr_bitwise_eq(
-            &k_det,
-            &encounter_order_reference(n_nodes, &elements),
-            "Deterministic vs encounter-order reference",
-        );
     }
 
     // ─── node-owned `assemble_stiffness` (PRD C12 / S6) ──────────────────────
@@ -2917,8 +2762,9 @@ mod tests {
     /// many work chunks, so that more threads genuinely split its rows.
     const MANY_CHUNKS_POLLS: usize = 16;
 
-    /// BT7: `K` at `threads ∈ {2, 8}` is bitwise equal to `threads = 1` on a
-    /// fixture that spans many work chunks. Returns the `threads = 1` matrix.
+    /// BT7: `K` at every `threads` below, odd counts included, is bitwise equal
+    /// to `threads = 1` on a fixture that spans many work chunks. Returns the
+    /// `threads = 1` matrix.
     fn assert_thread_invariant(
         label: &str,
         n_nodes: usize,
@@ -2935,7 +2781,7 @@ mod tests {
             k1.val().iter().any(|&v| v != 0.0),
             "{label}: K is all-zero — fixture is degenerate",
         );
-        for threads in [2, 8] {
+        for threads in [2, 3, 5, 7, 8] {
             let k = assemble_uncancelled(n_nodes, elements, threads);
             assert_csr_bitwise_eq(&k, &k1, &format!("{label}: threads={threads} vs 1"));
         }
@@ -3092,59 +2938,5 @@ mod tests {
             "after the spawned thread panicked the caller may finish only the \
              chunk it had already claimed, but it ran {caller_ran} of {CHUNKS}",
         );
-    }
-
-    /// `AssemblyMode` sets only parallelism (PRD S6): `Parallel { threads }`
-    /// is bitwise equal to `Deterministic` and to the primitive at the same
-    /// `threads`. Fixtures: the shared-DOF box (up to 48 contributions per
-    /// entry), a 137-tet sliding-window chain (prime, so no thread count tiles
-    /// it evenly), and the mixed tet+shell mesh.
-    #[test]
-    fn assemble_global_stiffness_parallel_bitwise_equals_deterministic_and_primitive() {
-        let mat = dimensionless_steel_like();
-        let (box_n, box_k_es, box_conns) = build_shared_dof_box_3x3x3(&mat);
-
-        let chain_conns: Vec<[usize; 4]> = (0..137).map(|i| [i, i + 1, i + 2, i + 3]).collect();
-        let chain_k_es = vec![element_stiffness_p1(&UNIT_TET_P1, &mat); chain_conns.len()];
-
-        let (mixed_n, mixed_conns, mixed_k_es) = replicated_mixed_tet_shell(4);
-
-        let fixtures = [
-            (
-                "shared-DOF 3×3×3 P1 box",
-                box_n,
-                elements_of(&box_conns, &box_k_es),
-            ),
-            (
-                "137-tet chain",
-                137 + 3,
-                elements_of(&chain_conns, &chain_k_es),
-            ),
-            (
-                "mixed tet+shell",
-                mixed_n,
-                elements_of(&mixed_conns, &mixed_k_es),
-            ),
-        ];
-        for (label, n_nodes, elements) in &fixtures {
-            let det = assemble_global_stiffness(*n_nodes, elements, AssemblyMode::Deterministic);
-            for threads in [1, 2, 3, 5, 7, 8] {
-                let par = assemble_global_stiffness(
-                    *n_nodes,
-                    elements,
-                    AssemblyMode::Parallel { threads },
-                );
-                assert_csr_bitwise_eq(
-                    &par,
-                    &det,
-                    &format!("{label}: Parallel {{ threads: {threads} }} vs Deterministic"),
-                );
-                assert_csr_bitwise_eq(
-                    &assemble_uncancelled(*n_nodes, elements, threads),
-                    &det,
-                    &format!("{label}: assemble_stiffness at threads={threads} vs Deterministic"),
-                );
-            }
-        }
     }
 }
