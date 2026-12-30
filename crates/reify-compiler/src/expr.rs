@@ -8,8 +8,8 @@ use std::collections::HashSet;
 
 use reify_core::overload::{slot_matches_exact_tier, slot_matches_wildcard_tier};
 use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type,
-    ValueCellId,
+    ContentHash, DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan,
+    Type, ValueCellId,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind,
@@ -269,7 +269,9 @@ fn const_folds_to_zero(expr: &CompiledExpr) -> bool {
 ///      `with_candidates(["eigenvalues(x)[0]", "trace(x)"])` for machine-readable
 ///      IDE quick-fix support.
 ///
-/// 3. **Dimension check** (step-6): added in a follow-up; not yet implemented here.
+/// 3. **Pair check**, when both kinds are acceptable: two scalars of different
+///    dimensions, a dimensioned scalar against an `Int`, or two different enum
+///    types (`DiagnosticCode::DifferentEnumTypesCompared`).
 ///
 /// # Result type
 ///
@@ -382,6 +384,20 @@ fn emit_comparison_operand_diagnostics(
                         left_ty, right_ty,
                     ))
                     .with_label(DiagnosticLabel::new(span, "dimensioned vs dimensionless")),
+                );
+            }
+            // Only an equality op accepts an enum operand, so this is `==` or
+            // `!=`. Two enum types are one type only when they name one
+            // definition (PRD cross-module-lexical-scoping C-I13).
+            (Type::Enum(left), Type::Enum(right)) if left != right => {
+                let (left, right) = DefRef::pair_names(left, right);
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "comparison `{op_str}` between values of two different enum types, \
+                         '{left}' and '{right}'"
+                    ))
+                    .with_code(DiagnosticCode::DifferentEnumTypesCompared)
+                    .with_label(DiagnosticLabel::new(span, "different enum types")),
                 );
             }
             _ => {}

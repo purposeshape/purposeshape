@@ -9,7 +9,7 @@ use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::Satisfaction;
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{diags_with_code, errors_only};
+use reify_test_support::errors_only;
 
 /// Compile the program whose entry `main.ri` is `main` beside the other
 /// modules' files, each `(module name, source)`.
