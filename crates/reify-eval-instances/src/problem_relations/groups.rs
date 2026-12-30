@@ -245,10 +245,11 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
 }
 
 /// The sources, in the problem's own terms, that can affect `guard`: an
-/// own guard cell's; a guard of the braces the declarer wrote, where it
-/// reads the instance's own members; a guard of an argument the instance
-/// writes in the braces of a sub or a keyed entry; or a guard test of a hop
-/// of a claim the instance writes, a guard cell of an instance on the claim's
+/// own guard cell's; a guard of the braces the declarer wrote, whatever it
+/// reads: an unknown the instance decides, a value it is given, by name or by
+/// path, or a name of the writer; a guard of an argument the instance writes
+/// in the braces of a sub or a keyed entry; or a guard test of a hop of a
+/// claim the instance writes, a guard cell of an instance on the claim's
 /// path. None for a guard the second output records nothing of.
 fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
     recorded_sources(listed.own, listed.braced, guard).unwrap_or_default()
@@ -267,13 +268,7 @@ pub(super) fn recorded_sources(
     let braces_guard = step_map::braces_guard_index(last);
     match (instance, own_guard, braces_guard) {
         ([], Some(k), _) => own.guard(k).map(<[Source]>::to_vec),
-        ([], None, Some(k)) => braced.and_then(|braced| braced.guard(k)).map(|sources| {
-            sources
-                .iter()
-                .filter(|source| matches!(source, Source::Member(_)))
-                .cloned()
-                .collect()
-        }),
+        ([], None, Some(k)) => braced?.guard(k).map(<[Source]>::to_vec),
         (at, Some(k), _) => hop_guard_sources(own, at, k, guard),
         (at, None, Some(k)) => argument_guard_sources(own, at, k),
         (_, None, None) => None,
