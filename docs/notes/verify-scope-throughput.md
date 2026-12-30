@@ -391,6 +391,11 @@ failing run reported exactly `note(29) == live(33)` for the four `scope=all`
 cells and `note(27) == live(29)` for the two shape (b)/(c) `scope=branch`
 cells, and nothing else._
 
+_Counts unchanged 2026-12-30 (task 12929): every Rust test pass gained two more
+steps, the test-unit cache's begin call before its build and its open call
+before its run. Both are SENTINEL steps verify carries out itself, so the text
+plan prints them as comment lines, which these counts leave out._
+
 ## Heavy-Work Narrowed Markers
 
 `scope=all` always produces: `cargo clippy --workspace` and
