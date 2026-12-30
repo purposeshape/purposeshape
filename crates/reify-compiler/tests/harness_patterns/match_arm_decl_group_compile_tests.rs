@@ -12,8 +12,8 @@
 //! populates it.
 
 use reify_ast::{
-    Declaration, EnumDecl, Expr, ExprKind, LetDecl, MatchArmDeclArmDecl, MatchArmDeclGroupDecl,
-    MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, TypeExpr, TypeExprKind,
+    Declaration, EnumDecl, Expr, ExprKind, KeyedSubMemberEntry, LetDecl, MatchArmDeclArmDecl,
+    MatchArmDeclGroupDecl, MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, TypeExpr, TypeExprKind,
 };
 use reify_compiler::{CompiledModule, GuardedDeclGroup};
 use reify_core::{ContentHash, ModulePath, Severity, SourceSpan, Type};
@@ -87,6 +87,23 @@ fn sub_member_with_span(name: &str, structure_name: &str, span: SourceSpan) -> M
         derivation: None,
         span,
         content_hash: ContentHash(0),
+    })
+}
+
+/// `sub <name> : <structure_name> { "a" => { } }`.
+fn keyed_sub_member(name: &str, structure_name: &str) -> MemberDecl {
+    let MemberDecl::Sub(sub) = sub_member(name, structure_name) else {
+        unreachable!("`sub_member` builds a sub");
+    };
+    let entry = KeyedSubMemberEntry {
+        key: "a".to_string(),
+        overrides: vec![],
+        param_overrides: vec![],
+        span: zero_span(),
+    };
+    MemberDecl::Sub(SubDecl {
+        keyed_members: vec![entry],
+        ..sub
     })
 }
 
@@ -1202,6 +1219,79 @@ fn match_arm_decl_group_mismatched_arm_names_does_not_orphan_per_arm_member_type
     // (c) The assert! in compile_entity verifies key-set parity unconditionally across all
     // build profiles — if it fires, this test panics before reaching here. No explicit
     // assertion needed; reaching this line proves the invariant holds.
+}
+
+/// A keyed block in an arm's sub is refused as a specialization body is: the
+/// arm compile lowers neither, so its entries would be lost silently. No `.ri`
+/// source reaches this, since an arm's grammar writes no braces.
+#[test]
+fn match_arm_decl_group_keyed_arm_sub_is_refused_at_its_arm() {
+    let arm_span = span_at(40, 70);
+    let keyed_arm = MatchArmDeclArmDecl {
+        span: arm_span,
+        ..match_arm_decl("Hex", keyed_sub_member("head", "HexHead"))
+    };
+    let match_group = MemberDecl::MatchArmDeclGroup(MatchArmDeclGroupDecl {
+        discriminant: make_ident_expr("head_type"),
+        arms: vec![
+            keyed_arm,
+            match_arm_decl("Socket", sub_member("head", "SocketHead")),
+        ],
+        span: zero_span(),
+        content_hash: ContentHash(0),
+    });
+    let bolt = Declaration::Structure(StructureDef {
+        name: "Bolt".to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: vec![],
+        trait_bounds: vec![],
+        members: vec![param_member("head_type", "HeadType"), match_group],
+        span: zero_span(),
+        content_hash: ContentHash(0),
+        pragmas: vec![],
+        annotations: vec![],
+    });
+    let parsed = ParsedModule {
+        path: ModulePath::single("test_keyed_arm_sub"),
+        declarations: vec![
+            Declaration::Enum(EnumDecl {
+                name: "HeadType".to_string(),
+                doc: None,
+                is_pub: false,
+                type_params: vec![],
+                variants: vec!["Hex".into(), "Socket".into()],
+                span: zero_span(),
+                content_hash: ContentHash(0),
+                annotations: vec![],
+            }),
+            empty_structure("HexHead"),
+            empty_structure("SocketHead"),
+            bolt,
+        ],
+        errors: vec![],
+        content_hash: ContentHash(0),
+        pragmas: vec![],
+        declared_module_path: None,
+        unattached_cfg: Vec::new(),
+    };
+
+    let compiled = reify_compiler::compile(&parsed);
+
+    let errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    let [refusal] = errors[..] else {
+        panic!("expected exactly the refusal of the keyed block, got {errors:#?}");
+    };
+    assert_eq!(
+        refusal.message,
+        "where clauses and bodies are not yet supported in match-arm sub declarations"
+    );
+    let labelled: Vec<_> = refusal.labels.iter().map(|label| label.span).collect();
+    assert_eq!(labelled, [arm_span]);
 }
 
 /// suggestion 4: arms with mismatched logical names emit a diagnostic.

@@ -7,6 +7,7 @@ mod common;
 
 mod auto_placement;
 mod can_read;
+mod derived_sub;
 mod free_auto_value;
 mod instance_making;
 mod path_arguments;
