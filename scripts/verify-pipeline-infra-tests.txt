@@ -140,6 +140,9 @@ scripts/seed-warm-lane.sh            tests/infra/test_target_per_lane_independen
 # script end to end (its stdout contract, its mode gating, its post-conditions).
 # Same one-artifact-multiple-rows pattern already used for this artifact above.
 scripts/seed-warm-lane.sh            tests/infra/test_seed_warm_lane.sh
+# Task 8719: the harness every bash seed suite sources, and its own suite.
+tests/infra/seed_warm_lane_harness_lib.sh  tests/infra/test_seed_warm_lane*.sh
+tests/infra/test_seed_warm_lane_harness_lib.py  tests/infra/test_seed_warm_lane_harness_lib.sh
 # ...and test_git_rerere_guard.sh, because that suite's (wiring-lane) block
 # asserts ON THIS FILE: that it carries an uncommented call to the guard, and
 # that the subcommand is `arm` (a bare `check` would report the drift while
