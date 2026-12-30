@@ -202,3 +202,92 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn norm(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reify_test_support::tensegrity_fixtures::catenoid_tube;
+
+    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// A unit-stress membrane triangle's local matrix: each edge pulls its ends
+    /// together with half the cotangent of the angle facing it.
+    fn cotangent_matrix(corners: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+        let mut l = [[0.0; 3]; 3];
+        for apex in 0..3 {
+            let (a, b) = ((apex + 1) % 3, (apex + 2) % 3);
+            let u = sub(corners[a], corners[apex]);
+            let v = sub(corners[b], corners[apex]);
+            let two_area = (dot(u, u) * dot(v, v) - dot(u, v) * dot(u, v)).sqrt();
+            let weight = 0.5 * dot(u, v) / two_area;
+            l[a][a] += weight;
+            l[b][b] += weight;
+            l[a][b] -= weight;
+            l[b][a] -= weight;
+        }
+        l
+    }
+
+    /// Newton's step squares a small error, and only a right tangent makes it do
+    /// so: one that is 10 % off leaves an error of the displacement's own order.
+    ///
+    /// The membrane is a square tube: two anchored squares `2h` apart with their
+    /// corners 1 from the axis, and a free square midway with its corners `r` from
+    /// it. The area is proportional to `(1 + r)·√(h² + (1 − r)²/2)`, stationary
+    /// where `r·(1 − r) = h²`, so `h² = 3/16` puts the stable form at `r = 3/4`.
+    /// Each triangle's stress grows with its first edge and is 1 at that form,
+    /// which leaves the form alone but makes the tangent unsymmetric, as an
+    /// anisotropic stencil's is.
+    #[test]
+    fn a_step_from_beside_an_equilibrium_squares_the_error() {
+        let tube = catenoid_tube(4, 2, 0.0);
+        let half_height = 3.0_f64.sqrt() / 4.0;
+        let equilibrium: Vec<[f64; 3]> = (0..3)
+            .flat_map(|ring| {
+                let r = if ring == 1 { 0.75 } else { 1.0 };
+                let z = half_height * (ring as f64 - 1.0);
+                [[r, 0.0, z], [0.0, r, z], [-r, 0.0, z], [0.0, -r, z]]
+            })
+            .collect();
+        let local_matrix = |t: usize, corners: [[f64; 3]; 3]| {
+            let (i, j, _) = tube.surfaces[t];
+            let edge = sub(corners[1], corners[0]);
+            let edge_at_equilibrium = sub(equilibrium[j], equilibrium[i]);
+            let stress = dot(edge, edge) / dot(edge_at_equilibrium, edge_at_equilibrium);
+            Some(cotangent_matrix(corners).map(|row| row.map(|entry| stress * entry)))
+        };
+
+        let displacement = 1e-3;
+        let mut beside = equilibrium.clone();
+        for (n, &node) in tube.free.iter().enumerate() {
+            for (axis, coordinate) in beside[node].iter_mut().enumerate() {
+                *coordinate += displacement * (1.0 + (3 * n + axis) as f64).sin();
+            }
+        }
+        let mut d = Mat::zeros(beside.len(), beside.len());
+        for (t, &(i, j, k)) in tube.surfaces.iter().enumerate() {
+            let corners = [i, j, k];
+            let l = local_matrix(t, corners.map(|n| beside[n])).expect("a sound triangle");
+            for (a, &row) in corners.iter().enumerate() {
+                for (b, &col) in corners.iter().enumerate() {
+                    d[(row, col)] += l[a][b];
+                }
+            }
+        }
+
+        let stepped = newton_step(&d, &tube.surfaces, local_matrix, &beside, &tube.free)
+            .expect("the tangent of a stable form is positive definite");
+
+        let error = stepped
+            .iter()
+            .zip(&equilibrium)
+            .map(|(x, form)| norm(sub(*x, *form)))
+            .fold(0.0, f64::max);
+        assert!(
+            error < 10.0 * displacement * displacement,
+            "a node is still {error:e} from equilibrium after one step from {displacement:e} away",
+        );
+    }
+}

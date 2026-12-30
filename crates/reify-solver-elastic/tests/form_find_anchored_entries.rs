@@ -622,6 +622,24 @@ fn solve_membrane(
         .map(|solve| solve.nodes)
 }
 
+/// The form of a member-free tube woven with its warp along the axis, at
+/// `σ_warp = 1` and the given hoop stress `σ_weft`.
+fn solve_woven_tube(
+    (nodes, surfaces, anchors): &MembraneCase,
+    sigma_weft: f64,
+) -> Result<Vec<[f64; 3]>, AnisoFormFindError> {
+    let prestress = vec![
+        AnisotropicSurfaceStress {
+            warp_dir: [0.0, 0.0, 1.0],
+            sigma_warp: 1.0,
+            sigma_weft,
+        };
+        surfaces.len()
+    ];
+    form_find_anchored_surfaces_aniso(nodes, &[], &[], &[], surfaces, &prestress, anchors)
+        .map(|solve| solve.nodes)
+}
+
 /// The smallest distance of a node from the tube's axis.
 fn waist_radius(nodes: &[[f64; 3]]) -> f64 {
     nodes
@@ -671,25 +689,28 @@ fn a_finely_meshed_tube_reaches_equilibrium() {
 fn the_anisotropic_entry_finds_the_same_tube_form() {
     let case = cylinder_tube(12, 12, 1.0, 1.0);
     let iso = solve_membrane(&case).expect("the isotropic tube must settle");
-    let (nodes, surfaces, anchors) = &case;
-    let prestress = vec![
-        AnisotropicSurfaceStress {
-            warp_dir: [0.0, 0.0, 1.0],
-            sigma_warp: 1.0,
-            sigma_weft: 1.0,
-        };
-        surfaces.len()
-    ];
-    let aniso =
-        form_find_anchored_surfaces_aniso(nodes, &[], &[], &[], surfaces, &prestress, anchors)
-            .expect("the anisotropic tube must settle");
-    for (i, (a, b)) in aniso.nodes.iter().zip(iso.iter()).enumerate() {
+    let aniso = solve_woven_tube(&case, 1.0).expect("the anisotropic tube must settle");
+    for (i, (a, b)) in aniso.iter().zip(iso.iter()).enumerate() {
         let err = max_coord_err(*a, *b);
         assert!(
             err < 1e-6,
             "node[{i}] aniso={a:?} iso={b:?} max_coord_err={err:e}",
         );
     }
+}
+
+// Unequal warp and weft stresses make the tangent unsymmetric, and a fine tube
+// must settle with one too. A tenth more hoop stress draws the waist in, from
+// the isotropic tube's 0.814 to 0.782, and leaves the tube open.
+#[test]
+fn a_finely_meshed_tube_with_extra_hoop_stress_settles_on_a_narrower_form() {
+    let case = cylinder_tube(8, 8, 1.0, 1.0);
+    let isotropic = waist_radius(&solve_membrane(&case).expect("the isotropic tube must settle"));
+    let woven = waist_radius(&solve_woven_tube(&case, 1.1).expect("the woven tube must settle"));
+    assert!(
+        0.5 < woven && woven < isotropic,
+        "waist radius {woven}, expected an open form narrower than the isotropic {isotropic}",
+    );
 }
 
 // This tube has two equilibrium forms: the stable one, with its waist at radius
