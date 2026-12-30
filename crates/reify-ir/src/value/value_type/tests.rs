@@ -17,9 +17,8 @@ use reify_core::ty::SelectorKind;
 /// `Value::angle(r)` stores `r` as `si_value` with no scaling (`rad` has a
 /// conversion factor of exactly 1.0). So `Value::angle(x)` and
 /// `Value::Real(x)` are indistinguishable to every consumer that reads
-/// through `as_f64` — including `reify-kernel-occt`'s `extract_f64`, which
-/// is a thin wrapper over it, and which is how a `CircularPattern`'s angle
-/// reaches the kernel.
+/// through `as_f64`. The kernels are not among those consumers: no
+/// `GeometryOp` field is a `Value`, and a typed angle is read by `.radians()`.
 ///
 /// This is a CHARACTERIZATION pin, expected green against unchanged
 /// production code. Its value is prospective: it is what would fail if

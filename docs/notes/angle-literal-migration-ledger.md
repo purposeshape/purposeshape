@@ -218,6 +218,14 @@ Every Draft *fixture* is migrated; what is left is two controls.
 > control was deleted, and the second keeps only its `CircularPattern` arm.
 > The counts above stay as measured at their stamp.
 
+> **2026-12-30 (#8982): the `CircularPattern` control is gone too, with
+> `check_length_field` and `extract_length_f64`.** `CircularPattern.angle` is
+> typed `Angle`, so no hand-built op can hold a bare `Value` angle, bucket 1 is
+> empty, and there is no ungated field left to control for. The `r` closure of
+> §1.3 went with its last callers. §4's rule survives as history: the bucket-1
+> sites were RETYPED to `radians(x)` with the same `x`. The counts above stay as
+> measured at their stamp.
+
 ### 1.3 The closure form the literal grep misses
 
 `crates/reify-eval/src/engine_build/tests.rs` has a local

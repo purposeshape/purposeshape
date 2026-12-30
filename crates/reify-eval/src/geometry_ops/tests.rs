@@ -2214,7 +2214,7 @@
     /// the retrofit — neither pushes ANY diagnostic.
     ///
     /// (a) A finite LENGTH `Scalar` is `Accepted`: the op compiles, spacing is
-    ///     stored as a dimensioned `Value`, and diagnostics stay EMPTY. Without
+    ///     stored as that `Length`, and diagnostics stay EMPTY. Without
     ///     this arm an over-broad "always emit an Error" change would pass the
     ///     rejection tests above.
     /// (b) `Value::Undef` is `Undefined`: the value layer stays QUIET (decision
@@ -2412,7 +2412,7 @@
     ///      at `accept_arg`). During solver iteration an Undef cell is expected
     ///      transient state, so claiming "non-Length" for it would be wrong.
     ///
-    /// RED until step-8 routes `prim_box` through `required_length_value`: today
+    /// RED until step-8 routes `prim_box` through `required_lengths`: today
     /// every one of these bare values is silently stored in the `GeometryOp`
     /// field and read as SI METRES downstream — `box(20, 20, 10)` is a 20-metre
     /// box, which is exactly the 1000× hazard this leaf closes.
@@ -2643,7 +2643,7 @@
     /// primitive — say `tube`'s two radii but not its `height` — cannot pass.
     ///
     /// RED until step-10 routes the seven remaining `prim_*` fns through
-    /// `required_length_value`: today each bare value is stored in the
+    /// `required_lengths`: today each bare value is stored in the
     /// `GeometryOp` field unchallenged and read as SI METRES downstream, so
     /// `cylinder(10, 20)` is a 10-metre-radius cylinder.
     #[test]
@@ -3050,8 +3050,8 @@
     /// task 5743's shared code when it lands and retrofits the SINGLE minting
     /// site (PRD D9 / INV-SF-6)". So a bare polygon vertex must now be
     /// rejected at `Severity::Error` carrying `DimensionedArgRejected`: D9 /
-    /// INV-SF-6 holds across the WHOLE merged Contract C surface — named-arg,
-    /// variadic AND R7 raw-`Value` — rather than only the half this leaf gated.
+    /// INV-SF-6 holds across the WHOLE merged Contract C surface, named-arg and
+    /// variadic alike, rather than only the half this leaf gated.
     /// It is the 2-D stride-2 sibling of
     /// [`compile_geometry_op_variadic_pole_rejection_is_error_with_the_shared_code`],
     /// which pins the same claim on the 3-D triples.
@@ -3119,8 +3119,7 @@
             rej.code,
             Some(reify_core::DiagnosticCode::DimensionedArgRejected),
             "INV-SF-6: every `ArgSpec`-backed rejection carries the shared code, \
-             on the variadic route as well as the named-arg and raw-`Value` \
-             ones: {rej:?}"
+             on the variadic route as well as the named-arg one: {rej:?}"
         );
         assert!(
             rej.message.contains("x1") && !rej.message.contains("c0"),

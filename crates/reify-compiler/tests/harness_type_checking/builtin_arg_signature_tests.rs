@@ -227,7 +227,7 @@ fn arg_type_mismatch_errors(
 /// Int-where-Length-expected mismatch.
 ///
 /// Task 5214 already rejects this at EVAL (a `Warning`-then-drop via
-/// `required_length_value`). This pins the compile-layer upgrade: an `Error`
+/// `required_length_arg`). This pins the compile-layer upgrade: an `Error`
 /// with a span label, emitted before the design is ever built.
 ///
 /// Exactly 1, not "at least 1": a duplicate would mean the diagnostic is being
@@ -1230,8 +1230,9 @@ fn build_diagnostics(compiled: &reify_compiler::CompiledModule) -> Vec<reify_cor
 /// is excluded from geometry-let classification by construction. So
 /// `let s = beam(10mm)` lowers to NO `RealizationDecl` (MEASURED: zero
 /// realizations, against one holding two ops for the same body written inline),
-/// and `geometry_ops::required_length_value` never runs on it. Do not read this
-/// test as evidence that the eval-layer gate is broken; it is never reached.
+/// and the eval-layer LENGTH gate (`geometry_ops::required_lengths`) never runs
+/// on it. Do not read this test as evidence that the gate is broken; it is never
+/// reached.
 ///
 /// If this test ever turns RED because a diagnostic APPEARED, that is good news
 /// — some later leaf started checking instantiations. Delete the test and say

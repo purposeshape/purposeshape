@@ -171,7 +171,8 @@ decided explicitly).
   length-semantic `Value` fields) is recorded as the **endgame**, explicitly NOT built here: it
   touches 46 IR fields, both kernels and a 20k-line test module, and is best folded into the
   `Real → Scalar{DIMENSIONLESS}` unification. Breadcrumb the rejected variant at the chokepoint
-  impl site (`feedback_breadcrumb_design_alternatives_at_impl_site`).
+  impl site (`feedback_breadcrumb_design_alternatives_at_impl_site`). *Superseded 2026-12-30
+  (#8982): option B is built and the tripwire is retired; see C4's amendment.*
 - **D4 — Gate the value-form hole at BOTH ends.** Consumers (`point3_components`' length-position
   callers, `decode_plane`/`decode_axis` origins, NurbsSurface control points) get the gate — that
   covers every producer including user-built `point3`. Producers (`make_plane`/`make_axis`) are
@@ -185,7 +186,7 @@ decided explicitly).
   `cfg(debug_assertions)` assertion naming **op kind + field**, plus release-mode kernel
   diagnostics naming op + field (today the failure is the span-less
   `BRepFilletAPI_MakeFillet failed` of §2). Second, independent detection layer behind the
-  closure guard.
+  closure guard. *Retired 2026-12-30 (#8982): see C4's amendment.*
 - **D6 — Closure by mechanical guard, not prose.** (Ratified 5.) Contract C's completeness claim
   is prose in a doc comment today, asserted by **nothing** — no test, no `reify-audit` pattern,
   no allowlist, and invisible to the PTODO detector. Five successive hand audits missed R7
@@ -265,7 +266,7 @@ decided explicitly).
   the migration hint (D9). Origin triples arrive via rescoped task 5662.
 - **M5 — Kernel tripwire (both kernels).** `cfg(debug_assertions)` assertion naming op kind +
   field at `reify-kernel-occt/src/lib.rs` `extract_f64` and `reify-kernel-fidget/src/kernel.rs`;
-  release-mode diagnostics naming op + field.
+  release-mode diagnostics naming op + field. *Retired 2026-12-30 (#8982): see C4's amendment.*
 - **M6 — Closure guard.** For each of the 64 `GEOMETRY_FUNCTION_NAMES` × probed arity `0..=14`,
   synthesize `structure S { let x = <name>(<bare args>) }`, compile it, and feed each resulting
   `CompiledGeometryOp` through `compile_geometry_op_probe`, asserting **either** a Contract C
@@ -311,7 +312,8 @@ exits nonzero (INV-SF-2) without any per-code escalation list.
 (three in `engine_build.rs`, one probe seam) therefore inherit the gate. Corollary: a route that
 constructs a `GeometryOp` outside `compile_geometry_op` is out of contract — none exists on main
 (no serde path; the latent `handle.rs:887` construction is not live), and the tripwire (C4) is
-the runtime detector if one appears.
+the runtime detector if one appears. *Since 2026-12-30 (#8982) the field types close that route
+instead of the tripwire: see C4's amendment.*
 
 **C3 — Compile-slot contract.** For every statically-visible length position: a
 `CheckableArg { index, name, expected: ExpectedArg::Scalar { dimension: LENGTH, type_name } }`
@@ -325,6 +327,15 @@ types are statically invisible.
 and the panic message names the op kind and the field. Under release, the same condition emits a
 kernel diagnostic naming op kind and field (never a bare `expected numeric value`). The tripwire
 **never** changes accept/reject behaviour in release builds — it is a detector, not a gate.
+
+*Amended 2026-12-30 (kernel-interface θ₃, #8982): the tripwire is retired at both kernels.* D3's
+option B now holds: every length- or angle-semantic field that was a `Value` is a `Length` or an
+`Angle` (`kernel-interface-typed-seam.md` §4.5), and `GeometryOp` has no `Value` field left. A bare
+number in such a field is a compile error in either profile, on C2's out-of-funnel route too, so a
+runtime detector has nothing to detect. Rows 13 and 14 are discharged by
+`crates/reify-ir/tests/geometry_op_quantity_fields.rs`, which names the op kind and field of any
+`Value` field that is added. The fields that are still plain `f64` never reached the tripwire; they
+are θ₄'s (#8983).
 
 **C5 — Closure-guard contract.**
 - *Universe:* `reify_compiler::units::GEOMETRY_FUNCTION_NAMES` (64) read at test time — never a
@@ -486,7 +497,7 @@ New leaves:
   length for a gated field panics in debug with a message naming op kind and field, and emits a
   named kernel diagnostic in release (boundary rows 13–14); release accept/reject behaviour is
   otherwise byte-identical. Dep: γ. *Not a hard gate (D5) — the 546/242/40 legitimate
-  `Value::Real` kernel-test inputs stay green.*
+  `Value::Real` kernel-test inputs stay green.* *Retired 2026-12-30 (#8982): see C4's amendment.*
 - **ι — Closure guard + Contract C doc shrink.** Build the C5 harness in
   `crates/reify-eval/tests/`, driven by `compile_geometry_op_probe`; dimension-keyed allowlist
   with per-entry justification (D14); seeded anti-vacuity self-tests; **drift-guard
