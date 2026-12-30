@@ -10,7 +10,9 @@ programs file P (scripts/name-test-programs.py wrote it), and runs
 
 where the target words (`--lib`, `--bin <n>`, `--test <n>`) build exactly P's
 programs (reify_verify.programs.target_args), and its stdout is nextest's
-binaries metadata, B. It then writes C, the cargo metadata the listing and run
+binaries metadata, B. An empty P builds nothing and still writes B and C: every
+program of the pass was left out (task 12929), and a run over them fails, having
+no test to run, unless the pass's run-args file allows that. It then writes C, the cargo metadata the listing and run
 read beside B, through
 
     canon_run.py exec -- cargo metadata --format-version 1 --all-features --offline --locked --filter-platform <T>
@@ -39,7 +41,7 @@ a binary of B.
 cargo comes from PATH, as the gate's CARGO steps take it.
 
 Exit status: 0 B and C written and consistent; 1 the written pair failed its
-check, or B records no single target platform (both removed); 2 a usage or input error (P missing, malformed or empty);
+check, or B records no single target platform (both removed); 2 a usage or input error (P missing or malformed);
 otherwise cargo's own status when the build or `cargo metadata` fails.
 """
 
@@ -126,9 +128,6 @@ def main(argv: list[str]) -> int:
         named = programs.read_programs(args.programs)
     except (OSError, ValueError) as error:
         print(f"build-test-programs: {error}", file=sys.stderr)
-        return EXIT_USAGE
-    if not named:
-        print(f"build-test-programs: {args.programs} names no program", file=sys.stderr)
         return EXIT_USAGE
 
     build = [*BUILD, *list_args, *programs.target_args(named)]

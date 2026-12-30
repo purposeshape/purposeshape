@@ -288,7 +288,7 @@ def _reuse(files) -> str:
 def _name_programs(name: NameTestPrograms) -> str:
     return (
         f"{_launch(name.script)} --programs {name.files.programs} --left-out {name.files.left_out} "
-        f"-- {_test_target(name.selector, name.release, name.features)}"
+        f"--run-args {name.files.run_args} -- {_test_target(name.selector, name.release, name.features)}"
     )
 
 

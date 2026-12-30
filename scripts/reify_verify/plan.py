@@ -328,9 +328,9 @@ DESCRIBE_PROGRAMS = Script("scripts/describe-test-programs.py", launcher=Launche
 
 @dataclass(frozen=True)
 class NameTestPrograms:
-    """`python3 -I -B <script> --programs <files.programs> --left-out <files.left_out> -- <selector>[ --release]
-    [ --features f]`: a test pass's naming, which writes the programs its build builds and the workspace's
-    programs it leaves out (task 12926). script is the repo script it runs, so the JSON plan shows it."""
+    """`python3 -I -B <script> --programs <files.programs> --left-out <files.left_out> --run-args <files.run_args>
+    -- <selector>[ --release][ --features f]`: a test pass's naming, which writes the programs its build builds,
+    the workspace's programs it leaves out (task 12926) and an empty run-args file (task 12929). script is the repo script it runs, so the JSON plan shows it."""
 
     files: PassFiles
     selector: Selector
