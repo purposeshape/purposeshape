@@ -81,7 +81,9 @@ pub(crate) fn argument_reads<'d>(
             }
             for (read, sources) in direct.braces_reads(form, below) {
                 let mut reads = BelowReads::default();
-                reader.reads_into(form, &read.steps(), &mut reads, &mut HashSet::new());
+                // A loop comes back through all the cell reads, whichever member
+                // of its value the line takes.
+                reader.reads_into(form, &read.cell_steps(), &mut reads, &mut HashSet::new());
                 found.push(ArgumentReads {
                     read: WrittenValue::Writer {
                         steps: steps.clone(),

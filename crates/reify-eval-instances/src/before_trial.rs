@@ -436,7 +436,7 @@ impl GivenRead {
                         .collect(),
                 ),
             ),
-            Input::Writer(read) => (cell_at_writer(&read.steps()), None),
+            Input::Writer(read) => (cell_at_writer(&read.cell_steps()), None),
         };
         Self { input, at, below }
     }
@@ -668,7 +668,7 @@ mod tests {
 
     use reify_eval_source::{DefinitionList, HandedPath, WriterRead};
 
-    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER, given_reads};
+    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER, cell_at_writer, given_reads};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
@@ -916,10 +916,13 @@ mod tests {
         let own = written_problem(&definitions, "Motor", "Rig", "m");
         for member in ["shaft_d", "w"] {
             let group = [unknown_named(&own, member)];
+            let read: Vec<Ref> = given_reads(&own, own.inputs_given_to(&group))
+                .into_iter()
+                .map(|read| read.at)
+                .collect();
             assert!(
-                own.inputs_given_to(&group)
-                    .contains(&Input::Writer(WriterRead::own(name("f")))),
-                "{member}'s group is given `f`"
+                read.contains(&cell_at_writer(&[PathStep::Member(name("f"))])),
+                "{member}'s group is given what the line reads of the writer, the value `f`"
             );
         }
     }

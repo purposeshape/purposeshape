@@ -96,8 +96,10 @@ pub(crate) enum BracesRead {
 /// ([`sources_inside`]).
 ///
 /// A path ends at the first member that holds no instance (a parameter, a
-/// `let`, a port), which is read whole, at an instance read as a value, and at
-/// a sub whose definition the pass does not know. A keyed collection read as a
+/// `let`, a port), at an instance read as a value, and at a sub whose
+/// definition the pass does not know. The steps left after a structure value
+/// are kept with the read: its one cell is what the line reads, and what can
+/// affect the read is what can affect the member they name. A keyed collection read as a
 /// value is the value of each of its entries, and which entries it has.
 ///
 /// It depends on the definitions the read passes through and never on the
@@ -152,9 +154,11 @@ impl<'d> FromWriter<'_, 'd> {
         // Whether the read goes on in one instance alone, whose cells say
         // whether it is there; a collection's own cell says which it has.
         let mut entered = false;
+        let mut holds_instances = false;
         if !inner.is_empty() || self.whole {
             for member in named(&form.definition.members, name) {
                 for below in readable_below(self.forms, form, member) {
+                    holds_instances = true;
                     if !below.key.read_by(key) {
                         continue;
                     }
@@ -173,9 +177,13 @@ impl<'d> FromWriter<'_, 'd> {
                 }
             }
         }
-        if !entered {
-            self.member(through, name);
+        if entered {
+            return;
         }
+        let cell = WriterRead::below(through.to_vec(), name.clone());
+        // A structure value is one cell, inside which the read goes on.
+        let goes_on = !holds_instances && !self.whole;
+        self.read(if goes_on { cell.going_on(after) } else { cell });
     }
 
     fn member(&mut self, through: &Hops, name: &PathName) {

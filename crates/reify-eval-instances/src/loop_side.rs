@@ -183,7 +183,7 @@ fn cell_of(read: &ArgumentRead) -> Ref {
         ArgumentRead::Argument { steps, parameter } => {
             cell_at_writer(&below(steps, vec![PathStep::Member(parameter.clone())]))
         }
-        ArgumentRead::Writer { read, .. } => cell_at_writer(&read.steps()),
+        ArgumentRead::Writer { read, .. } => cell_at_writer(&read.cell_steps()),
     }
 }
 

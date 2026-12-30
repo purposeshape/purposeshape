@@ -19,7 +19,8 @@ const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
                            structure def Box { param p : Length = 1mm  sub leaf : LeafD { t = \
                            self.p } }\n\
                            fn t_of(leaf : LeafD) -> Length { leaf.t }\n\
-                           fn w_of(leaf : LeafA) -> Length { leaf.w }\n";
+                           fn w_of(leaf : LeafA) -> Length { leaf.w }\n\
+                           fn mk(v : Length) -> LeafW { LeafW(t: v, w: 8mm) }\n";
 
 /// The lengths, in millimetres, every unknown is tried at unless a scenario
 /// says otherwise.
@@ -675,5 +676,142 @@ fn a_braces_read_that_comes_back_to_the_sub_bears_on_its_own_unknown() {
         ),
     ] {
         assert_answers(&written, &[(at, TRIED)], &[(at, millimetres(w))]);
+    }
+}
+
+/// The unknowns `u`, within 5 and 8 mm, and `x`, within 5 and 9 mm, each as
+/// long as it can be: what nothing else bears on decides 8 and 9 mm.
+const U_AND_X: &str = "param u : Length = auto  constraint u >= 5mm  constraint u <= 8mm  \
+                       maximize u  param x : Length = auto  constraint x >= 5mm  constraint x <= \
+                       9mm  maximize x";
+
+/// Asserts that `u` and `x` ([`U_AND_X`]) are `u` and `x` millimetres where
+/// `written` stands in the instance that owns them, and where it stands one
+/// instance down, in one that is given both.
+fn assert_u_and_x(written: &str, u: f64, x: f64) {
+    let down = written
+        .replace("self.u", "self.p")
+        .replace("self.x", "self.r");
+    for source in [
+        format!("structure def Top {{ {U_AND_X}  {written} }}"),
+        format!(
+            "structure def Mid {{ param p : Length = 1mm  param r : Length = 1mm  {down} }}\n\
+             structure def Top {{ {U_AND_X}  sub m : Mid {{ p = self.u  r = self.x }} }}"
+        ),
+    ] {
+        assert_answers(
+            &source,
+            &[("Top.u", TRIED), ("Top.x", TRIED)],
+            &[("Top.u", millimetres(u)), ("Top.x", millimetres(x))],
+        );
+    }
+}
+
+/// A line that reads only through `self` decides the same whether it stands in
+/// the braces of a sub that has no unknown, in those of a keyed entry, or in
+/// the owner's own body, for each way a line reads a value of the owner: two
+/// unknowns are tied by it where both can affect it, and only there.
+#[test]
+fn a_line_that_reads_through_self_decides_the_same_in_braces_as_in_the_owners_body() {
+    let value = "let d = LeafW(t: self.x, w: 8mm)";
+    let made = "let d = mk(self.x)";
+    let sub = "sub d : LeafW { t = self.x  w = 8mm }";
+    let keyed = "sub ds : Keyed<LeafW> { \"a\" => { t = self.x  w = 8mm }  \"b\" => { w = 7mm } }";
+    let boxed = "let b = Box(p: self.x)";
+    let mut rows: Vec<(String, &str, f64, f64)> = Vec::new();
+    for declared in [value, made, sub] {
+        for (line, u, x) in [
+            ("constraint self.u <= self.d.w", 8.0, 9.0),
+            ("constraint self.u <= 7mm where self.d.w > 5mm", 7.0, 9.0),
+            ("constraint self.d.w <= 6mm", 8.0, 9.0),
+            ("constraint self.u <= self.d.t", 8.0, 9.0),
+            ("constraint self.d.t <= 7mm", 8.0, 7.0),
+            ("constraint self.d.t + self.d.w <= 15mm", 8.0, 7.0),
+        ] {
+            rows.push((declared.to_owned(), line, u, x));
+        }
+    }
+    for (declared, line, u, x) in [
+        (keyed, "constraint self.u <= self.ds[\"a\"].w", 8.0, 9.0),
+        (keyed, "constraint self.ds[\"a\"].t <= 7mm", 8.0, 7.0),
+        (
+            keyed,
+            "forall e in self.ds: constraint self.u <= e.w",
+            7.0,
+            9.0,
+        ),
+        (
+            keyed,
+            "forall e in self.ds: constraint e.t <= 7mm",
+            8.0,
+            7.0,
+        ),
+        (boxed, "constraint self.b.p <= 7mm", 8.0, 7.0),
+        ("let q = self.x", "constraint self.q <= 7mm", 8.0, 7.0),
+    ] {
+        rows.push((declared.to_owned(), line, u, x));
+    }
+    rows.push((
+        format!("{value}  let q = self.d.w"),
+        "constraint self.u <= self.q",
+        8.0,
+        9.0,
+    ));
+    for (declared, line, u, x) in rows {
+        for placed in [
+            line.to_owned(),
+            format!("sub other : LeafD {{ {line} }}"),
+            format!("sub xs : Keyed<LeafD> {{ \"k\" => {{ {line} }} }}"),
+        ] {
+            assert_u_and_x(&format!("{declared}  {placed}"), u, x);
+        }
+    }
+}
+
+/// A member of a structure value that a line of a sub's braces reads beside an
+/// argument of the sub, or in an objective, does not tie what is given for
+/// another member of the value to the line.
+#[test]
+fn a_braces_line_on_a_structure_values_member_is_not_tied_to_its_other_members() {
+    for declared in ["let d = LeafW(t: self.x, w: 8mm)", "let d = mk(self.x)"] {
+        for line in [
+            "t = self.u  constraint t <= self.d.w",
+            "minimize abs(self.u - self.d.w)",
+        ] {
+            assert_u_and_x(
+                &format!("{declared}  sub other : LeafD {{ {line} }}"),
+                8.0,
+                9.0,
+            );
+        }
+    }
+}
+
+/// The same line in the braces of a sub with an `auto` of its own: the sub's
+/// solve reads the whole value before its first trial, and nests in the trials
+/// of whatever that takes in, whether or not the line's member follows from it.
+#[test]
+fn a_subs_own_unknown_is_decided_beside_a_member_of_a_structure_value() {
+    for (line, u, x) in [
+        ("constraint w <= self.d.w  constraint w <= self.u", 8.0, 9.0),
+        ("constraint w <= self.d.w  constraint w <= self.x", 8.0, 9.0),
+        (
+            "constraint w <= self.d.w  constraint self.d.t <= 7mm",
+            8.0,
+            7.0,
+        ),
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Top {{ {U_AND_X}  let d = LeafW(t: self.x, w: 8mm)  sub other : \
+                 LeafA {{ {line}  maximize w }} }}"
+            ),
+            &[("Top.u", TRIED), ("Top.x", TRIED), ("Top.other.w", TRIED)],
+            &[
+                ("Top.u", millimetres(u)),
+                ("Top.x", millimetres(x)),
+                ("Top.other.w", millimetres(8.0)),
+            ],
+        );
     }
 }

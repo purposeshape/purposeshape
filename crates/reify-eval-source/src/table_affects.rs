@@ -257,14 +257,19 @@ impl PartialOrd for HandedPath {
 /// members, so what one of them is given could not be told from what another
 /// is (#13156).
 ///
-/// Its steps ([`Self::steps`]) are those of the very cell the line reads. Three
-/// things follow from them and from nothing else, so they cannot disagree: what
-/// can affect the read, which is what can affect that cell; where a solve given
-/// it reads it before its first trial; and where a loop's report reads it.
+/// Its steps ([`Self::cell_steps`]) are those of the very cell the line reads:
+/// where a solve given it reads it before its first trial, and where a loop's
+/// report reads it. A structure value is one cell, so a line that takes a
+/// member of it, `self.d.w`, reads the cell `d` and goes on by `w` inside the
+/// value; what can affect the read is what can affect that member alone
+/// ([`Self::steps`]), as it is where the owner's own body reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WriterRead {
     through: Vec<(PathName, Option<PathKey>)>,
     end: ReadEnd,
+    /// The steps the line goes on by inside the value of the cell; none where
+    /// it takes the value whole.
+    inside: Vec<PathStep>,
 }
 
 /// What a read of the writer ends at.
@@ -289,6 +294,15 @@ impl WriterRead {
         Self {
             through,
             end: ReadEnd::Member(member),
+            inside: Vec::new(),
+        }
+    }
+
+    /// The same read, going on by `inside` in the value of its cell.
+    pub(crate) fn going_on(self, inside: &[PathStep]) -> Self {
+        Self {
+            inside: inside.to_vec(),
+            ..self
         }
     }
 
@@ -298,6 +312,7 @@ impl WriterRead {
         Self {
             through,
             end: ReadEnd::AsValue,
+            inside: Vec::new(),
         }
     }
 
@@ -323,8 +338,16 @@ impl WriterRead {
         }
     }
 
-    /// Its typed steps below the writer.
-    pub fn steps(&self) -> Vec<PathStep> {
+    /// The typed steps, below the writer, of what it reads: those of its cell,
+    /// then those it goes on by inside the cell's value.
+    pub(crate) fn steps(&self) -> Vec<PathStep> {
+        let mut steps = self.cell_steps();
+        steps.extend(self.inside.iter().cloned());
+        steps
+    }
+
+    /// The typed steps, below the writer, of the cell it reads.
+    pub fn cell_steps(&self) -> Vec<PathStep> {
         let mut steps = Vec::new();
         for (sub, entry) in &self.through {
             steps.push(PathStep::Member(sub.clone()));
@@ -342,7 +365,8 @@ impl WriterRead {
     }
 
     /// The path text: the subs, each with its entry's key in brackets, then
-    /// the member, joined by `.`; `self` for the writer itself.
+    /// the member, then what it goes on by inside that member's value, joined by
+    /// `.`; `self` for the writer itself.
     pub fn text(&self) -> String {
         if self.through.is_empty() && self.end == ReadEnd::AsValue {
             return "self".to_string();
@@ -351,9 +375,25 @@ impl WriterRead {
             Some(key) => format!("{}{}", sub.as_str(), PathElement::Key(key.clone())),
             None => sub.as_str().to_string(),
         });
-        hops.chain(self.member().map(|member| member.as_str().to_string()))
+        let cell = hops
+            .chain(self.member().map(|member| member.as_str().to_string()))
             .collect::<Vec<_>>()
-            .join(".")
+            .join(".");
+        cell + &self.inside_text()
+    }
+
+    /// What it goes on by inside its cell's value, as text after the cell's.
+    fn inside_text(&self) -> String {
+        self.inside
+            .iter()
+            .map(|step| match step {
+                PathStep::Member(name) => format!(".{}", name.as_str()),
+                PathStep::Element(element) => element.to_string(),
+                PathStep::Count(name) => format!(".{}.count", name.as_str()),
+                // The value itself, and what no path text names.
+                _ => String::new(),
+            })
+            .collect()
     }
 
     /// Each name it passes through with its entry's key, then the member's.
@@ -367,13 +407,16 @@ impl WriterRead {
 
 /// Reads of the writer by their names, sub by sub, each with its entry's
 /// key, then the member; of two of the same names, that of the member's cell
-/// before that of the instance's value.
+/// before that of the instance's value; of two of one cell, by the steps they
+/// go on by inside its value, as their debug text, which tells any two apart.
 impl Ord for WriterRead {
     fn cmp(&self, other: &Self) -> Ordering {
         let as_value = |read: &Self| read.end == ReadEnd::AsValue;
+        let inside = |read: &Self| format!("{:?}", read.inside);
         self.names()
             .cmp(other.names())
             .then_with(|| as_value(self).cmp(&as_value(other)))
+            .then_with(|| inside(self).cmp(&inside(other)))
     }
 }
 

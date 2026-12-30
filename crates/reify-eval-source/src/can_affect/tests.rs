@@ -113,6 +113,36 @@ fn an_unknown_given_to_a_made_value_reaches_its_member_precisely() {
     assert!(d.braces_constraints.is_empty());
 }
 
+/// A line of braces that takes a member of a structure value of the writer
+/// reads the one cell the value is, and is affected by what is given for that
+/// member alone, as a line of the writer's own body is: the unknown given for
+/// another member neither affects the line nor reaches the instance by it. So
+/// the braces' terms and the writer's say the same of one line.
+#[test]
+fn a_braces_read_of_a_structure_values_member_is_precise_and_reads_the_values_cell() {
+    let output = accepted(&format!(
+        "{PLATE}structure def Leaf {{ param v : Length = 1mm }}\n\
+         structure def Top {{ param u : Length = auto  param x : Length = auto  \
+         let d = Plate(t: self.x, w: self.u)  sub f : Leaf {{ constraint self.d.w <= 30mm }} }}\n"
+    ));
+    let top = affects(&output, "Top");
+    let read = writer("d").going_on(&[step("w")]);
+    assert_eq!(read.text(), "d.w");
+    assert_eq!(read.cell_steps(), vec![step("d")]);
+
+    let f = braces_affects(&output, "Top", "f");
+    assert_eq!(writer_reads(f), vec![&read]);
+    assert_eq!(
+        *inputs_at(reach(top, &member("u")), &[step("f")]),
+        InputsReached {
+            writer: vec![read],
+            braces_constraints: vec![0],
+            ..InputsReached::default()
+        }
+    );
+    assert_eq!(below(reach(top, &member("x")), &[step("f")]), None);
+}
+
 /// instance-made-behind-named-function and
 /// inline-or-wrapped-constructor-same-answer: the pass reads the named
 /// function's body, through its `let`s, so `mk(u)` answers as `Plate(t:

@@ -550,7 +550,11 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// What can affect what braces that an instance of `writer` writes read
-    /// of it as `read`, in its terms: what can affect the cell it reads.
+    /// of it as `read`, in its terms: what can affect the cell it reads, or,
+    /// of a structure value, the member it takes of it. It is what the line
+    /// itself reads in the writer's terms ([`BracesLine::in_writer`]): were it
+    /// more, an unknown would reach the line through the instance's inputs and
+    /// not be tied by it, and two solves would each wait on the other.
     pub(crate) fn writer_sources(&self, writer: Form<'d>, read: &WriterRead) -> Sources {
         self.classified(writer, &read.steps(), false)
     }
