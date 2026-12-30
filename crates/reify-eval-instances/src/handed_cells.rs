@@ -25,7 +25,11 @@
 //! further out, which an outer trial may decide, as a read of a shape given
 //! by name does; and it never waits on the `at` of a sub below, which this
 //! instance's own unknowns may decide. The parameter it goes on to is
-//! re-expressed by those too.
+//! re-expressed by those too. A value given by path to an instance opened
+//! from a structure value, or handed down from one, is the exception: it is
+//! answered as the value carries it, re-expressed by nothing here, so a
+//! shape among them is in the frame of the leaf it is for, not in this
+//! instance's.
 //!
 //! The cell is undefined as given no value ([`Cause::NoValueGiven`]) exactly
 //! where its argument is under a braces guard that is false: an argument
