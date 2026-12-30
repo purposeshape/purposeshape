@@ -336,7 +336,10 @@ class TestNaming(unittest.TestCase):
 
         def files(pass_name):
             pass_files = PassFiles(PassName(pass_name))
-            return f"--programs {pass_files.programs} --left-out {pass_files.left_out}"
+            return (
+                f"--programs {pass_files.programs} --left-out {pass_files.left_out} "
+                f"--run-args {pass_files.run_args}"
+            )
 
         cases = (
             (merge, "debug", f"{LD_SCRUB}{name} {files('debug')} -- --workspace", None),

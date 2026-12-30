@@ -53,6 +53,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import harness_layout  # noqa: E402
 import rust_lexed_source  # noqa: E402
 from canon_run import STAMP_NAME  # noqa: E402
+from reify_verify import programs  # noqa: E402
 
 # The fixture sits outside the repo, where rustup would pick each host's floating default. Cargo's
 # target layout and records are its version's own (1.98 builds test binaries in deps/, 1.100 does
@@ -232,6 +233,7 @@ class FixtureWorkspace(unittest.TestCase):
             for name, file in (
                 ("programs", "programs.txt"),
                 ("left_out", "left-out.txt"),
+                ("run_args", "run-args.txt"),
                 ("binaries", "binaries.json"),
                 ("cargo_metadata", "cargo-metadata.json"),
                 ("tests", "tests.json"),
@@ -251,6 +253,8 @@ class FixtureWorkspace(unittest.TestCase):
                 str(files["programs"]),
                 "--left-out",
                 str(files["left_out"]),
+                "--run-args",
+                str(files["run_args"]),
                 "--",
                 *selection,
             ]
@@ -433,16 +437,69 @@ class TestCargoMetadata(FixtureWorkspace):
         self.assertEqual(len(binaries["rust-build-meta"]["target-platforms"]), 1)
 
 
+class TestNarrowedBuild(FixtureWorkspace):
+    """A pass that leaves programs out (task 12929): what is built with those chosen, and a build of nothing."""
+
+    def named(self, tag: str) -> tuple[dict[str, Path], tuple[programs.Program, ...]]:
+        """A pass of its own over the workspace, named and not yet built."""
+        files = self.files(tag)
+        outcome = self.name(files, SELECTIONS["workspace"])
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        return files, programs.read_programs(files["programs"])
+
+    def nothing_built(self) -> dict[str, Path]:
+        """A pass whose programs file was emptied after its naming, built."""
+        if "nothing" not in Fixture.splits:
+            files, _ = self.named("nothing")
+            programs.write_programs(files["programs"], ())
+            built = self.build(files, SELECTIONS["workspace"])
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            Fixture.splits["nothing"] = files
+        return Fixture.splits["nothing"]
+
+    def test_a_chosen_program_is_built_with_exactly_those_that_share_its_target_word(self):
+        files, named = self.named("one-chosen")
+        together = programs.built_together((programs.Program.parse("alpha::common"),), named)
+        programs.write_programs(files["programs"], together)
+        built = self.build(files, SELECTIONS["workspace"])
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        self.assertEqual(set(binary_paths(files["binaries"])), {"alpha::common", "beta::common"})
+        self.assertEqual({program.binary_id for program in together}, {"alpha::common", "beta::common"})
+
+    def test_an_empty_programs_file_builds_nothing_and_leaves_what_a_listing_reads(self):
+        files = self.nothing_built()
+        self.assertEqual(binary_paths(files["binaries"]), {})
+        self.assertTrue(json.loads(files["cargo_metadata"].read_text(encoding="utf-8"))["packages"])
+        self.assertEqual(self.split_listing(files)["test-count"], 0)
+
+    def test_a_run_of_nothing_fails_unless_it_is_told_that_no_test_is_expected(self):
+        files = self.nothing_built()
+        refused = self.reuse(files, "run")
+        self.assertEqual(refused.returncode, 4, refused.stderr)
+        allowed = self.reuse(files, "run", "--no-tests=pass")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    def test_open_describes_a_build_of_nothing(self):
+        files = self.nothing_built()
+        source, begin, _ = self.described("workspace", SELECTIONS["workspace"])
+        shutil.copy(source["begin"], files["begin"])
+        files["tests"].write_text(json.dumps(self.split_listing(files)), encoding="utf-8")
+        opened = self.describe_open(files)
+        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+        self.assertTrue(files["open"].is_file(), opened.stdout + opened.stderr)
+        document = json.loads(files["open"].read_text(encoding="utf-8"))
+        self.assertEqual((document["programs"], document["launch"]), ([], begin["launch"]))
+
+    def test_naming_empties_the_runs_extra_words(self):
+        files = self.files("older-run-args")
+        files["run_args"].write_text("--no-tests=pass\n", encoding="utf-8")
+        outcome = self.name(files, SELECTIONS["alpha"])
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertEqual(files["run_args"].read_text(encoding="utf-8"), "")
+
+
 class TestBuildRefusals(FixtureWorkspace):
     """The build script fails loudly, and leaves no binaries or cargo metadata a later step could read."""
-
-    def test_an_empty_programs_file_is_refused_by_name(self):
-        files = self.files("empty")
-        files["programs"].write_text("", encoding="utf-8")
-        outcome = self.build(files, SELECTIONS["workspace"])
-        self.assertNotEqual(outcome.returncode, 0)
-        self.assertIn(str(files["programs"]), outcome.stderr)
-        self.assertFalse(files["binaries"].exists())
 
     def test_a_program_no_target_builds_is_refused_by_name(self):
         files = self.files("nonexistent")
