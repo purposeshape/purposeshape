@@ -1,8 +1,9 @@
 //! What each value a definition writes for an instance one level below
-//! reads of unknowns (PRD 5.3 item 5, leaf γ₁ #11836): an argument, a
-//! writer name a constraint of its braces reads, and an argument of the
-//! constructor call a made value is. Each is read for the definition's own
-//! unknowns and for the unknowns of the instances one level below.
+//! reads of unknowns (PRD 5.3 item 5, leaf γ₁ #11836): an argument, what a
+//! constraint or an objective of its braces reads of the definition's
+//! instance through `self` (#13156), and an argument of the constructor call a
+//! made value is. Each is read for the definition's own unknowns and for the
+//! unknowns of the instances one level below.
 
 use std::collections::HashSet;
 
@@ -11,9 +12,7 @@ use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
 use crate::affect_forms::{BelowKey, Form, Forms};
-use crate::affect_sources::{
-    Sources, entry_read, ordered, own_sources, readable_below, writer_reads,
-};
+use crate::affect_sources::{Sources, entry_read, ordered, own_sources, readable_below};
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
@@ -23,12 +22,11 @@ use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WrittenValue};
 use crate::table_walk::{Frame, named, own_units, walk};
 use crate::unit::{ArgumentScope, Unit};
 
-/// What each argument `form` writes, and each of its names a constraint of
-/// the braces it writes reads, reads of unknowns; an argument another
-/// replaces is not listed. `direct`
-/// must be the closures that leave out the edges through a solve: through
-/// the others, a read of an unknown below would also answer what that
-/// unknown's solve is given.
+/// What each argument `form` writes, and each read of it a constraint or an
+/// objective of the braces it writes makes, reads of unknowns; an argument
+/// another replaces is not listed. `direct` must be the closures that leave
+/// out the edges through a solve: through the others, a read of an unknown
+/// below would also answer what that unknown's solve is given.
 pub(crate) fn argument_reads<'d>(
     direct: &AffectClosures<'_, 'd>,
     form: Form<'d>,
@@ -81,20 +79,17 @@ pub(crate) fn argument_reads<'d>(
                     below: reads.listed(direct.forms()),
                 });
             }
-            if let (Some(table), Some(target)) = (below.braces, target) {
-                let braces = Frame::braces(target, form, Some(table));
-                for read in writer_reads(&direct.table_constraints(braces, table, None)) {
-                    let mut reads = BelowReads::default();
-                    reader.reads_into(form, &read.steps(), &mut reads, &mut HashSet::new());
-                    found.push(ArgumentReads {
-                        own: own(direct.writer_sources(form, &read)),
-                        read: WrittenValue::Writer {
-                            steps: steps.clone(),
-                            read,
-                        },
-                        below: reads.listed(direct.forms()),
-                    });
-                }
+            for (read, sources) in direct.braces_reads(form, below) {
+                let mut reads = BelowReads::default();
+                reader.reads_into(form, &read.steps(), &mut reads, &mut HashSet::new());
+                found.push(ArgumentReads {
+                    read: WrittenValue::Writer {
+                        steps: steps.clone(),
+                        read,
+                    },
+                    own: own(sources),
+                    below: reads.listed(direct.forms()),
+                });
             }
         }
         reader.made_argument_reads(form, member, &own, &mut found);

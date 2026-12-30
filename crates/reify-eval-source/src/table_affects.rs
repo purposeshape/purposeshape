@@ -71,9 +71,10 @@ pub struct TableAffects {
     /// Each guard of the table, its braces' guarded arguments' included, by
     /// ascending number.
     pub guards: Vec<GuardAffects>,
-    /// What each argument the table writes, and each name of the instance a
-    /// constraint of the braces it writes reads, reads of unknowns (PRD 5.3,
-    /// for the report of a loop). A definition's table only.
+    /// What each argument the table writes, and each read of the instance a
+    /// constraint or an objective of the braces it writes makes, reads of
+    /// unknowns (PRD 5.3, for the report of a loop and for what an objective
+    /// reads directly). A definition's table only.
     pub arguments: Vec<ArgumentReads>,
     /// Each place where an undetermined verdict's cause can start, with the
     /// sources that can affect it (leaf γ₂ #11837, [`crate::gap_places`]):
@@ -433,8 +434,8 @@ pub enum WrittenValue {
         steps: Vec<PathStep>,
         parameter: PathName,
     },
-    /// What a constraint of the braces written for the instance at `steps`
-    /// below reads of the table's instance.
+    /// What a constraint or an objective of the braces written for the
+    /// instance at `steps` below reads of the table's instance.
     Writer {
         steps: Vec<PathStep>,
         read: WriterRead,

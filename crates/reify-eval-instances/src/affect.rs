@@ -54,8 +54,9 @@ pub struct ProblemRelation {
     /// unknown.
     pub groups: Vec<UnknownGroup>,
     /// What each argument the instance writes for an instance below, and
-    /// each of its names that braces it writes read, reads of unknowns (for
-    /// the report of a loop, PRD 5.8).
+    /// each read of it a constraint or an objective of braces it writes
+    /// makes, reads of unknowns (for the report of a loop, PRD 5.8, and for
+    /// what an objective reads directly).
     pub arguments: Vec<ArgumentRelation>,
     /// Each place where an undetermined verdict's cause can start, with
     /// what can affect it: the definition table's places, then the
@@ -293,8 +294,8 @@ pub enum ArgumentRead {
         steps: Vec<PathStep>,
         parameter: PathName,
     },
-    /// What a constraint of the braces written for the instance at `steps`
-    /// below reads of the instance.
+    /// What a constraint or an objective of the braces written for the
+    /// instance at `steps` below reads of the instance.
     Writer {
         steps: Vec<PathStep>,
         read: WriterRead,

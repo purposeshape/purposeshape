@@ -938,6 +938,33 @@ impl<'d> AffectClosures<'_, 'd> {
         }
     }
 
+    /// Each read of `form` a constraint or an objective of the braces it writes
+    /// for `below` makes, ordered, with what can affect it in `form`'s terms.
+    pub(crate) fn braces_reads(
+        &self,
+        form: Form<'d>,
+        below: &WrittenBelow<'d>,
+    ) -> Vec<(WriterRead, Sources)> {
+        self.reads_of(form, &self.braces_lines(form, below))
+    }
+
+    /// [`Self::braces_reads`] of the braces whose lines are `lines`.
+    fn reads_of(&self, form: Form<'d>, lines: &BracesLines) -> Vec<(WriterRead, Sources)> {
+        writer_reads(
+            lines
+                .constraints
+                .iter()
+                .chain(&lines.terms)
+                .map(|line| &line.own),
+        )
+        .into_iter()
+        .map(|read| {
+            let sources = self.writer_sources(form, &read);
+            (read, sources)
+        })
+        .collect()
+    }
+
     /// What can affect the constraint `member`, written in `frame` under the
     /// guards `enclosing`: its guards, its expression, an applied
     /// definition's arguments, and what a forall block ranges over; every
@@ -1104,14 +1131,9 @@ impl<'d> AffectClosures<'_, 'd> {
                 (input.clone(), sources.clone(), constraints)
             })
             .collect();
-        let BracesLines { constraints, terms } = self.braces_lines(form, below);
-        let writer = writer_reads(constraints.iter().chain(&terms).map(|line| &line.own))
-            .into_iter()
-            .map(|read| {
-                let sources = self.writer_sources(form, &read);
-                (read, sources)
-            })
-            .collect();
+        let lines = self.braces_lines(form, below);
+        let writer = self.reads_of(form, &lines);
+        let BracesLines { constraints, terms } = lines;
         let in_writer =
             |lines: Vec<BracesLine>| lines.into_iter().map(|line| line.in_writer).collect();
         BelowInstance {

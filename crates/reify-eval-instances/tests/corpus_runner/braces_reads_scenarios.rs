@@ -251,34 +251,31 @@ fn two_unknowns_that_meet_only_in_a_braces_objective_are_decided_together() {
 /// An objective in braces that reaches an unknown only through the answer of
 /// another solve does not read it directly (specification 1, "Reads
 /// directly"), so the default still chooses that unknown (2.2, "Third"): the
-/// middle of what `u` may be, 55 mm. `a`'s `k`, which the objective reads as
+/// middle of what `u` may be, 7 mm. `a`'s `k`, which the objective reads as
 /// `self.a.k` or through a `let` of the writer, is 0 mm whatever `len` is.
-/// One that reads `u` itself, or through a `let`, ranks it: 10 mm.
+/// One that reads `u` itself, or through a `let`, ranks it: 6 mm.
 #[test]
 fn a_braces_objective_on_another_solves_answer_leaves_the_unknown_to_the_default() {
     for (body, u) in [
-        ("sub f : LeafD { minimize self.a.k }", 55.0),
+        ("sub f : LeafD { minimize self.a.k }", 7.0),
         (
             "let q = self.a.k + 1mm  sub f : LeafD { minimize self.q }",
-            55.0,
+            7.0,
         ),
-        ("sub f : LeafD { minimize self.u }", 10.0),
+        ("sub f : LeafD { minimize self.u }", 6.0),
         (
             "let q = self.u + 1mm  sub f : LeafD { minimize self.q }",
-            10.0,
+            6.0,
         ),
     ] {
         assert_answers(
             &format!(
                 "structure def Beam {{ param len : Length  param k : Length = auto  constraint k \
                  >= 0mm  constraint k <= len  minimize k }}\n\
-                 structure def Top {{ param u : Length = auto  constraint u >= 10mm  constraint \
-                 u <= 100mm  sub a : Beam {{ len = self.u }}  {body} }}"
+                 structure def Top {{ param u : Length = auto  constraint u >= 6mm  constraint \
+                 u <= 8mm  sub a : Beam {{ len = self.u }}  {body} }}"
             ),
-            &[
-                ("Top.u", &[5.0, 10.0, 55.0, 100.0, 105.0]),
-                ("Top.a.k", &[0.0, 5.0]),
-            ],
+            &[("Top.u", TRIED), ("Top.a.k", &[0.0, 5.0])],
             &[("Top.u", millimetres(u)), ("Top.a.k", millimetres(0.0))],
         );
     }
