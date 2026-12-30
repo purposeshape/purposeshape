@@ -1372,7 +1372,6 @@ scripts/sample-test-binary-concurrency.sh :: tests/infra/run_all.sh:1722
 scripts/spec-anchor-lint.sh :: scripts/check_event_inventory.sh:135
 tests/infra/govtest_slice_reaper_lib.sh :: verify.py:3492
 tests/infra/govtest_slice_reaper_lib.sh :: verify.py:3503
-tests/infra/occt_flock_gate_lib.sh :: test_helpers.sh:42
 tests/infra/test_agent_cargo_shim.sh :: cpu-admit.sh:399
 tests/infra/test_compute_trampoline_registration_wired.sh :: as_printed_material.rs:542
 tests/infra/test_compute_trampoline_registration_wired.sh :: compute_persist.rs:529

@@ -421,9 +421,9 @@ assert "T1: --print-plan capture complete (structural markers present, load-robu
 _T1_PLAN="$(plan_strip_comments "$_T1_RAW")"
 export _T1_PLAN
 assert "T1: REIFY_VERIFY_TEST_TIMEOUT=95m: debug nextest pass uses 95m outer timeout" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 95m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T1_PLAN" "$_T1_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 95m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T1_PLAN" "$_T1_ERR"
 assert "T1: REIFY_VERIFY_TEST_TIMEOUT=95m: release nextest pass keeps its OWN default 90m (decoupled, task 5382)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T1_PLAN" "$_T1_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T1_PLAN" "$_T1_ERR"
 rm -f "$_T1_ERR"
 
 # T2: REIFY_VERIFY_TEST_TIMEOUT unset → debug pass uses 60m; release pass uses its OWN
@@ -448,7 +448,7 @@ assert "T3: --print-plan capture complete (structural markers present, load-robu
 _T3_PLAN="$(plan_strip_comments "$_T3_RAW")"
 export _T3_PLAN
 assert "T3: REIFY_VERIFY_TEST_TIMEOUT=banana (malformed): falls back to 60m default" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T3_PLAN" "$_T3_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T3_PLAN" "$_T3_ERR"
 rm -f "$_T3_ERR"
 
 # T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m → the workspace cargo clippy AND the gui-feature
@@ -469,9 +469,9 @@ assert "T4: --print-plan capture complete (structural markers present, load-robu
 _T4_PLAN="$(plan_strip_comments "$_T4_RAW")"
 export _T4_PLAN
 assert "T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m: clippy pass uses 70m outer timeout" \
-    occt_plan_grep_or_dump '^timeout --kill-after=60 70m .*cargo clippy' "$_T4_PLAN" "$_T4_ERR"
+    plan_grep_or_dump '^timeout --kill-after=60 70m .*cargo clippy' "$_T4_PLAN" "$_T4_ERR"
 assert "T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m: gui-feature cargo clippy uses 70m outer timeout" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo clippy -p reify-gui --features gui' "$_T4_PLAN" "$_T4_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo clippy -p reify-gui --features gui' "$_T4_PLAN" "$_T4_ERR"
 rm -f "$_T4_ERR"
 
 # T5: REIFY_VERIFY_CLIPPY_TIMEOUT unset → clippy uses 45m (workstation default preserved).
@@ -488,7 +488,7 @@ assert "T5: --print-plan capture complete (structural markers present, load-robu
 _T5_PLAN="$(plan_strip_comments "$_T5_RAW")"
 export _T5_PLAN
 assert "T5: REIFY_VERIFY_CLIPPY_TIMEOUT unset: clippy pass uses default 45m" \
-    occt_plan_grep_or_dump '^timeout --kill-after=60 45m .*cargo clippy' "$_T5_PLAN" "$_T5_ERR"
+    plan_grep_or_dump '^timeout --kill-after=60 45m .*cargo clippy' "$_T5_PLAN" "$_T5_ERR"
 rm -f "$_T5_ERR"
 
 # T6: REIFY_VERIFY_CHECK_TIMEOUT=50m → cargo check --workspace --tests renders
@@ -507,7 +507,7 @@ assert "T6: --print-plan capture complete (structural markers present, load-robu
 _T6_PLAN="$(plan_strip_comments "$_T6_RAW")"
 export _T6_PLAN
 assert "T6: REIFY_VERIFY_CHECK_TIMEOUT=50m: cargo check --workspace --tests uses 50m outer timeout" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 50m .*cargo check --workspace' "$_T6_PLAN" "$_T6_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 50m .*cargo check --workspace' "$_T6_PLAN" "$_T6_ERR"
 rm -f "$_T6_ERR"
 
 # T7: REIFY_VERIFY_CHECK_TIMEOUT unset → check uses 30m (workstation default preserved).
@@ -524,7 +524,7 @@ assert "T7: --print-plan capture complete (structural markers present, load-robu
 _T7_PLAN="$(plan_strip_comments "$_T7_RAW")"
 export _T7_PLAN
 assert "T7: REIFY_VERIFY_CHECK_TIMEOUT unset: cargo check --workspace --tests uses default 30m" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 30m .*cargo check --workspace' "$_T7_PLAN" "$_T7_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 30m .*cargo check --workspace' "$_T7_PLAN" "$_T7_ERR"
 rm -f "$_T7_ERR"
 
 # -- Tests T8–T9 (task 5382): release-pass cold-aware inner timeout knob ---------
@@ -554,9 +554,9 @@ assert "T8: --print-plan capture complete (structural markers present, load-robu
 _T8_PLAN="$(plan_strip_comments "$_T8_RAW")"
 export _T8_PLAN
 assert "T8: REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m: release nextest pass uses 100m outer timeout" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 100m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T8_PLAN" "$_T8_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 100m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T8_PLAN" "$_T8_ERR"
 assert "T8: REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m: debug nextest pass stays default 60m (release knob is release-only)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T8_PLAN" "$_T8_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T8_PLAN" "$_T8_ERR"
 rm -f "$_T8_ERR"
 
 # T9: malformed REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana → the release pass falls back to its
@@ -576,7 +576,7 @@ assert "T9: --print-plan capture complete (structural markers present, load-robu
 _T9_PLAN="$(plan_strip_comments "$_T9_RAW")"
 export _T9_PLAN
 assert "T9: REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana (malformed): release pass falls back to 90m default" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T9_PLAN" "$_T9_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T9_PLAN" "$_T9_ERR"
 rm -f "$_T9_ERR"
 
 # T10 (merge outer wall >= debug + release inner walls) moved to tests/infra/test_verify_role_policy.py (task 9103).
@@ -619,9 +619,9 @@ assert "T11: --print-plan capture complete (structural markers present, load-rob
 _T11_PLAN="$(plan_strip_comments "$_T11_RAW")"
 export _T11_PLAN
 assert "T11: default: reify-cli release pre-build uses the 45m pre-build budget (not the former fixed 10m)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-cli' "$_T11_PLAN" "$_T11_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-cli' "$_T11_PLAN" "$_T11_ERR"
 assert "T11: default: reify-audit release pre-build uses the same 45m pre-build budget" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-audit' "$_T11_PLAN" "$_T11_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-audit' "$_T11_PLAN" "$_T11_ERR"
 rm -f "$_T11_ERR"
 
 # T12: REIFY_VERIFY_PREBUILD_TIMEOUT=40m drives the pre-builds ONLY — the two nextest passes
@@ -642,11 +642,11 @@ assert "T12: --print-plan capture complete (structural markers present, load-rob
 _T12_PLAN="$(plan_strip_comments "$_T12_RAW")"
 export _T12_PLAN
 assert "T12: REIFY_VERIFY_PREBUILD_TIMEOUT=40m: reify-cli pre-build uses 40m" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 40m .*cargo build --release -p reify-cli' "$_T12_PLAN" "$_T12_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 40m .*cargo build --release -p reify-cli' "$_T12_PLAN" "$_T12_ERR"
 assert "T12: REIFY_VERIFY_PREBUILD_TIMEOUT=40m: debug nextest pass stays default 60m (pre-build knob is pre-build-only)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T12_PLAN" "$_T12_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T12_PLAN" "$_T12_ERR"
 assert "T12: REIFY_VERIFY_PREBUILD_TIMEOUT=40m: release nextest pass stays default 90m (pre-build knob is pre-build-only)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T12_PLAN" "$_T12_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T12_PLAN" "$_T12_ERR"
 rm -f "$_T12_ERR"
 
 # T13: malformed REIFY_VERIFY_PREBUILD_TIMEOUT=banana → falls back to the 45m default via the
@@ -666,7 +666,7 @@ assert "T13: --print-plan capture complete (structural markers present, load-rob
 _T13_PLAN="$(plan_strip_comments "$_T13_RAW")"
 export _T13_PLAN
 assert "T13: REIFY_VERIFY_PREBUILD_TIMEOUT=banana (malformed): pre-builds fall back to the 45m default" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-cli' "$_T13_PLAN" "$_T13_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-cli' "$_T13_PLAN" "$_T13_ERR"
 rm -f "$_T13_ERR"
 
 # -- Tests T14–T17 (task 6485; debug pass since task 10837): role-scoped OFFLINE test wall --
@@ -684,7 +684,7 @@ rm -f "$_T13_ERR"
 # picks both profiles itself (its default_profile in scripts/reify_verify/policy.py
 # ROLE_TABLE), and its 13h test_wall_default covers the debug pass as well as the
 # release one (task 10837); that is part of what is under test. Captures reuse the T8/T9 idiom verbatim (capture_print_plan +
-# plan_capture_complete + plan_strip_comments + occt_plan_grep_or_dump), each
+# plan_capture_complete + plan_strip_comments + plan_grep_or_dump), each
 # guarded with `|| true` for the same task 6247 retry-on-truncation reason.
 #
 # NOTE these are the T-series (T1–T17, the --print-plan timeout-knob tests), which
@@ -707,16 +707,16 @@ assert "T14: --print-plan capture complete (structural markers present, load-rob
 _T14_PLAN="$(plan_strip_comments "$_T14_RAW")"
 export _T14_PLAN _T14_RAW
 assert "T14: DF_VERIFY_ROLE=offline (knobs unset): release nextest pass uses the 13h offline wall" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T14_PLAN" "$_T14_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T14_PLAN" "$_T14_ERR"
 # Cheap misconfiguration canary: if the role or profile did not take, the wall
 # assertion above would be testing something other than what it claims to.
 # Asserted against the RAW capture — plan_strip_comments drops the `#` header line.
 assert "T14: plan header confirms role=offline (the assertion above really is exercising the offline role)" \
-    occt_plan_grep_or_dump 'role=offline' "$_T14_RAW" "$_T14_ERR"
+    plan_grep_or_dump 'role=offline' "$_T14_RAW" "$_T14_ERR"
 assert "T14: DF_VERIFY_ROLE=offline (knobs unset): debug nextest pass uses the 13h offline wall too" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/debug/.* -E' "$_T14_PLAN" "$_T14_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/debug/.* -E' "$_T14_PLAN" "$_T14_ERR"
 assert "T14: plan header confirms profile=both (offline runs debug and release with no --profile flag)" \
-    occt_plan_grep_or_dump 'profile=both' "$_T14_RAW" "$_T14_ERR"
+    plan_grep_or_dump 'profile=both' "$_T14_RAW" "$_T14_ERR"
 rm -f "$_T14_ERR"
 
 # T15: an EXPLICIT VALID knob still wins verbatim under offline, in each
@@ -735,9 +735,9 @@ assert "T15: --print-plan capture complete (structural markers present, load-rob
 _T15_PLAN="$(plan_strip_comments "$_T15_RAW")"
 export _T15_PLAN
 assert "T15: DF_VERIFY_ROLE=offline + explicit REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m: the explicit value wins verbatim (role default is a default, not an override)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 100m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T15_PLAN" "$_T15_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 100m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T15_PLAN" "$_T15_ERR"
 assert "T15: DF_VERIFY_ROLE=offline + explicit REIFY_VERIFY_TEST_TIMEOUT=70m: the explicit value wins verbatim on the debug pass" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo nextest run --binaries-metadata target/reify-verify/debug/.* -E' "$_T15_PLAN" "$_T15_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo nextest run --binaries-metadata target/reify-verify/debug/.* -E' "$_T15_PLAN" "$_T15_ERR"
 rm -f "$_T15_ERR"
 
 # T16: a MALFORMED knob under offline must fall back to 13h, NOT to the 90m base
@@ -760,9 +760,9 @@ assert "T16: --print-plan capture complete (structural markers present, load-rob
 _T16_PLAN="$(plan_strip_comments "$_T16_RAW")"
 export _T16_PLAN
 assert "T16: DF_VERIFY_ROLE=offline + malformed REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana: falls back to the 13h offline default, NOT the 90m base default" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T16_PLAN" "$_T16_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T16_PLAN" "$_T16_ERR"
 assert "T16: DF_VERIFY_ROLE=offline + malformed REIFY_VERIFY_TEST_TIMEOUT=banana: the debug pass falls back to the 13h offline default, NOT the 60m base default" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/debug/.* -E' "$_T16_PLAN" "$_T16_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --binaries-metadata target/reify-verify/debug/.* -E' "$_T16_PLAN" "$_T16_ERR"
 rm -f "$_T16_ERR"
 
 # T17: GREEN-ON-ARRIVAL companion — role scoping must not LEAK. Under
@@ -788,9 +788,9 @@ assert "T17: --print-plan capture complete (structural markers present, load-rob
 _T17_PLAN="$(plan_strip_comments "$_T17_RAW")"
 export _T17_PLAN
 assert "T17: DF_VERIFY_ROLE=merge: release nextest pass still renders the 90m default (offline scoping does not leak)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T17_PLAN" "$_T17_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T17_PLAN" "$_T17_ERR"
 assert "T17: DF_VERIFY_ROLE=merge: debug nextest pass still renders the 60m default (offline scoping does not leak)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T17_PLAN" "$_T17_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T17_PLAN" "$_T17_ERR"
 rm -f "$_T17_ERR"
 
 # -- Test T17-AMB (task 7580): T17's capture must stay ambient-hermetic --------
@@ -851,7 +851,7 @@ assert "T17-AMB: --print-plan capture complete (structural markers present, load
 _T17AMB_PLAN="$(plan_strip_comments "$_T17AMB_RAW")"
 export _T17AMB_PLAN
 assert "T17-AMB: DF_VERIFY_ROLE=merge under an ambient REIFY_RELEASE_DELTA_SKIP=1 (delta forced clean): release nextest pass still renders the 90m default (T17's capture is ambient-hermetic, not merely default-hermetic)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T17AMB_PLAN" "$_T17AMB_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T17AMB_PLAN" "$_T17AMB_ERR"
 assert "T17-AMB: the frozen 'RELEASE-PASS: skipped (delta-clean)' marker is ABSENT from the plan (the leak this companion guards against)" \
     _t17amb_lacks_skip_marker "$_T17AMB_PLAN"
 rm -f "$_T17AMB_ERR"
@@ -874,7 +874,7 @@ assert "T17-AMB-CTRL: --print-plan capture complete (structural markers present,
 _T17AMBCTRL_PLAN="$(plan_strip_comments "$_T17AMBCTRL_RAW")"
 export _T17AMBCTRL_PLAN
 assert "T17-AMB-CTRL: same hostile ambient WITHOUT the -u REIFY_RELEASE_DELTA_SKIP pin: the skip marker IS present (the ambient is genuinely hostile, not a no-op)" \
-    occt_plan_grep_or_dump 'RELEASE-PASS: skipped \(delta-clean\)' "$_T17AMBCTRL_PLAN" "$_T17AMBCTRL_ERR"
+    plan_grep_or_dump 'RELEASE-PASS: skipped \(delta-clean\)' "$_T17AMBCTRL_PLAN" "$_T17AMBCTRL_ERR"
 assert "T17-AMB-CTRL: same hostile ambient WITHOUT the pin: the 90m release nextest pass is ABSENT (the marker replaces it rather than coexisting)" \
     _t17amb_lacks_release_pass "$_T17AMBCTRL_PLAN"
 rm -f "$_T17AMBCTRL_ERR"
@@ -948,14 +948,14 @@ export _T18BG_PLAN _T18BG_RAW
 # assertion below would be exercising something other than what it names.
 # Asserted against the RAW capture — plan_strip_comments drops the `#` header.
 assert "T18-BG: plan header confirms role=background (the assertions below really are exercising the background role)" \
-    occt_plan_grep_or_dump 'role=background' "$_T18BG_RAW" "$_T18BG_ERR"
+    plan_grep_or_dump 'role=background' "$_T18BG_RAW" "$_T18BG_ERR"
 assert "T18-BG: plan header confirms profile=both (background forces both passes with no --profile flag, so the tighter DEBUG wall is the one that binds it)" \
-    occt_plan_grep_or_dump 'profile=both' "$_T18BG_RAW" "$_T18BG_ERR"
+    plan_grep_or_dump 'profile=both' "$_T18BG_RAW" "$_T18BG_ERR"
 
 assert "T18-BG: DF_VERIFY_ROLE=background: debug nextest pass renders the base 60m wall — the tighter of its two, and the wall .config/nextest.toml's heavy ceiling is sized under" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T18BG_PLAN" "$_T18BG_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --binaries-metadata target/reify-verify/debug/' "$_T18BG_PLAN" "$_T18BG_ERR"
 assert "T18-BG: DF_VERIFY_ROLE=background: release nextest pass renders the base 90m wall, NOT offline's 13h (the role-scoping does not leak here either)" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T18BG_PLAN" "$_T18BG_ERR"
+    plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run --binaries-metadata target/reify-verify/release/' "$_T18BG_PLAN" "$_T18BG_ERR"
 
 # The premise assertion — the real point of this case.
 assert "T18-BG: DF_VERIFY_ROLE=background with REIFY_GATE_EXCLUDE_HEAVY=1 (its production value): NO -E \"not (<heavy>)\" fragment on any nextest line, so the role genuinely runs all 8 heavy members and the ceiling sized under its wall is sized against something real" \
