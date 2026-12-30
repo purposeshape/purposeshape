@@ -4157,6 +4157,17 @@ entries:
     manifested_phase: ops
     note: The foreground bounded-wait watcher-rearm.sh call was killed with exit 137. The retry-loop section shows the same foreground Bash command re-issued 4 times, with no switch to a background or Monitor wait.
     evidence_quote: 'Bash({"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 2300; date -u +%s" ... -> [exit 137] Exit code 137'
+  - date: '2026-12-29'
+    project: reify
+    session: 6e61da76-7f0b-4434-8b98-8a1259cdb5a0
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A foreground bounded-wait poll loop (timeout 1400 over a completion file) died with exit 137. The digest attributes the kill to Claude Code shutdown rather than a hard timeout, and no blind retry is shown, so this match is partial.
+    evidence_quote: '[exit 137] Exit code 137
+
+
+
+      This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -7395,6 +7406,13 @@ entries:
     manifested_phase: unknown
     note: A subagent assumed it could write a report file with the Write tool. The harness restricts subagents to returning findings as text, so the call was rejected.
     evidence_quote: 'Write({"content": "## carriers seat: inventory (main unless marked task/5525)\n\nGrep commands used (one line per table):'
+  - date: '2026-12-29'
+    project: reify
+    session: 9622b3d2-54c2-4d90-a298-535929518b9c
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent issued a Bash call, but Bash is disabled for this session, so the call failed with a tool error. This shows the agent assuming an unrestricted default toolset.
+    evidence_quote: '<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session, in subagents as well as here.</tool_use_error>'
   last_seen_runs:
   - census-reify-20261106
   - census-reify-20261112
@@ -9870,6 +9888,13 @@ entries:
     manifested_phase: unknown
     note: The digest shows the agent reading .task/iterations.jsonl from the lane-6 worktree and getting 'No such file or directory'. This is the same missing-iterations.jsonl-at-expected-path mechanism the entry names, though the digest does not show which phase the agent was in.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-29'
+    project: reify
+    session: 7c29e9e9-a226-4a3b-a6a8-6df59732dca5
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The session tried to tail .task/iterations.jsonl and got a missing-file error, which is the missing per-lane iterations file at the expected path that this entry names. Phase is unknown because the digest does not show which phase the session was in.
+    evidence_quote: 'tail: cannot open ''.task/iterations.jsonl'' for reading: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10702,6 +10727,13 @@ entries:
     manifested_phase: unknown
     note: Warm-lane session (cwd _lane-15) reads .task/plan.json and gets 'does not exist', matching the missing warm-lane plan.json bootstrap mechanism. The digest does not show whether this occurred during bootstrap, so phases are unknown.
     evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-15/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-15.'
+  - date: '2026-12-29'
+    project: reify
+    session: 80e53691-f6ac-47d0-9385-ae7c7bd7da7b
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane worktree session (cwd _lane-6) tried to read .task/plan.json and got 'No such file or directory'. This shows the plan.json-missing mechanism the entry names. The digest does not show whether this occurred at bootstrap, so phases are left unknown.
+    evidence_quote: 'cat: .task/plan.json: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -12620,6 +12652,13 @@ entries:
     manifested_phase: ops
     note: The agent called mcp__t3-code__t3_background_wait with the singular `taskId` before the tool's schema was loaded. The harness rejected it and said the schema was not in the prompt.
     evidence_quote: 'mcp__t3-code__t3_background_wait({"taskId": "bsnlnxstc"}) -> Invalid parameters for tool ''t3_background_wait'': Unknown argument "taskId". Accepted arguments: taskIds, waiting. This tool''s input schema was not in your prompt when you called it.'
+  - date: '2026-12-29'
+    project: reify
+    session: 6e61da76-7f0b-4434-8b98-8a1259cdb5a0
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A deferred fused-memory MCP tool (get_ticket) was called with wrong parameter names before its schema was loaded via ToolSearch, and the call was rejected. Matches the mechanism of the deferred-tool-before-schema-load entry, though the digest names get_ticket rather than Monitor.
+    evidence_quote: 'This tool''s input schema was not in your prompt when you called it. The input schema is: {"type":"object","properties":{"ticket_id":{"title":"Ticket Id","type":"string"}},"required":["ticket_id"],"title":"get_ticketArguments"}'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -16027,6 +16066,13 @@ entries:
     manifested_phase: unknown
     note: The digest shows a code comment naming a symbol in a crate that does not exist, which the not-found record flags as stale. Phase is not stated in the digest, so both phases are unknown.
     evidence_quote: in reify-stdlib/loop_closure.rs names `reify_constraints::loop_closure`, which does not exist in this crate (stale comment).
+  - date: '2026-12-29'
+    project: reify
+    session: 9c8c6e61-e0e3-46c9-9991-0256f2a66864
+    origin_phase: unknown
+    manifested_phase: implement
+    note: A code comment names a construction that does not exist, and the digest shows the agent being sent to re-derive the census by search rather than trusting the note. The title's crate-specific detail is not shown, so this is a match on the stale-comment-to-nonexistent-symbol mechanism only.
+    evidence_quote: 'After #8652 lands the parenthetical names a construction that does not exist. Fix the comment, re-deriving the construction-site census with `git grep -n ''GeometryOp::'' crates/*/src` outside compile_geometry_op rather than trusting this note.'
   filed_tickets:
   - ticket: tkt_0RY2RYVD9V1SYQ74CPY7DAF8YW
     project_root: /home/leo/src/reify
@@ -37381,6 +37427,19 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: '[done_gate_missing_files] ...ale placeholder like ''plans/confusion-census-<date>.md'' hard-blocks done (error done_gate_missing_files); fix via a metadata-only update_task (never touch description fields — append=True replaces) setting real paths'
+- id: cand-20261229-1
+  title: Task spec prescribes a test assertion that does not compile (self.m == self.n on two structures)
+  cause: The task text gives a test signal, self.m == self.n, that is invalid for the types involved. The agent must detect the error, record a correction, and substitute a different check (set{self.m, self.n}.count). A later change that follows the spec verbatim will fail to compile.
+  area: task-spec test signals
+  first_seen: '2026-12-29'
+  disposition: pending
+  sightings:
+  - date: '2026-12-29'
+    project: reify
+    session: 80e53691-f6ac-47d0-9385-ae7c7bd7da7b
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'One part of the task text was wrong. `self.m == self.n` on two structures does not compile, so it can''t be the test signal. I recorded a correction: the tests use `set{self.m, self.n}.count`, which answers 1 today and should answer 2.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
