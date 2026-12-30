@@ -18,6 +18,7 @@ use crate::content::content_of;
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::GuardTest;
 use crate::handed_arguments::LineFrom;
+use crate::handed_placements::HandedPlacement;
 use crate::kernel_slot::{CALL_NAME, DESCRIPTION, KernelChildren, call_argument};
 use crate::kind_ids;
 use crate::made_arguments::{MadeArgument, MadeArguments};
@@ -76,12 +77,12 @@ pub(crate) const ELEMENT: &str = "element";
 pub(crate) const UNIT: &str = "unit";
 /// The kinds of a geometry member's kernel children, a constant.
 pub(crate) const KERNEL: &str = "kernel";
-/// A sub's own name, a constant bound only by a sub written with `at` and
-/// given an argument for a geometry parameter, and passed on by each of its
-/// geometry members its writer gives an argument: what such a member reads
-/// the sub's placement cell through, `/at[name]` below the writer, to
-/// re-express the shape it is handed ([`crate::handed_down`]).
-pub(crate) const PLACED_SUB: &str = "placed_sub";
+/// The placements a geometry member's argument is re-expressed by, outermost
+/// first, a constant bound only on one with any
+/// ([`crate::handed_placements`]): what it reads each sub's placement cell
+/// by, below the places the argument is read through
+/// ([`crate::handed_down`]).
+pub(crate) const PLACEMENTS: &str = "placements";
 /// The unit of a constraint's measure, the list of its comparisons' sides;
 /// bound only on a constraint the second output gave a measure.
 pub(crate) const MEASURE_UNIT: &str = "measure_unit";
@@ -539,14 +540,16 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
 
 /// A geometry member, declared at `place` by its instance, bound as a cell
 /// from `source` is, and, as a constant, the kinds of its kernel children
-/// the kernel slot names, `kernel`. One
-/// evaluated from the argument its writer gave it, under a braces guard or
-/// not, is also passed its instance's [`PLACED_SUB`], and its writer, so it
-/// reads the sub's placement in the writer; a parameter of a made or an
-/// opened instance is not, and is never re-expressed.
+/// the kernel slot names, `kernel`. One given an argument re-expressed by
+/// `placements` is bound them too, as one constant, and reads each from the
+/// instance the argument's braces are written on or from its writer, as
+/// [`HandedPlacement`] says. Of the two, what reading the argument itself
+/// does not need is bound here: a call-form argument is read at its writer,
+/// bound as its instance, and a claim at its writer alone.
 pub(crate) fn geometry_member(
     source: &CellSource,
     kernel: KernelChildren,
+    placements: &[HandedPlacement],
     place: &UnitPlace<'_>,
 ) -> Declaration {
     let declaration = bound_like_a_cell(Declaration::new(kind_ids::GEOMETRY_MEMBER), source, place)
@@ -555,31 +558,30 @@ pub(crate) fn geometry_member(
             Binding::Constant(Input::of(kernel, kernel.content())),
         )
         .bind(TOLERANCE, place.class());
+    if placements.is_empty() {
+        return declaration;
+    }
+    let placements = placements.to_vec();
+    let content = content_of(&placements);
+    let declaration = declaration.bind(
+        PLACEMENTS,
+        Binding::Constant(Input::of(placements, content)),
+    );
     match source {
-        CellSource::Call { .. } | CellSource::Braces { .. } | CellSource::GuardedBraces { .. } => {
-            declaration
-                .bind(WRITER, Binding::Passed(Ref::binding(WRITER)))
-                .bind(PLACED_SUB, Binding::Passed(Ref::binding(PLACED_SUB)))
-        }
-        CellSource::Handed { .. }
-        | CellSource::HandedUnknown { .. }
-        | CellSource::Own(_)
+        CellSource::Call { .. } => declaration.bind(WRITER, Binding::Passed(Ref::binding(WRITER))),
+        CellSource::HandedUnknown { line, .. } => declaration.bind(
+            INSTANCE,
+            Binding::Passed(Ref::binding(handed_binding(HANDED_INSTANCE, *line))),
+        ),
+        CellSource::Braces { .. }
+        | CellSource::GuardedBraces { .. }
+        | CellSource::Handed { .. }
         | CellSource::WritersUnknown { .. }
+        | CellSource::Own(_)
         | CellSource::OwnUnknown { .. }
         | CellSource::InPort { .. }
         | CellSource::Made(_) => declaration,
     }
-}
-
-/// `declaration`, of the sub `sub` written with `at` and given an argument
-/// for a geometry parameter, bound its name as [`PLACED_SUB`]. A sub with
-/// no `at`, or given no such argument, binds none, so its declaration is
-/// the same whatever it is named.
-pub(crate) fn placed_sub(declaration: Declaration, sub: &PathName) -> Declaration {
-    declaration.bind(
-        PLACED_SUB,
-        Binding::Constant(Input::of(sub.clone(), content_of(sub))),
-    )
 }
 
 /// A kernel child of a geometry member, of the kind `kind` the kernel slot

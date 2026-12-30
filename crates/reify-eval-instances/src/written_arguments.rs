@@ -22,6 +22,13 @@
 //! writer, so nothing of where the value was read enters the content of what
 //! it opens to. It is written further out than every line, under no guard.
 //!
+//! For what may be a shape they also say which placements it is re-expressed
+//! by ([`crate::handed_placements`], introduced by #13204): one the declarer
+//! wrote by the `at` of the sub itself, whose name they keep where it is
+//! written with one and given what may be a shape; a line's by those on its
+//! way; and a value from an opened instance by none, since it is carried in
+//! the frame of the leaf it is for.
+//!
 //! One rule says which argument holds for a target, a parameter written by
 //! name or by path ([`reify_eval_source::holding`]): the cell reads by it,
 //! and the enumeration of the unknowns arguments write lists only an `auto`
@@ -45,6 +52,7 @@ use reify_eval_source::{
 use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments, hash_path_arguments};
 use crate::handed_arguments::{self, HandedLine, LineFrom};
+use crate::handed_placements::{HandedPlacement, WayDown, may_be_a_shape};
 use crate::made_arguments::{MadeArgument, ValuesByPath};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +70,9 @@ pub(crate) struct WrittenArguments {
     /// The values handed down to the instance from one opened from a
     /// structure value above it.
     values: ValuesByPath,
+    /// The sub's own name, kept only where it is written with `at` and the
+    /// declarer gives it what may be a shape.
+    placed: Option<PathName>,
 }
 
 /// What a declarer wrote arguments for, as the anchor of the unknowns they
@@ -170,11 +181,12 @@ enum Writing<'a> {
     /// A value handed down from an opened instance above.
     Value(&'a MadeArgument),
     /// An argument handed down on the line at its index, with its claim's
-    /// site where it is written `auto`.
+    /// site where it is written `auto` and its way where it may be a shape.
     Line {
         line: usize,
         argument: &'a Argument,
         site: Option<&'a AutoSite>,
+        way: Option<&'a WayDown>,
     },
     /// An argument written by the declarer.
     Own(&'a Argument),
@@ -211,6 +223,19 @@ impl WrittenArguments {
             paths,
             handed: Vec::new(),
             values: ValuesByPath::default(),
+            placed: None,
+        }
+    }
+
+    /// These arguments, of the sub `sub` where it is written with `at`: kept
+    /// where any of them, by name or by path, may be a shape, which is then
+    /// re-expressed by that placement.
+    pub(crate) fn placed(self, sub: Option<&PathName>) -> Self {
+        let by_path = self.paths.iter().map(|path| &path.argument);
+        let gives_a_shape = self.arguments.iter().chain(by_path).any(may_be_a_shape);
+        Self {
+            placed: sub.filter(|_| gives_a_shape).cloned(),
+            ..self
         }
     }
 
@@ -242,6 +267,7 @@ impl WrittenArguments {
             &self.handed,
             &self.writer,
             self.written_for.as_ref().map(WrittenFor::anchor),
+            self.placed.as_ref(),
             &self.paths,
         )
     }
@@ -330,6 +356,16 @@ impl WrittenArguments {
         writings
     }
 
+    /// Each writer of `path` below the instance, outermost first: those
+    /// handed down ([`WrittenArguments::handed_writings`]), then the
+    /// declarer's own by path.
+    fn writings_by(&self, path: &HandedPath) -> Vec<Writing<'_>> {
+        let mut writings = self.handed_writings(path.through(), path.parameter());
+        let own = own_by_path(&self.paths, path.through(), path.parameter());
+        writings.extend(own.into_iter().map(Writing::Own));
+        writings
+    }
+
     /// Each writer handed down for `parameter` below the instance's subs
     /// `below`, its own where that is empty: the value from an opened
     /// instance above, then each line's arguments, in line order and then
@@ -345,6 +381,7 @@ impl WrittenArguments {
                     line,
                     argument: &argument.argument,
                     site: argument.site.as_ref(),
+                    way: argument.way.as_ref(),
                 })
         });
         value.map(Writing::Value).into_iter().chain(lines).collect()
@@ -384,10 +421,36 @@ impl WrittenArguments {
     /// answers among those of a parameter of the instance itself; none where
     /// nothing is handed by `path`.
     pub(crate) fn for_handed(&self, path: &HandedPath) -> Option<WrittenArgument> {
-        let mut writings = self.handed_writings(path.through(), path.parameter());
-        let own = own_by_path(&self.paths, path.through(), path.parameter());
-        writings.extend(own.into_iter().map(Writing::Own));
-        self.chosen(writings)
+        self.chosen(self.writings_by(path))
+    }
+
+    /// The placements what was written for `parameter`
+    /// ([`WrittenArguments::for_parameter`]) is re-expressed by, outermost
+    /// first; none for what is no shape, or is not given.
+    pub(crate) fn placements_for_parameter(&self, parameter: &PathName) -> Vec<HandedPlacement> {
+        self.placements_of(self.writings(parameter).first())
+    }
+
+    /// The placements what is handed by `path`
+    /// ([`WrittenArguments::for_handed`]) is re-expressed by down to the
+    /// instance given these, outermost first. The `at` of the sub it is
+    /// handed on to is not among them.
+    pub(crate) fn placements_for_handed(&self, path: &HandedPath) -> Vec<HandedPlacement> {
+        self.placements_of(self.writings_by(path).first())
+    }
+
+    /// The placements what `writing`, the outermost writer of its target,
+    /// writes is re-expressed by: the one [`WrittenArguments::chosen`]
+    /// answers from.
+    fn placements_of(&self, writing: Option<&Writing<'_>>) -> Vec<HandedPlacement> {
+        let way = match writing {
+            Some(Writing::Line { way, .. }) => way.cloned(),
+            Some(Writing::Own(argument)) if may_be_a_shape(argument) => {
+                Some(WayDown::from_braces_of(self.placed.as_ref()))
+            }
+            Some(Writing::Own(_) | Writing::Value(_)) | None => None,
+        };
+        way.map_or_else(Vec::new, |way| way.placements().to_vec())
     }
 
     /// What `written`, the writers of one target outermost first, give it
@@ -403,6 +466,7 @@ impl WrittenArguments {
                 line,
                 argument,
                 site,
+                way: _,
             } => (Some((line, site)), argument),
             Writing::Own(argument) => (None, argument),
         };
@@ -555,6 +619,7 @@ impl Hash for WrittenArguments {
         hash_path_arguments(&self.paths, state);
         self.handed.hash(state);
         self.values.hash(state);
+        self.placed.hash(state);
     }
 }
 
@@ -564,7 +629,12 @@ mod tests {
     use reify_eval_source::{Argument, DefinitionList};
 
     use super::{WrittenArgument, WrittenArguments, WrittenFor};
-    use crate::test_support::{arguments_changed, compiled, in_entry, member_of, written_by};
+    use crate::given_arguments::GivenArguments;
+    use crate::handed_placements::HandedPlacement;
+    use crate::test_support::{
+        arguments_changed, compiled, declared_with, handed_path, in_entry, length, member_of,
+        opened_with, written_by,
+    };
 
     /// Subs writing `len`: `auto` unguarded and guarded, then a length
     /// guarded and unguarded; then twice: two lengths, `auto` then a length,
@@ -778,5 +848,109 @@ mod tests {
             leaf_of(&definitions, "b").content(),
             "the claimer's site is part of the line's content"
         );
+    }
+
+    /// Subs given a shape and a length by name, written with `at` and with
+    /// none; and by path, through `MidB`, which writes its leaf with `at`
+    /// and gives it another shape by name.
+    const PLACED: &str = "structure def LeafB { param b : Solid = box(1mm, 1mm, 1mm)  param w : \
+                          Length = 1mm }\n\
+                          structure def MidB { sub leaf : LeafB { b = box(3mm, 3mm, 3mm) } at \
+                          transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }\n\
+                          structure def OutB { sub mid : MidB at transform3(orient_identity(), \
+                          vec3(10mm, 0mm, 0mm)) }\n\
+                          structure def TopB { \
+                          sub on : LeafB { b = box(5mm, 5mm, 5mm)  w = 2mm } at \
+                          transform3(orient_identity(), vec3(10mm, 0mm, 0mm))  \
+                          sub off : LeafB { b = box(5mm, 5mm, 5mm) }  \
+                          sub m : MidB { leaf.b = box(5mm, 5mm, 5mm)  leaf.w = 2mm } at \
+                          transform3(orient_identity(), vec3(10mm, 0mm, 0mm))  \
+                          sub n : MidB { leaf.b = box(5mm, 5mm, 5mm) } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn at_writer(sub: &str) -> HandedPlacement {
+        HandedPlacement::AtWriter(name(sub))
+    }
+
+    fn below_braces(sub: &str) -> HandedPlacement {
+        HandedPlacement::BelowBraces {
+            through: Vec::new(),
+            sub: name(sub),
+        }
+    }
+
+    #[test]
+    fn a_shape_by_name_is_re_expressed_by_its_sub_s_placement() {
+        let definitions = compiled(PLACED);
+        let on = declared_with(&definitions, "TopB", None, "on");
+        assert_eq!(on.placements_for_parameter(&name("b")), [at_writer("on")]);
+        assert_eq!(on.placements_for_parameter(&name("w")), [], "a length");
+        assert_eq!(on.placements_for_parameter(&name("x")), [], "not given");
+        let off = declared_with(&definitions, "TopB", None, "off");
+        assert_eq!(off.placements_for_parameter(&name("b")), []);
+    }
+
+    /// The value handed on is in the frame of the instance that hands it on,
+    /// so the placement of the sub it goes to is not on its way yet; the
+    /// parameter's is, though the leaf is given another shape by name too.
+    #[test]
+    fn a_shape_by_path_is_re_expressed_by_the_placements_on_its_way() {
+        let definitions = compiled(PLACED);
+        let given = |sub: &str| {
+            let handed_on = declared_with(&definitions, "TopB", None, sub);
+            let above = Some(GivenArguments::Written(&handed_on));
+            let leaf = declared_with(&definitions, "MidB", above, "leaf");
+            (
+                handed_on.placements_for_handed(&handed_path("leaf.b")),
+                leaf.placements_for_parameter(&name("b")),
+            )
+        };
+        assert_eq!(
+            given("m"),
+            (
+                vec![at_writer("m")],
+                vec![at_writer("m"), below_braces("leaf")]
+            )
+        );
+        assert_eq!(given("n"), (vec![], vec![below_braces("leaf")]));
+
+        let m = declared_with(&definitions, "TopB", None, "m");
+        assert_eq!(m.placements_for_handed(&handed_path("leaf.w")), []);
+        let above = Some(GivenArguments::Written(&m));
+        let leaf = declared_with(&definitions, "MidB", above, "leaf");
+        assert_eq!(leaf.placements_for_parameter(&name("w")), []);
+    }
+
+    /// A value an opened instance hands down is carried in the frame of the
+    /// leaf it is for already.
+    #[test]
+    fn a_value_from_an_opened_instance_is_re_expressed_by_no_placement() {
+        let definitions = compiled(PLACED);
+        let opened = opened_with(&[("mid.leaf.b", length(5.0))]);
+        let above = Some(GivenArguments::Made(&opened));
+        let mid = declared_with(&definitions, "OutB", above, "mid");
+        assert_eq!(mid.placements_for_handed(&handed_path("leaf.b")), []);
+        let above = Some(GivenArguments::Written(&mid));
+        let leaf = declared_with(&definitions, "MidB", above, "leaf");
+        assert_eq!(leaf.placements_for_parameter(&name("b")), []);
+    }
+
+    /// A placed sub's name is part of what it is given only where a shape
+    /// may be, so placed subs given equal lengths share.
+    #[test]
+    fn a_placed_sub_s_name_is_in_the_content_of_what_it_is_given_only_with_a_shape() {
+        let content = |sub: &str, given: &str| {
+            let source = format!(
+                "{PLACED}structure def TopL {{ sub {sub} : LeafB {{ {given} }} at \
+                 transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }}\n"
+            );
+            declared_with(&compiled(&source), "TopL", None, sub).content()
+        };
+        assert_eq!(content("p", "w = 2mm"), content("q", "w = 2mm"));
+        let shape = "b = box(5mm, 5mm, 5mm)";
+        assert_ne!(content("p", shape), content("q", shape));
     }
 }

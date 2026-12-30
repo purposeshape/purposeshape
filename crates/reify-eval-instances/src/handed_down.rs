@@ -1,112 +1,171 @@
 //! Bodies handed down (docs/prds/geometry-on-the-core.md 5.5, Q22): a
-//! geometry argument its declarer writes for a sub written with `at` is
-//! re-expressed in the sub's frame, placed by the inverse of the sub's
-//! placement, so the body stays put.
+//! geometry argument written for a sub is re-expressed in the frame of the
+//! instance whose parameter it is for, placed by the inverse of the
+//! placement of each sub written with `at` on its way there, so the body
+//! stays put. An argument by name has one sub on its way, an argument by
+//! path each sub it passes through ([`crate::handed_placements`]).
 //!
-//! A geometry member evaluated from the argument its writer gave it is
-//! passed its sub's name where the sub is written with `at` and given a
-//! shape ([`crate::declarations::PLACED_SUB`]). After the unit's value, its body
-//! reads that sub's placement cell in the writer, `/at[name]` below
-//! `writer`, and every shape description the value it evaluated holds
-//! becomes the placed node of it under the placement's inverse
+//! A geometry member evaluated from such an argument is bound the
+//! placements on its way ([`crate::declarations::PLACEMENTS`]). After the
+//! unit's value, its body reads their cells in one round, each through the
+//! places it reads the argument through ([`Roots::of_argument`]), and every
+//! shape description the value it evaluated holds becomes the placed node of
+//! it under the inverse of each
 //! ([`reify_expr::transform_inverse::inverse_transform`]), by
-//! [`crate::placing`]. A sub with no
-//! `at` binds no name, and a placement that reads nothing there leaves the
-//! description as it is. An undefined placement, an `at auto` whose
-//! unknown is undefined, makes the member undefined of its class, and a
-//! failed one blocks it there. Under a braces guard, only the argument is
-//! re-expressed, where the guard holds; the member's own default is in the
-//! sub's own frame. A geometry value handed down to a placed sub (a shape,
-//! a selector, or a list, set, keyed value or option of them) is placed
-//! throughout or refused: one holding a selector is not built
-//! (`Unbuilt::SelectorOrGeometry`), and one holding any other value that is
-//! no shape is refused (`Unbuilt::NotAShapeUnderPlacement`), as it is read
-//! through one ([`crate::placed_read`]); `undef` is never placed. A made or
-//! an opened instance's argument binds no name, so it is the argument as
-//! given.
+//! [`crate::placing`]: the outermost sub's first, so the innermost's inverse
+//! ends outermost. With no sub on the way written with `at` it binds
+//! nothing. Each placement it binds is there wherever its body runs: the
+//! placement is of a sub the member is below, and is declared under that
+//! sub's guards ([`crate::at_cells`]). So one that reads absent was read at
+//! the wrong place, a defect of this crate, and the body panics naming it
+//! rather than leave the shape short of a placement. The rest are judged as
+//! those of a read through placed subs are ([`crate::placed_read`]): a
+//! failed one blocks the member at its ref; else the outermost undefined
+//! one, an `at auto` whose unknown is undefined among them, makes the member
+//! undefined of its class.
+//!
+//! Under a braces guard, only the argument is re-expressed, where the guard
+//! holds; the member's own default is in its own instance's frame. A
+//! geometry value handed down so (a shape, a selector, or a list, set, keyed
+//! value or option of them) is placed throughout or refused: one holding a
+//! selector is not built (`Unbuilt::SelectorOrGeometry`), and one holding
+//! any other value that is no shape is refused
+//! (`Unbuilt::NotAShapeUnderPlacement`), as it is read through one. A value
+//! that holds no geometry is no body, so it is as given, and reads no
+//! placement: `undef`, an empty list, and a length given by path to a
+//! parameter whose type is not known where the path is written. A made or an
+//! opened instance's argument has no placement on its way, so it is the
+//! argument as given.
+//!
+//! The value an instance hands on by path is re-expressed so too, into that
+//! instance's own frame ([`crate::handed_cells`]), but for one an opened
+//! instance is given or hands down: that is as carried, in the frame of the
+//! leaf it is for.
 
-use reify_core::PathName;
 use reify_eval_core::{Cx, KindId, Outcome, Produced, Ref};
 use reify_expr::transform_inverse::inverse_transform;
 use reify_ir::Value;
 
-use crate::cause::{Class, Undefined};
+use crate::adapter::roots::Roots;
+use crate::cause::Undefined;
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
-use crate::declarations::{ARGUMENT_GUARD, INSTANCE, PLACED_SUB, WRITER};
+use crate::declarations::{ARGUMENT_GUARD, INSTANCE, PLACEMENTS, WRITER};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::{self, GuardReading};
+use crate::handed_placements::HandedPlacement;
 use crate::placing;
 use crate::step_map;
 
 /// `produced`, what a geometry member's body of the kind `kind` answered,
 /// re-expressed where it is a geometry value handed down to a placed sub,
 /// as this module says.
+///
+/// # Panics
+///
+/// If a placement on the way is absent, or is no cell.
 pub(crate) async fn re_expressed(
     cx: &Cx,
     kind: KindId,
     produced: Produced<CellResult>,
 ) -> Produced<CellResult> {
-    let Some(handed) = handed_value(&produced) else {
+    let Some(handed) = geometry_value(&produced) else {
         return produced;
     };
-    let sub = match core_seam::optional::<PathName, _>(cx, &Ref::binding(PLACED_SUB)).await {
-        Ok(Some(sub)) => sub,
-        Ok(None) => return produced,
+    let at = match placements(cx).await {
+        Ok(at) if at.is_empty() => return produced,
+        Ok(at) => at,
         Err(answered) => return answered,
     };
-    match argument_taken(cx).await {
-        Ok(true) => {}
-        Ok(false) => return produced,
-        Err(answered) => return answered,
+    let read = core_seam::read_cells(cx, &at).await;
+    if let Some((failed, _)) = at
+        .iter()
+        .zip(&read)
+        .find(|(_, answered)| **answered == Answered::Failed)
+    {
+        return core_seam::blocked_by(failed.clone());
     }
-    let at = Ref::binding(WRITER).step(step_map::at(&sub));
-    let undefined = |class: Class| {
-        core_seam::value(CellResult::new(
+    let mut placed_at = Vec::new();
+    for (at, answered) in at.into_iter().zip(read) {
+        let class = match answered {
+            Answered::Value(placement, _) => {
+                placed_at.push(placement);
+                continue;
+            }
+            Answered::Absent => panic!(
+                "the placement at {at:?} is of a sub written with `at`, so it is there wherever \
+                 this member is"
+            ),
+            Answered::Undefined(why) => why.class(),
+            Answered::PresenceUndetermined(class) => class,
+            Answered::Failed => unreachable!("a failed placement blocked the member above"),
+            Answered::NotACell => panic!("a sub's placement at {at:?} is declared a cell"),
+        };
+        return core_seam::value(CellResult::new(
             Value::Undef,
-            Undefined::read(vec![(at.clone(), class)]),
+            Undefined::read(vec![(at, class)]),
             &[],
-        ))
-    };
-    let read = core_seam::read_cells(cx, std::slice::from_ref(&at))
-        .await
-        .pop()
-        .expect("one read gives one answer");
-    match read {
-        Answered::Value(placement, _) => match in_the_sub_s_frame(&placement, &handed) {
-            Ok(placed) => core_seam::changed(produced, |result| CellResult {
-                value: placed,
-                ..result
-            }),
-            Err(unbuilt) => core_seam::failed(kind, &InstanceFailure::NotBuilt(unbuilt)),
-        },
-        Answered::Absent => produced,
-        Answered::Undefined(why) => undefined(why.class()),
-        Answered::PresenceUndetermined(class) => undefined(class),
-        Answered::Failed => core_seam::blocked_by(at),
-        Answered::NotACell => panic!("a sub's placement at {at:?} is declared a cell"),
+        ));
+    }
+    let placed = placed_at
+        .iter()
+        .try_fold(handed, |value, at| in_the_sub_s_frame(at, &value));
+    match placed {
+        Ok(value) => core_seam::changed(produced, |result| CellResult { value, ..result }),
+        Err(unbuilt) => core_seam::failed(kind, &InstanceFailure::NotBuilt(unbuilt)),
     }
 }
 
-/// The value `produced` holds, where it holds one other than `undef`, so
-/// an undefined member reads no placement.
-fn handed_value(produced: &Produced<CellResult>) -> Option<Value> {
+/// The value `produced` holds, where it holds geometry, so any other
+/// member, an undefined one among them, reads no placement.
+fn geometry_value(produced: &Produced<CellResult>) -> Option<Value> {
     let (Produced::Deterministic(Outcome::Value(result))
     | Produced::NotDeterministic(Outcome::Value(result))) = produced
     else {
         return None;
     };
-    (!result.value.is_undef()).then(|| result.value.clone())
+    placing::holds_geometry(&result.value).then(|| result.value.clone())
 }
 
-/// Whether the member evaluated the argument its writer gave it: always,
-/// unless it is given one under a braces guard, whose cell its body has
-/// read already, and that guard does not hold.
-async fn argument_taken(cx: &Cx) -> Result<bool, Produced<CellResult>> {
+/// The placement cells the member's value is re-expressed by, outermost
+/// first: none where it is bound none, or evaluated its own default.
+async fn placements(cx: &Cx) -> Result<Vec<Ref>, Produced<CellResult>> {
+    let bound =
+        core_seam::optional::<Vec<HandedPlacement>, _>(cx, &Ref::binding(PLACEMENTS)).await?;
+    let Some(placements) = bound else {
+        return Ok(Vec::new());
+    };
+    let roots = Roots::of_argument(cx).await?;
+    if !argument_taken(cx, roots).await? {
+        return Ok(Vec::new());
+    }
+    Ok(placements
+        .iter()
+        .map(|placement| roots.rebased(cell_of(placement)))
+        .collect())
+}
+
+/// The placement cell `placement` names, from the instance an argument's
+/// braces are written on and its writer.
+fn cell_of(placement: &HandedPlacement) -> Ref {
+    match placement {
+        HandedPlacement::AtWriter(sub) => Ref::binding(WRITER).step(step_map::at(sub)),
+        HandedPlacement::BelowBraces { through, sub } => through
+            .iter()
+            .map(step_map::member)
+            .fold(Ref::binding(INSTANCE), Ref::step)
+            .step(step_map::at(sub)),
+    }
+}
+
+/// Whether the member evaluated the argument its writer gave it, read
+/// through `roots`: always, unless it is given one under a braces guard,
+/// whose cell its body has read already, and that guard does not hold.
+async fn argument_taken(cx: &Cx, roots: Roots) -> Result<bool, Produced<CellResult>> {
     let Some(k) = core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await? else {
         return Ok(true);
     };
-    let at = Ref::binding(INSTANCE).step(step_map::braces_guard(*k));
+    let at = roots.rebased(Ref::binding(INSTANCE).step(step_map::braces_guard(*k)));
     Ok(matches!(
         guards::reading(&at, *k, guards::read(cx, &at).await),
         GuardReading::Holds
