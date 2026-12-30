@@ -26,7 +26,7 @@ use std::sync::Arc;
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
-use crate::affect::{BelowReach, Input, InputAffects, ProblemRelation, Reach};
+use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
 use crate::cause_follow::{self, FollowerSeam, Following};
 use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
@@ -159,9 +159,9 @@ impl OwnProblem {
             .filter_map(|unknown| self.0.relation.of_unknown(unknown))
             .collect();
         let shares = |given: &InputAffects| {
-            let read_there = |below: &BelowReach| match given.input {
-                Input::Handed(_) => given.read_inside.contains(&below.steps),
-                Input::Parameter(_) | Input::Writer(_) => below.reached.enters(),
+            let read_there = |steps: &Vec<PathStep>| match given.input {
+                Input::Handed(_) => given.read_inside.contains(steps),
+                Input::Parameter(_) | Input::Writer(_) => true,
             };
             self.shares_a_term(&given.input, unknowns)
                 || reaches.iter().any(|group| {
@@ -171,11 +171,11 @@ impl OwnProblem {
                         .iter()
                         .any(|constraint| group.constraints.contains(constraint))
                         || given.reach.below.iter().any(|below| {
-                            read_there(below)
+                            read_there(&below.steps)
                                 && group
                                     .below
                                     .iter()
-                                    .any(|reached| reached.steps == below.steps && reached.reached.enters())
+                                    .any(|reached| reached.steps == below.steps)
                         })
                 })
         };
@@ -377,7 +377,7 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     let arguments = outside.arguments.iter().cloned().map(Input::Parameter);
-    let writer = outside.writer.iter().cloned().map(reify_eval_source::WriterRead::own).map(Input::Writer);
+    let writer = outside.writer.iter().cloned().map(Input::Writer);
     read_given(cx, problem, arguments.chain(writer).collect()).await
 }
 
@@ -418,7 +418,7 @@ impl GivenRead {
                         .collect(),
                 ),
             ),
-            Input::Writer(read) => (writer_ref(read), None),
+            Input::Writer(name) => (Ref::binding(WRITER).step(step_map::member(name)), None),
         };
         Self { input, at, below }
     }
@@ -615,14 +615,6 @@ impl FollowerSeam for Plain<'_> {
         let at: Vec<Ref> = at.iter().map(below_instance).collect();
         core_seam::read_each::<T>(self.0, &at).await
     }
-}
-
-/// The ref of what braces read of the solve's writer.
-pub(crate) fn writer_ref(read: &reify_eval_source::WriterRead) -> Ref {
-    step_map::core_steps(&read.steps())
-        .unwrap_or_else(|step| panic!("a member of the writer or below it: {step:?}"))
-        .into_iter()
-        .fold(Ref::binding(WRITER), Ref::step)
 }
 
 /// The ref of the node at `steps` below the solve's instance.
@@ -863,7 +855,7 @@ mod tests {
         assert_eq!(own.inputs_given_to(&x), Vec::<Input>::new());
         assert_eq!(
             own.inputs_given_to(&y),
-            [Input::Parameter(name("note")), Input::Writer(reify_eval_source::WriterRead::own(name("s")))]
+            [Input::Parameter(name("note")), Input::Writer(name("s"))]
         );
     }
 
@@ -888,7 +880,7 @@ mod tests {
             let group = [unknown_named(&own, member)];
             assert!(
                 own.inputs_given_to(&group)
-                    .contains(&Input::Writer(reify_eval_source::WriterRead::own(name("f")))),
+                    .contains(&Input::Writer(name("f"))),
                 "{member}'s group is given `f`"
             );
         }

@@ -135,7 +135,7 @@ pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
     ArgumentReads, BelowReach, BelowTies, ClaimHops, EmptyHandedPath, GapPlace, GuardAffects,
-    HandedPath, WriterRead, HopGuard, HopGuards, InputsReached, ObjectiveAffects, PlaceAffects, Reach, Reached,
+    HandedPath, HopGuard, HopGuards, InputsReached, ObjectiveAffects, PlaceAffects, Reach, Reached,
     Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};

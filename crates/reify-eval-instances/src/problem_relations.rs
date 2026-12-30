@@ -112,13 +112,7 @@ pub(crate) fn relation_of(
         .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
         .map(|objective| names.objective(objective))
         .collect();
-    let braces_terms: Vec<Affectors> = own
-        .braces_terms
-        .iter()
-        .map(|sources| names.affectors(sources))
-        .collect();
     let groups = groups::of(&groups::Listed {
-        braces_terms: &braces_terms,
         problem,
         sources: &names.unknowns,
         unknowns: &unknowns,
@@ -147,7 +141,11 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
-        braces_terms,
+        braces_terms: own
+            .braces_terms
+            .iter()
+            .map(|sources| names.affectors(sources))
+            .collect(),
         groups,
         arguments,
         places,
@@ -421,8 +419,7 @@ impl Names {
 fn below_inputs(reached: &InputsReached) -> Vec<Input> {
     let parameters = reached.inputs.iter().cloned().map(Input::Parameter);
     let handed = reached.handed.iter().cloned().map(Input::Handed);
-    let writer = reached.writer.iter().cloned().map(Input::Writer);
-    parameters.chain(handed).chain(writer).collect()
+    parameters.chain(handed).collect()
 }
 
 /// The core steps of an instance below that the second output names by

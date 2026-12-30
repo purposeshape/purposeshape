@@ -31,7 +31,7 @@ use reify_eval_source::{
 };
 
 use crate::affect::{
-    Affectors, BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
+    BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
@@ -46,7 +46,6 @@ pub(super) struct Listed<'a> {
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
-    pub(super) braces_terms: &'a [Affectors],
     /// The definition's member table.
     pub(super) table: &'a MemberTable,
     pub(super) own: &'a TableAffects,
@@ -67,10 +66,8 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .objectives
         .iter()
         .flat_map(|objective| &objective.terms)
-        .map(|term| &term.affected_by)
-        .chain(listed.braces_terms)
-        .map(|affected_by| {
-            affected_by
+        .map(|term| {
+            term.affected_by
                 .unknowns
                 .iter()
                 .filter_map(|unknown| position(listed.sources, unknown))
@@ -270,7 +267,13 @@ pub(super) fn recorded_sources(
             if let Some(k) = step_map::guard_index(step) {
                 own.guard(k).map(<[Source]>::to_vec)
             } else if let Some(k) = step_map::braces_guard_index(step) {
-                braced.and_then(|braced| braced.guard(k)).map(<[Source]>::to_vec)
+                braced.and_then(|braced| braced.guard(k)).map(|sources| {
+                    sources
+                        .iter()
+                        .filter(|source| matches!(source, Source::Member(_)))
+                        .cloned()
+                        .collect()
+                })
             } else {
                 None
             }
@@ -299,7 +302,7 @@ pub(super) fn recorded_sources(
                     sources
                         .into_iter()
                         .filter_map(|source| match source {
-                            Source::Writer(read) => read.own_member().cloned().map(Source::Member),
+                            Source::Writer(name) => Some(Source::Member(name)),
                             Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
                         })
                         .collect()

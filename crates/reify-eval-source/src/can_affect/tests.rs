@@ -254,7 +254,7 @@ fn a_braces_constraint_is_reached_from_the_writer_name_it_reads() {
     ));
     let braces = braces_affects(&output, "Top", "a");
     assert_eq!(
-        reach(braces, &Source::Writer(crate::table_affects::WriterRead::own(name("s")))).constraints,
+        reach(braces, &Source::Writer(name("s"))).constraints,
         vec![0]
     );
     assert_eq!(reach(braces, &member("len")).constraints, vec![0]);
@@ -581,7 +581,7 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     let braces = braces_affects(&output, "Asm", "b");
     assert_eq!(
         braces.guard(argument.index),
-        Some(&[Source::Writer(crate::table_affects::WriterRead::own(name("enabled")))][..]),
+        Some(&[Source::Writer(name("enabled"))][..]),
         "{braces:#?}"
     );
 }
@@ -643,7 +643,7 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         affects,
         &WrittenValue::Writer {
             steps: vec![step("d")],
-            name: crate::table_affects::WriterRead::own(name("w")),
+            name: name("w"),
         },
     )
     .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
