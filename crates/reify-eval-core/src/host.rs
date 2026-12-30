@@ -75,10 +75,12 @@ impl Core {
     /// first, whichever request demands it and whatever else waits on it;
     /// at one priority, work starts in the order it became ready. That is
     /// all a priority promises: it changes no answer, except through a
-    /// result that is not deterministic (contract 11, G0); it starts no
-    /// work that would not be started without it, and stops none that runs
-    /// already, so a section handed to its resource is served there in its
-    /// turn.
+    /// result that is not deterministic (contract 11, G0), and it stops no
+    /// work that runs already, so a section handed to its resource is
+    /// served there in its turn. It starts no work that would not be started
+    /// without it, unless a request is ended, by the host or by a budget, or
+    /// its demand is replaced, with work left to do: the priorities then
+    /// decide which of that work had started.
     /// The work that confirms what an edited snapshot inherited (below) runs
     /// at the highest priority at which a live request still waits for an
     /// inherited answer there. Two things a priority does not do there
