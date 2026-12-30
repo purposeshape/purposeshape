@@ -39,8 +39,9 @@ reify-core.workspace = true
 # (`baseline::owner_cites`), read by PTODO's cite-ledger arm for that file's
 # lane (c) (src/ptodo/cite_ledger.rs). OCCT-free.
 reify-spec-conformance.workspace = true
-# toml: reads the old-core hold list (src/old_core_hold.rs); already a
-# workspace dependency, so it adds no new crate.
+# toml: reads the old-core hold list (src/old_core_hold.rs) and the ratchets'
+# scope predicates (src/scope_predicates.rs); already a workspace dependency,
+# so it adds no new crate.
 toml.workspace = true
 
 [[bin]]

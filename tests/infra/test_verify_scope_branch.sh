@@ -343,82 +343,10 @@ echo "=== Branch-scope PDIAG ratchet selector (task #7691 B-PDIAG-* scenarios) =
 _PDIAG_LEAF='tests/infra/test_reify_audit_pdiag\.sh'
 
 # ---------------------------------------------------------------------------
-# Scenario PDIAG-DRIFT: verify.sh's pdiag_swept_path is a DERIVED COPY of
-# crates/reify-audit/src/pdiag.rs::is_swept_path. Rather than trusting a
-# "keep in sync" comment, replay the Rust predicate's OWN unit-test corpus —
-# every path its tests assert on, with the polarity they assert — through the
-# selector: a path the Rust calls swept must emit the PDIAG leaf, and a path
-# it refuses must not. Bidirectional, unlike test_verify_scope.sh's PT-DRIFT:
-# a bash copy that is
-# too wide AND one that is too narrow both go RED. The corpus is re-derived
-# from source on every run (same derive-from-source idiom as PT-DRIFT), so a
-# new Rust test case joins it with no edit here.
-#
-# The corpus is only as complete as the Rust tests, so SCOPE_EXCLUDE_PREFIXES
-# is re-derived separately: every prefix, even one added without a test case,
-# must suppress the leaf for a `<prefix>src/...` path that the structural
-# rules alone would sweep.
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- Scenario PDIAG-DRIFT: is_swept_path's own unit-test corpus, both polarities, through the branch-scope selector ---"
-_PDIAG_RS="$REPO_ROOT/crates/reify-audit/src/pdiag.rs"
-# Emits "<1|0> <path>": 1 for a path the Rust asserts IS swept, 0 for one it
-# asserts is NOT. A `for path in [ ... ]` array is buffered and flushed with
-# the polarity of the assert that follows it; a single-literal assert is
-# emitted directly. The buffer resets at every `fn`, so an array feeding some
-# other assertion never leaks in.
-_PDIAG_CORPUS="$(awk '
-    /^[[:space:]]*fn [a-z0-9_]+\(\)/      { n = 0 }
-    /for path in \[/                      { inarr = 1; next }
-    inarr && /^[[:space:]]*\] \{/         { inarr = 0; next }
-    inarr { if (match($0, /"[^"]*"/)) buf[n++] = substr($0, RSTART + 1, RLENGTH - 2); next }
-    /assert!\(is_swept_path\(path\)/      { for (i = 0; i < n; i++) print "1 " buf[i]; n = 0; next }
-    /assert!\(!is_swept_path\(path\)/     { for (i = 0; i < n; i++) print "0 " buf[i]; n = 0; next }
-    /assert!\(!?is_swept_path\("/ {
-        pol = ($0 ~ /assert!\(!is_swept_path/) ? 0 : 1
-        if (match($0, /"[^"]*"/)) print pol " " substr($0, RSTART + 1, RLENGTH - 2)
-    }
-' "$_PDIAG_RS")"
-assert "PDIAG-DRIFT: derived corpus has at least one SWEPT path (the positive half is not vacuous)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "^1 "' _ "$_PDIAG_CORPUS"
-assert "PDIAG-DRIFT: derived corpus has at least one NOT-swept path (the negative half is not vacuous)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "^0 "' _ "$_PDIAG_CORPUS"
-# Completeness of the scrape itself: every is_swept_path( call in pdiag.rs's
-# test module must be an assert form the awk above reads. A test reshaped into
-# a form it does not recognise (a multi-line assert!, a (path, want) table)
-# would otherwise drop out of the corpus while both floors above stay green.
-_PDIAG_TEST_CALLS="$(awk '/^mod tests \{/ { t = 1 } t && /is_swept_path\(/ && !/^[[:space:]]*\/\// { c++ } END { print c + 0 }' "$_PDIAG_RS")"
-_PDIAG_READ_CALLS="$(awk '/^mod tests \{/ { t = 1 } t && /assert!\(!?is_swept_path\(/ { c++ } END { print c + 0 }' "$_PDIAG_RS")"
-assert "PDIAG-DRIFT: every is_swept_path call in pdiag.rs's tests is a form the scraper reads ($_PDIAG_READ_CALLS of $_PDIAG_TEST_CALLS)" \
-    [ "$_PDIAG_TEST_CALLS" -eq "$_PDIAG_READ_CALLS" ]
-while read -r _pd_pol _pd_path; do
-    [ -n "$_pd_path" ] || continue
-    plan_for_branch "$FIX_B" "$_pd_path"
-    if [ "$_pd_pol" = "1" ]; then
-        assert "PDIAG-DRIFT: $_pd_path (is_swept_path: true) -> PDIAG leaf emitted" \
-            plan_has "$_PDIAG_LEAF"
-    else
-        assert "PDIAG-DRIFT: $_pd_path (is_swept_path: false) -> NO PDIAG leaf" \
-            plan_lacks "$_PDIAG_LEAF"
-    fi
-done <<< "$_PDIAG_CORPUS"
-
-_PDIAG_PREFIXES="$(sed -n '/^const SCOPE_EXCLUDE_PREFIXES/,/^\];/p' "$_PDIAG_RS" \
-    | sed -n 's/^[[:space:]]*"\([^"]*\)",.*/\1/p')"
-assert "PDIAG-DRIFT: derived SCOPE_EXCLUDE_PREFIXES set is NON-EMPTY (guard is not vacuous)" \
-    test -n "$_PDIAG_PREFIXES"
-while IFS= read -r _pd_prefix; do
-    [ -n "$_pd_prefix" ] || continue
-    plan_for_branch "$FIX_B" "${_pd_prefix}src/pdiag_drift_probe.rs"
-    assert "PDIAG-DRIFT: ${_pd_prefix}src/pdiag_drift_probe.rs (SCOPE_EXCLUDE_PREFIXES) -> NO PDIAG leaf" \
-        plan_lacks "$_PDIAG_LEAF"
-done <<< "$_PDIAG_PREFIXES"
-
-# ---------------------------------------------------------------------------
-# Scenario B-PDIAG-*: the diff-status and non-.rs boundaries the corpus above
-# does not reach. Every plan_for_branch capture there is an ADD, so the MODIFY,
-# RENAME and DELETE vectors are pinned here on FIX_MOD, whose merge-base
-# already carries crates/reify-eval/src/lib.rs.
+# Scenario B-PDIAG-*: the diff-status, scope and role boundaries. Which paths
+# feed the ratchet is tests/infra/test_verify_audit_scope.py's subject. The
+# MODIFY, RENAME and DELETE vectors run on FIX_MOD, whose merge-base already
+# carries crates/reify-eval/src/lib.rs.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Scenario B-PDIAG-mod: MODIFY of a swept file (crates/reify-eval/src/lib.rs) -> PDIAG leaf emitted ---"
@@ -513,88 +441,10 @@ echo "=== Branch-scope PDOCCOVER ratchet selector (task #7987 B-PDOCCOVER-* scen
 _PDOCCOVER_LEAF='tests/infra/test_reify_audit_pdoccover\.sh'
 
 # ---------------------------------------------------------------------------
-# Scenario PDOCCOVER-DRIFT: verify.sh's pdoccover_input_path is a DERIVED COPY
-# of the four things the PDOCCOVER scanner reads: REGISTRY_CENSUS_PATH, is_chunk_path
-# (CHUNKS_PREFIX plus its .md suffix), in_oracle_scope's starts_with/ends_with
-# pairs, and BASELINE_PATH. Each is a literal in the Rust, so — unlike
-# PDIAG-DRIFT, which must replay is_swept_path's unit-test corpus because its
-# segment rules cannot be scraped — the DEFINITIONS themselves are re-derived
-# on every run and each derived root is probed through the selector. A literal
-# that changes in the Rust moves the probes with no edit here.
-#
-# A root (the chunk corpus, each oracle pair) gets a NESTED positive, pinning
-# that the bash glob crosses `/` the way starts_with does, and a wrong-suffix
-# `.orig` negative that reds a copy which dropped the suffix. REGISTRY_CENSUS_PATH
-# and BASELINE_PATH are exact paths: the positive pins that the selector accepts
-# the path, the `.orig` negative that it is not a prefix. REGISTRY_CENSUS_PATH has
-# no arm of its own in pdoccover_input_path (builtin_families.rs is an
-# in_oracle_scope path), so its positive is what reds if the census file ever
-# leaves the oracle roots.
-#
-# The derivations never fail on a miss (this suite runs under set -e +
-# pipefail, where a grep that finds nothing would abort the whole file): a
-# scrape that finds nothing reds the non-vacuity asserts instead.
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- Scenario PDOCCOVER-DRIFT: every PDOCCOVER input re-derived from the Rust source, probed through the branch-scope selector ---"
-_PDOC_RS="$REPO_ROOT/crates/reify-audit/src/pdoccover.rs"
-_PDOC_BL_RS="$REPO_ROOT/crates/reify-audit/src/pdoccover_baseline.rs"
-_PDOC_CENSUS="$(sed -n 's/^pub const REGISTRY_CENSUS_PATH: &str = "\([^"]*\)";$/\1/p' "$_PDOC_RS")"
-_PDOC_CHUNKS_PREFIX="$(sed -n 's/^pub const CHUNKS_PREFIX: &str = "\([^"]*\)";$/\1/p' "$_PDOC_RS")"
-_PDOC_BASELINE="$(sed -n 's/^pub const BASELINE_PATH: &str = "\([^"]*\)";$/\1/p' "$_PDOC_BL_RS")"
-# Requiring the literal CHUNKS_PREFIX ties the suffix to the prefix derived above.
-_PDOC_CHUNK_SUFFIX="$(sed -n '/^fn is_chunk_path(/,/^}/p' "$_PDOC_RS" \
-    | sed -n 's/.*starts_with(CHUNKS_PREFIX) && path\.ends_with("\([^"]*\)").*/\1/p')"
-_PDOC_ORACLE_BODY="$(sed -n '/^fn in_oracle_scope(/,/^}/p' "$_PDOC_RS")"
-# One "<prefix> <suffix>" line per starts_with/ends_with pair.
-_PDOC_ORACLE_PAIRS="$(printf '%s\n' "$_PDOC_ORACLE_BODY" \
-    | sed -n 's/.*starts_with("\([^"]*\)") && path\.ends_with("\([^"]*\)").*/\1 \2/p')"
-_PDOC_ORACLE_STARTS="$(printf '%s\n' "$_PDOC_ORACLE_BODY" | awk '{ n += gsub(/starts_with\(/, "&") } END { print n + 0 }')"
-_PDOC_ORACLE_READ="$(printf '%s\n' "$_PDOC_ORACLE_PAIRS" | awk 'NF { n++ } END { print n + 0 }')"
-assert "PDOCCOVER-DRIFT: derived REGISTRY_CENSUS_PATH is NON-EMPTY (the census probes are not vacuous)" \
-    test -n "$_PDOC_CENSUS"
-assert "PDOCCOVER-DRIFT: derived CHUNKS_PREFIX is NON-EMPTY (the chunk probes are not vacuous)" \
-    test -n "$_PDOC_CHUNKS_PREFIX"
-assert "PDOCCOVER-DRIFT: derived is_chunk_path suffix is NON-EMPTY (the chunk probes are not vacuous)" \
-    test -n "$_PDOC_CHUNK_SUFFIX"
-assert "PDOCCOVER-DRIFT: derived BASELINE_PATH is NON-EMPTY (the ledger probes are not vacuous)" \
-    test -n "$_PDOC_BASELINE"
-assert "PDOCCOVER-DRIFT: derived in_oracle_scope pair list is NON-EMPTY (the oracle probes are not vacuous)" \
-    test -n "$_PDOC_ORACLE_PAIRS"
-# Completeness of the scrape itself: every starts_with( in in_oracle_scope's
-# body must be a pair the sed above reads. A pair reformatted across lines would
-# otherwise drop a root from the probe set while every floor above stays green.
-assert "PDOCCOVER-DRIFT: every starts_with( in in_oracle_scope is a pair the scraper reads ($_PDOC_ORACLE_READ of $_PDOC_ORACLE_STARTS)" \
-    [ "$_PDOC_ORACLE_STARTS" -eq "$_PDOC_ORACLE_READ" ]
-
-# Roots: "<Rust symbol> <prefix> <suffix>", the chunk corpus then each oracle pair.
-_PDOC_ROOTS="$(printf 'is_chunk_path %s %s\n' "$_PDOC_CHUNKS_PREFIX" "$_PDOC_CHUNK_SUFFIX"
-    printf '%s\n' "$_PDOC_ORACLE_PAIRS" | sed 's/^/in_oracle_scope /')"
-while read -r _pdoc_symbol _pdoc_prefix _pdoc_suffix; do
-    [ -n "$_pdoc_prefix" ] || continue
-    plan_for_branch "$FIX_B" "${_pdoc_prefix}pdoccover_drift/probe${_pdoc_suffix}"
-    assert "PDOCCOVER-DRIFT: ${_pdoc_prefix}pdoccover_drift/probe${_pdoc_suffix} (nested under an $_pdoc_symbol root) -> PDOCCOVER leaf emitted" \
-        plan_has "$_PDOCCOVER_LEAF"
-    plan_for_branch "$FIX_B" "${_pdoc_prefix}pdoccover_drift_probe${_pdoc_suffix}.orig"
-    assert "PDOCCOVER-DRIFT: ${_pdoc_prefix}pdoccover_drift_probe${_pdoc_suffix}.orig (wrong suffix under an $_pdoc_symbol root) -> NO PDOCCOVER leaf" \
-        plan_lacks "$_PDOCCOVER_LEAF"
-done <<< "$_PDOC_ROOTS"
-
-while read -r _pdoc_symbol _pdoc_exact; do
-    [ -n "$_pdoc_exact" ] || continue
-    plan_for_branch "$FIX_B" "$_pdoc_exact"
-    assert "PDOCCOVER-DRIFT: $_pdoc_exact ($_pdoc_symbol, an exact path) -> PDOCCOVER leaf emitted" \
-        plan_has "$_PDOCCOVER_LEAF"
-    plan_for_branch "$FIX_B" "${_pdoc_exact}.orig"
-    assert "PDOCCOVER-DRIFT: ${_pdoc_exact}.orig -> NO PDOCCOVER leaf ($_pdoc_symbol is an exact path, not a prefix)" \
-        plan_lacks "$_PDOCCOVER_LEAF"
-done <<< "REGISTRY_CENSUS_PATH $_PDOC_CENSUS"$'\n'"BASELINE_PATH $_PDOC_BASELINE"
-
-# ---------------------------------------------------------------------------
-# Scenario B-PDOCCOVER-*: the diff-status and scope boundaries the DRIFT probes
-# do not reach. Every plan_for_branch capture there is an ADD, so the MODIFY,
-# DELETE and RENAME vectors are pinned here on FIX_MOD, whose merge-base
-# already carries a seeded chunk, oracle file and baseline.
+# Scenario B-PDOCCOVER-*: the diff-status, scope and role boundaries. Which
+# paths feed the ratchet is tests/infra/test_verify_audit_scope.py's subject.
+# The MODIFY, DELETE and RENAME vectors run on FIX_MOD, whose merge-base already
+# carries a seeded chunk, oracle file and baseline.
 #
 # The DELETE and RENAME scenarios are where PDOCCOVER's selector DIVERGES from
 # PDIAG's (B-PDIAG-del asserts the leaf is ABSENT, because a PDIAG delete can
@@ -677,14 +527,11 @@ assert "B-PDOCCOVER-all: selective PDOCCOVER leaf ABSENT under --scope all" \
 
 # ===========================================================================
 # B-PDROP-* scenarios (task 13055): the branch-scope PDROP ratchet selector,
-# scripts/reify_verify/selection.py::_pdrop_input_path — PDOCCOVER's shape (every
-# diff status, rename detection off), on the same two fixtures (FIX_B for adds,
-# FIX_MOD for the diff-status vectors). The selector's copies of the Rust
-# predicates (stdlib_census.rs, declaration_scope.rs, source_shape.rs,
-# pdrop_baseline.rs) are probed against the Rust source by
-# tests/infra/test_verify_selector_copies.py; there is no bash PDROP-DRIFT twin.
-# This block pins what those probes cannot reach: the M/D/R statuses, PDROP's
-# own scanner sources, and the scope and role boundaries.
+# PDOCCOVER's shape (every diff status, rename detection off), on the same two
+# fixtures (FIX_B for adds, FIX_MOD for the diff-status vectors). Which paths
+# feed the ratchet is tests/infra/test_verify_audit_scope.py's subject. This
+# block pins what that member does not: the M/D/R statuses, PDROP's own scanner
+# sources, and the scope and role boundaries.
 # ===========================================================================
 echo ""
 echo "=== Branch-scope PDROP ratchet selector (task 13055 B-PDROP-* scenarios) ==="

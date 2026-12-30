@@ -120,12 +120,12 @@
 //!
 //! ## Scope
 //!
-//! `crates/<name>/src/**.rs` and `gui/src-tauri/src/**.rs`, minus
-//! `SCOPE_EXCLUDE_PREFIXES`, minus any test path per
-//! [`crate::source_shape::is_test_path`] (a `tests/` segment, `tests.rs`,
-//! `*_tests.rs`, …), minus `#[cfg(test)]` module bodies. INV-SF-6 governs
-//! *emitted* diagnostics; test scaffolding that fabricates a `Diagnostic` to
-//! assert on is out of scope by construction, not by exemption.
+//! `crates/<name>/src/**.rs` and `gui/src-tauri/src/**.rs`, minus the
+//! `exclude_prefixes` of `[pdiag.swept]` in `scope-predicates.toml`, minus any
+//! test path per [`crate::source_shape::is_test_path`] (a `tests/` segment,
+//! `tests.rs`, `*_tests.rs`, …), minus `#[cfg(test)]` module bodies. INV-SF-6
+//! governs *emitted* diagnostics; test scaffolding that fabricates a
+//! `Diagnostic` to assert on is out of scope by construction, not by exemption.
 //!
 //! ## Escape hatch
 //!
@@ -181,6 +181,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::comment_lex::{self, BlockDepth};
 use crate::kind::{Kind, PdiagKind};
+use crate::scope_predicates::predicates;
 use crate::source_shape::{BraceMode, CodeView, CommentSyntax, TEST_OR_ANY_TEST, test_line_mask};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 
@@ -706,67 +707,16 @@ fn escape_in_window(
     false
 }
 
-/// Path prefixes exempt from the sweep, mirroring `ptodo.rs`'s
-/// `ALLOWLIST_PREFIXES`, which closes the identical hazard
-/// for the TODO detector.
-const SCOPE_EXCLUDE_PREFIXES: &[&str] = &[
-    // SELF-MATCH. The detector's own crate carries anchor tokens as DATA: this
-    // module's header quotes `Diagnostic::error(` repeatedly, `pdssentinel.rs`
-    // alone carries 10 more in its doc comments, and the `tests/fixtures/`
-    // trees exist to be scanned. Sweeping it would ratchet the tool against
-    // its own documentation — every clarifying comment a future maintainer
-    // adds would turn the merge gate RED.
-    "crates/reify-audit/",
-    // Pure test scaffolding: 28 constructor sites that exist to fabricate a
-    // `Diagnostic` for an assertion. INV-SF-6 governs EMITTED diagnostics, and
-    // this crate emits none — it is out of scope by construction, not by
-    // exemption.
-    "crates/reify-test-support/",
-];
-
 /// `true` when `path` — repo-root-relative, the form [`crate::GitOps::ls_files`]
 /// returns — is production Rust the codes-mandatory ratchet sweeps.
 ///
-/// Four independent gates, all plain `str` work (no `walkdir`, no `glob` — see
-/// the module header on why this crate stays dependency-free):
-///
-/// 1. `.rs` extension, anchored at the end of the path.
-/// 2. Under `crates/<name>/src/` or `gui/src-tauri/src/` — the two trees that
-///    emit diagnostics at runtime. A `src/` segment ALONE is not enough
-///    (`tree-sitter-reify/src/parser.c`), and `build.rs` is excluded because a
-///    build script emits nothing a user ever sees.
-/// 3. Not under a [`SCOPE_EXCLUDE_PREFIXES`] entry.
-/// 4. Not a test locus per [`crate::source_shape::is_test_path`], the crate's
-///    one test-path rule. Its stem rule is load-bearing here rather than
-///    belt-and-braces — `crates/reify-eval/src/engine_build/tests.rs` carries
-///    its `#[cfg(test)]` on the `mod tests;` declaration in the PARENT file,
-///    so `scan_file`'s block skip can never see the attribute from inside the
-///    file it governs.
+/// The scope is `[pdiag.swept]` in `scope-predicates.toml`.
 ///
 /// The manifest grammar leans on it: [`parse_baseline`] rejects a row this
 /// predicate refuses (no live scan could ever clear it), and the census
 /// sweeps exactly the paths it admits.
 fn is_swept_path(path: &str) -> bool {
-    if !path.ends_with(".rs") {
-        return false;
-    }
-    if SCOPE_EXCLUDE_PREFIXES.iter().any(|p| path.starts_with(p)) {
-        return false;
-    }
-
-    let mut segments = path.split('/');
-    let in_gui = path.starts_with("gui/src-tauri/src/");
-    // `crates/<name>/src/…`: exactly the third segment must be `src`, so
-    // `crates/reify-eval/build.rs` and `crates/reify-eval/tests/…` are out.
-    let in_crate_src = segments.next() == Some("crates")
-        && segments.next().is_some()
-        && segments.next() == Some("src")
-        && segments.next().is_some();
-    if !in_gui && !in_crate_src {
-        return false;
-    }
-
-    !crate::source_shape::is_test_path(path)
+    predicates().pdiag_swept.contains(path)
 }
 
 /// The remediation doc every High finding cites.
@@ -2381,6 +2331,11 @@ mod tests {
         ] {
             assert!(!is_swept_path(path), "{path} must not be swept");
         }
+    }
+
+    #[test]
+    fn the_scope_file_names_this_baseline() {
+        assert_eq!(crate::scope_predicates::declared("pdiag.baseline"), BASELINE_PATH.into());
     }
 
     // -- baseline manifest parsing ------------------------------------------

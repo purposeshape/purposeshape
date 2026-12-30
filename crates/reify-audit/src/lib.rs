@@ -88,6 +88,8 @@ pub(crate) mod ptodo_promise;
 pub(crate) mod cite_grammar;
 /// Crate-internal: the old-core hold list's format, invariants and matching rule.
 pub(crate) mod old_core_hold;
+/// Crate-internal: the paths each ratchet reads, from the one file selection reads too.
+pub(crate) mod scope_predicates;
 /// Not a detector: public only so the live-serve test harnesses decode MCP
 /// response bodies with the same function both clients use.
 pub mod mcp_wire;

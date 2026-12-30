@@ -15,8 +15,8 @@ one plan, so agreement alone pins no selector: each scenario also states the
 narrowing or the leaves it must produce. The consolidatable crate set, which
 selects the harness-layout member, is probed through the lib function the
 planner calls, harness_layout_consolidatable_crates. The lock-charter leaf is
-probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. The reify-audit
-predicate copies are tests/infra/test_verify_selector_copies.py's.
+probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. Which paths feed
+the reify-audit ratchets is tests/infra/test_verify_audit_scope.py's subject.
 
 The shared clone, the hermetic env and the side-by-side runner live in
 tests/infra/scope_record_harness.py. The clone replays `cargo metadata`

@@ -1433,25 +1433,12 @@ tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_policy.sh
 # S18 β (#9097; PRD verify-structured-plan-and-role-table D14): the --print-scope record's members.
 tests/infra/test_verify_scope_record.py    tests/infra/test_verify_scope_record.sh
 tests/infra/test_verify_narrowing_selection.py    tests/infra/test_verify_narrowing_selection.sh
-tests/infra/test_verify_selector_copies.py    tests/infra/test_verify_selector_copies.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_scope_record.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_narrowing_selection.sh
-tests/infra/scope_record_harness.py    tests/infra/test_verify_selector_copies.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_scope_record.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_narrowing_selection.sh
-tests/infra/tree_under_test.py    tests/infra/test_verify_selector_copies.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_scope_record.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_narrowing_selection.sh
-tests/infra/verify_ledger_env.py    tests/infra/test_verify_selector_copies.sh
-tests/infra/reify_audit_inputs.py    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/ptodo.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/pdiag.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/pdoccover.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/pdoccover_baseline.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/stdlib_census.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/declaration_scope.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/source_shape.rs    tests/infra/test_verify_selector_copies.sh
-crates/reify-audit/src/pdrop_baseline.rs    tests/infra/test_verify_selector_copies.sh
 scripts/reify_verify/bashcall.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/bashcall.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/gitcall.py    tests/infra/test_verify_*.sh
@@ -1478,7 +1465,6 @@ tests/infra/test_cargo_metadata_replay.py    tests/infra/test_cargo_metadata_rep
 tests/infra/cargo_metadata_replay.py    tests/infra/test_cargo_metadata_replay.sh
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_scope_record.sh
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrowing_selection.sh
-tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_selector_copies.sh
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_model.sh
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_print_gates.sh
@@ -1796,3 +1782,20 @@ tests/infra/test_verify_build_inputs.py    tests/infra/test_verify_build_inputs.
 tests/infra/test_verify_pass_facts.py    tests/infra/test_verify_pass_facts.sh
 scripts/cargo_depinfo.py    tests/infra/test_test_programs_build.sh
 scripts/harness_layout.py    tests/infra/test_test_programs_build.sh
+# Task 9314: the member that holds selection to reify-audit's scope file. Its own .py and the harness it
+# drives select its wrapper (scope_record_harness.py imports the other three).
+tests/infra/test_verify_audit_scope.py    tests/infra/test_verify_audit_scope.sh
+tests/infra/scope_record_harness.py       tests/infra/test_verify_audit_scope.sh
+tests/infra/tree_under_test.py            tests/infra/test_verify_audit_scope.sh
+tests/infra/verify_ledger_env.py          tests/infra/test_verify_audit_scope.sh
+tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_audit_scope.sh
+# Task 9314: auditscope.py is a package module, so it takes the glob rows as every one above. The scope file
+# it reads decides what each of the five ratchets sweeps, so an edit there runs them all.
+scripts/reify_verify/auditscope.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/auditscope.py    tests/infra/test_verify_policy.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_verify_audit_scope.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_ptodo.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdiag.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdoccover.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdrop.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pvac.sh

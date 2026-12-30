@@ -137,6 +137,14 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_file_names_this_baseline() {
+        assert_eq!(
+            crate::scope_predicates::declared("pdrop.baseline"),
+            BASELINE_PATH.into()
+        );
+    }
+
+    #[test]
     fn parse_baseline_reads_one_trampoline_per_non_comment_non_blank_line() {
         let parsed = parse_baseline(
             "# header\n\nsolver::buckling\n   \n  # indented comment\n  modal::free_vibration\t\n",

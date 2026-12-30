@@ -20,18 +20,8 @@ one place a further Rust-comment reader is added.
 The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
 A test unit a branch grows in one of those crates, or a change to one's
 Cargo.toml, selects the harness-layout member.
-The ptodo, pdiag, pdoccover and pdrop predicates are copies of reify-audit's
-(crates/reify-audit/src/ptodo.rs::is_swept_ext, pdiag.rs::is_swept_path and
-SCOPE_EXCLUDE_PREFIXES, pdoccover.rs::is_chunk_path and in_oracle_scope,
-pdoccover_baseline.rs::BASELINE_PATH, stdlib_census.rs::read_census and
-STDLIB_PREFIX, declaration_scope.rs::in_scope and SELF_CRATE,
-source_shape.rs::is_test_path, pdrop_baseline.rs::BASELINE_PATH). They are
-probed against that Rust source with corpora derived from it: through the
-gate by test_verify_scope.sh's PT-DRIFT and test_verify_scope_branch.sh's
-PDIAG-DRIFT and PDOCCOVER-DRIFT, and
-directly by tests/infra/test_verify_selector_copies.py through
-tests/infra/reify_audit_inputs.py (PRD §2.3, §8); pdrop's copies have no bash
-DRIFT twin, only that direct probe.
+What feeds the ptodo, pdiag, pdoccover and pdrop ratchets is read from the file
+reify-audit embeds, crates/reify-audit/scope-predicates.toml, through auditscope.
 
 The lock-charter selector asks scripts/lock-charter-guard.sh itself, so its
 allowlist keeps its one home (docs/notes/verify-pipeline-design.md, "The
@@ -45,7 +35,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from types import MappingProxyType
 
-from reify_verify import bashcall, gitcall
+from reify_verify import auditscope, bashcall, gitcall
 from reify_verify.bashcall import BashCall, DataFile, DataFileUnreadable, ScriptCall
 from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import WARNING
@@ -93,23 +83,8 @@ RUST_COMMENT_STATIC_CHECKS = (
 LOCK_CHARTER_LEAF = "tests/infra/test_lock_charter_guard.sh"
 ADDED_PATH_DIFF_ARGS = ("--name-only", "--no-renames", "--diff-filter=A", "-z")
 
-PTODO_SWEPT_EXTENSIONS = (".rs", ".ri", ".sh", ".py", ".ts", ".tsx", ".js")
-PDIAG_BASELINE = "crates/reify-audit/pdiag-baseline.txt"
-PDIAG_EXCLUDED_PREFIXES = ("crates/reify-audit/", "crates/reify-test-support/")
-PDIAG_SOURCE = re.compile(r"crates/[^/]*/src/")
-PDIAG_GUI_SOURCE_PREFIX = "gui/src-tauri/src/"
-PDOCCOVER_INPUTS = (
-    "crates/reify-mcp/src/tools/chunks/*.md",
-    "crates/reify-compiler/src/*.rs",
-    "crates/reify-compiler/stdlib/*.ri",
-    "crates/reify-stdlib/src/*.rs",
-    "crates/reify-builtins/src/*.rs",
-    "crates/reify-audit/pdoccover-baseline.txt",
-)
-PDROP_BASELINE = "crates/reify-audit/pdrop-baseline.txt"
-STDLIB_CENSUS_PREFIX = "crates/reify-compiler/stdlib/"
-STDLIB_CENSUS_SUFFIX = ".ri"
-DECLARATION_SCOPE_SELF_CRATE = "reify-audit"
+# Selection's own policy, not reify-audit's scope: an edit of PDROP's scanner runs PDROP
+# (docs/notes/verify-pipeline-design.md, "The PDROP ratchet fires on any change to what it reads").
 PDROP_SCANNER_PREFIXES = ("crates/reify-audit/src/pdrop", "crates/reify-audit/src/bin/pdrop-")
 TEST_UNIT_GLOB = "crates/*/tests/*.rs"
 
@@ -145,15 +120,22 @@ def select_infra(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[Selection, tuple[str, ...]]:
     globs, map_warnings = mapped_globs(decision.changed_paths, repo_root)
+    scopes, scope_warnings = auditscope.load(repo_root)
     harness, harness_warnings = _harness_layout_triggers(decision, repo_root, env)
     lock_charter, lock_charter_warnings = _lock_charter(decision, repo_root, env)
     candidates = (
         *harness,
-        *_ptodo(decision),
+        *_ptodo(decision, scopes.ptodo_swept),
         *(RUST_COMMENT_LEAVES if reads_rust_comments(decision) else ()),
-        *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, _pdiag_input_path, "--diff-filter=AM"),
-        *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, _pdoccover_input_path),
-        *_branch_ratchet(decision, repo_root, env, PDROP_LEAF, _pdrop_input_path),
+        *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, scopes.pdiag_input, "--diff-filter=AM"),
+        *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, scopes.pdoccover_input),
+        *_branch_ratchet(
+            decision,
+            repo_root,
+            env,
+            PDROP_LEAF,
+            lambda path: scopes.pdrop_input(path) or path.startswith(PDROP_SCANNER_PREFIXES),
+        ),
         *_staged_whole_tree_gates(decision),
         *lock_charter,
     )
@@ -161,7 +143,7 @@ def select_infra(
         if glob not in globs:
             globs.append(glob)
     leaves = tuple(SelectedLeaf(glob, _leaf_env(glob, decision), _leaf_wall(glob)) for glob in globs)
-    return Selection(leaves), (*map_warnings, *harness_warnings, *lock_charter_warnings)
+    return Selection(leaves), (*map_warnings, *scope_warnings, *harness_warnings, *lock_charter_warnings)
 
 
 def _leaf_env(glob: str, decision: ScopeDecision) -> tuple[tuple[str, str], ...]:
@@ -259,11 +241,9 @@ def _test_unit_crate(status: str, path: str) -> str | None:
     return crate if status == "A" else None
 
 
-def _ptodo(decision: ScopeDecision) -> tuple[str, ...]:
-    """select_cheap_ptodo_gate: a staged (or narrow) path with a swept extension, case-folded."""
-    if _selects_as_staged(decision) and any(
-        path.lower().endswith(PTODO_SWEPT_EXTENSIONS) for path in decision.changed_paths
-    ):
+def _ptodo(decision: ScopeDecision, is_swept: Callable[[str], bool]) -> tuple[str, ...]:
+    """select_cheap_ptodo_gate: a staged (or narrow) path the ptodo ratchet sweeps."""
+    if _selects_as_staged(decision) and any(map(is_swept, decision.changed_paths)):
         return (PTODO_LEAF,)
     return ()
 
@@ -293,66 +273,6 @@ def _merge_base_diff(
         return ()
     found = gitcall.run(repo_root, env, *diff_args)
     return found.lines if found.returncode == 0 else ()
-
-
-def _pdiag_input_path(path: str) -> bool:
-    return path == PDIAG_BASELINE or _pdiag_swept_path(path)
-
-
-def _pdiag_swept_path(path: str) -> bool:
-    if not path.endswith(".rs") or path.startswith(PDIAG_EXCLUDED_PREFIXES):
-        return False
-    if not (PDIAG_SOURCE.match(path) or path.startswith(PDIAG_GUI_SOURCE_PREFIX)):
-        return False
-    return not _is_test_path(path)
-
-
-def _is_test_path(path: str) -> bool:
-    """source_shape.rs::is_test_path, the one production/test line pdiag and pdrop both draw."""
-    file = path.rsplit("/", 1)[-1]
-    stem = file.removesuffix(".rs")
-    return (
-        path.startswith("tests/")
-        or "/tests/" in path
-        or path.endswith("_test.rs")
-        or "__tests__/" in path
-        or ".test." in path
-        or ".spec." in path
-        or stem == "tests"
-        or stem.endswith("_tests")
-    )
-
-
-def _pdoccover_input_path(path: str) -> bool:
-    return any(fnmatchcase(path, glob) for glob in PDOCCOVER_INPUTS)
-
-
-def _pdrop_input_path(path: str) -> bool:
-    """The ledger, the stdlib census, the declaration scope, or PDROP's own scanner sources."""
-    return (
-        path == PDROP_BASELINE
-        or path.startswith(PDROP_SCANNER_PREFIXES)
-        or _in_stdlib_census(path)
-        or _in_declaration_scope(path)
-    )
-
-
-def _in_stdlib_census(path: str) -> bool:
-    """stdlib_census.rs::read_census's filter: a tracked .ri under STDLIB_PREFIX, at any depth."""
-    return path.startswith(STDLIB_CENSUS_PREFIX) and path.endswith(STDLIB_CENSUS_SUFFIX)
-
-
-def _in_declaration_scope(path: str) -> bool:
-    """declaration_scope.rs::in_scope: production Rust under a crates/<crate>/src/ outside SELF_CRATE."""
-    parts = path.split("/")
-    return (
-        len(parts) > 3
-        and parts[0] == "crates"
-        and parts[2] == "src"
-        and parts[1] != DECLARATION_SCOPE_SELF_CRATE
-        and path.endswith(".rs")
-        and not _is_test_path(path)
-    )
 
 
 def _staged_whole_tree_gates(decision: ScopeDecision) -> tuple[str, ...]:

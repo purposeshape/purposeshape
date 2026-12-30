@@ -36,6 +36,7 @@ use reify_core::ModulePath;
 use reify_syntax::{LexicalContext, lexical_context_at};
 use std::collections::BTreeSet;
 
+use crate::scope_predicates::predicates;
 use crate::{AuditContext, TrackedFiles};
 
 /// The directory whose tracked `.ri` files are the stdlib census.
@@ -132,7 +133,7 @@ pub(crate) fn read_census(
     for path in tracked
         .paths()
         .iter()
-        .filter(|path| path.starts_with(STDLIB_PREFIX) && path.ends_with(".ri"))
+        .filter(|path| predicates().stdlib_census.contains(path))
     {
         let read = ctx
             .read_relative(path)
@@ -290,6 +291,14 @@ mod tests {
 
     fn read(source: &str) -> StdlibFile {
         read_stdlib_file(PATH, source).unwrap_or_else(|e| panic!("fixture must parse: {e}"))
+    }
+
+    #[test]
+    fn the_scope_file_names_this_stdlib_root() {
+        assert_eq!(
+            crate::scope_predicates::declared("stdlib_census.roots"),
+            vec![STDLIB_PREFIX].into()
+        );
     }
 
     /// A structure's own top-level params, in source order, at its

@@ -60,6 +60,7 @@ use crate::cite_grammar::{
 use crate::ptodo_promise::is_owner_position;
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::is_word_byte;
+use crate::scope_predicates::SweptLang;
 use crate::source_shape;
 use crate::kind::{Kind, PtodoKind, enum_with_all};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
@@ -322,56 +323,7 @@ fn is_allowlisted(path: &str) -> bool {
     ALLOWLIST_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
 }
 
-/// The language a swept file is scanned as: which line-comment syntax it has
-/// and whether the `.rs`-only lanes apply. Derived once per path by
-/// [`SweptLang::of_path`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SweptLang {
-    /// `.rs`: `//` comments plus the Rust-only lanes — stub macros,
-    /// `#[ignore]`, δ-A, δ-B and G-allow.
-    Rust,
-    /// `.ri .ts .tsx .js`: `//` line comments, no Rust-only lane.
-    SlashComment,
-    /// `.sh .py`: `#` line comments.
-    HashComment,
-}
-
-/// §6.8 swept extensions — the exact set the structural lane scans, each with
-/// its [`SweptLang`]. Non-code/config files (`.md`, `.toml`, `.yaml`, `.json`,
-/// …) carry prose, not tracked-work markers, and are skipped (PRD §13 Q1
-/// defers `.toml`/`.yml`/`.yaml` to θ).
-const SWEPT_EXTENSIONS: &[(&str, SweptLang)] = &[
-    (".rs", SweptLang::Rust),
-    (".ri", SweptLang::SlashComment),
-    (".ts", SweptLang::SlashComment),
-    (".tsx", SweptLang::SlashComment),
-    (".js", SweptLang::SlashComment),
-    (".sh", SweptLang::HashComment),
-    (".py", SweptLang::HashComment),
-];
-
-impl SweptLang {
-    /// The language of `path` by its (case-insensitive) extension; `None`
-    /// when the path is not swept at all.
-    fn of_path(path: &str) -> Option<SweptLang> {
-        let lower = path.to_lowercase();
-        SWEPT_EXTENSIONS
-            .iter()
-            .find(|(ext, _)| lower.ends_with(ext))
-            .map(|&(_, lang)| lang)
-    }
-
-    fn is_rust(self) -> bool {
-        self == SweptLang::Rust
-    }
-
-    /// Whether the language writes line comments as `//`.
-    fn has_slash_line_comments(self) -> bool {
-        matches!(self, SweptLang::Rust | SweptLang::SlashComment)
-    }
-}
-
-/// §6.8 swept-extension membership — see [`SWEPT_EXTENSIONS`].
+/// §6.8 swept-extension membership: `[ptodo]` in `scope-predicates.toml`.
 pub fn is_swept_ext(path: &str) -> bool {
     SweptLang::of_path(path).is_some()
 }

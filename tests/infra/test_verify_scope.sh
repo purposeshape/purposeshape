@@ -355,43 +355,8 @@ assert "PT-1-vacuity: tests/infra/test_reify_audit_ptodo.sh exists (the emitted 
     test -f "$REPO_ROOT/tests/infra/test_reify_audit_ptodo.sh"
 
 # ---------------------------------------------------------------------------
-# Scenario PT-DRIFT: the extension list in
-# scripts/reify_verify/selection.py::PTODO_SWEPT_EXTENSIONS is a DERIVED COPY
-# of reify-audit's swept-extension set (crates/reify-audit/src/ptodo.rs::SWEPT_EXTENSIONS,
-# the table is_swept_ext looks paths up in). This scenario
-# re-derives the set from that table's SOURCE on every infra run and
-# asserts every derived member fires the gate (same derive-from-source idiom
-# as PG-DRIFT / PG-DRIFT-GUI above): it goes RED if is_swept_ext gains an
-# extension the copy lacks. The reverse direction (the copy keeping an
-# extension is_swept_ext drops) is asserted by
-# tests/infra/test_verify_selector_copies.py's
-# test_no_unswept_extension_selects_the_ptodo_gate.
-#
-# `docs/pt_probe.<ext>` is used because docs/* is a no-heavy-checks path arm
-# for EVERY extension (Scenario 1 above), which isolates the extension rule
-# from path classification: any gate leaf seen here can only come from
-# the PTODO selector's own extension test.
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- Scenario PT-DRIFT: every is_swept_ext-derived extension fires the cheap PTODO gate under docs/* ---"
-_PT_EXTS="$(sed -n '/^const SWEPT_EXTENSIONS/,/^];/p' "$REPO_ROOT/crates/reify-audit/src/ptodo.rs" \
-    | grep -o '("\.[a-z]*",' | sed 's/("\.\([a-z]*\)",/\1/' | sort -u)" || true
-# Non-empty FIRST: a renamed/reshaped SWEPT_EXTENSIONS or a broken sed range
-# must fail loudly here rather than vacuously pass an empty loop (`|| true`
-# above keeps an empty scrape from aborting the run under pipefail before
-# this assert can name it).
-assert "PT-DRIFT: derived swept-extension set is NON-EMPTY (guard is not vacuous)" \
-    test -n "$_PT_EXTS"
-while IFS= read -r _pt_ext; do
-    [ -n "$_pt_ext" ] || continue
-    plan_for "$FIX" staged "docs/pt_probe.$_pt_ext"
-    assert "PT-DRIFT: docs/pt_probe.$_pt_ext -> cheap PTODO gate leaf emitted (is_swept_ext-derived extension)" \
-        plan_has 'tests/infra/test_reify_audit_ptodo\.sh'
-done <<< "$_PT_EXTS"
-
-# ---------------------------------------------------------------------------
-# Scenario PT-CASE: pins the bash `${_f,,}` case-fold in select_cheap_ptodo_gate
-# against is_swept_ext's `path.to_lowercase()` — an uppercase extension must
+# Scenario PT-CASE: the PTODO selector (scripts/reify_verify/auditscope.py's
+# ptodo_swept) folds case as is_swept_ext does — an uppercase extension must
 # still fire the gate.
 # ---------------------------------------------------------------------------
 echo ""
@@ -496,8 +461,7 @@ echo "--- Scenario PT-RATCHET-DRIFT: the emitted knob name is the one the reader
 # only one side leaves BOTH green while the staged gate silently stops
 # requiring the ratchet — the same silent-hole class task 7006 exists to
 # close, one level up. So derive the name from the emitted leaf rather than
-# hand-writing it here, exactly as PT-DRIFT above re-derives the swept-extension
-# set from is_swept_ext's source.
+# hand-writing it here.
 #
 # The pin matches the READER FORM `${NAME:-`, not a bare mention of the name.
 # That file names the knob several times in prose (its header floor block, the
@@ -649,8 +613,8 @@ assert "CT-EXTLESS: extension-less staged path still emits the cited-test-path g
     plan_has 'tests/infra/test_cited_test_paths_resolve\.sh'
 
 # ---------------------------------------------------------------------------
-# Scenario CT-CORPUS-DRIFT: the ANTI-ALLOWLIST ratchet — the analogue of
-# PT-DRIFT, for a selector that deliberately has NO set to mirror.
+# Scenario CT-CORPUS-DRIFT: the ANTI-ALLOWLIST ratchet, for a selector that
+# deliberately has no extension set.
 #
 # select_cheap_ptodo_gate sits earlier in verify.sh and DOES filter by
 # extension, so the standing hazard is a reader who "helpfully" mirrors that
@@ -664,12 +628,9 @@ assert "CT-EXTLESS: extension-less staged path still emits the cited-test-path g
 # ABSENCE of a filter, not an allowlist".
 #
 # So the extension set is RE-DERIVED from the live citation corpus on every
-# infra run — the same derive-from-source idiom as PT-DRIFT and
-# test_verify_scope_branch.sh's PDIAG-DRIFT —
-# and every member must fire the gate. An allowlist added to the selector reds
-# here on whichever extension it forgot; one that happened to cover today's
-# whole corpus reds the day the corpus gains its next member. Unlike PT-DRIFT
-# this is not one-directional-by-necessity: there is no reverse list to drift.
+# infra run, and every member must fire the gate. An allowlist added to the
+# selector reds here on whichever extension it forgot; one that happened to
+# cover today's whole corpus reds the day the corpus gains its next member.
 #
 # Deriving through the lib rather than re-running its regex here is deliberate
 # — a third copy of CITED_TEST_PATH_REGEX is exactly the drift this guard
@@ -685,15 +646,15 @@ _CT_EXTS="$(cited_test_path_citations "$REPO_ROOT" \
     | sort -u)"
 # Non-empty FIRST: a renamed/reshaped cited_test_path_citations, or a scan
 # that silently stopped matching, must fail loudly here rather than vacuously
-# pass an empty loop (the PT-DRIFT idiom).
+# pass an empty loop.
 assert "CT-CORPUS-DRIFT: derived citation-corpus extension set is NON-EMPTY (guard is not vacuous)" \
     test -n "$_CT_EXTS"
 while IFS= read -r _ct_ext; do
     [ -n "$_ct_ext" ] || continue
     # docs/* is a no-heavy-checks path arm for EVERY extension (Scenario 1),
-    # which isolates the extension rule from path classification exactly as
-    # PT-DRIFT's docs/pt_probe.<ext> does: a gate leaf seen here can only come
-    # from select_staged_whole_tree_gate's own (absent) extension test.
+    # which isolates the extension rule from path classification: a gate leaf
+    # seen here can only come from select_staged_whole_tree_gate's own (absent)
+    # extension test.
     plan_for "$FIX" staged "docs/ct_probe.$_ct_ext"
     assert "CT-CORPUS-DRIFT: docs/ct_probe.$_ct_ext -> cited-test-path gate leaf emitted (corpus-derived extension)" \
         plan_has 'tests/infra/test_cited_test_paths_resolve\.sh'

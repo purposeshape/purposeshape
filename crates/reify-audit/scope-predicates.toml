@@ -1,0 +1,179 @@
+# Which paths the PTODO, PDIAG, PDOCCOVER, PDROP and PVAC ratchets read. Two
+# readers share this one home: src/scope_predicates.rs embeds it with
+# include_str!, and scripts/reify_verify/auditscope.py reads it to choose the
+# ratchets a change can red. Both refuse an unknown key.
+#
+# A path scope holds a path that is under one of its `roots` (each a directory
+# prefix ending in `/`, where a whole `*` segment stands for exactly one
+# segment), ends in one of its `extensions`, starts with none of its
+# `exclude_prefixes`, and, when `exclude_test_paths` is true, is not a
+# [test_path]. [test_path] itself tests its strings against "/" + the path.
+# Each table's `examples_inside` and `examples_outside` say what it means, and
+# both readers refuse a file whose examples it contradicts. No path in one list
+# is a directory of another, so a test can write a list into one tree.
+
+# PTODO: matched case-insensitively at the end of the path. A `language` says
+# which comments and which lanes apply. Prose and config formats (.md, .toml,
+# .yaml, .json) carry prose, not tracked-work markers, so they are not swept.
+[ptodo]
+swept_extensions = [
+    { extension = ".rs", language = "rust" },
+    { extension = ".ri", language = "slash-comment" },
+    { extension = ".ts", language = "slash-comment" },
+    { extension = ".tsx", language = "slash-comment" },
+    { extension = ".js", language = "slash-comment" },
+    { extension = ".sh", language = "hash-comment" },
+    { extension = ".py", language = "hash-comment" },
+]
+
+# The crate's one production/test line. The four `tests` file names are the
+# god-file test evictions (`engine_build/tests.rs`, `check_fails_tests.rs`):
+# their `#[cfg(test)]` sits on the `mod` declaration in the PARENT file, so
+# nothing inside the file marks it as test code. The two without `.rs` are for
+# callers that pass a directory path.
+[test_path]
+contains = ["/tests/", "__tests__/", ".test.", ".spec."]
+ends_with = ["_test.rs", "/tests.rs", "_tests.rs", "/tests", "_tests"]
+examples_inside = [
+    "tests/foo.rs",
+    "crates/x/tests/a.rs",
+    "crates/x/src/a_test.rs",
+    "gui/src/__tests__/a.ts",
+    "gui/src/a.test.ts",
+    "gui/src/a.spec.tsx",
+    "crates/reify-eval/src/engine_build/tests.rs",
+    "crates/reify-cli/src/check_verdict/check_fails_tests.rs",
+    "crates/x/src/foo/tests",
+    "crates/x/src/foo_tests",
+]
+examples_outside = [
+    "crates/x/src/testing.rs",
+    "crates/x/src/latest.rs",
+    "crates/x/src/tests_support.rs",
+    "crates/x/build.rs",
+]
+
+[pdiag]
+baseline = "crates/reify-audit/pdiag-baseline.txt"
+
+# The two trees whose Rust emits diagnostics at runtime.
+[pdiag.swept]
+roots = ["crates/*/src/", "gui/src-tauri/src/"]
+extensions = [".rs"]
+exclude_prefixes = [
+    # Self-match: the detectors quote the constructor tokens they look for.
+    "crates/reify-audit/",
+    # Test scaffolding: it builds diagnostics to assert on and emits none.
+    "crates/reify-test-support/",
+]
+exclude_test_paths = true
+examples_inside = [
+    "crates/reify-eval/src/geometry_ops.rs",
+    "crates/reify-compiler/src/annotations/schema.rs",
+    "crates/reify-core/src/lib.rs",
+    "gui/src-tauri/src/engine.rs",
+]
+examples_outside = [
+    "scripts/foo.sh",
+    "docs/x.md",
+    "tree-sitter-reify/src/parser.c",
+    "crates/reify-eval/src/geometry_ops.rs.orig",
+    "crates/reify-audit/src/pdiag.rs",
+    "crates/reify-test-support/src/helpers.rs",
+    "crates/reify-eval/tests/harness_engine.rs",
+    "gui/src-tauri/src/tests/engine_tests.rs",
+    "crates/reify-eval/src/engine_build/tests.rs",
+    "crates/reify-eval/build.rs",
+    "xtask/src/main.rs",
+]
+
+[pdoccover]
+# The registries whose names must be documented.
+census = [
+    "crates/reify-compiler/src/builtin_families.rs",
+    "crates/reify-builtins/src/geometry_names.rs",
+]
+baseline = "crates/reify-audit/pdoccover-baseline.txt"
+
+[pdoccover.chunks]
+roots = ["crates/reify-mcp/src/tools/chunks/"]
+extensions = [".md"]
+examples_inside = [
+    "crates/reify-mcp/src/tools/chunks/stdlib.md",
+    "crates/reify-mcp/src/tools/chunks/geometry/curves.md",
+]
+examples_outside = [
+    "crates/reify-mcp/src/tools/chunks/stdlib.md.orig",
+    "crates/reify-mcp/src/tools/chunks.rs",
+    "docs/x.md",
+]
+
+# The oracle: where a builtin name may be declared.
+[[pdoccover.oracle]]
+roots = ["crates/reify-compiler/src/", "crates/reify-stdlib/src/", "crates/reify-builtins/src/"]
+extensions = [".rs"]
+examples_inside = [
+    "crates/reify-compiler/src/units.rs",
+    "crates/reify-compiler/src/lower/affine.rs",
+    "crates/reify-stdlib/src/lib.rs",
+    "crates/reify-builtins/src/geometry_names.rs",
+]
+examples_outside = [
+    "crates/reify-compiler/src/units.rs.orig",
+    "crates/reify-compiler/tests/lowering.rs",
+    "crates/reify-builtins/tests/dag_invariant.rs",
+]
+
+[[pdoccover.oracle]]
+roots = ["crates/reify-compiler/stdlib/"]
+extensions = [".ri"]
+examples_inside = [
+    "crates/reify-compiler/stdlib/dynamics.ri",
+    "crates/reify-compiler/stdlib/fea/modal.ri",
+]
+examples_outside = [
+    "crates/reify-compiler/stdlib/dynamics.ri.orig",
+    "crates/reify-cli/tests/fixtures/affine_algebra.ri",
+]
+
+[pdrop]
+baseline = "crates/reify-audit/pdrop-baseline.txt"
+
+# The stdlib files PDROP and PVAC read structures from.
+[stdlib_census]
+roots = ["crates/reify-compiler/stdlib/"]
+extensions = [".ri"]
+examples_inside = [
+    "crates/reify-compiler/stdlib/dynamics.ri",
+    "crates/reify-compiler/stdlib/fea/modal.ri",
+]
+examples_outside = [
+    "crates/reify-compiler/stdlib/dynamics.ri.orig",
+    "crates/reify-compiler/stdlib/README.md",
+    "crates/reify-cli/tests/fixtures/affine_algebra.ri",
+]
+
+# The production Rust PDROP and PVAC read declarations from. This crate's own
+# fixtures are not declarations.
+[declaration_scope]
+roots = ["crates/*/src/"]
+extensions = [".rs"]
+exclude_prefixes = ["crates/reify-audit/"]
+exclude_test_paths = true
+examples_inside = [
+    "crates/demo/src/lib.rs",
+    "crates/demo/src/a/b.rs",
+    "crates/reify-eval/src/compute_targets/modal_result.rs",
+]
+examples_outside = [
+    "crates/x/tests/a.rs",
+    "crates/x/src/foo/tests.rs",
+    "crates/x/src/foo_tests.rs",
+    "crates/reify-audit/src/a.rs",
+    "crates/x/benches/a.rs",
+    "crates/x/build.rs",
+    "crates/x/src/a.ri",
+    "crates/x/src/a.rs.orig",
+    "crates/x/src/README.md",
+    "src/lib.rs",
+]
