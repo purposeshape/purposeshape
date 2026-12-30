@@ -910,7 +910,7 @@ assert "a non-manifest source touch does NOT pull in reify-build-utils — the r
 # The crate-DAG gate's host crate: the module's unioned crates for a per-crate
 # manifest, read through its public CLI once.
 _dag_gate_crate() {
-    printf 'crates/x/Cargo.toml\n' | python3 -S "$_ATTRIBUTION_CLI" attribute | cut -f5
+    printf 'crates/x/Cargo.toml\n' | python3 -S "$_ATTRIBUTION_CLI" attribute | cut -f6
 }
 _DAG_GATE_CRATE="$(_dag_gate_crate)" || _DAG_GATE_CRATE=""
 

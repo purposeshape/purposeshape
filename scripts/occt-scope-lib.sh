@@ -28,11 +28,14 @@
 #                           workspace members (sorted, one per line).
 #   _reify_compile_closure  the shared compile closure: reads `cargo
 #                           metadata --format-version 1` JSON on stdin and
-#                           seed crate NAMES from argv, prints the workspace
+#                           seed crate NAMES from argv, preceded by any
+#                           `--class <class>` naming a scope class whose
+#                           declaring crates are seeds too, prints the workspace
 #                           member names whose test-compile closure reaches a
 #                           seed (sorted-unique, one per line). Exits non-zero
-#                           on malformed input (no try/except) — callers
-#                           apply their own error policy at the call site.
+#                           on malformed input and on a class it cannot
+#                           resolve — callers apply their own error policy at
+#                           the call site.
 #
 # Environment:
 #   OCCT_TOUCHING_CRATES_FILE  Override the declared-list path. Defaults to
@@ -66,7 +69,7 @@ occt_declared_set() {
         | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
-# _reify_compile_closure SEED... < metadata.json — see this file's header. It
+# _reify_compile_closure [--class CLASS]... SEED... < metadata.json — see this file's header. It
 # inherits the caller's stdin by design: every caller pipes the metadata in.
 _reify_compile_closure() { python3 -S "$_OCCT_SCOPE_LIB_DIR/reify_path_attribution.py" closure "$@"; }
 

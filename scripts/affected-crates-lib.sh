@@ -10,9 +10,10 @@
 #         File→crate mapping precedence (affected_crates' order over the facts)
 #         Reverse-closure definition (the algorithm)
 #
-# The per-path facts (global, seed crates, unioned crates, inert, tree) and the
-# compile closure have ONE home, scripts/reify_path_attribution.py. This lib
-# owns only affected_crates' precedence over those facts and its closure call.
+# The per-path facts (global, seed crates and classes, unioned crates, inert,
+# tree), the compile closure and the crate scope classes have ONE home,
+# scripts/reify_path_attribution.py. This lib owns only affected_crates'
+# precedence over those facts and its closure call.
 #
 # Designed to be sourced, not executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/affected-crates-lib.sh"
@@ -27,12 +28,14 @@
 #                              header. A per-crate manifest touch additionally
 #                              contributes the crate-DAG gate's host crate.
 #                              Always returns 0.
-#   affected_crates_closure <crate>...
+#   affected_crates_closure [--class <class>]... <crate>...
 #                              prints the affected workspace crates for seed
-#                              crate NAMES: the seeds plus every member whose
+#                              crate NAMES and for the crates that declare each
+#                              scope <class>: the seeds plus every member whose
 #                              test-compile closure reaches one, sorted, one
 #                              per line; or the literal ALL (C5) when cargo
-#                              fails or a seed names no workspace package.
+#                              fails, a class cannot be resolved or the seeds
+#                              name no workspace package.
 #                              No seeds: prints nothing. Always returns 0.
 #
 # Unprefixed names are the declared interface. A leading underscore means
@@ -83,24 +86,25 @@ _load_attribution_records() {
 
 # _routed_record <record> <route-var> <facts-var> — the one reader of an
 # `attribute` TSV record. Fills the associative array <facts-var> with the
-# record's fields: global, inert, tree, seeds, unioned and path. The two crate
-# sets are sorted, comma-joined, and `-` when empty. It also sets <route-var>
-# to affected_crates' route for the record: ALL, SEEDS or NONE. The first
-# matching rule wins (contract §3, "File→crate mapping precedence"):
+# record's fields: global, inert, tree, seeds (crate names), classes (scope
+# classes), unioned and path. The three sets are sorted, comma-joined, and `-`
+# when empty. It also sets <route-var> to affected_crates' route for the
+# record: ALL, SEEDS or NONE. The first matching rule wins (contract §3,
+# "File→crate mapping precedence"):
 #   global                                  -> ALL   (C4)
-#   any seed crate                          -> SEEDS (attribution outranks inert)
+#   any seed crate or class                 -> SEEDS (attribution outranks inert)
 #   inert, or tree gui_src / tests_infra    -> NONE  (a known non-crate path)
 #   anything else                           -> ALL   (C5: unmappable)
 # Fork-free, so callers run it once per record.
 _routed_record() {
     local -n _rr_route="$2" _rr_facts="$3"
-    local global inert tree seeds unioned path
-    IFS=$'\t' read -r global inert tree seeds unioned path <<<"$1"
-    _rr_facts=([global]="$global" [inert]="$inert" [tree]="$tree"
-               [seeds]="$seeds" [unioned]="$unioned" [path]="$path")
+    local global inert tree seeds classes unioned path
+    IFS=$'\t' read -r global inert tree seeds classes unioned path <<<"$1"
+    _rr_facts=([global]="$global" [inert]="$inert" [tree]="$tree" [seeds]="$seeds"
+               [classes]="$classes" [unioned]="$unioned" [path]="$path")
     if [ "$global" = 1 ]; then
         _rr_route=ALL
-    elif [ "$seeds" != - ]; then
+    elif [ "$seeds" != - ] || [ "$classes" != - ]; then
         _rr_route=SEEDS
     elif [ "$inert" = 1 ] || [ "$tree" = gui_src ] || [ "$tree" = tests_infra ]; then
         _rr_route=NONE
@@ -109,26 +113,29 @@ _routed_record() {
     fi
 }
 
-# affected_crates_closure <crate>... — emit the cargo-accurate affected
-# workspace-crate set for the seed crate NAMES on argv (seeds plus every
-# workspace crate whose test-compile-closure pulls in a seed), sorted-unique,
-# one per line. No seeds: prints nothing and never runs cargo.
+# affected_crates_closure [--class <class>]... <crate>... — emit the
+# cargo-accurate affected workspace-crate set for the seeds on argv: the crates
+# declaring each scope <class>, and the crate NAMES. The set is the seeds plus
+# every workspace crate whose test-compile-closure pulls in a seed,
+# sorted-unique, one per line. No seeds: prints nothing and never runs cargo.
 #
 # Delegates to _reify_compile_closure (scripts/occt-scope-lib.sh, sourced
 # above) — the entry point to compile_closure in
 # scripts/reify_path_attribution.py, the one implementation of the
 # normal/build vs dev-edge compile-closure model, also used by
 # occt_touching_set. This is the reverse ("which crates pull in a seed")
-# framing of that same model, reached here by passing this function's seed
-# names as the helper's argv instead of occt_touching_set's hardcoded seed.
+# framing of that same model, reached here by passing this function's argv to
+# the helper instead of occt_touching_set's hardcoded seed. The classes are
+# resolved there too, over the same `cargo metadata` answer.
 #
 # tests/infra/test_affected_crates_lib.sh asserts
 # affected_crates_closure(reify-kernel-occt) == occt_touching_set as a
 # regression guard: since both delegate to the same helper, this fails loudly
 # if either caller's seed handling regresses.
 #
-# On any cargo failure or malformed-metadata error from the shared helper,
-# prints ALL (C5). Always returns 0.
+# On any cargo failure, and on any error from the shared helper (malformed
+# metadata, a class that cannot be resolved), prints ALL (C5); the helper's own
+# stderr says why. Always returns 0.
 affected_crates_closure() {
     [ "$#" -gt 0 ] || return 0
 
@@ -183,13 +190,17 @@ affected_crates_closure() {
     # `members` entry was already removed so C4 never fires.
     #
     # This is what keeps affected_crates()' empty print SINGLE-SOURCED at the
-    # `${#direct[@]} -eq 0` early return — the property its header claims and
+    # nothing-seeded early return — the property its header claims and
     # the planner's computed-empty arm (scripts/reify_verify/narrowing.py::
     # parse_closure) relies on. Without it a crate-attributed
     # path whose crate did not resolve would arrive at that consumer wearing the
     # from-diff licence and be read as "provably zero crates".
     local closure
-    closure="$(printf '%s\n' "$meta" | _reify_compile_closure "$@" 2>/dev/null)" || { echo ALL; return 0; }
+    closure="$(printf '%s\n' "$meta" | _reify_compile_closure "$@")" || {
+        echo "affected-crates-lib.sh: the compile closure failed — falling back to ALL" >&2
+        echo ALL
+        return 0
+    }
     if [ -z "$closure" ]; then
         echo "affected-crates-lib.sh: seed crate(s) resolved to no workspace package — falling back to ALL" >&2
         echo ALL
@@ -216,7 +227,7 @@ _emit_affected() {
 # THE EMPTY PRINT IS AN ANSWER, NOT A SHRUG (task 6268). Its meaning is exact:
 # every path was classified, none mapped to a crate, and an unmappable path
 # would have gone wide via C5 instead. It has exactly ONE producer — the
-# `${#direct[@]} -eq 0` early return below, which short-circuits BEFORE
+# nothing-seeded early return below, which short-circuits BEFORE
 # affected_crates_closure, so it never shells out to `cargo metadata` and is
 # reproducible in a workspace-less fixture. affected_crates_closure holds up
 # the other half of that single-sourcing: a non-empty seed list that yields no
@@ -238,11 +249,11 @@ affected_crates() {
         return 0
     fi
 
-    # Accumulate the direct crate set and the unioned crates. Any ALL route
-    # (C4 global, C5 unmappable) settles the answer.
-    local -a direct=() unioned_crates=() crates
-    local -A facts=()
-    local rec route
+    # Accumulate the direct crate set, the seeded scope classes and the unioned
+    # crates. Any ALL route (C4 global, C5 unmappable) settles the answer.
+    local -a direct=() unioned_crates=() crates classes class_args=()
+    local -A seed_classes=() facts=()
+    local rec route class
     for rec in "${records[@]}"; do
         _routed_record "$rec" route facts
         case "$route" in
@@ -251,8 +262,16 @@ affected_crates() {
                 return 0
                 ;;
             SEEDS)
-                IFS=, read -r -a crates <<<"${facts[seeds]}"
-                direct+=("${crates[@]}")
+                if [ "${facts[seeds]}" != - ]; then
+                    IFS=, read -r -a crates <<<"${facts[seeds]}"
+                    direct+=("${crates[@]}")
+                fi
+                if [ "${facts[classes]}" != - ]; then
+                    IFS=, read -r -a classes <<<"${facts[classes]}"
+                    for class in "${classes[@]}"; do
+                        seed_classes[$class]=1
+                    done
+                fi
                 ;;
         esac
         # Independent of the route: a manifest is also attributed to its own
@@ -263,16 +282,19 @@ affected_crates() {
         fi
     done
 
-    # No direct crates: print nothing. Load-bearing — "provably zero crates",
+    # Nothing seeded: print nothing. Load-bearing — "provably zero crates",
     # not "could not tell". See this function's header.
-    if [ "${#direct[@]}" -eq 0 ]; then
+    if [ "${#direct[@]}" -eq 0 ] && [ "${#seed_classes[@]}" -eq 0 ]; then
         return 0
     fi
 
-    # Expand the direct crate set through the reverse-dependency closure, then
-    # emit sorted-unique (one crate per line).
+    # Expand the seeds through the reverse-dependency closure, then emit
+    # sorted-unique (one crate per line).
     local closure
-    closure="$(affected_crates_closure "${direct[@]}")"
+    for class in "${!seed_classes[@]}"; do
+        class_args+=(--class "$class")
+    done
+    closure="$(affected_crates_closure "${class_args[@]}" "${direct[@]}")"
 
     # ALL is a sentinel, not a crate name, so a fail-wide closure is emitted
     # unchanged and never reaches the union below. The empty test is a

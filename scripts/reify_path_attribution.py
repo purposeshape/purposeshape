@@ -2,11 +2,12 @@
 one home of all three.
 
 ``attribute(path)`` returns a ``PathFacts``: whether the path is a C4
-workspace global, the crates it seeds, the crates it unions into a closure's
-result (a manifest's crate-DAG gate, the language spec's readers), whether it
-is inert (documentation, configuration, or a JSON record under plans/; the
-list is ``_INERT_GLOBS``), and which tree it lies in. The facts are independent; precedence between them belongs to each
-consumer. ``compile_closure`` is the cargo-accurate compile closure over
+workspace global, the crates and the scope classes it seeds, the crates it
+unions into a closure's result (a manifest's crate-DAG gate, the language
+spec's readers), whether it is inert (documentation, configuration, or a JSON
+record under plans/; the list is ``_INERT_GLOBS``), and which tree it lies in.
+The facts are independent; precedence between them belongs to each consumer.
+``compile_closure`` is the cargo-accurate compile closure over
 ``cargo metadata``. ``crate_scope_classes`` reads the scope classes each crate
 declares in its own manifest, ``[package.metadata.reify-scope]``;
 ``ScopeClass`` lists the keys. Rules and rationale:
@@ -21,14 +22,19 @@ Consumers:
   - crates/reify-syntax/tests/common/tracked_corpus.rs — swept_ri_paths drops
     every tracked .ri this module marks ``inert``, so reify-syntax's repo-wide
     .ri sweeps follow an ``_INERT_GLOBS`` edit, via ``attribute``;
-  - tests/infra/test_crate_scope_declarations.py — holds the declarations to
-    the workspace, via ``scope-members``, ``scope-manifests`` and an import.
+  - scripts/release-scope-lib.sh and tests/infra/harness-layout-lib.sh — the
+    release-sensitive and the consolidatable crates, via ``scope-members``;
+  - scripts/harness_layout.py — imports ``declared_scope_classes``;
+  - tests/infra/copy_list_preflight_lib.sh — the manifests a verify sandbox
+    holds, via ``scope-manifests``.
 
 CLI, run once per consumer invocation over its whole input, never once per
 path:
 
     attribute [--format tsv|json] < paths    one record per input line, in order
-    closure SEED... < metadata.json          affected member names, one per line
+    closure [--class CLASS]... SEED... < metadata.json
+                                             affected member names, one per line;
+                                             --class seeds the crates declaring it
     scope-members CLASS                      crates declaring CLASS, one per line
     scope-manifests                          the workspace's manifests, one per line
 
@@ -52,18 +58,6 @@ from enum import StrEnum
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import TextIO
-
-RI_CORPUS_CRATES: frozenset[str] = frozenset(
-    {
-        "reify-cli",
-        "reify-compiler",
-        "reify-eval",
-        "reify-eval-fea-tests",
-        "reify-gui",
-        "reify-syntax",
-        "reify-test-support",
-    }
-)
 
 DAG_GATE_CRATE = "reify-build-utils"
 
@@ -136,12 +130,14 @@ _TREE_GLOBS: tuple[tuple[str, Tree], ...] = (
 
 @dataclass(frozen=True)
 class PathFacts:
-    """What one path contributes: a C4 global, closure seeds, crates unioned
+    """What one path contributes: a C4 global, closure seeds (crates by name,
+    and the scope classes whose declaring crates are seeds too), crates unioned
     into the closure's result without being seeded into it, the inert class,
     and the tree the path lies in."""
 
     is_global: bool
     seed_crates: frozenset[str]
+    seed_classes: frozenset[ScopeClass]
     unioned_crates: frozenset[str]
     inert: bool
     tree: Tree
@@ -152,6 +148,7 @@ def attribute(path: str) -> PathFacts:
     return PathFacts(
         is_global=_matches_any(path, _GLOBAL_GLOBS),
         seed_crates=_seed_crates(path),
+        seed_classes=_seed_classes(path),
         unioned_crates=_unioned_crates(path),
         inert=_matches_any(path, _INERT_GLOBS),
         tree=_tree(path),
@@ -170,10 +167,14 @@ def _seed_crates(path: str) -> frozenset[str]:
         return frozenset({name}) if name else frozenset()
     if fnmatchcase(path, _GUI_CRATE_GLOB):
         return frozenset({_GUI_CRATE})
-    if fnmatchcase(path, _RI_CORPUS_GLOB):
-        return RI_CORPUS_CRATES
     if path in SPEC_COUPLED_PATHS:
         return frozenset({SPEC_CONFORMANCE_CRATE})
+    return frozenset()
+
+
+def _seed_classes(path: str) -> frozenset[ScopeClass]:
+    if fnmatchcase(path, _RI_CORPUS_GLOB):
+        return frozenset({ScopeClass.CORPUS_READER})
     return frozenset()
 
 
@@ -336,20 +337,21 @@ def manifest_metadata(repo_root: Path) -> dict:
     return {"workspace_members": [package["id"] for package in packages], "packages": packages}
 
 
-def _tsv_crates(crates: frozenset[str]) -> str:
-    return ",".join(sorted(crates)) or _TSV_EMPTY_SET
+def _tsv_set(names: frozenset[str]) -> str:
+    return ",".join(sorted(names)) or _TSV_EMPTY_SET
 
 
 def _tsv_record(path: str, facts: PathFacts) -> str:
-    """`<is_global>\\t<inert>\\t<tree>\\t<seed_crates>\\t<unioned_crates>\\t<path>`:
-    0/1 flags, sorted comma-joined crate sets (`-` when empty), path last."""
+    """`<is_global>\\t<inert>\\t<tree>\\t<seed_crates>\\t<seed_classes>\\t<unioned_crates>\\t<path>`:
+    0/1 flags, sorted comma-joined sets (`-` when empty), path last."""
     return "\t".join(
         (
             str(int(facts.is_global)),
             str(int(facts.inert)),
             facts.tree.value,
-            _tsv_crates(facts.seed_crates),
-            _tsv_crates(facts.unioned_crates),
+            _tsv_set(facts.seed_crates),
+            _tsv_set(facts.seed_classes),
+            _tsv_set(facts.unioned_crates),
             path,
         )
     )
@@ -363,6 +365,7 @@ def _json_record(path: str, facts: PathFacts) -> str:
             "inert": facts.inert,
             "tree": facts.tree.value,
             "seed_crates": sorted(facts.seed_crates),
+            "seed_classes": sorted(facts.seed_classes),
             "unioned_crates": sorted(facts.unioned_crates),
         }
     )
@@ -382,8 +385,14 @@ def _write_attributions(
         out.write(record(path, attribute(path)) + "\n")
 
 
-def _write_closure(seeds: Iterable[str], metadata: TextIO, out: TextIO) -> None:
-    for name in sorted(compile_closure(json.load(metadata), seeds)):
+def _write_closure(
+    seeds: Iterable[str], classes: Iterable[ScopeClass], metadata: TextIO, out: TextIO
+) -> None:
+    """With no class the scope tables are not read, so a malformed one cannot
+    fail a closure that does not depend on it."""
+    cargo_metadata = json.load(metadata)
+    all_seeds = set(seeds).union(*(scope_class_members(cargo_metadata, c) for c in classes))
+    for name in sorted(compile_closure(cargo_metadata, all_seeds)):
         out.write(name + "\n")
 
 
@@ -419,17 +428,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="workspace members whose test compilation reaches a seed, "
         "over `cargo metadata` JSON on stdin",
     )
+    closure_verb.add_argument(
+        "--class", dest="classes", metavar="CLASS", action="append", default=[], type=ScopeClass,
+        help="also seed every member that declares this scope class; repeatable",
+    )
     closure_verb.add_argument("seeds", nargs="*", metavar="SEED")
     closure_verb.set_defaults(
-        run=lambda args: _write_closure(args.seeds, sys.stdin, sys.stdout)
+        run=lambda args: _write_closure(args.seeds, args.classes, sys.stdin, sys.stdout)
     )
     members_verb = verbs.add_parser(
         "scope-members", help="the crates whose manifest declares a scope class, one per line"
     )
-    members_verb.add_argument("scope_class", metavar="CLASS", choices=[c.value for c in ScopeClass])
-    members_verb.set_defaults(
-        run=lambda args: _write_scope_members(ScopeClass(args.scope_class), sys.stdout)
+    members_verb.add_argument(
+        "scope_class", metavar="CLASS", type=ScopeClass, help=f"one of {', '.join(ScopeClass)}"
     )
+    members_verb.set_defaults(run=lambda args: _write_scope_members(args.scope_class, sys.stdout))
     manifests_verb = verbs.add_parser(
         "scope-manifests", help="the workspace's manifests, root first, one per line"
     )
