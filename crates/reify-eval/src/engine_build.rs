@@ -3773,6 +3773,7 @@ impl Engine {
             volume_mesh_sources: _, // VolumeMesh meshed-from records (span builds; full cache flush only)
             cumulative_eval_cache_totals: _, // task 4152 lifetime eval-cache totals
             solver_progress_sink: _, // per-iteration progress hook
+            solve_policy: _,         // linear-solve tier budgets
             active_solve_cancel: _,  // in-flight solve cancellation hook
             morph_producer: _,     // mesh-morph producer hook
             morph_source: _,       // per-realization morph source side-table
