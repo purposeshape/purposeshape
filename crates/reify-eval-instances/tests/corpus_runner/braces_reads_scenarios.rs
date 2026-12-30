@@ -1,0 +1,228 @@
+//! What a solve makes of what the braces of a sub read, through `self`, of
+//! the instance that wrote them (docs/prds/solve-on-the-core.md 5.3, #13156):
+//! a member of that instance, or of another sub of it, named by its path. A
+//! constraint and an objective that read it count for whatever can affect it,
+//! and for nothing else; and the sub's own solve is given it before its
+//! first trial, as it is given an argument (decision D6).
+
+use reify_eval_instances::{AnswerFailure, HostAnswer};
+use reify_ir::Value;
+
+use crate::ordered_answers::{assert_in_both_orders, candidates, mm, satisfied, violated};
+use crate::solving::solve_kinds;
+
+const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
+                           structure def LeafW { param t : Length = 1mm  param w : Length = 1mm }\n\
+                           structure def Two { param t : Length = 1mm  param v : Length = 9mm }\n\
+                           structure def LeafA { param t : Length = 1mm  param w : Length = auto \
+                           }\n";
+
+/// The lengths, in millimetres, every unknown is tried at unless a scenario
+/// says otherwise.
+const TRIED: &[f64] = &[5.0, 6.0, 7.0, 8.0, 9.0];
+
+/// Asserts what [`DEFINITIONS`] and `written`, which defines `Top`, answer
+/// with the reference trying each of `solved`, by path, at its lengths, each
+/// of `expected` asked in order and in reverse on a fresh host.
+fn assert_answers(written: &str, solved: &[(&str, &[f64])], expected: &[(&str, HostAnswer)]) {
+    let tried: Vec<(&str, Vec<Value>)> = solved
+        .iter()
+        .map(|(at, tried)| (*at, tried.iter().copied().map(mm).collect()))
+        .collect();
+    let lists: Vec<(&str, &[Value])> = tried
+        .iter()
+        .map(|(at, values)| (*at, values.as_slice()))
+        .collect();
+    // Shown where an assertion below fails: which source it is of.
+    println!("{written}");
+    assert_in_both_orders(
+        &format!("{DEFINITIONS}{written}\n"),
+        "Top",
+        &solve_kinds(),
+        Some(&candidates(&lists)),
+        expected,
+    );
+}
+
+fn millimetres(value: f64) -> HostAnswer {
+    HostAnswer::Value(mm(value))
+}
+
+/// A constraint in the braces of `other` that reads a member of its sibling
+/// counts for the unknown the sibling is given, which stays within it: in the
+/// writer's own terms, and one instance down, where the value comes from
+/// above by name or by path.
+#[test]
+fn a_braces_constraint_on_a_siblings_member_holds_the_unknown_it_is_given() {
+    let down = "sub other : LeafD { constraint self.leaf.t <= 6mm }";
+    for (written, other) in [
+        (
+            format!(
+                "structure def Top {{ param u : Length = auto  sub leaf : LeafD {{ t = self.u }}  \
+                 {down}  maximize u }}"
+            ),
+            "Top.other",
+        ),
+        (
+            format!(
+                "structure def Mid {{ param p : Length = 1mm  sub leaf : LeafD {{ t = self.p }}  \
+                 {down} }}\n\
+                 structure def Top {{ param u : Length = auto  sub m : Mid {{ p = self.u }}  \
+                 maximize u }}"
+            ),
+            "Top.m.other",
+        ),
+        (
+            format!(
+                "structure def Mid {{ sub leaf : LeafD  {down} }}\n\
+                 structure def Top {{ param u : Length = auto  sub m : Mid {{ leaf.t = self.u }}  \
+                 maximize u }}"
+            ),
+            "Top.m.other",
+        ),
+    ] {
+        assert_answers(
+            &written,
+            &[("Top.u", TRIED)],
+            &[
+                ("Top.u", millimetres(6.0)),
+                (&format!("{other}/braces/constraint[0]"), satisfied()),
+            ],
+        );
+    }
+}
+
+/// A forall block reads its collection whole: it counts for the unknown any
+/// entry is given, in the braces of a sub and in the instance's own body
+/// alike.
+#[test]
+fn a_forall_block_over_a_keyed_collection_holds_the_unknown_an_entry_is_given() {
+    let block = "forall e in self.xs: constraint e.t <= 7mm";
+    for written in [format!("sub other : LeafD {{ {block} }}"), block.to_owned()] {
+        assert_answers(
+            &format!(
+                "structure def Top {{ param u : Length = auto  sub xs : Keyed<LeafD> {{ \"a\" => \
+                 {{ t = self.u }}  \"b\" => {{ t = 5mm }} }}  {written}  maximize u }}"
+            ),
+            &[("Top.u", TRIED)],
+            &[("Top.u", millimetres(7.0))],
+        );
+    }
+}
+
+/// A constraint that reads another member of the sibling does not count for
+/// the unknown (specification 5.3, "precise to a member of a written
+/// instance"): it is violated whatever `u` is, and turns down no value of it.
+#[test]
+fn a_braces_constraint_on_another_member_of_the_sibling_does_not_bear() {
+    assert_answers(
+        "structure def Top { param u : Length = auto  constraint u <= 8mm  sub leaf : Two { t = \
+         self.u }  sub other : LeafD { constraint self.leaf.v <= 6mm }  maximize u }",
+        &[("Top.u", TRIED)],
+        &[
+            ("Top.u", millimetres(8.0)),
+            ("Top.other/braces/constraint[0]", violated()),
+        ],
+    );
+}
+
+/// An objective in the braces of a sub that reads the sub's own unknown
+/// beside a value of an outer trial: the sub's solve takes that value in
+/// before its first trial, so it nests in the outer solve's, and both are
+/// decided. The value is a sibling's member, a keyed sibling's, a name of the
+/// writer given from above, or the writer's own unknown.
+#[test]
+fn a_braces_objective_nests_the_subs_own_solve_in_the_trials_of_what_it_reads() {
+    let other =
+        |read: &str| format!("sub other : LeafA {{ constraint w <= 9mm  maximize {read} * w }}");
+    let top = |body: String| {
+        format!("structure def Top {{ param u : Length = auto  constraint u <= 6mm  {body} }}")
+    };
+    for (written, w) in [
+        (
+            top(format!(
+                "sub leaf : LeafD {{ t = self.u }}  {}",
+                other("self.leaf.t")
+            )),
+            "Top.other.w",
+        ),
+        (
+            top(format!(
+                "sub xs : Keyed<LeafD> {{ \"a\" => {{ t = self.u }}  \"b\" => {{ }} }}  {}",
+                other("self.xs[\"a\"].t")
+            )),
+            "Top.other.w",
+        ),
+        (
+            format!(
+                "structure def Mid {{ param p : Length = 1mm  {} }}\n{}",
+                other("self.p"),
+                top("sub m : Mid { p = self.u }".to_owned())
+            ),
+            "Top.m.other.w",
+        ),
+        (top(other("self.u")), "Top.other.w"),
+    ] {
+        assert_answers(
+            &written,
+            &[("Top.u", TRIED), (w, TRIED)],
+            &[("Top.u", millimetres(6.0)), (w, millimetres(9.0))],
+        );
+    }
+}
+
+/// An objective in the braces of a sub that reads the writer's unknown alone
+/// decides it.
+#[test]
+fn a_braces_objective_on_the_writers_unknown_alone_decides_it() {
+    assert_answers(
+        "structure def Top { param u : Length = auto  constraint u <= 6mm  sub other : LeafD { \
+         maximize self.u } }",
+        &[("Top.u", TRIED)],
+        &[("Top.u", millimetres(6.0))],
+    );
+}
+
+/// A sub that both an argument and a read of its braces come to ties them
+/// only where one line of it meets both. Here `p` is given from the answer of
+/// `x` itself, and no line reads both, so `x`'s solve does not take `p` in
+/// and wait for itself: `other` is given `p` while its objective reads `x`;
+/// and `other` is given `x` and `y` while its objective reads `p` and `y`.
+#[test]
+fn a_sub_two_values_come_to_apart_makes_no_cycle() {
+    assert_answers(
+        "structure def Mid { param p : Length = 1mm  param x : Length = auto  constraint x <= \
+         7mm  sub other : LeafW { t = self.p  maximize self.x } }\n\
+         structure def Top { sub m : Mid { p = self.m.x } }",
+        &[("Top.m.x", TRIED)],
+        &[("Top.m.x", millimetres(7.0))],
+    );
+    assert_answers(
+        "structure def Mid { param p : Length = 1mm  param x : Length = auto  constraint x >= \
+         6mm  constraint x <= 8mm  param y : Length = auto  sub other : LeafW { w = self.x  t = \
+         self.y  maximize self.p * t } }\n\
+         structure def Top { sub m : Mid { p = self.m.x } }",
+        &[("Top.m.x", TRIED), ("Top.m.y", TRIED)],
+        &[("Top.m.x", millimetres(7.0)), ("Top.m.y", millimetres(9.0))],
+    );
+}
+
+/// A value that depends on the sub's own unknown is a cycle for that unknown,
+/// however it comes to the sub's solve: as an argument, as a name of the
+/// writer a braces constraint reads, or as one a braces objective reads.
+/// "Everything a sub's solve is given, arguments and the writer's names
+/// alike, is read before its first trial" (ruled 2026-12-08; decision D6).
+#[test]
+fn a_value_that_depends_on_the_subs_own_answer_is_a_cycle_however_it_is_read() {
+    for body in [
+        "sub other : LeafA { t = self.other.w + 1mm  minimize t * w }",
+        "let q = self.other.w + 1mm  sub other : LeafA { constraint w <= self.q  minimize w }",
+        "let q = self.other.w + 1mm  sub other : LeafA { minimize self.q * w }",
+    ] {
+        assert_answers(
+            &format!("structure def Top {{ {body} }}"),
+            &[("Top.other.w", TRIED)],
+            &[("Top.other.w", HostAnswer::Failed(AnswerFailure::Cycle))],
+        );
+    }
+}

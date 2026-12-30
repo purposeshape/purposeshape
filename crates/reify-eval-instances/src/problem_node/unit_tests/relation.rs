@@ -169,7 +169,8 @@ fn a_written_argument_records_the_unknowns_it_reads() {
 /// for the braces constraint; `span` for `base >= span` and, through what
 /// `base`'s own solve is given, for `base <= 100mm` (specification 1,
 /// "Counts"); seen from a writer whose `s` is an unknown, `s` reaches the
-/// child through `span` and names the braces constraint below.
+/// child through `span` and through the read `s` of its braces, and names the
+/// braces constraint below.
 #[test]
 fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     let source = format!(
@@ -203,7 +204,10 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
         below(s),
         [(
             vec![PathStep::Member(name("asm"))],
-            Some(vec![param("span")])
+            Some(vec![
+                param("span"),
+                Input::Writer(WriterRead::own(name("s")))
+            ])
         )]
     );
 }

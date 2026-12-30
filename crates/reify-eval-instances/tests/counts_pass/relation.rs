@@ -23,7 +23,6 @@ use std::collections::{HashMap, VecDeque};
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 use reify_eval_instances::affect::{Affectors, Input, Place, ProblemRelation, Reached};
 use reify_eval_instances::{Host, HostAnswer, Loaded, UnknownName};
-use reify_eval_source::WriterRead;
 
 use crate::trials::{TermAt, joined};
 
@@ -317,16 +316,6 @@ fn below(reach: &Reach, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, Reach
             .map(|steps| (steps.clone(), Reach::Whole))
             .collect();
     };
-    let writer: Vec<Input> = relation
-        .places
-        .iter()
-        .filter_map(|held| match &held.place {
-            Place::Member(name) if reach.meets(&held.affected_by) => {
-                Some(Input::Writer(WriterRead::own(name.clone())))
-            }
-            _ => None,
-        })
-        .collect();
     let reaches = relation
         .unknowns
         .iter()
@@ -345,11 +334,7 @@ fn below(reach: &Reach, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, Reach
             Reached::Whole => Reach::Whole,
             Reached::Inputs(inputs) => Reach::Moving {
                 unknowns: Vec::new(),
-                inputs: inputs
-                    .iter()
-                    .cloned()
-                    .chain(writer.iter().cloned())
-                    .collect(),
+                inputs: inputs.clone(),
             },
         };
         match found.iter_mut().find(|(steps, _)| steps == &listed.steps) {

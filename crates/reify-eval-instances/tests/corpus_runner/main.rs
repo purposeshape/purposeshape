@@ -5,6 +5,7 @@
 
 mod answer_check;
 mod bookkeeping;
+mod braces_reads_scenarios;
 mod carried_check;
 mod children_limit;
 mod claim_scenarios;

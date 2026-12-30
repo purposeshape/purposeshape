@@ -2,7 +2,10 @@
 //! below, down to a member: `self.d.t` counts and `self.d.w` does not. A
 //! sub in its braces form and its call form, a structure value made inline,
 //! an argument that is an expression (`t = u * 2`), a writer's name read by
-//! a constraint in a sub's braces, and two levels of nesting. A claim (leaf
+//! a constraint in a sub's braces, a member of another sub read so
+//! (`self.e.t` counts and `self.e.w` does not, #13156), a forall block over a
+//! keyed collection, whose entries it reads whole, and two levels of nesting.
+//! A claim (leaf
 //! ψ₄, #12087): an `auto` written by path for a parameter below a sub
 //! (`sub m : Mid { leaf.t = auto }`) is the writer's unknown, its slot at the
 //! writer's site (`Top/auto[m.leaf.t]`), and the leaf's `t` counts for it
@@ -71,6 +74,26 @@ pub fn designs() -> Vec<Design> {
             format!(
                 "{PLATE}structure def Asm {{ let u : Length = {{u}}   \
                  sub d : Plate {{ t = 5mm   constraint u <= 20mm }} }}"
+            ),
+        )
+        .unknown("u", "Asm.u", &VALUES),
+        Design::new(
+            "a sibling's member read in a sub's braces",
+            "Asm",
+            format!(
+                "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub e : Plate {{ t = u }}   \
+                 sub d : Plate {{ t = 5mm   constraint self.e.t <= 20mm   \
+                 constraint self.e.w >= 2mm }} }}"
+            ),
+        )
+        .unknown("u", "Asm.u", &VALUES),
+        Design::new(
+            "a forall block over a keyed collection",
+            "Asm",
+            format!(
+                "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub ds : Keyed<Plate> {{ \
+                 \"a\" => {{ t = u }} \"b\" => {{ t = 5mm }} }}   \
+                 forall d in self.ds: constraint d.t <= 20mm }}"
             ),
         )
         .unknown("u", "Asm.u", &VALUES),
