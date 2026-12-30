@@ -598,7 +598,12 @@ fn each_guard_records_the_sources_that_can_affect_it() {
 #[test]
 fn a_braces_argument_s_guard_is_recorded_in_the_writer_s_terms() {
     let u = || vec![member("u")];
-    let x = || vec![auto(anchored_at("m"), vec![AutoSiteSegment::Argument(name("x"))])];
+    let x = || {
+        vec![auto(
+            anchored_at("m"),
+            vec![AutoSiteSegment::Argument(name("x"))],
+        )]
+    };
     for (definition, target) in [("Flat", "t"), ("Deep", "leaf.t")] {
         for (guard, expected) in [
             ("self.u > 5mm", u()),
