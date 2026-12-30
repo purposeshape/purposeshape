@@ -13,6 +13,7 @@ use reify_core::{
 
 use crate::auto_placement;
 use crate::free_auto_value;
+use crate::function_errors;
 use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::precision::PrecisionLength;
@@ -207,22 +208,14 @@ pub(crate) struct LoweredDefinition {
 
 /// The definitions and purposes `module` declares, in source order, the
 /// first of each name only; the traits they conform to may be declared in
-/// any of `modules`. Each `auto` the module writes where evaluation may skip
-/// or repeat it, each `auto(free)` it writes for a value, each objective of
-/// `cost_robustness_tradeoff` it writes and each derived sub it writes, which
-/// no table lowers, is reported first.
+/// any of `modules`. What [`whole_module_rejections`] finds is reported
+/// first.
 pub(crate) fn lower_module<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<LoweredDefinition>, SourceRefusal> {
-    diagnostics.extend(auto_placement::rejections(&module.parsed().declarations));
-    diagnostics.extend(free_auto_value::rejections(&module.parsed().declarations));
-    diagnostics.extend(tradeoff_objective::rejections(&module.parsed().declarations));
-    diagnostics.extend(derived_sub_refusals(module.parsed()));
-    diagnostics.extend(purpose_body::trait_rejections(
-        &module.parsed().declarations,
-    ));
+    diagnostics.extend(whole_module_rejections(module, modules));
     first_declarations(module, diagnostics)
         .into_iter()
         .map(|declared| {
@@ -267,6 +260,30 @@ pub(crate) fn lower_module<'p, 'm>(
             })
         })
         .collect()
+}
+
+/// The errors of `module` that no one definition's lowering finds: each
+/// `auto` it writes where evaluation may skip or repeat it, each `auto(free)`
+/// it writes for a value, each objective of `cost_robustness_tradeoff` it
+/// writes, each derived sub it writes, which no table lowers, and each error
+/// the existing compile raised in the text of a function the module writes or
+/// of a trait's default it gives to a structure, where it can be told from an
+/// error of another file's text (`function_errors`). A repeat is dropped among
+/// this module's own only: a span names no file, so an error of another
+/// module may have the same one.
+fn whole_module_rejections<'p, 'm>(
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+) -> Vec<Diagnostic> {
+    let declarations = &module.parsed().declarations;
+    let mut found = auto_placement::rejections(declarations);
+    found.extend(free_auto_value::rejections(declarations));
+    found.extend(tradeoff_objective::rejections(declarations));
+    found.extend(derived_sub_refusals(module.parsed()));
+    found.extend(purpose_body::trait_rejections(declarations));
+    report_unrepeated(&mut found, function_errors::raised(module, modules));
+    found.extend(function_errors::raised_in_given_defaults(module, modules));
+    found
 }
 
 /// Lower, after `lowered`, each specialisation its tables name, and each
