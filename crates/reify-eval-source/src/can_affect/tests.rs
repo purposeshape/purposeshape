@@ -389,7 +389,7 @@ fn a_braces_read_of_a_keyed_sibling_is_named_with_its_key() {
     let of_a = writer_below("xs", Some("a"), "t");
     assert_eq!(of_a.text(), "xs[\"a\"].t");
     assert_eq!(reads("f"), vec![of_a.clone()]);
-    assert_eq!(inputs_at(u, &[step("f")]).writer, [of_a.clone()]);
+    assert_eq!(inputs_at(u, &[step("f")]).writer, vec![of_a.clone()]);
     assert_eq!(reads("g"), [writer_below("xs", Some("b"), "t")]);
     assert_eq!(
         below(u, &[step("g")]),
