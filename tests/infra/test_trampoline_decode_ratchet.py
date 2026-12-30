@@ -83,7 +83,7 @@ ELASTIC_OPTIONS_PARAMS = ("element_order", "mesh_size", "max_iter", "cg_toleranc
                           "shell_threshold", "shell_voxel_size", "shell_branch_prune_ratio",
                           "shell_force", "force_tet", "require_hex_wedge", "deterministic",
                           "target_accuracy", "max_refinement_iterations", "max_dofs",
-                          "target_quantity_of_interest", "adaptive")
+                          "target_quantity_of_interest", "adaptive", "linear_solver")
 MODAL_OPTIONS_PARAMS = ("n_modes", "boundary_conditions", "damping", "shift_frequency", "tol",
                         "max_iters", "reference_direction", "element_order")
 BUCKLING_OPTIONS_PARAMS = ("n_modes", "mode", "sigma", "tol", "max_iters", "auto_dense",

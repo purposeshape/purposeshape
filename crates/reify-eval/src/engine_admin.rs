@@ -370,6 +370,7 @@ impl Engine {
             // Task #4079: progress sink and active cancel handle — both start
             // unset; installed by the GUI before each solve via the setters.
             solver_progress_sink: None,
+            solve_policy: reify_solver_elastic::linear_solve::SolvePolicy::default(),
             active_solve_cancel: None,
             // Task 4744 β: no morph producer until reify_mesh_morph::
             // register_morph_producer installs one at construction; absent →
@@ -1848,6 +1849,16 @@ impl Engine {
     /// Panics if the engine was constructed `SolverPosture::SolverFree`.
     pub fn with_solver(mut self, solver: Box<dyn ConstraintSolver>) -> Self {
         self.solve_stage_or_refuse("Engine::with_solver").replace_solver(solver);
+        self
+    }
+
+    /// Set the engine's linear-solve tier budgets. They reach the compute
+    /// trampolines through the solve dispatch context; no `.ri` knob sets them.
+    pub fn with_solve_policy(
+        mut self,
+        policy: reify_solver_elastic::linear_solve::SolvePolicy,
+    ) -> Self {
+        self.solve_policy = policy;
         self
     }
 

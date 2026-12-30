@@ -21,7 +21,8 @@ static CANTILEVER_SRC: &str = include_str!("../../../../examples/fea_cantilever_
 const OPTIONS_CALL: &str = "[mount], ElasticOptions()";
 const TIP_LOAD: &str = "force: 1000.0N";
 
-/// The cantilever with tip load `force` newtons and `deterministic` options.
+/// The cantilever with tip load `force` newtons and `deterministic` options,
+/// on the iterative tier: a direct solve never warm-starts.
 fn cantilever(force: f64, deterministic: bool) -> String {
     for literal in [OPTIONS_CALL, TIP_LOAD] {
         assert_eq!(
@@ -33,7 +34,10 @@ fn cantilever(force: f64, deterministic: bool) -> String {
     CANTILEVER_SRC
         .replacen(
             OPTIONS_CALL,
-            &format!("[mount], ElasticOptions(deterministic: {deterministic})"),
+            &format!(
+                "[mount], ElasticOptions(deterministic: {deterministic}, \
+                 linear_solver: LinearSolver.Iterative)"
+            ),
             1,
         )
         .replacen(TIP_LOAD, &format!("force: {force:.1}N"), 1)

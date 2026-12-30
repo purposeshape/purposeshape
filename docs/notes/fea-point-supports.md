@@ -188,9 +188,7 @@ into `FeaSupportsUnderRestrained`.
   `SYNTHETIC_GRID_DOF_CEILING` (40,000 order-correct DOFs) is coarsened
   in-plane to the finest common size that fits, with a
   `FeaSyntheticGridCapped` Warning naming both grids; a point then resolves
-  on that coarser grid, and may no longer sit on a node. Above
-  `PARALLEL_DOF_THRESHOLD` (10,000) a static solve is bit-stable across
-  thread counts only under `deterministic: true` until ξ #8375.
+  on that coarser grid, and may no longer sit on a node.
 - **Pinned points off the neutral plane stiffen bending.** Restraining all
   three translations at points away from mid-thickness adds membrane (arching)
   stiffness. Place resting-support points at mid-thickness, or use no more than

@@ -1220,11 +1220,11 @@ export interface FeaCaseChanged {
  * Consumer: `SolverProgressOverlay`.
  */
 export interface SolverProgress {
-  /** Solver algorithm identifier, e.g. `"cg"` for Jacobi-preconditioned CG. */
+  /** The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`. */
   solver_kind: string;
-  /** 1-indexed iteration number just completed. */
+  /** 1-based PCG iteration just completed; 0 on entering a solve phase. */
   iter: number;
-  /** L2 residual norm at this iteration. */
+  /** Relative residual at this iteration; 1.0 on entering a solve phase. */
   residual: number;
 }
 

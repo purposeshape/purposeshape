@@ -201,6 +201,13 @@ reify-mesh-morph = { workspace = true, features = ["testing"] }
 # tests/imported_field_smoke_e2e.rs, is itself `test-fixtures`-gated, so
 # dropping this dev-dep breaks those tests in has_openvdb builds.
 reify-kernel-openvdb = { workspace = true, features = ["test-fixtures"] }
+# Task 8374: the elastic-static seam's tests arm
+# `reify_solver_elastic::linear_solve::fault_injection::FaultProbe` (an
+# out-of-memory reservation; proof that no factorisation was attempted), as
+# reify-solver-elastic's own self-dev-dep does. The hook stays inert unless a
+# test installs a probe, and release builds never enable the feature. It adds no
+# package to the graph.
+reify-solver-elastic = { workspace = true, features = ["linear-solve-fault-injection"] }
 
 # Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
 [[test]]
@@ -226,6 +233,10 @@ path = "tests/harness_dynamics/main.rs"
 [[test]]
 name = "harness_engine"
 path = "tests/harness_engine/main.rs"
+
+[[test]]
+name = "harness_fea_linear_solve"
+path = "tests/harness_fea_linear_solve/main.rs"
 
 [[test]]
 name = "harness_fea_solver_e2e"

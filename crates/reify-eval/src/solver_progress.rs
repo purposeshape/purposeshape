@@ -3,9 +3,10 @@
 //! `run_compute_dispatch` installs a [`SolveDispatchContext`] around each
 //! synchronous trampoline call via [`install_solve_dispatch_context`].  The
 //! elastic-static trampoline reads the context via
-//! [`current_solve_dispatch_context`] to emit per-CG-iteration progress and
-//! to poll for cancellation — without changing the fixed `ComputeFn`
-//! fn-pointer signature.
+//! [`current_solve_dispatch_context`] to emit solve progress and to poll for
+//! cancellation, and via [`current_solve_policy`] for the engine's
+//! linear-solve budgets — without changing the fixed `ComputeFn` fn-pointer
+//! signature.
 //!
 //! # Thread safety
 //! The context lives in a `thread_local!` and is therefore per-thread; it is
@@ -13,21 +14,25 @@
 
 use std::sync::Arc;
 
+use reify_solver_elastic::linear_solve::SolvePolicy;
+
 use crate::graph::CancellationHandle;
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
-/// Per-iteration update emitted by the CG solver trampoline.
+/// Progress of the elastic-static linear solve: one update on entering each
+/// solve phase, and one per reported PCG iteration.
 pub struct SolverProgressUpdate {
-    /// Short identifier for the solver kind, e.g. `"cg"`.
+    /// The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`.
     pub solver_kind: &'static str,
-    /// 1-indexed iteration number.
+    /// The 1-based PCG iteration, or 0 on a phase-entry update.
     pub iter: u32,
-    /// Residual norm at this iteration.
+    /// The relative recurrence residual at this iteration; 1.0 on a
+    /// phase-entry update.
     pub residual: f64,
 }
 
-/// Sink for per-iteration solver-progress events.
+/// Sink for solver-progress events.
 ///
 /// Object-safe: each method takes `&self` (shared ref).  Implementors must be
 /// `Send + Sync` so that the `Arc<dyn SolverProgressSink>` can be shared
@@ -48,6 +53,7 @@ pub type SolveDispatchSnapshot = Option<(
 struct SolveDispatchContext {
     progress_sink: Option<Arc<dyn SolverProgressSink>>,
     cancel: Option<CancellationHandle>,
+    solve_policy: SolvePolicy,
 }
 
 thread_local! {
@@ -81,6 +87,7 @@ impl Drop for SolveDispatchContextGuard {
 pub fn install_solve_dispatch_context(
     sink: Option<Arc<dyn SolverProgressSink>>,
     cancel: Option<CancellationHandle>,
+    policy: SolvePolicy,
 ) -> SolveDispatchContextGuard {
     let prior = SOLVE_DISPATCH_CONTEXT.with(|cell| {
         let mut borrowed = cell.borrow_mut();
@@ -88,6 +95,7 @@ pub fn install_solve_dispatch_context(
         *borrowed = Some(SolveDispatchContext {
             progress_sink: sink,
             cancel,
+            solve_policy: policy,
         });
         prior
     });
@@ -107,17 +115,29 @@ pub fn current_solve_dispatch_context() -> SolveDispatchSnapshot {
     })
 }
 
+/// The installed context's linear-solve policy, or [`SolvePolicy::default`]
+/// when none is installed: a trampoline called directly from Rust.
+pub fn current_solve_policy() -> SolvePolicy {
+    SOLVE_DISPATCH_CONTEXT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or_else(SolvePolicy::default, |ctx| ctx.solve_policy)
+    })
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use reify_solver_elastic::linear_solve::SolvePolicy;
+
     use crate::graph::CancellationHandle;
 
     use super::{
         SolverProgressSink, SolverProgressUpdate, current_solve_dispatch_context,
-        install_solve_dispatch_context,
+        current_solve_policy, install_solve_dispatch_context,
     };
 
     /// Recording sink: stores (iter, residual) tuples via a shared Arc<Mutex>.
@@ -159,8 +179,11 @@ mod tests {
         assert!(current_solve_dispatch_context().is_none());
 
         {
-            let _guard =
-                install_solve_dispatch_context(Some(Arc::clone(&sink)), Some(handle.clone()));
+            let _guard = install_solve_dispatch_context(
+                Some(Arc::clone(&sink)),
+                Some(handle.clone()),
+                SolvePolicy::default(),
+            );
 
             // Inside guard: Some, both components present.
             let ctx = current_solve_dispatch_context();
@@ -172,7 +195,7 @@ mod tests {
 
             // Sink is reachable: emit an update via the snapshot.
             got_sink.unwrap().on_iteration(&SolverProgressUpdate {
-                solver_kind: "cg",
+                solver_kind: "jacobi-pcg",
                 iter: 1,
                 residual: 0.5,
             });
@@ -194,5 +217,32 @@ mod tests {
         let locked = records.lock().unwrap();
         assert_eq!(locked.len(), 1, "expected 1 recorded update");
         assert_eq!(locked[0], (1, 0.5));
+    }
+
+    fn policy_with_ceiling(direct_ceiling: u64) -> SolvePolicy {
+        SolvePolicy {
+            direct_ceiling,
+            ..SolvePolicy::default()
+        }
+    }
+
+    #[test]
+    fn the_installed_policy_is_current_until_its_guard_drops() {
+        assert_eq!(current_solve_policy(), SolvePolicy::default());
+        {
+            let _guard = install_solve_dispatch_context(None, None, policy_with_ceiling(7));
+            assert_eq!(current_solve_policy(), policy_with_ceiling(7));
+        }
+        assert_eq!(current_solve_policy(), SolvePolicy::default());
+    }
+
+    #[test]
+    fn a_nested_install_restores_the_outer_policy() {
+        let _outer = install_solve_dispatch_context(None, None, policy_with_ceiling(7));
+        {
+            let _inner = install_solve_dispatch_context(None, None, policy_with_ceiling(9));
+            assert_eq!(current_solve_policy(), policy_with_ceiling(9));
+        }
+        assert_eq!(current_solve_policy(), policy_with_ceiling(7));
     }
 }

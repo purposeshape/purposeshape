@@ -35,7 +35,7 @@
 mod as_printed_zones_test_fixtures;
 use as_printed_zones_test_fixtures::het_as_printed_field;
 
-use reify_core::{diagnostics::Severity, DimensionVector};
+use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, diagnostics::Severity};
 use reify_eval::{CancellationHandle, ComputeOutcome};
 use reify_ir::{FieldSourceKind, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
@@ -91,6 +91,19 @@ fn make_support_list() -> Value {
 /// The ctor-built `ElasticOptions()`: every option at its declared default.
 fn make_elastic_options() -> Value {
     reify_test_support::stdlib_defaults::stdlib_default_instance("ElasticOptions")
+}
+
+/// The message of the one `FeaLinearSolveStrategy` Info a single solve reports.
+fn the_one_strategy_info(diagnostics: &[Diagnostic]) -> &str {
+    let infos: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaLinearSolveStrategy))
+        .collect();
+    let [info] = infos.as_slice() else {
+        panic!("expected exactly one strategy Info, got {diagnostics:?}");
+    };
+    assert_eq!(info.severity, Severity::Info);
+    &info.message
 }
 
 /// Extract the displacement data from a `Value::Field { source: Sampled }` lambda.
@@ -184,7 +197,14 @@ fn heterogeneous_trampoline_e2e_deflection_differs_from_homogeneous() {
 
     // ── assert Completed ──────────────────────────────────────────────────────
     let result_hetero = match outcome_hetero {
-        ComputeOutcome::Completed { result, .. } => result,
+        ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } => {
+            the_one_strategy_info(&diagnostics);
+            result
+        }
         other => panic!("heterogeneous: expected Completed, got {:?}", other),
     };
     let result_homo = match outcome_homo {
@@ -284,7 +304,11 @@ fn six_element_value_inputs_field_overload_completes_with_no_options() {
         value_inputs, &[], &Value::Undef, None, &cancellation,
     );
     match outcome {
-        ComputeOutcome::Completed { .. } => {}
+        ComputeOutcome::Completed { diagnostics, .. } => {
+            // The declared default is Auto, and this box fits its budget.
+            let info = the_one_strategy_info(&diagnostics);
+            assert!(info.contains("direct"), "{info}");
+        }
         other => panic!(
             "6-element value_inputs (no options) expected Completed, got {:?}", other
         ),
@@ -466,7 +490,13 @@ fn heterogeneous_field_solve_fails_on_an_exhausted_cg_cap() {
     );
     let options = reify_test_support::stdlib_defaults::with_fields(
         make_elastic_options(),
-        &[("max_iter", Value::Int(5))],
+        &[
+            ("max_iter", Value::Int(5)),
+            (
+                "linear_solver",
+                Value::enum_unit("LinearSolver", "Iterative"),
+            ),
+        ],
     );
     let value_inputs = [
         material,

@@ -477,6 +477,12 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^eventually_answered_wider::/)'
 slow-timeout = { period = "120s", terminate-after = 18 }
 
+# The elastic-static thread bit-identity solve of a realized plate: TEST-scoped
+# on harness_fea_linear_solve, whose other member runs on the gate.
+[[profile.default.overrides]]
+filter = 'package(reify-eval) & binary(harness_fea_linear_solve) & test(/^fea_threads_bit_identity::/)'
+slow-timeout = { period = "120s", terminate-after = 18 }
+
 # The reduce gate shards: TEST-scoped, same eval_core binary. Unlike the wider
 # store-validity walk these RUN ON THE GATE, so they are gate-resident: the
 # 1800s ceiling (120s x 15) plus LPT tier 50, which is what makes that ceiling

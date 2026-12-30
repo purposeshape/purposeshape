@@ -1,0 +1,31 @@
+// A thin steel plate, 800 × 500 × 12 mm, solved as a solid on the default
+// LinearSolver.Auto, for
+// crates/reify-cli/tests/harness_cli_eval/cli_eval_fea_linear_solver.rs. Its
+// 120 × 1 × 6 grid (5,082 DOFs) needs thousands of conjugate-gradient
+// iterations and factors directly in a few megabytes.
+module fea_thin_plate_linear_solve
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure FeaThinPlateLinearSolve {
+    param length : Length = 800mm
+    param width  : Length = 500mm
+    param height : Length = 12mm
+
+    let material = Steel_AISI_1045()
+
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount    = FixedSupport(target: face(body, "root"))
+
+    let result = solve_elastic_static(
+        material, length, width, height, [tip_load], [mount],
+        ElasticOptions(shell_force: ShellForce.Off)
+    )
+    let converged  = result.converged
+    let iterations = result.iterations
+
+    let body = box(length, width, height)
+}

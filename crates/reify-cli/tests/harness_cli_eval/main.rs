@@ -15,6 +15,7 @@ mod cli_eval_direction_display;
 mod cli_eval_extrude_infinite_clip;
 mod cli_eval_fallback_recovery;
 mod cli_eval_fea_cg_cap;
+mod cli_eval_fea_linear_solver;
 mod cli_eval_fea_load_kind_unsupported;
 mod cli_eval_generic_enum;
 mod cli_eval_geometry;

@@ -1084,6 +1084,8 @@ pub struct Engine {
     ///
     /// Set by `set_solver_progress_sink`; cleared by setting to `None`.
     solver_progress_sink: Option<std::sync::Arc<dyn crate::solver_progress::SolverProgressSink>>,
+    /// The linear-solve tier budgets `run_compute_dispatch` hands each trampoline.
+    solve_policy: reify_solver_elastic::linear_solve::SolvePolicy,
     /// In-flight cancellation handle for the current solve (task #4079).
     ///
     /// Published by the GUI `with_solve_slot` before each `engine.check()` call

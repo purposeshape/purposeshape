@@ -508,6 +508,7 @@ impl crate::Engine {
         let _ctx_guard = crate::solver_progress::install_solve_dispatch_context(
             self.solver_progress_sink.clone(),
             self.active_solve_cancel.clone(),
+            self.solve_policy,
         );
 
         // Capture start time immediately before invoke. In the Completed arm

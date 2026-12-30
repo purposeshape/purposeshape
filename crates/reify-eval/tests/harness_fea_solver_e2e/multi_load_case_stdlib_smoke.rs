@@ -1059,7 +1059,7 @@ fn solve_load_cases_one_vs_two_cases_entry_count() {
 // ── task 8244: a case's own CG cap reaches its solve ────────────────────────
 
 /// [`SOLVE_LOAD_CASES_SOURCE`] with the `"operating"` case carrying
-/// `options: some(ElasticOptions(max_iter: 50))`: that case's cantilever
+/// its own iterative-tier options with `max_iter: 50`: that case's cantilever
 /// needs about 718 CG iterations, so its solve exhausts the cap and fails the
 /// sweep with an E_FEA_CG_CAP_EXHAUSTED Error.
 #[test]
@@ -1072,7 +1072,7 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
     );
     let source = SOLVE_LOAD_CASES_SOURCE.replace(
         OPERATING_CASE_TAIL,
-        &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 50)),\n"),
+        &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 50, linear_solver: LinearSolver.Iterative)),\n"),
     );
     let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = production_engine();

@@ -1833,11 +1833,11 @@ pub struct ModeShapeFrame {
 /// §2.2 task ζ / §3.2 field-name-exactness convention).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
-    /// Solver algorithm identifier, e.g. `"cg"` for Jacobi-preconditioned CG.
+    /// The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`.
     pub solver_kind: String,
-    /// 1-indexed iteration number just completed.
+    /// 1-based PCG iteration just completed; 0 on entering a solve phase.
     pub iter: u32,
-    /// L2 residual norm at this iteration.
+    /// Relative residual at this iteration; 1.0 on entering a solve phase.
     pub residual: f64,
 }
 
