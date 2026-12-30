@@ -1214,148 +1214,7 @@ mod tests {
         );
     }
 
-    // --- ElasticOptions execution-mode resolution (PRD task #16) ---
-
-    /// `resolve_execution_modes` maps `(deterministic, threads, n_dofs)` to a
-    /// matched `(AssemblyMode, SolverMode)` pair per the ElasticOptions
-    /// resolution policy: `deterministic` forces single-threaded execution;
-    /// otherwise tiny problems (`n_dofs < PARALLEL_DOF_THRESHOLD`) and
-    /// `threads <= 1` fall back to Deterministic; everything else runs
-    /// `Parallel { threads }`. Assembly and solve modes always agree, mirroring
-    /// each other byte-for-byte.
-    #[test]
-    fn resolve_execution_modes_policy() {
-        use super::resolve_execution_modes;
-        use crate::assembly::AssemblyMode;
-
-        // (a) deterministic=true forces single-threaded execution even with a
-        // high thread count and a large problem.
-        assert_eq!(
-            resolve_execution_modes(true, 8, 50_000),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "deterministic=true must force both modes to Deterministic regardless of threads/n_dofs"
-        );
-
-        // (b) non-deterministic, multi-threaded, large problem → Parallel on both.
-        assert_eq!(
-            resolve_execution_modes(false, 4, 50_000),
-            (
-                AssemblyMode::Parallel { threads: 4 },
-                SolverMode::Parallel { threads: 4 }
-            ),
-            "large non-deterministic problem must run Parallel with the requested thread count"
-        );
-
-        // (c) tiny-problem short-circuit: n_dofs < PARALLEL_DOF_THRESHOLD (10_000)
-        // resolves to Deterministic regardless of thread count.
-        assert_eq!(
-            resolve_execution_modes(false, 8, 84),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "tiny problems (n_dofs < threshold) must fall back to Deterministic"
-        );
-
-        // (d) threads <= 1 is equivalent to Deterministic even for a large problem.
-        assert_eq!(
-            resolve_execution_modes(false, 1, 50_000),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "threads <= 1 must resolve to Deterministic"
-        );
-    }
-
-    /// Integration of `resolve_execution_modes` with the actual CG solve: proves
-    /// the *behavioral* determinism guarantee, not just the policy mapping
-    /// (`resolve_execution_modes_policy`) or the field plumbing (the e2e test).
-    ///
-    /// The resolver is fed a large `n_dofs` (50_000, a stand-in for a real
-    /// `>PARALLEL_DOF_THRESHOLD` problem) so it returns genuinely distinct mode
-    /// pairs for `deterministic ∈ {true, false}`; the resolved modes then drive a
-    /// solve of the cheap fan-mesh SPD system — no slow large mesh needed for CI.
-    ///
-    /// (1) `deterministic = true` → resolver returns `SolverMode::Deterministic`;
-    ///     two solves through the resolved mode are **bit-identical** — the
-    ///     cross-run reproducibility guarantee, exercised end-to-end through the
-    ///     resolver rather than by hand-passing the mode.
-    /// (2) `deterministic = false`, `threads = 4` → resolver returns
-    ///     `SolverMode::Parallel { threads: 4 }`; that solve converges and is
-    ///     tolerance-equivalent to the deterministic solve (same engineering
-    ///     result, so the default fast path stays correct).
-    #[test]
-    fn resolve_execution_modes_drives_bit_stable_and_equivalent_solves() {
-        use super::resolve_execution_modes;
-
-        let (k, f) = fan_mesh_k_spd_and_f();
-        let opts = CgSolverOptions {
-            tolerance: 1e-10,
-            max_iter: 1000,
-        };
-
-        // Large n_dofs stand-in so the resolver does not short-circuit to
-        // Deterministic via the tiny-problem rule; the solved system is the cheap
-        // fan-mesh K regardless.
-        let n_dofs_large = 50_000;
-
-        // (1) deterministic = true → Deterministic mode → bit-stable across runs.
-        let (_, det_mode) = resolve_execution_modes(true, 4, n_dofs_large);
-        assert_eq!(
-            det_mode,
-            SolverMode::Deterministic,
-            "deterministic=true must resolve to Deterministic"
-        );
-        let det_a = solve_cg(&k, &f, opts, det_mode);
-        let det_b = solve_cg(&k, &f, opts, det_mode);
-        assert!(
-            det_a.converged && det_b.converged,
-            "resolver-driven deterministic solves must converge"
-        );
-        assert_eq!(
-            det_a.iterations, det_b.iterations,
-            "deterministic iterations must be bit-stable through the resolver"
-        );
-        for i in 0..f.len() {
-            assert_eq!(
-                det_a.u()[i].to_bits(),
-                det_b.u()[i].to_bits(),
-                "deterministic u[{i}] not bit-stable through the resolver: a={} b={}",
-                det_a.u()[i],
-                det_b.u()[i],
-            );
-        }
-
-        // (2) deterministic = false, threads = 4, large problem → Parallel mode →
-        //     converges and is tolerance-equivalent to the deterministic result.
-        let (_, par_mode) = resolve_execution_modes(false, 4, n_dofs_large);
-        assert_eq!(
-            par_mode,
-            SolverMode::Parallel { threads: 4 },
-            "non-deterministic large problem must resolve to Parallel"
-        );
-        let par = solve_cg(&k, &f, opts, par_mode);
-        assert!(par.converged, "resolver-driven parallel solve must converge");
-        for i in 0..f.len() {
-            let tol = 1e-9 * det_a.u()[i].abs().max(1.0);
-            let diff = (par.u()[i] - det_a.u()[i]).abs();
-            assert!(
-                diff < tol,
-                "resolver-driven parallel result not equivalent at i={i}: \
-                 u_par={}, u_det={}, |diff|={diff} ≥ tol={tol}",
-                par.u()[i],
-                det_a.u()[i],
-            );
-        }
-    }
-
     // --- Contract panics ---
-
-    /// `SolverMode::Parallel { threads: 0 }` must panic with a message
-    /// naming `SolverMode::Parallel`.
-    #[test]
-    #[should_panic(expected = "Parallel")]
-    fn parallel_zero_threads_panics() {
-        let k = identity_1x1();
-        let f = [1.0_f64];
-        let opts = CgSolverOptions::default();
-        let _ = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 0 });
-    }
 
     /// `f.len() != k.nrows()` must panic with a descriptive message.
     #[test]
@@ -1546,7 +1405,7 @@ mod tests {
         }
     }
 
-    // Fixture helpers shared by steps 5b, 11, 15.
+    // Fixture helpers shared by the tests below.
     fn dimensionless_steel_like() -> crate::constitutive::IsotropicElastic {
         crate::constitutive::IsotropicElastic {
             youngs_modulus: 1.0,
@@ -1901,162 +1760,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Step-15: parallel shared-DOF fan-mesh — tolerance-equivalence + back-to-back bit-stability
-    // -----------------------------------------------------------------------
-
-    /// Two assertions on the 4-tet fan-mesh assembled K with Dirichlet pin:
-    ///
-    /// (1) **Tolerance-equivalence**: `Parallel { threads: 4 }` vs `Deterministic`.
-    ///     |u_par[i] − u_det[i]| < 1e-9 · max(1, |u_det[i]|) for every i.
-    ///     The fan-mesh's central node 0 is shared by all 4 elements; rows 0–2
-    ///     of K have many cross-element entries, so the parallel and deterministic
-    ///     reductions use different tree shapes → slight FP delta is expected
-    ///     (hence tolerance-equivalence, not bit-equality).
-    ///
-    ///     Note: n=39 < PAR_THRESHOLD (1024), so both modes take the sequential
-    ///     path and the result is actually bit-identical in practice. The test
-    ///     uses the looser tolerance-equivalence bound to remain valid for
-    ///     n ≥ PAR_THRESHOLD where genuine parallel reduction is used.
-    ///
-    /// (2) **Fixed-thread back-to-back bit-stability**: two consecutive
-    ///     `Parallel { threads: 4 }` calls produce bit-identical `u`,
-    ///     `iterations`, `converged`. The chunk size `n.div_ceil(4)` is a
-    ///     deterministic function of `(n, threads)` only; spawn/join order is
-    ///     fixed; pairwise-tree shapes are fixed → no scheduling dependence.
-    #[test]
-    fn parallel_shared_dof_k_tolerance_equivalent_and_back_to_back_bit_stable() {
-        let (k, f) = fan_mesh_k_spd_and_f();
-        let opts = CgSolverOptions {
-            tolerance: 1e-10,
-            max_iter: 1000,
-        };
-
-        // (1) Tolerance-equivalence: Parallel { threads: 4 } vs Deterministic.
-        let det = solve_cg(&k, &f, opts, SolverMode::Deterministic);
-        assert!(det.converged, "deterministic must converge on fan-mesh");
-
-        let par4 = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
-        assert!(
-            par4.converged,
-            "Parallel {{ threads: 4 }} must converge on fan-mesh"
-        );
-
-        for i in 0..f.len() {
-            let tol = 1e-9 * det.u()[i].abs().max(1.0);
-            let diff = (par4.u()[i] - det.u()[i]).abs();
-            assert!(
-                diff < tol,
-                "Tolerance-equivalence failure at i={i}: \
-                 u_par={}, u_det={}, |diff|={diff} ≥ tol={tol}",
-                par4.u()[i],
-                det.u()[i],
-            );
-        }
-
-        // (2) Back-to-back bit-stability for Parallel { threads: 4 }.
-        let par4b = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
-        assert_eq!(
-            par4.iterations, par4b.iterations,
-            "parallel back-to-back iterations must be bit-stable"
-        );
-        assert_eq!(
-            par4.converged, par4b.converged,
-            "parallel back-to-back converged flag must be bit-stable"
-        );
-        for i in 0..f.len() {
-            assert_eq!(
-                par4.u()[i].to_bits(),
-                par4b.u()[i].to_bits(),
-                "parallel back-to-back u[{i}] not bit-stable: a={} b={}",
-                par4.u()[i],
-                par4b.u()[i],
-            );
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Step-13: parallel disjoint-block-K bit-equal to deterministic
-    // -----------------------------------------------------------------------
-
-    /// Block-diagonal K of dimension 16 (four disjoint 4×4 SPD tridiagonal
-    /// blocks). For t ∈ {1, 2, 4}: `Parallel { threads: t }` produces
-    /// bit-identical result to `Deterministic`.
-    ///
-    /// **Why bit-equality holds here**: n=16 < PAR_THRESHOLD (1024), so all
-    /// parallel helpers delegate to the sequential path — both modes use
-    /// identical reduction trees and thus produce bit-identical results.
-    ///
-    /// **What bit-equality would require for n ≥ PAR_THRESHOLD**: Two
-    /// conditions must both hold simultaneously:
-    ///
-    /// 1. *Partition-disjoint SpMV*: each row's SpMV reads only its own
-    ///    block's `p`-slots. This ensures per-thread SpMV outputs are
-    ///    independently computed with the same pairwise-tree shape as the
-    ///    sequential path — no cross-thread accumulation in SpMV.
-    ///
-    /// 2. *Zero-contaminated dot products*: the f vector (and the derived
-    ///    search directions `p`) must have enough zeros that the cross-chunk
-    ///    additions in dot products always add zero as one operand. In this
-    ///    test, f has exactly one nonzero per 4-element block, so inter-block
-    ///    dot-product terms are zero — the different associativity groupings
-    ///    across thread counts are masked. Changing f to a dense nonzero
-    ///    vector would break bit-equality for t ≠ 1 at n ≥ PAR_THRESHOLD
-    ///    (only tolerance-equivalence is guaranteed in that regime).
-    #[test]
-    fn parallel_disjoint_block_k_bit_equal_to_deterministic() {
-        // Build a 16×16 block-diagonal SPD matrix. Four 4×4 tridiagonal blocks:
-        // each block is [[4,1,0,0],[1,4,1,0],[0,1,4,1],[0,0,1,4]] (SPD: diag-dominant).
-        let mut triplets: Vec<Triplet<usize, usize, f64>> = Vec::new();
-        for block in 0..4_usize {
-            let base = block * 4;
-            for i in 0..4_usize {
-                let row = base + i;
-                triplets.push(Triplet::new(row, row, 4.0_f64)); // diagonal
-                if i + 1 < 4 {
-                    triplets.push(Triplet::new(row, row + 1, 1.0_f64)); // super-diagonal
-                    triplets.push(Triplet::new(row + 1, row, 1.0_f64)); // sub-diagonal
-                }
-            }
-        }
-        let k = SparseRowMat::try_new_from_triplets(16, 16, &triplets).unwrap();
-
-        // Non-zero f: one entry per block. This sparse structure is what allows
-        // bit-equality across thread counts at n ≥ PAR_THRESHOLD (see test comment).
-        let mut f = vec![0.0_f64; 16];
-        f[0] = 1.0;
-        f[4] = 2.0;
-        f[8] = 3.0;
-        f[12] = 4.0;
-
-        let opts = CgSolverOptions {
-            tolerance: 1e-10,
-            max_iter: 500,
-        };
-
-        let det = solve_cg(&k, &f, opts, SolverMode::Deterministic);
-        assert!(det.converged, "deterministic must converge");
-
-        for &t in &[1_usize, 2, 4] {
-            let par = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: t });
-            assert!(par.converged, "Parallel {{ threads: {t} }} must converge");
-            assert_eq!(
-                par.iterations, det.iterations,
-                "Parallel {{ threads: {t} }} iterations ({}) ≠ Deterministic ({})",
-                par.iterations, det.iterations
-            );
-            for i in 0..16 {
-                assert_eq!(
-                    par.u()[i].to_bits(),
-                    det.u()[i].to_bits(),
-                    "Parallel {{ threads: {t} }} u[{i}] = {} ≠ Deterministic u[{i}] = {}",
-                    par.u()[i],
-                    det.u()[i]
-                );
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
     // Task 2921: warm-state plumbing — initial-guess contract panic
     // -----------------------------------------------------------------------
 
@@ -2299,10 +2002,6 @@ mod tests {
     /// existing `solve_cg` (u₀ = 0, r₀ = f) so every existing caller and test
     /// of `solve_cg` continues to produce bit-identical output. The
     /// fan-mesh fixture exercises a non-trivial CG iteration count.
-    ///
-    /// Both `Deterministic` and `Parallel { threads: 4 }` modes are pinned —
-    /// the determinism contract is per-mode, so we verify the None-shim
-    /// preserves bit-equality in each.
     #[test]
     fn solve_cg_warm_with_none_matches_solve_cg_bit_for_bit() {
         let (k, f) = fan_mesh_k_spd_and_f();
@@ -2311,7 +2010,6 @@ mod tests {
             max_iter: 1000,
         };
 
-        // Deterministic mode.
         let det_cold = solve_cg(&k, &f, opts, SolverMode::Deterministic);
         let det_warm_none = solve_cg_warm(&k, &f, None, opts, SolverMode::Deterministic);
         assert_eq!(
@@ -2334,33 +2032,6 @@ mod tests {
                 "Deterministic: solve_cg_warm(None) u[{i}] = {} ≠ solve_cg u[{i}] = {}",
                 det_warm_none.u[i],
                 det_cold.u[i],
-            );
-        }
-
-        // Parallel { threads: 4 } mode.
-        let par_cold = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
-        let par_warm_none = solve_cg_warm(
-            &k,
-            &f,
-            None,
-            opts,
-            SolverMode::Parallel { threads: 4 },
-        );
-        assert_eq!(
-            par_cold.iterations, par_warm_none.iterations,
-            "Parallel: solve_cg_warm(None) iterations must match solve_cg"
-        );
-        assert_eq!(
-            par_cold.converged, par_warm_none.converged,
-            "Parallel: solve_cg_warm(None) converged must match solve_cg"
-        );
-        for i in 0..par_cold.u.len() {
-            assert_eq!(
-                par_cold.u[i].to_bits(),
-                par_warm_none.u[i].to_bits(),
-                "Parallel: solve_cg_warm(None) u[{i}] = {} ≠ solve_cg u[{i}] = {}",
-                par_warm_none.u[i],
-                par_cold.u[i],
             );
         }
     }
@@ -2393,7 +2064,7 @@ mod tests {
         let expected_r = [-1.25_f64, 0.75_f64];
 
         // Call the helper under test.
-        let (u, r) = build_initial_u_r(&f, Some(&u_0), |p, out| spmv_seq(&k, p, out));
+        let (u, r) = build_initial_u_r(&k, &f, Some(&u_0));
 
         // u must be a copy of u₀.
         assert_eq!(u.len(), 2, "u.len() must equal 2");

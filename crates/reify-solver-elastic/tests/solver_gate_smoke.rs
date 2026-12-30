@@ -9,20 +9,10 @@
 //! binaries) moves to the offline deep-test lane. Two runtime checks, both
 //! driven by a single shared 24×24×8 P1-tet cantilever fixture:
 //!
-//! 1. **Determinism** — solve in `Deterministic` mode twice (nominally at
-//!    threads ∈ {1, 2}), asserting EXACT bit-stability (`u.to_bits()`
-//!    byte-identical; no numeric floor to clear). Exactness holds by identity:
-//!    `resolve_execution_modes(true, t, _)` always returns
-//!    `(Deterministic, Deterministic)` regardless of `t` (the
-//!    `deterministic || …` short-circuit in `solver.rs::resolve_execution_modes`
-//!    ignores thread count), and Deterministic mode's fixed pairwise-tree
-//!    reduction produces an identical FP-op sequence for any `t`. Because `t`
-//!    is ignored, both invocations run the identical single-threaded code
-//!    path — this validates **deterministic-mode run-to-run reproducibility**,
-//!    not thread-count invariance (the parallel reduction path is never
-//!    exercised by this check). It is the `{1, 2}` subset of the already-green
-//!    `determinism.rs::deterministic_displacement_bit_stable_across_repeats_and_thread_counts`
-//!    (which covers `{1, 4, 16}`).
+//! 1. **Determinism** — the same solve with `K` assembled on 1 and on 2
+//!    threads gives the same bits in `u` and the same iteration count
+//!    (`u.to_bits()`; no tolerance). `determinism.rs` covers {1, 4, 16} and
+//!    both solver tiers.
 //! 2. **One analytical benchmark** at a COARSE tolerance pinned to an
 //!    already-passing green bound — reproduces the same fixture and bound as
 //!    `analytical_validation.rs::cantilever_beam_p1_tip_deflection_within_5pct_of_timoshenko`:
@@ -38,24 +28,22 @@
 //! # Why one fixture serves both checks
 //!
 //! The 24×24×8 mesh is mandatory for the analytical bound (smaller meshes
-//! exceed 5%: 7.9% at 12³). Its `ndof = 16875` also exceeds
-//! `PARALLEL_DOF_THRESHOLD` (10 000), so the determinism check genuinely
-//! straddles the parallel-mode boundary.
+//! exceed 5%: 7.9% at 12³). Its 5 625 nodes also fill many assembly chunks, so
+//! two threads genuinely share the assembly in the determinism check.
 //!
 //! # Per-test-file helper-copy convention
 //!
-//! Integration test binaries are separate crates and cannot import the
-//! module-private helpers in `determinism.rs` / `analytical_validation.rs`.
-//! Following the established per-test-file pattern (documented in
-//! `determinism.rs`), the small set of mesh/BC/solve helpers needed here are
-//! reproduced verbatim below.
+//! The mesh/BC/solve helpers below are private copies of those in
+//! `tests/common/fea_harness.rs`.
+
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 use reify_solver_elastic::{
     AssemblyElement, ElementOrder, ElementStiffness,
-    assemble_global_stiffness, apply_dirichlet_row_elimination,
+    assemble_stiffness, never_cancel, apply_dirichlet_row_elimination,
     DirichletBc, IsotropicElastic,
-    solve_cg, CgSolverOptions, CgResult,
-    resolve_execution_modes,
+    solve_cg, CgSolverOptions, CgResult, SolverMode,
 };
 
 // ─── material constant ─────────────────────────────────────────────────────
@@ -72,9 +60,7 @@ const MAT: IsotropicElastic = IsotropicElastic {
 
 /// Split a hex cell into 6 tetrahedra via the Kuhn triangulation.
 ///
-/// All 6 tets share the main diagonal from `c[0]` to `c[6]`. Reproduced here
-/// because it is module-private in `determinism.rs` / `analytical_validation.rs`
-/// (the crate's established per-test-file copy convention).
+/// All 6 tets share the main diagonal from `c[0]` to `c[6]`.
 ///
 /// Corner ordering:
 /// ```text
@@ -203,9 +189,8 @@ fn dedup_bcs(bcs: &mut Vec<DirichletBc>) {
 /// checks.
 ///
 /// Geometry: `[0,2]×[0,1]×[0,0.5]` (stocky L/H = 2), `nx×ny×nz = 24×24×8` hex
-/// cells → 25×25×9 = 5 625 nodes → 16 875 DOFs (> `PARALLEL_DOF_THRESHOLD` =
-/// 10 000, so the determinism check genuinely straddles the parallel-mode
-/// boundary). This is the exact mesh of the reproduced analytical benchmark
+/// cells → 25×25×9 = 5 625 nodes → 16 875 DOFs. This is the exact mesh of the
+/// reproduced analytical benchmark
 /// `analytical_validation.rs::cantilever_beam_p1_tip_deflection_within_5pct_of_timoshenko`
 /// — smaller meshes exceed the 5% bound (7.9% at 12³), so the resolution is
 /// pinned, not tunable.
@@ -259,12 +244,8 @@ struct SmokeSolveOutput {
     end: Vec<usize>,
 }
 
-/// Assemble, apply BCs, and CG-solve the shared cantilever fixture in the
-/// mode resolved from `deterministic` + `threads` via `resolve_execution_modes`.
-///
-/// Mirrors `determinism.rs::solve_box_cantilever`: both assembly and solve use
-/// the matched `(AssemblyMode, SolverMode)` pair, faithfully exercising the
-/// full end-to-end contract (assembly determinism included).
+/// Assemble the shared cantilever fixture on `threads` threads, apply BCs, and
+/// CG-solve it.
 ///
 /// Note: the CG `tolerance`/`max_iter` below (`1e-10` / `5000`) are tighter
 /// than `analytical_validation.rs`'s `CgSolverOptions::default()`
@@ -276,12 +257,10 @@ struct SmokeSolveOutput {
 /// Returns the fixture's `end` (free-end node indices) alongside the solve
 /// output so callers needing both (the analytical benchmark) don't have to
 /// call `cantilever_smoke_fixture()` a second time.
-fn solve_cantilever_smoke(deterministic: bool, threads: usize) -> SmokeSolveOutput {
+fn solve_cantilever_smoke(threads: NonZeroUsize) -> SmokeSolveOutput {
     let (nodes, conns, bcs, end, loads) = cantilever_smoke_fixture();
     let n_nodes = nodes.len();
     let ndof = 3 * n_nodes;
-
-    let (amode, smode) = resolve_execution_modes(deterministic, threads, ndof);
 
     let ke_list: Vec<ElementStiffness> = conns
         .iter()
@@ -302,7 +281,8 @@ fn solve_cantilever_smoke(deterministic: bool, threads: usize) -> SmokeSolveOutp
         })
         .collect();
 
-    let mut k = assemble_global_stiffness(n_nodes, &elements, amode);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(n_nodes, &elements, threads, &mut never_cancel);
 
     let mut f = vec![0.0_f64; ndof];
     for &(dof, val) in &loads {
@@ -312,7 +292,7 @@ fn solve_cantilever_smoke(deterministic: bool, threads: usize) -> SmokeSolveOutp
     apply_dirichlet_row_elimination(&mut k, &mut f, &bcs);
 
     let opts = CgSolverOptions { tolerance: 1e-10, max_iter: 5000 };
-    let result: CgResult = solve_cg(&k, &f, opts, smode);
+    let result: CgResult = solve_cg(&k, &f, opts, SolverMode::Deterministic);
 
     SmokeSolveOutput {
         u: result.u().to_vec(),
@@ -324,21 +304,13 @@ fn solve_cantilever_smoke(deterministic: bool, threads: usize) -> SmokeSolveOutp
 
 // ─── determinism smoke test ───────────────────────────────────────────────
 
-/// Byte-identical displacement across two independent solves in Deterministic
-/// mode (nominally at threads {1, 2}).
-///
-/// `resolve_execution_modes(true, t, ndof)` → `(Deterministic, Deterministic)`
-/// for ALL t, so both solves below execute the identical single-threaded code
-/// path — this validates deterministic-mode **run-to-run reproducibility**,
-/// not thread-count invariance (the parallel reduction path is never
-/// exercised by this check). It is the `{1, 2}` subset of the already-green
-/// `determinism.rs::deterministic_displacement_bit_stable_across_repeats_and_thread_counts`
-/// (which covers `{1, 4, 16}`). Bit-identical u implies an identical FP-op
-/// sequence — the exactness guarantee of the pairwise-tree Deterministic path.
+/// `K` assembled on 1 and on 2 threads gives a bit-identical displacement and
+/// the same iteration count: the `{1, 2}` subset of `determinism.rs`, on the
+/// merge gate.
 #[test]
-fn smoke_determinism_p1_cantilever_deterministic_mode_bit_reproducible() {
-    let out_t1 = solve_cantilever_smoke(true, 1);
-    let out_t2 = solve_cantilever_smoke(true, 2);
+fn smoke_p1_cantilever_is_bit_identical_across_assembly_threads() {
+    let [out_t1, out_t2] = [1, 2]
+        .map(|threads| solve_cantilever_smoke(NonZeroUsize::new(threads).expect("non-zero")));
 
     assert!(out_t1.converged, "t=1 did not converge (iter={})", out_t1.iterations);
     assert!(out_t2.converged, "t=2 did not converge (iter={})", out_t2.iterations);
@@ -355,7 +327,7 @@ fn smoke_determinism_p1_cantilever_deterministic_mode_bit_reproducible() {
 
     assert_eq!(
         out_t1.iterations, out_t2.iterations,
-        "deterministic iteration count differs between t=1 ({}) and t=2 ({})",
+        "iteration count differs between t=1 ({}) and t=2 ({})",
         out_t1.iterations, out_t2.iterations,
     );
 
@@ -413,7 +385,7 @@ fn smoke_cantilever_p1_tip_deflection_within_5pct_of_timoshenko() {
     const B: f64 = 0.5;
     const F: f64 = 1.0;
 
-    let out = solve_cantilever_smoke(true, 1);
+    let out = solve_cantilever_smoke(NonZeroUsize::MIN);
     assert!(out.converged, "analytical smoke did not converge (iter={})", out.iterations);
 
     let tip_disp = mean_tip_deflection(&out.u, &out.end);
