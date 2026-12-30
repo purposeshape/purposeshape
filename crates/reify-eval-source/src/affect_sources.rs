@@ -3,7 +3,8 @@
 //! `auto`s anchored at its members and at what it writes one level below,
 //! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
 //! guard tests of each hop; and how it names what a table's braces read of
-//! the instance that wrote them ([`writer_read`], #13156). These are the
+//! the instance that wrote them ([`writer_read`], #13156), and the entries a
+//! forall block's element stands at ([`element_places`]). These are the
 //! names every layer above reads and records by; nothing here reads a
 //! closure.
 
@@ -16,13 +17,14 @@ use reify_core::{
 use crate::affect_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
+use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::hop_declarations::next_definitions;
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, Member};
-use crate::reference_table::Reference;
+use crate::reference_table::{Reference, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::{ClaimHops, HopGuards, Source, WriterRead};
-use crate::table_walk::{named, walk};
+use crate::table_walk::{Frame, named, walk};
 use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
@@ -51,6 +53,31 @@ pub(crate) fn readable_below<'f, 'd>(
         return &[];
     }
     forms.written(form, member)
+}
+
+/// Where the elements the forall block of `frame` ranges over are, each by the
+/// root and the steps a reference to it has: the entries of a keyed
+/// collection. None for a list collection, whose elements are given nothing,
+/// nor for a block over values, whose own unit is read.
+pub(crate) fn element_places<'d>(
+    forms: &Forms<'d>,
+    frame: Frame<'d, Form<'d>>,
+) -> Vec<(ReferenceRoot, Vec<PathStep>)> {
+    let Some(ForallOver::Collection { root, steps }) = frame.element else {
+        return Vec::new();
+    };
+    let (root, form) = match root {
+        CollectionRoot::Instance => (ReferenceRoot::Instance, Some(frame.instance)),
+        CollectionRoot::Writer => (ReferenceRoot::Writer, frame.writer),
+    };
+    let (Some(form), [PathStep::Member(name)]) = (form, steps.as_slice()) else {
+        return Vec::new();
+    };
+    named(&form.definition.members, name)
+        .into_iter()
+        .flat_map(|member| readable_below(forms, form, member))
+        .map(|entry| (root.clone(), entry.key.steps()))
+        .collect()
 }
 
 /// What braces read of the instance that wrote them, one of `writer`, by the

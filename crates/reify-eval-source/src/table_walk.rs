@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{DefinitionName, PathKey, PathName};
 
 use crate::definition_list::Definition;
+use crate::forall_range::ForallOver;
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::sub_placement::At;
@@ -38,7 +39,8 @@ impl<'d> Standing<'d> for &'d Definition {
 }
 
 /// Where a table's units stand: the instance their bare names read, the
-/// writer `self` reads in braces, and the braces whose `let`s they read.
+/// writer `self` reads in braces, the braces whose `let`s they read, and
+/// what the forall block one of them is the constraint of ranges over.
 #[derive(Clone, Copy)]
 pub(crate) struct Frame<'d, I = &'d Definition> {
     pub(crate) instance: I,
@@ -46,6 +48,8 @@ pub(crate) struct Frame<'d, I = &'d Definition> {
     /// Where the table's units are: its definition's, or the writer's.
     pub(crate) units: &'d Units,
     pub(crate) braces: Option<&'d MemberTable>,
+    /// What an element read stands at an element of.
+    pub(crate) element: Option<&'d ForallOver>,
 }
 
 impl<'d, I: Standing<'d>> Frame<'d, I> {
@@ -55,6 +59,7 @@ impl<'d, I: Standing<'d>> Frame<'d, I> {
             writer: None,
             units: &instance.definition().units,
             braces: None,
+            element: None,
         }
     }
 
@@ -66,6 +71,7 @@ impl<'d, I: Standing<'d>> Frame<'d, I> {
             writer: Some(writer),
             units: &writer.definition().units,
             braces,
+            element: None,
         }
     }
 }

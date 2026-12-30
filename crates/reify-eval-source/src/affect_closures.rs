@@ -23,13 +23,16 @@
 //! child is what its own definition's closure says of its parameters,
 //! lifted onto the arguments written for them; into a structure value, the
 //! same through the arguments of the constructor call the value is
-//! (`crate::made_reads`), a named function's body included. Whatever the
-//! pass does not see into is read whole: a forall block's element, a
-//! structural query, a value no constructor call the pass sees makes (rule
-//! B). A sub or a collection read whole is affected by whatever any instance
-//! it holds is given, beside its existence and its count. Where it cannot
-//! tell, the constraint counts: a constraint with no unit is affected by
-//! every source of its table.
+//! (`crate::made_reads`), a named function's body included. A forall
+//! block's element is each entry of the keyed collection it ranges over, read
+//! at the member the block names
+//! ([`crate::affect_sources::element_places`]), so what an entry is given for
+//! another member does not bear on the block. Whatever the pass does not see
+//! into is read whole: a structural query, a value no constructor call the
+//! pass sees makes (rule B). A sub or a collection a query reads is affected
+//! by whatever any instance it holds is given, beside its existence and its
+//! count. Where it cannot tell, the constraint counts: a constraint with no
+//! unit is affected by every source of its table.
 //!
 //! A line of the braces a definition writes for an instance below is taken
 //! in two terms at once (`AffectClosures::braces_lines`). In the
@@ -71,8 +74,8 @@ use reify_ir::CompiledExpr;
 
 use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
-    AutosAt, Sources, entry_read, numbers_holding, placement_source, readable_below,
-    unknown_sources, writer_members, writer_read, writer_reads,
+    AutosAt, Sources, element_places, entry_read, numbers_holding, placement_source,
+    readable_below, unknown_sources, writer_members, writer_read, writer_reads,
 };
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -542,10 +545,10 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// What can affect what braces that an instance of `writer` writes read
-    /// of it as `read`, in its terms: the member at that path, or, of its own
-    /// members, that member whole ([`WriterRead`]).
+    /// of it as `read`, in its terms: what can affect the member at that path,
+    /// and nothing of what the instances that member holds are given.
     pub(crate) fn writer_sources(&self, writer: Form<'d>, read: &WriterRead) -> Sources {
-        self.classified(writer, &read.steps(), read.own_member().is_some())
+        self.classified(writer, &read.steps(), false)
     }
 
     /// What can affect the named member `name` of `form`: its value
@@ -690,11 +693,7 @@ impl<'d> AffectClosures<'_, 'd> {
         lets: &mut HashSet<PathName>,
     ) -> Sources {
         let How { autos, lift } = how;
-        let unseen = unit
-            .references
-            .iter()
-            .any(|reference| reference.root == ReferenceRoot::Element);
-        let whole = unseen || matches!(reference.read, ReferenceRead::Query(_));
+        let whole = matches!(reference.read, ReferenceRead::Query(_));
         match (
             &reference.read,
             &reference.root,
@@ -722,7 +721,19 @@ impl<'d> AffectClosures<'_, 'd> {
                     .collect(),
                 (None, _) => Sources::new(),
             },
-            (_, ReferenceRoot::Element | ReferenceRoot::Subject(_), _) => Sources::new(),
+            (_, ReferenceRoot::Element, _) => element_places(self.forms, frame)
+                .into_iter()
+                .flat_map(|(root, mut steps)| {
+                    steps.extend(reference.steps.iter().cloned());
+                    let of_entry = Reference {
+                        root,
+                        steps,
+                        ..reference.clone()
+                    };
+                    self.reference_sources(frame, unit, tree, &of_entry, how, lets)
+                })
+                .collect(),
+            (_, ReferenceRoot::Subject(_), _) => Sources::new(),
         }
     }
 
@@ -783,9 +794,9 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// What can affect the steps `steps` of an instance of `form`, in its
-    /// terms; `whole` reads a sub, a collection or a value they reach
-    /// whole: of a sub or a collection, whether it exists, its count, and
-    /// whatever any instance it holds is given.
+    /// terms: of a sub or a collection they end at, whether it exists and its
+    /// count. `whole`, a structural query's read, adds whatever any instance
+    /// it holds is given, and reads a value whole.
     pub(crate) fn classified(&self, form: Form<'d>, steps: &[PathStep], whole: bool) -> Sources {
         let closures = self.closures(form);
         let (name, rest) = match steps.split_first() {
@@ -988,6 +999,14 @@ impl<'d> AffectClosures<'_, 'd> {
         enclosing: &[UnitId],
         lift: Option<&BelowKey>,
     ) -> Sources {
+        let over = match &member.collection {
+            Some(CollectionMember::Forall { over }) => over.as_ref(),
+            _ => None,
+        };
+        let frame = Frame {
+            element: over,
+            ..frame
+        };
         let arguments = member.arguments.iter().flat_map(argument_units);
         let units = enclosing
             .iter()
@@ -995,48 +1014,47 @@ impl<'d> AffectClosures<'_, 'd> {
             .chain(own_units(member))
             .chain(arguments);
         let mut sources = self.units_sources(frame, units, None, lift);
-        match &member.collection {
-            Some(CollectionMember::Forall {
-                over: Some(ForallOver::Values(unit)),
-            }) => {
+        match over {
+            Some(ForallOver::Values(unit)) => {
                 sources.extend(self.units_sources(frame, [*unit], None, lift));
             }
-            Some(CollectionMember::Forall {
-                over: Some(ForallOver::Collection { root, steps }),
-            }) => match (root, frame.writer) {
+            Some(ForallOver::Collection { root, steps }) => match (root, frame.writer) {
                 (CollectionRoot::Instance, _) => {
-                    let read = self.classified(frame.instance, steps, true);
+                    let read = self.classified(frame.instance, steps, false);
                     sources.extend(self.in_terms(frame, lift, &read));
                 }
                 (CollectionRoot::Writer, Some(writer)) => {
-                    sources.extend(self.writer_whole(writer, steps, lift));
+                    sources.extend(self.read_of_writer(writer, steps, false, lift));
                 }
                 (CollectionRoot::Writer, None) => {}
             },
-            _ => {}
+            None => {}
         }
         if member.kind == MemberKind::Constraint && member.unit.is_none() && !member.rejected {
             let everything = &self.closures(frame.instance).everything;
             sources.extend(self.in_terms(frame, lift, everything));
             if let Some(writer) = frame.writer {
-                sources.extend(self.writer_whole(writer, &[], lift));
+                sources.extend(self.read_of_writer(writer, &[], true, lift));
             }
         }
         sources
     }
 
-    /// What a read of `writer` by the steps `steps`, read whole, can be
-    /// affected by: in `writer`'s own terms with `lift`; otherwise as the
-    /// members of the writer it can read.
-    fn writer_whole(
+    /// What can affect what braces read of `writer`, which wrote them, by the
+    /// steps `steps`, or, with `whole`, everything inside what they reach: in
+    /// `writer`'s own terms with `lift`; otherwise as sources of the braces'
+    /// table.
+    fn read_of_writer(
         &self,
         writer: Form<'d>,
         steps: &[PathStep],
+        whole: bool,
         lift: Option<&BelowKey>,
     ) -> Sources {
         match lift {
-            Some(_) => self.classified(writer, steps, true),
-            None => writer_members(writer.definition, steps),
+            Some(_) => self.classified(writer, steps, whole),
+            None if whole => writer_members(writer.definition, steps),
+            None => writer_read(self.forms, writer, steps),
         }
     }
 
