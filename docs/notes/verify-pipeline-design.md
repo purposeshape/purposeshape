@@ -256,14 +256,14 @@ Guard: `tests/infra/test_verify_offline_debug_profile.py`, `tests/infra/test_nex
 The debug, release and gui-feature passes each run under their own wall (task 5382 restored the debug/release split). A role's `test_wall_default` replaces the debug and release knobs' defaults, never an explicit value. The derivation of each value is in the header section above, and the values are in the knobs registry. The merge role's outer wall, which must not preempt these inner walls, is modelled in the comment block of `merge_verify_cold_command_timeout_secs` in `dark-factory-orchestrator.yaml`. Do not restate its arithmetic elsewhere: it has drifted once already. Background runs the heavy tests without the offline tier, because its 60m debug wall clears the per-test ceiling by more than the measured time that pass takes to reach a heavy test.
 
 Symbol: `scripts/reify_verify/policy.py::test_wall`, `scripts/reify_verify/testregion.py::PassWalls`
-Guard: `tests/infra/test_occt_flock_gate.sh` (Test 17, Test 17b), `tests/infra/test_verify_role_policy.py` (`TestMergeOuterWall`)
+Guard: `tests/infra/test_verify_timeout_knobs.sh` (D17, D17b, T1-T18-BG), `tests/infra/test_verify_role_policy.py` (`TestMergeOuterWall`)
 
 ### The release pass runs only the release-sensitive crates, unnarrowed
 
 The release pass runs the crates listed in `scripts/release-sensitive-crates.txt` in one nextest pass (task 4451). Only tests that depend on `debug_assertions` or overflow checks behave differently in release, and the debug pass already covers every other crate. The affected-crate narrowing is never applied to it: it is scoped by release sensitivity, a separate axis, and over-running the release-sensitive set on a narrow run is safe. The one sanctioned skip is the whole-pass profile-axis carve-out below, never crate-set narrowing. The offline role selects the whole workspace instead, because its positive heavy filter alone decides membership, so dropping a heavy crate from the release-sensitive list cannot silently shrink offline's coverage.
 
 Symbol: `scripts/reify_verify/policy.py::ReleaseSelector`, `scripts/reify_verify/testregion.py::_profile_pass`
-Guard: `tests/infra/test_occt_flock_gate.sh`
+Guard: `tests/infra/test_verify_timeout_knobs.sh` (D11)
 
 ### The gui-feature pass runs the code no workspace pass reaches
 

@@ -15,9 +15,9 @@
 #
 # Standalone/manual OCCT runner (task 4451):
 #   scripts/verify.sh no longer invokes this wrapper. Task 4451 folds all OCCT
-#   crates into the single nextest pool (via the `occt` test-group, max-threads=4
-#   in .config/nextest.toml). This script is retained as a manual runner and for
-#   its 23 mechanism tests in tests/infra/test_occt_flock_gate.sh.
+#   crates into the single nextest pool (via the `occt` test-group in
+#   .config/nextest.toml). This script is retained as a manual runner; its
+#   mechanism tests are tests/infra/test_occt_flock_gate.sh.
 #
 #   Manual usage example (standalone OCCT run, not part of verify.sh):
 #   REIFY_OCCT_TEST_TIMEOUT=2700 \
@@ -27,7 +27,7 @@
 # The authoritative list of OCCT-touching crates lives in:
 #   scripts/occt-touching-crates.txt
 # The infra test that validates this wrapper's mechanism:
-#   tests/infra/test_occt_flock_gate.sh (Tests 1-9, 14-23)
+#   tests/infra/test_occt_flock_gate.sh
 #
 # SEMAPHORE MECHANISM
 # ===================

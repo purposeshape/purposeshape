@@ -1,10 +1,13 @@
 # occt-touching-crates.txt — declared set of workspace crates that touch reify-kernel-occt
 #
 # Purpose:
-#   This file is the single source of truth for which crates require the OCCT
-#   serialization gate when running tests.  dark-factory-orchestrator.yaml's test_command
-#   passes exactly these crates to the gated invocation via -p flags, and
-#   excludes them from the ungated workspace-wide pass via --exclude flags.
+#   This file is the single source of truth for which workspace crates touch
+#   reify-kernel-occt.  scripts/occt-scope-lib.sh's occt_declared_set reads it,
+#   and the verify planner calls that (scripts/reify_verify/scope.py
+#   OCCT_DECLARED_SET) for its scope decision.  .config/nextest.toml's `occt`
+#   test-group filter names the same packages, kept equal by hand, so the
+#   nextest pool bounds their concurrency.  verify does not invoke
+#   scripts/cargo-test-occt-gated.sh.
 #
 # How to verify:
 #   Run `cargo tree --prefix none -p <crate>` for each workspace member and
@@ -16,10 +19,14 @@
 #   `cargo test --workspace` compiles the workspace.
 #
 # Cross-references:
-#   scripts/cargo-test-occt-gated.sh — the flock wrapper used for gated passes
+#   scripts/occt-scope-lib.sh — provides occt_declared_set (reads this file)
+#     and occt_touching_set (derives the touching set from cargo metadata)
+#   .config/nextest.toml — the `occt` test group these crates run in
+#   scripts/cargo-test-occt-gated.sh — standalone/manual flock runner for these
+#     crates; verify does not invoke it
 #   tests/infra/test_occt_gated_scope.sh — drift catcher: asserts this list
-#     equals the cargo-tree-derived touching set and that dark-factory-orchestrator.yaml's
-#     -p/-exclude flags are in sync
+#     equals the cargo-derived touching set and that the `occt` group's filter
+#     names every crate in it
 #
 # When to update:
 #   Add a crate here when it gains a dependency on reify-kernel-occt (direct
