@@ -45,6 +45,12 @@
 # opens nothing under docs/.
 test_refresh_warm_base.sh docs/prds/infra-test-wallclock-deflake.warm-lane-audit-findings.md
 
+# test_seed_warm_lane_{guards,lock,mtime}.sh: PRD citations in comments; their
+# strace audits open nothing under docs/.
+test_seed_warm_lane_guards.sh docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md
+test_seed_warm_lane_lock.sh docs/prds/infra-test-wallclock-deflake.md docs/prds/warm-lane-pool-cow-seeding.md
+test_seed_warm_lane_mtime.sh docs/prds/warm-lane-pool-cow-seeding.md
+
 # test_warm_lane_audit.sh: PRD, design-doc and CLAUDE.md citations in
 # comments, and the README.md its fixture lanes commit and dirty; its strace
 # audit opens README.md only relative to those fixture lanes, and neither

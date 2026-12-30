@@ -116,7 +116,14 @@ test_release_alpha.sh
 test_review_readme.sh scripts/reify-bin-freshness.sh
 test_run_all_classification.sh
 test_seed_warm_base_initial.sh scripts/cargo_depinfo.py scripts/drop-canon-invocation-files.py scripts/evict-dirty-target-units.py scripts/lib.sh scripts/lib_portable.sh scripts/lib_warm_lane_worktrees.sh scripts/prune-unconsulted-target.sh scripts/tree-sitter-freshness.sh scripts/warm-lane-preflight.sh
-test_seed_warm_lane.sh scripts/cargo_depinfo.py scripts/lib_worktree_hooks_pin.sh scripts/reify_verify scripts/relocate-depinfo-paths.py scripts/seed_timing_record.py
+test_seed_warm_lane.sh scripts/reify_verify
+test_seed_warm_lane_build_dir.sh scripts/reify_verify
+test_seed_warm_lane_fd_hygiene.sh scripts/reify_verify
+test_seed_warm_lane_guards.sh scripts/reify_verify
+test_seed_warm_lane_lock.sh scripts/reify_verify
+test_seed_warm_lane_mtime.sh scripts/reify_verify
+test_seed_warm_lane_rerere.sh scripts/reify_verify
+test_seed_warm_lane_reseed.sh scripts/reify_verify
 test_test_helpers.sh
 test_verify_pipeline_guard.sh scripts/reify_verify
 test_verify_role_policy.sh scripts/reify_path_attribution.py scripts/reify_verify
