@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{
-    Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
+    Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered,
 };
 use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
@@ -165,7 +165,7 @@ fn own_record<'d>(
         .map(|read| closures.through_solves(form, read))
         .collect();
     let below = closures.below_instances(form);
-    let mut order = own_sources(forms, form);
+    let mut order = closures.own_sources_of(form).clone();
     order.extend(
         forms
             .handed_of(definition)

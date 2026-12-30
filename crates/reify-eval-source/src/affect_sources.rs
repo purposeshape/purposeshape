@@ -305,10 +305,9 @@ fn path_hops<'d>(
     })
 }
 
-/// The unknowns of `form`'s instances, as sources of its own: its named
-/// unknowns, and every `auto` rule F anchors at it.
-pub(crate) fn unknown_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Sources {
-    let definition = form.definition;
+/// The unknowns among `own`, the [`own_sources`] of a form of `definition`:
+/// its named unknowns, and every `auto` rule F anchors at it.
+pub(crate) fn unknown_sources(definition: &Definition, own: &SourceOrder) -> Sources {
     let mut names = HashSet::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         if member.unknown
@@ -317,13 +316,13 @@ pub(crate) fn unknown_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Sources 
             names.insert(name.clone());
         }
     });
-    own_sources(forms, form)
-        .into_iter()
+    own.iter()
         .filter(|source| match source {
             Source::Member(name) => names.contains(name),
             Source::Auto(_) => true,
             Source::Handed(_) | Source::Writer(_) => false,
         })
+        .cloned()
         .collect()
 }
 
