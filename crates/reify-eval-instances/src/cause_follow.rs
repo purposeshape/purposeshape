@@ -22,8 +22,10 @@
 //! element's, the collection's); the owner's is outside it; a made or an
 //! opened instance has none. A forall block's constraint's `element` is its
 //! element of the collection the block ranges over, which the problem
-//! records. A node's `place` is the node itself. No other binding is
-//! placed.
+//! records. A node's `place` is the node itself. A node's `declarer` is the
+//! node one step up, where a guarded node reports the guard cells it stands
+//! under and a `constrained` node those of the constraints it counts. No
+//! other binding is placed.
 //!
 //! The rules. A parameter with no value, a literal `undef`, an operation
 //! with no value, an unknown its solve or the trial assigned nothing, and a
@@ -1050,6 +1052,10 @@ fn base(at: &[Step], node: Node, instance: &[Step], problem: Option<&Problem>, n
         },
         declarations::ELEMENT => element(at, instance, problem),
         declarations::PLACE => Base::Below(at.to_vec()),
+        declarations::DECLARER => match at.split_last() {
+            Some((_, declarer)) => Base::Below(declarer.to_vec()),
+            None => Base::Unplaced,
+        },
         _ => Base::Unplaced,
     }
 }
