@@ -42,8 +42,8 @@ import std.fdm.correlations
 //       1 = R0: the body is sliced synchronously with PrusaSlicer when one is
 //           on $PATH and the toolpath is mapped to per-zone orthotropic
 //           constants. With no slicer the field is R-fast plus an Info
-//           FdmSlicerUnavailable diagnostic; a failed slice gives R-fast plus
-//           a Warning FdmSliceFailed.
+//           FdmSlicerUnavailable diagnostic; a failed slice, or a toolpath R0
+//           refuses, gives R-fast plus a Warning FdmSliceFailed.
 //     Any other value is a coded error. Showing R-fast first and replacing it
 //     with R0 when the slice finishes is #11931.
 structure def AsPrintedOptions {

@@ -185,8 +185,8 @@ fn pla() -> BaseElastic {
 #[test]
 fn r0_region_materials_fixture_build_z_weakest_and_bead_aligned() {
     let tp = parse_prusaslicer_gcode(BRACKET_FIXTURE).expect("fixture must parse");
-    let regions = r0_region_materials(&tp, pla(), &R0Options::default())
-        .expect("a usable print maps");
+    let regions =
+        r0_region_materials(&tp, pla(), &R0Options::default()).expect("a usable print maps");
 
     for (name, region, role) in [
         ("wall", &regions.wall, BeadRole::Perimeter),
@@ -249,8 +249,7 @@ G1 X10 Y1 E1.0
         infill_density: 1.0,
         ..R0Options::default()
     };
-    let regions = r0_region_materials(&tp, pla(), &opts)
-        .expect("a usable print maps");
+    let regions = r0_region_materials(&tp, pla(), &opts).expect("a usable print maps");
 
     assert_eq!(
         regions.wall.constants, regions.skin.constants,
@@ -358,8 +357,8 @@ fn r0_region_materials_averages_only_observed_temperatures() {
 fn r0_region_materials_differs_from_r_fast_baseline() {
     let tp = parse_prusaslicer_gcode(BRACKET_FIXTURE).expect("fixture must parse");
     let base = pla();
-    let regions = r0_region_materials(&tp, base, &R0Options::default())
-        .expect("a usable print maps");
+    let regions =
+        r0_region_materials(&tp, base, &R0Options::default()).expect("a usable print maps");
     let wall = &regions.wall.constants;
 
     // R-fast baseline: in-plane isotropic + the fixed 0.67 build-Z ratio.
@@ -533,8 +532,7 @@ fn r0_build_z_knockdown_cools_for_the_whole_layer_deposition_time() {
     );
 
     let opts = R0Options::default();
-    let regions = r0_region_materials(&tp, pla(), &opts)
-        .expect("a usable print maps");
+    let regions = r0_region_materials(&tp, pla(), &opts).expect("a usable print maps");
     let expected = lumped_cooling_z_ratio(
         210.0,
         opts.ambient_temp_c,
@@ -577,8 +575,7 @@ fn r0_build_z_knockdown_averages_layer_times_over_the_zone_layer_set() {
     );
 
     let opts = R0Options::default();
-    let regions = r0_region_materials(&tp, pla(), &opts)
-        .expect("a usable print maps");
+    let regions = r0_region_materials(&tp, pla(), &opts).expect("a usable print maps");
     let z_at = |layer_time: f64| {
         lumped_cooling_z_ratio(
             210.0,
@@ -645,8 +642,7 @@ fn r0_build_z_knockdown_counts_non_zone_beads_in_the_layer_time() {
     );
 
     let opts = R0Options::default();
-    let regions = r0_region_materials(&tp, pla(), &opts)
-        .expect("a usable print maps");
+    let regions = r0_region_materials(&tp, pla(), &opts).expect("a usable print maps");
     let expected = lumped_cooling_z_ratio(
         210.0,
         opts.ambient_temp_c,
@@ -735,8 +731,7 @@ G1 X10 Y0 E1.0 F0
     );
 
     let opts = R0Options::default();
-    let regions = r0_region_materials(&tp, pla(), &opts)
-        .expect("a usable print maps");
+    let regions = r0_region_materials(&tp, pla(), &opts).expect("a usable print maps");
     let expected = lumped_cooling_z_ratio(
         210.0,
         opts.ambient_temp_c,

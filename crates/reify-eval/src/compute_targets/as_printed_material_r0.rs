@@ -28,6 +28,7 @@
 //!      least one bead,
 //!   3. runs [`reify_fdm::r0_region_materials`] for per-zone
 //!      [`reify_fdm::R0Region`] orthotropic constants + dominant bead directions,
+//!      or its refusal of a print with no observed temperature or timing,
 //!   4. derives the field AABB + line width from the toolpath bead centerlines
 //!      (mm→SI),
 //!   5. builds three `AnisotropicMaterial { law: OrthotropicMaterial, frame }`
@@ -43,9 +44,10 @@
 //! `fdm::as_printed_material` ladder (`super::as_printed_ladder`) selects
 //! between them, mapping a toolpath it slices itself through [`r0_field`].
 
+use reify_core::Diagnostic;
 use reify_fdm::{
-    DEFAULT_TOP_BOTTOM_NORMAL_THRESHOLD, R0Options, R0Region, Toolpath, ZoneProcessParams,
-    parse_prusaslicer_gcode, r0_region_materials,
+    BeadSource, DEFAULT_TOP_BOTTOM_NORMAL_THRESHOLD, R0Options, R0Refusal, R0Region, Toolpath,
+    Zone, ZoneProcessParams, parse_prusaslicer_gcode, r0_region_materials,
 };
 use reify_ir::{OpaqueState, UnitVec3, Value};
 
@@ -62,11 +64,12 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 /// `@optimized("fdm::as_printed_material_r0")` ComputeNode trampoline.
 ///
 /// Returns [`ComputeOutcome::Completed`] with a `Value::Field { source:
-/// AsPrintedZones }`; R0 has no degraded path. A faulty `FDMProcess` is a
-/// coded [`ComputeOutcome::Failed`], exactly as on the R-fast rung, and so is
-/// G-code that [`decode_toolpath`] refuses: a `ComputeInputMalformed` naming
-/// `gcode`. An unresolved input is a quiet
-/// `Failed`; every failure goes through [`InputDecodeError::into_failed`].
+/// AsPrintedZones }` and one `Info` per zone measured from the whole print's
+/// beads; R0 has no degraded path. A faulty `FDMProcess` is a coded
+/// [`ComputeOutcome::Failed`], exactly as on the R-fast rung, and so is G-code
+/// that [`decode_toolpath`] or [`r0_field`] refuses: a `ComputeInputMalformed`
+/// naming `gcode`. An unresolved input is a quiet `Failed`; every failure goes
+/// through [`InputDecodeError::into_failed`].
 pub fn as_printed_material_r0_trampoline(
     value_inputs: &[Value],
     _realization_inputs: &[RealizationReadHandle],
@@ -76,10 +79,10 @@ pub fn as_printed_material_r0_trampoline(
 ) -> ComputeOutcome {
     match build_r0_field(value_inputs) {
         Ok(field) => ComputeOutcome::Completed {
-            result: field,
+            result: field.value,
             new_warm_state: None,
             cost_per_byte: None,
-            diagnostics: Vec::new(),
+            diagnostics: field.notes,
             structured_detail: vec![],
         },
         Err(err) => err.into_failed(AS_PRINTED_MATERIAL),
@@ -90,24 +93,43 @@ pub fn as_printed_material_r0_trampoline(
 const GCODE: &str = "gcode";
 
 /// Build the R0 `AsPrintedZones` material field from the decoded inputs.
-fn build_r0_field(value_inputs: &[Value]) -> Result<Value, InputDecodeError> {
+fn build_r0_field(value_inputs: &[Value]) -> Result<R0Field, InputDecodeError> {
     // value_inputs = [gcode String, FDMProcess, AsPrintedOptions]; R0 reads no
     // AsPrintedOptions param. The process decodes first, so its faults never
     // depend on whether the G-code parses.
     let process = FdmProcess::decode(positional(value_inputs, 1, "process")?)?;
     let (toolpath, domain) = decode_toolpath(positional(value_inputs, 0, GCODE)?)?;
-    Ok(r0_field(&process, &toolpath, domain))
+    r0_field(&process, &toolpath, domain).map_err(|refusal| {
+        InputDecodeError::wrong_shape(GCODE, None, refusal.expected(), refusal.got())
+    })
+}
+
+/// A toolpath's R0 material field, and what a reader of it should know.
+pub(crate) struct R0Field {
+    /// The `AsPrintedZones` field.
+    pub(crate) value: Value,
+    /// One `Info` per zone measured from the whole print's beads.
+    pub(crate) notes: Vec<Diagnostic>,
+}
+
+/// The note on `zone`, which `r0_field` measured from the whole print.
+fn borrowed_zone_note(zone: Zone) -> Diagnostic {
+    Diagnostic::info(format!(
+        "{AS_PRINTED_MATERIAL}: the print lays no {zone} bead, so the {zone} zone's R0 material is \
+         measured from the whole print's beads."
+    ))
 }
 
 /// The R0 `AsPrintedZones` material field of `toolpath`, whose field domain
 /// is `[aabb_min, aabb_max]` (SI metres, from [`toolpath_domain`]). The
 /// `fdm::as_printed_material` ladder maps a freshly sliced toolpath here, so
-/// both produce the same field for the same toolpath.
+/// both produce the same field for the same toolpath, and refuse the same ones:
+/// a print whose zones [`reify_fdm::r0_region_materials`] cannot measure.
 pub(crate) fn r0_field(
     process: &FdmProcess,
     toolpath: &Toolpath,
     [aabb_min, aabb_max]: [[f64; 3]; 2],
-) -> Value {
+) -> Result<R0Field, R0Refusal> {
     // The build axis is the frame z-axis / weakest axis.
     let build = process.build_direction;
 
@@ -119,7 +141,7 @@ pub(crate) fn r0_field(
         build_direction: build.components(),
         ..R0Options::default()
     };
-    let regions = r0_region_materials(toolpath, process.material, &opts);
+    let regions = r0_region_materials(toolpath, process.material, &opts)?;
 
     // line_width derives from the measured wall bead width (already SI metres).
     let line_width = regions.wall.mean_width_m;
@@ -146,7 +168,16 @@ pub(crate) fn r0_field(
         mat_skin,
         mat_infill,
     ]);
-    as_printed_field_value(lambda)
+    let notes = regions
+        .zones()
+        .into_iter()
+        .filter(|(_, region)| region.beads == BeadSource::WholePrint)
+        .map(|(zone, _)| borrowed_zone_note(zone))
+        .collect();
+    Ok(R0Field {
+        value: as_printed_field_value(lambda),
+        notes,
+    })
 }
 
 /// Why a parsed [`Toolpath`] defines no R0 field domain.
@@ -259,12 +290,9 @@ fn r0_material_frame(build: UnitVec3, bead_dir: [f64; 3]) -> Value {
 /// 1e-3), or `None` if the toolpath has no beads.
 ///
 /// A beadless toolpath defines **no field domain**, so [`toolpath_domain`]
-/// refuses it (the trampoline's [`decode_toolpath`] as a malformed `gcode`). This is the trampoline's half of the
-/// single zero-bead policy: it refuses at the domain-owning layer *before*
-/// [`reify_fdm::r0_region_materials`]'s unit-level dense fallback
-/// (`fallback_stats`) would be consulted, so that library net is intentionally
-/// not exercised through the FDMPrint path — it stays a robustness guarantee
-/// for direct `reify-fdm` callers that supply their own domain.
+/// refuses it (the trampoline's [`decode_toolpath`] as a malformed `gcode`)
+/// before [`reify_fdm::r0_region_materials`], which would refuse it for having
+/// no observed temperature.
 fn toolpath_aabb(toolpath: &Toolpath) -> Option<[[f64; 3]; 2]> {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];

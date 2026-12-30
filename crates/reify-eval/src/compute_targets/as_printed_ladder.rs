@@ -34,8 +34,9 @@
 //!   that stays contentless is reported once by the engine itself.
 //! - R0 asked for and no slicer found: the R-fast field plus one `Info`
 //!   [`DiagnosticCode::FdmSlicerUnavailable`].
-//! - A slicer found but the slice fails, or its toolpath has no usable bead:
-//!   the R-fast field plus one `Warning` [`DiagnosticCode::FdmSliceFailed`].
+//! - A slicer found but the slice fails, its toolpath has no usable bead, or
+//!   R0 refuses to map it (no observed temperature or no layer timing): the
+//!   R-fast field plus one `Warning` [`DiagnosticCode::FdmSliceFailed`].
 //! - A body realized only as a volume mesh, with no cached toolpath: the same
 //!   `Warning`, naming the missing surface mesh. The slicer reads a surface
 //!   STL, so it is never spawned on an empty model.
@@ -181,12 +182,13 @@ fn ladder_outcome(
     match r0_toolpath(body, process, bin, prior, cancellation) {
         // The domain is the body's AABB, the frame the body-consuming FEA
         // meshes live in, not the toolpath's bead AABB: see the module docs.
-        Ok(r0) => completed(
-            r0_field(process, &r0.toolpath, [aabb.min, aabb.max]),
-            Some(r0.cache),
-            r0.cost_per_byte,
-            Vec::new(),
-        ),
+        Ok(r0) => match r0_field(process, &r0.toolpath, [aabb.min, aabb.max]) {
+            Ok(field) => completed(field.value, Some(r0.cache), r0.cost_per_byte, field.notes),
+            Err(refusal) => r_fast(
+                Some(r0.cache),
+                vec![slice_failed(target, unusable_toolpath(refusal))],
+            ),
+        },
         // The engine's Cancelled arm keeps the prior warm state.
         Err(R0Fallback::Cancelled) => ComputeOutcome::Cancelled,
         Err(R0Fallback::Unusable { reason, cache }) => {
@@ -239,10 +241,15 @@ fn r0_toolpath(
     match toolpath_domain(&r0.toolpath) {
         Ok(_) => Ok(r0),
         Err(refusal) => Err(R0Fallback::Unusable {
-            reason: format!("the slice gave no usable toolpath: {refusal}"),
+            reason: unusable_toolpath(refusal),
             cache: Some(r0.cache),
         }),
     }
+}
+
+/// The [`slice_failed`] reason for a toolpath the slice gave and R0 cannot use.
+fn unusable_toolpath(refusal: impl std::fmt::Display) -> String {
+    format!("the slice gave no usable toolpath: {refusal}")
 }
 
 /// Slice `body` with `bin` and cache the toolpath under `key`. A failure
@@ -985,7 +992,10 @@ G1 X30 Y10 E2.0
     fn a_toolpath_r0_refuses_falls_back_to_r_fast_naming_the_zone_and_keeps_the_cache() {
         let temperature_less = parsed(&LADDER_GCODE.replace("M104 S210\n", ""));
         assert!(
-            temperature_less.beads.iter().all(|b| b.nominal_temp.is_none()),
+            temperature_less
+                .beads
+                .iter()
+                .all(|b| b.nominal_temp.is_none()),
             "premise: no bead observed a temperature"
         );
         assert_unusable_toolpath_is_r_fast(

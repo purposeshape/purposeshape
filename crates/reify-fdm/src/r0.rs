@@ -35,6 +35,11 @@
 //! (the dominant local bead direction). The downstream θ `FDMPrint` trampoline
 //! (`reify-eval`) wraps these into the `AsPrintedZones` material field.
 //!
+//! The deposition temperature and the inter-layer time are measured or the print
+//! is refused ([`R0Refusal`]); neither is ever assumed. A zone the print lays no
+//! bead of is measured from the whole print's beads, and its region says so
+//! ([`BeadSource::WholePrint`]).
+//!
 //! # Units
 //!
 //! [`crate::toolpath`] stores native G-code **millimetres**; this module owns
@@ -47,6 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::correlation::{BaseElastic, OrthotropicConstants};
 use crate::toolpath::{Bead, BeadRole, Toolpath};
+use crate::zone::Zone;
 
 // ── Rodríguez 2003 orthotropic law ──────────────────────────────────────────
 
@@ -259,15 +265,8 @@ pub const DEFAULT_COOLING_TAU_S: f64 = 8.0;
 /// Default inter-layer bond temperature scale, °C.
 pub const DEFAULT_BOND_TEMP_SCALE_C: f64 = 60.0;
 
-/// Deposition temperature, °C, assumed when no bead in a zone's set carries an
-/// observed nominal temperature, and for a beadless toolpath.
-pub const FALLBACK_NOMINAL_TEMP_C: f64 = 210.0;
-
-// Dense fallback used when the *whole* toolpath is empty, so the field stays
-// total (every zone classifies into a material) even with no beads.
-const FALLBACK_WIDTH_MM: f64 = 0.45;
-const FALLBACK_HEIGHT_MM: f64 = 0.2;
-const FALLBACK_INTER_LAYER_TIME_S: f64 = 10.0;
+/// The bead direction of a zone none of whose centerline segments has a
+/// length. Parsed G-code lays no such bead; a hand-built [`Toolpath`] can.
 const FALLBACK_DIR: [f64; 3] = [1.0, 0.0, 0.0];
 
 /// Non-toolpath inputs to the R0 constitutive mapping (the stdlib `FDMProcess`
@@ -304,6 +303,73 @@ impl Default for R0Options {
     }
 }
 
+/// Whose beads an R0 zone is measured from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeadSource {
+    /// The zone's own beads.
+    Own,
+    /// Every bead of the print, whatever its role: the print lays no bead of
+    /// this zone.
+    WholePrint,
+}
+
+/// A measured input of the R0 cooling law that a print can lack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum R0Datum {
+    /// The deposition temperature, from an `M104`/`M109` before some bead.
+    Temperature,
+    /// The inter-layer time, from the deposition time of some layer the beads
+    /// occupy.
+    Timing,
+}
+
+/// Why a toolpath maps to no R0 materials: the first zone, in wall, skin,
+/// infill order, whose beads lack a measured input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct R0Refusal {
+    /// The refused zone.
+    pub zone: Zone,
+    /// The input its beads lack.
+    pub missing: R0Datum,
+    /// The beads it was looked for on.
+    pub beads: BeadSource,
+}
+
+impl R0Refusal {
+    /// What a usable print has.
+    pub fn expected(&self) -> &'static str {
+        match self.missing {
+            R0Datum::Temperature => {
+                "a deposition temperature (M104 or M109) set before the zone's beads"
+            }
+            R0Datum::Timing => {
+                "a deposition time, from a bead of positive feedrate, on a layer of the zone"
+            }
+        }
+    }
+
+    /// What this print has instead.
+    pub fn got(&self) -> String {
+        let zone = self.zone;
+        let beads = match self.beads {
+            BeadSource::Own => format!("the {zone} zone's beads"),
+            BeadSource::WholePrint => {
+                format!("the whole print's beads, read because it lays none in the {zone} zone")
+            }
+        };
+        match self.missing {
+            R0Datum::Temperature => format!("no observed temperature on {beads}"),
+            R0Datum::Timing => format!("no deposition time on the layers of {beads}"),
+        }
+    }
+}
+
+impl std::fmt::Display for R0Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "expected {}, got {}", self.expected(), self.got())
+    }
+}
+
 /// One printed zone's R0 material: the orthotropic constants plus the frame
 /// x-axis (dominant local bead direction) and the measured mean bead geometry
 /// (SI metres — θ owns the mm→SI conversion).
@@ -317,6 +383,8 @@ pub struct R0Region {
     pub mean_width_m: f64,
     /// Mean layer height, metres.
     pub mean_height_m: f64,
+    /// Whose beads the zone was measured from.
+    pub beads: BeadSource,
 }
 
 /// The three printed zones of the R0 as-printed material field.
@@ -330,6 +398,17 @@ pub struct R0RegionMaterials {
     pub infill: R0Region,
 }
 
+impl R0RegionMaterials {
+    /// Each region with the zone it belongs to, in wall, skin, infill order.
+    pub fn zones(&self) -> [(Zone, &R0Region); 3] {
+        [
+            (Zone::Wall, &self.wall),
+            (Zone::Skin, &self.skin),
+            (Zone::Infill, &self.infill),
+        ]
+    }
+}
+
 /// Map a sliced [`Toolpath`] to per-zone orthotropic R0 materials.
 ///
 /// Beads are bucketed by [`BeadRole`]: `Perimeter → wall`, `SolidInfill → skin`
@@ -338,37 +417,34 @@ pub struct R0RegionMaterials {
 /// direction are measured from its beads; the three R0 laws are then composed
 /// — `halpin_tsai_reinforced` (inert by default) feeds
 /// `rodriguez_orthotropic`, whose build-Z knockdown comes from
-/// `lumped_cooling_z_ratio`. An empty zone falls back to the whole-toolpath
-/// aggregate (or, if the toolpath has no part beads at all, to a dense default)
-/// so the field stays total. Each zone's build-Z knockdown uses the mean
+/// `lumped_cooling_z_ratio`. Each zone's build-Z knockdown uses the mean
 /// deposition time of the toolpath layers its beads occupy (the inter-layer
-/// cooling interval), not the time of its own beads.
+/// cooling interval), not the time of its own beads. A zone the print lays no
+/// bead of is measured from every bead of the print, and its
+/// [`R0Region::beads`] says so.
+///
+/// # Errors
+/// [`R0Refusal`] when a zone's beads observed no deposition temperature, or none
+/// of the layers they occupy has a deposition time. A beadless toolpath observes
+/// no temperature.
 pub fn r0_region_materials(
     toolpath: &Toolpath,
     base: BaseElastic,
     opts: &R0Options,
-) -> R0RegionMaterials {
-    let wall_beads: Vec<&Bead> = role_beads(toolpath, BeadRole::Perimeter);
-    let skin_beads: Vec<&Bead> = role_beads(toolpath, BeadRole::SolidInfill);
-    let infill_beads: Vec<&Bead> = role_beads(toolpath, BeadRole::SparseInfill);
-    // Whole-toolpath fallback for an empty role (every part bead, regardless of
-    // role) — keeps an unpopulated zone coherent with the rest of the body.
+) -> Result<R0RegionMaterials, R0Refusal> {
     let all_beads: Vec<&Bead> = toolpath.beads.iter().collect();
     // Every layer's deposition time, whatever the role of the beads in it.
     let layer_times = LayerTimes::of(&toolpath.beads);
+    let region = |zone: Zone, role: BeadRole, rho: f64| {
+        let own_beads = role_beads(toolpath, role);
+        build_region(zone, &own_beads, &all_beads, &layer_times, rho, base, opts)
+    };
 
-    R0RegionMaterials {
-        wall: build_region(&wall_beads, &all_beads, &layer_times, 1.0, base, opts),
-        skin: build_region(&skin_beads, &all_beads, &layer_times, 1.0, base, opts),
-        infill: build_region(
-            &infill_beads,
-            &all_beads,
-            &layer_times,
-            opts.infill_density,
-            base,
-            opts,
-        ),
-    }
+    Ok(R0RegionMaterials {
+        wall: region(Zone::Wall, BeadRole::Perimeter, 1.0)?,
+        skin: region(Zone::Skin, BeadRole::SolidInfill, 1.0)?,
+        infill: region(Zone::Infill, BeadRole::SparseInfill, opts.infill_density)?,
+    })
 }
 
 /// Borrow every bead with the given role.
@@ -443,22 +519,27 @@ struct BeadStats {
     dominant_dir: [f64; 3],
 }
 
-/// Compose the R0 laws for one zone from its beads (or the fallback set).
+/// Compose the R0 laws for one zone from its own beads, or from the whole
+/// print's when it has none.
 fn build_region(
-    role_beads: &[&Bead],
-    fallback_beads: &[&Bead],
+    zone: Zone,
+    own_beads: &[&Bead],
+    all_beads: &[&Bead],
     layer_times: &LayerTimes,
     rho: f64,
     base: BaseElastic,
     opts: &R0Options,
-) -> R0Region {
-    // The role's own beads if populated, else the whole-toolpath fallback.
-    let beads: &[&Bead] = if role_beads.is_empty() {
-        fallback_beads
+) -> Result<R0Region, R0Refusal> {
+    let (measured, beads) = if own_beads.is_empty() {
+        (all_beads, BeadSource::WholePrint)
     } else {
-        role_beads
+        (own_beads, BeadSource::Own)
     };
-    let stats = aggregate(beads, layer_times).unwrap_or_else(fallback_stats);
+    let stats = aggregate(measured, layer_times).map_err(|missing| R0Refusal {
+        zone,
+        missing,
+        beads,
+    })?;
 
     // halpin_tsai_reinforced (inert default) → rodriguez_orthotropic, with the
     // build-Z knockdown from the lumped-cooling model.
@@ -477,71 +558,35 @@ fn build_region(
     let rho = rho.clamp(f64::MIN_POSITIVE, 1.0);
     let constants = rodriguez_orthotropic(reinforced, rho, meso);
 
-    R0Region {
+    Ok(R0Region {
         constants,
         bead_direction: stats.dominant_dir,
         mean_width_m: stats.mean_width_mm * MM_TO_M,
         mean_height_m: stats.mean_height_mm * MM_TO_M,
-    }
-}
-
-/// Mean width / height / observed temperature / inter-layer time + dominant
-/// direction over a bead set, or `None` if empty. The inter-layer time is the
-/// mean deposition time of the layers the beads occupy ([`LayerTimes`]), not
-/// the beads' own deposition time.
-fn aggregate(beads: &[&Bead], layer_times: &LayerTimes) -> Option<BeadStats> {
-    if beads.is_empty() {
-        return None;
-    }
-    let n = beads.len() as f64;
-    let mean_width_mm = beads.iter().map(|b| b.width).sum::<f64>() / n;
-    let mean_height_mm = beads.iter().map(|b| b.height).sum::<f64>() / n;
-    let mean_temp_c = mean_observed_temp_c(beads);
-
-    // If no occupied layer yields a deposition time, fall back to a default.
-    let mean_inter_layer_time_s = layer_times
-        .mean_over_layers_of(beads)
-        .unwrap_or(FALLBACK_INTER_LAYER_TIME_S);
-
-    let dominant_dir = dominant_direction(beads).unwrap_or(FALLBACK_DIR);
-
-    Some(BeadStats {
-        mean_width_mm,
-        mean_height_mm,
-        mean_temp_c,
-        mean_inter_layer_time_s,
-        dominant_dir,
+        beads,
     })
 }
 
-/// Mean nominal temperature, °C, over the beads that observed one. A bead with
-/// no observed temperature contributes none; if none did, fall back to
-/// [`FALLBACK_NOMINAL_TEMP_C`].
-fn mean_observed_temp_c(beads: &[&Bead]) -> f64 {
-    mean(beads.iter().filter_map(|b| b.nominal_temp)).unwrap_or(FALLBACK_NOMINAL_TEMP_C)
-}
+/// Mean width / height / observed temperature / inter-layer time + dominant
+/// direction over a bead set, or the [`R0Datum`] it lacks; an empty set lacks a
+/// temperature. The inter-layer time is the mean deposition time of the layers
+/// the beads occupy ([`LayerTimes`]), not the beads' own deposition time.
+fn aggregate(beads: &[&Bead], layer_times: &LayerTimes) -> Result<BeadStats, R0Datum> {
+    let mean_temp_c =
+        mean(beads.iter().filter_map(|b| b.nominal_temp)).ok_or(R0Datum::Temperature)?;
+    let mean_inter_layer_time_s = layer_times
+        .mean_over_layers_of(beads)
+        .ok_or(R0Datum::Timing)?;
 
-/// Dense default statistics when a toolpath has no part beads at all, so
-/// [`r0_region_materials`] stays **total** — every zone still classifies into a
-/// finite, build-Z-weakest material — even for a beadless toolpath.
-///
-/// This is a **unit-level-only safety net** for direct library callers that
-/// supply their own field domain. The θ `FDMPrint` trampoline (`reify-eval`
-/// `as_printed_material_r0`) never reaches it: a beadless toolpath has no
-/// bead-centerline AABB, so the trampoline degrades to an `Undef`-lambda field
-/// *before* any material is sampled. The two layers thus share one policy — a
-/// beadless toolpath defines no field domain — expressed two ways: the library
-/// function keeps its return total, while the trampoline (which owns the field
-/// domain) degrades honestly. Pinned by
-/// `r0_region_materials_beadless_toolpath_stays_total`.
-fn fallback_stats() -> BeadStats {
-    BeadStats {
-        mean_width_mm: FALLBACK_WIDTH_MM,
-        mean_height_mm: FALLBACK_HEIGHT_MM,
-        mean_temp_c: FALLBACK_NOMINAL_TEMP_C,
-        mean_inter_layer_time_s: FALLBACK_INTER_LAYER_TIME_S,
-        dominant_dir: FALLBACK_DIR,
-    }
+    // A bead observed a temperature, so the set is not empty.
+    let n = beads.len() as f64;
+    Ok(BeadStats {
+        mean_width_mm: beads.iter().map(|b| b.width).sum::<f64>() / n,
+        mean_height_mm: beads.iter().map(|b| b.height).sum::<f64>() / n,
+        mean_temp_c,
+        mean_inter_layer_time_s,
+        dominant_dir: dominant_direction(beads).unwrap_or(FALLBACK_DIR),
+    })
 }
 
 /// Total length (mm) of a centerline polyline.

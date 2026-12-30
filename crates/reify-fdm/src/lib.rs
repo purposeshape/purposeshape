@@ -39,8 +39,9 @@ pub use slice::{
 pub mod r0;
 
 pub use r0::{
-    Fibre, R0Options, R0Region, R0RegionMaterials, RasterMesostructure, halpin_tsai_modulus,
-    halpin_tsai_reinforced, lumped_cooling_z_ratio, r0_region_materials, rodriguez_orthotropic,
+    BeadSource, Fibre, R0Datum, R0Options, R0Refusal, R0Region, R0RegionMaterials,
+    RasterMesostructure, halpin_tsai_modulus, halpin_tsai_reinforced, lumped_cooling_z_ratio,
+    r0_region_materials, rodriguez_orthotropic,
 };
 
 pub use zone::{
