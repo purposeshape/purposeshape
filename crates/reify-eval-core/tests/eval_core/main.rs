@@ -31,7 +31,8 @@
 //! holds the tests of an outside engine's version in the key;
 //! scheduling.rs holds the tests of the order ready work starts in;
 //! ticking.rs holds the clock the tests of time budgets advance, and
-//! time_budget.rs those tests;
+//! time_budget.rs those tests; eventually_answered/ walks small designs
+//! under every order of ready work and of delivered sections;
 //! each other module holds the tests of one subject, with any kind only
 //! one of its tests uses.
 
@@ -53,6 +54,7 @@ mod demand_changes;
 mod determinism;
 mod ending;
 mod engines;
+mod eventually_answered;
 mod every_order;
 mod failures;
 mod fingerprint;

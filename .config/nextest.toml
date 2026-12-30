@@ -510,6 +510,11 @@ filter = 'package(reify-eval-core) & binary(eval_core) & test(/^released_once::g
 priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
 
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^eventually_answered::gate/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
 # merging's two soundness tests (scoped by the name prefix
 # merging_is_sound_over_, so a part split from either stays in the tier) and the
 # must_not_compile trybuild test, whose nested build of the crate's dependency
