@@ -8,8 +8,8 @@ use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::Satisfaction;
-use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::errors_only;
+use reify_test_support::mocks::MockConstraintChecker;
 
 /// Compile the program whose entry `main.ri` is `main` beside the other
 /// modules' files, each `(module name, source)`.

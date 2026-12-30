@@ -454,7 +454,10 @@ fn elastic_options_struct_has_correct_param_shape() {
         ),
         // task 2997: a-posteriori adaptive-refinement opt-in gate (default false).
         ("adaptive", Type::Bool),
-        ("linear_solver", Type::Enum("LinearSolver".to_string())),
+        (
+            "linear_solver",
+            reify_test_support::enum_type_in("std.solver.elastic", "LinearSolver"),
+        ),
     ];
 
     for (member, expected_ty) in expected {
