@@ -17,7 +17,7 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
-use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::{metres, radians};
 
@@ -370,17 +370,17 @@ fn patterns_classify_overlapping_copies_as_solid_and_disjoint_copies_as_compound
             target: i.solid,
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::length(spacing),
+            spacing: metres(spacing),
         };
         t.row(&format!("LinearPattern × {layout}"), &linear, kind);
         let grid = GeometryOp::LinearPattern2D {
             target: i.solid,
             direction1: [1.0, 0.0, 0.0],
             count1: 2,
-            spacing1: Value::length(spacing),
+            spacing1: metres(spacing),
             direction2: [0.0, 1.0, 0.0],
             count2: 2,
-            spacing2: Value::length(spacing),
+            spacing2: metres(spacing),
         };
         t.row(&format!("LinearPattern2D × {layout}"), &grid, kind);
     }
@@ -394,7 +394,7 @@ fn patterns_classify_overlapping_copies_as_solid_and_disjoint_copies_as_compound
             axis_origin: [0.0; 3],
             axis_dir: [0.0, 0.0, 1.0],
             count: 4,
-            angle: Value::Real(TAU),
+            angle: radians(TAU),
         };
         t.row(&format!("CircularPattern × {layout}"), &circular, kind);
     }
@@ -851,7 +851,7 @@ fn fillet_and_chamfer_reject_a_non_solid_input_on_both_entry_points() {
             target: i.solid,
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::length(0.02),
+            spacing: metres(0.02),
         },
     );
     let fillet = |target| GeometryOp::Fillet {

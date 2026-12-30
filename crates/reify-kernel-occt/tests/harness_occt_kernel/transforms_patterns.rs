@@ -14,7 +14,7 @@ use reify_kernel_occt::OcctKernel;
 // result is bounded by the tessellation deflection passed to
 // `OcctKernel::tessellate`, not `Precision::Confusion()`.
 use reify_test_support::mesh_aabb;
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 // --- Pattern tests ---
 
@@ -35,7 +35,7 @@ fn linear_pattern_4_boxes() {
             target: box_h.id,
             direction: [1.0, 0.0, 0.0],
             count: 4,
-            spacing: Value::Real(20.0),
+            spacing: metres(20.0),
         })
         .unwrap();
     // Volume should be approximately 4 * 1000 = 4000
@@ -78,7 +78,7 @@ fn circular_pattern_6_instances() {
             axis_origin: [0.0, 0.0, 0.0],
             axis_dir: [0.0, 0.0, 1.0],
             count: 6,
-            angle: Value::Real(2.0 * std::f64::consts::PI),
+            angle: radians(2.0 * std::f64::consts::PI),
         })
         .unwrap();
     // Volume should be approximately 6 * 125 = 750
@@ -111,10 +111,10 @@ fn linear_pattern_2d_3x4_grid() {
             target: box_h.id,
             direction1: [1.0, 0.0, 0.0],
             count1: 3,
-            spacing1: Value::Real(20.0),
+            spacing1: metres(20.0),
             direction2: [0.0, 1.0, 0.0],
             count2: 4,
-            spacing2: Value::Real(20.0),
+            spacing2: metres(20.0),
         })
         .unwrap();
     // Volume should be approximately 3*4 * 1000 = 12000
@@ -225,10 +225,10 @@ fn linear_pattern_2d_count1_zero_errors() {
         target: box_h.id,
         direction1: [1.0, 0.0, 0.0],
         count1: 0,
-        spacing1: Value::Real(20.0),
+        spacing1: metres(20.0),
         direction2: [0.0, 1.0, 0.0],
         count2: 3,
-        spacing2: Value::Real(20.0),
+        spacing2: metres(20.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -255,10 +255,10 @@ fn linear_pattern_2d_count2_zero_errors() {
         target: box_h.id,
         direction1: [1.0, 0.0, 0.0],
         count1: 3,
-        spacing1: Value::Real(20.0),
+        spacing1: metres(20.0),
         direction2: [0.0, 1.0, 0.0],
         count2: 0,
-        spacing2: Value::Real(20.0),
+        spacing2: metres(20.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -286,10 +286,10 @@ fn linear_pattern_2d_nan_direction_errors() {
         target: box_h.id,
         direction1: [f64::NAN, 0.0, 0.0],
         count1: 3,
-        spacing1: Value::Real(20.0),
+        spacing1: metres(20.0),
         direction2: [0.0, 1.0, 0.0],
         count2: 3,
-        spacing2: Value::Real(20.0),
+        spacing2: metres(20.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -308,10 +308,10 @@ fn linear_pattern_2d_nan_direction_errors() {
         target: box_h.id,
         direction1: [1.0, 0.0, 0.0],
         count1: 3,
-        spacing1: Value::Real(20.0),
+        spacing1: metres(20.0),
         direction2: [0.0, f64::INFINITY, 0.0],
         count2: 3,
-        spacing2: Value::Real(20.0),
+        spacing2: metres(20.0),
     });
     match result {
         Err(GeometryError::OperationFailed(msg)) => {
@@ -394,7 +394,7 @@ fn pattern_plus_boolean() {
             target: hole_pos.id,
             direction: [1.0, 0.0, 0.0],
             count: 5,
-            spacing: Value::Real(15.0),
+            spacing: metres(15.0),
         })
         .unwrap();
 

@@ -874,7 +874,7 @@ fn unified_dag_residue_realizations_dispatch_exactly_once() {
     // dimension. This test is about the scheduler's exactly-once residue
     // dispatch, and it needs `r`'s Box to actually REACH the kernel to prove
     // that. Task 5743 (units-length β) gated the 26 primitive/profile
-    // length-semantic slots at `required_length_value`, where decision D10 /
+    // length-semantic slots at `required_lengths`, where decision D10 /
     // INV-SF-1 makes an `Undef` FAIL the op rather than be stored — so the
     // original `box(a, 5mm, 5mm)` fixture would drop `r` entirely and this test
     // could no longer observe the fallback-append branch at all. (The old

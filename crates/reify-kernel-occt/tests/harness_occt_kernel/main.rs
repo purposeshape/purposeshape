@@ -7,7 +7,6 @@ mod history_op_builder_parity;
 mod history_transport_golden;
 mod input_validation;
 mod kernel_contract;
-mod length_tripwire;
 mod lifecycle;
 mod mass_properties;
 mod modify_ops;

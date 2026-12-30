@@ -8,8 +8,8 @@ use reify_ir::GeometryHandleId;
 use crate::op_env::OpEnv;
 use crate::geometry_ops::pose::accept_transform_to_arrays;
 use crate::geometry_ops::args::named::{
-    decode_axis, decode_plane, eval_named_arg, required_angle_value, required_dimensionless_arg,
-    required_direction_arg, required_length_args, required_length_point3_arg, required_length_value,
+    decode_axis, decode_plane, eval_named_arg, required_angle, required_dimensionless_arg,
+    required_direction_arg, required_length_arg, required_length_args, required_length_point3_arg,
     required_resolved_arg,
 };
 
@@ -86,10 +86,9 @@ fn pattern_linear(
         env,
         diagnostics,
     );
-    // LENGTH-required: reject a bare/dimensionless spacing (op dropped) rather
-    // than silently reading it as SI metres; re-wrap as a LENGTH Scalar so the
-    // IR/kernel spacing representation is unchanged.
-    let spacing = required_length_value(
+    // LENGTH-required: a bare/dimensionless spacing is rejected (op dropped)
+    // instead of silently read as SI metres.
+    let spacing = required_length_arg(
         "spacing",
         kind,
         args,
@@ -128,7 +127,7 @@ fn pattern_circular(
     // per-builtin; the case for settling it across the whole surface
     // instead is docs/prds/v0_6/angle-units-surface-convergence.md §3.10.
     // Do not re-derive #1763 from this one call site and restore it.
-    let angle = required_angle_value(
+    let angle = required_angle(
         "angle",
         kind,
         args,
@@ -219,9 +218,8 @@ fn pattern_linear2d(
         diagnostics,
     );
     // LENGTH-required: a bare/dimensionless spacing is rejected (op dropped)
-    // instead of silently read as SI metres; the IR/kernel spacing
-    // representation is unchanged.
-    let spacing1 = required_length_value(
+    // instead of silently read as SI metres.
+    let spacing1 = required_length_arg(
         "spacing1",
         kind,
         args,
@@ -243,7 +241,7 @@ fn pattern_linear2d(
         env,
         diagnostics,
     );
-    let spacing2 = required_length_value(
+    let spacing2 = required_length_arg(
         "spacing2",
         kind,
         args,

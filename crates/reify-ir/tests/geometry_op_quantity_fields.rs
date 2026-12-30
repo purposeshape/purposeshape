@@ -1,11 +1,11 @@
-//! Ratchet on the bare `Value` fields of `GeometryOp` (kernel-interface PRD
-//! §4.5, ruling R2): a quantity field takes `Length`/`Angle`, so the count of
-//! fields whose type mentions `Value` may only fall, and the baseline falls
-//! with it in the same diff.
+//! No field of `GeometryOp` is a `Value` (kernel-interface PRD §4.5, ruling
+//! R2): a quantity field takes `Length`/`Angle`, so a bare or wrong-dimensioned
+//! number cannot be written into it. The fields that are still plain `f64` are
+//! outside this count; θ₄ (#8983) owns them.
 
-/// The live count of `Value`-typed `GeometryOp` fields. Equality, not `<=`: a
-/// baseline left above the live count would admit a new `Value` field silently.
-const VALUE_FIELD_BASELINE: usize = 4;
+/// The number of `Value`-typed `GeometryOp` fields. It stays 0: any new
+/// `Value` field is a defect, never a reason to raise this.
+const VALUE_FIELD_BASELINE: usize = 0;
 
 const OP_SOURCE: &str = include_str!("../src/geometry/op.rs");
 
@@ -82,16 +82,10 @@ fn counter_refuses_a_source_without_the_enum() {
 #[test]
 fn value_fields_in_geometry_op_within_baseline() {
     let fields = value_fields(OP_SOURCE);
-    let live = fields.len();
-    assert!(
-        live <= VALUE_FIELD_BASELINE,
-        "GeometryOp has {live} Value-typed fields, above the baseline of \
-         {VALUE_FIELD_BASELINE}: {fields:?}. A new quantity field takes \
-         `Length`/`Angle` (kernel-interface PRD §4.5), not `Value`."
-    );
-    assert!(
-        live >= VALUE_FIELD_BASELINE,
-        "GeometryOp has {live} Value-typed fields, below the baseline of \
-         {VALUE_FIELD_BASELINE}: lower VALUE_FIELD_BASELINE to {live} in the same diff."
+    assert_eq!(
+        fields.len(),
+        VALUE_FIELD_BASELINE,
+        "GeometryOp has Value-typed fields: {fields:?}. A quantity field takes \
+         `Length` / `Angle` (kernel-interface PRD §4.5), not `Value`."
     );
 }

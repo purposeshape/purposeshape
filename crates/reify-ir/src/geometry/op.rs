@@ -5,7 +5,6 @@ use super::error::GeometryError;
 use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
 use crate::quantity::{Angle, Length};
-use crate::value::Value;
 
 /// Operations that can be sent to a geometry kernel.
 #[derive(Debug, Clone, strum::EnumDiscriminants)]
@@ -245,7 +244,7 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         direction: [f64; 3],
         count: usize,
-        spacing: Value,
+        spacing: Length,
     },
     /// Create a circular pattern of copies around an axis.
     CircularPattern {
@@ -253,7 +252,11 @@ pub enum GeometryOp {
         axis_origin: [f64; 3],
         axis_dir: [f64; 3],
         count: usize,
-        angle: Value,
+        /// Total sweep in finite SI radians, positive right-handed about
+        /// `axis_dir`; [`GeometryOp::Rotate`] states the full angular unit
+        /// contract. Copy `i` is rotated by `angle * i / count`, so the last
+        /// copy stops one step short of the full sweep.
+        angle: Angle,
     },
     /// Mirror a shape across a plane.
     Mirror {
@@ -266,10 +269,10 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         direction1: [f64; 3],
         count1: usize,
-        spacing1: Value,
+        spacing1: Length,
         direction2: [f64; 3],
         count2: usize,
-        spacing2: Value,
+        spacing2: Length,
     },
     /// Create copies at user-specified per-instance rigid transforms.
     ///

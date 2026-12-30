@@ -19,7 +19,7 @@ use reify_eval::{
     DispatchPlan, dispatch, per_stage_tolerance_for_plan, tolerance_budget::per_stage_tolerance,
 };
 use reify_ir::{
-    CapabilityDescriptor, CompiledExpr, ExportFormat, KernelId, Length, Operation, ReprKind, Value,
+    CapabilityDescriptor, CompiledExpr, ExportFormat, KernelId, Operation, ReprKind, Value,
 };
 #[allow(unused_imports)]
 use reify_test_support::builders::{CompiledModuleBuilder, TopologyTemplateBuilder};
@@ -1023,7 +1023,7 @@ fn edit_source_evicts_the_recompiled_body_and_keeps_the_byte_identical_one() {
         "exactly PartA's one op must re-execute; new ops: {new_ops:?}"
     );
     assert!(
-        matches!(&new_ops[0], reify_ir::GeometryOp::Box { size_z, .. } if *size_z == millimetres::<Length>(7.5)),
+        matches!(&new_ops[0], reify_ir::GeometryOp::Box { size_z, .. } if *size_z == millimetres(7.5)),
         "the re-executed box must carry the v2 size_z; got {:?}",
         new_ops[0]
     );
@@ -1350,7 +1350,7 @@ fn edit_param_followed_by_build_snapshot_re_executes_only_the_edited_body_so_no_
     assert!(
         matches!(
             fixture.producing_op(part_a),
-            reify_ir::GeometryOp::Box { size_x: width, .. } if width == millimetres::<Length>(30.0)
+            reify_ir::GeometryOp::Box { size_x: width, .. } if width == millimetres(30.0)
         ),
         "PartA's served handle must come from a Box with the NEW width, not a stale one"
     );

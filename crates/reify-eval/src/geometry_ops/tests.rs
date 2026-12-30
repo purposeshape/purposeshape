@@ -15,6 +15,7 @@
     };
     use reify_ir::{GeometryHandleId, ValueMap};
     use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
+    use reify_test_support::quantities::{metres, radians};
     use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
     use super::selector_eval::live::try_eval_topology_selector;
     use super::selector_eval::resolve::try_eval_resolve_selector;
@@ -1972,11 +1973,7 @@
                 assert_eq!(target, GeometryHandleId(42));
                 assert_eq!(direction, [1.0, 0.0, 0.0]);
                 assert_eq!(count, 3);
-                // spacing should be a Scalar value, not Undef
-                assert!(
-                    !matches!(spacing, reify_ir::Value::Undef),
-                    "spacing should not be Undef when arg is present"
-                );
+                assert_eq!(spacing, metres(0.02));
             }
             other => panic!("expected Some(LinearPattern), got {:?}", other),
         }
@@ -2217,7 +2214,7 @@
     /// the retrofit — neither pushes ANY diagnostic.
     ///
     /// (a) A finite LENGTH `Scalar` is `Accepted`: the op compiles, spacing is
-    ///     stored as a dimensioned `Value`, and diagnostics stay EMPTY. Without
+    ///     stored as that `Length`, and diagnostics stay EMPTY. Without
     ///     this arm an over-broad "always emit an Error" change would pass the
     ///     rejection tests above.
     /// (b) `Value::Undef` is `Undefined`: the value layer stays QUIET (decision
@@ -2415,7 +2412,7 @@
     ///      at `accept_arg`). During solver iteration an Undef cell is expected
     ///      transient state, so claiming "non-Length" for it would be wrong.
     ///
-    /// RED until step-8 routes `prim_box` through `required_length_value`: today
+    /// RED until step-8 routes `prim_box` through `required_lengths`: today
     /// every one of these bare values is silently stored in the `GeometryOp`
     /// field and read as SI METRES downstream — `box(20, 20, 10)` is a 20-metre
     /// box, which is exactly the 1000× hazard this leaf closes.
@@ -2646,7 +2643,7 @@
     /// primitive — say `tube`'s two radii but not its `height` — cannot pass.
     ///
     /// RED until step-10 routes the seven remaining `prim_*` fns through
-    /// `required_length_value`: today each bare value is stored in the
+    /// `required_lengths`: today each bare value is stored in the
     /// `GeometryOp` field unchallenged and read as SI METRES downstream, so
     /// `cylinder(10, 20)` is a 10-metre-radius cylinder.
     #[test]
@@ -3053,8 +3050,8 @@
     /// task 5743's shared code when it lands and retrofits the SINGLE minting
     /// site (PRD D9 / INV-SF-6)". So a bare polygon vertex must now be
     /// rejected at `Severity::Error` carrying `DimensionedArgRejected`: D9 /
-    /// INV-SF-6 holds across the WHOLE merged Contract C surface — named-arg,
-    /// variadic AND R7 raw-`Value` — rather than only the half this leaf gated.
+    /// INV-SF-6 holds across the WHOLE merged Contract C surface, named-arg and
+    /// variadic alike, rather than only the half this leaf gated.
     /// It is the 2-D stride-2 sibling of
     /// [`compile_geometry_op_variadic_pole_rejection_is_error_with_the_shared_code`],
     /// which pins the same claim on the 3-D triples.
@@ -3122,8 +3119,7 @@
             rej.code,
             Some(reify_core::DiagnosticCode::DimensionedArgRejected),
             "INV-SF-6: every `ArgSpec`-backed rejection carries the shared code, \
-             on the variadic route as well as the named-arg and raw-`Value` \
-             ones: {rej:?}"
+             on the variadic route as well as the named-arg one: {rej:?}"
         );
         assert!(
             rej.message.contains("x1") && !rej.message.contains("c0"),
@@ -4141,11 +4137,7 @@
                 assert_eq!(axis_origin, [0.0, 0.0, 0.0]);
                 assert_eq!(axis_dir, [0.0, 0.0, 1.0]);
                 assert_eq!(count, 4);
-                // angle should be a Scalar value (with ANGLE dimension), not Undef
-                assert!(
-                    !matches!(angle, reify_ir::Value::Undef),
-                    "angle should not be Undef when arg is present"
-                );
+                assert_eq!(angle, radians(std::f64::consts::FRAC_PI_2));
                 // The explicit-unit path must NOT emit a degree-conversion warning
                 let has_deg_warning = diagnostics.iter().any(|d| {
                     d.severity == reify_core::Severity::Warning
@@ -4301,12 +4293,7 @@
         );
         match result {
             Ok(reify_ir::GeometryOp::CircularPattern { angle, .. }) => {
-                let angle_f64 = angle.as_f64().expect("angle should be numeric");
-                assert!(
-                    (angle_f64 - std::f64::consts::PI).abs() < 1e-12,
-                    "explicit PI rad angle should pass through as PI, got {}",
-                    angle_f64
-                );
+                assert_eq!(angle, radians(std::f64::consts::PI));
                 // No degree-conversion warning should be emitted for explicit units
                 let has_deg_warning = diagnostics.iter().any(|d| {
                     d.severity == reify_core::Severity::Warning
@@ -4738,16 +4725,10 @@
                 assert_eq!(target, GeometryHandleId(42));
                 assert_eq!(direction1, [1.0, 0.0, 0.0]);
                 assert_eq!(count1, 3);
-                assert!(
-                    !matches!(spacing1, reify_ir::Value::Undef),
-                    "spacing1 should not be Undef"
-                );
+                assert_eq!(spacing1, metres(0.02));
                 assert_eq!(direction2, [0.0, 1.0, 0.0]);
                 assert_eq!(count2, 4);
-                assert!(
-                    !matches!(spacing2, reify_ir::Value::Undef),
-                    "spacing2 should not be Undef"
-                );
+                assert_eq!(spacing2, metres(0.03));
             }
             other => panic!("expected Some(LinearPattern2D), got {:?}", other),
         }

@@ -262,7 +262,7 @@
 //!
 //! # Relationship to the eval-layer units gate (task 5214)
 //!
-//! This check COMPLEMENTS `required_length_value` — it never replaces it.  It
+//! This check COMPLEMENTS `required_length_arg` — it never replaces it.  It
 //! upgrades the diagnostic to a compile-time `Error` with a call-site span
 //! where a definite static type is available, but decision-6 gradualism means a
 //! dynamically-typed spacing (typing as `Type::TypeParam` or `Type::Error`) is

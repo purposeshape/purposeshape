@@ -12,8 +12,6 @@
 //! [`required_length_arg`], [`required_lengths`], [`required_length_point3`]
 //! and [`accept_point3_lengths`]. The `required_*` readers look an argument up
 //! by name; the `accept_*` readers classify a `Value` already in hand.
-//! [`required_length_value`] re-wraps the typed read as a LENGTH `Value` for
-//! the `GeometryOp` fields that are still `Value`.
 //!
 //! A NEW adapter that returns SI-metre `f64`s ends in `_si`. Four older ones
 //! keep their names: [`required_length_args`], which is the plural of
@@ -21,15 +19,14 @@
 //! [`accept_length_point3`]; and [`optional_length_value`], which returns an
 //! `Option<f64>` (its `_value` names the `Value` it takes). Their callers, in
 //! compile/{mod,curve,pattern,sweep,transform}.rs and pose.rs, fill op fields
-//! and datums that are still plain `f64` (kernel-interface θ₃ and θ₄). A leaf
+//! and datums that are still plain `f64` (kernel-interface θ₄, #8983). A leaf
 //! that retypes one of those callers renames the adapter to the `_si` form, or
 //! removes it once no caller is left.
 //!
 //! The ANGLE readers follow the same rule: [`required_angle`] returns
-//! [`Angle`], and [`required_angle_value`] re-wraps it for the `GeometryOp`
-//! field that is still a `Value`. The older SI-radian adapters
-//! [`required_angle_arg`] and [`required_angle_args`] keep their names while
-//! their callers' op fields are `f64`.
+//! [`Angle`]. The older SI-radian adapters [`required_angle_arg`] and
+//! [`required_angle_args`] keep their names while their callers' op fields are
+//! `f64`.
 
 use reify_core::Diagnostic;
 use reify_ir::{Angle, Length, QuantityAcceptance, UnitVec3, decode_direction};
@@ -169,10 +166,10 @@ enum LengthArg {
 /// the other severity residuals in task 5743's follow-up rather than smuggled in
 /// here.
 ///
-/// Callers go through [`required_length_arg`] / [`required_length_value`],
-/// which map each non-`Length` state to its own `Err` message so
-/// `compile_geometry_op` short-circuits with a single Error and drops the op
-/// (fail-closed), matching the `validate_pattern_count` rejection shape.
+/// Callers go through [`required_length_arg`], which maps each non-`Length`
+/// state to its own `Err` message so `compile_geometry_op` short-circuits with
+/// a single Error and drops the op (fail-closed), matching the
+/// `validate_pattern_count` rejection shape.
 fn eval_named_arg_length(
     name: &str,
     kind_label: impl std::fmt::Display + Copy,
@@ -416,37 +413,6 @@ pub(in crate::geometry_ops) fn optional_length_value(
     .map(|length| Some(length.metres()))
 }
 
-/// As [`required_length_arg`], re-wrapped as a LENGTH `Value::Scalar` through
-/// `From<Length> for Value`, the one Length→Value bridge.
-///
-/// This is the **R7 raw-Value chokepoint**: the named-arg route to a
-/// length-semantic `reify_ir::GeometryOp` field that is still a `Value`. The
-/// fields read through it are the pattern spacings
-/// (`LinearPattern`/`LinearPattern2D`).
-///
-/// The primitive, modify, sweep and profile families are not produced here.
-/// Their LENGTH fields are [`Length`]s, read by [`required_length_arg`],
-/// [`required_lengths`] and [`required_length_point3`], and the kernels read
-/// `.metres()`.
-///
-/// It reads ONE slot and is `?`-chained at its call sites, so it reports only
-/// the first bare dimension of a builtin that has several; [`required_lengths`]
-/// is the group read that reports them all.
-///
-/// `docs/prds/v0_6/units-length-gate-completion.md` §3 D3 chose this runtime
-/// check over typed IR fields. `docs/prds/v0_6/kernel-interface-typed-seam.md`
-/// §8 is now typing those fields family by family, and this reader goes away
-/// with the last `Value` one.
-pub(in crate::geometry_ops) fn required_length_value(
-    name: &str,
-    kind_label: impl std::fmt::Display + Copy,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::Value, String> {
-    required_length_arg(name, kind_label, args, env, diagnostics).map(reify_ir::Value::from)
-}
-
 /// The SINGLE owner of the caller-facing `Err` wording for an ANGLE-semantic
 /// argument — the counterpart of [`length_arg_to_result`]'s `Invalid` row, and
 /// minted here for the same reason: it is read by BOTH routes into the gate
@@ -570,22 +536,6 @@ pub(in crate::geometry_ops) fn required_angle_arg(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<f64, String> {
     required_angle(name, kind_label, args, env, diagnostics).map(Angle::radians)
-}
-
-/// As [`required_angle`], re-wrapped as an ANGLE `Value::Scalar` through
-/// `From<Angle> for Value`, the one Angle→Value bridge.
-///
-/// The ANGLE counterpart of [`required_length_value`]: the route to the one
-/// angle-bearing `reify_ir::GeometryOp` field that is still a `Value`,
-/// `CircularPattern`'s.
-pub(in crate::geometry_ops) fn required_angle_value(
-    name: &str,
-    kind_label: impl std::fmt::Display + Copy,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<reify_ir::Value, String> {
-    required_angle(name, kind_label, args, env, diagnostics).map(reify_ir::Value::from)
 }
 
 /// The GROUP form of [`required_angle_arg`]: read a whole set of named angle

@@ -20,9 +20,9 @@
 //! nextest's process-per-test alike.  No mutex is needed and no
 //! `--test-threads=1` requirement applies.
 
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp};
 use reify_kernel_occt::{boolean_pass_count, reset_boolean_pass_count, OcctKernel};
-use reify_test_support::quantities::metres;
+use reify_test_support::quantities::{metres, radians};
 
 /// Build a fresh 1 m unit cube centred at the origin; return its handle id.
 fn unit_box(kernel: &mut OcctKernel) -> GeometryHandleId {
@@ -140,10 +140,10 @@ fn linear_pattern_2d_3x3_is_one_pass() {
             target: b,
             direction1: [1.0, 0.0, 0.0],
             count1: 3,
-            spacing1: Value::Real(2.0),
+            spacing1: metres(2.0),
             direction2: [0.0, 1.0, 0.0],
             count2: 3,
-            spacing2: Value::Real(2.0),
+            spacing2: metres(2.0),
         })
         .expect("3x3 linear_pattern_2d must succeed");
     assert_eq!(
@@ -165,10 +165,10 @@ fn linear_pattern_2d_1x1_is_zero_passes() {
             target: b,
             direction1: [1.0, 0.0, 0.0],
             count1: 1,
-            spacing1: Value::Real(2.0),
+            spacing1: metres(2.0),
             direction2: [0.0, 1.0, 0.0],
             count2: 1,
-            spacing2: Value::Real(2.0),
+            spacing2: metres(2.0),
         })
         .expect("1x1 linear_pattern_2d must succeed");
     assert_eq!(
@@ -190,7 +190,7 @@ fn linear_pattern_1d_is_one_pass() {
             target: b,
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::Real(2.0),
+            spacing: metres(2.0),
         })
         .expect("linear_pattern of count 3 must succeed");
     assert_eq!(
@@ -216,7 +216,7 @@ fn circular_pattern_is_one_pass() {
             axis_origin: [0.0, 0.0, 0.0],
             axis_dir: [0.0, 0.0, 1.0],
             count: 4,
-            angle: Value::Real(std::f64::consts::TAU),
+            angle: radians(std::f64::consts::TAU),
         })
         .expect("circular_pattern of count 4 must succeed");
     assert_eq!(

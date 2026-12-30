@@ -943,8 +943,9 @@ fn row_ii_handle_as_f64_within_baseline() {
     assert!(
         within_baseline(live.len(), ROW_II_BASELINE),
         "row (ii): {} `.as_f64()` decode(s) in {ROW_II_FILE} production code > baseline \
-         {ROW_II_BASELINE}. Decode in OcctKernel via op_args::extract_length_f64; a new \
-         instance needs a visible baseline edit:\n{}",
+         {ROW_II_BASELINE}. An op's quantity fields are typed `Length` / `Angle`, so \
+         execute.rs reads them with `.metres()` / `.radians()`; a new instance needs a \
+         visible baseline edit:\n{}",
         live.len(),
         render(&live)
     );

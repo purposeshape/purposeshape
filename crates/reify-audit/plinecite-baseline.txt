@@ -1085,11 +1085,6 @@ crates/reify-ir/src/arg_acceptance.rs :: materials_fea.ri:179
 crates/reify-ir/src/expr.rs :: entity.rs:1140
 crates/reify-ir/src/expr.rs :: expr.rs:456
 crates/reify-ir/src/expr.rs :: expr.rs:513
-crates/reify-ir/src/kernel_validation.rs :: arg_acceptance.rs:152
-crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:126
-crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:135
-crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-manifold/src/kernel.rs:1159
-crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-occt/src/handle.rs:887
 crates/reify-kernel-conformance/tests/common/mod.rs :: reify-eval/src/compute_targets/bc_resolve.rs:97
 crates/reify-kernel-conformance/tests/common/mod.rs :: reify-kernel-gmsh/tests/mesh_to_volume_tests.rs:63
 crates/reify-kernel-conformance/tests/occt_manifold_ingest_conformance.rs :: manifold_cross_kernel_real.rs:82

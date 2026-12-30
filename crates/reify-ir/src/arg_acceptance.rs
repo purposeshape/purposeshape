@@ -22,10 +22,9 @@
 //! `ArgRejection`) used by Contract A (`resolve_density_arg` in `geometry_ops`),
 //! Contract B (`body_mass_props` density ladder in `dynamics_ops`), and
 //! Contract C — the LENGTH-semantic args: `geometry_ops`'
-//! `eval_named_arg_length`, its raw-`Value` wrapper `required_length_value`, and
-//! `resolve_length_scalar_arg` (`edges_at_height` z/tol, `geo_equiv` tol), which
-//! share the single [`length_spec`] so all of them emit identical rejection
-//! text.
+//! `eval_named_arg_length` and `resolve_length_scalar_arg` (`edges_at_height`
+//! z/tol, `geo_equiv` tol), which share the single [`length_spec`] so both emit
+//! identical rejection text.
 //!
 //! # WHICH POSITIONS CONTRACT C GOVERNS — the machine check, not this comment
 //!
@@ -86,21 +85,20 @@
 //!
 //! # The op-field slots reach the same chokepoint, all at once
 //!
-//! The primitive, profile, modify and sweep fields of `GeometryOp` are typed
-//! `Length` (and `Draft`'s angle `Angle`), so what the gate minted is what the
-//! kernel reads. `geometry_ops`' `required_length_arg` reads one such slot,
-//! `required_lengths` a group and `required_angle` an angle, all over the
-//! named-arg route. Only the pattern family's four fields are still raw
-//! `Value`s, filled through `required_length_value` and `required_angle_value`,
-//! which re-wrap the same typed read — so the rejection wording is shared
-//! rather than forked for the kernel boundary.
+//! The primitive, profile, modify, sweep and pattern fields of `GeometryOp` are
+//! typed `Length` (and `Draft`'s and `CircularPattern`'s angle `Angle`), so what
+//! the gate minted is what the kernel reads. `geometry_ops`'
+//! `required_length_arg` reads one such slot, `required_lengths` a group and
+//! `required_angle` an angle, all over the named-arg route.
 //!
-//! A scalar-form builtin with MORE THAN ONE gated length field reads its whole
-//! set in ONE `required_lengths` call, so a bare `box(20, 20, 10)` is diagnosed
-//! at `size_x`, `size_y` AND `size_z` — and a bare
-//! `chamfer_asymmetric(solid, 1, 2)`
-//! at BOTH `d1` and `d2` — in a single build rather than one arg name per
-//! rebuild. The named-arg route's last `?`-chained group,
+//! A scalar-form builtin with MORE THAN ONE gated length field reports every bad
+//! one in a single build rather than one arg name per rebuild: a bare
+//! `box(20, 20, 10)` is diagnosed at `size_x`, `size_y` AND `size_z`, a bare
+//! `chamfer_asymmetric(solid, 1, 2)` at BOTH `d1` and `d2`, and a
+//! `linear_pattern_2d` with two bare spacings at `spacing1` AND `spacing2`. Most
+//! builders get that from ONE `required_lengths` call. The pattern builders,
+//! whose length slots sit between directions and counts, get it by reading every
+//! argument before applying any `?`. The named-arg route's last `?`-chained group,
 //! `pattern_arbitrary`'s per-transform `t{i}_dx`/`t{i}_dy`/`t{i}_dz` offset
 //! triple, reads through `required_length_args` for the same reason (esc-5743-4).
 //! `accept_transform_to_arrays` shape-checks a `Value::Transform` locally and

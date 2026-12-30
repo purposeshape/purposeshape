@@ -771,7 +771,7 @@ fn mock_execute_linear_pattern_records_op() {
             target: target.id,
             direction: [1.0, 0.0, 0.0],
             count: 5,
-            spacing: Value::length(0.02),
+            spacing: metres(0.02),
         })
         .unwrap();
 
@@ -786,7 +786,7 @@ fn mock_execute_linear_pattern_records_op() {
             assert_eq!(*target, GeometryHandleId(1));
             assert_eq!(*direction, [1.0, 0.0, 0.0]);
             assert_eq!(*count, 5);
-            assert_eq!(*spacing, Value::length(0.02));
+            assert_eq!(*spacing, metres(0.02));
         }
         other => panic!("expected LinearPattern, got {:?}", other),
     }
@@ -808,7 +808,7 @@ fn mock_execute_circular_pattern_records_op() {
             axis_origin: [0.0, 0.0, 0.0],
             axis_dir: [0.0, 0.0, 1.0],
             count: 6,
-            angle: Value::Real(std::f64::consts::TAU),
+            angle: radians(std::f64::consts::TAU),
         })
         .unwrap();
 
@@ -825,7 +825,7 @@ fn mock_execute_circular_pattern_records_op() {
             assert_eq!(*axis_origin, [0.0, 0.0, 0.0]);
             assert_eq!(*axis_dir, [0.0, 0.0, 1.0]);
             assert_eq!(*count, 6);
-            assert_eq!(*angle, Value::Real(std::f64::consts::TAU));
+            assert_eq!(*angle, radians(std::f64::consts::TAU));
         }
         other => panic!("expected CircularPattern, got {:?}", other),
     }
@@ -881,10 +881,10 @@ fn mock_execute_linear_pattern_2d_records_op() {
             target: target.id,
             direction1: [1.0, 0.0, 0.0],
             count1: 3,
-            spacing1: Value::length(0.02),
+            spacing1: metres(0.02),
             direction2: [0.0, 1.0, 0.0],
             count2: 4,
-            spacing2: Value::length(0.03),
+            spacing2: metres(0.03),
         })
         .unwrap();
 
@@ -902,10 +902,10 @@ fn mock_execute_linear_pattern_2d_records_op() {
             assert_eq!(*target, GeometryHandleId(1));
             assert_eq!(*direction1, [1.0, 0.0, 0.0]);
             assert_eq!(*count1, 3);
-            assert_eq!(*spacing1, Value::length(0.02));
+            assert_eq!(*spacing1, metres(0.02));
             assert_eq!(*direction2, [0.0, 1.0, 0.0]);
             assert_eq!(*count2, 4);
-            assert_eq!(*spacing2, Value::length(0.03));
+            assert_eq!(*spacing2, metres(0.03));
         }
         other => panic!("expected LinearPattern2D, got {:?}", other),
     }
@@ -1052,7 +1052,7 @@ fn mock_multi_op_workflow_with_queries_and_inspection() {
             target: translated_h.id,
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::length(0.3),
+            spacing: metres(0.3),
         })
         .unwrap();
     assert_eq!(pattern_h.id, GeometryHandleId(4));

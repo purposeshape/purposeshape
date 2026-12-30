@@ -4,7 +4,7 @@
 use crate::support::assert_operation_fails_with;
 use reify_ir::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, GeometryError, GeometryHandle, GeometryHandleId,
-    GeometryOp, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE, Value,
+    GeometryOp, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
 };
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
@@ -645,10 +645,10 @@ fn every_execute_arm_rejection_names_the_offending_values() {
         target,
         direction1,
         count1: 2,
-        spacing1: Value::length(20.0),
+        spacing1: metres(20.0),
         direction2,
         count2: 2,
-        spacing2: Value::length(20.0),
+        spacing2: metres(20.0),
     };
     let half_space_normal = |nx: f64, ny: f64, nz: f64| GeometryOp::HalfSpace {
         px: metres(0.0),

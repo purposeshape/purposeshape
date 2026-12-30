@@ -10,14 +10,6 @@ use crate::geometry_ops::test_support::{
 
     /// γ (a) ACCEPTED — an ANGLE-dimensioned `Scalar` passes through the whole
     /// ladder carrying its SI radians, quietly.
-    ///
-    /// `required_angle_value` re-wraps that accepted scalar as an ANGLE
-    /// `Value::Scalar` with the SAME `si_value`, so gating a slot leaves the
-    /// STORED representation — and therefore the kernel read — unchanged. That
-    /// is the property that makes γ/δ/ε one-line swaps at their call sites
-    /// rather than an IR migration.
-    ///
-    /// RED: `required_angle_arg` / `required_angle_value` do not exist yet.
     #[test]
     fn required_angle_ladder_accepts_a_dimensioned_angle_quietly() {
         let args = angle_args("angle", literal_angle(std::f64::consts::FRAC_PI_2));
@@ -26,29 +18,6 @@ use crate::geometry_ops::test_support::{
             result,
             Ok(std::f64::consts::FRAC_PI_2),
             "an ANGLE Scalar must be Accepted carrying its SI radians"
-        );
-        assert!(
-            diagnostics.is_empty(),
-            "the accepted path must push no diagnostics, got: {diagnostics:?}"
-        );
-
-        let values = ValueMap::new();
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let wrapped = super::required_angle_value(
-            "angle",
-            "rotate",
-            &args,
-            &OpEnv::new(&values, &[], &HashMap::new()),
-            &mut diagnostics,
-        );
-        assert_eq!(
-            wrapped,
-            Ok(reify_ir::Value::Scalar {
-                si_value: std::f64::consts::FRAC_PI_2,
-                dimension: reify_core::DimensionVector::ANGLE,
-            }),
-            "the R7 wrapper must re-wrap the ACCEPTED SI radians as an ANGLE \
-             Scalar, leaving the stored representation unchanged"
         );
         assert!(
             diagnostics.is_empty(),
