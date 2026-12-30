@@ -34,14 +34,14 @@
 //! edited under a live request.
 
 mod allowance;
-mod choices;
+pub(crate) mod choices;
 mod drive;
 mod ended;
-mod families;
+pub(crate) mod families;
 mod family;
 mod gate;
 mod gate_edited;
-mod gate_walk;
+pub(crate) mod gate_walk;
 mod held_sections;
 mod judge;
 mod kinds;

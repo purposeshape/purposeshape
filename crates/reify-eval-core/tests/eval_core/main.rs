@@ -55,6 +55,7 @@ mod determinism;
 mod ending;
 mod engines;
 mod eventually_answered;
+mod eventually_answered_wider;
 mod every_order;
 mod failures;
 mod fingerprint;

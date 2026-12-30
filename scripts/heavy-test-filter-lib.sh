@@ -56,7 +56,9 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # conformance suite's kernel and geometry tiers} + reify-eval-instances
 # {flat_problem::wider, test-scoped -- the wider walk of the flat-problem
 # check} + reify-eval-instances {solve_answers::wider, test-scoped -- the
-# wider walk of the check of the reference solver's answers}.
+# wider walk of the check of the reference solver's answers} + reify-eval-core
+# {eval_core::eventually_answered_wider, test-scoped -- the wider walks of the
+# liveness check}.
 # Positive expression only — scripts/reify_verify/render.py derives the
 # negated view `not ($REIFY_HEAVY_NEXTEST_FILTER)`, so this is the one place
 # membership can ever change.
@@ -175,4 +177,13 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # crates/reify-eval-instances/tests/solve_answers/wider.rs of the directory
 # binary solve_answers, so a one-step stem names them, as the 12th's and 14th's
 # do. It is appended after the 14th, so every earlier atom keeps its place.
-export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)) | (package(reify-eval-instances) & binary(counts_pass) & test(/^wider::/)) | (package(reify-spec-conformance) & binary(heavy_tier)) | (package(reify-eval-instances) & binary(flat_problem) & test(/^wider::/)) | (package(reify-eval-instances) & binary(solve_answers) & test(/^wider::/))'
+#
+# The 16th atom (introduced by task 10948) is the wider walks of the evaluation
+# core's liveness check, that every demanded path is answered: each gate walk of
+# eventually_answered that is cut short of every order, or asks for some of its
+# family's paths, walked further. Its tests are #[ignore]d, so only this lane's
+# `--run-ignored all` release pass runs them. They sit in the top-level module
+# crates/reify-eval-core/tests/eval_core/eventually_answered_wider.rs, so a
+# one-step stem names them, as the 9th's, 10th's and 11th's do. It is appended
+# after the 15th, so every earlier atom keeps its place.
+export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/)) | (package(reify-eval-instances) & binary(counts_pass) & test(/^wider::/)) | (package(reify-spec-conformance) & binary(heavy_tier)) | (package(reify-eval-instances) & binary(flat_problem) & test(/^wider::/)) | (package(reify-eval-instances) & binary(solve_answers) & test(/^wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^eventually_answered_wider::/))'
