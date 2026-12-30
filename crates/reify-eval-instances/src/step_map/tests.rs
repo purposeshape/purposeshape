@@ -778,6 +778,7 @@ fn the_geometry_children_are_fixed_children_and_a_call_is_keyed_by_its_chain() {
     assert_eq!(core_steps(&[PathStep::Display]), Ok(vec![display()]));
     assert_eq!(core_steps(&[PathStep::ExportSet]), Ok(vec![export_set()]));
     assert_eq!(core_steps(&[PathStep::Call(c.clone())]), Ok(vec![call(&c)]));
+    assert_eq!(typed(&call(&c)), [PathStep::Call(c.clone())]);
     let fixed = [
         brep(),
         mesh(),

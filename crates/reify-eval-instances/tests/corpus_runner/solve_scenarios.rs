@@ -6,9 +6,11 @@
 //! sources the second output compiles.
 
 use reify_core::{DefinitionName, PathStep};
+use reify_eval_core::{Cx, Failure, Hash128, Kind, KindId, Outcome, Produced};
 use reify_eval_instances::{
-    AnswerFailure, ChildInstancesAnswer, Class, Host, HostAnswer, InstanceFailure, Loaded,
-    MemberKinds, ProblemAnswer, Settings, Totals, Unbuilt, VerdictAnswer,
+    AnswerFailure, CallAnswer, ChildInstancesAnswer, Class, DecisionAnswer, Host, HostAnswer,
+    InstanceFailure, KernelSlot, Loaded, MemberKinds, ProblemAnswer, ReasonAnswer, Registration,
+    Settings, Totals, TrialStateAnswer, TrialVerdictAnswer, Unbuilt, VerdictAnswer,
 };
 use reify_eval_solve::ReferenceCandidates;
 
@@ -207,6 +209,108 @@ fn a_line_that_reads_an_absent_sibling_as_a_value_is_left_out_of_the_solve() {
             );
         }
     }
+}
+
+/// A kind of the kernel slot whose every call fails, as a call fails where
+/// the kernel cannot compute it.
+struct FailingCall;
+
+impl Kind for FailingCall {
+    type Out = CallAnswer;
+    const ID: KindId = KindId("corpus.failing-call");
+    const VERSION: u32 = 1;
+
+    async fn run(_: &Cx) -> Produced<CallAnswer> {
+        Produced::Deterministic(Outcome::Failure(Failure::OfKind {
+            kind: Self::ID,
+            code: "no-answer",
+        }))
+    }
+
+    fn content(out: &CallAnswer) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &CallAnswer) -> u64 {
+        u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
+    }
+}
+
+/// A fresh host loaded with `source` at the root `Vol` and the candidates
+/// `solving`, on which every call of `volume` fails.
+fn failing_volume_host(source: &str, solving: &ReferenceCandidates) -> (Host, Loaded) {
+    let registration = reify_eval_solve::kinds(Registration::new()).kind::<FailingCall>();
+    let mut host = Host::debugging_with(registration);
+    let slot = KernelSlot::empty().with_call("volume", FailingCall::ID);
+    let loaded = load(
+        &mut host,
+        &compiled(source),
+        &solve_kinds().with_kernel(slot),
+        &[in_entry("Vol")],
+        &Settings::default(),
+        &Solving::listing(solving.clone()),
+    );
+    (host, loaded)
+}
+
+/// What is blocked by a built-in call that failed starts at the call, below
+/// the node that asked it: the cell that asked it, a constraint that reads
+/// that cell, and a constraint that asks a call itself.
+#[test]
+fn what_a_failed_call_blocks_starts_at_the_call() {
+    const SOURCE: &str = "structure def Vol { let body = box(1mm, 1mm, 1mm)   let v = \
+                          volume(body)   constraint v <= 1mm * 1mm * 1mm   constraint \
+                          volume(body) <= 1mm * 1mm * 1mm }\n";
+    let (mut host, loaded) = failing_volume_host(SOURCE, &candidates(&[]));
+    for (at, start) in [
+        ("Vol.v", "Vol.v/call[0]"),
+        ("Vol/constraint[0]", "Vol.v/call[0]"),
+        ("Vol/constraint[1]", "Vol/constraint[1]/call[0]"),
+    ] {
+        assert_eq!(
+            host.answer(&loaded, &path(at)),
+            Ok(failed(AnswerFailure::Blocked)),
+            "`{at}`"
+        );
+        assert_eq!(
+            host.blocked_by(&loaded, &path(at)),
+            Ok(Some(vec![path(start).steps().to_vec()])),
+            "`{at}`"
+        );
+    }
+    assert_quiet(&mut host);
+}
+
+/// A candidate under which a built-in call fails is turned down by the
+/// constraint that reads the call's cell, and the solve's answer names the
+/// call as where the constraint's failure starts.
+#[test]
+fn a_solve_names_the_failed_call_that_turned_its_candidate_down() {
+    const SOURCE: &str = "structure def Vol { param x : Length = auto   let body = box(x, x, \
+                          x)   let v = volume(body)   constraint v <= 1mm * 1mm * 1mm }\n";
+    let (mut host, loaded) = failing_volume_host(SOURCE, &candidates(&[("Vol.x", &[mm(5.0)])]));
+    let steps = |at: &str| path(at).steps().to_vec();
+    let solved = match host.solve(&loaded, &path("Vol.x")) {
+        Ok(HostAnswer::Solve(solved)) => solved,
+        other => panic!("`Vol.x`'s solve answers its decisions: {other:?}"),
+    };
+    let turned_down = TrialVerdictAnswer {
+        constraint: steps("Vol/constraint[0]"),
+        state: TrialStateAnswer::Failed {
+            starts: vec![steps("Vol.v/call[0]")],
+        },
+    };
+    assert_eq!(
+        solved.decisions,
+        [(
+            steps("Vol.x"),
+            DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits {
+                turned_down: vec![turned_down],
+                inner: None,
+            })
+        )]
+    );
+    assert_quiet(&mut host);
 }
 
 /// Scenario S2: a trial's substitution at an unknown's cell reaches
