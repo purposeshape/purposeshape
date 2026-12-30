@@ -9,7 +9,7 @@
 //! The element matrix shares the row-major `(3·node + axis)` DOF layout of
 //! [`crate::assembly::ElementStiffness`], so the global mass matrix `M` is
 //! assembled by handing each element `M_e` to the existing
-//! [`crate::assemble_global_stiffness`] scatter primitive — no new
+//! [`crate::assemble_stiffness`] scatter primitive — no new
 //! global-API surface needed (the assembler is agnostic to `K` vs `K_g`
 //! vs `M`).
 
@@ -25,7 +25,7 @@ use crate::math::MIN_JACOBIAN_DET;
 /// [`crate::element_stiffness_p1`] and [`crate::geometric_element_stiffness_tet_p1`].
 ///
 /// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`], so it can be fed into [`crate::assemble_global_stiffness`]
+/// [`ElementStiffness`], so it can be fed into [`crate::assemble_stiffness`]
 /// without any repacking (the assembler treats `k_e` opaquely — K vs K_g vs M).
 ///
 /// # Formula

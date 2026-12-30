@@ -8,7 +8,7 @@
 //!
 //! Mixed-element (tet + shell) global assembly was added per PRD
 //! `docs/prds/v0_4/structural-analysis-shells.md` task T11; the
-//! `assemble_global_stiffness` entry point is now D-agnostic, deriving each
+//! `assemble_stiffness` entry point is now D-agnostic, deriving each
 //! element's `dofs_per_node` from `k_e.n_dofs / connectivity.len()`.
 
 pub mod bar;

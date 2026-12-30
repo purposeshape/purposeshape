@@ -33,7 +33,7 @@ use crate::shell_kinematics::shell_kinematics;
 /// isotropic linear-elastic constitutive law (plane stress).
 ///
 /// Returns an [`ElementStiffness`] with `n_dofs = 9`, row-major, assemblable
-/// through the unchanged [`crate::assemble_global_stiffness`] scatter
+/// through the unchanged [`crate::assemble_stiffness`] scatter
 /// (`dofs_per_node = 9 / 3 = 3`).
 pub fn element_stiffness_membrane_cst(
     nodes: &[[f64; 3]; 3],

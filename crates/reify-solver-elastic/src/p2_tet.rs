@@ -13,7 +13,7 @@
 //! The element matrix shares the row-major `(3·node + axis)` DOF layout of
 //! [`crate::assembly::ElementStiffness`] (here 30 DOFs = 10 nodes × 3 axes), so
 //! the global mass matrix `M` is assembled by handing each element `M_e` to the
-//! existing [`crate::assemble_global_stiffness`] scatter primitive — the
+//! existing [`crate::assemble_stiffness`] scatter primitive — the
 //! assembler is agnostic to `K` vs `K_g` vs `M`.
 //!
 //! # Why exact degree-4 integration (the central technical point)
@@ -101,7 +101,7 @@ fn shape_monomials(node: usize) -> [(f64, [usize; 4]); 2] {
 ///
 /// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
 /// [`ElementStiffness`] (30 DOFs = 10 nodes × 3 axes), so it can be fed into
-/// [`crate::assemble_global_stiffness`] without repacking (the assembler treats
+/// [`crate::assemble_stiffness`] without repacking (the assembler treats
 /// `k_e` opaquely — K vs K_g vs M).
 ///
 /// # Formula

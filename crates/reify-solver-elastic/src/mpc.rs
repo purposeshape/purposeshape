@@ -22,7 +22,7 @@
 //!   `crate::boundary::dirichlet`. It keeps the system size unchanged, unlike
 //!   a penalty or Lagrange-multiplier formulation.
 //!
-//! MPCs are applied after assembly; `assemble_global_stiffness` never takes
+//! MPCs are applied after assembly; `assemble_stiffness` never takes
 //! them as input. The buckling kernel consumes the same rows by master-slave
 //! reduction ([`crate::buckling_kernel`]).
 //!

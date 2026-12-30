@@ -18,7 +18,7 @@ use super::InitialStress3;
 ///
 /// The returned matrix shares the row-major `(3·node_idx + axis)` DOF layout of
 /// [`ElementStiffness`], so it can be fed into
-/// [`crate::assemble_global_stiffness`] alongside the P2 elastic `K_e`
+/// [`crate::assemble_stiffness`] alongside the P2 elastic `K_e`
 /// without any repacking.
 ///
 /// # Algorithm

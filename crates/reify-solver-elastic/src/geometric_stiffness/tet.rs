@@ -46,7 +46,7 @@ fn inverse_transpose_3x3(m: &[[f64; 3]; 3], det: f64) -> [[f64; 3]; 3] {
 ///
 /// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
 /// [`ElementStiffness`], so it can be fed into
-/// [`crate::assemble_global_stiffness`] without any repacking.
+/// [`crate::assemble_stiffness`] without any repacking.
 ///
 /// # Formula
 ///

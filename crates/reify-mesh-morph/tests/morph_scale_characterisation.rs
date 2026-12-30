@@ -67,8 +67,8 @@
 //!
 //! ## What these numbers do and do not characterise
 //!
-//! The morph arm is forced serial: `src/elasticity.rs` hardcodes
-//! `AssemblyMode::Deterministic` and `SolverMode::Deterministic`, and
+//! The morph arm is serial: `src/elasticity.rs` assembles on one thread and
+//! solves with the single-threaded CG, and
 //! `elasticity_morph` exposes no assembly/solve split — so the harness
 //! measures the combined call on the serial path only, and cannot
 //! attribute time between assembly and CG. The gmsh arm is likewise
@@ -1143,8 +1143,8 @@ fn gmsh_from_scratch_vs_morph_wall_clock_at_10k_and_100k() {
     eprintln!("[task-6638] * ONE host, ONE run per point. No repetition, no variance,");
     eprintln!("[task-6638]   no warm-up discard — do not read a small ratio difference");
     eprintln!("[task-6638]   as signal.");
-    eprintln!("[task-6638] * The morph arm is forced SERIAL: src/elasticity.rs hardcodes");
-    eprintln!("[task-6638]   AssemblyMode::Deterministic and SolverMode::Deterministic, and");
+    eprintln!("[task-6638] * The morph arm is SERIAL: src/elasticity.rs assembles on one");
+    eprintln!("[task-6638]   thread and solves with the single-threaded CG, and");
     eprintln!("[task-6638]   elasticity_morph exposes no assembly/solve split, so the time");
     eprintln!("[task-6638]   above is the combined call and cannot be attributed between");
     eprintln!("[task-6638]   assembly and CG.");

@@ -85,7 +85,7 @@ pub struct DirichletBc {
 /// The input `K` must be canonical CSR: strictly increasing column indices
 /// within each row, i.e. sorted and free of duplicate `(row, col)` entries, as
 /// [`SparseRowMat::try_new_from_triplets`] and
-/// [`assemble_global_stiffness`](crate::assembly::assemble_global_stiffness)
+/// [`assemble_stiffness`](crate::assembly::assemble_stiffness)
 /// produce.  A duplicated entry makes the result unspecified.  The elimination
 /// itself needs only the absence of duplicates; sortedness is required by
 /// choice, to keep one CSR contract across this crate's eliminators (`mpc`'s
@@ -146,7 +146,7 @@ pub fn apply_dirichlet_row_elimination(
     f: &mut [f64],
     bcs: &[DirichletBc],
 ) {
-    // --- Contract checks (mirroring assemble_global_stiffness panic policy) ---
+    // --- Contract checks (mirroring assemble_stiffness panic policy) ---
     assert_eq!(
         f.len(),
         k.nrows(),
