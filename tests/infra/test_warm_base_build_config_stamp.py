@@ -120,7 +120,7 @@ class BuildConfigStampContract(unittest.TestCase):
     def test_seed_of_a_gen_without_its_stamp_is_refused_naming_it(self):
         self.stamp.unlink()
         # Legacy base-level files would grandfather the unstamped gen (seed's
-        # bounded migration, test_seed_warm_lane.sh Block GF): none may exist.
+        # bounded migration, test_seed_warm_lane_guards.sh Block GF): none may exist.
         for legacy in (".rustflags", ".invocation"):
             Path(f"{self.base}{legacy}").unlink(missing_ok=True)
 

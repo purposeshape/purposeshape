@@ -207,7 +207,7 @@ set -euo pipefail
 # _usage name a failure code by its NAME (or its RC_<NAME> constant) and never
 # restate its number; success alone is written as 0. The `75)` and `64)` case
 # labels in the lane-lock acquire are lane_lock_acquire's return codes, not
-# rows of this table. EXC in tests/infra/test_seed_warm_lane.sh pins the names
+# rows of this table. EXC in test_seed_warm_lane_guards.sh pins the names
 # and checks each against the exit it names.
 # dark-factory's _seed_rc_to_unavailable is to cite `--exit-codes` in place of
 # its hand-kept code list when dark_factory:14055 lands.
@@ -441,7 +441,7 @@ EOF
 #                 before passing one. `--capabilities` prints this list.
 # A flag neither array lists is refused as unknown before any parser arm is
 # consulted, so an arm alone never ships a flag. B9 in
-# tests/infra/test_seed_warm_lane.sh checks this by running seed (rule: PRD
+# test_seed_warm_lane_guards.sh checks this by running seed (rule: PRD
 # docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
 # dark-factory's git_ops._seed_script_supports still probes by substring search of this file's text until dark_factory:6855 lands: keep every capability flag spelled literally here.
 readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch)
