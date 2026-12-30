@@ -37,7 +37,9 @@ const STRUCTURE: &str = "ElasticOptions";
 /// `shell_voxel_size` and `shell_branch_prune_ratio`; `solver::multi_case`
 /// solves each `LoadCase.options` through this trampoline. The body overload
 /// forces the tet route, so the `shell_*` params reach no kernel there: the
-/// known limit PRD §12.2 records.
+/// known limit PRD §12.2 records. `max_iter` is honored because the iterative
+/// tier and the shell route read it; the linear-solve adapter warns when a
+/// direct solve does not.
 #[rustfmt::skip]
 pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
     trampoline: "solver::elastic_static",
