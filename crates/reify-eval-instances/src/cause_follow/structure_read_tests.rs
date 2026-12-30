@@ -1,14 +1,13 @@
-//! Placing what a structure read's node reports, and the place the read is
-//! of: [`placed_from_reader`] and [`read_place`] on steps alone. The
-//! `count` arm that finds the counted child in a problem is measured end to
-//! end by the walk test
+//! Placing what a structure read's node reports: [`placed_from_reader`] on
+//! steps alone. The `count` arm that finds the counted child in a problem is
+//! measured end to end by the walk test
 //! `an_elements_read_whose_count_is_undefined_is_followed_to_where_it_starts`,
 //! as building a `Problem` by hand would pin its layout.
 
 use reify_core::PathName;
 use reify_eval_core::{Ref, Step};
 
-use super::{Placed, placed_from_reader, read_place};
+use super::{Placed, placed_from_reader};
 use crate::declarations;
 use crate::step_map;
 
@@ -60,17 +59,4 @@ fn any_other_binding_cannot_be_placed() {
         placed_from_reader(&from, None, &node, &read),
         Placed::Unplaced
     );
-}
-
-/// An instance's problem is of the instance, a node's made list of the
-/// node; any other read is of its own node.
-#[test]
-fn a_read_is_of_its_instance_or_its_maker_or_its_own_node() {
-    let problem = [member("a"), member("s"), step_map::problem()];
-    assert_eq!(read_place(&problem), [member("a"), member("s")]);
-    let made = [member("a"), member("d"), step_map::made_list()];
-    assert_eq!(read_place(&made), [member("a"), member("d")]);
-    let elements = [member("a"), member("xs")];
-    assert_eq!(read_place(&elements), elements);
-    assert_eq!(read_place(&[]), [] as [Step; 0]);
 }

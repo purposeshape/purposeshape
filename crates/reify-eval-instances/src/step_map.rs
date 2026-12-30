@@ -107,7 +107,8 @@ pub(crate) fn member_name(step: &Step) -> Option<PathName> {
 /// Whether the member called `name` is constrained (D3):
 /// `/constrained[name]`, in space `constrained`, keyed by the member's
 /// name, apart from the member. No typed step names it, so a host cannot
-/// ask for one, and the reader reaches it only through a `constrained`
+/// ask for one (what starts at one is named by its instance,
+/// [`place_of`]), and the reader reaches it only through a `constrained`
 /// state test.
 pub(crate) fn constrained(name: &PathName) -> Step {
     Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
@@ -444,8 +445,9 @@ fn site_of_text(text: &str) -> Option<AutoSite> {
 /// The list a structural query `query` reads of an instance, or, for
 /// descendants, of a collection: `children`, `members` or `descendants`,
 /// in space `query`, apart from members of those names. No typed step
-/// names one, so a host cannot ask for one, and the reader reaches it only
-/// through a structural query.
+/// names one, so a host cannot ask for one (what starts at one is named by
+/// what holds it, [`place_of`]), and the reader reaches it only through a
+/// structural query.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
     Step::new(QUERY, StepKey::Name(query_word(query).into()))
 }
@@ -815,6 +817,26 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::At(sub) => Some(vec![at(sub)]),
         PathStep::Connect(k) => Some(vec![connect(*k)]),
         PathStep::Braces => None,
+    }
+}
+
+/// The place the node at `node` is of, named as a relation names a place.
+/// An instance's problem, a node's made list, a structural query's list and
+/// whether a member is constrained are each of what holds them; any other
+/// node is its own place. A query's list and a `constrained` node have no
+/// typed step ([`typed`]), so a gap or a failure that starts at one is
+/// named by its holder.
+pub(crate) fn place_of(node: &[Step]) -> &[Step] {
+    match node.split_last() {
+        Some((last, held))
+            if *last == problem()
+                || *last == made_list()
+                || structural_query_of(last).is_some()
+                || constrained_name(last).is_some() =>
+        {
+            held
+        }
+        _ => node,
     }
 }
 
