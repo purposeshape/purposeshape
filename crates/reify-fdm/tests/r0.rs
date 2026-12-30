@@ -312,7 +312,7 @@ fn r0_region_materials_refuses_a_print_with_no_observed_temperature() {
         R0Refusal {
             zone: Zone::Wall,
             missing: R0Datum::Temperature,
-            beads: BeadSource::WholePrint,
+            bead_source: BeadSource::WholePrint,
         }
     );
     let message = refusal.to_string();
@@ -322,6 +322,57 @@ fn r0_region_materials_refuses_a_print_with_no_observed_temperature() {
             "the refusal must name {needle:?}: {message}"
         );
     }
+}
+
+/// Each zone is measured on its own: a zone with beads of its own, none of which
+/// observed a temperature, is refused by name even when the print's other zones
+/// did observe one. It never borrows their temperature.
+#[test]
+fn r0_region_materials_refuses_a_populated_zone_that_lacks_a_temperature() {
+    let src = "\
+M83
+;LAYER_CHANGE
+;Z:0.2
+;HEIGHT:0.2
+G1 Z0.2 F7200
+;WIDTH:0.45
+;TYPE:Internal infill
+G1 X0 Y4 F9000
+G1 X30 Y4 E1.0 F1200
+M104 S210
+;TYPE:External perimeter
+G1 X0 Y0 F9000
+G1 X10 Y0 E1.0 F600
+;TYPE:Solid infill
+G1 X0 Y2 F9000
+G1 X20 Y2 E1.0 F600
+";
+    let tp = parse_prusaslicer_gcode(src).expect("infill-first snippet must parse");
+    assert_eq!(
+        tp.beads
+            .iter()
+            .map(|b| (b.role, b.nominal_temp))
+            .collect::<Vec<_>>(),
+        vec![
+            (BeadRole::SparseInfill, None),
+            (BeadRole::Perimeter, Some(210.0)),
+            (BeadRole::SolidInfill, Some(210.0)),
+        ],
+        "premise: only the infill bead is laid before the temperature command"
+    );
+    assert!(
+        tp.beads.iter().all(|b| b.speed > 0.0),
+        "premise: every bead has a deposition time"
+    );
+
+    assert_eq!(
+        r0_region_materials(&tp, pla(), &R0Options::default()),
+        Err(R0Refusal {
+            zone: Zone::Infill,
+            missing: R0Datum::Temperature,
+            bead_source: BeadSource::Own,
+        })
+    );
 }
 
 /// A bead with no observed temperature contributes nothing to its zone's mean
@@ -400,7 +451,7 @@ fn r0_region_materials_refuses_a_beadless_toolpath() {
         Err(R0Refusal {
             zone: Zone::Wall,
             missing: R0Datum::Temperature,
-            beads: BeadSource::WholePrint,
+            bead_source: BeadSource::WholePrint,
         })
     );
 }
@@ -429,7 +480,7 @@ G1 X20 Y2 E1.0 F600
     let regions = r0_region_materials(&tp, pla(), &R0Options::default())
         .expect("an empty zone borrows; it is not refused");
 
-    assert_eq!(regions.infill.beads, BeadSource::WholePrint);
+    assert_eq!(regions.infill.bead_source, BeadSource::WholePrint);
     assert_eq!(
         regions.zones(),
         [
@@ -439,7 +490,7 @@ G1 X20 Y2 E1.0 F600
         ]
     );
     assert_eq!(
-        regions.zones().map(|(_, region)| region.beads),
+        regions.zones().map(|(_, region)| region.bead_source),
         [BeadSource::Own, BeadSource::Own, BeadSource::WholePrint],
         "only the infill zone borrows"
     );
@@ -700,7 +751,7 @@ G1 X30 Y4 E1.0 F0
         Err(R0Refusal {
             zone: Zone::Wall,
             missing: R0Datum::Timing,
-            beads: BeadSource::Own,
+            bead_source: BeadSource::Own,
         })
     );
 }

@@ -171,7 +171,7 @@ pub(crate) fn r0_field(
     let notes = regions
         .zones()
         .into_iter()
-        .filter(|(_, region)| region.beads == BeadSource::WholePrint)
+        .filter(|(_, region)| region.bead_source == BeadSource::WholePrint)
         .map(|(zone, _)| borrowed_zone_note(zone))
         .collect();
     Ok(R0Field {

@@ -331,8 +331,8 @@ pub struct R0Refusal {
     pub zone: Zone,
     /// The input its beads lack.
     pub missing: R0Datum,
-    /// The beads it was looked for on.
-    pub beads: BeadSource,
+    /// Whose beads it was looked for on.
+    pub bead_source: BeadSource,
 }
 
 impl R0Refusal {
@@ -351,15 +351,15 @@ impl R0Refusal {
     /// What this print has instead.
     pub fn got(&self) -> String {
         let zone = self.zone;
-        let beads = match self.beads {
+        let source = match self.bead_source {
             BeadSource::Own => format!("the {zone} zone's beads"),
             BeadSource::WholePrint => {
                 format!("the whole print's beads, read because it lays none in the {zone} zone")
             }
         };
         match self.missing {
-            R0Datum::Temperature => format!("no observed temperature on {beads}"),
-            R0Datum::Timing => format!("no deposition time on the layers of {beads}"),
+            R0Datum::Temperature => format!("no observed temperature on {source}"),
+            R0Datum::Timing => format!("no deposition time on the layers of {source}"),
         }
     }
 }
@@ -384,7 +384,7 @@ pub struct R0Region {
     /// Mean layer height, metres.
     pub mean_height_m: f64,
     /// Whose beads the zone was measured from.
-    pub beads: BeadSource,
+    pub bead_source: BeadSource,
 }
 
 /// The three printed zones of the R0 as-printed material field.
@@ -421,7 +421,7 @@ impl R0RegionMaterials {
 /// deposition time of the toolpath layers its beads occupy (the inter-layer
 /// cooling interval), not the time of its own beads. A zone the print lays no
 /// bead of is measured from every bead of the print, and its
-/// [`R0Region::beads`] says so.
+/// [`R0Region::bead_source`] says so.
 ///
 /// # Errors
 /// [`R0Refusal`] when a zone's beads observed no deposition temperature, or none
@@ -530,15 +530,15 @@ fn build_region(
     base: BaseElastic,
     opts: &R0Options,
 ) -> Result<R0Region, R0Refusal> {
-    let (measured, beads) = if own_beads.is_empty() {
+    let (beads, bead_source) = if own_beads.is_empty() {
         (all_beads, BeadSource::WholePrint)
     } else {
         (own_beads, BeadSource::Own)
     };
-    let stats = aggregate(measured, layer_times).map_err(|missing| R0Refusal {
+    let stats = aggregate(beads, layer_times).map_err(|missing| R0Refusal {
         zone,
         missing,
-        beads,
+        bead_source,
     })?;
 
     // halpin_tsai_reinforced (inert default) → rodriguez_orthotropic, with the
@@ -563,7 +563,7 @@ fn build_region(
         bead_direction: stats.dominant_dir,
         mean_width_m: stats.mean_width_mm * MM_TO_M,
         mean_height_m: stats.mean_height_mm * MM_TO_M,
-        beads,
+        bead_source,
     })
 }
 
