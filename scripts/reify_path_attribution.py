@@ -1,4 +1,5 @@
-"""Per-path routing facts and the compile closure: the one home of both.
+"""Per-path routing facts, the compile closure and the crate scope classes: the
+one home of all three.
 
 ``attribute(path)`` returns a ``PathFacts``: whether the path is a C4
 workspace global, the crates it seeds, the crates it unions into a closure's
@@ -6,7 +7,9 @@ result (a manifest's crate-DAG gate, the language spec's readers), whether it
 is inert (documentation, configuration, or a JSON record under plans/; the
 list is ``_INERT_GLOBS``), and which tree it lies in. The facts are independent; precedence between them belongs to each
 consumer. ``compile_closure`` is the cargo-accurate compile closure over
-``cargo metadata``. Rules and rationale:
+``cargo metadata``. ``crate_scope_classes`` reads the scope classes each crate
+declares in its own manifest, ``[package.metadata.reify-scope]``;
+``ScopeClass`` lists the keys. Rules and rationale:
 docs/prds/verify-scope-contract.md §3.
 
 Consumers:
@@ -17,13 +20,21 @@ Consumers:
     ``attribute``;
   - crates/reify-syntax/tests/common/tracked_corpus.rs — swept_ri_paths drops
     every tracked .ri this module marks ``inert``, so reify-syntax's repo-wide
-    .ri sweeps follow an ``_INERT_GLOBS`` edit, via ``attribute``.
+    .ri sweeps follow an ``_INERT_GLOBS`` edit, via ``attribute``;
+  - tests/infra/test_crate_scope_declarations.py — holds the declarations to
+    the workspace, via ``scope-members``, ``scope-manifests`` and an import.
 
 CLI, run once per consumer invocation over its whole input, never once per
 path:
 
     attribute [--format tsv|json] < paths    one record per input line, in order
     closure SEED... < metadata.json          affected member names, one per line
+    scope-members CLASS                      crates declaring CLASS, one per line
+    scope-manifests                          the workspace's manifests, one per line
+
+The two ``scope-`` verbs read the manifests of the checkout this file lies in,
+without cargo, so they answer where cargo is absent. A declaration they cannot
+read is exit 1 with one stderr line.
 
 Stdlib-only, so the gate's /usr/bin/python3 (no dark-factory venv) runs it,
 including under ``-S``.
@@ -34,10 +45,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable, Iterable, Sequence
+import tomllib
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 from typing import TextIO
 
 RI_CORPUS_CRATES: frozenset[str] = frozenset(
@@ -72,6 +85,17 @@ SPEC_COUPLED_PATHS = (SPEC_PATH, SPEC_TOMBSTONES_PATH)
 _SPEC_UNIONED_CRATES: dict[str, frozenset[str]] = {
     SPEC_PATH: frozenset({"tree-sitter-reify", "reify-syntax"}),
 }
+
+
+class ScopeClass(StrEnum):
+    """A scope class a crate joins by declaring its key in [package.metadata.reify-scope]."""
+
+    # Its tests or library read examples/*.ri.
+    CORPUS_READER = "corpus_reader"
+    # It has tests that behave differently in a release build.
+    RELEASE_SENSITIVE = "release_sensitive"
+    # Its integration tests follow docs/contributor/harness-layout-contract.md.
+    HARNESS_CONSOLIDATABLE = "harness_consolidatable"
 
 
 class Tree(StrEnum):
@@ -231,6 +255,87 @@ def compile_closure(metadata: dict, seeds: Iterable[str]) -> frozenset[str]:
     return frozenset(result)
 
 
+SCOPE_TABLE = "reify-scope"
+ROOT_MANIFEST = "Cargo.toml"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_GLOB_CHARACTERS = frozenset("*?[")
+
+
+class ScopeDeclarationError(ValueError):
+    """The declared scope classes cannot be read, or a class has no member."""
+
+
+def declared_scope_classes(crate: str, package_metadata: Mapping | None) -> frozenset[ScopeClass]:
+    """The classes one crate's [package.metadata] table declares; an omitted key is false."""
+    scope = (package_metadata or {}).get(SCOPE_TABLE, {})
+    if not isinstance(scope, Mapping):
+        raise ScopeDeclarationError(f"{crate}: package.metadata.{SCOPE_TABLE} is not a table")
+    known = [scope_class.value for scope_class in ScopeClass]
+    for key, value in scope.items():
+        if key not in known:
+            raise ScopeDeclarationError(
+                f"{crate}: package.metadata.{SCOPE_TABLE} has no key {key!r} (known: {', '.join(known)})"
+            )
+        if not isinstance(value, bool):
+            raise ScopeDeclarationError(
+                f"{crate}: package.metadata.{SCOPE_TABLE}.{key} is {value!r}, not true or false"
+            )
+    return frozenset(ScopeClass(key) for key, value in scope.items() if value)
+
+
+def crate_scope_classes(cargo_metadata: dict) -> Mapping[str, frozenset[ScopeClass]]:
+    """Every workspace member's name to the classes it declares, over `cargo metadata` output."""
+    members = set(cargo_metadata["workspace_members"])
+    return {
+        package["name"]: declared_scope_classes(package["name"], package.get("metadata"))
+        for package in cargo_metadata["packages"]
+        if package["id"] in members
+    }
+
+
+def scope_class_members(cargo_metadata: dict, scope_class: ScopeClass) -> frozenset[str]:
+    """The crates declaring ``scope_class``. Empty raises: every class has a member, so an empty
+    answer means the declarations were lost, and a caller would narrow on it."""
+    members = frozenset(
+        crate for crate, classes in crate_scope_classes(cargo_metadata).items() if scope_class in classes
+    )
+    if not members:
+        raise ScopeDeclarationError(
+            f"no crate declares `{scope_class} = true` under [package.metadata.{SCOPE_TABLE}]"
+        )
+    return members
+
+
+def _read_manifest(repo_root: Path, rel: str) -> dict:
+    try:
+        return tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ScopeDeclarationError(f"{rel}: {error}") from error
+
+
+def workspace_manifests(repo_root: Path) -> tuple[str, ...]:
+    """The root Cargo.toml, then each [workspace].members entry's manifest, repo-relative."""
+    members = _read_manifest(repo_root, ROOT_MANIFEST).get("workspace", {}).get("members", [])
+    for member in members:
+        if not isinstance(member, str) or _GLOB_CHARACTERS & set(member):
+            raise ScopeDeclarationError(f"{ROOT_MANIFEST}: unsupported workspace member {member!r}")
+    return (ROOT_MANIFEST, *(str(PurePosixPath(member) / "Cargo.toml") for member in members))
+
+
+def manifest_metadata(repo_root: Path) -> dict:
+    """The part of `cargo metadata` that ``crate_scope_classes`` reads, taken from the manifests."""
+    packages = []
+    for rel in workspace_manifests(repo_root):
+        manifest = _read_manifest(repo_root, rel)
+        if rel == ROOT_MANIFEST and "package" not in manifest:
+            continue
+        package = manifest.get("package", {})
+        if "name" not in package:
+            raise ScopeDeclarationError(f"{rel}: no package.name")
+        packages.append({"id": rel, "name": package["name"], "metadata": package.get("metadata")})
+    return {"workspace_members": [package["id"] for package in packages], "packages": packages}
+
+
 def _tsv_crates(crates: frozenset[str]) -> str:
     return ",".join(sorted(crates)) or _TSV_EMPTY_SET
 
@@ -282,8 +387,21 @@ def _write_closure(seeds: Iterable[str], metadata: TextIO, out: TextIO) -> None:
         out.write(name + "\n")
 
 
+def _write_scope_members(scope_class: ScopeClass, out: TextIO) -> None:
+    for crate in sorted(scope_class_members(manifest_metadata(_REPO_ROOT), scope_class)):
+        out.write(crate + "\n")
+
+
+def _write_scope_manifests(out: TextIO) -> None:
+    for rel in workspace_manifests(_REPO_ROOT):
+        out.write(rel + "\n")
+
+
+_PROG = "reify_path_attribution.py"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="reify_path_attribution.py")
+    parser = argparse.ArgumentParser(prog=_PROG)
     verbs = parser.add_subparsers(dest="verb", required=True)
     attribute_verb = verbs.add_parser(
         "attribute", help="per-path facts for the paths on stdin, one record per line"
@@ -305,8 +423,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     closure_verb.set_defaults(
         run=lambda args: _write_closure(args.seeds, sys.stdin, sys.stdout)
     )
+    members_verb = verbs.add_parser(
+        "scope-members", help="the crates whose manifest declares a scope class, one per line"
+    )
+    members_verb.add_argument("scope_class", metavar="CLASS", choices=[c.value for c in ScopeClass])
+    members_verb.set_defaults(
+        run=lambda args: _write_scope_members(ScopeClass(args.scope_class), sys.stdout)
+    )
+    manifests_verb = verbs.add_parser(
+        "scope-manifests", help="the workspace's manifests, root first, one per line"
+    )
+    manifests_verb.set_defaults(run=lambda args: _write_scope_manifests(sys.stdout))
     args = parser.parse_args(argv)
-    args.run(args)
+    try:
+        args.run(args)
+    except ScopeDeclarationError as error:
+        print(f"{_PROG}: ERROR — {error}", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "Pure ComputeFn contract value types for Reify — OCCT-free foundation crate shared by reify-eval and future non-OCCT evaluation engines (task A / #4934)"
 
+[package.metadata.reify-scope]
+# ComputeOutcome::completed / completed_with_warm_state assert "no
+# Severity::Error" only under cfg!(debug_assertions); in release the
+# constructors accept any diagnostics (task 9287).
+release_sensitive = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-core.workspace = true

@@ -6,6 +6,11 @@ license.workspace = true
 description = "Engine facade and evaluation loop for Reify"
 autotests = false
 
+[package.metadata.reify-scope]
+corpus_reader = true
+release_sensitive = true
+harness_consolidatable = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-ast.workspace = true
