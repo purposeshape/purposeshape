@@ -584,11 +584,11 @@ const SURFACE_EQUILIBRIUM_REL_TOL: f64 = 1e-11;
 
 /// Iteration cap for the cotangent fixed point. The Picard iteration converges
 /// linearly with a rate that approaches 1 under mesh refinement, so a fine
-/// membrane can need ~1–2k solves to reach [`SURFACE_EQUILIBRIUM_REL_TOL`]; the cap
-/// is a generous backstop above that, reached only by a pathological /
-/// non-settling input (which then fails with [`FixedPointCapExhausted`]). Each
-/// iteration is a single assemble + faer solve (per axis), so the cap bounds
-/// worst-case work without affecting well-posed inputs that settle early.
+/// membrane can need ~1–2k solves to reach [`SURFACE_EQUILIBRIUM_REL_TOL`], and a
+/// finer one can spend the cap while it is still settling: a cylinder-seeded tube
+/// between unit rings 1 apart does with 12 bands of triangles, not with 10. It
+/// fails with [`FixedPointCapExhausted`], as an input that never settles does. Each
+/// iteration is a single assemble + faer solve (per axis), so the cap bounds the work.
 const MAX_SURFACE_ITERS: usize = 5000;
 
 /// Solve the anchored Force-Density form-finding problem WITH isotropic NFDM

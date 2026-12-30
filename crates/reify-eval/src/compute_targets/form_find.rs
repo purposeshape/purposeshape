@@ -372,7 +372,8 @@ fn describe(e: FormFindError) -> Cow<'static, str> {
         FormFindError::DidNotConverge(cap) => format!(
             "the form did not converge — the cotangent fixed point used its whole \
              {}-iteration cap with the free nodes' relative equilibrium residual still \
-             {:.3e}, above its {:.0e} tolerance; a membrane whose surface stress nearly \
+             {:.3e}, above its {:.0e} tolerance; a finely meshed membrane settles slowly, \
+             so coarsen its mesh between the anchors, and one whose surface stress nearly \
              or wholly collapses it against the cable force densities settles slowly or \
              never, so lower that surface stress or raise the force densities",
             cap.max_iterations, cap.relative_residual, cap.tolerance
