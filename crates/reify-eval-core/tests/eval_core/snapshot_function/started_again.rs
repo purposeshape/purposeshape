@@ -1,16 +1,19 @@
 //! The counter of sections started again after a request ended
 //! (`Counters::sections_started_again_after_a_request_ended`, contract 2.4)
 //! on three sessions the wider walks reach and judge one move short
-//! (`snapshot_function_wider`): the box of F5, and the one a time budget's
-//! end drops, each made twice, which the counter counts, and the measure
-//! of F4, which it does not. They play
-//! the walk's own moves on its driver, a real core with the toy kinds, so
-//! they live beside the walk.
+//! (`snapshot_function_wider`), and on one the gate's two-shapes budgets
+//! walk leaves out (`gate_runs`). Three make a box twice, which the
+//! counter counts: F5, the one a time budget's end drops, and the one a
+//! paths budget's end drops, which is the session left out. The measure of
+//! F4 it does not count. They play the walk's own moves on its driver, a
+//! real core with the toy kinds, so they live beside the walk.
 
 use reify_eval_core::Kind;
 
 use super::driver::Driver;
-use super::families::{a_measure_over_a_shape, a_picker_beside_a_held_shape};
+use super::families::{
+    a_measure_over_a_shape, a_picker_beside_a_held_shape, two_shapes_of_one_side,
+};
 use super::family::{DemandId, Family, SnapshotNo};
 use super::moves::{Allowed, LOWEST, Move, On, RequestNo, Step};
 use crate::toy::Measure;
@@ -151,6 +154,58 @@ fn boxes_with_a_time_budget(ticks: usize) -> (usize, u64) {
 fn a_box_dropped_as_a_time_budget_ends_the_request_that_started_it_is_made_again_and_counted() {
     assert_eq!(boxes_with_a_time_budget(1), (2, 1));
     assert_eq!(boxes_with_a_time_budget(0), (1, 0));
+}
+
+/// `top { s1 = shape(side), s2 = shape(side) }`, side = 1. Request 1 asks
+/// for [s2] and is run to rest. Request 2 asks for [s2] on side := 2;
+/// request 1 is ended; request 3 asks for [s1, s2] on the same snapshot as
+/// request 2, under `budget`; the core runs to rest.
+///
+/// Gives how many boxes of side 2 were made, and the sections started
+/// again after a request ended.
+fn boxes_of_side_two_beside_a_newer_request(budget: Allowed) -> (usize, u64) {
+    let family = two_shapes_of_one_side();
+    let s2 = family.demand_labelled("[s2]");
+    let side = On::Edited {
+        from: SnapshotNo(0),
+        edit: family.edit_labelled("side := 2"),
+    };
+    let newer = Move::Open {
+        on: On::Held(SnapshotNo(1)),
+        demand: family.demand_labelled("[s1, s2]"),
+        priority: LOWEST,
+        budget,
+    };
+    let moves = [
+        open(On::Held(SnapshotNo(0)), s2),
+        Move::Run,
+        open(side, s2),
+        Move::End {
+            request: RequestNo(0),
+        },
+        newer,
+    ];
+    let driver = played(&family, &moves);
+    let sides = driver.watch().sides_in_order();
+    let side_two = sides.iter().filter(|side| **side == 2).count();
+    (side_two, started_again(&driver))
+}
+
+/// The second known limit of contract 10 where the newer of two requests
+/// on one snapshot ends (Leo's ruling of 2026-12-27 on esc-13141-1;
+/// #13143). s1 and s2 are one computation. Request 3's paths budget ends
+/// it in the turn that started s1's run, before the lookup of s2 for
+/// request 2, live throughout, reaches that run: the run is dropped while
+/// its section runs, and the box is made again for request 2. With a path
+/// more, or no budget, s2's lookup joins the run. The two-shapes budgets
+/// walk (`gate_runs`) leaves this session out by the same ruling.
+#[test]
+fn a_box_dropped_as_a_paths_budget_ends_a_newer_request_on_the_snapshot_is_made_again_and_counted()
+{
+    let boxes = boxes_of_side_two_beside_a_newer_request;
+    assert_eq!(boxes(Allowed::Paths(1)), (2, 1));
+    assert_eq!(boxes(Allowed::Paths(2)), (1, 0));
+    assert_eq!(boxes(Allowed::Unbounded), (1, 0));
 }
 
 /// `top { s = shape(side), m = measure(s) }`, side = 1; a measure makes its
