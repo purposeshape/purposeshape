@@ -3,8 +3,8 @@
 //! `form_find_anchored_surfaces_aniso` — driven from the crate root only: the
 //! analytic FD-identity goldens and the force-density echo, the empty-free-set
 //! and singular-reduced-stiffness verdicts, the isolated-free-node rejections,
-//! the surface entry's line-only equivalence and the anisotropic entry's
-//! isotropic equivalence. The input contract these entries share is
+//! the iteration-cap verdict, the surface entry's line-only equivalence and the
+//! anisotropic entry's isotropic equivalence. The input contract these entries share is
 //! `tests/force_density_input.rs`. Moved from `form_find.rs`'s unit tests by
 //! #9275; the stencil and principal-stress tests stay there.
 
@@ -496,4 +496,90 @@ fn aniso_solve_isotropic_equivalence() {
             "node[{i}] aniso={a:?} iso={b:?} max_coord_err={err:e}",
         );
     }
+}
+
+// ── Iteration-cap verdict (task 12465) ───────────────────────────────────────
+
+/// One free node 0 at height 0.5, pulled down onto the anchored edge 1–2 by the
+/// membrane triangle (0,1,2) and up by the unit-force-density cable 0–3 to the
+/// anchor at height `H = 1`: `(nodes, members, surfaces, anchors)`.
+///
+/// The free node's height follows `h' = q·H·h/(σ + q·h)`, so at `σ = q·H = 1` its
+/// only fixed point is the degenerate triangle `h = 0`. The iterate creeps toward
+/// it like `1/k`, and the relative residual stays near `h²/4`: about 1e-8 at the
+/// cap, far above the solver's 1e-11 tolerance, while the triangle is still far
+/// from the zero-area guard. Measured: 5000 iterations end at `h ≈ 1/5002`, and
+/// `σ = 0.99` converges.
+#[allow(clippy::type_complexity)]
+fn collapsing_membrane() -> (
+    Vec<[f64; 3]>,
+    Vec<(usize, usize)>,
+    Vec<(usize, usize, usize)>,
+    Vec<usize>,
+) {
+    let nodes = vec![
+        [0.0, 0.5, 0.0],  // 0: free
+        [-1.0, 0.0, 0.0], // 1: anchor
+        [1.0, 0.0, 0.0],  // 2: anchor
+        [0.0, 1.0, 0.0],  // 3: anchor
+    ];
+    (nodes, vec![(0, 3)], vec![(0, 1, 2)], vec![1, 2, 3])
+}
+
+// An anchored membrane whose fixed point spends the whole iteration cap is a
+// typed verdict carrying the residual it stopped at — never an `Ok` whose nodes
+// are not an equilibrium — through both surface entries.
+#[test]
+fn an_anchored_membrane_that_exhausts_the_cap_did_not_converge() {
+    let (nodes, members, surfaces, anchors) = collapsing_membrane();
+    let kinds = vec![MemberKind::Cable];
+    let q = vec![1.0];
+
+    match form_find_anchored_surfaces(&nodes, &members, &kinds, &q, &surfaces, &[1.0], &anchors) {
+        Err(FormFindError::DidNotConverge(cap)) => {
+            assert!(cap.max_iterations > 0, "the verdict names the cap: {cap:?}");
+            assert!(
+                cap.relative_residual > cap.tolerance,
+                "the verdict's residual must miss its tolerance: {cap:?}",
+            );
+        }
+        other => panic!("expected Err(DidNotConverge), got {other:?}"),
+    }
+
+    let isotropic_equivalent = AnisotropicSurfaceStress {
+        warp_dir: [1.0, 0.0, 0.0],
+        sigma_warp: 1.0,
+        sigma_weft: 1.0,
+    };
+    let aniso = form_find_anchored_surfaces_aniso(
+        &nodes,
+        &members,
+        &kinds,
+        &q,
+        &surfaces,
+        &[isotropic_equivalent],
+        &anchors,
+    );
+    assert!(
+        matches!(aniso, Err(AnisoFormFindError::DidNotConverge(_))),
+        "expected Err(DidNotConverge), got {aniso:?}",
+    );
+}
+
+// Control: the same membrane at a stress its cable can carry settles inside the
+// cap, so the verdict above is the cap's and not the fixture's.
+#[test]
+fn an_anchored_membrane_just_below_the_collapse_stress_converges() {
+    let (nodes, members, surfaces, anchors) = collapsing_membrane();
+    let solve = form_find_anchored_surfaces(
+        &nodes,
+        &members,
+        &[MemberKind::Cable],
+        &[1.0],
+        &surfaces,
+        &[0.99],
+        &anchors,
+    )
+    .expect("σ = 0.99 settles within the cap");
+    assert!(solve.converged);
 }
