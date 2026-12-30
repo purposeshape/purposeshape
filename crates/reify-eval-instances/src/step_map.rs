@@ -813,12 +813,14 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 }
 
 /// The typed steps of `step`, one of the steps a problem or a summary
-/// holds below its instance: a member, a constraint, a guard cell, a count
-/// cell, an element, an unknown with no name of its own, a placement cell,
-/// a connector sub, a made or an opened instance, the planning node, a
-/// purpose instance, the verdict on arguments, or a braces member,
-/// constraint, guard cell or connector sub, which is two.
-/// Panics on any other, which neither holds.
+/// holds below its instance, or one of the steps of a place a gap or a
+/// failure starts at: a member, a constraint, a guard cell, a count cell,
+/// an element, an unknown with no name of its own, a placement cell, a
+/// connector sub, a made or an opened instance, the planning node, a
+/// purpose instance, the verdict on arguments, an instance read as a
+/// value, or a braces member, constraint, guard cell or connector sub,
+/// which is two.
+/// Panics on a step no arm names.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
         vec![PathStep::Member(name)]
@@ -856,8 +858,10 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Purpose(k)]
     } else if *step == arguments() {
         vec![PathStep::Arguments]
+    } else if *step == as_value() {
+        vec![PathStep::AsValue]
     } else {
-        panic!("neither a problem nor a summary holds a step of {step:?}'s space")
+        panic!("no typed step is given for {step:?}")
     }
 }
 
