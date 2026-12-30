@@ -128,7 +128,7 @@ p5-sibling-rescue-call | try_task_referencing_commits[(] | crates/reify-audit/sr
 # workspace_root::workspace_root(). Lower a ceiling with each conversion.
 # The crates (18) and tree-sitter (4) residuals sit in crates without a
 # reify-test-support dev-dep; task #10422 lowers them.
-# test_seed_warm_lane.sh N13 asserts each row's ERE is the seed's
+# test_seed_warm_lane_mtime.sh N13 asserts each row's ERE is the seed's
 # _ENV_PATH_MACRO_RE with its [:space:] class written as ' '.
 test-path-baked-at-compile-time | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | crates/*/tests/**/*.rs | 18 | #10170
 test-path-baked-at-compile-time-gui | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | gui/src-tauri/**/tests/**/*.rs | 0 | #10170

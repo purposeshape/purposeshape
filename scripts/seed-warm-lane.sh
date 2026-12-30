@@ -1108,7 +1108,7 @@ _relocate_depinfo_inputs() {
 # absolute build-time paths into compiled test/bench binaries.  The
 # test-path-baked-at-compile-time* rows of tests/infra/adoption-ratchet.manifest
 # restate this ERE (with ' ' for its [:space:] class) to count what it relinks;
-# update them in the same change (tests/infra/test_seed_warm_lane.sh N13
+# update them in the same change (tests/infra/test_seed_warm_lane_mtime.sh N13
 # reds on drift).  Keep it ONE single-quoted line:
 # docs/notes/workspace-feature-union.md and N13 sed-extract it.
 _ENV_PATH_MACRO_RE='^[[:space:]]*([^/[:space:]].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\)'
