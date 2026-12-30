@@ -606,6 +606,9 @@ scripts/affected-crates-lib.sh       tests/infra/test_verify_*.sh
 # The path-attribution and compile-closure home both libs above read (task 8662).
 scripts/reify_path_attribution.py    tests/infra/test_affected_crates_lib.sh
 scripts/reify_path_attribution.py    tests/infra/test_verify_*.sh
+# Task 9313: the crate scope tables' reader, and the member whose assertions live in its .py.
+scripts/reify_path_attribution.py    tests/infra/test_crate_scope_declarations.sh
+tests/infra/test_crate_scope_declarations.py    tests/infra/test_crate_scope_declarations.sh
 scripts/release-scope-lib.sh         tests/infra/test_verify_*.sh
 scripts/cpu-admit.sh                 tests/infra/test_verify_*.sh
 # cpu-admit.sh also gets its own dedicated integration guard (task 5125
