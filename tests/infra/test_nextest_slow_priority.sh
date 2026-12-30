@@ -926,6 +926,7 @@ GATE_RESIDENT_FILTERS=(
     'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth::gate/)'
     'package(reify-eval-core) & binary(eval_core) & test(/^store_validity::gate/)'
     'package(reify-eval-core) & binary(eval_core) & test(/^released_once::gate/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^eventually_answered::gate/)'
     'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::merging::tests::merging_is_sound_over_/)'
     'package(reify-eval-core) & binary(eval_core) & test(/^must_not_compile::/)'
 )
