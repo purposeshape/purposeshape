@@ -152,11 +152,15 @@ fn push_weight_change(
             let (below, l_below) = moved_by(-h)?;
             let width = above - below;
             for (a, row) in free_corners() {
-                for r in 0..3 {
-                    let force_change: f64 = (0..3)
-                        .map(|m| (l_above[a][m] - l_below[a][m]) / width * x[m][r])
-                        .sum();
-                    tangent.push(Triplet::new(3 * row + r, 3 * col + c, force_change));
+                let mut force_change = [0.0; 3];
+                for (m, corner) in x.iter().enumerate() {
+                    let weight_change = (l_above[a][m] - l_below[a][m]) / width;
+                    for (force, coordinate) in force_change.iter_mut().zip(corner) {
+                        *force += weight_change * coordinate;
+                    }
+                }
+                for (r, force) in force_change.into_iter().enumerate() {
+                    tangent.push(Triplet::new(3 * row + r, 3 * col + c, force));
                 }
             }
         }
