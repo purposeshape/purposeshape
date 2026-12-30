@@ -6,6 +6,7 @@
 //! records by; nothing here reads a closure.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, PathElement, PathKey, PathName, PathStep, Type,
@@ -351,14 +352,14 @@ pub(crate) fn numbers_holding(constraints: &[Sources], source: &Source) -> Vec<u
 }
 
 /// `set`, in the order of `order`, then whatever `order` does not hold,
-/// in the order of [`Source`]s.
-pub(crate) fn ordered(set: &Sources, order: &[Source]) -> Vec<Source> {
-    let mut listed: Vec<Source> = order
+/// in the items' own order.
+pub(crate) fn ordered<T: Clone + Eq + Hash + Ord>(set: &HashSet<T>, order: &[T]) -> Vec<T> {
+    let mut listed: Vec<T> = order
         .iter()
         .filter(|source| set.contains(*source))
         .cloned()
         .collect();
-    let mut rest: Vec<&Source> = set
+    let mut rest: Vec<&T> = set
         .iter()
         .filter(|source| !order.contains(source))
         .collect();
