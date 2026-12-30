@@ -737,7 +737,7 @@ fn a_report_whose_solve_reaches_a_ring_only_through_a_guard_names_what_it_finds(
     let cycle = HostAnswer::Failed(AnswerFailure::Cycle);
     assert_ne!(
         entry_answers(id, "Asm", &["Asm.a.t"]),
-        [cycle.clone()],
+        vec![cycle.clone()],
         "the cell of the argument `t = 6mm` answers no cycle"
     );
     let solves = entry_asked(id, "Asm", &unknowns, Host::solve);
