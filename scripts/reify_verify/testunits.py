@@ -27,6 +27,9 @@ close ends the session, once, and keeps the report it prints in REPORT.
 
 No call can fail the run (A8 R1): a call that fails, is late or answers what
 this module does not know prints one line, and everything is built and run.
+One fault beside a call can: when open has to have a program built after all
+and the pass's files cannot be put back for that, its step fails, because the
+run would go without tests nobody vouched for.
 The policy's path is the checkout's real one everywhere, since the tests may
 run at the canonical build path and the client's collector never does.
 
@@ -65,6 +68,8 @@ SESSION_REPORT = "report.json"
 BUILD_SCHEMA = "df.verify-build/1"
 NO_TESTS_ALLOWED = "--no-tests=pass"
 SAYS = f"{WARNING}test-unit cache: "
+NOT_PUT_BACK = 1
+FAILED = f"verify.sh: FAILED (exit {NOT_PUT_BACK}): test-unit cache: "
 _ANSWER_KEYS = frozenset({"schema", "build", "left_out", "would_leave_out"})
 
 
@@ -176,7 +181,7 @@ class TestUnits:
             if isinstance(answer, str):
                 raise ValueError(answer)
             self._narrow(files, answer)
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             emit((f"{SAYS}begin ({files.pass_name.value}) {error}; every program is built",))
 
     def _narrow(self, files: PassFiles, answer: BuildAnswer) -> None:
@@ -194,39 +199,63 @@ class TestUnits:
         if not gone:
             return
         before = LeftOut(tuple(gone), named, programs.read_programs(self._root / files.left_out))
-        self._left_out[files.pass_name] = before
         self._write(files, built, (*before.left_out, *gone.values()))
+        self._left_out[files.pass_name] = before
 
     def open(self, command: TestUnitsOpen, env: Mapping[str, str], rebuild: Callable[[], int]) -> int:
-        """Tell the cache what the pass built; 0, or `rebuild`'s status when a program left out had to be built."""
+        """Tell the cache what the pass built; 0, or `rebuild`'s status when a program left out had to be built.
+
+        1 when the pass's files cannot be put back for that build: its run would go without tests nobody
+        vouched for."""
         files = command.files
         left = self._left_out.pop(files.pass_name, None)
-        answer: BuildAnswer | str = "has no document to read"
-        if (self._root / files.open_document).is_file():
-            answer = self._ask("open", files.open_document, env)
-        elif left is None:
+        described = (self._root / files.open_document).is_file()
+        if left is None and not described:
             return 0
-        says = f"{SAYS}open ({files.pass_name.value}) "
+        answer = self._ask("open", files.open_document, env) if described else "has no document to read"
+        call = f"open ({files.pass_name.value})"
         if left is None:
             if isinstance(answer, str):
-                emit((f"{says}{answer}; every test runs",))
+                emit((f"{SAYS}{call} {answer}; every test runs",))
             return 0
-        if not isinstance(answer, str):
-            unvouched = [name for name in left.names if name not in answer.left_out]
-            if not unvouched:
-                if any(answer.left_out[name] for name in left.names):
-                    atomicfile.write_text(self._root / files.run_args, f"{NO_TESTS_ALLOWED}\n")
-                return 0
-            answer = f"does not name {unvouched[0]!r} as left out ({len(unvouched)} of {len(left.names)} such)"
-        emit((f"{says}{answer}; what begin left out ({len(left.names)}) is built after all",))
+        why = self._unvouched(files, left, answer)
+        if why is None:
+            return 0
+        after_all = f"{call} {why}; what begin left out ({len(left.names)})"
+        try:
+            self._put_back(files, left)
+        except OSError as error:
+            emit((f"{FAILED}{after_all} cannot be built after all: {error}",))
+            return NOT_PUT_BACK
+        emit((f"{SAYS}{after_all} is built after all",))
+        return rebuild()
+
+    def _unvouched(self, files: PassFiles, left: LeftOut, answer: BuildAnswer | str) -> str | None:
+        """Why what begin left out has to be built after all; None once `answer` vouches for all of it and the run
+        has been told that it may be empty, if it may."""
+        if isinstance(answer, str):
+            return answer
+        unnamed = [name for name in left.names if name not in answer.left_out]
+        if unnamed:
+            return f"does not name {unnamed[0]!r} as left out ({len(unnamed)} of {len(left.names)} such)"
+        if any(answer.left_out[name] for name in left.names):
+            try:
+                atomicfile.write_text(self._root / files.run_args, f"{NO_TESTS_ALLOWED}\n")
+            except OSError as error:
+                return f"vouches for it, but the run cannot be told that it may be empty: {error}"
+        return None
+
+    def _put_back(self, files: PassFiles, left: LeftOut) -> None:
+        """The pass's files as its naming wrote them, without what the narrowed build's listing and describe left."""
         self._write(files, left.programs, left.left_out)
         for stale in (files.tests, files.open_document):
             (self._root / stale).unlink(missing_ok=True)
-        return rebuild()
 
     def _write(self, files: PassFiles, built: tuple[Program, ...], left_out: tuple[Program, ...]) -> None:
-        programs.write_programs(self._root / files.programs, built)
+        # The build's targets last: each write is whole or not at all, so whichever of the two fails, the targets
+        # are still what they were, and a begin that fails here has left nothing out.
         programs.write_programs(self._root / files.left_out, left_out)
+        programs.write_programs(self._root / files.programs, built)
 
     def step_env(self, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
         """`env`, with the session and what the runner needs beside it when `step` runs a pass's tests."""

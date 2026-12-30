@@ -15,7 +15,8 @@ environment:
   the slot go and never fails; a pass's begin and open are the calls of
   testunits, which verify's own process makes. A begin never fails. An open
   that has to build the pass again runs the plan's own build step for it,
-  echoed and reported as any step, and that build's failure is its own;
+  echoed and reported as any step, and that build's failure is its own; one
+  that cannot put the pass's files back for it fails with a FAILED line;
 - MAIN_SHELL, echoed: the node lane's start runs render.node_lane_command in
   the background, its stdin /dev/null, and goes on; its join waits for the
   lane and fails as a rendered step does, naming the join.
