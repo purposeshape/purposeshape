@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{
-    Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
+    Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
 };
 use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
@@ -251,8 +251,8 @@ fn braces_record<'d>(
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
         if let Some(name) = &member.name {
             let writer = Source::Writer(name.clone());
-            if !sources.contains(&writer) && constraints.iter().any(|read| read.contains(&writer)) {
-                sources.push(writer);
+            if constraints.iter().any(|read| read.contains(&writer)) {
+                sources.insert(writer);
             }
         }
     });
@@ -334,7 +334,7 @@ fn classes_record<'d>(closures: &AffectClosures<'_, 'd>, form: Form<'d>) -> Vec<
 fn claims_record<'d>(
     closures: &AffectClosures<'_, 'd>,
     form: Form<'d>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<ClaimHops> {
     claims(closures.forms(), form)
         .into_iter()
@@ -390,7 +390,7 @@ fn objectives_record<'d>(
     term_frame: LetFrame<'d>,
     table: &'d MemberTable,
     direct: &AffectClosures<'_, 'd>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<ObjectiveAffects> {
     let mut found = Vec::new();
     walk(table, &mut Vec::new(), &mut |member, enclosing| {
@@ -426,7 +426,7 @@ fn guards_record<'d>(
     frame: Frame<'d, Form<'d>>,
     table: &'d MemberTable,
     arguments: impl IntoIterator<Item = &'d Argument>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<GuardAffects> {
     let mut found: Vec<(u64, Sources)> = Vec::new();
     let mut add = |guard: Option<Guard>| {

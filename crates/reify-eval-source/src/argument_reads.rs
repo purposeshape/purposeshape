@@ -11,7 +11,9 @@ use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
 use crate::affect_forms::{BelowKey, Form, Forms};
-use crate::affect_sources::{Sources, entry_read, ordered, own_sources, readable_below};
+use crate::affect_sources::{
+    SourceOrder, Sources, entry_read, ordered, own_sources, readable_below,
+};
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
@@ -30,7 +32,7 @@ use crate::unit::{ArgumentScope, Unit};
 pub(crate) fn argument_reads<'d>(
     direct: &AffectClosures<'_, 'd>,
     form: Form<'d>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<ArgumentReads> {
     assert!(
         !direct.follows_solves(),

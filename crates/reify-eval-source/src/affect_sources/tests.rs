@@ -6,6 +6,8 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
+use indexmap::IndexSet;
+
 use super::ordered;
 
 thread_local! {
@@ -56,7 +58,7 @@ fn steps_of(run: impl FnOnce()) -> u64 {
 }
 
 /// The order `items` stand in.
-fn order_of(items: impl IntoIterator<Item = usize>) -> Vec<Counted> {
+fn order_of(items: impl IntoIterator<Item = usize>) -> IndexSet<Counted> {
     items.into_iter().map(Counted).collect()
 }
 
