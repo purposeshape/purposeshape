@@ -267,7 +267,8 @@ pub(crate) fn lower_module<'p, 'm>(
 /// it writes for a value, each objective of `cost_robustness_tradeoff` it
 /// writes, each derived sub it writes, which no table lowers, and each error
 /// the existing compile raised in the text of a function the module writes or
-/// of a trait's default it gives to a structure. A repeat is dropped among
+/// of a trait's default it gives to a structure, where it can be told from an
+/// error of another file's text (`function_errors`). A repeat is dropped among
 /// this module's own only: a span names no file, so an error of another
 /// module may have the same one.
 fn whole_module_rejections<'p, 'm>(
@@ -280,7 +281,7 @@ fn whole_module_rejections<'p, 'm>(
     found.extend(tradeoff_objective::rejections(declarations));
     found.extend(derived_sub_refusals(module.parsed()));
     found.extend(purpose_body::trait_rejections(declarations));
-    report_unrepeated(&mut found, function_errors::raised(module));
+    report_unrepeated(&mut found, function_errors::raised(module, modules));
     found.extend(function_errors::raised_in_given_defaults(module, modules));
     found
 }

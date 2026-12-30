@@ -345,17 +345,37 @@ impl<'m> ModuleContext<'m> {
         })
     }
 
+    /// The compiles of this module's top-level functions named `name`, one
+    /// for each overload.
+    pub(crate) fn own_functions(&self, name: &str) -> impl Iterator<Item = &'m CompiledFunction> {
+        let functions = self.compiled.functions.iter();
+        functions.filter(move |function| function.name == name)
+    }
+
+    /// Each structure or occurrence definition this module's source writes,
+    /// one nested in a purpose's body included, with the traits it is
+    /// written to conform to.
+    pub(crate) fn conformers(&self) -> impl Iterator<Item = (DefinitionName, &'m [String])> {
+        self.source_definitions().map(|template| {
+            let bounds = template.trait_bounds.as_slice();
+            (self.own_definition(&template.name), bounds)
+        })
+    }
+
     /// Each associated function the existing compile gave a definition this
     /// module's source writes, with the definition.
     fn assoc_fns(&self) -> impl Iterator<Item = (&'m TopologyTemplate, &'m CompiledAssocFn)> {
-        self.compiled
-            .templates
-            .iter()
-            .filter(|template| is_source_definition(template))
-            .flat_map(|template| {
-                let assoc_fns = template.assoc_fns.iter();
-                assoc_fns.map(move |assoc_fn| (template, assoc_fn))
-            })
+        self.source_definitions().flat_map(|template| {
+            let assoc_fns = template.assoc_fns.iter();
+            assoc_fns.map(move |assoc_fn| (template, assoc_fn))
+        })
+    }
+
+    /// The existing compile's template of each definition this module's
+    /// source writes, one nested in a purpose's body included.
+    fn source_definitions(&self) -> impl Iterator<Item = &'m TopologyTemplate> {
+        let templates = self.compiled.templates.iter();
+        templates.filter(|template| is_source_definition(template))
     }
 
     fn instance_function_of(

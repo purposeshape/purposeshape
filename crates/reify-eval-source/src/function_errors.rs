@@ -7,17 +7,28 @@
 //!
 //! Only errors are forwarded, never warnings.
 //!
-//! A trait's default is compiled for each structure given it, in that
-//! structure's module, so where another module writes the trait its error has
-//! offsets into that module's file, among the errors of this one's own text.
-//! A span names no file, so its offsets alone do not tell it from an error of
-//! this module's text, which may be one the second output does not share. The
-//! sign that the default itself was refused is an `undef` literal in its
-//! compiled body beyond those its text writes: only then are the errors at
-//! its offsets taken for its own. A refused part that leaves no such literal,
-//! as a sum of two dimensions leaves a sum, goes unreported in such a
-//! default. A literal that a call in the default was padded with, from a
-//! parameter's default that writes `undef`, counts as the sign too.
+//! Whose error it is cannot always be told by its place. The existing compile
+//! compiles some text of other modules again in a module (`foreign_text`), as
+//! a trait's defaults for each structure given them, and an error there is
+//! among that module's own, with offsets into the other file. A span names no
+//! file. So an error at the offsets of a function the module writes may be
+//! another file's, and an error at the offsets of a default given to one of
+//! its structures may be one of the module's own text, which the second
+//! output may not share.
+//!
+//! In both, the sign that the function itself was refused is an `undef`
+//! literal in its compiled form beyond those its text writes: only then is
+//! the error taken for its own. An error of a function the module writes that
+//! no other file's text can hold needs no sign, and is taken as it is.
+//!
+//! So in a place two files may hold, these errors stay unreported: one whose
+//! refusal leaves no such literal, as a sum of two dimensions leaves a sum;
+//! one in a `fn` with no `self` of an own trait no structure of the module
+//! conforms to, whose compile is paired with no text here; and one in a
+//! structure's `fn` whose signature is not its trait's, whose compile the
+//! existing compile does not keep. A literal that a call in the function was
+//! padded with, from a parameter's default that writes `undef`, counts as the
+//! sign too.
 
 use std::collections::HashSet;
 
@@ -27,6 +38,7 @@ use reify_core::{DefinitionName, Diagnostic, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExprKind, CompiledFunction, Value};
 
 use crate::expression_children::subexpressions;
+use crate::foreign_text;
 use crate::function_expressions::function_expressions;
 use crate::module_context::{InstanceFunction, ModuleContext, ModuleSet};
 use crate::value_member_reads::{body, written_in};
@@ -34,17 +46,77 @@ use crate::written_members::each_member;
 
 /// The errors raised in the text of the functions `module` writes, called or
 /// not, each as it was raised. An error in a trait's default is there once
-/// for each structure of the module given that default.
-pub(crate) fn raised(module: &ModuleContext<'_>) -> Vec<Diagnostic> {
-    let written: Vec<SourceSpan> = written_functions(&module.parsed().declarations)
-        .into_iter()
-        .map(|function| function.span)
-        .collect();
-    module
+/// for each structure of the module given that default. One whose place text
+/// of another of `modules` may also hold is there only where the existing
+/// compile refused the function at that place.
+pub(crate) fn raised<'p, 'm>(
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+) -> Vec<Diagnostic> {
+    let written = written_functions(&module.parsed().declarations);
+    let mut found: Vec<(SourceSpan, &Diagnostic)> = module
         .own_errors()
-        .filter(|(at, _)| written.iter().any(|text| holds(*text, *at)))
-        .map(|(_, error)| error.clone())
-        .collect()
+        .filter(|(at, _)| written.iter().any(|function| holds(function.span, *at)))
+        .collect();
+    if !found.is_empty() {
+        let foreign = foreign_text::compiled_in(module, modules);
+        let refused = refused_functions(&written, module, modules);
+        found.retain(|(at, _)| {
+            !foreign.iter().any(|text| holds(*text, *at))
+                || refused.iter().any(|function| holds(function.span, *at))
+        });
+    }
+    found.into_iter().map(|(_, error)| error.clone()).collect()
+}
+
+/// Each of `written`, the functions `module` writes, a part of which the
+/// existing compile refused. A structure's `fn` and a trait's default are
+/// compared with each compile of their own. Which of two top-level functions
+/// of one name a compile is of is not told, so those are compared, and
+/// refused, together.
+fn refused_functions<'p, 'm>(
+    written: &[&'m FnDef],
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+) -> Vec<&'m FnDef> {
+    let of_definitions = module
+        .instance_functions()
+        .filter_map(|(instance, function)| {
+            let text = match instance.trait_default {
+                Some(_) => {
+                    given_default(module, &instance, function, modules)
+                        .filter(|default| std::ptr::eq(default.written_in, module))?
+                        .text
+                }
+                None => own_fn(written, module, &instance)?,
+            };
+            was_refused([function], [text]).then_some(text)
+        });
+    let declarations = &module.parsed().declarations;
+    let top_level = || {
+        declarations.iter().filter_map(|declared| match declared {
+            Declaration::Function(function) => Some(function),
+            _ => None,
+        })
+    };
+    let of_module = top_level().filter(|function| {
+        let named = top_level().filter(|other| other.name == function.name);
+        was_refused(module.own_functions(&function.name), named)
+    });
+    of_definitions.chain(of_module).collect()
+}
+
+/// The `fn` of its own that the structure or occurrence of `instance` writes
+/// in place of a trait's: the first of that name among `written`, the
+/// functions `module` writes, as the existing compile finds it.
+fn own_fn<'m>(
+    written: &[&'m FnDef],
+    module: &ModuleContext<'m>,
+    instance: &InstanceFunction<'m>,
+) -> Option<&'m FnDef> {
+    let owner = module.own_definition_span(instance.owner.name().as_str())?;
+    let mut functions = written.iter().copied();
+    functions.find(|function| function.name == instance.name && holds(owner, function.span))
 }
 
 /// The errors raised in the text of the trait's defaults that `module` gives
@@ -54,41 +126,40 @@ pub(crate) fn raised_in_given_defaults<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
 ) -> Vec<Diagnostic> {
-    let mut refused: Vec<RefusedDefault<'m>> = Vec::new();
+    let mut refusals: Vec<RefusedDefault<'p, 'm>> = Vec::new();
     for (instance, function) in module.instance_functions() {
-        let Some((declared_by, text)) = default_of_another(module, &instance, function, modules)
+        let Some(default) = given_default(module, &instance, function, modules)
+            .filter(|default| !std::ptr::eq(default.written_in, module))
+            .filter(|default| was_refused([function], [default.text]))
         else {
             continue;
         };
-        if undef_literals(function) <= written_undefs(text) {
-            continue;
-        }
-        match refused.iter_mut().find(|r| std::ptr::eq(r.text, text)) {
+        match refusals
+            .iter_mut()
+            .find(|known| std::ptr::eq(known.default.text, default.text))
+        {
             Some(known) => known.given_to.push(instance.owner),
-            None => refused.push(RefusedDefault {
-                text,
-                declared_by,
+            None => refusals.push(RefusedDefault {
+                default,
                 given_to: vec![instance.owner],
             }),
         }
     }
-    refused
+    refusals
         .iter()
-        .flat_map(|default| default.reports(module))
+        .flat_map(|refusal| refusal.reports(module))
         .collect()
 }
 
 /// A trait's default another module writes, a part of which the existing
 /// compile refused.
-struct RefusedDefault<'m> {
-    text: &'m FnDef,
-    /// The trait's name.
-    declared_by: &'m str,
+struct RefusedDefault<'p, 'm> {
+    default: GivenDefault<'p, 'm>,
     /// The structures given the default whose compile of it was refused.
     given_to: Vec<DefinitionName>,
 }
 
-impl RefusedDefault<'_> {
+impl RefusedDefault<'_, '_> {
     /// Each error `module`'s compile raised in the default, once however many
     /// of the structures raised it: which of them did is not told, though the
     /// message may name one. It is reported at them all, since its own place
@@ -110,14 +181,14 @@ impl RefusedDefault<'_> {
             .collect();
         let given = format!(
             "in `{}`, the default of trait `{}` given to `{}`",
-            self.text.name,
-            self.declared_by,
+            self.default.text.name,
+            self.default.declared_by,
             structures.join("`, `")
         );
         let mut reported = HashSet::new();
         module
             .own_errors()
-            .filter(|(at, _)| holds(self.text.span, *at))
+            .filter(|(at, _)| holds(self.default.text.span, *at))
             .filter(|(at, error)| reported.insert((*at, error.message.as_str())))
             .map(|(_, error)| {
                 let mut error = error.clone();
@@ -155,25 +226,35 @@ fn as_fn(member: &MemberDecl) -> Option<&FnDef> {
     }
 }
 
+/// A trait's default that a structure of a module was given.
+struct GivenDefault<'p, 'm> {
+    text: &'m FnDef,
+    /// The trait's name.
+    declared_by: &'m str,
+    /// The module whose text writes the trait.
+    written_in: &'p ModuleContext<'m>,
+}
+
 /// The trait's default that `function`, which is `instance` of `module`, was
-/// compiled from, where another module writes it, after the trait's name.
-fn default_of_another<'p, 'm>(
+/// compiled from, if it is one.
+fn given_default<'p, 'm>(
     module: &'p ModuleContext<'m>,
     instance: &InstanceFunction<'m>,
     function: &CompiledFunction,
     modules: &ModuleSet<'p, 'm>,
-) -> Option<(&'m str, &'m FnDef)> {
+) -> Option<GivenDefault<'p, 'm>> {
     let declared_by = instance.trait_default?;
-    let text = written_in(Some(instance), module, modules)?;
-    if std::ptr::eq(text, module) {
-        return None;
-    }
-    let mut defaults = text.own_trait(declared_by)?.defaults.iter();
+    let written_in = written_in(Some(instance), module, modules)?;
+    let mut defaults = written_in.own_trait(declared_by)?.defaults.iter();
     defaults.find_map(|default| match &default.kind {
         DefaultKind::Fn { fn_def, sig }
             if fn_def.name == instance.name && takes(function, sig.has_self, &sig.params) =>
         {
-            Some((declared_by, fn_def))
+            Some(GivenDefault {
+                text: fn_def,
+                declared_by,
+                written_in,
+            })
         }
         _ => None,
     })
@@ -185,6 +266,18 @@ fn default_of_another<'p, 'm>(
 fn takes(function: &CompiledFunction, has_self: bool, params: &[Type]) -> bool {
     let written = function.params.iter().skip(usize::from(has_self));
     written.map(|(_, ty)| ty).eq(params)
+}
+
+/// Whether the existing compile refused a part of `texts`, whose compiles are
+/// `compiled`: it leaves an `undef` literal in place of a part it refuses, so
+/// they hold more of those than the texts write.
+fn was_refused<'f>(
+    compiled: impl IntoIterator<Item = &'f CompiledFunction>,
+    texts: impl IntoIterator<Item = &'f FnDef>,
+) -> bool {
+    let literals: usize = compiled.into_iter().map(undef_literals).sum();
+    let written: usize = texts.into_iter().map(written_undefs).sum();
+    literals > written
 }
 
 /// How many `undef` literals the compiled `function` holds, of any type.

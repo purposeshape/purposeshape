@@ -42,6 +42,7 @@ mod definition_units;
 mod determinacy_intrinsic;
 mod expression_children;
 mod forall_range;
+mod foreign_text;
 mod free_auto_value;
 mod function_errors;
 mod function_expressions;
