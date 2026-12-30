@@ -106,18 +106,14 @@ impl InProgress {
             return Vec::new();
         };
         for at in ended.asked_at {
-            if let Some(runs) = self.asked.get_mut(&at)
-                && !crate::scratch("a6")
-            {
+            if let Some(runs) = self.asked.get_mut(&at) {
                 runs.remove(&run);
                 if runs.is_empty() {
                     self.asked.remove(&at);
                 }
             }
         }
-        if let Some(at) = ended.stands_at
-            && !crate::scratch("f9")
-        {
+        if let Some(at) = ended.stands_at {
             remove_from(&mut self.standing, at, &run);
         }
         for joiner in &ended.joiners {
@@ -175,9 +171,7 @@ impl InProgress {
         let Some(run) = self.joined.remove(&joiner) else {
             return;
         };
-        if let Some(run) = self.runs.get_mut(&run)
-            && !crate::scratch("m9")
-        {
+        if let Some(run) = self.runs.get_mut(&run) {
             run.joiners.remove(&joiner);
         }
     }

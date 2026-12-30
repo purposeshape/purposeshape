@@ -82,11 +82,7 @@ impl InFlight {
     /// The earliest finished section, no longer in flight. A report that
     /// its resource died marks the resource dead.
     pub fn deliver(&mut self, resources: &mut Resources) -> Option<Delivery> {
-        let latest = self.finished.len() > 1 && crate::scratch_acts("s1");
-        let (serial, product) = match latest {
-            true => self.finished.pop_back()?,
-            false => self.finished.pop_front()?,
-        };
+        let (serial, product) = self.finished.pop_front()?;
         let started = self
             .started
             .remove(&serial)
@@ -96,9 +92,7 @@ impl InFlight {
                 let death = ResourceDeath::SectionPanicked {
                     message: message.clone(),
                 };
-                if !crate::scratch_acts("s2") {
-                    resources.mark_dead(started.resource, death);
-                }
+                resources.mark_dead(started.resource, death);
                 OutsideFailure::SectionPanicked {
                     resource: started.resource_name,
                     message,

@@ -117,7 +117,7 @@ impl Walk {
                     frames.push((awaited, waits.awaits(awaited)));
                 }
                 Some(awaited) => {
-                    if crate::scratch("m11") || !self.placed.contains(&awaited) {
+                    if !self.placed.contains(&awaited) {
                         self.lower(node, self.order[&awaited]);
                     }
                 }
@@ -159,8 +159,7 @@ impl Walk {
             .expect("a set's first node is unplaced until the set is placed");
         let set: BTreeSet<_> = self.unplaced.drain(at..).collect();
         self.placed.extend(&set);
-        let itself = !crate::scratch("f11") && waits.awaits(first).any(|awaited| awaited == first);
-        if set.len() > 1 || itself {
+        if set.len() > 1 || waits.awaits(first).any(|awaited| awaited == first) {
             self.rings.push(set);
         }
     }

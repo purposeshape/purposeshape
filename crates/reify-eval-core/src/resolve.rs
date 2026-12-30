@@ -95,8 +95,7 @@ pub(crate) fn declared_below(
     index: &Index,
     kinds: &Kinds,
 ) -> Option<DeclaredBelow> {
-    let forgotten = crate::scratch("f6") && index.entry(parent).is_some();
-    if let Some(declared) = index.declared_by_run(path).filter(|_| !forgotten) {
+    if let Some(declared) = index.declared_by_run(path) {
         return Some(DeclaredBelow::ByRun(declared.clone()));
     }
     let answer = index.entry(parent)?;

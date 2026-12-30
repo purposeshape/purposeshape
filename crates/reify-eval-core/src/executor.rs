@@ -331,9 +331,6 @@ impl Executor {
             return None;
         }
         let edited = snapshot.edited()?;
-        if crate::scratch("inherits-nothing") {
-            return None;
-        }
         let from = StateId::of(edited.from);
         let source = Source {
             index: self.indexes.is_open(from).then(|| self.indexes.of(from)),
@@ -439,9 +436,7 @@ impl Executor {
     /// to bodies depends on the order of the host's calls alone.
     pub fn turn(&mut self) -> Turn {
         self.prune();
-        while !crate::scratch("a4")
-            && let Some(report) = self.resources.try_receive()
-        {
+        while let Some(report) = self.resources.try_receive() {
             self.take_in(report);
         }
         loop {
@@ -451,11 +446,8 @@ impl Executor {
             if self.walk_on() {
                 continue;
             }
-            let mut running = self.in_flight.running();
-            if crate::scratch("forgets") && !self.tasks.values().any(|task| task.in_section()) {
-                running = 0;
-            }
-            if running > usize::from(crate::scratch("f10")) {
+            let running = self.in_flight.running();
+            if running > 0 {
                 return Turn::SectionsRunning(running);
             }
             if !self.break_rings() {
@@ -716,7 +708,7 @@ impl Executor {
         let waits = &self.waits;
         let unwanted: BTreeSet<_> = unused
             .into_iter()
-            .filter(|snapshot| crate::scratch("a3") || !waits.awaits_work_on(*snapshot))
+            .filter(|snapshot| !waits.awaits_work_on(*snapshot))
             .collect();
         let dropped = self.indexes.prune(|snapshot| !unwanted.contains(&snapshot));
         if dropped.is_empty() {
@@ -739,7 +731,7 @@ impl Executor {
     /// with the rest or leaves it to be worked out (contract 4.4). A
     /// request its budget has ended is told nothing more.
     fn demand(&mut self, request: RequestId, key: NodeKey) {
-        if !self.requests.is_live(request) && !crate::scratch("m12") {
+        if !self.requests.is_live(request) {
             return;
         }
         if let Some(entry) = self.indexes.of(key.state).entry(key.path) {
@@ -767,7 +759,6 @@ impl Executor {
     /// these are the roots of the search, not of demand.
     fn ring_search_roots(&self) -> Vec<NodeKey> {
         let current = self.confirming.current(&self.requests);
-        let current = current.filter(|_| !crate::scratch("f12"));
         self.requests.wanted().chain(current).collect()
     }
 
@@ -822,8 +813,7 @@ impl Executor {
     fn drop_unawaited_bodies(&mut self) {
         while let Some(key) = self.unawaited_bodies.pop_first() {
             self.counters.count_bookkeeping_steps(1);
-            let withheld = crate::scratch("f8") || self.withheld(key);
-            if self.tasks.contains_key(&key) && withheld && !self.is_turn(key) {
+            if self.tasks.contains_key(&key) && self.withheld(key) && !self.is_turn(key) {
                 self.set_aside(key);
             }
         }
@@ -972,9 +962,7 @@ impl Executor {
             self.resolving.insert(at);
             self.note_started(at);
             let loosened = self.waits.add(at, parent);
-            if !crate::scratch("a5") {
-                self.hand_in(loosened);
-            }
+            self.hand_in(loosened);
             if self.in_progress(parent) {
                 return;
             }
@@ -1284,21 +1272,15 @@ impl Executor {
         let state = declarer.state;
         self.indexes
             .file_declarer(state, declarer.path, &declaration);
-        if !crate::scratch("f15") {
-            self.indexes.file_declared_by_run(state, child, &declared);
-        }
+        self.indexes.file_declared_by_run(state, child, &declared);
         declared
     }
 
     /// Takes up the child at `key`, which the reader at `reader` has just
     /// declared `declared`, as `declare` says.
     fn take_up_declared(&mut self, reader: NodeKey, key: NodeKey, declared: Declared) {
-        let running = self.lookups.contains_key(&key)
-            || (self.tasks.contains_key(&key) && !crate::scratch("m7"));
+        let running = self.lookups.contains_key(&key) || self.tasks.contains_key(&key);
         if self.answered(key) || running || self.deferring.contains_key(&key) {
-            return;
-        }
-        if crate::scratch("f4") && self.resolving.contains(&key) {
             return;
         }
         if self.confirming.is_unconfirmed(key, &self.indexes) && !self.resolving.contains(&key) {
@@ -1309,9 +1291,7 @@ impl Executor {
         if took_over {
             let loosened = self.waits.forget(key);
             self.hand_in(loosened);
-            if !crate::scratch("m6") {
-                self.drop_work_if_unwanted(reader);
-            }
+            self.drop_work_if_unwanted(reader);
         }
         if let Some(work) = self.work_out_declared_by_run(key, declared) {
             self.work(work);
@@ -1431,11 +1411,9 @@ impl Executor {
         if !self.requests.any_bounded_on(key.state.snapshot) || !self.waits.is_demanded(key) {
             return true;
         }
-        let mut waiters = self.waits.reach_waiters(key);
-        if crate::scratch("a2") {
-            waiters.retain(|node| *node == key);
-        }
-        let waiting: BTreeSet<RequestId> = waiters
+        let waiting: BTreeSet<RequestId> = self
+            .waits
+            .reach_waiters(key)
             .iter()
             .flat_map(|node| self.requests.wanting(node))
             .collect();
@@ -1561,14 +1539,10 @@ impl Executor {
     /// ruled, esc-10574-4); nobody is told so.
     fn release_joined(&mut self, joiners: Vec<NodeKey>) {
         for joiner in joiners {
-            if !crate::scratch("m1") {
-                let loosened = self.waits.forget(joiner);
-                self.hand_in(loosened);
-            }
+            let loosened = self.waits.forget(joiner);
+            self.hand_in(loosened);
             self.intermediates.forget(joiner);
-            if !crate::scratch("f5") {
-                self.queue(joiner);
-            }
+            self.queue(joiner);
         }
     }
 
@@ -1629,9 +1603,7 @@ impl Executor {
         let (indexes, paths) = (&self.indexes, &self.paths);
         let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
         recorder::dropped(key, dependence, recipe, &engines, indexes, paths, openers);
-        if !crate::scratch("m5") {
-            self.resolving.remove(&key);
-        }
+        self.resolving.remove(&key);
         self.deferring.remove(&key);
         let loosened = self.waits.forget(key);
         self.hand_in(loosened);
@@ -1816,7 +1788,7 @@ impl Executor {
     /// snapshot are served.
     fn walk_on_snapshot(&mut self, snapshot: SnapshotId) -> bool {
         if self.confirming.is_paused(snapshot, &self.requests) {
-            return crate::scratch("f17");
+            return false;
         }
         let stalled: Vec<_> = self
             .confirming
@@ -1863,9 +1835,6 @@ impl Executor {
     /// told the owed requests (`finish::released`). The walk's end answers
     /// in bulk only entries it never reached, so none of them is owed.
     fn walk_ended(&mut self, state: StateId) {
-        if crate::scratch("walk-end-tells-nobody") {
-            return;
-        }
         let wanted: Vec<_> = self
             .requests
             .wanted()
@@ -2020,7 +1989,7 @@ impl Executor {
     /// re-checked. For a reader a demanded path waits on, the entry is
     /// worked out from the start, costly steps included.
     fn pull_unconfirmed(&mut self, key: NodeKey) {
-        if self.confirming.is_deferred(key) && (crate::scratch("f13") || self.withheld(key)) {
+        if self.confirming.is_deferred(key) && self.withheld(key) {
             return self.set_aside(key);
         }
         self.recheck(key, false);
@@ -2074,20 +2043,8 @@ impl Executor {
     fn break_rings(&mut self) -> bool {
         let (lookups, confirming) = (&self.lookups, &self.confirming);
         let rings = cycle::rings_at_rest(&self.waits, self.ring_search_roots(), |key| {
-            if crate::scratch("and") {
-                return lookups.contains_key(key) && confirming.is_rechecking(*key);
-            }
-            (lookups.contains_key(key) && !crate::scratch("f1")) || confirming.is_rechecking(*key)
+            lookups.contains_key(key) || confirming.is_rechecking(*key)
         });
-        let rings: Vec<Ring> = rings
-            .into_iter()
-            .filter(|ring| {
-                let inside = |key: &NodeKey| {
-                    self.waits.awaits(*key).all(|awaited| ring.nodes().contains(&awaited))
-                };
-                !crate::scratch("only-closed-rings") || ring.nodes().iter().all(inside)
-            })
-            .collect();
         if rings.is_empty() {
             return false;
         }
@@ -2099,40 +2056,19 @@ impl Executor {
         });
         let mut restarted = Vec::new();
         let mut cycles = Vec::new();
-        let mut late = Vec::new();
         for ring in broken {
             match ring {
                 Ring::Through { lookups, .. } => restarted.extend(lookups),
-                Ring::Answered(nodes) if crate::scratch("r1") => late.push(nodes),
                 Ring::Answered(nodes) => cycles.extend(self.cycle_answers(&nodes)),
             }
         }
-        if !crate::scratch("m4") {
-            let loosened = self.waits.set_restarted(restarted.iter().copied());
-            self.hand_in(loosened);
-        }
+        let loosened = self.waits.set_restarted(restarted.iter().copied());
+        self.hand_in(loosened);
         for key in restarted {
             if self.lookups.contains_key(&key) {
                 self.start_missed(key);
             } else if self.confirming.is_rechecking(key) {
                 self.answer_again(key);
-            }
-        }
-        for nodes in &late {
-            cycles.extend(self.cycle_answers(nodes));
-        }
-        for (key, _) in &cycles {
-            crate::scratch_reached("ring node");
-            if !self.indexes.is_open(key.state) {
-                crate::scratch_reached_closed("ring node in a closed view");
-            }
-        }
-        if crate::scratch("m10") {
-            for (key, entry) in std::mem::take(&mut cycles) {
-                if let Some(task) = self.withdraw(key, Cause::Otherwise) {
-                    task.discard();
-                }
-                self.work(Work::Answered(key, entry));
             }
         }
         for (key, _) in &cycles {
@@ -2163,12 +2099,7 @@ impl Executor {
         let reached = reached.unwrap_or(Dependence::NONE);
         let answer = |key: &NodeKey| {
             let level = self.indexes.of(key.state).level();
-            let reached = match () {
-                _ if crate::scratch("a1") => reached,
-                _ if crate::scratch("level0") => Dependence::NONE,
-                _ => reached.min(level),
-            };
-            (*key, cycle::entry(reached))
+            (*key, cycle::entry(reached.min(level)))
         };
         ring.iter().map(answer).collect()
     }
@@ -2443,8 +2374,7 @@ impl Executor {
         if let Some(task) = self.remove_reader(key, Cause::Otherwise) {
             task.discard();
         }
-        let there = self.indexes.of(parent).entry(key.path);
-        if let Some(entry) = there.filter(|_| !crate::scratch("f2")) {
+        if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
             let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
             let entry = recorder::deferred(key, entry, &self.indexes, openers);
@@ -2824,32 +2754,18 @@ impl Executor {
         to_declare: Vec<(PathId, Arc<Declaration>)>,
         declaration: &Arc<Declaration>,
     ) {
-        if crate::scratch("m3") {
-            for (path, child) in to_declare {
-                self.declare(key, declaration, path, child);
-            }
-            for node in nodes {
-                if !self.is_reader(key) {
-                    return;
-                }
-                let loosened = self.waits.add(key, node);
-                self.hand_in(loosened);
-                self.ensure(node);
-            }
-            return;
-        }
         for node in &nodes {
             let loosened = self.waits.add(key, *node);
             self.hand_in(loosened);
         }
         for (path, child) in to_declare {
-            if !self.is_reader(key) && !crate::scratch("m8") {
+            if !self.is_reader(key) {
                 return;
             }
             self.declare(key, declaration, path, child);
         }
         for node in nodes {
-            if !self.is_reader(key) && !crate::scratch("m8") {
+            if !self.is_reader(key) {
                 return;
             }
             self.ensure(node);
@@ -2990,9 +2906,7 @@ impl Executor {
                 self.tell(request, key, Answer::Pending { last, failure });
             }
             released_a_wait |= !failed.dropped.is_empty();
-            if !crate::scratch("f14") {
-                queue.extend(failed.dropped);
-            }
+            queue.extend(failed.dropped);
         }
         if released_a_wait {
             self.drop_unawaited_work(Cause::Otherwise);
@@ -3186,7 +3100,7 @@ impl Executor {
         let Some(task) = self
             .tasks
             .get_mut(&key)
-            .filter(|task| crate::scratch("m2") || task.waits_on(serial))
+            .filter(|task| task.waits_on(serial))
         else {
             return;
         };

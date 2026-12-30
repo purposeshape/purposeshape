@@ -458,7 +458,6 @@ impl Confirming {
             }
             walk.left_index(&left, index);
             if walk.current().is_some() {
-                let moved = moved || crate::scratch("f16");
                 return WalkOn::Waiting { moved };
             }
             let Some(path) = walk.next(index) else {

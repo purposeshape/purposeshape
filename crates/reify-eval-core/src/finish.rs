@@ -379,9 +379,7 @@ pub(crate) fn released(
         if waiting.resolving.remove(&waiter) {
             resolve.push(waiter);
         } else if waiting.deferring.remove(&waiter).is_some() {
-            if !crate::scratch("f3") {
-                follow.push(waiter);
-            }
+            follow.push(waiter);
         } else {
             resume.push(waiter);
         }

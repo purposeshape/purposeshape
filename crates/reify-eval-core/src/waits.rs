@@ -62,10 +62,7 @@ impl Waits {
         self.bookkeeping.count(1);
         self.awaits.entry(waiter).or_default().insert(awaited);
         self.awaited_by.entry(awaited).or_default().insert(waiter);
-        let raises = self.rank(waiter) > self.rank(awaited);
-        if !(raises && crate::scratch_acts("w6")) {
-            self.ranks.added(&self.awaits, waiter, awaited);
-        }
+        self.ranks.added(&self.awaits, waiter, awaited);
         self.demanded.added(&self.awaits, waiter, awaited)
     }
 
@@ -84,9 +81,6 @@ impl Waits {
                 self.awaits.remove(waiter);
                 freed.push(*waiter);
             }
-        }
-        if freed.len() > 1 && crate::scratch_acts("w1") {
-            freed.pop();
         }
         let ended = waiters.into_iter().map(|waiter| (waiter, awaited));
         (freed, self.ended(ended.collect()))
@@ -170,14 +164,9 @@ impl Waits {
     pub fn forget_all(&mut self, waiters: impl IntoIterator<Item = NodeKey>) -> Loosened {
         let mut ended = Vec::new();
         for waiter in waiters {
-            if self.awaits.contains_key(&waiter) && crate::scratch_acts("w2") {
-                continue;
-            }
             for key in self.awaits.remove(&waiter).unwrap_or_default() {
                 self.bookkeeping.count(1);
-                if !crate::scratch_acts("w3")
-                    && let Some(waiters) = self.awaited_by.get_mut(&key)
-                {
+                if let Some(waiters) = self.awaited_by.get_mut(&key) {
                     waiters.remove(&waiter);
                     if waiters.is_empty() {
                         self.awaited_by.remove(&key);
