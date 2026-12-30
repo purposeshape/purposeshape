@@ -12,6 +12,7 @@ use reify_eval_core::{
     InputKey, Kind, KindId, Outcome, OutsideEngine, Path, Previous, Produced, Ref, Release,
     RequestError, RequestId, Turn,
 };
+use reify_eval_kind_checks::{Answered, At, OnePerRequest, order_check};
 
 use crate::toy::{self, BoxShape, Cell, Contented, Measure, Shape, Watch, Work};
 use crate::trim_kinds::{self, ShapeFrom};
@@ -1195,14 +1196,9 @@ impl Kind for FirstEdge {
     }
 }
 
-/// The edge each request named and how many times the first-edge kind
-/// ran, with k an edge solid of `kind`: root scope "root" with k; b,
-/// passing k along; and e, the first edge of b. The first request answers
-/// e on a snapshot then dropped; then a request whose store budget makes
-/// k leave the store opens and ends, on a snapshot after an unrelated
-/// edit; then e is answered there again. The test holds the inputs, so the
-/// root scope's value, which is theirs, is kept.
-fn named_edges(k_kind: KindId) -> ([i64; 2], u64) {
+/// A core with the two edge solid kinds, `Pass` and `FirstEdge`, and the
+/// edge kernel.
+fn edge_core() -> Core {
     let mut core = toy::with_scope()
         .kind::<EdgeSolid<true>>()
         .and_then(|builder| builder.kind::<EdgeSolid<false>>())
@@ -1216,24 +1212,36 @@ fn named_edges(k_kind: KindId) -> ([i64; 2], u64) {
             OutsideEngine::new("test.edge_kernel", "1"),
         )
     });
+    core
+}
+
+/// The members k, an edge solid of `k_kind` whose side is the input
+/// `side`; b, passing k along; and e, the first edge of b.
+fn first_edge_of(k_kind: KindId, side: &str) -> toy::Members {
+    toy::members([
+        ("k", Declaration::new(k_kind).bind("side", toy::input(side))),
+        (
+            "b",
+            Declaration::new(Pass::ID).bind("part", toy::sibling(&["k"])),
+        ),
+        (
+            "e",
+            Declaration::new(FirstEdge::ID).bind("part", toy::sibling(&["b"])),
+        ),
+    ])
+}
+
+/// The edge each request named and how many times the first-edge kind
+/// ran, in a root scope "root" of `first_edge_of` an edge solid of
+/// `k_kind`. The first request answers e on a snapshot then dropped; then
+/// a request whose store budget makes k leave the store opens and ends, on
+/// a snapshot after an unrelated edit; then e is answered there again. The
+/// test holds the inputs, so the root scope's value, which is theirs, is
+/// kept.
+fn named_edges(k_kind: KindId) -> ([i64; 2], u64) {
+    let mut core = edge_core();
     let mut inputs = vec![toy::named("side", 1_i64), toy::named("unrelated", 1_i64)];
-    inputs.extend(toy::root_scope(
-        "root",
-        toy::members([
-            (
-                "k",
-                Declaration::new(k_kind).bind("side", toy::input("side")),
-            ),
-            (
-                "b",
-                Declaration::new(Pass::ID).bind("part", toy::sibling(&["k"])),
-            ),
-            (
-                "e",
-                Declaration::new(FirstEdge::ID).bind("part", toy::sibling(&["b"])),
-            ),
-        ]),
-    ));
+    inputs.extend(toy::root_scope("root", first_edge_of(k_kind, "side")));
     let e = [toy::member("e")];
     let [first] = filed_and_let_go(&mut core, inputs.clone(), &e)[..] else {
         panic!("one edge named");
@@ -1264,4 +1272,30 @@ fn looking_inside_a_passed_opaque_value_is_a_recorded_read() {
         "k remade claimed deterministic has the same content, so e is found, naming the edge \
          it named"
     );
+}
+
+/// Contract O16: what one build leaves in the edge kernel changes no later
+/// build's answer. Two edge solids not claimed deterministic, of different
+/// sides, asked in one order and then, on a fresh core, in the other,
+/// answer alike.
+#[test]
+fn an_edge_solid_answers_the_same_whatever_was_built_before_it() {
+    let mut inputs = Vec::new();
+    for (root, side, value) in [("p", "p side", 1_i64), ("q", "q side", 2)] {
+        inputs.push(toy::named(side, value));
+        inputs.extend(toy::root_scope(
+            root,
+            first_edge_of(EdgeSolid::<false>::ID, side),
+        ));
+    }
+    let edge = |answer: Answer<Erased>| answer.downcast::<i64>();
+    let mut session = OnePerRequest::new(edge_core(), [inputs.clone()]);
+    let answered = ["p", "q"].map(|root| {
+        let at = At::new(0, toy::below(root, &["e"]));
+        let seen = edge(session.ask(&at).expect("an answer"));
+        Answered { at, seen }
+    });
+    let mut fresh = OnePerRequest::new(edge_core(), [inputs]);
+    let found = order_check(&answered, |at| fresh.ask(at).map(edge));
+    assert_eq!(found, Ok(2));
 }
