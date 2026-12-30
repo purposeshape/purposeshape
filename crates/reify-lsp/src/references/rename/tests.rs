@@ -3,8 +3,9 @@ use crate::convert::offset_to_position;
 use crate::references::derived_fixture::{derivation_of, parse_derived_fixture};
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{find_sub, occurrences, span_of};
-use reify_ast::{ColonBody, SubForm};
+use reify_ast::SubForm;
 use reify_core::{DiagnosticCode, ModulePath};
+use reify_test_support::specialization_fixtures::keyed_entries;
 use tower_lsp::lsp_types::Range;
 
 /// Assert that all four rename/reference producers (`prepare_rename`,
@@ -886,13 +887,7 @@ structure S {
         "keyed-override fixture must parse clean: {:?}",
         parsed.errors
     );
-    let SubForm::Colon {
-        body: Some(ColonBody::Keyed(entries)),
-        ..
-    } = &find_sub(&parsed, "b").form
-    else {
-        panic!("fixture must lower a keyed block");
-    };
+    let entries = keyed_entries(find_sub(&parsed, "b"));
     assert_eq!(entries.len(), 1, "fixture must lower one keyed entry");
     assert_eq!(
         entries[0].param_overrides.len(),

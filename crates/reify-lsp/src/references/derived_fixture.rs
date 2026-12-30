@@ -1,5 +1,6 @@
-use reify_ast::{ParsedModule, SubDerivation, SubForm};
+use reify_ast::{ParsedModule, SubDerivation};
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::derivation;
 
 use crate::test_fixtures::find_sub;
 
@@ -8,12 +9,7 @@ pub(super) fn derivation_of<'a>(
     parsed: &'a ParsedModule,
     derived_sub_name: &str,
 ) -> &'a SubDerivation {
-    match &find_sub(parsed, derived_sub_name).form {
-        SubForm::Derived(derivation) => derivation,
-        other => {
-            panic!("fixture must lower a derivation on `sub {derived_sub_name}`, got {other:?}")
-        }
-    }
+    derivation(find_sub(parsed, derived_sub_name))
 }
 
 /// Parse a derived-sub fixture, asserting that it parses clean and that

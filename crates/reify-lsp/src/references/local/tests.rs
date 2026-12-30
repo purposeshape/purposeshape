@@ -2,8 +2,9 @@ use super::*;
 use crate::convert::offset_to_position;
 use crate::references::derived_fixture::{derivation_of, parse_derived_fixture};
 use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, find_sub, occurrences, span_of};
-use reify_ast::{ColonBody, MemberDecl, SubForm};
+use reify_ast::{MemberDecl, SubForm};
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::{keyed_entries, specialization_body};
 
 /// Whether `span` lies fully within the byte range `[lo, hi)`.
 fn within(span: SourceSpan, lo: usize, hi: usize) -> bool {
@@ -440,14 +441,9 @@ structure S {
         "spec-override fixture must parse clean: {:?}",
         parsed.errors
     );
+    let (_, overrides) = specialization_body(find_sub(&parsed, "b"));
     assert!(
-        matches!(
-            &find_sub(&parsed, "b").form,
-            SubForm::Colon {
-                body: Some(ColonBody::Members { overrides, .. }),
-                ..
-            } if !overrides.is_empty()
-        ),
+        !overrides.is_empty(),
         "fixture must actually lower a specialization-body override for the \
          walker to reach"
     );
@@ -499,13 +495,7 @@ structure S {
         "keyed-override fixture must parse clean: {:?}",
         parsed.errors
     );
-    let SubForm::Colon {
-        body: Some(ColonBody::Keyed(entries)),
-        ..
-    } = &find_sub(&parsed, "b").form
-    else {
-        panic!("fixture must lower a keyed block");
-    };
+    let entries = keyed_entries(find_sub(&parsed, "b"));
     assert_eq!(entries.len(), 1, "fixture must lower one keyed entry");
     assert_eq!(
         entries[0].param_overrides.len(),
