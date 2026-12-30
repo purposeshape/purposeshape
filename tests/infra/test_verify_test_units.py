@@ -92,10 +92,15 @@ CALL_SECS, CLOSE_SECS = "REIFY_TEST_UNITS_CALL_SECS", "REIFY_TEST_UNITS_CLOSE_SE
 # Long enough for a stand-in to start on a loaded host; only a client that hangs ever waits it out.
 SHORT = "3"
 # A byte that is no UTF-8, as Python reads it from a file name or a variable: it cannot be written back as strict
-# UTF-8. A line verify prints shows it as RAW_SHOWN.
+# UTF-8. verify shows it as RAW_SHOWN in what the client said, and as `printable` gives it in a value of its own.
 RAW, RAW_SHOWN = os.fsdecode(b"\xff"), r"\xff"
 HAND_OVER = ("REIFY_TEST_UNITS_PASS", "REIFY_TEST_UNITS_LIMIT_SECS", "REIFY_TEST_UNITS_POLICY")
 STEP_ENV = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": "/plan/loader", "REIFY_AMBIENT_LD_LIBRARY_PATH": "/ambient"}
+
+
+def printable(text: str) -> str:
+    """`text` as verify prints it: a byte Python could not decode from the environment as its escape."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def run_step(**fields) -> Step:
@@ -217,7 +222,7 @@ class TestOpenUnits(InProcess):
     def test_a_client_path_that_is_no_utf_8_is_named_all_the_same(self):
         """The line quotes the variable (review:12929:fb113b5510b0)."""
         client = f"{self.root.parent}/{RAW}/client"
-        with self.lines(1, client.encode("utf-8", "backslashreplace").decode("utf-8")):
+        with self.lines(1, printable(client)):
             found = testunits.open_units(self.env(**{CLIENT_VARIABLE: client}), self.root, contextlib.nullcontext())
         self.assert_does_nothing(found)
 
@@ -552,7 +557,7 @@ class TestClose(InProcess):
 
     def test_a_session_directory_that_is_no_utf_8_is_named_all_the_same(self):
         self.stand_in = StandIn(self.root.parent / f"units-{RAW}")
-        with self.lines(1, self.REPORT, f"units-{RAW_SHOWN}/session/report.json"):
+        with self.lines(1, self.REPORT, printable(str(self.stand_in.session / "report.json"))):
             self.opened().close()
 
     def test_a_report_it_cannot_write_prints_one_line(self):
