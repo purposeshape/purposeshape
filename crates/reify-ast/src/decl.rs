@@ -2224,9 +2224,9 @@ mod has_test_annotation_tests {
 #[cfg(test)]
 mod member_test_fixtures {
     use super::{
-        Expr, GuardedGroupDecl, KeyedSubMemberEntry, LetDecl, MatchArmDeclArmDecl,
+        ColonBody, Expr, GuardedGroupDecl, KeyedSubMemberEntry, LetDecl, MatchArmDeclArmDecl,
         MatchArmDeclGroupDecl, MemberDecl, ParamDecl, PortDecl, SketchDecl, SubDecl, SubDerivation,
-        SubDerivationKind,
+        SubDerivationKind, SubForm,
     };
     use crate::ast::ExprKind;
     use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
@@ -2372,94 +2372,111 @@ mod member_test_fixtures {
         current
     }
 
-    /// Build a `SubDecl` by hand — no parser. Mirrors the field-literal shape
-    /// established by `make_sub_with_body` in
-    /// `crates/reify-syntax/tests/harness_syntax/sub_decl_specialization_tests.rs`
-    /// (`match_decl_block_tests.rs` builds the same shape from inline `SubDecl`
-    /// literals rather than a named helper). reify-ast had no `SubDecl` test
-    /// builder of its own before this.
-    ///
-    /// `body: None` yields a bare-instantiation/collection-shaped `SubDecl`
-    /// (no specialization scope); `body: Some(members)` opens one.
-    pub(super) fn sub_with_body(name: &str, body: Option<Vec<MemberDecl>>) -> SubDecl {
+    /// A sub of the form `form`, with nothing else declared — no parser.
+    pub(super) fn sub(name: &str, form: SubForm) -> SubDecl {
         SubDecl {
             name: name.to_string(),
-            structure_name: "Foo".to_string(),
-            type_args: Vec::new(),
-            args: Vec::new(),
-            is_collection: false,
+            form,
             where_clause: None,
-            body,
-            spec_param_overrides: Vec::new(),
-            keyed_members: Vec::new(),
             is_aux: false,
             is_priv: false,
             pose_expr: None,
-            index_binder: None,
-            index_domain: None,
             relate_relations: Vec::new(),
-            derivation: None,
             span: SourceSpan::new(0, 1),
             content_hash: ContentHash(0),
         }
     }
 
-    /// Build a keyed-block `SubDecl` by hand — `sub <name> : Foo { "k" => { … } }`.
-    ///
-    /// The keyed counterpart of [`sub_with_body`]: each `(key, overrides)` pair
-    /// becomes one `KeyedSubMemberEntry`, and `body` stays `None` because
-    /// `lower_sub` makes the two forms mutually exclusive (see the doc on
-    /// `SubDecl.keyed_members`). `param_overrides` stays empty on purpose: a
-    /// `"k" => { area = 5mm }` param ASSIGNMENT lowers THERE, never into
-    /// `overrides`, so it is not a `MemberDecl` any walker could reach.
+    /// `sub <name> = Foo()`.
+    pub(super) fn bare_instantiation(name: &str) -> SubDecl {
+        sub(
+            name,
+            SubForm::Instantiation {
+                structure_name: "Foo".to_string(),
+                type_args: Vec::new(),
+                args: Vec::new(),
+                index: None,
+            },
+        )
+    }
+
+    /// `sub <name> : Foo`, with the braces `body` when given.
+    pub(super) fn colon_sub(name: &str, body: Option<ColonBody>) -> SubDecl {
+        sub(
+            name,
+            SubForm::Colon {
+                structure_name: "Foo".to_string(),
+                type_args: Vec::new(),
+                body,
+            },
+        )
+    }
+
+    /// `sub <name> : Foo`, or `sub <name> : Foo { members }`, which opens a
+    /// specialization scope.
+    pub(super) fn sub_with_body(name: &str, body: Option<Vec<MemberDecl>>) -> SubDecl {
+        colon_sub(
+            name,
+            body.map(|members| ColonBody::Members {
+                members,
+                overrides: Vec::new(),
+            }),
+        )
+    }
+
+    /// The entries `(key, overrides)` of a keyed block. `param_overrides` stays
+    /// empty on purpose: a `"k" => { area = 5mm }` param ASSIGNMENT lowers
+    /// THERE, never into `overrides`, so it is not a `MemberDecl` any walker
+    /// could reach.
+    pub(super) fn keyed_entries(entries: Vec<(&str, Vec<MemberDecl>)>) -> Vec<KeyedSubMemberEntry> {
+        entries
+            .into_iter()
+            .map(|(key, overrides)| KeyedSubMemberEntry {
+                key: key.to_string(),
+                overrides,
+                param_overrides: Vec::new(),
+                span: SourceSpan::new(0, 1),
+            })
+            .collect()
+    }
+
+    /// `sub <name> : Foo { "k" => { … } }`, the keyed counterpart of
+    /// [`sub_with_body`].
     pub(super) fn sub_with_keyed_members(
         name: &str,
         entries: Vec<(&str, Vec<MemberDecl>)>,
     ) -> SubDecl {
-        SubDecl {
-            keyed_members: entries
-                .into_iter()
-                .map(|(key, overrides)| KeyedSubMemberEntry {
-                    key: key.to_string(),
-                    overrides,
-                    param_overrides: Vec::new(),
-                    span: SourceSpan::new(0, 1),
-                })
-                .collect(),
-            ..sub_with_body(name, None)
+        colon_sub(name, Some(ColonBody::Keyed(keyed_entries(entries))))
+    }
+
+    /// The clause `mirror of a across <plane> { members }`.
+    pub(super) fn mirror_of_a(members: Vec<MemberDecl>) -> SubDerivation {
+        SubDerivation {
+            kind: SubDerivationKind::Mirror {
+                plane: dummy_expr(),
+            },
+            prototype: SpannedIdent {
+                name: "a".to_string(),
+                span: SourceSpan::new(0, 1),
+            },
+            param_overrides: Vec::new(),
+            param_resets: Vec::new(),
+            dispositions: Vec::new(),
+            members,
+            span: SourceSpan::new(0, 1),
         }
     }
 
-    /// Build a derived `SubDecl` by hand — `sub <name> = mirror of a across
-    /// <plane> { members }`. Upholds the discriminator invariant stated on
-    /// `SubDecl.derivation`: every specialization-scope field is empty, so
-    /// `members` is reachable only through `derivation.members`.
+    /// `sub <name> = mirror of a across <plane> { members }`.
     pub(super) fn derived_sub(name: &str, members: Vec<MemberDecl>) -> SubDecl {
-        SubDecl {
-            structure_name: String::new(),
-            derivation: Some(Box::new(SubDerivation {
-                kind: SubDerivationKind::Mirror {
-                    plane: dummy_expr(),
-                },
-                prototype: SpannedIdent {
-                    name: "a".to_string(),
-                    span: SourceSpan::new(0, 1),
-                },
-                param_overrides: Vec::new(),
-                param_resets: Vec::new(),
-                dispositions: Vec::new(),
-                members,
-                span: SourceSpan::new(0, 1),
-            })),
-            ..sub_with_body(name, None)
-        }
+        sub(name, SubForm::Derived(Box::new(mirror_of_a(members))))
     }
 }
 
 #[cfg(test)]
 mod guarded_override_tests {
-    use super::member_test_fixtures::{dummy_expr, sub_with_body, sub_with_keyed_members};
-    use super::{SubDecl, SubParamOverride, WhereClause};
+    use super::member_test_fixtures::{dummy_expr, keyed_entries};
+    use super::{SubParamOverride, WhereClause};
     use crate::AssignmentPath;
     use crate::ast::Expr;
     use reify_core::{SourceSpan, SpannedIdent};
@@ -2529,22 +2546,10 @@ mod guarded_override_tests {
     }
 
     #[test]
-    fn a_spec_param_override_carries_its_own_guard() {
-        let sub = SubDecl {
-            spec_param_overrides: t_guarded_w_not(),
-            ..sub_with_body("p", None)
-        };
-        assert_yields_each_override_with_its_own_guard(
-            sub.guarded_spec_param_overrides(),
-            &sub.spec_param_overrides,
-        );
-    }
-
-    #[test]
     fn a_keyed_entry_param_override_carries_its_own_guard() {
-        let mut sub = sub_with_keyed_members("vents", vec![("a", Vec::new())]);
-        sub.keyed_members[0].param_overrides = t_guarded_w_not();
-        let entry = &sub.keyed_members[0];
+        let mut entries = keyed_entries(vec![("a", Vec::new())]);
+        entries[0].param_overrides = t_guarded_w_not();
+        let entry = &entries[0];
         assert_yields_each_override_with_its_own_guard(
             entry.guarded_param_overrides(),
             &entry.param_overrides,
@@ -2555,9 +2560,9 @@ mod guarded_override_tests {
 #[cfg(test)]
 mod assignment_names_tests {
     use super::member_test_fixtures::{
-        derived_sub, dummy_expr, sub_with_body, sub_with_keyed_members,
+        bare_instantiation, colon_sub, dummy_expr, keyed_entries, mirror_of_a, sub,
     };
-    use super::{SubDecl, SubParamOverride};
+    use super::{ColonBody, SubDecl, SubForm, SubParamOverride};
     use crate::AssignmentPath;
     use reify_core::{SourceSpan, SpannedIdent};
 
@@ -2587,18 +2592,20 @@ mod assignment_names_tests {
 
     #[test]
     fn a_specialization_body_yields_its_assignments_in_source_order() {
-        let sub = SubDecl {
-            spec_param_overrides: vec![unguarded(path("leaf.t")), unguarded(path("w"))],
-            ..sub_with_body("m", None)
-        };
+        let sub = colon_sub(
+            "m",
+            Some(ColonBody::Members {
+                members: Vec::new(),
+                overrides: vec![unguarded(path("leaf.t")), unguarded(path("w"))],
+            }),
+        );
         assert_eq!(names(&sub), ["leaf.t", "w"]);
     }
 
     #[test]
     fn a_keyed_sub_yields_each_entry_s_assignments_entry_by_entry() {
-        let mut sub = sub_with_keyed_members("vents", vec![("a", Vec::new()), ("b", Vec::new())]);
-        for (entry, written) in sub
-            .keyed_members
+        let mut entries = keyed_entries(vec![("a", Vec::new()), ("b", Vec::new())]);
+        for (entry, written) in entries
             .iter_mut()
             .zip([vec!["leaf.t"], vec!["w", "mid.leaf.w"]])
         {
@@ -2606,25 +2613,40 @@ mod assignment_names_tests {
                 entry.param_overrides.push(unguarded(path(name)));
             }
         }
+        let sub = colon_sub("vents", Some(ColonBody::Keyed(entries)));
         assert_eq!(names(&sub), ["leaf.t", "w", "mid.leaf.w"]);
     }
 
     #[test]
     fn a_derived_sub_yields_its_overrides_then_its_resets() {
-        let mut sub = derived_sub("m2", Vec::new());
-        let derivation = sub.derivation.as_mut().expect("a derived sub");
+        let mut derivation = mirror_of_a(Vec::new());
         for name in ["leaf.t", "w"] {
             derivation.param_overrides.push(unguarded(path(name)));
         }
         derivation.param_resets = vec![path("z"), path("mid.leaf.w")];
+        let sub = sub("m2", SubForm::Derived(Box::new(derivation)));
         assert_eq!(names(&sub), ["leaf.t", "w", "z", "mid.leaf.w"]);
+    }
+
+    #[test]
+    fn an_instantiation_a_collection_and_a_sub_with_no_braces_assign_no_names() {
+        let collection = SubForm::Collection {
+            structure_name: "Bolt".to_string(),
+        };
+        for sub in [
+            bare_instantiation("m"),
+            sub("bolts", collection),
+            colon_sub("m", None),
+        ] {
+            assert_eq!(names(&sub), [""; 0], "{sub:?}");
+        }
     }
 }
 
 #[cfg(test)]
-mod element_structure_name_tests {
-    use super::member_test_fixtures::{sub_with_body, sub_with_keyed_members};
-    use super::{SubDecl, TypeExpr, TypeExprKind};
+mod sub_form_accessor_tests {
+    use super::member_test_fixtures::{keyed_entries, mirror_of_a};
+    use super::{ColonBody, SubForm, TypeExpr, TypeExprKind};
     use reify_core::SourceSpan;
 
     fn type_arg(kind: TypeExprKind) -> TypeExpr {
@@ -2634,62 +2656,104 @@ mod element_structure_name_tests {
         }
     }
 
-    fn named(name: &str) -> TypeExpr {
+    fn named(name: &str, type_args: Vec<TypeExpr>) -> TypeExpr {
         type_arg(TypeExprKind::Named {
             name: name.into(),
-            type_args: vec![],
+            type_args,
         })
     }
 
-    #[test]
-    fn a_keyed_sub_yields_its_element_structure_from_the_first_type_argument() {
-        let sub = SubDecl {
+    /// `Keyed<type_arg> { "a" => { } }`.
+    fn keyed(type_arg: TypeExpr) -> SubForm {
+        SubForm::Colon {
             structure_name: "Keyed".to_string(),
-            type_args: vec![named("Vent")],
-            ..sub_with_keyed_members("vents", vec![("a", vec![])])
-        };
-        assert_eq!(sub.element_structure_name(), "Vent");
+            type_args: vec![type_arg],
+            body: Some(ColonBody::Keyed(keyed_entries(vec![("a", vec![])]))),
+        }
+    }
+
+    /// The names of `type_args`, each one `Named`.
+    fn argument_names(type_args: &[TypeExpr]) -> Vec<&str> {
+        type_args
+            .iter()
+            .map(|argument| match &argument.kind {
+                TypeExprKind::Named { name, .. } => name.as_str(),
+                other => panic!("expected a named type argument, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// The name `form` is written with and its arguments' names.
+    fn written(form: &SubForm) -> (Option<&str>, Vec<&str>) {
+        (form.structure_name(), argument_names(form.type_args()))
+    }
+
+    /// The structure each instance of `form` is and its arguments' names.
+    fn element(form: &SubForm) -> (Option<&str>, Vec<&str>) {
+        (
+            form.element_structure_name(),
+            argument_names(form.element_type_args()),
+        )
     }
 
     #[test]
-    fn a_non_keyed_sub_with_a_named_type_argument_yields_its_structure_name() {
-        let sub = SubDecl {
-            structure_name: "Wrapper".to_string(),
-            type_args: vec![named("C")],
-            ..sub_with_body("w", None)
+    fn an_instantiation_is_what_it_names() {
+        let form = SubForm::Instantiation {
+            structure_name: "Foo".to_string(),
+            type_args: vec![named("Bar", vec![])],
+            args: vec![],
+            index: None,
         };
-        assert_eq!(sub.element_structure_name(), "Wrapper");
+        assert_eq!(written(&form), (Some("Foo"), vec!["Bar"]));
+        assert_eq!(element(&form), (Some("Foo"), vec!["Bar"]));
     }
 
     #[test]
-    fn a_keyed_sub_whose_first_type_argument_is_not_named_yields_its_structure_name() {
-        let sub = SubDecl {
-            structure_name: "Keyed".to_string(),
-            type_args: vec![type_arg(TypeExprKind::IntegerLiteral(2))],
-            ..sub_with_keyed_members("vents", vec![("a", vec![])])
+    fn a_collection_names_its_element_and_no_type_arguments() {
+        let form = SubForm::Collection {
+            structure_name: "Rib".to_string(),
         };
-        assert_eq!(sub.element_structure_name(), "Keyed");
+        assert_eq!(written(&form), (Some("Rib"), vec![]));
+        assert_eq!(element(&form), (Some("Rib"), vec![]));
     }
 
     #[test]
-    fn a_plain_sub_yields_its_structure_name() {
-        let sub = SubDecl {
-            structure_name: "Later".to_string(),
-            ..sub_with_body("l", None)
-        };
-        assert_eq!(sub.element_structure_name(), "Later");
+    fn a_keyed_sub_s_element_is_its_first_type_argument() {
+        let form = keyed(named("Vent", vec![named("X", vec![])]));
+        assert_eq!(written(&form), (Some("Keyed"), vec!["Vent"]));
+        assert_eq!(element(&form), (Some("Vent"), vec!["X"]));
     }
 
     #[test]
-    fn a_collection_sub_yields_its_element_structure_name() {
-        // `lower_sub` gives `sub bolts: List<Bolt>` `structure_name: "Bolt"`
-        // and `is_collection: true`.
-        let sub = SubDecl {
-            structure_name: "Bolt".to_string(),
-            is_collection: true,
-            ..sub_with_body("bolts", None)
+    fn a_keyed_sub_whose_first_type_argument_is_no_name_is_its_own_element() {
+        let form = keyed(type_arg(TypeExprKind::IntegerLiteral(2)));
+        assert_eq!(form.structure_name(), Some("Keyed"));
+        assert_eq!(form.type_args().len(), 1);
+        assert_eq!(element(&form), (Some("Keyed"), vec![]));
+    }
+
+    #[test]
+    fn a_colon_sub_that_is_not_keyed_is_what_it_names() {
+        let members = ColonBody::Members {
+            members: vec![],
+            overrides: vec![],
         };
-        assert_eq!(sub.element_structure_name(), "Bolt");
+        for body in [None, Some(members)] {
+            let form = SubForm::Colon {
+                structure_name: "Wrapper".to_string(),
+                type_args: vec![named("C", vec![])],
+                body,
+            };
+            assert_eq!(written(&form), (Some("Wrapper"), vec!["C"]));
+            assert_eq!(element(&form), (Some("Wrapper"), vec!["C"]));
+        }
+    }
+
+    #[test]
+    fn a_derived_sub_names_no_structure() {
+        let form = SubForm::Derived(Box::new(mirror_of_a(vec![])));
+        assert_eq!(written(&form), (None, vec![]));
+        assert_eq!(element(&form), (None, vec![]));
     }
 }
 
@@ -2966,9 +3030,8 @@ mod member_recursion_set_tests {
     /// the full 4-entry-point × 7-marker reachability table.
     ///
     /// `marker_keyed` is the second shape of the SAME cell as `marker_sub`: a
-    /// sub carries its specialization overrides either in `body` or in
-    /// `keyed_members[].overrides`, never both, so every recursion set must
-    /// answer both identically.
+    /// sub carries its specialization overrides as either `ColonBody` shape,
+    /// never both, so every recursion set must answer both identically.
     fn build_reachability_fixture() -> Vec<MemberDecl> {
         vec![
             param("marker_top", (0, 40), Some((10, 14))),
@@ -3031,7 +3094,7 @@ mod member_recursion_set_tests {
         );
         assert!(
             tags.contains(&"param:marker_sub".to_string()),
-            "SubDecl.body IS recursed into by walk_specialization_scope_members; tags={tags:?}"
+            "ColonBody::Members IS recursed into by walk_specialization_scope_members; tags={tags:?}"
         );
         assert!(
             tags.contains(&"param:marker_then".to_string()),
@@ -3047,7 +3110,7 @@ mod member_recursion_set_tests {
         );
         assert!(
             tags.contains(&"param:marker_keyed".to_string()),
-            "SubDecl.keyed_members[].overrides IS recursed into by \
+            "a ColonBody::Keyed entry's overrides IS recursed into by \
              walk_specialization_scope_members — a keyed entry's overrides is a \
              specialization body (spec §8.7); tags={tags:?}"
         );
@@ -3179,15 +3242,16 @@ mod member_recursion_set_tests {
     /// The walker is itself the "is this a specialization-scope root?"
     /// discriminator, which is what lets the compiler's
     /// `find_specialization_scopes` hand it every `MemberDecl::Sub` unguarded
-    /// rather than re-deriving the answer from `body.is_some()` in a second
-    /// crate.
+    /// rather than re-deriving the answer from the form in a second crate.
     #[test]
     fn walk_specialization_scope_members_is_a_no_op_for_a_sub_with_no_overrides() {
         let mut tags = Vec::new();
-        walk_specialization_scope_members(&sub_with_body("bare", None), &mut |m| tags.push(tag(m)));
+        for bare in [bare_instantiation("bare"), sub_with_body("bare", None)] {
+            walk_specialization_scope_members(&bare, &mut |m| tags.push(tag(m)));
+        }
         assert!(
             tags.is_empty(),
-            "a bare instantiation / collection / bare-colon-no-body sub opens no \
+            "a bare instantiation / bare-colon-no-body sub opens no \
              specialization scope; tags={tags:?}"
         );
 
@@ -3218,13 +3282,13 @@ mod member_recursion_set_tests {
         }
         assert!(
             find_named_member_span(&fixture, "marker_sub").is_none(),
-            "find_named_member_span must NOT reach into SubDecl.body"
+            "find_named_member_span must NOT reach into ColonBody::Members"
         );
         assert!(
             find_named_member_span(&fixture, "marker_keyed").is_none(),
-            "find_named_member_span must NOT reach into SubDecl.keyed_members[].overrides \
+            "find_named_member_span must NOT reach into a ColonBody::Keyed entry's overrides \
              either — a keyed entry's overrides specialize a CHILD instance, exactly as \
-             SubDecl.body does, so the same blindness is the correct contract"
+             ColonBody::Members does, so the same blindness is the correct contract"
         );
     }
 
@@ -3246,12 +3310,12 @@ mod member_recursion_set_tests {
         assert_eq!(
             find_param_default_span(&fixture, "marker_sub"),
             None,
-            "find_param_default_span must NOT reach into SubDecl.body"
+            "find_param_default_span must NOT reach into ColonBody::Members"
         );
         assert_eq!(
             find_param_default_span(&fixture, "marker_keyed"),
             None,
-            "find_param_default_span must NOT reach into SubDecl.keyed_members[].overrides — \
+            "find_param_default_span must NOT reach into a ColonBody::Keyed entry's overrides — \
              a default found there belongs to a different entity than the caller's cell_id names"
         );
         assert_eq!(
@@ -3815,8 +3879,8 @@ mod member_walker_contract_tests {
     /// The behaviour-preservation pin for `walk_all_member_bodies`,
     /// `walk_specialization_scope_members` and the two finders: before
     /// `child_scopes` existed, every walker reached a sub's members through
-    /// `SubDecl.body`, which is `None` on a derived sub, so none of them saw a
-    /// derived body. Whether they should is #6616's to decide (see
+    /// its specialization body, which a derived sub has none of, so none of
+    /// them saw a derived body. Whether they should is #6616's to decide (see
     /// `SubDerivation::members`), not a side effect of the shared enumeration.
     #[test]
     fn derived_body_is_descended_into_by_no_walker_set() {
