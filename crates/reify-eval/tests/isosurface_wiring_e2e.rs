@@ -600,3 +600,89 @@ fn isosurface_wiring_degrades_to_warning_without_openvdb_kernel() {
         operand_node.produced_repr
     );
 }
+
+/// Task 6104: a union an isosurface consumes keeps its volume on an engine
+/// that holds no OpenVDB. The union is demanded as a Voxel, which only the
+/// linked OpenVDB kernel makes, so it must fall back to a BRep on OCCT from
+/// every entry point that realizes the module.
+///
+/// `shell` still errors, because an isosurface needs OpenVDB, so nothing is
+/// asserted about the other diagnostics.
+#[cfg(has_openvdb)]
+#[test]
+fn a_union_under_an_isosurface_keeps_its_volume_without_openvdb_kernel() {
+    use reify_constraints::SimpleConstraintChecker;
+    use reify_core::{DimensionVector, ValueCellId};
+    use reify_eval::Engine;
+    use reify_ir::{ExportFormat, Value, ValueMap};
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
+
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!(
+            "skipping a_union_under_an_isosurface_keeps_its_volume_without_openvdb_kernel: \
+             OCCT not available (cfg(has_occt) not set — stub-mode build)"
+        );
+        return;
+    }
+    assert!(
+        reify_eval::collect_registry().contains_key("openvdb"),
+        "this binary must link the OpenVDB kernel the engines below do not hold"
+    );
+
+    let compiled = bootstrap_parse_and_compile_with_stdlib(
+        r#"structure IsoUnion {
+    let a = box(30mm, 10mm, 10mm)
+    let b = box(10mm, 30mm, 10mm)
+    let u = union(a, b)
+    let shell = isosurface(u)
+    let v = volume(u)
+}"#,
+    );
+
+    type Realize = fn(&mut Engine, &reify_compiler::CompiledModule) -> ValueMap;
+    let entry_points: [(&str, Realize); 4] = [
+        ("build", |engine, module| {
+            engine.build(module, ExportFormat::Step).values
+        }),
+        ("build_snapshot", |engine, module| {
+            let build = engine.build_snapshot(module, ExportFormat::Step);
+            build.expect("the engine has evaluated").values
+        }),
+        ("tessellate_realizations", |engine, module| {
+            engine.tessellate_realizations(module).values
+        }),
+        ("tessellate_snapshot", |engine, module| {
+            let tessellation = engine.tessellate_snapshot(module);
+            tessellation.expect("the engine has evaluated").values
+        }),
+    ];
+
+    let mut wrong = Vec::new();
+    for (entry_point, realize) in entry_points {
+        let mut engine = Engine::with_registered_kernel(
+            reify_eval::SolverPosture::SolverFree,
+            Box::new(SimpleConstraintChecker),
+        );
+        assert!(
+            engine.registered_kernel_names().all(|name| name != "openvdb"),
+            "the engine must not hold OpenVDB"
+        );
+        engine.eval(&compiled);
+        let values = realize(&mut engine, &compiled);
+
+        // Two crossed 30 × 10 × 10 mm bars: 3000 + 3000 − 1000 mm³, in m³.
+        // Every face is planar, so OCCT's volume is exact.
+        let want = 5.0e-6;
+        match values.get(&ValueCellId::new("IsoUnion", "v")) {
+            Some(Value::Scalar {
+                si_value,
+                dimension: DimensionVector::VOLUME,
+            }) if (si_value - want).abs() <= want * 1e-9 => {}
+            got => wrong.push(format!("{entry_point}: {got:?}")),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "volume(u) must be 5000 mm³ from every entry point; got {wrong:#?}"
+    );
+}

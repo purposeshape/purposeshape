@@ -294,9 +294,10 @@ fn manifold_exports(format: reify_ir::ExportFormat) -> bool {
 ///   one. With G1 and G6 that template is an un-instanced root, so the export
 ///   is its final body alone.
 ///
-/// Every other module keeps the single-pick OCCT engine unchanged. The general
-/// mesh-boolean route belongs to #5220, and the conversion-plan failure an
-/// ungated Manifold target hits today to #6104.
+/// Every other module keeps the single-pick OCCT engine unchanged. On it a
+/// boolean realizes on OCCT whatever the export format, because the engine
+/// plans only over the kernels it holds (since #6104). The general
+/// mesh-boolean route belongs to #5220.
 pub(crate) fn module_routes_batch_difference_to_manifold(
     module: &reify_compiler::CompiledModule,
 ) -> bool {
