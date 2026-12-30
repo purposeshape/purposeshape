@@ -295,6 +295,37 @@ fn a_line_that_queries_a_sub_that_may_be_absent_is_left_out_of_the_solve() {
     }
 }
 
+/// A line guarded by whether a sub's member is constrained, where the guard
+/// of the one constraint on that member has no value. No value of `w` can
+/// give that guard one, so the solve leaves the line out and the other
+/// bound decides, alike in the braces of a sibling and in the owner's own
+/// body.
+#[test]
+fn a_line_guarded_by_constrained_is_left_out_where_the_constraint_s_guard_has_no_value() {
+    for own in [false, true] {
+        // Shown where the assertion below fails: which source it is of.
+        println!("own = {own}");
+        let (source, [unknown, constraint]) = asm_reading_its_leaf(
+            "sub leaf : Switched",
+            "constraint w <= 6mm where constrained(self.leaf.t)",
+            own,
+        );
+        assert_in_both_orders(
+            &source,
+            "Asm",
+            &solve_kinds(),
+            Some(&candidates(&[(unknown, &[5.0, 6.0, 7.0, 8.0].map(mm))])),
+            &[
+                (unknown, HostAnswer::Value(mm(7.0))),
+                (
+                    constraint,
+                    failed(AnswerFailure::PresenceUndetermined(Class::Other)),
+                ),
+            ],
+        );
+    }
+}
+
 /// A kind of the kernel slot whose every call fails, as a call fails where
 /// the kernel cannot compute it.
 struct FailingCall;
@@ -359,6 +390,31 @@ fn what_a_failed_call_blocks_starts_at_the_call() {
         assert_eq!(
             host.blocked_by(&loaded, &path(at)),
             Ok(Some(vec![path(start).steps().to_vec()])),
+            "`{at}`"
+        );
+    }
+    assert_quiet(&mut host);
+}
+
+/// What is blocked by a guard that failed starts where the guard's failure
+/// starts, not at the guarded node: the guarded constraint itself, and a
+/// constraint that asks whether the member it is on is constrained.
+#[test]
+fn what_a_failed_guard_blocks_starts_where_the_guard_s_failure_starts() {
+    const SOURCE: &str = "structure def Leaf { param t : Length = 1mm   let body = box(1mm, 1mm, \
+                          1mm)   let v = volume(body)   constraint t >= 1mm where v <= 1mm * 1mm \
+                          * 1mm }\nstructure def Vol { sub leaf : Leaf   constraint \
+                          constrained(self.leaf.t) }\n";
+    let (mut host, loaded) = failing_volume_host(SOURCE, &candidates(&[]));
+    for at in ["Vol/constraint[0]", "Vol.leaf/constraint[0]"] {
+        assert_eq!(
+            host.answer(&loaded, &path(at)),
+            Ok(failed(AnswerFailure::Blocked)),
+            "`{at}`"
+        );
+        assert_eq!(
+            host.blocked_by(&loaded, &path(at)),
+            Ok(Some(vec![path("Vol.leaf.v/call[0]").steps().to_vec()])),
             "`{at}`"
         );
     }

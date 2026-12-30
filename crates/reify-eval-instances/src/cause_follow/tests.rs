@@ -203,6 +203,20 @@ fn a_gap_at_a_query_or_a_constrained_test_of_a_sub_starts_at_the_sub() {
     }
 }
 
+/// Whether a member is constrained reads the guards of the constraints on
+/// it, cells of the instance that holds it: a gap at the test follows a
+/// guard with no value to where that starts, below the sub asked.
+#[test]
+fn a_gap_behind_a_constrained_test_follows_the_guard_of_what_can_constrain() {
+    let source = "structure def Leaf { param t : Length = 1mm  param on : Bool  constraint t >= \
+                  1mm where on }\nstructure def A { sub leaf : Leaf  constraint \
+                  constrained(self.leaf.t) }\n";
+    assert_starts(
+        &starts(source, "A", "A/constraint[0]"),
+        &[vec![member("leaf"), member("on")]],
+    );
+}
+
 #[test]
 fn a_verdict_that_is_not_undetermined_has_no_gap() {
     let satisfied = "structure def B { param load : Force = 10N  param t : Length = 5mm  let \
