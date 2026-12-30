@@ -389,6 +389,60 @@ fn r0_trampoline_fails_naming_gcode_on_a_beadless_toolpath() {
     );
 }
 
+/// `gcode` is refused as a coded `Failed` naming `gcode`, the refused zone and
+/// `datum`.
+fn assert_refused_naming(gcode: &str, zone: &str, datum: &str) {
+    let outcome = run_r0_outcome(gcode);
+    for needle in ["gcode", zone, datum] {
+        assert_coded_failure(&outcome, DiagnosticCode::ComputeInputMalformed, needle);
+    }
+}
+
+/// task 12465: a print whose beads observed no deposition temperature is
+/// refused, naming the zone and the temperature; R0 assumes none.
+#[test]
+fn r0_trampoline_refuses_a_print_with_no_observed_temperature() {
+    let gcode = r0_toolpath_gcode().replace("M104 S210\n", "");
+    assert_ne!(gcode, r0_toolpath_gcode(), "premise: the command is gone");
+    assert_refused_naming(&gcode, "wall", "temperature");
+}
+
+/// task 12465: a print whose beads all have a zero feedrate has no layer
+/// deposition time to cool for, and is refused naming the zone and the time.
+#[test]
+fn r0_trampoline_refuses_a_print_whose_beads_have_zero_feedrate() {
+    let gcode = r0_toolpath_gcode().replace("E2.0", "E2.0 F0");
+    assert_ne!(gcode, r0_toolpath_gcode(), "premise: every bead is F0");
+    assert_refused_naming(&gcode, "wall", "deposition time");
+}
+
+/// task 12465: a fully solid print has no infill bead to measure, so its
+/// infill zone borrows the whole print's beads, and one `Info` says so.
+#[test]
+fn r0_trampoline_borrows_for_a_fully_solid_print_and_notes_the_infill_zone() {
+    let gcode = r0_toolpath_gcode().replace(";TYPE:Internal infill", ";TYPE:Top solid infill");
+    let outcome = run_r0_outcome(&gcode);
+    let ComputeOutcome::Completed {
+        result,
+        diagnostics,
+        ..
+    } = &outcome
+    else {
+        panic!("an empty zone borrows; the print completes, got {outcome:?}");
+    };
+
+    let (_, source, items) = field_parts(result);
+    assert_eq!(source, FieldSourceKind::AsPrintedZones);
+    for (zone, material) in ["wall", "skin", "infill"].iter().zip(&items[4..7]) {
+        assert_eq!(law_type_name(material), "OrthotropicMaterial", "{zone}");
+    }
+    let [note] = diagnostics.as_slice() else {
+        panic!("expected exactly one note, got {diagnostics:?}");
+    };
+    assert_eq!(note.severity, Severity::Info, "{note:?}");
+    assert!(note.message.contains("infill"), "{:?}", note.message);
+}
+
 /// υ #9293: an unresolved `gcode` fails quietly.
 #[test]
 fn r0_trampoline_fails_quietly_on_an_undef_gcode() {

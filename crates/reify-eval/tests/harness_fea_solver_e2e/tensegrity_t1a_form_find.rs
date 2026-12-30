@@ -504,6 +504,40 @@ fn degenerate_membrane_tensegrity() -> Value {
     }))
 }
 
+/// A membrane its cable cannot hold open at σ = 1: the free node 0 is pulled
+/// onto the anchored edge 1–2 by the triangle (0,1,2) and up by the cable 0–3.
+/// Mirrors the kernel's `collapsing_membrane()` case, whose doc gives the reason
+/// the fixed point spends its whole iteration cap.
+fn collapsing_membrane_tensegrity() -> Value {
+    let nodes = COLLAPSING_NODES
+        .iter()
+        .map(|&[x, y, z]| point3(x, y, z))
+        .collect();
+    let cables = Value::List(vec![Value::List(vec![Value::Int(0), Value::Int(3)])]);
+    let fields: PersistentMap<String, Value> = [
+        ("nodes".to_string(), Value::List(nodes)),
+        ("struts".to_string(), Value::List(vec![])),
+        ("cables".to_string(), cables),
+        ("surfaces".to_string(), surface_tris(&[[0, 1, 2]])),
+    ]
+    .into_iter()
+    .collect();
+    Value::StructureInstance(Box::new(StructureInstanceData {
+        type_id: StructureTypeId(0),
+        type_name: "Tensegrity".to_string(),
+        version: 1,
+        fields,
+    }))
+}
+
+/// [`collapsing_membrane_tensegrity`]'s node coordinates.
+const COLLAPSING_NODES: [[f64; 3]; 4] = [
+    [0.0, 0.5, 0.0],  // 0: free
+    [-1.0, 0.0, 0.0], // 1: anchor
+    [1.0, 0.0, 0.0],  // 2: anchor
+    [0.0, 1.0, 0.0],  // 3: anchor
+];
+
 /// Extract `FormFindResult.surface_stresses` as a list of f64 echoes, asserting
 /// it is a (possibly empty) `Value::List` — never `Undef` and never absent. Each
 /// entry is read via `read_real_or_scalar` (accepts a dimensioned Scalar or a
@@ -698,6 +732,37 @@ fn trampoline_surface_count_mismatch_is_failed() {
         Value::List(vec![Value::Real(1.0); 3]), // only 3 σ — one short
     ];
     assert_failed_infeasible(call_form_find(&value_inputs), "surface");
+}
+
+/// (γ-f) A membrane that spends the cotangent fixed point's whole iteration cap
+/// fails, naming the kernel's own cap — never a `Completed` result whose nodes
+/// are not an equilibrium.
+#[test]
+fn trampoline_membrane_past_the_iteration_cap_fails_naming_the_cap() {
+    let verdict = reify_solver_elastic::form_find_anchored_surfaces(
+        &COLLAPSING_NODES,
+        &[(0, 3)],
+        &[reify_solver_elastic::MemberKind::Cable],
+        &[1.0],
+        &[(0, 1, 2)],
+        &[1.0],
+        &[1, 2, 3],
+    );
+    let cap = match verdict {
+        Err(reify_solver_elastic::FormFindError::DidNotConverge(cap)) => cap,
+        other => panic!("the kernel must spend its cap on this membrane, got {other:?}"),
+    };
+
+    let value_inputs = vec![
+        collapsing_membrane_tensegrity(),
+        Value::List(vec![Value::Real(1.0)]),
+        Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)]),
+        Value::List(vec![Value::Real(1.0)]),
+    ];
+    let named_cap = format!("{}-iteration cap", cap.max_iterations);
+    for needle in ["did not converge", named_cap.as_str()] {
+        assert_failed_infeasible(call_form_find(&value_inputs), needle);
+    }
 }
 
 // ── step-11: e2e + cache-hit + CLI over examples/tensegrity_cable_net.ri ──────

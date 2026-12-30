@@ -24,6 +24,17 @@ pub enum Zone {
     Infill,
 }
 
+/// The zone's name as a user reads it.
+impl std::fmt::Display for Zone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Zone::Wall => "wall",
+            Zone::Skin => "skin",
+            Zone::Infill => "infill",
+        })
+    }
+}
+
 /// Mechanically relevant subset of stdlib `FDMProcess` consumed by the
 /// classifier, in SI metres.
 ///

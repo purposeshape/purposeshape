@@ -14,7 +14,7 @@ use reify_kernel_openvdb::ingest::{
     IngestError, IngestOutcome, KNOWN_UNITS, OpenVdbGridKind, OpenVdbGridSource,
     OpenVdbInterpolation, lower_to_sampled, read_vdb_file,
 };
-use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
+use reify_core::{DimensionVector, Type};
 use reify_expr::{EvalContext, sampled};
 use reify_ir::{InterpolationKind, SampledGridKind, Value, ValueMap};
 
@@ -198,11 +198,11 @@ fn validate_grid_units_unsupported_codomain_returns_error() {
 }
 
 // ---------------------------------------------------------------------------
-// Step-7 RED: interpolation-mapping tests
+// Declared sampling: linear is read, any other is refused
 // ---------------------------------------------------------------------------
 
 /// Helper: minimal valid 1D Length grid with the given interpolation, used
-/// by the interpolation-mapping tests.
+/// by the declared-sampling tests.
 fn interp_test_grid(interpolation: OpenVdbInterpolation) -> OpenVdbGridSource {
     OpenVdbGridSource {
         kind: OpenVdbGridKind::Regular1D,
@@ -228,58 +228,39 @@ fn lower_to_sampled_linear_interpolation_emits_no_warnings() {
     );
 }
 
-/// Step-7(b): quadratic interpolation maps to InterpolationKind::Cubic with
-/// a single InterpolationDeferred warning that names both modes.
-#[test]
-fn lower_to_sampled_quadratic_interpolation_maps_to_cubic_with_deferred_warning() {
-    let grid = interp_test_grid(OpenVdbInterpolation::Quadratic);
-    let outcome = lower_to_sampled(&grid, "quadf", &Type::length()).unwrap();
-    assert_eq!(outcome.field.interpolation, InterpolationKind::Cubic);
+/// A grid named `name` that declares `declared` sampling is refused, naming the
+/// grid, the sampling (`spelled` in the message) and the task that owns reading
+/// it.
+fn assert_sampling_refused(name: &str, declared: OpenVdbInterpolation, spelled: &str) {
+    let error = lower_to_sampled(&interp_test_grid(declared), name, &Type::length())
+        .expect_err("reify does not read this sampling");
     assert_eq!(
-        outcome.warnings.len(),
-        1,
-        "quadratic mapping must emit exactly one deferred warning"
+        error,
+        IngestError::UnsupportedInterpolation {
+            grid: name.to_string(),
+            declared,
+        }
     );
-    let w = &outcome.warnings[0];
-    assert_eq!(w.code, Some(DiagnosticCode::InterpolationDeferred));
-    assert_eq!(w.severity, Severity::Warning);
-    assert!(
-        w.message.contains("quadratic"),
-        "warning message must name 'quadratic'; got {:?}",
-        w.message
-    );
-    assert!(
-        w.message.contains("Cubic"),
-        "warning message must name target 'Cubic'; got {:?}",
-        w.message
-    );
+    let message = error.to_string();
+    for needle in [name, spelled, "#12464"] {
+        assert!(
+            message.contains(needle),
+            "the refusal must name {needle:?}: {message}"
+        );
+    }
 }
 
-/// Step-7(c): staggered interpolation maps to InterpolationKind::Linear with
-/// a single InterpolationDeferred warning that names both modes.
+/// A quadratically sampled grid is not read as if it were cubic.
 #[test]
-fn lower_to_sampled_staggered_interpolation_maps_to_linear_with_deferred_warning() {
-    let grid = interp_test_grid(OpenVdbInterpolation::Staggered);
-    let outcome = lower_to_sampled(&grid, "stagf", &Type::length()).unwrap();
-    assert_eq!(outcome.field.interpolation, InterpolationKind::Linear);
-    assert_eq!(
-        outcome.warnings.len(),
-        1,
-        "staggered mapping must emit exactly one deferred warning"
-    );
-    let w = &outcome.warnings[0];
-    assert_eq!(w.code, Some(DiagnosticCode::InterpolationDeferred));
-    assert_eq!(w.severity, Severity::Warning);
-    assert!(
-        w.message.contains("staggered"),
-        "warning message must name 'staggered'; got {:?}",
-        w.message
-    );
-    assert!(
-        w.message.contains("Linear"),
-        "warning message must name target 'Linear'; got {:?}",
-        w.message
-    );
+fn lower_to_sampled_refuses_a_grid_declaring_quadratic_sampling() {
+    assert_sampling_refused("quadf", OpenVdbInterpolation::Quadratic, "quadratic");
+}
+
+/// A staggered grid's samples sit on cell faces; it is not read as if they were
+/// nodal.
+#[test]
+fn lower_to_sampled_refuses_a_grid_declaring_staggered_sampling() {
+    assert_sampling_refused("stagf", OpenVdbInterpolation::Staggered, "staggered");
 }
 
 // ---------------------------------------------------------------------------

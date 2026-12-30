@@ -18,13 +18,13 @@
 //! - [`OpenVdbGridSource`] / [`OpenVdbGridKind`] / [`OpenVdbInterpolation`] —
 //!   in-memory model of an OpenVDB grid.
 //! - [`IngestError`] — fatal ingestion failures (returned via `Result::Err`).
-//! - [`IngestOutcome`] — successful return: `SampledField` + non-fatal warnings.
+//! - [`IngestOutcome`] — successful return: the lowered `SampledField`.
 //! - [`lower_to_sampled`] — orchestrates the in-memory lowering pipeline.
 //! - [`read_vdb_file`] — reads a `.vdb` file through the OpenVDB FFI.
 
 use reify_ir::sampled::{LINSPACE_MAX_INTERVALS, LinspaceError, linspace_inclusive};
 use reify_core::units::BUILTIN_UNITS;
-use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Type};
+use reify_core::{DimensionVector, Type};
 use reify_ir::{InterpolationKind, SampledField, SampledGridKind};
 
 /// Spatial-grid shape of an OpenVDB source grid.
@@ -41,10 +41,10 @@ pub enum OpenVdbGridKind {
 /// Interpolation modes that an OpenVDB grid may declare on its metadata.
 ///
 /// Per the PRD, the three modes the importer may encounter are
-/// `linear`, `quadratic`, and `staggered`. The mapping to
-/// [`InterpolationKind`] is intentionally lossy (see [`lower_to_sampled`])
-/// because `InterpolationKind` does not have native `Quadratic` /
-/// `Staggered` variants.
+/// `linear`, `quadratic`, and `staggered`. [`lower_to_sampled`] reads only
+/// [`Linear`](Self::Linear); it refuses the other two with
+/// [`IngestError::UnsupportedInterpolation`], because [`InterpolationKind`]
+/// has no variant that samples as they do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpenVdbInterpolation {
     Linear,
@@ -79,11 +79,16 @@ pub struct OpenVdbGridSource {
 }
 
 /// Fatal ingestion failures.
-///
-/// Non-fatal interpolation-fallback warnings are surfaced via
-/// [`IngestOutcome::warnings`] instead.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IngestError {
+    /// The grid declares a sampling reify does not read yet. Design milestone
+    /// #12464 owns handling it.
+    UnsupportedInterpolation {
+        /// The name the grid was to be lowered under.
+        grid: String,
+        /// The sampling it declares.
+        declared: OpenVdbInterpolation,
+    },
     /// The OpenVDB grid declared a unit whose dimension does not match the
     /// codomain type's dimension (e.g. grid units = `m` (Length) but
     /// codomain = Pressure).
@@ -326,15 +331,14 @@ pub static KNOWN_UNITS: &[KnownUnit] = &[
     },
 ];
 
-/// Successful ingestion result: the lowered field plus any non-fatal
-/// warnings (e.g. interpolation deferrals).
+/// Successful ingestion result: the lowered field, with room for non-fatal
+/// warnings.
 #[derive(Debug)]
 pub struct IngestOutcome {
     /// The lowered sampled-field runtime value.
     pub field: SampledField,
-    /// Non-fatal warnings emitted during lowering. Currently used for
-    /// interpolation-deferral diagnostics; will be expanded in
-    /// follow-up steps (units / unsupported-codomain warnings).
+    /// Non-fatal warnings emitted during lowering. No lowering path emits one
+    /// today; `engine_eval`'s import arm forwards any there are.
     pub warnings: Vec<reify_core::Diagnostic>,
 }
 
@@ -406,6 +410,8 @@ pub(crate) fn build_realized_grid_source(
 /// # Errors
 ///
 /// Returns [`IngestError`] for any fatal ingestion failure:
+///   - [`IngestError::UnsupportedInterpolation`] for a grid that declares any
+///     sampling but linear, whatever else the grid holds.
 ///   - [`IngestError::UnitMismatch`] / [`IngestError::UnknownUnit`] /
 ///     [`IngestError::UnsupportedCodomain`] from
 ///     [`validate_grid_units`].
@@ -416,6 +422,7 @@ pub fn lower_to_sampled(
     name: &str,
     codomain_type: &Type,
 ) -> Result<IngestOutcome, IngestError> {
+    let interpolation = map_interpolation(name, grid.interpolation)?;
     let value_si_scale = resolve_value_si_scale(grid.units.as_deref(), codomain_type)?;
 
     let axis_count = match grid.kind {
@@ -529,8 +536,6 @@ pub fn lower_to_sampled(
         });
     }
 
-    let (interpolation, interp_warning) = map_interpolation(name, grid.interpolation);
-
     let field = SampledField {
         name: name.to_string(),
         kind,
@@ -543,48 +548,25 @@ pub fn lower_to_sampled(
         oob_emitted: std::sync::atomic::AtomicBool::new(false),
     };
 
-    let mut warnings = Vec::new();
-    if let Some(w) = interp_warning {
-        warnings.push(w);
-    }
-
-    Ok(IngestOutcome { field, warnings })
+    Ok(IngestOutcome {
+        field,
+        warnings: Vec::new(),
+    })
 }
 
-/// Map an [`OpenVdbInterpolation`] to the corresponding
-/// [`InterpolationKind`], emitting a deferred-warning diagnostic for
-/// modes that lower lossily.
-///
-/// Mappings:
-///   - `Linear`    → `InterpolationKind::Linear` (no warning)
-///   - `Quadratic` → `InterpolationKind::Cubic` (warning: deferred to v0.2)
-///   - `Staggered` → `InterpolationKind::Linear` (warning: deferred to v0.2)
-///
-/// Mirrors the existing `W_INTERPOLATION_DEFERRED` precedent in
-/// `crates/reify-expr/src/interp.rs` (Rbf/Kriging fallback). A single
-/// shared `DiagnosticCode::InterpolationDeferred` keeps consumer filtering
-/// simple.
+/// The [`InterpolationKind`] that samples as `declared` does, or
+/// [`IngestError::UnsupportedInterpolation`] when reify has none.
 fn map_interpolation(
     grid_name: &str,
-    vdb: OpenVdbInterpolation,
-) -> (InterpolationKind, Option<Diagnostic>) {
-    match vdb {
-        OpenVdbInterpolation::Linear => (InterpolationKind::Linear, None),
-        OpenVdbInterpolation::Quadratic => {
-            let warn = Diagnostic::warning(format!(
-                "OpenVDB grid '{grid_name}' declares quadratic interpolation; \
-                 mapping to Cubic for v0.2"
-            ))
-            .with_code(DiagnosticCode::InterpolationDeferred);
-            (InterpolationKind::Cubic, Some(warn))
-        }
-        OpenVdbInterpolation::Staggered => {
-            let warn = Diagnostic::warning(format!(
-                "OpenVDB grid '{grid_name}' declares staggered interpolation; \
-                 mapping to Linear for v0.2"
-            ))
-            .with_code(DiagnosticCode::InterpolationDeferred);
-            (InterpolationKind::Linear, Some(warn))
+    declared: OpenVdbInterpolation,
+) -> Result<InterpolationKind, IngestError> {
+    match declared {
+        OpenVdbInterpolation::Linear => Ok(InterpolationKind::Linear),
+        OpenVdbInterpolation::Quadratic | OpenVdbInterpolation::Staggered => {
+            Err(IngestError::UnsupportedInterpolation {
+                grid: grid_name.to_string(),
+                declared,
+            })
         }
     }
 }
@@ -746,6 +728,18 @@ pub fn read_vdb_file(
 impl std::fmt::Display for IngestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            IngestError::UnsupportedInterpolation { grid, declared } => {
+                let sampling = match declared {
+                    OpenVdbInterpolation::Linear => "linear",
+                    OpenVdbInterpolation::Quadratic => "quadratic",
+                    OpenVdbInterpolation::Staggered => "staggered",
+                };
+                write!(
+                    f,
+                    "OpenVDB grid '{grid}' declares {sampling} sampling, which reify does not \
+                     read yet (task #12464)"
+                )
+            }
             IngestError::UnitMismatch {
                 expected_dimension,
                 found_dimension,

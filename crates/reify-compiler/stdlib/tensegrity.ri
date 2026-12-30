@@ -219,11 +219,10 @@ structure def TensegritySurface {
 //   force_densities — echo of the input force densities (struts-then-cables
 //                     order), so downstream consumers need not thread the input
 //                     list separately.
-//   converged       — true iff the reduced force-density system solved cleanly
-//                     (non-singular, sign-consistent). On infeasible input the
-//                     trampoline returns ComputeOutcome::Failed with an
-//                     `E_FormFindInfeasible` diagnostic rather than a result
-//                     with `converged: false`.
+//   converged       — true on every returned result. Infeasible input and a
+//                     surface fixed point that exhausts its iteration cap are
+//                     both ComputeOutcome::Failed with an `E_FormFindInfeasible`
+//                     diagnostic rather than a result with `converged: false`.
 //   surface_stresses — per-triangle echo of the prescribed isotropic surface
 //                     stress σ (in `structure.surfaces` declaration order), the
 //                     value the equilibrium membrane was solved for. Mirrors the
@@ -490,8 +489,9 @@ pub fn prestress_stability(
 //   surface_principal_stresses — one List<Pressure> per patch, two scalars
 //                            [σ_min, σ_max] (total stress σ₀·I + Δσ)
 //   surface_slack          — one Bool per patch (true if patch went slack)
-//   converged              — true iff the CG solve converged (all free-node
-//                            displacements found; false → fields may be partial)
+//   converged              — true on every returned result: a capped inner CG
+//                            pass, or an active set that misses its fixed point,
+//                            fails the call
 //
 // StructureTypeId sentinel: the trampoline uses StructureTypeId(u32::MAX) as a
 // synthetic sentinel (no StructureRegistry access in trampolines — same
