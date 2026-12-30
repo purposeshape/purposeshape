@@ -4,7 +4,8 @@
 //! an argument that is an expression (`t = u * 2`), a writer's name read by
 //! a constraint in a sub's braces, a member of another sub read so
 //! (`self.e.t` counts and `self.e.w` does not, #13156), a forall block over a
-//! keyed collection, whose entries it reads whole, and two levels of nesting.
+//! keyed collection, whose entries it reads whole, in the instance's own body
+//! and in a sub's braces, and two levels of nesting.
 //! A claim (leaf
 //! ψ₄, #12087): an `auto` written by path for a parameter below a sub
 //! (`sub m : Mid { leaf.t = auto }`) is the writer's unknown, its slot at the
@@ -94,6 +95,16 @@ pub fn designs() -> Vec<Design> {
                 "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub ds : Keyed<Plate> {{ \
                  \"a\" => {{ t = u }} \"b\" => {{ t = 5mm }} }}   \
                  forall d in self.ds: constraint d.t <= 20mm }}"
+            ),
+        )
+        .unknown("u", "Asm.u", &VALUES),
+        Design::new(
+            "a forall block in a sub's braces over a keyed collection",
+            "Asm",
+            format!(
+                "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub ds : Keyed<Plate> {{ \
+                 \"a\" => {{ t = u }} \"b\" => {{ t = 5mm }} }}   \
+                 sub p : Plate {{ t = 5mm   forall d in self.ds: constraint d.t <= 20mm }} }}"
             ),
         )
         .unknown("u", "Asm.u", &VALUES),
