@@ -421,6 +421,27 @@ fn what_a_failed_guard_blocks_starts_where_the_guard_s_failure_starts() {
     assert_quiet(&mut host);
 }
 
+/// What is blocked by a failed test of whether a sub's member is
+/// constrained starts at the sub: the failure is the test's own, and no
+/// typed step names the test's node.
+#[test]
+fn what_a_failed_constrained_test_of_a_sub_blocks_starts_at_the_sub() {
+    const SOURCE: &str = "structure def Plate { param t : Length }\nstructure def Leaf { param t \
+                          : Length = 1mm   let d = Plate(t: t) }\nstructure def Vol { sub leaf : \
+                          Leaf   constraint constrained(self.leaf.t) }\n";
+    let (mut host, loaded) = solving_host(SOURCE, &["Vol"], &candidates(&[]));
+    let constraint = path("Vol/constraint[0]");
+    assert_eq!(
+        host.answer(&loaded, &constraint),
+        Ok(failed(AnswerFailure::Blocked))
+    );
+    assert_eq!(
+        host.blocked_by(&loaded, &constraint),
+        Ok(Some(vec![path("Vol.leaf").steps().to_vec()]))
+    );
+    assert_quiet(&mut host);
+}
+
 /// A candidate under which a built-in call fails is turned down by the
 /// constraint that reads the call's cell, and the solve's answer names the
 /// call as where the constraint's failure starts.
