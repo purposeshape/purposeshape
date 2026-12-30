@@ -167,17 +167,17 @@ pub fn pick_lexmin_kernel() -> Option<&'static KernelRegistration> {
 /// Each call invokes `(reg.descriptor)()` once per registered kernel until a
 /// BRep-capable entry is found — allocating a fresh `CapabilityDescriptor`
 /// (and its inner `Vec`) per iteration.  The `registry()` `OnceLock` does
-/// **not** cache these calls.  With v0.2's single OCCT adapter the cost is
-/// trivial (one allocation, found immediately), but as v0.3 adds 3–4 adapters
-/// the scan is O(N) descriptor allocations per call.  **Do not call this on a
-/// hot path.**  It is intended exclusively for one-shot engine construction
-/// inside [`crate::Engine::with_registered_kernel`].
+/// **not** cache these calls.  Call this once per engine, or once per build,
+/// tessellation or distance query.  **Never call it per op.**
 ///
-/// # Consumer
+/// # Consumers
 ///
-/// [`crate::Engine::with_registered_kernel`] uses this function (task 3224).
-/// The generic helper [`pick_lexmin_brep_kernel_in`] contains the testable
-/// filter-and-fallback logic.
+/// The inventory-driven constructors [`crate::Engine::with_registered_kernel`]
+/// and [`crate::Engine::with_registered_kernels_and_manifest`] pick the default
+/// kernel with this function, and `collect_held_registry` reads the default
+/// key of an engine's kernel map with it.  The generic helper
+/// [`pick_lexmin_brep_kernel_in`] contains the testable filter-and-fallback
+/// logic.
 pub fn pick_lexmin_brep_kernel() -> Option<&'static KernelRegistration> {
     pick_lexmin_brep_kernel_in(registry(), |reg| (reg.descriptor)()).copied()
 }
@@ -262,13 +262,22 @@ pub fn collect_registry() -> BTreeMap<String, CapabilityDescriptor> {
 }
 
 /// The [`collect_registry`] rows of the kernels `held` names: the capability
-/// map the dispatcher must plan over, so that no plan names a kernel the
-/// engine lacks.
+/// map the dispatcher must plan over. It leaves out a kernel that is linked
+/// into the binary but not held by the engine, so no plan routes to one.
 ///
 /// `held` is an engine's kernel map. Each key that is a registry name counts
 /// as itself. The key [`crate::Engine::DEFAULT_KERNEL_NAME`] counts as the
 /// kernel [`pick_lexmin_brep_kernel`] picks, because
 /// [`crate::Engine::with_registered_kernel`] files that kernel under it.
+///
+/// A plan for the kernel under that key carries the picked kernel's registry
+/// name, which `held` does not have as a key. Such an engine therefore needs
+/// the fallback to the default kernel in the zero-conversion arm of
+/// `execute_realization_ops`. The one case where the plan names a kernel the
+/// engine lacks is a kernel injected through [`crate::Engine::new`] or
+/// [`crate::Engine::with_prelude`]: it sits under the same key and is planned
+/// for as the picked kernel, whatever it is, and the same fallback runs the op
+/// on it.
 pub(crate) fn collect_held_registry<V>(
     held: &BTreeMap<String, V>,
 ) -> BTreeMap<String, CapabilityDescriptor> {
