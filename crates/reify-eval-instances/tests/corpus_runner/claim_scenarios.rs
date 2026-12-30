@@ -4,7 +4,9 @@
 //! at its site and no problem below lists an unknown for the parameter it
 //! claims (scenario P2). A claim written on a sub that is declared several
 //! times is not built, as a one-name `auto` there is not. A claim whose own
-//! guard its group can affect is not built yet, as that `auto` is not.
+//! guard its group can affect is not built yet, as that `auto` is not,
+//! whether the guard reads the unknown itself or reads it through another
+//! `auto` of the braces, a `let` or a sub.
 
 use reify_core::InstancePath;
 use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt, UnbuiltSolve};
@@ -144,8 +146,11 @@ fn a_plain_value_by_path_on_a_sub_declared_several_times_is_the_chosen_one_s() {
 /// A claim whose own guard an unknown of its group can affect is not built
 /// yet, naming the task that is to build it, as an `auto` written by name
 /// under that guard is, on a sub and on a keyed entry: the solve never
-/// waits on a guard its own answer decides. The same claim under a guard
-/// that is false is no unknown, and `u` is decided without it.
+/// waits on a guard its own answer decides. So it is however the guard reads
+/// the unknown: itself, through a `let`, or through a member of another sub
+/// it is given to. The same claim under a guard that is false is no unknown,
+/// and `u` is decided without it; and a guard that reads another member of
+/// that sub, which `u` is not given to, leaves `u` decided too.
 #[test]
 fn a_claim_whose_own_guard_its_group_decides_is_not_built_yet() {
     let refused = || not_built_yet(UnbuiltSolve::StructureControlledBySameSolve);
@@ -177,18 +182,29 @@ fn a_claim_whose_own_guard_its_group_decides_is_not_built_yet() {
             format!(
                 "structure def LeafD {{ param t : Length = 1mm }}\n\
                  structure def Mid {{ sub leaf : LeafD }}\n\
+                 structure def Q {{ param w : Length = 1mm  param z : Length = 8mm }}\n\
                  structure def Top {{ param on : Bool = false  let u : Length = auto  \
-                 constraint u >= 6mm  constraint u <= 9mm  {}  constraint {read} <= self.u }}\n",
+                 constraint u >= 6mm  constraint u <= 9mm  let big : Bool = u > 5mm  \
+                 sub q : Q {{ w = self.u }}  {}  constraint {read} <= self.u }}\n",
                 sub.replace("GUARD", guard),
             )
         };
         let tried = candidates(&[("Top.u", &[mm(4.0), mm(7.0)]), (site, &[mm(4.0), mm(7.0)])]);
+        for guard in ["self.u > 5mm", "self.big", "self.q.w > 5mm"] {
+            assert_in_both_orders(
+                &source(guard),
+                "Top",
+                &solve_kinds(),
+                Some(&tried),
+                &[("Top.u", refused()), (site, blocked())],
+            );
+        }
         assert_in_both_orders(
-            &source("self.u > 5mm"),
+            &source("self.q.z > 5mm"),
             "Top",
             &solve_kinds(),
             Some(&tried),
-            &[("Top.u", refused()), (site, blocked())],
+            &[("Top.u", HostAnswer::Value(mm(7.0)))],
         );
         assert_in_both_orders(
             &source("self.on"),
@@ -199,6 +215,81 @@ fn a_claim_whose_own_guard_its_group_decides_is_not_built_yet() {
                 ("Top.u", HostAnswer::Value(mm(7.0))),
                 (site, HostAnswer::Absent),
             ],
+        );
+    }
+}
+
+/// An `auto` guarded by a parameter the same braces write `auto` is not
+/// built yet either, and neither is that other `auto`: the two share a
+/// constraint inside the sub, so one solve would decide `x` and, through it,
+/// whether `t` is an unknown at all. By name and by path, on a sub and on a
+/// keyed entry, the guard reading `x` bare or through the writer's name for
+/// the sub. With `x` given a value, the guarded `auto` is decided.
+///
+/// Reproducer for defect `followup:12087:braces-guard-reads-sibling-auto`.
+#[test]
+fn an_auto_guarded_by_another_auto_of_its_braces_is_not_built_yet() {
+    let blocked = || HostAnswer::Failed(AnswerFailure::Blocked);
+    let bare = "x > 5mm";
+    for (sub, guards, x, t) in [
+        (
+            "sub m : L2 { x = GIVEN  t = auto where GUARD }",
+            &[bare, "self.m.x > 5mm"][..],
+            "Top/auto[m.x]",
+            "Top/auto[m.t]",
+        ),
+        (
+            "sub m : M2 { x = GIVEN  leaf.t = auto where GUARD }",
+            &[bare, "self.m.x > 5mm"][..],
+            "Top/auto[m.x]",
+            "Top/auto[m.leaf.t]",
+        ),
+        (
+            "sub ms : Keyed<L2> { \"a\" => { x = GIVEN  t = auto where GUARD } }",
+            &[bare][..],
+            "Top/auto[ms[\"a\"].x]",
+            "Top/auto[ms[\"a\"].t]",
+        ),
+        (
+            "sub ms : Keyed<M2> { \"a\" => { x = GIVEN  leaf.t = auto where GUARD } }",
+            &[bare][..],
+            "Top/auto[ms[\"a\"].x]",
+            "Top/auto[ms[\"a\"].leaf.t]",
+        ),
+    ] {
+        let source = |given: &str, guard: &str| {
+            format!(
+                "structure def LeafD {{ param t : Length = 1mm }}\n\
+                 structure def L2 {{ param t : Length = 1mm  param x : Length = 2mm  \
+                 constraint t <= x  constraint x >= 6mm }}\n\
+                 structure def M2 {{ sub leaf : LeafD  param x : Length = 2mm  \
+                 constraint self.leaf.t <= x  constraint x >= 6mm }}\n\
+                 structure def Top {{ {} }}\n",
+                sub.replace("GIVEN", given).replace("GUARD", guard),
+            )
+        };
+        let tried = [mm(4.0), mm(7.0)];
+        for guard in guards {
+            assert_in_both_orders(
+                &source("auto", guard),
+                "Top",
+                &solve_kinds(),
+                Some(&candidates(&[(x, &tried), (t, &tried)])),
+                &[
+                    (
+                        x,
+                        not_built_yet(UnbuiltSolve::StructureControlledBySameSolve),
+                    ),
+                    (t, blocked()),
+                ],
+            );
+        }
+        assert_in_both_orders(
+            &source("6mm", bare),
+            "Top",
+            &solve_kinds(),
+            Some(&candidates(&[(t, &tried)])),
+            &[(t, HostAnswer::Value(mm(4.0)))],
         );
     }
 }
