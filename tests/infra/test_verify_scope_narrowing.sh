@@ -294,11 +294,12 @@ assert "MG-B6b: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (forced full scope, not e
 # sat in infra-hold 2026-07-20 -> 2026-08-20. A rule of the form "pick a crate on
 # neither list" can be invalidated by an unrelated commit; scoping by axis cannot.
 #
-# The override is now `reify-doc reify-ir` and reify-ir is DELIBERATELY a crate
-# that IS release-sensitive today (scripts/release-sensitive-crates.txt): its
-# ` -p reify-ir` on the release pass is expected, permitted, and no longer
-# confusable with a narrowing leak. That retires the old SENTINEL REQUIREMENT
-# outright rather than re-parameterising it.
+# The override is now `reify-doc reify-constraints` and reify-constraints is
+# DELIBERATELY a crate that IS release-sensitive today
+# (scripts/release-sensitive-crates.txt): its ` -p reify-constraints` on the
+# release pass is expected, permitted, and no longer confusable with a narrowing
+# leak. That retires the old SENTINEL REQUIREMENT outright rather than
+# re-parameterising it.
 #
 # STILL-LIVE TRAP for any FUTURE prefix-based rework: ` -p reify-doc` is a string
 # PREFIX of ` -p reify-doc-build`, so a per-crate pattern would need an explicit
@@ -323,7 +324,7 @@ git -C "$FIX_MG_B5" commit -q -m "task changes"
 # (verify_scope_fixture_lib.sh's REIFY_RELEASE_DELTA_SKIP=0 export keeps
 # this capture's release-pass-present assertion below hermetic against the
 # ambient knob)
-fixture_plan "$FIX_MG_B5" "Scenario MG-B5: PLAN_MG_B5" PLAN_MG_B5 DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile both --scope all --include-infra --print-plan
+fixture_plan "$FIX_MG_B5" "Scenario MG-B5: PLAN_MG_B5" PLAN_MG_B5 DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-constraints" bash scripts/verify.sh all --profile both --scope all --include-infra --print-plan
 # MG-B5-control (see the scenario below): the SAME fixture and the SAME
 # override, captured here because --scope branch needs task-branch still
 # checked out, and the branch restore immediately below deletes it. Exactly ONE
@@ -332,7 +333,7 @@ fixture_plan "$FIX_MG_B5" "Scenario MG-B5: PLAN_MG_B5" PLAN_MG_B5 DF_VERIFY_ROLE
 # engages. --profile both is retained so the release-sensitivity pass is
 # present in the control too — that is what makes its off-axis drift guard
 # meaningful.
-fixture_plan "$FIX_MG_B5" "Scenario MG-B5: PLAN_MG_B5_CONTROL" PLAN_MG_B5_CONTROL REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile both --scope branch --include-infra --print-plan
+fixture_plan "$FIX_MG_B5" "Scenario MG-B5: PLAN_MG_B5_CONTROL" PLAN_MG_B5_CONTROL REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-constraints" bash scripts/verify.sh all --profile both --scope branch --include-infra --print-plan
 git -C "$FIX_MG_B5" checkout -q main
 git -C "$FIX_MG_B5" branch -q -D task-branch
 assert "MG-B5: scope=all in plan header" \
@@ -405,12 +406,13 @@ assert "MG-B5-control: narrowing axis LACKS --workspace (it was narrowed, not le
 #
 # `( |$)` is the anchor because plan_narrowing_axis_match / plan_offaxis_match
 # apply `[[ =~ ]]` PER LINE, so `$` binds to end-of-line, not end-of-dump. The
-# ` -p reify-ir` case takes the same anchor for consistency: it has no prefix
-# sibling today, but that is a fact about the current crate list, not a contract.
+# ` -p reify-constraints` case takes the same anchor for consistency: it has no
+# prefix sibling today, but that is a fact about the current crate list, not a
+# contract.
 assert "MG-B5-control: narrowing axis HAS -p reify-doc (the override DOES reach the axis — MG-B5's absence assertion is not vacuous)" \
     plan_narrowing_axis_match "$PLAN_MG_B5_CONTROL" ' -p reify-doc( |$)'
-assert "MG-B5-control: narrowing axis HAS -p reify-ir (same override; a release-sensitive crate reaches the axis when narrowing is active)" \
-    plan_narrowing_axis_match "$PLAN_MG_B5_CONTROL" ' -p reify-ir( |$)'
+assert "MG-B5-control: narrowing axis HAS -p reify-constraints (same override; a release-sensitive crate reaches the axis when narrowing is active)" \
+    plan_narrowing_axis_match "$PLAN_MG_B5_CONTROL" ' -p reify-constraints( |$)'
 assert "MG-B5-control: NO -p reify-doc off the narrowing axis (classifier drift guard — reify-doc is on neither declared list and on no fixed axis, so an off-axis hit means verify.sh grew a narrowing site plan_is_narrowing_axis_line does not recognise)" \
     refute plan_offaxis_match "$PLAN_MG_B5_CONTROL" ' -p reify-doc( |$)'
 
