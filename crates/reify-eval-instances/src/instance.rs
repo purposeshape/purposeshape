@@ -120,7 +120,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -577,7 +577,7 @@ impl Written<'_> {
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
-            handed: handed_cells::declared(self.arguments),
+            handed: handed_cells::declared(self.arguments, member_kinds.kernel().member_children()),
             own,
             braces,
         }

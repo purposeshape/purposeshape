@@ -1,6 +1,7 @@
 //! What this crate's unit tests share: a source compiled by the second
 //! output, the sources the tests of more than one module compile, the
-//! problem of a root, or of an instance as its declarer writes it, and the
+//! problem of a root, or of an instance as its declarer writes it, how a
+//! member of an instance given what is asked is evaluated, and the
 //! kind contract's rule for `steps`, that a result's steps are exactly
 //! those `declares` gives a declaration for, each once.
 
@@ -16,10 +17,12 @@ use reify_ir::Value;
 
 use crate::given_arguments::GivenArguments;
 use crate::made_arguments::{MadeArgument, MadeArguments, ValuesByPath};
+use crate::member_evaluation::{Evaluation, Scope, declared_members};
 use crate::member_kinds::MemberKinds;
 use crate::problem::Problem;
 use crate::problem_node::problem_of;
 use crate::step_map;
+use crate::table_site::TableSite;
 use crate::written_arguments::{WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
 
@@ -106,6 +109,49 @@ pub(crate) fn written_by(
         ),
         braces,
     )
+}
+
+/// How the member `member` of the entry definition `definition` is
+/// evaluated in an instance given `given`, none for a root.
+pub(crate) fn evaluated(
+    definitions: &DefinitionList,
+    definition: &str,
+    given: Option<GivenArguments<'_>>,
+    member: &str,
+) -> Evaluation {
+    let at = in_entry(definition);
+    let table = &definitions
+        .get(&at)
+        .unwrap_or_else(|| panic!("the source defines {definition}"))
+        .members;
+    let scope = Scope {
+        site: TableSite::Definition(&at),
+        arguments: given,
+    };
+    declared_members(table, &MemberKinds::built(), &scope)
+        .iter()
+        .find(|declared| declared.name().as_str() == member)
+        .unwrap_or_else(|| panic!("{definition} declares {member}"))
+        .evaluated_by()
+        .clone()
+}
+
+/// The arguments the sub `sub` of an instance of `definition` given
+/// `given`, none for a root, is declared with: what `definition` writes for
+/// it, and what is handed down to it.
+pub(crate) fn declared_with(
+    definitions: &DefinitionList,
+    definition: &str,
+    given: Option<GivenArguments<'_>>,
+    sub: &str,
+) -> WrittenArguments {
+    let Evaluation::Kind { subs, .. } = evaluated(definitions, definition, given, sub) else {
+        panic!("`{sub}` is a sub");
+    };
+    let [sub] = subs.as_slice() else {
+        panic!("`{sub}` is declared once: {subs:#?}");
+    };
+    sub.arguments.clone()
 }
 
 /// The path of the names of `text`, which `.` joins, the parameter's last.

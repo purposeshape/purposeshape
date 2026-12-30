@@ -42,6 +42,7 @@ mod parse_check;
 mod path_argument_fixtures;
 mod path_argument_scenarios;
 mod path_text;
+mod placed_shapes;
 mod placement_scenarios;
 mod plan;
 mod planning_scenarios;
