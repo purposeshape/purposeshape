@@ -12,7 +12,7 @@ use reify_core::InstancePath;
 use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt, UnbuiltSolve};
 
 use crate::answer_check::listed_unknowns;
-use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm};
+use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm, satisfied};
 use crate::planning_scenarios::not_built_yet;
 use crate::scenario_builders::path;
 use crate::solving::{solve_host, solve_kinds};
@@ -292,6 +292,94 @@ fn an_auto_guarded_by_another_auto_of_its_braces_is_not_built_yet() {
             &[(t, HostAnswer::Value(mm(4.0)))],
         );
     }
+}
+
+/// `Top`, writing `line` in the braces of a `Bar`, whose `t` is tied to the
+/// `auto` it writes for its own sub `leaf`.
+fn bar_with(line: &str) -> String {
+    format!(
+        "structure def LeafD {{ param t : Length = 1mm }}\n\
+         structure def Bar {{ param t : Length = auto  sub leaf : LeafD {{ t = auto }}  \
+         constraint t <= self.leaf.t  constraint self.leaf.t >= 6mm }}\n\
+         structure def Top {{ sub m : Bar {{ {line} }} }}\n"
+    )
+}
+
+/// A value given to a receiver's `auto` parameter under a guard is not
+/// built yet where the receiver's own group decides the guard: `Bar`'s
+/// solve decides `leaf.t`, and with it whether `t` is an unknown of that
+/// solve or the value given.
+#[test]
+fn a_value_given_under_a_guard_its_receiver_s_group_decides_is_not_built_yet() {
+    let tried = [mm(4.0), mm(7.0)];
+    assert_in_both_orders(
+        &bar_with("t = 3mm where leaf.t > 5mm"),
+        "Top",
+        &solve_kinds(),
+        Some(&candidates(&[
+            ("Top.m.t", &tried),
+            ("Top.m/auto[leaf.t]", &tried),
+        ])),
+        &[
+            (
+                "Top.m/auto[leaf.t]",
+                not_built_yet(UnbuiltSolve::StructureControlledBySameSolve),
+            ),
+            ("Top.m.t", HostAnswer::Failed(AnswerFailure::Blocked)),
+        ],
+    );
+}
+
+/// A constraint or an objective in a receiver's braces, under a guard the
+/// receiver's own group can affect, is used as the same line in the
+/// receiver's body is: it ties while its guard holds, and no solve reads the
+/// guard before its first trial. So it is where the guard reads a value the
+/// writer hands the receiver by path, and where it reads a name of the
+/// writer that a constraint of the same braces reads too.
+#[test]
+fn a_braces_line_under_a_guard_its_group_decides_is_used_as_one_in_the_body() {
+    let tried = [mm(4.0), mm(7.0)];
+    let value = |millimetres: f64| HostAnswer::Value(mm(millimetres));
+    let decided = |source: &str, expected: &[(&str, HostAnswer)]| {
+        let lists: Vec<(&str, &[reify_ir::Value])> = expected
+            .iter()
+            .filter(|(_, answer)| matches!(answer, HostAnswer::Value(_)))
+            .map(|(at, _)| (*at, &tried[..]))
+            .collect();
+        assert_in_both_orders(
+            source,
+            "Top",
+            &solve_kinds(),
+            Some(&candidates(&lists)),
+            expected,
+        );
+    };
+    decided(
+        &bar_with("constraint t <= 5mm where leaf.t > 5mm"),
+        &[
+            ("Top.m.t", value(4.0)),
+            ("Top.m/auto[leaf.t]", value(7.0)),
+            ("Top.m/braces/constraint[0]", satisfied()),
+        ],
+    );
+    decided(
+        &bar_with("minimize t where leaf.t > 5mm"),
+        &[("Top.m.t", value(4.0)), ("Top.m/auto[leaf.t]", value(7.0))],
+    );
+    decided(
+        "structure def LeafD { param t : Length = 1mm }\n\
+         structure def Bar2 { param t : Length = auto  sub leaf : LeafD { t = auto }  \
+         constraint t <= self.leaf.t }\n\
+         structure def Top { let u : Length = auto  constraint u >= 6mm  \
+         sub m : Bar2 { leaf.t = self.u  minimize t where leaf.t > 5mm } }\n",
+        &[("Top.u", value(7.0)), ("Top.m.t", value(4.0))],
+    );
+    decided(
+        "structure def LeafX { param x : Length = 1mm }\n\
+         structure def Top { let u : Length = auto  constraint u >= 6mm  \
+         sub m : LeafX { x = auto  constraint x <= self.u  minimize x where self.u > 5mm } }\n",
+        &[("Top.u", value(7.0)), ("Top/auto[m.x]", value(4.0))],
+    );
 }
 
 /// A claim is solved as the type its parameter is declared with, however

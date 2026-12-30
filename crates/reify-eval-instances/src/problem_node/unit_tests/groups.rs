@@ -401,6 +401,24 @@ fn an_auto_guarded_by_another_auto_of_its_braces_is_marked() {
     }
 }
 
+/// A value the declarer gives an `auto` parameter under a guard, where the
+/// guard reads an `auto` the instance writes for a sub of its own, marks the
+/// parameter: `Bar`'s solve decides `leaf.t`, which its constraint ties to
+/// `t`, and `leaf.t` decides whether `t` is given the value or is an unknown.
+#[test]
+fn a_parameter_given_under_a_guard_its_group_decides_below_is_marked() {
+    let source = "structure def LeafD { param t : Length = 1mm }\n\
+                  structure def Bar { param t : Length = auto   sub leaf : LeafD { t = auto }   \
+                  constraint t <= self.leaf.t   constraint self.leaf.t >= 6mm }\n\
+                  structure def Top { sub m : Bar { t = 3mm where leaf.t > 5mm } }\n";
+    let relation = answered_relation(source, &["Top"], "Top.m/problem");
+    assert_eq!(
+        groups(&relation),
+        [vec![member("t"), argument_auto("leaf", "t")]]
+    );
+    assert_eq!(relation.groups[0].marked, [member("t")]);
+}
+
 /// Unknowns only arguments that paths from further out replace tie are
 /// apart (#13149): `Mid`'s `a` and `b`, given to one leaf, and `Top`'s, of
 /// which one is given to a parameter only the replaced argument reads.
