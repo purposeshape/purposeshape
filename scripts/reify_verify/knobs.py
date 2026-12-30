@@ -11,15 +11,19 @@ None.
 REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are the executor's own
 teardown knobs (stepproc.spawn, teardown.tear_down). Not here, because something else
 owns them: DF_VERIFY_ROLE (policy.parse_role reads it); DF_VERIFY_TEST_COUNTS
-(attestation names it, testcounts.open_tally reads it); the knobs only
+(attestation names it, testcounts.open_tally reads it); DF_VERIFY_UNITS,
+DF_VERIFY_UNITS_SESSION and DF_VERIFY_UNITS_ON (dark-factory's session;
+testunits.open_units reads them); the knobs only
 the shell libs the gate calls read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
 the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
 reap-orphans` reads, outside verify; and the values verify sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
 removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step,
-and REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
-its reporter).
+REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
+its reporter, and REIFY_TEST_UNITS_PASS, REIFY_TEST_UNITS_LIMIT_SECS and
+REIFY_TEST_UNITS_POLICY, which testunits sets on a nextest run for
+.cargo/run-with-occt.sh).
 
 It imports nothing from the package: scripts/verify.py's PRD D8 boundary
 imports it before cli, outside the boundary's try.
@@ -43,8 +47,17 @@ class Parser(Enum):
 _DURATION = re.compile(r"[0-9]+[smhd]?", re.ASCII)
 
 
+_DURATION_UNIT_SECS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
 def is_duration(text: str) -> bool:
     return _DURATION.fullmatch(text) is not None
+
+
+def duration_secs(text: str) -> int:
+    """The seconds of a DURATION knob's value, for a wait verify makes itself; `timeout` reads the others."""
+    digits = text.rstrip("smhd")
+    return int(digits) * _DURATION_UNIT_SECS[text[len(digits):]]
 
 
 @dataclass(frozen=True)
@@ -360,6 +373,16 @@ LEDGER_LANE_DIR = Knob(
 RUN_ID = Knob(
     "REIFY_VERIFY_RUN_ID", Parser.TEXT, "",
     "a recording run's id; a run that inherits one is nested and records nothing",
+)
+
+TEST_UNITS_CALL_SECS = Knob(
+    "REIFY_TEST_UNITS_CALL_SECS", Parser.DURATION, "120",
+    "how long a begin or open call of the test-unit cache may take before it counts as late and everything "
+    "is built and run (dark-factory's open_pass.CALL_DEADLINE_SECONDS)",
+)
+TEST_UNITS_CLOSE_SECS = Knob(
+    "REIFY_TEST_UNITS_CLOSE_SECS", Parser.DURATION, "300",
+    "how long the run's one close call of the test-unit cache may take to finish its report",
 )
 
 PROC_REAPER_DISABLE = Knob(

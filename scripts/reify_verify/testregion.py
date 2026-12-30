@@ -10,8 +10,8 @@ A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
 
 policy.pass_order gives the order of the profile passes. steps places each
-pass's steps (nextest.emit_steps: naming, describe begin, build, listing,
-describe open, run) in that order inside the semaphore region, the gui-feature
+pass's steps (nextest.emit_steps: naming, describe begin, the begin call,
+build, listing, describe open, the open call, run) in that order inside the semaphore region, the gui-feature
 pass last, and a caller's after_debug_build steps right after the debug profile
 pass's build, found by its build phase (PASS_PHASES), before anything lists or
 runs what it built (task 12926), and nowhere when the region has no debug pass.
@@ -276,8 +276,8 @@ def _attempt_stamp(inputs: RegionInputs) -> AttemptStamp | Refused | None:
 
 def steps(region: TestRegion, after_debug_build: tuple[Step, ...] = ()) -> tuple[Step, ...]:
     """The stamp, the psi and compile gates, then the passes inside the semaphore region: each pass's
-    naming, describe begin, build, listing, describe open and run, after_debug_build right after the debug
-    profile pass's build, and the gui-feature pass last."""
+    steps (nextest.emit_steps), after_debug_build right after the debug profile pass's build, and the
+    gui-feature pass last."""
     stamp = () if region.attempt_stamp is None else (
         Step(
             StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-d", ATTEMPT_STAMP_DIR, region.attempt_stamp),

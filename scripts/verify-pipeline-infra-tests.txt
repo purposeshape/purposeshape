@@ -868,8 +868,12 @@ scripts/lib_native_ld_path.sh           tests/infra/test_verify_ld_library_path_
 scripts/lib_native_ld_path.sh           tests/infra/test_run_gui_scripts.sh
 scripts/lib_native_ld_path.sh           tests/infra/test_canon_interactive.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_path_scope.sh
-# The cargo runner's only behavioural guard is that member's Section H.
+# The cargo runner's loader path is that member's Section H. Task 12929: how it starts a test under the
+# test-unit cache is test_run_with_occt_units.sh's, over the stand-in client; the member's own .py selects it.
 .cargo/run-with-occt.sh                 tests/infra/test_verify_ld_library_path_scope.sh
+.cargo/run-with-occt.sh                 tests/infra/test_run_with_occt_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_with_occt_units.sh
+tests/infra/test_run_with_occt_units.py    tests/infra/test_run_with_occt_units.sh
 
 # Task 5888: the host-global systemd unit ExecStart pinning guard. The suite's
 # Part B EXTRACTS install_build_services() out of scripts/setup-dev.sh and runs
@@ -1787,6 +1791,21 @@ tests/infra/test_verify_build_inputs.py    tests/infra/test_verify_build_inputs.
 tests/infra/test_verify_pass_facts.py    tests/infra/test_verify_pass_facts.sh
 scripts/cargo_depinfo.py    tests/infra/test_test_programs_build.sh
 scripts/harness_layout.py    tests/infra/test_test_programs_build.sh
+# Task 12929: testunits.py makes verify's calls to dark-factory's test-unit cache. A package module, so it takes
+# the glob rows as every package module above, plus the real cargo member, which runs the runner's prefix and
+# reads the policy under a real nextest. Its member's own .py and the stand-in client select its wrapper.
+scripts/reify_verify/testunits.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/testunits.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/testunits.py    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_test_units.py    tests/infra/test_verify_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_verify_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_test_programs_build.sh
+# Task 12929: the cache's policy. Its member holds the grammar and accounts for each variable; the real cargo
+# member shows that nextest sets each NEXTEST_ one it removes. The runner script's prefix runs there too.
+verify-units.toml    tests/infra/test_verify_units_policy.sh
+verify-units.toml    tests/infra/test_test_programs_build.sh
+.cargo/run-with-occt.sh    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_units_policy.py    tests/infra/test_verify_units_policy.sh
 # Task 9314: the member that holds selection to reify-audit's scope file. Its own .py and the harness it
 # drives select its wrapper (scope_record_harness.py imports the other three).
 tests/infra/test_verify_audit_scope.py    tests/infra/test_verify_audit_scope.sh
