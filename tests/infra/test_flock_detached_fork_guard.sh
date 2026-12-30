@@ -777,10 +777,10 @@ assert "continuation: an FD-9 operand on a continued line is not an acquire" \
 # suite that pins the #5705 fix.  Its Q7b setup opens FD 8 at top level
 # (`exec 8>"$Q_LOCK12B"`) and then asserts over it across a continuation (the
 # Q7b-setup assert's `flock -n 8` operand), has detached forks downstream (the
-# Q9 and Q10 lock squatters and seed run, `_q_hold_lane_lock`, R5's subshell),
+# Q9 and Q10 lock squatters and seed run, `_q_hold_lane_lock`),
 # and carries no code-level release.
-assert "real tree: tests/infra/test_seed_warm_lane.sh is CLEAN" \
-    _scans_clean "$REPO_ROOT/tests/infra/test_seed_warm_lane.sh"
+assert "real tree: tests/infra/test_seed_warm_lane_lock.sh is CLEAN" \
+    _scans_clean "$REPO_ROOT/tests/infra/test_seed_warm_lane_lock.sh"
 
 # ---------------------------------------------------------------------------
 # Cycle 8 — THE REPO-WIDE SCAN: the guard's actual job.

@@ -29,7 +29,6 @@ test_verify_plan_cases.sh 113
 test_affected_crates_lib.sh 98
 test_cpu_admit.sh 90
 test_compute_trampoline_registration_wired.sh 85
-test_seed_warm_lane.sh 85
 test_run_all.sh 82
 test_run_all_member_lifetime.sh 73
 test_agent_cargo_shim.sh 64

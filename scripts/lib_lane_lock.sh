@@ -165,7 +165,7 @@
 # mid-run find walks / the _assert_delta_newer_than_build_outputs
 # post-condition are all DOWNSTREAM of the orphan sweep that has already forked
 # a detached child, so they carry the identical race.
-# (test_seed_warm_lane.sh Q4e pins that failure-path coverage.)
+# (test_seed_warm_lane_lock.sh Q4e pins that failure-path coverage.)
 #
 # SIGNAL COVERAGE, i.e. what "every exit path" does and does not include: an
 # EXIT trap covers signal death too, for TERM/INT/HUP. That is bash's
@@ -199,7 +199,7 @@
 # (thin --reseed, warm-lane-gc.sh reclaim): an unguarded `flock -u 8` would
 # release the CALLER's lock, strictly worse than the bug being fixed. The
 # acquire-path-only trap makes that structurally impossible (on the
-# inheritance path the trap does not exist at all; test_seed_warm_lane.sh Q7b
+# inheritance path the trap does not exist at all; test_seed_warm_lane_lock.sh Q7b
 # pins it), and lane_lock_release's owner check is the redundant second guard:
 # it keys on the lib-private, non-exported $BASHPID record, never on FD 8 being
 # open or locked, because an inherited FD 8 is both.

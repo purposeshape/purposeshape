@@ -294,7 +294,7 @@ point of this harness, and a copy in this file would be one more site to update
 in lockstep.
 
 The permanent regression guards are hermetic and live in
-`test_seed_warm_lane.sh` — `Q4b`/`Q4e` (structural release marker) and `Q7b`
+`test_seed_warm_lane_lock.sh` — `Q4b`/`Q4e` (structural release marker) and `Q7b`
 (an inherited FD 8 is never unlocked), plus **`Q4c`**, which forks a live
 holder of a dup of seed's lane-lock FD 8 and asserts the lock reads back free
 anyway; that last one is the only guard that fails if the release runs but has
@@ -334,7 +334,7 @@ allow-listed**, because flagging either would be actively harmful:
   right to advise.  (Whence `scripts/seed-warm-lane.sh` installs its release
   trap *inside* the branch that acquired the lock, and `scripts/lib_lane_lock.sh`'s
   `lane_lock_release` is a no-op in any shell that did not acquire;
-  `test_seed_warm_lane.sh`'s `Q7b` pins that.)
+  `test_seed_warm_lane_lock.sh`'s `Q7b` pins that.)
 
 The all-clear is only worth as much as the instrument, so three liveness
 controls ship with it: a floor on the corpus size, membership checks for known
@@ -377,9 +377,10 @@ capture the construct's output. So `$(readlink /proc/self/fd/1)` reads back
 *inside* the substitution expands to the substitution subshell's PID, so
 `/proc/$BASHPID/fd/1` there is equally vacuous, as are the aliases `/dev/fd/1`
 and `/proc/thread-self/fd/1`. Census origin: codebook entry
-`entry-cand-20260818-22` — task #6219's Block V in `test_seed_warm_lane.sh`
-measured a memory-prescribed probe reading `pipe:*` unconditionally, fix or no
-fix. The correct idiom captures the PID **outside** any substitution:
+`entry-cand-20260818-22` — task #6219's Block V in
+`test_seed_warm_lane_fd_hygiene.sh` measured a memory-prescribed probe reading
+`pipe:*` unconditionally, fix or no fix. The correct idiom captures the PID
+**outside** any substitution:
 
 ```bash
 _pid=$BASHPID

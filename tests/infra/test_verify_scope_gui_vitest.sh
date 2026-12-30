@@ -260,8 +260,8 @@ assert "GV-9: the gui lane forwards the requested spec, not a bare runner invoca
 # Driven by a PATH shim that fails ONLY the exact `--diff-filter=R` argument
 # and execs the real binary for everything else — notably the primary
 # --diff-filter=ACMRD diff, which must keep succeeding for the run to reach
-# the vitest gate at all. Same PATH-stub shape as test_seed_warm_lane.sh and
-# test_warm_lane_pool.sh; the shim records each firing so a scenario that
+# the vitest gate at all. Same PATH-stub shape as seed_warm_lane_harness_lib.sh
+# and test_warm_lane_pool.sh; the shim records each firing so a scenario that
 # silently stopped triggering the arm fails instead of passing vacuously
 # (both fixtures widen for other reasons too, so "vitest ran" alone is not
 # evidence the fail-wide path was taken).

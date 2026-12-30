@@ -176,7 +176,7 @@
 #     is never moved, and the reset REPLACES only target/ — its SOLE effect on
 #     the lane's source tree is an mtime re-stamp, never a content change and
 #     never a deletion (sizing-lifecycle T1; pinned by
-#     tests/infra/test_seed_warm_lane.sh Block X).
+#     tests/infra/test_seed_warm_lane_reseed.sh Block X).
 #     The re-stamp is the seed's own. Its `mtime normalization (D5)` block
 #     bulk-stamps $LANE_DIR with `find ... -exec touch -h -d 2020-01-01`, then
 #     touches the delta to now (`_touch_explicit_delta`, `_touch_git_delta`).
@@ -736,7 +736,7 @@ _preserve_if_unreclaimable() {
 # refs/heads/task/NNNN branch ref and is never moved, and the reset REPLACES only
 # target/ — its sole effect on the lane's source tree is an mtime re-stamp, never
 # a content change and never a deletion (sizing-lifecycle Invariant T1;
-# #7227, pinned by tests/infra/test_seed_warm_lane.sh Block X).
+# #7227, pinned by tests/infra/test_seed_warm_lane_reseed.sh Block X).
 # Preserving a flock-free lane's target/ therefore yields zero warm-cache value
 # and only accretes disk. The flock (inv.2) and the live process reference are
 # the two Pass-1 preserve gates; Pass 2 (destructive orphan removal) keeps the

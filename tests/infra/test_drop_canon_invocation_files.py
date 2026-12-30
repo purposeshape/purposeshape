@@ -339,7 +339,8 @@ class Usage(unittest.TestCase):
         self.assertEqual(result.stdout, "")
 
     def test_a_missing_directory_is_vacuously_clean(self):
-        """Nothing can lie under it; test_seed_warm_lane.sh's default cp stub never creates the lane target."""
+        """Nothing can lie under it: the default cp stub of
+        seed_warm_lane_harness_lib.sh never creates the lane target."""
         result = drop(self.tmp / "no-such-target")
         self.assertEqual(result.returncode, 0, diag(result))
         self.assertEqual(result.stdout, "")

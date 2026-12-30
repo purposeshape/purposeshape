@@ -221,7 +221,7 @@ class RealTreeTest(CheckerTestCase):
     KNOWN_MEMBERS = {
         "tests/infra/test_run_gui_scripts.sh",
         "hooks/pre-commit",
-        "tests/infra/test_seed_warm_lane.sh",
+        "tests/infra/test_seed_warm_lane_fd_hygiene.sh",
     }
 
     def test_tracked_shell_corpus_is_clean(self):
@@ -243,7 +243,7 @@ class MutationControlTest(CheckerTestCase):
     goes red. The fixed probe is found by shape, not by its variable's name.
     """
 
-    ORIGIN = REPO_ROOT / "tests" / "infra" / "test_seed_warm_lane.sh"
+    ORIGIN = REPO_ROOT / "tests" / "infra" / "test_seed_warm_lane_fd_hygiene.sh"
     PID_VARIABLE_PROBE = re.compile(r"/proc/\$\w+/fd/1(?![0-9])")
     CENSUS_SPELLINGS = ("/proc/self/fd/1", "/proc/$BASHPID/fd/1")
 

@@ -207,7 +207,7 @@ set -euo pipefail
 # _usage name a failure code by its NAME (or its RC_<NAME> constant) and never
 # restate its number; success alone is written as 0. The `75)` and `64)` case
 # labels in the lane-lock acquire are lane_lock_acquire's return codes, not
-# rows of this table. EXC in tests/infra/test_seed_warm_lane.sh pins the names
+# rows of this table. EXC in test_seed_warm_lane_guards.sh pins the names
 # and checks each against the exit it names.
 # dark-factory's _seed_rc_to_unavailable is to cite `--exit-codes` in place of
 # its hand-kept code list when dark_factory:14055 lands.
@@ -441,7 +441,7 @@ EOF
 #                 before passing one. `--capabilities` prints this list.
 # A flag neither array lists is refused as unknown before any parser arm is
 # consulted, so an arm alone never ships a flag. B9 in
-# tests/infra/test_seed_warm_lane.sh checks this by running seed (rule: PRD
+# test_seed_warm_lane_guards.sh checks this by running seed (rule: PRD
 # docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
 # dark-factory's git_ops._seed_script_supports still probes by substring search of this file's text until dark_factory:6855 lands: keep every capability flag spelled literally here.
 readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch)
@@ -1108,7 +1108,7 @@ _relocate_depinfo_inputs() {
 # absolute build-time paths into compiled test/bench binaries.  The
 # test-path-baked-at-compile-time* rows of tests/infra/adoption-ratchet.manifest
 # restate this ERE (with ' ' for its [:space:] class) to count what it relinks;
-# update them in the same change (tests/infra/test_seed_warm_lane.sh N13
+# update them in the same change (tests/infra/test_seed_warm_lane_mtime.sh N13
 # reds on drift).  Keep it ONE single-quoted line:
 # docs/notes/workspace-feature-union.md and N13 sed-extract it.
 _ENV_PATH_MACRO_RE='^[[:space:]]*([^/[:space:]].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\)'
@@ -1361,7 +1361,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     #   RC_LANE_LOCK_REFUSED (EX_TEMPFAIL) by DEFAULT -- unchanged from before #5568.
     #   RC_LANE_LOCK_CONTENDED (EX_NOPERM) under --distinct-lock-refusal-rc.
     # (Values: `seed-warm-lane.sh --exit-codes`.)
-    # (Tests: Block Q Q11a/Q11b, Q12a/Q12b.)
+    # (Tests: test_seed_warm_lane_lock.sh Q11a/Q11b, Q12a/Q12b.)
     LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_REFUSED"
     if [ -n "$DISTINCT_LOCK_REFUSAL_RC" ]; then
         LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_CONTENDED"
@@ -1372,7 +1372,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     # paths; contrast --assume-lane-lock-held + --lane-lock, which IS a usage
     # error because those two contradict each other.) The `LANE_LOCK_CONTENDED:`
     # stderr prefix both arms emit (lane_lock_acquire prints it) is
-    # INDEPENDENT of this flag -- always on. (Tests: Block Q Q13.)
+    # INDEPENDENT of this flag -- always on. (Tests: test_seed_warm_lane_lock.sh Q13.)
     # ═════════════════════════════════════════════════════════════════════════
 
     LANE_LOCK_WAIT="${REIFY_WARM_LANE_LANE_LOCK_WAIT:-0}"
@@ -1420,7 +1420,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
         lane_lock_release
         # STRUCTURAL RELEASE MARKER (technique S, docs/prds/
         # infra-test-wallclock-deflake.md §2): proves this path ran without a
-        # timing assertion. test_seed_warm_lane.sh's Q4b/Q4e grep the literal
+        # timing assertion. test_seed_warm_lane_lock.sh's Q4b/Q4e grep the literal
         # phrase "explicit flock -u before exit" -- keep it verbatim. STDERR
         # only, via info(): STDOUT is seed's machine-readable contract with
         # acquire_lane (exactly "<lane_dir>/target", pinned by Q7; asserted
@@ -1634,7 +1634,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     #   1. CLI --base-commit (highest trust: caller is explicit)
     #   2. <base_target_dir>.basecommit (authoritative, refresh-written, gen-bound,
     #      TOCTOU-free; see refresh-warm-base.sh Step 4b)
-    # An empty result means no base is known → no delta-touch (Block D unchanged).
+    # An empty result means no base is known → no delta-touch (test_seed_warm_lane_mtime.sh Block D).
     EFFECTIVE_BASE_COMMIT=""
     # Tier-2 attribution, threaded into the no-base warn/err messages below so
     # an operator is told "present but empty" rather than a false "absent" when
