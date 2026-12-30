@@ -790,3 +790,16 @@ fn a_ring_closed_by_braces_constraints_names_the_siblings_values_they_read() {
     }
     assert_eq!(reports[0], reports[1], "one loop, one report");
 }
+
+/// A ring closed by objectives written in braces is reported as one closed by
+/// arguments is: each beam's objective reads the other's `k` through `self`,
+/// and the reads that close the loop are those two (#13156).
+#[test]
+fn a_ring_closed_by_braces_objectives_names_the_siblings_values_they_read() {
+    assert_ring_of_two_is_reported(
+        "structure def Ranked { sub a : Beam { len = 1mm   minimize self.b.k * k }   \
+         sub b : Beam { len = 1mm   minimize self.a.k * k } }\n",
+        "Ranked",
+        &["b.k", "a.k"],
+    );
+}

@@ -280,3 +280,59 @@ fn a_braces_objective_on_another_solves_answer_leaves_the_unknown_to_the_default
         );
     }
 }
+
+/// An objective in braces under a guard that reads the owner's unknown: the
+/// unknown can affect the guard, so the guard is not read before the first
+/// trial, where it would wait on the solve itself. The guard reads the
+/// unknown, or a member of a sibling that is given it.
+#[test]
+fn a_braces_objective_under_a_guard_on_the_unknown_it_ranks_decides_it() {
+    for body in [
+        "sub other : LeafD { maximize self.u where self.u > 5mm }",
+        "sub b : On { on = self.u > 5mm }  sub other : LeafD { maximize self.u where self.b.on }",
+    ] {
+        assert_answers(
+            &format!(
+                "structure def On {{ param on : Bool = false }}\n\
+                 structure def Top {{ param u : Length = auto  constraint u <= 6mm  {body} }}"
+            ),
+            &[("Top.u", TRIED)],
+            &[("Top.u", millimetres(6.0))],
+        );
+    }
+}
+
+/// The same where the objective ranks another unknown of the group, an `auto`
+/// the braces give (the model of #13187): `u` is 7 mm, the one length that
+/// fits, and `x`, which the guarded objective ranks, the least tried. The
+/// guard reads `u` itself or through a `let`, on a sub and on a keyed entry.
+#[test]
+fn a_braces_objective_under_a_guard_on_another_unknown_of_its_group_decides_both() {
+    for guard in ["self.u > 5mm", "self.big"] {
+        for (sub, of, x) in [
+            (
+                format!("sub m : L2 {{ x = auto  minimize x where {guard} }}"),
+                "self.m.x",
+                "Top/auto[m.x]",
+            ),
+            (
+                format!(
+                    "sub ms : Keyed<L2> {{ \"a\" => {{ x = auto  minimize x where {guard} }} }}"
+                ),
+                "self.ms[\"a\"].x",
+                "Top/auto[ms[\"a\"].x]",
+            ),
+        ] {
+            assert_answers(
+                &format!(
+                    "structure def L2 {{ param t : Length = 1mm  param x : Length = 2mm  \
+                     constraint t <= x }}\n\
+                     structure def Top {{ let u : Length = auto  constraint u >= 6mm  constraint \
+                     u <= 9mm  let big : Bool = u > 5mm  {sub}  constraint {of} <= self.u }}"
+                ),
+                &[("Top.u", &[4.0, 7.0]), (x, &[4.0, 7.0])],
+                &[("Top.u", millimetres(7.0)), (x, millimetres(4.0))],
+            );
+        }
+    }
+}
