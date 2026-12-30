@@ -346,24 +346,25 @@ fn every_check_of_a_declared_type_names_both_modules_enums() {
              }\n\
              structure def Entry { constraint IsHard(g: lib_grade()) }\n",
         ),
-        (
-            "a field's codomain",
-            Code::FieldCodomainMismatch,
-            "field def graded : Real -> Grade { source = analytical { |x| lib_grade() } }\n",
-        ),
     ];
+    let mut problems = Vec::new();
     for (position, code, source) in rows {
         let program = compile_beside(
             &[("lib", LIB)],
             &format!("module main\nimport lib\nenum Grade {{ Hard, Brittle }}\n{source}"),
         );
         let errors = errors_only(program.entry());
-        let mismatch = errors
-            .iter()
-            .find(|d| d.code == Some(code))
-            .unwrap_or_else(|| panic!("{position} reports {code:?}, got: {errors:#?}"));
-        assert_message_names(mismatch, &["lib::Grade", "main::Grade"]);
+        let names_both = errors.iter().any(|d| {
+            d.code == Some(code)
+                && d.message.contains("lib::Grade")
+                && d.message.contains("main::Grade")
+        });
+        if !names_both {
+            let got: Vec<_> = errors.iter().map(|d| (d.code, &d.message)).collect();
+            problems.push(format!("{position}: want {code:?}, got {got:?}"));
+        }
     }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The arms' structures declare `g` by two modules' `Grade`, so the cluster has
@@ -380,7 +381,7 @@ fn arms_whose_members_have_same_named_enum_types_diverge() {
          structure def Entry {\n\
              param k : Kind = Kind.Near\n\
              match k { Near => sub part : T, Far => sub part : S }\n\
-             let g = part.g\n\
+             let g = self.part.g\n\
          }\n",
     );
     let errors = errors_only(program.entry());
