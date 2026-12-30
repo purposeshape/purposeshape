@@ -22,8 +22,6 @@
 #     and release_sensitive_set (derives from the anchored grep)
 #   tests/infra/test_release_scoped_scope.sh — drift catcher: asserts this list
 #     equals the grep-derived sensitive set
-#   scripts/cargo-test-occt-gated.sh — used for the OCCT-touching release crate
-#     (reify-eval) which stays flock-gated in release
 #
 # When to update:
 #   Add a crate when it gains a test gated on debug_assertions or not(debug_assertions).

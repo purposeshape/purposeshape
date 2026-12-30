@@ -52,12 +52,77 @@ plan_match() {
     done <<< "$dump"
     return 1
 }
-# Exported because occt_flock_gate_lib.sh's occt_plan_grep_or_dump — itself
-# exported so the bounds-file negative unit tests run the REAL helper in a
-# `bash -c` child — calls this one. A child that inherited the caller but not
-# the callee would fail with command-not-found, which a `! ...` negation reads
-# as a correct non-zero return, making every such rejection vacuous.
+# Exported because plan_grep_or_dump below — itself exported so a `bash -c` child
+# runs the REAL helper — calls this one. A child that inherited the caller but
+# not the callee would fail with command-not-found, which a `! ...` negation
+# reads as a correct non-zero return, making every such rejection vacuous.
 export -f plan_match
+
+# plan_grep_or_dump <ere> <dump> <errfile>
+#
+# plan_match with a self-attributing failure: the predicate to hand to assert()
+# (task 5258, PRD docs/prds/merge-gate-health.md W4d tail).
+#
+#   <ere>      matched per line, exactly as plan_match does.
+#   <dump>     the captured plan string.
+#   <errfile>  path of the captured child stderr; the file may be empty.
+#
+# rc 0: a line matches. Emits NOTHING, so an all-green run stays byte-for-byte
+# unchanged.
+# rc 1: no line matches. Echoes the pattern, the plan and the child stderr to
+# STDOUT between delimiters, so test_helpers.sh's `assert` on-FAIL capture dump
+# surfaces them in the archived verify log.
+#
+# FORK-FREE MATCHING, via plan_match rather than `printf | grep -qE`. A
+# pipe-to-grep match is not a pure predicate on the plan string: grep -q exits on
+# its FIRST match and closes the pipe, so once the plan outgrows the 64 KiB pipe
+# buffer the printf still writing on the other end takes SIGPIPE, and under a
+# caller's `set -o pipefail` the pipeline reports 141 for a pattern that is
+# PRESENT.
+#
+# WHY THE PATTERN AND THE PLAN ARE DUMPED, not just the stderr: a healthy
+# --print-plan writes EMPTY stderr, so stderr alone archives the literal "(child
+# stderr was empty)" and nothing about what was searched or what was there. The
+# plan dump is bounded so an oversize capture cannot swamp the archived verify
+# log, and it says so when it truncates.
+plan_grep_or_dump() {
+    local pattern="$1"
+    local plan="$2"
+    local errfile="$3"
+    # The dump bound is read HERE rather than from a source-time global because
+    # this function is `export -f`'d: a `bash -c` child inherits the FUNCTION
+    # but not a plain shell variable, so a global bound would be UNSET there.
+    # Unset, `[ "$_n" -gt ... ]` emits "integer expression expected" once per
+    # plan line and the bound goes inert (measured: 208 dump lines + 201 stderr
+    # errors in the child against 128 bounded in-shell, same 200-line plan).
+    # An exported override is still honoured, and the default lives in one place.
+    local _max="${_PLAN_DUMP_MAX_LINES:-120}"
+    if plan_match "$plan" "$pattern"; then
+        return 0
+    fi
+    echo "---- plan pattern that did NOT match ----"
+    echo "$pattern"
+    echo "---- verify.sh --print-plan plan (searched) ----"
+    local _n=0 _line
+    while IFS= read -r _line; do
+        _n=$((_n + 1))
+        if [ "$_n" -gt "$_max" ]; then
+            echo "(plan dump truncated at $_max lines)"
+            break
+        fi
+        echo "$_line"
+    done <<< "$plan"
+    echo "---- end verify.sh --print-plan plan ----"
+    echo "---- verify.sh --print-plan stderr (child plan capture) ----"
+    if [ -s "$errfile" ]; then
+        cat "$errfile"
+    else
+        echo "(child stderr was empty)"
+    fi
+    echo "---- end verify.sh --print-plan stderr ----"
+    return 1
+}
+export -f plan_grep_or_dump
 
 # plan_capture_complete <dump>
 #

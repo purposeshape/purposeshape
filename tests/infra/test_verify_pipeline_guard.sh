@@ -623,9 +623,9 @@ assert_exit "PRECISION: other/tests/infra/test_z.sh unanchored -> fast-path-safe
     run_guard requires-full-gate other/tests/infra/test_z.sh
 
 # (k) POSITIVE, `.py` arm: the first Arm 2 product, ported by task 7626. Its
-# `.sh` wrapper is ~28 lines of delegation; the ~540 lines that run the real
-# nested test_occt_flock_gate.sh under the production ambient live here. This
-# is the regression that motivated the widening, so it leads the `.py` cases.
+# `.sh` wrapper is thin delegation; the code that runs a real nested suite under
+# the production ambient lives here. This is the regression that motivated the
+# widening, so it leads the `.py` cases.
 assert_exit "POSITIVE: tests/infra/test_verify_env_ambient_isolation.py (Arm 2 sibling) is load-bearing (exit 0)" 0 \
     run_guard requires-full-gate tests/infra/test_verify_env_ambient_isolation.py
 

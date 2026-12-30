@@ -1799,3 +1799,14 @@ crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdiag.s
 crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdoccover.sh
 crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdrop.sh
 crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pvac.sh
+# S18 μ (#9110): the suite of verify's timeout-knob and role-wall rendering. The planner modules,
+# scripts/verify.py, scripts/verify.sh and scripts/release-scope-lib.sh select it through their
+# tests/infra/test_verify_*.sh rows; an edit to the member itself selects it here.
+tests/infra/test_verify_timeout_knobs.sh    tests/infra/test_verify_timeout_knobs.sh
+# plan_capture_lib.sh holds plan_grep_or_dump: its unit suite, and the suite that asserts through it.
+tests/infra/plan_capture_lib.sh    tests/infra/test_plan_capture_lib.sh
+tests/infra/plan_capture_lib.sh    tests/infra/test_verify_timeout_knobs.sh
+# The ambient-isolation guard re-runs the timeout-knob suite under the production verify_env, and its
+# assertions live in its .py.
+tests/infra/test_verify_timeout_knobs.sh    tests/infra/test_verify_env_ambient_isolation.sh
+tests/infra/test_verify_env_ambient_isolation.py    tests/infra/test_verify_env_ambient_isolation.sh

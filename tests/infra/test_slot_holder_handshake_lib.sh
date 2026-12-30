@@ -22,10 +22,10 @@
 #
 # TWO-WAY BOUNDARY TESTS: every case ships a negative control, so a broken or
 # absent mechanism goes RED instead of passing vacuously.  The negative
-# controls use the `bash -c "! helper ..."` form (the
-# test_occt_flock_gate_bounds.sh:156 idiom) so the EXPORTED helper really runs
-# in the child shell — a non-exported helper would make the negation a vacuous
-# command-not-found.
+# controls use the `bash -c "! helper ..."` form (the idiom of
+# test_occt_flock_gate_bounds.sh's occt_serial3_n2_serialized rejections) so the
+# EXPORTED helper really runs in the child shell — a non-exported helper would
+# make the negation a vacuous command-not-found.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
