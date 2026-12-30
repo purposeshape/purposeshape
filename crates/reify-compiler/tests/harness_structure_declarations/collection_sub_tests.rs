@@ -1,8 +1,8 @@
 //! Collection sub-structure tests (task 64).
 
+use reify_ast::SubForm;
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::CompiledExprKind;
-use reify_ast::SubForm;
 use reify_test_support::{bootstrap_compile_source, bootstrap_parse_and_compile};
 
 /// Helper: compile source and assert no error-severity diagnostics.

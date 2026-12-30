@@ -15,8 +15,8 @@
 //! sub_decl_specialization_tests.rs header for precedent).
 
 use reify_ast::{Declaration, LetDecl, MemberDecl, SubDecl};
-use reify_test_support::specialization_fixtures::specialization_body;
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::specialization_body;
 
 // ── Test helpers ──────────────────────────────────────────────────────────
 

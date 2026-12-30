@@ -305,7 +305,10 @@ fn sub_decl_instantiation_form_regression() {
     let MemberDecl::Sub(sub) = s.members.iter().find(|m| matches!(m, MemberDecl::Sub(_))).expect("expected a Sub member") else {
         unreachable!()
     };
-    assert!(matches!(sub.form, SubForm::Instantiation { .. }), "got {sub:?}");
+    assert!(
+        matches!(sub.form, SubForm::Instantiation { .. }),
+        "got {sub:?}"
+    );
     assert_eq!(sub.form.structure_name(), Some("Foo"));
 }
 
@@ -322,7 +325,10 @@ fn sub_decl_collection_form_regression() {
     let MemberDecl::Sub(sub) = s.members.iter().find(|m| matches!(m, MemberDecl::Sub(_))).expect("expected a Sub member") else {
         unreachable!()
     };
-    assert!(matches!(sub.form, SubForm::Collection { .. }), "got {sub:?}");
+    assert!(
+        matches!(sub.form, SubForm::Collection { .. }),
+        "got {sub:?}"
+    );
     assert_eq!(sub.form.structure_name(), Some("Foo"));
 }
 

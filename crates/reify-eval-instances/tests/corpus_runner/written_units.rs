@@ -4,9 +4,7 @@
 
 use std::collections::HashMap;
 
-use reify_ast::{
-    ColonBody, Declaration, Expr, ExprKind, FnDef, MemberDecl, StringPart, SubForm,
-};
+use reify_ast::{ColonBody, Declaration, Expr, ExprKind, FnDef, MemberDecl, StringPart, SubForm};
 use reify_core::{ModulePath, PathName, SourceSpan};
 use reify_eval_source::{Definition, Member, MemberOrigin, UnitId};
 

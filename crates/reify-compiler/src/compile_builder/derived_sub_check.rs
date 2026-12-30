@@ -3,7 +3,9 @@
 //! [`derived_sub_refusals`] gives. #6616 stops the first of the two calls when
 //! it lowers the arm.
 
-use reify_ast::{Declaration, MemberDecl, ParsedModule, SubDerivationKind, SubForm, walk_all_member_bodies};
+use reify_ast::{
+    Declaration, MemberDecl, ParsedModule, SubDerivationKind, SubForm, walk_all_member_bodies,
+};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
 /// One [`DiagnosticCode::DerivedSubNotCompiled`] error for each derived sub

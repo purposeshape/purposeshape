@@ -4296,9 +4296,7 @@ fn compile_match_arm_decl_group(
                 target_name: structure_name.to_owned(),
                 span: sub.span,
             });
-            for ((_, arg_expr), (arg_name, compiled_arg)) in
-                args.iter().zip(compiled_args.iter())
-            {
+            for ((_, arg_expr), (arg_name, compiled_arg)) in args.iter().zip(compiled_args.iter()) {
                 pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                     target_name: structure_name.to_owned(),
                     arg_name: arg_name.clone(),

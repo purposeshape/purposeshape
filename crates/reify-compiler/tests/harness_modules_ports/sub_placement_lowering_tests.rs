@@ -302,7 +302,8 @@ structure Parent {
 fn match_arm_sub_pose_is_lowered() {
     use reify_ast::{
         Declaration, EnumDecl, Expr, ExprKind, MatchArmDeclArmDecl, MatchArmDeclGroupDecl,
-        MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, SubForm, TypeExpr, TypeExprKind,
+        MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, SubForm, TypeExpr,
+        TypeExprKind,
     };
     use reify_core::{ContentHash, ModulePath, SourceSpan};
 

@@ -3010,9 +3010,9 @@ impl<'a> Lowering<'a> {
         // (`sub xs[List in 0..4] = Foo(a: 1)`) or a domain that is the bare
         // identifier `List` (`sub xs[i in List] = Foo(a: 1)`). Any of those
         // silently flipped an *instantiation* into the collection form, which
-        // discards `type_args` and skips the `named_argument_list` loop below.
-        // The fallback was never load-bearing: the keyword token is always a
-        // direct child with kind `"List"`, pinned by
+        // holds neither its type arguments nor its named arguments. The fallback
+        // was never load-bearing: the keyword token is always a direct child
+        // with kind `"List"`, pinned by
         // `sub_decl_specialization_body_parser_tests::sub_decl_cst_shape_for_list_collection`
         // and by the `List`-named binder/domain cases in
         // `indexed_sub_instantiation_parser_tests`.

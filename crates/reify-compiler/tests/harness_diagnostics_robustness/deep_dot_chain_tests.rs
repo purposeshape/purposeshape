@@ -1018,11 +1018,7 @@ structure S {
         ),
         "fixture must lower to exactly one Sub with a single keyed entry and no body"
     );
-    assert_deep_chain_warning_count(
-        source,
-        1,
-        "ColonBody::Keyed[].overrides (nested Let.value)",
-    );
+    assert_deep_chain_warning_count(source, 1, "ColonBody::Keyed[].overrides (nested Let.value)");
 }
 
 /// Position 36: `MemberDecl::Sketch.members` — chain nested in a sketch body.
