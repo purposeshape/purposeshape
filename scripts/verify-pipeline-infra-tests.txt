@@ -1796,3 +1796,10 @@ tests/infra/test_verify_build_inputs.py    tests/infra/test_verify_build_inputs.
 tests/infra/test_verify_pass_facts.py    tests/infra/test_verify_pass_facts.sh
 scripts/cargo_depinfo.py    tests/infra/test_test_programs_build.sh
 scripts/harness_layout.py    tests/infra/test_test_programs_build.sh
+# Task 9314: the member that holds selection to reify-audit's scope file. Its own .py and the harness it
+# drives select its wrapper (scope_record_harness.py imports the other three).
+tests/infra/test_verify_audit_scope.py    tests/infra/test_verify_audit_scope.sh
+tests/infra/scope_record_harness.py       tests/infra/test_verify_audit_scope.sh
+tests/infra/tree_under_test.py            tests/infra/test_verify_audit_scope.sh
+tests/infra/verify_ledger_env.py          tests/infra/test_verify_audit_scope.sh
+tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_audit_scope.sh

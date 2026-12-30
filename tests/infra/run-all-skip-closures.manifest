@@ -170,6 +170,7 @@ test_warm_lane_source_integrity.sh
 # AUDITED-NO-ROW test_tree_sitter_generate_stamp.sh E2 branches on the host tree-sitter CLI (tree_sitter_test_lib.sh require_tree_sitter_cli)
 # AUDITED-NO-ROW test_tree_sitter_parse_isolation.sh E4 git-greps a scope that includes crates/ and gui/ (test_tree_sitter_parse_isolation.sh SCOPE)
 # AUDITED-NO-ROW test_tree_sitter_pipeline.sh E2 runs the real verify.sh --print-plan (test_tree_sitter_pipeline.sh test_orchestrator_includes_generation), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
+# AUDITED-NO-ROW test_verify_audit_scope.sh E3 drives scope_record_harness's clone (test_verify_audit_scope.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
 # AUDITED-NO-ROW test_verify_background_sweep_ledger.sh E2 runs the real verify.sh in the lane (test_verify_background_sweep_ledger.sh run_hermetic_typecheck), which adopts the live host jobserver FIFO by its owner pid's /proc entry (scripts/reify_verify/environment.py _jobserver)
 # AUDITED-NO-ROW test_verify_env_ambient_isolation.sh E2 its nested suite is the real test_occt_flock_gate.sh (test_verify_env_ambient_isolation.py NESTED_SUITE), itself E2
 # AUDITED-NO-ROW test_verify_events.sh E2 branches on the host strace's presence and usability (test_verify_events.py strace_usable)
