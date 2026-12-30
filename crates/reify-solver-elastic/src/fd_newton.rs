@@ -4,10 +4,10 @@
 //! the force-density matrix `D` frozen at the current geometry. Its error
 //! shrinks by `1 − μ` per iteration, for the eigenvalues `μ` of `D⁻¹·J`, where
 //! `J` is the derivative of `D(x)·x` on the free rows. Sliding a node along a
-//! membrane is barely resisted, so a tube has one mode per free node with `μ`
-//! near 0.002, and the plain iteration needs thousands of solves. Newton's step
-//! solves with `J` itself: `D`, plus how the stencil weights change with the
-//! geometry.
+//! membrane is barely resisted: a tube of 12 nodes around and 12 bands between
+//! unit rings 1 apart has one mode per free node with `μ` near 0.002, so the
+//! plain iteration needs thousands of solves. Newton's step solves with `J`
+//! itself: `D`, plus how the stencil weights change with the geometry.
 
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};

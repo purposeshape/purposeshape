@@ -579,22 +579,30 @@ pub fn form_find_anchored(
 /// per-row form was re-measured to stop at the identical iterate and value.
 ///
 /// Judging the residual, not a coordinate change, keeps fine meshes honest:
-/// the Picard rate approaches 1 under refinement, so a coordinate-change
+/// the plain step's rate approaches 1 under refinement, so a coordinate-change
 /// tolerance stalls long after the residual is already tiny.
 const SURFACE_EQUILIBRIUM_REL_TOL: f64 = 1e-11;
 
-/// Iteration cap for the cotangent fixed point. The Picard iteration converges
-/// linearly with a rate that approaches 1 under mesh refinement, so a fine
-/// membrane can need ~1–2k solves to reach [`SURFACE_EQUILIBRIUM_REL_TOL`], and a
-/// finer one can spend the cap while it is still settling: a cylinder-seeded tube
-/// between unit rings 1 apart does with 12 bands of triangles, not with 10. It
-/// fails with [`FixedPointCapExhausted`], as an input that never settles does. Each
-/// iteration is a single assemble + faer solve (per axis), so the cap bounds the work.
+/// Iteration cap for the cotangent fixed point; an input that spends it fails with
+/// [`FixedPointCapExhausted`].
+///
+/// A membrane heading for a stable form settles in tens of iterations however fine
+/// its mesh, because Newton steps ([`newton_step`]) take over from the plain ones.
+/// The cap is far above that for the membranes whose Newton steps are refused, a
+/// seed far from the form or a tangent with negative modes: some of those settle
+/// only after thousands of plain steps.
+///
+/// Measured inputs that still spend it:
+/// - a surface stress that collapses the membrane against its cables, which
+///   flattens its triangles ever more slowly;
+/// - a membrane whose free nodes keep sliding along its surface, so its tangent
+///   keeps negative modes: over a saddle-shaped frame (a square with raised
+///   opposite corners), and on some tubes with more warp than weft stress.
 const MAX_SURFACE_ITERS: usize = 5000;
 
 /// The first iteration at which [`anchored_fixed_point`] tries a Newton step.
-/// The plain steps before it bring the free nodes near a form, whatever their
-/// seed, and a membrane that settles within them is left to them entirely.
+/// The plain steps before it take the free nodes from their seed towards a form,
+/// and a membrane that settles within them is left to them entirely.
 const FIRST_NEWTON_ITERATION: usize = 16;
 
 /// Solve the anchored Force-Density form-finding problem WITH isotropic NFDM
