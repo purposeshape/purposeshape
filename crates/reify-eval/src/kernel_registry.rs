@@ -1181,6 +1181,66 @@ mod tests {
         );
     }
 
+    /// `collect_held_registry` over a kernel map with the keys `held`. The
+    /// values are `()`, so no kernel factory can be called.
+    fn held_registry(held: &[&str]) -> BTreeMap<String, CapabilityDescriptor> {
+        let held: BTreeMap<String, ()> = held.iter().map(|name| (name.to_string(), ())).collect();
+        collect_held_registry(&held)
+    }
+
+    /// The `collect_registry()` rows named by `names`, which must all exist.
+    fn registry_rows(names: &[&str]) -> BTreeMap<String, CapabilityDescriptor> {
+        let mut all = collect_registry();
+        names
+            .iter()
+            .map(|name| all.remove_entry(*name).expect("a registered synthetic"))
+            .collect()
+    }
+
+    /// The sentinel key stands for the kernel `pick_lexmin_brep_kernel` picks,
+    /// under its real name. The registered Mesh-only synthetic is not held, so
+    /// it is absent.
+    #[test]
+    fn collect_held_registry_reads_the_sentinel_key_as_the_picked_brep_kernel() {
+        let held = held_registry(&[crate::Engine::DEFAULT_KERNEL_NAME]);
+        assert_eq!(held, registry_rows(&[test_synthetic_kernel::NAME_A]));
+        let picked = pick_lexmin_brep_kernel().expect("the synthetics are registered");
+        assert_eq!(held.keys().collect::<Vec<_>>(), [picked.name]);
+    }
+
+    /// The map `ensure_openvdb_kernel` / `ensure_manifold_kernel` leave behind:
+    /// the sentinel plus one kernel under its own name.
+    #[test]
+    fn collect_held_registry_counts_the_sentinel_and_each_named_kernel() {
+        assert_eq!(
+            held_registry(&[
+                crate::Engine::DEFAULT_KERNEL_NAME,
+                test_synthetic_kernel::NAME_B
+            ]),
+            registry_rows(&[test_synthetic_kernel::NAME_A, test_synthetic_kernel::NAME_B]),
+        );
+    }
+
+    #[test]
+    fn collect_held_registry_without_the_sentinel_does_not_count_the_pick() {
+        assert_eq!(
+            held_registry(&[test_synthetic_kernel::NAME_MESH_ONLY]),
+            registry_rows(&[test_synthetic_kernel::NAME_MESH_ONLY]),
+        );
+    }
+
+    #[test]
+    fn collect_held_registry_has_no_row_for_an_empty_map_or_an_unregistered_name() {
+        assert_eq!(held_registry(&[]), BTreeMap::new());
+        assert_eq!(held_registry(&["nobody_registered_this"]), BTreeMap::new());
+    }
+
+    /// The map `with_registered_kernels` leaves behind: every registered name.
+    #[test]
+    fn collect_held_registry_over_every_registered_name_is_the_whole_registry() {
+        assert_eq!(collect_held_registry(registry()), collect_registry());
+    }
+
     /// Contract pin: every kernel registered in the global registry exposes a
     /// non-empty `version` string.
     ///
