@@ -3,16 +3,17 @@
 //! section in flight from a ledger the bodies write as they ask, on the
 //! thread that drives the core, so nothing here turns on a thread's timing.
 
+use std::any::type_name;
 use std::panic::resume_unwind;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use reify_eval_core::{
     Binding, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome, OutsideEngine,
-    Produced, Ref,
+    OutsideFailure, Produced, Ref,
 };
 
-use crate::toy::{self, Contented};
+use crate::toy::{self, Contented, Got};
 
 /// The input the sectioned kind finds its ledger at.
 const LEDGER: &str = "the ledger of sections";
@@ -114,14 +115,12 @@ impl HeldSections {
         (InputKey::named(LEDGER), ledger)
     }
 
-    /// Each resource with a section in flight, the one whose section
-    /// started first first.
-    ///
     /// # Panics
     ///
     /// If the ledger disagrees with `core`, which says it has `running`
-    /// sections in flight, on how many have started or are in flight.
-    pub fn in_flight(&self, core: &Core, running: usize) -> Vec<usize> {
+    /// sections in flight, on how many have started or are in flight: the
+    /// core then forgot a section, or counts one that never began.
+    pub fn assert_in_step_with(&self, core: &Core, running: usize) {
         let ledger = self.ledger.lock();
         let noted = ledger.in_flight.len();
         let started = self.delivered + noted as u64;
@@ -131,6 +130,12 @@ impl HeldSections {
             "the sections in flight and the sections started, as the bodies noted them and as \
              the core counts them"
         );
+    }
+
+    /// Each resource with a section in flight, the one whose section
+    /// started first first.
+    pub fn in_flight(&self) -> Vec<usize> {
+        let ledger = self.ledger.lock();
         let mut resources = Vec::new();
         for (_, resource) in &ledger.in_flight {
             if !resources.contains(resource) {
@@ -178,6 +183,12 @@ impl<const N: usize> Sectioned<N> {
         Declaration::new(Self::ID)
             .bind("of", of)
             .bind("ledger", toy::input(LEDGER))
+    }
+
+    /// The kind as the callee of a call, which binds what it gives its
+    /// child at "of".
+    pub fn callee() -> Declaration {
+        Declaration::new(Self::ID).bind("ledger", toy::input(LEDGER))
     }
 }
 
@@ -227,16 +238,32 @@ impl<const N: usize> Kind for Sectioned<N> {
     }
 }
 
-/// Runs a section on resource 1 that panics, which leaves its node without
-/// an answer for a failure outside the inputs and the resource dead. In a
-/// family that has one, no other node runs a section there, and no walk
-/// ends a request part way: a section asked for behind the one that panics
-/// never begins, and the test would wait for it.
+/// Reads the i64 at "of" and then the bool at "panics", and answers the
+/// first where the second does not hold. Where it holds, runs a section on
+/// resource 1 that panics, which leaves its node without an answer for a
+/// failure outside the inputs and the resource dead. In a family that has
+/// one, no other node runs a section there, and no walk ends a request part
+/// way: a section asked for behind the one that panics never begins, and
+/// the test would wait for it.
 pub struct PanicsInItsSection;
 
+const ITS_PANIC: &str = "the section of a node that always panics";
+
 impl PanicsInItsSection {
-    pub fn declared() -> Declaration {
-        Declaration::new(Self::ID).bind("ledger", toy::input(LEDGER))
+    pub fn of(of: Binding, panics: Binding) -> Declaration {
+        Declaration::new(Self::ID)
+            .bind("of", of)
+            .bind("panics", panics)
+            .bind("ledger", toy::input(LEDGER))
+    }
+
+    /// What a request is told at a path that a section of the kind leaves
+    /// pending.
+    pub fn leaves_pending() -> Got {
+        Got::Pending(OutsideFailure::SectionPanicked {
+            resource: type_name::<Holding<1>>(),
+            message: String::from(ITS_PANIC),
+        })
     }
 }
 
@@ -246,7 +273,15 @@ impl Kind for PanicsInItsSection {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        let panics = || resume_unwind(Box::new("the section of a node that always panics"));
+        let value = match toy::read_int(cx, "of").await {
+            Ok(Some(value)) => value,
+            without_one => return toy::produced_int(without_one),
+        };
+        match cx.read::<bool>(&Ref::binding("panics")).await {
+            Outcome::Value(panics) if *panics => {}
+            _ => return toy::produced_int(Ok(Some(value))),
+        }
+        let panics = || resume_unwind(Box::new(ITS_PANIC));
         toy::produced_int(Ok(Some(in_a_held_section::<1>(cx, panics).await)))
     }
 

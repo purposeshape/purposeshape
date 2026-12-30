@@ -4,6 +4,7 @@
 //! follows a run before it up to one choice, takes the next option there,
 //! and the first option from then on.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -88,6 +89,27 @@ pub enum Offered {
     EveryEntry,
 }
 
+/// The most of something a run may take, and how that was fixed, so that a
+/// reader of a run past it can tell one that never rests from a long one.
+#[derive(Debug, Clone, Copy)]
+pub struct Bound {
+    pub most: u64,
+    pub fixed_as: &'static str,
+}
+
+impl Bound {
+    /// # Panics
+    ///
+    /// If `taken` of `what` is more than the run may take.
+    pub fn hold(self, taken: u64, what: &str) {
+        let Bound { most, fixed_as } = self;
+        assert!(
+            taken <= most,
+            "the run is not at rest after {most} {what}, the most it may take: {fixed_as}"
+        );
+    }
+}
+
 /// One run as it goes: its plan, the choices made and the rounds so far.
 struct Script {
     plan: Plan,
@@ -97,7 +119,7 @@ struct Script {
     made: Vec<Choice>,
     /// How many times a turn came for ready work.
     rounds: u64,
-    most_rounds: u64,
+    most_rounds: Bound,
 }
 
 impl Script {
@@ -137,11 +159,7 @@ impl Script {
     /// If it is one more than the run may take.
     fn round(&mut self) {
         self.rounds += 1;
-        assert!(
-            self.rounds <= self.most_rounds,
-            "the run is not at rest after {} rounds, the most it may take",
-            self.most_rounds
-        );
+        self.most_rounds.hold(self.rounds, "rounds");
     }
 }
 
@@ -153,7 +171,7 @@ pub struct Choices(Arc<Mutex<Script>>);
 impl Choices {
     /// The choices of a run by `plan` among the entries `offered`, which
     /// may take `most_rounds` rounds.
-    pub fn new(plan: Plan, offered: Offered, most_rounds: u64) -> Self {
+    pub fn new(plan: Plan, offered: Offered, most_rounds: Bound) -> Self {
         Self(Arc::new(Mutex::new(Script {
             plan,
             offered,
@@ -240,32 +258,52 @@ pub enum Extent {
     },
 }
 
-/// Runs `run` once for each order of `extent`, stopping at the first that
-/// fails. `run` runs the case by the plan it is given and gives back the
-/// choices the run made.
-pub fn each_order<E>(
-    extent: Extent,
-    mut run: impl FnMut(Plan) -> Result<Vec<Choice>, E>,
-) -> Result<(), E> {
-    match extent {
-        Extent::EveryOrder => depth_first(usize::MAX, run),
-        Extent::DepartingAtMost(most) => depth_first(most, run),
-        Extent::Drawn { orders, seed } => {
-            (seed..seed + orders).try_for_each(|seed| run(Plan::Drawn(seed)).map(drop))
+impl fmt::Display for Extent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Extent::EveryOrder => f.write_str("every order"),
+            Extent::DepartingAtMost(most) => {
+                write!(f, "every order that departs at most {most} times")
+            }
+            Extent::Drawn { orders, .. } => write!(f, "{orders} drawn orders of each case"),
         }
     }
 }
 
-/// Runs every order with at most `most` departures, depth first.
+/// Runs `run` once for each order of `extent`, stopping at the first that
+/// fails; how many distinct orders it ran, since one can be drawn twice.
+/// `run` runs the case by the plan it is given and gives back the choices
+/// the run made.
+pub fn each_order<E>(
+    extent: Extent,
+    mut run: impl FnMut(Plan) -> Result<Vec<Choice>, E>,
+) -> Result<u64, E> {
+    match extent {
+        Extent::EveryOrder => depth_first(usize::MAX, run),
+        Extent::DepartingAtMost(most) => depth_first(most, run),
+        Extent::Drawn { orders, seed } => {
+            let drawn = (seed..seed + orders).map(|seed| {
+                let made = run(Plan::Drawn(seed))?;
+                Ok(made.iter().map(|choice| choice.taken).collect::<Vec<_>>())
+            });
+            let distinct = drawn.collect::<Result<BTreeSet<_>, _>>()?;
+            Ok(distinct.len() as u64)
+        }
+    }
+}
+
+/// Runs every order with at most `most` departures, depth first; how many.
 fn depth_first<E>(
     most: usize,
     mut run: impl FnMut(Plan) -> Result<Vec<Choice>, E>,
-) -> Result<(), E> {
+) -> Result<u64, E> {
+    let mut orders = 0;
     let mut next = Some(Vec::new());
     while let Some(earlier) = next {
         next = following(run(Plan::Following(earlier))?, most);
+        orders += 1;
     }
-    Ok(())
+    Ok(orders)
 }
 
 /// The choices the run after the one that made `made` follows: `made` up to
@@ -291,17 +329,23 @@ mod tests {
 
     use reify_eval_core::{Priority, Schedule};
 
-    use super::{Among, Choices, Extent, Offered, Plan, departures, each_order};
+    use super::{Among, Bound, Choices, Extent, Offered, Plan, departures, each_order};
+
+    fn at_most(most: u64) -> Bound {
+        let fixed_as = "a number of the test's";
+        Bound { most, fixed_as }
+    }
 
     /// The choices of a run in the core's own order, which may take
     /// `most_rounds` rounds.
     fn own_order(most_rounds: u64) -> Choices {
-        Choices::new(Plan::OWN_ORDER, Offered::HighestRank, most_rounds)
+        Choices::new(Plan::OWN_ORDER, Offered::HighestRank, at_most(most_rounds))
     }
 
     /// The choices of a run that follows the one that made `earlier`.
     fn following(earlier: &Choices) -> Choices {
-        Choices::new(Plan::Following(earlier.made()), Offered::HighestRank, 0)
+        let plan = Plan::Following(earlier.made());
+        Choices::new(plan, Offered::HighestRank, at_most(0))
     }
 
     /// The option each run of `extent` took at each choice, where a run
@@ -309,8 +353,8 @@ mod tests {
     /// then among 2.
     fn orders_of(extent: Extent) -> Vec<Vec<usize>> {
         let mut orders = Vec::new();
-        let Ok(()) = each_order::<Infallible>(extent, |plan| {
-            let choices = Choices::new(plan, Offered::HighestRank, 0);
+        let Ok(distinct) = each_order::<Infallible>(extent, |plan| {
+            let choices = Choices::new(plan, Offered::HighestRank, at_most(0));
             let first = choices.choose(Among::ReadyEntries, 3);
             choices.choose(Among::Sections, first + 1);
             choices.choose(Among::ReadyEntries, 2);
@@ -319,6 +363,8 @@ mod tests {
             orders.push(made.iter().map(|choice| choice.taken).collect());
             Ok(made)
         });
+        let told_apart: BTreeSet<_> = orders.iter().collect();
+        assert_eq!(told_apart.len() as u64, distinct, "{orders:?}");
         orders
     }
 
@@ -367,7 +413,7 @@ mod tests {
     #[test]
     fn a_schedule_told_to_offers_every_entry_whatever_its_rank() {
         let (low, high) = (Priority::default(), Priority::new(1));
-        let mut choices = Choices::new(Plan::OWN_ORDER, Offered::EveryEntry, 9);
+        let mut choices = Choices::new(Plan::OWN_ORDER, Offered::EveryEntry, at_most(9));
         choices.take(&[high, high]);
         assert!(!choices.met_two_ranks());
         choices.take(&[high, high, low]);
@@ -394,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "not at rest after 2 rounds")]
+    #[should_panic(expected = "not at rest after 2 rounds, the most it may take: a number of")]
     fn a_run_past_its_rounds_is_stopped() {
         let mut choices = own_order(2);
         for _ in 0..3 {

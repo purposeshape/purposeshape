@@ -1,54 +1,68 @@
 //! One run: a fresh core on the walk's schedule, asked and driven to rest
 //! as a host drives it, within bounds, so that a run that would never rest
-//! fails instead.
+//! fails instead. Whatever the core tells is held to what may be told
+//! there as it is heard, and at each rest to what the family states.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use reify_eval_core::{Budget, Builder, Core, Counters, Event, Request, Snapshot, Turn};
+use reify_eval_core::{Builder, Core, Counters, Snapshot, Turn};
 
-use super::choices::{Among, Choice, Choices, Plan};
+use super::allowance::Allowance;
+use super::choices::{Among, Bound, Choice, Choices, Plan};
 use super::family::{Family, Sections};
 use super::held_sections::HeldSections;
 use super::judge::Breach;
 use super::kinds::with_the_walks_kinds;
+use super::transcript::{Asked, Progress, Told, Transcript};
 use crate::toy;
 
 /// The most a run may take before it is stopped as one that never rests.
 #[derive(Debug, Clone, Copy)]
 pub struct Bounds {
     /// Times a turn comes for ready work.
-    rounds: u64,
+    pub rounds: Bound,
     /// Sections waited for.
-    waits: u64,
+    waits: Bound,
 }
 
 impl Bounds {
     /// For a run in the core's own order, which sets the bounds of the
     /// others: far above what a design of a few nodes takes.
     pub const OWN_ORDER: Bounds = Bounds {
-        rounds: 10_000,
-        waits: 1_000,
+        rounds: Self::far_above(10_000),
+        waits: Self::far_above(1_000),
     };
+
+    const fn far_above(most: u64) -> Bound {
+        let fixed_as = "a number far above what a design of a few nodes takes in the core's own \
+                        order";
+        Bound { most, fixed_as }
+    }
 
     /// For any order of a case that took `own` in the core's own order: ten
     /// times as much, and ten more. Another order can run a body again, or
     /// break a ring one rest later, but a few times each, not ten.
     pub fn for_a_case_that_took(own: &Ran) -> Self {
+        let bound = |own: u64| Bound {
+            most: 10 * own + 10,
+            fixed_as: "ten times what the case took in the core's own order, and ten more",
+        };
         Self {
-            rounds: 10 * own.rounds + 10,
-            waits: 10 * own.waits + 10,
+            rounds: bound(own.rounds),
+            waits: bound(own.waits),
         }
     }
 }
 
-/// What a run that came to its end took.
+/// What a run that came to its end took, and what it reached.
 pub struct Ran {
     pub made: Vec<Choice>,
     pub rounds: u64,
     pub waits: u64,
     /// Whether work of two priorities was ready at one time.
     pub met_two_ranks: bool,
+    pub told: Told,
 }
 
 impl Ran {
@@ -66,12 +80,6 @@ pub struct Broken {
     pub breach: Breach,
 }
 
-/// A request, and the places in `Family::asked` it demands.
-pub struct Asked {
-    pub request: Request,
-    pub places: Vec<usize>,
-}
-
 /// A core of one family as a run drives it. The held sections come before
 /// the core, so that they are let go first where the run fails: the core
 /// waits for its sections as it is dropped.
@@ -81,8 +89,11 @@ pub struct Drive<'a> {
     held: Option<HeldSections>,
     core: Core,
     snapshot: Snapshot,
+    transcript: Transcript<'a>,
+    /// The sections in flight, as the core last said.
+    running: usize,
     waits: u64,
-    most_waits: u64,
+    most_waits: Bound,
 }
 
 /// A core built by `builder` for `family`, with its held sections and its
@@ -112,7 +123,7 @@ fn on_the_earlier_store(family: &Family, builder: Builder) -> Builder {
 }
 
 impl<'a> Drive<'a> {
-    fn new(family: &'a Family, choices: Choices, most_waits: u64) -> Self {
+    fn new(family: &'a Family, choices: Choices, most_waits: Bound) -> Self {
         let builder = with_the_walks_kinds().schedule(choices.clone());
         let builder = on_the_earlier_store(family, builder);
         let (held, core, snapshot) = core_for(family, builder);
@@ -122,49 +133,96 @@ impl<'a> Drive<'a> {
             held,
             core,
             snapshot,
+            transcript: Transcript::new(family),
+            running: 0,
             waits: 0,
             most_waits,
         }
     }
 
-    /// Opens a request for the asked paths at `places`, in that order.
-    pub fn ask(&mut self, places: &[usize], budget: Budget) -> Asked {
+    /// Opens a request for the asked paths at `places`, which may spend
+    /// `allowance`.
+    pub fn ask(&mut self, places: &[usize], allowance: Allowance) -> Result<Asked, Breach> {
         let demand = self.family.demand(places);
-        let request = self.core.evaluate(&self.snapshot, demand, budget);
-        Asked {
-            request,
-            places: places.to_vec(),
-        }
+        let request = self
+            .core
+            .evaluate(&self.snapshot, demand, allowance.budget());
+        let on = (request, self.snapshot.id());
+        let opened_at = self.progress();
+        let asked = self
+            .transcript
+            .opened(on, places, allowance.ending(), opened_at);
+        self.hear()?;
+        Ok(asked)
+    }
+
+    /// Takes one turn, which comes to rest only where no section runs.
+    pub fn turn(&mut self) -> Result<(), Breach> {
+        let turn = self.core.turn();
+        self.came_to(turn)
     }
 
     /// Turns and waits until the core is idle, choosing each time which
-    /// section finishes.
-    pub fn rest(&mut self) {
-        let mut turn = self.core.turn();
-        while let Turn::SectionsRunning(running) = turn {
-            self.finish_one_of(running);
-            turn = self.core.wait();
-        }
+    /// section finishes; there each request has been told what the family
+    /// states.
+    pub fn rest(&mut self) -> Result<(), Breach> {
+        self.go_on_until(|_| false)?;
+        self.transcript.at_rest()
     }
 
-    /// Lets one of the `running` sections finish, so that the next wait
+    /// Turns and waits until the core has ended `asked`, or is idle.
+    pub fn go_on_until_ended(&mut self, asked: Asked) -> Result<(), Breach> {
+        self.go_on_until(|transcript| transcript.has_ended(asked))
+    }
+
+    fn go_on_until(&mut self, done: impl Fn(&Transcript) -> bool) -> Result<(), Breach> {
+        self.turn()?;
+        while self.running > 0 && !done(&self.transcript) {
+            self.finish_one();
+            let turn = self.core.wait();
+            self.came_to(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Holds that the core, which answered `turn`, has the sections in
+    /// flight that the bodies started, none where it is idle, and hears
+    /// what it told.
+    fn came_to(&mut self, turn: Turn) -> Result<(), Breach> {
+        self.running = match turn {
+            Turn::Idle => 0,
+            Turn::SectionsRunning(running) => running,
+        };
+        if let Some(held) = &self.held {
+            held.assert_in_step_with(&self.core, self.running);
+        }
+        self.hear()
+    }
+
+    /// Lets one of the running sections finish, so that the next wait
     /// delivers it and no other.
-    fn finish_one_of(&mut self, running: usize) {
+    fn finish_one(&mut self) {
         self.waits += 1;
-        assert!(
-            self.waits <= self.most_waits,
-            "the run is not at rest after {} waits, the most it may take",
-            self.most_waits
-        );
+        self.most_waits.hold(self.waits, "waits");
         let held = self.held.as_mut();
         let held = held.expect("a family whose nodes run sections says so");
-        let resources = held.in_flight(&self.core, running);
+        let resources = held.in_flight();
         let taken = self.choices.choose(Among::Sections, resources.len());
         held.let_one_through(resources[taken]);
     }
 
-    pub fn take_events(&mut self) -> Vec<Event> {
-        self.core.take_events()
+    fn hear(&mut self) -> Result<(), Breach> {
+        let now = self.progress();
+        let mut events = self.core.take_events().into_iter();
+        events.try_for_each(|event| self.transcript.hear(event, now))
+    }
+
+    fn progress(&self) -> Progress {
+        Progress {
+            rounds: self.choices.rounds(),
+            waits: self.waits,
+            in_flight: self.running,
+        }
     }
 
     pub fn counters(&self) -> &Counters {
@@ -186,18 +244,19 @@ pub fn run<T>(
         let mut drive = Drive::new(family, choices.clone(), bounds.waits);
         let given = host(&mut drive)?;
         choices.assert_followed_to_the_end();
-        Ok((drive.waits, given))
+        Ok((drive.waits, drive.transcript.told(), given))
     };
     let ended = catch_unwind(AssertUnwindSafe(hosted));
     let ended = ended.unwrap_or_else(|payload| Err(Breach::Stopped(panic_message(&*payload))));
     let made = choices.made();
     match ended {
-        Ok((waits, given)) => {
+        Ok((waits, told, given)) => {
             let ran = Ran {
                 made,
                 rounds: choices.rounds(),
                 waits,
                 met_two_ranks: choices.met_two_ranks(),
+                told,
             };
             Ok((ran, given))
         }

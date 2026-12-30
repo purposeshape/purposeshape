@@ -5,8 +5,8 @@ use reify_eval_core::{Input, InputKey};
 
 use super::super::family::{Earlier, Family};
 use super::solves::unknown_of;
-use super::{over, pair, r, scope_r};
-use crate::toy::{self, sibling};
+use super::{cycle, over, pair, r, scope_r};
+use crate::toy::{self, Got, sibling};
 
 /// `family`, walked on the store of a core that was asked for the members
 /// of R named `asked` where each input of `otherwise` was as it says.
@@ -45,7 +45,11 @@ pub fn a_stored_solve() -> Family {
     let family = Family::of(
         "a solve found in the store by a check of its record",
         scope_r(members, others),
-        vec![r("s"), r("u"), r("m")],
+        [
+            (r("s"), Got::solution(2)),
+            (r("u"), Got::Int(2)),
+            (r("m"), Got::Int(-2)),
+        ],
     );
     after(family, [toy::named("unread", 1_i64)], &["s"])
 }
@@ -60,15 +64,11 @@ pub fn a_ring_of_lookups() -> Family {
         ("c", over(&["a"])),
         ("l", toy::cell(&["one"])),
     ];
-    let ring = vec![r("a"), r("b"), r("c")];
-    let family = Family {
-        on_a_ring: ring.clone(),
-        ..Family::of(
-            "a ring of three cells that start as lookups",
-            scope_r(members, [toy::named("one", 1_i64)]),
-            ring,
-        )
-    };
+    let family = Family::of(
+        "a ring of three cells that start as lookups",
+        scope_r(members, [toy::named("one", 1_i64)]),
+        ["a", "b", "c"].map(|name| (r(name), cycle())),
+    );
     after(family, [], &["l"])
 }
 
@@ -91,7 +91,7 @@ pub fn a_mutual_reference_that_is_no_ring() -> Family {
     let family = Family::of(
         "two cells that read each other on either side of a flag",
         scope_r(members, others),
-        vec![r("a"), r("b")],
+        [(r("a"), Got::Int(2)), (r("b"), Got::Int(2))],
     );
     after(family, [toy::named("two", 3_i64)], &["a", "b"])
 }
@@ -121,13 +121,10 @@ pub fn a_checked_solve_beside_a_ring_in_its_check() -> Family {
         toy::named("five", 5_i64),
         toy::named("x.members", toy::members([])),
     ];
-    let family = Family {
-        on_a_ring: vec![r("s"), r("x")],
-        ..Family::of(
-            "a stored solve whose check waits on it and on a ring",
-            scope_r(members, others),
-            vec![r("s"), r("x")],
-        )
-    };
+    let family = Family::of(
+        "a stored solve whose check waits on it and on a ring",
+        scope_r(members, others),
+        [(r("s"), cycle()), (r("x"), cycle())],
+    );
     after(family, [toy::named("flag", false)], &["s"])
 }

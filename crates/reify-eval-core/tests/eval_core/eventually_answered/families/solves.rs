@@ -1,10 +1,10 @@
 //! The families with toy solves, whose trials read through a view.
 
-use reify_eval_core::{Declaration, Path};
+use reify_eval_core::Declaration;
 
 use super::super::family::Family;
-use super::{over, pair, r, scope_r};
-use crate::toy::{self, sibling};
+use super::{blocked_at, cycle, over, pair, r, scope_r};
+use crate::toy::{self, Got, sibling};
 
 /// The unknown the solve `solve` of R owns.
 pub fn unknown_of(solve: &str) -> Declaration {
@@ -24,7 +24,11 @@ pub fn a_solve_and_its_readers() -> Family {
     Family::of(
         "a solve, its unknown and its constraint",
         scope_r(members, [toy::named("problem", toy::ints([1, 2], 1))]),
-        vec![r("s"), r("u"), r("c")],
+        [
+            (r("s"), Got::solution(2)),
+            (r("u"), Got::Int(2)),
+            (r("c"), Got::Int(0)),
+        ],
     )
 }
 
@@ -37,14 +41,15 @@ pub fn a_solve_its_constraint_reads() -> Family {
         ("u", unknown_of("s")),
         ("c", over(&["s"])),
     ];
-    Family {
-        on_a_ring: vec![r("s")],
-        ..Family::of(
-            "a solve its own constraint reads",
-            scope_r(members, [toy::named("problem", toy::ints([1], 1))]),
-            vec![r("s"), r("c"), r("u")],
-        )
-    }
+    Family::of(
+        "a solve its own constraint reads",
+        scope_r(members, [toy::named("problem", toy::ints([1], 1))]),
+        [
+            (r("s"), cycle()),
+            (r("c"), blocked_at("0")),
+            (r("u"), blocked_at("solve")),
+        ],
+    )
 }
 
 /// The solve inner owns v, tried at 1 and then at 2 under v - 2, and the
@@ -67,7 +72,7 @@ pub fn an_inner_solve_beside_an_outer_one() -> Family {
     Family::of(
         "an inner solve read under an outer solve's trials",
         scope_r(members, problems),
-        vec![r("v"), r("w")],
+        [(r("v"), Got::Int(2)), (r("w"), Got::Int(-1))],
     )
 }
 
@@ -102,7 +107,7 @@ pub fn a_solve_whose_trials_read_one_alike() -> Family {
     Family::of(
         "a solve whose trials read a solve alike",
         scope_r(two_solves_alike(), [problem]),
-        vec![r("u1"), r("u2")],
+        [(r("u1"), Got::Int(1)), (r("u2"), Got::Int(1))],
     )
 }
 
@@ -114,15 +119,10 @@ pub fn a_solve_whose_trials_read_one_alike() -> Family {
 pub fn a_reader_of_a_solve_that_joins_a_ring() -> Family {
     let ring = [("a", pair("a", "e")), ("e", over(&["u2", "a"]))];
     let members = two_solves_alike().into_iter().chain(ring);
-    let on_a_ring: Vec<Path> = vec![r("a"), r("e")];
-    let asked = [on_a_ring.clone(), vec![r("u1")]].concat();
     let problem = toy::named("problem", toy::ints([1], 1));
-    Family {
-        on_a_ring,
-        ..Family::of(
-            "a reader of a solve that then joins a ring",
-            scope_r(members, [problem]),
-            asked,
-        )
-    }
+    Family::of(
+        "a reader of a solve that then joins a ring",
+        scope_r(members, [problem]),
+        [(r("a"), cycle()), (r("e"), cycle()), (r("u1"), Got::Int(1))],
+    )
 }

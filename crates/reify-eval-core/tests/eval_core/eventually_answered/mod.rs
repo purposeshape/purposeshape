@@ -11,18 +11,28 @@
 //! order the sections on two resources can be delivered in, or as many of
 //! them as the walk's extent says.
 //!
+//! That is every order there is, one that passes over a ready entry for as
+//! long as it can among them, where the promise is of every fair one. So a
+//! run that fails only where a ready entry is starved breaks this stronger
+//! statement and not the promise: read it before you call it a fault.
+//!
 //! Layout: choices.rs holds one run's choices, the schedule that makes
 //! them and the walk of every order; held_sections.rs holds the two
 //! resources whose sections the test lets finish one at a time, and the
 //! kinds that run one; kinds.rs holds the kinds of the walks; family.rs
 //! says what a family of cases is, and families.rs and families/ hold
-//! each; drive.rs drives one core to rest, within bounds, on an empty store
-//! or on the one an earlier core left; judge.rs holds what a run is
-//! held to; walk.rs walks the orders of every way to ask a family's paths;
-//! ended.rs walks a request ended at every round beside one that is not;
-//! reached.rs counts what a walk reached; gate_walk.rs says what a walk of
-//! each family must reach, and gate.rs holds the tests.
+//! each, with what is due at each path it is asked for; allowance.rs says
+//! what a request may spend; drive.rs drives one core to rest, within
+//! bounds, on an empty store or on the one an earlier core left;
+//! transcript.rs holds what each request of a run is told to what may be
+//! told it, in order; judge.rs says how a run breaks that, and holds each
+//! family to a fresh core; walk.rs walks the orders of every way to ask a
+//! family's paths; ended.rs walks a request that its budget ends, alone and
+//! beside one that is not ended; reached.rs counts what a walk reached;
+//! gate_walk.rs says what a walk of each family must reach, and gate.rs
+//! holds the tests.
 
+mod allowance;
 mod choices;
 mod drive;
 mod ended;
@@ -34,4 +44,5 @@ mod held_sections;
 mod judge;
 mod kinds;
 mod reached;
+mod transcript;
 mod walk;

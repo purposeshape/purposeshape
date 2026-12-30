@@ -7,16 +7,14 @@ use reify_eval_core::{Demand, Input, InputKey, Path, Priority, StepKey};
 
 use super::choices::Offered;
 use crate::every_order;
+use crate::toy::Got;
 
 pub struct Family {
     pub name: &'static str,
     pub inputs: Vec<(InputKey, Input)>,
-    pub asked: Vec<Path>,
-    /// Those of `asked` that answer "cycle": each on a ring of waits, or
-    /// below a node on one.
-    pub on_a_ring: Vec<Path>,
-    /// Those of `asked` that a failure outside the inputs leaves pending.
-    pub pending: Vec<Path>,
+    /// The paths asked, each with what the design gives there: what every
+    /// request for it must be told last.
+    pub asked: Vec<(Path, Got)>,
     /// Those of `asked` demanded at a higher priority than the others.
     pub urgent: Vec<Path>,
     pub sections: Sections,
@@ -45,15 +43,16 @@ pub enum Sections {
 
 impl Family {
     /// The paths `asked` of a design of `inputs`, each at the lowest
-    /// priority on an empty store, where none is on a ring or pending and
-    /// no node runs a section.
-    pub fn of(name: &'static str, inputs: Vec<(InputKey, Input)>, asked: Vec<Path>) -> Self {
+    /// priority on an empty store, where no node runs a section.
+    pub fn of(
+        name: &'static str,
+        inputs: Vec<(InputKey, Input)>,
+        asked: impl IntoIterator<Item = (Path, Got)>,
+    ) -> Self {
         Self {
             name,
             inputs,
-            asked,
-            on_a_ring: Vec::new(),
-            pending: Vec::new(),
+            asked: asked.into_iter().collect(),
             urgent: Vec::new(),
             sections: Sections::None,
             earlier: None,
@@ -61,9 +60,29 @@ impl Family {
         }
     }
 
+    /// The asked path at `at`.
+    pub fn path(&self, at: usize) -> &Path {
+        &self.asked[at].0
+    }
+
+    /// What a request for the asked path at `at` must be told last.
+    pub fn due(&self, at: usize) -> &Got {
+        &self.asked[at].1
+    }
+
+    /// Whether what some asked path is due is as `is` says.
+    pub fn some_due(&self, is: impl Fn(&Got) -> bool) -> bool {
+        self.asked.iter().any(|(_, due)| is(due))
+    }
+
+    /// The place of every asked path.
+    pub fn places(&self) -> Vec<usize> {
+        (0..self.asked.len()).collect()
+    }
+
     /// A demand for the asked paths at `places`, each at its priority.
     pub fn demand(&self, places: &[usize]) -> Demand {
-        let asked = places.iter().map(|at| &self.asked[*at]);
+        let asked = places.iter().map(|at| self.path(*at));
         let (urgent, others) = asked
             .cloned()
             .partition::<Vec<_>, _>(|path| self.urgent.contains(path));
@@ -72,16 +91,13 @@ impl Family {
 
     /// The asked paths at `places`, by name.
     pub fn shown(&self, places: &[usize]) -> String {
-        let named: Vec<_> = places.iter().map(|at| shown(&self.asked[*at])).collect();
+        let named: Vec<_> = places.iter().map(|at| shown(self.path(*at))).collect();
         named.join(", ")
     }
 
     /// The family, asked for those of its paths at `places` alone.
     pub fn asking(mut self, places: &[usize]) -> Self {
         self.asked = places.iter().map(|at| self.asked[*at].clone()).collect();
-        for some in [&mut self.on_a_ring, &mut self.pending, &mut self.urgent] {
-            some.retain(|path| self.asked.contains(path));
-        }
         self
     }
 
@@ -92,13 +108,19 @@ impl Family {
     }
 
     /// Every way to ask for every path of the family. One request asks for
-    /// its paths in no order: a demand sorts them.
+    /// its paths in no order: a demand sorts them. Without sections a turn
+    /// comes to rest, so to open a request at the next turn is to open it
+    /// at rest.
     pub fn cases(&self) -> Vec<Case> {
         let together = Case {
             entry: Entry::Together,
-            order: (0..self.asked.len()).collect(),
+            order: self.places(),
         };
-        let one_by_one = [Entry::Apart, Entry::InTurn].into_iter().flat_map(|entry| {
+        let mut entries = vec![Entry::Apart, Entry::InTurn];
+        if self.sections != Sections::None {
+            entries.push(Entry::AtTheNextTurn);
+        }
+        let one_by_one = entries.into_iter().flat_map(|entry| {
             let orders = every_order::orders(self.asked.len()).into_iter();
             orders.map(move |order| Case { entry, order })
         });
@@ -116,6 +138,9 @@ pub enum Entry {
     /// One request for each, run to rest before the next is opened, and
     /// left live.
     InTurn,
+    /// One request for each, one turn taken between one and the next, so
+    /// that a later one comes while a section is in flight.
+    AtTheNextTurn,
 }
 
 impl fmt::Display for Entry {
@@ -124,6 +149,7 @@ impl fmt::Display for Entry {
             Entry::Together => "in one request",
             Entry::Apart => "each in a request of its own, all opened before any turn",
             Entry::InTurn => "each in a request of its own, run to rest before the next is opened",
+            Entry::AtTheNextTurn => "each in a request of its own, opened one turn after another",
         })
     }
 }
@@ -133,6 +159,17 @@ impl fmt::Display for Entry {
 pub struct Case {
     pub entry: Entry,
     pub order: Vec<usize>,
+}
+
+impl Case {
+    /// The places each request asks for, in the order they are opened.
+    pub fn requests(&self) -> impl Iterator<Item = &[usize]> {
+        let each = match self.entry {
+            Entry::Together => self.order.len(),
+            Entry::Apart | Entry::InTurn | Entry::AtTheNextTurn => 1,
+        };
+        self.order.chunks(each)
+    }
 }
 
 /// `path` as its root and steps, each by its name, joined by "/".

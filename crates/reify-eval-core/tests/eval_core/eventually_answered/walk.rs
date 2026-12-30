@@ -3,12 +3,11 @@
 
 use std::fmt;
 
-use reify_eval_core::Budget;
-
+use super::allowance::Allowance;
 use super::choices::{Choice, Extent, Plan, departures, each_order};
-use super::drive::{Asked, Bounds, Broken, Drive, Ran, run};
+use super::drive::{Bounds, Broken, Drive, run};
 use super::family::{Case, Entry, Family};
-use super::judge::{Breach, Judge, Told};
+use super::judge::{Breach, hold_asked_alone};
 use super::reached::Reached;
 
 /// A run that broke what it is held to, told so that it can be run again.
@@ -44,72 +43,65 @@ fn shown_choices(made: &[Choice]) -> String {
 /// The most departures a failure is looked for with, once one is found.
 const FEWEST_LOOKED_FOR: usize = 2;
 
-/// Runs `run` under each order of `extent`. Where one fails, gives the
-/// failure with the fewest departures from the first option, up to
-/// `FEWEST_LOOKED_FOR`, or the one found.
+/// Runs `run` under each order of `extent`; how many distinct orders it
+/// ran. Where one fails, gives the failure with the fewest departures from
+/// the first option, up to `FEWEST_LOOKED_FOR`, or the one found.
 pub fn walk_orders(
     extent: Extent,
     mut run: impl FnMut(Plan) -> Result<Vec<Choice>, Broken>,
-) -> Result<(), Broken> {
-    let Err(found) = each_order(extent, &mut run) else {
-        return Ok(());
-    };
-    let fewer = departures(&found.made).min(FEWEST_LOOKED_FOR + 1);
-    let mut least = (0..fewer).map(|most| each_order(Extent::DepartingAtMost(most), &mut run));
-    Err(least.find_map(Result::err).unwrap_or(found))
+) -> Result<u64, Broken> {
+    each_order(extent, &mut run).map_err(|found| {
+        let fewer = departures(&found.made).min(FEWEST_LOOKED_FOR + 1);
+        let mut least = (0..fewer).map(|most| each_order(Extent::DepartingAtMost(most), &mut run));
+        least.find_map(Result::err).unwrap_or(found)
+    })
 }
 
-/// Asks for the paths of `case` and comes to rest, as its entry says, each
-/// request held at each rest to what it must be told; what they were told
-/// of.
-fn host(drive: &mut Drive, case: &Case, judge: &Judge) -> Result<Told, Breach> {
-    let mut asked: Vec<Asked> = Vec::new();
-    let mut events = Vec::new();
-    let mut told = Told::default();
-    let requests: Vec<&[usize]> = match case.entry {
-        Entry::Together => vec![&case.order],
-        Entry::Apart | Entry::InTurn => case.order.chunks(1).collect(),
-    };
-    let last = requests.len() - 1;
-    for (nth, places) in requests.into_iter().enumerate() {
-        asked.push(drive.ask(places, Budget::unlimited()));
-        if case.entry == Entry::InTurn || nth == last {
-            drive.rest();
-            events.extend(drive.take_events());
-            for asked in &asked {
-                told |= judge.told_everything(&events, asked)?;
-            }
+/// Asks for the paths of `case` as its entry says and comes to rest; then
+/// asks for every one of them once more.
+fn host(drive: &mut Drive, case: &Case) -> Result<(), Breach> {
+    for places in case.requests() {
+        drive.ask(places, Allowance::Unlimited)?;
+        match case.entry {
+            Entry::Together | Entry::Apart => {}
+            Entry::InTurn => drive.rest()?,
+            Entry::AtTheNextTurn => drive.turn()?,
         }
     }
-    Ok(told)
+    drive.rest()?;
+    drive.ask(&case.order, Allowance::Unlimited)?;
+    drive.rest()
 }
 
 /// Walks `case` under each order of `extent`, counting in `reached`.
 fn walk_case(
     family: &Family,
     case: &Case,
-    judge: &Judge,
     extent: Extent,
     reached: &mut Reached,
 ) -> Result<(), Broken> {
-    let run_by = |plan, bounds| run(family, plan, bounds, |drive| host(drive, case, judge));
-    let (own, _) = run_by(Plan::OWN_ORDER, Bounds::OWN_ORDER)?;
+    let run_by = |plan, bounds| run(family, plan, bounds, |drive| host(drive, case));
+    let (own, ()) = run_by(Plan::OWN_ORDER, Bounds::OWN_ORDER)?;
     let bounds = Bounds::for_a_case_that_took(&own);
-    walk_orders(extent, |plan| {
-        let (ran, told) = run_by(plan, bounds)?;
-        reached.ran(&ran, told);
-        let Ran { made, .. } = ran;
-        Ok(made)
-    })
+    let distinct = walk_orders(extent, |plan| {
+        let (ran, ()) = run_by(plan, bounds)?;
+        reached.ran(&ran);
+        Ok(ran.made)
+    })?;
+    reached.walked(distinct);
+    Ok(())
 }
 
-/// The judge of `family`, or the run of a request for one path that broke.
-pub fn judge_of(family: &Family) -> Result<Judge<'_>, Box<Failed>> {
-    Judge::of(family).map_err(|(at, broken)| {
-        Box::new(Failed {
-            family: family.name,
-            asked: format!("{} alone, in the core's own order", family.shown(&[at])),
-            broken,
+/// Holds each asked path of `family` to what the family states there,
+/// asked for alone.
+pub fn hold_each_asked_alone(family: &Family) -> Result<(), Box<Failed>> {
+    family.places().into_iter().try_for_each(|at| {
+        hold_asked_alone(family, at).map_err(|broken| {
+            Box::new(Failed {
+                family: family.name,
+                asked: format!("{} alone, in the core's own order", family.shown(&[at])),
+                broken,
+            })
         })
     })
 }
@@ -117,13 +109,14 @@ pub fn judge_of(family: &Family) -> Result<Judge<'_>, Box<Failed>> {
 /// Walks every case of `family` under each order of `extent`; what the
 /// walk reached, or the first failure.
 pub fn walk(family: &Family, extent: Extent) -> Result<Reached, Box<Failed>> {
-    let judge = judge_of(family)?;
+    hold_each_asked_alone(family)?;
     let mut reached = Reached::default();
     for case in family.cases() {
-        walk_case(family, &case, &judge, extent, &mut reached).map_err(|broken| {
+        walk_case(family, &case, extent, &mut reached).map_err(|broken| {
+            let asked = family.shown(&case.order);
             Box::new(Failed {
                 family: family.name,
-                asked: format!("{}, {}", family.shown(&case.order), case.entry),
+                asked: format!("{asked}, {}; at rest, each once more", case.entry),
                 broken,
             })
         })?;
