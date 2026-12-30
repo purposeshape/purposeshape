@@ -1361,7 +1361,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     #   RC_LANE_LOCK_REFUSED (EX_TEMPFAIL) by DEFAULT -- unchanged from before #5568.
     #   RC_LANE_LOCK_CONTENDED (EX_NOPERM) under --distinct-lock-refusal-rc.
     # (Values: `seed-warm-lane.sh --exit-codes`.)
-    # (Tests: Block Q Q11a/Q11b, Q12a/Q12b.)
+    # (Tests: test_seed_warm_lane_lock.sh Q11a/Q11b, Q12a/Q12b.)
     LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_REFUSED"
     if [ -n "$DISTINCT_LOCK_REFUSAL_RC" ]; then
         LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_CONTENDED"
@@ -1372,7 +1372,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     # paths; contrast --assume-lane-lock-held + --lane-lock, which IS a usage
     # error because those two contradict each other.) The `LANE_LOCK_CONTENDED:`
     # stderr prefix both arms emit (lane_lock_acquire prints it) is
-    # INDEPENDENT of this flag -- always on. (Tests: Block Q Q13.)
+    # INDEPENDENT of this flag -- always on. (Tests: test_seed_warm_lane_lock.sh Q13.)
     # ═════════════════════════════════════════════════════════════════════════
 
     LANE_LOCK_WAIT="${REIFY_WARM_LANE_LANE_LOCK_WAIT:-0}"
@@ -1634,7 +1634,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
     #   1. CLI --base-commit (highest trust: caller is explicit)
     #   2. <base_target_dir>.basecommit (authoritative, refresh-written, gen-bound,
     #      TOCTOU-free; see refresh-warm-base.sh Step 4b)
-    # An empty result means no base is known → no delta-touch (Block D unchanged).
+    # An empty result means no base is known → no delta-touch (test_seed_warm_lane_mtime.sh Block D).
     EFFECTIVE_BASE_COMMIT=""
     # Tier-2 attribution, threaded into the no-base warn/err messages below so
     # an operator is told "present but empty" rather than a false "absent" when
