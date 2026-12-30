@@ -1,6 +1,7 @@
 //! The elastic-static linear solve through the engine: which tier a `.ri`
-//! solve takes and says it took, the engine's own policy, the coded Errors of
-//! a solve that stops, and the replay of its Info from the persistent cache.
+//! solve takes and says it took, its Warning about a cap the direct tier never
+//! read, the engine's own policy, the coded Errors of a solve that stops, and
+//! the replay of its Info from the persistent cache.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
@@ -94,6 +95,21 @@ fn numbers(text: &str) -> Vec<u64> {
         .collect()
 }
 
+/// The whole number before `unit` in a strategy Info.
+fn figure_before(info: &str, unit: &str) -> u64 {
+    info.split_once(unit)
+        .and_then(|(before, _)| numbers(before).pop())
+        .unwrap_or_else(|| panic!("no `<n>{unit}` in `{info}`"))
+}
+
+/// How many diagnostics say a param had no effect.
+fn not_applicable_count(diagnostics: &[Diagnostic]) -> usize {
+    diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::ParamNotApplicable))
+        .count()
+}
+
 #[test]
 fn a_dims_solve_reports_exactly_one_strategy() {
     let (diagnostics, result) = eval(&mut engine(), &cantilever("ElasticOptions()"));
@@ -104,6 +120,44 @@ fn a_dims_solve_reports_exactly_one_strategy() {
     for needle in ["direct", "2562 DOFs", "2 GiB"] {
         assert!(infos[0].contains(needle), "{needle}: {}", infos[0]);
     }
+}
+
+/// An adaptive call solves several meshes, and its cap Warning speaks for the
+/// one it reports: once when that solve was direct, never when it iterated.
+#[test]
+fn an_adaptive_call_judges_its_cap_warning_on_the_solve_it_reports() {
+    let source = cantilever(
+        "ElasticOptions(adaptive: true, target_accuracy: 0.000001, \
+         max_refinement_iterations: 1, max_iter: 5000)",
+    );
+
+    let (diagnostics, _) = eval(&mut engine(), &source);
+    assert_no_error(&diagnostics);
+    let infos = strategy_infos(&diagnostics);
+    let [seed, _, refined] = infos.as_slice() else {
+        panic!("expected 3 solved meshes, got {infos:?}");
+    };
+    assert!(refined.contains("linear solve: direct"), "{refined}");
+    assert!(
+        figure_before(refined, " DOFs") > figure_before(seed, " DOFs"),
+        "premise: the reported mesh is refined: {infos:?}"
+    );
+    assert_eq!(not_applicable_count(&diagnostics), 1, "{diagnostics:#?}");
+
+    let seed_only = (figure_before(seed, " bytes") + figure_before(refined, " bytes")) / 2;
+    let mut engine = engine().with_solve_policy(SolvePolicy {
+        auto_direct_budget: seed_only,
+        ..SolvePolicy::default()
+    });
+    let (diagnostics, _) = eval(&mut engine, &source);
+    assert_no_error(&diagnostics);
+    let infos = strategy_infos(&diagnostics);
+    let [seed, _, refined] = infos.as_slice() else {
+        panic!("expected 3 solved meshes, got {infos:?}");
+    };
+    assert!(seed.contains("linear solve: direct"), "{seed}");
+    assert!(refined.contains("-pcg"), "{refined}");
+    assert_eq!(not_applicable_count(&diagnostics), 0, "{diagnostics:#?}");
 }
 
 #[test]
