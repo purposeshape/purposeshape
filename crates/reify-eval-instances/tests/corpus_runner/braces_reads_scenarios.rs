@@ -598,3 +598,46 @@ fn a_line_on_an_instance_as_a_value_reads_its_parameters_alone() {
         ],
     );
 }
+
+/// A read in a sub's braces that comes back to that sub through its writer is
+/// a read of its own: `self.other.w` in the braces of `other` is its `w`. So
+/// it bears on the sub's unknown as the bare name does, and is not given to the
+/// sub's solve before its first trial, where it would wait for its own answer.
+/// The read names the sub or the keyed entry, or takes it as a value; or it
+/// takes in the entry among all of its collection's, as a forall block's and a
+/// count do.
+#[test]
+fn a_braces_read_that_comes_back_to_the_sub_bears_on_its_own_unknown() {
+    let sub = |line: &str| {
+        (
+            format!("structure def Top {{ sub other : LeafA {{ {line} }} }}"),
+            "Top.other.w",
+        )
+    };
+    let entry = |line: &str| {
+        (
+            format!(
+                "structure def Top {{ sub xs : Keyed<LeafA> {{ \"a\" => {{ {line} }}  \"b\" => {{ w = \
+                 7mm }} }} }}"
+            ),
+            "Top.xs[\"a\"].w",
+        )
+    };
+    for ((written, at), w) in [
+        (sub("constraint w >= 7mm  minimize self.other.w"), 7.0),
+        (sub("constraint self.other.w >= 7mm  minimize w"), 7.0),
+        (sub("constraint w_of(self.other) >= 7mm  minimize w"), 7.0),
+        (entry("constraint w >= 7mm  minimize self.xs[\"a\"].w"), 7.0),
+        (entry("constraint self.xs[\"a\"].w >= 7mm  minimize w"), 7.0),
+        (
+            entry("forall e in self.xs: constraint w <= e.w  maximize w"),
+            7.0,
+        ),
+        (
+            entry("constraint w <= self.xs.count * 4mm  maximize w"),
+            8.0,
+        ),
+    ] {
+        assert_answers(&written, &[(at, TRIED)], &[(at, millimetres(w))]);
+    }
+}

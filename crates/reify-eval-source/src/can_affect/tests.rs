@@ -465,6 +465,28 @@ fn a_braces_read_of_an_instance_as_a_value_is_affected_by_its_parameters() {
     }
 }
 
+/// A read of the writer that comes back to the instance the braces are written
+/// for is a read of that instance: by its name, by its entry's key, as a value,
+/// or among the entries of its collection. It is no read of the writer (#13156).
+#[test]
+fn a_braces_read_that_comes_back_to_its_own_instance_is_of_that_instance() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   param v : Length = 1mm }\n\
+         fn t_of(leaf : Leaf) -> Length { leaf.t }\n\
+         structure def Top { sub f : Leaf { constraint self.f.t <= 20mm   \
+         constraint t_of(self.f) <= 20mm   minimize self.f.v } }\n",
+    );
+    let f = braces_affects(&output, "Top", "f");
+    assert_eq!(writer_reads(f), Vec::<&WriterRead>::new());
+    assert_eq!(reach(f, &member("t")).constraints, [0, 1]);
+    assert_eq!(reach(f, &member("v")).constraints, [1]);
+    let [objective] = f.objectives.as_slice() else {
+        panic!("`f`'s braces write one objective: {f:#?}");
+    };
+    assert_eq!(objective.terms[0].sources, sources(&["v"]));
+    assert_eq!(objective.reads_directly, sources(&["v"]));
+}
+
 /// The value of an instance also carries what it is handed by path, as the
 /// parameter at the end of the path answers it. So what is handed can affect
 /// the value, and so can what decides whether a sub on the path is there, here
