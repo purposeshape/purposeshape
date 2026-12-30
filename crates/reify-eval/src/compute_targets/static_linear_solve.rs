@@ -5,6 +5,457 @@
 //! Contract: PRD `docs/prds/v0_6/elastic-static-solver-performance.md` §5
 //! C1–C9 and C13.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+use reify_core::{Diagnostic, DiagnosticCode};
+use reify_ir::OpaqueState;
+use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
+use reify_solver_elastic::diagnostics::CgCapExhausted;
+use reify_solver_elastic::linear_solve::{
+    LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveFailure, SolveLimits,
+    SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy, StrategyReason,
+    SystemInvalid, choose_strategy,
+};
+use reify_solver_elastic::{
+    AssemblyElement, CgSolverOptions, CgWarmState, DirichletBc, apply_dirichlet_row_elimination,
+    assemble_stiffness,
+};
+
+use super::stdlib_inputs::{
+    ElasticOptions, ExecutionParams, declared_cg_solver_options, declared_linear_solver,
+};
+use crate::CancellationHandle;
+use crate::solver_progress::SolverProgressSink;
+
+/// What the caller asks of a solve: the tier, its limits, and the execution
+/// knobs, from `ElasticOptions`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LinearSolveOptions {
+    pub(crate) choice: LinearSolverChoice,
+    pub(crate) limits: CgSolverOptions,
+    pub(crate) deterministic: bool,
+    /// Assembly threads; `None` is the host CPU count. Never changes a bit of
+    /// the result.
+    pub(crate) threads: Option<usize>,
+}
+
+impl LinearSolveOptions {
+    pub(crate) fn from_elastic_options(options: &ElasticOptions) -> Self {
+        Self::new(options.linear_solver, options.cg, options.execution)
+    }
+
+    /// What a solve runs under when its overload declares no options: the
+    /// tier and limits of the stdlib's own `ElasticOptions()`, and no
+    /// execution request.
+    pub(crate) fn declared() -> Self {
+        Self::new(
+            declared_linear_solver(),
+            declared_cg_solver_options(),
+            ExecutionParams::NO_REQUEST,
+        )
+    }
+
+    fn new(
+        choice: LinearSolverChoice,
+        limits: CgSolverOptions,
+        ExecutionParams {
+            deterministic,
+            threads,
+        }: ExecutionParams,
+    ) -> Self {
+        Self {
+            choice,
+            limits,
+            deterministic,
+            threads,
+        }
+    }
+}
+
+/// Where a solve reports its progress, what may cancel it, and the engine's
+/// tier budgets.
+pub(crate) struct SolveEdge {
+    sink: Option<Arc<dyn SolverProgressSink>>,
+    cancel: Option<CancellationHandle>,
+    policy: SolvePolicy,
+}
+
+impl SolveEdge {
+    pub(crate) fn new(
+        sink: Option<Arc<dyn SolverProgressSink>>,
+        cancel: Option<CancellationHandle>,
+        policy: SolvePolicy,
+    ) -> Self {
+        Self {
+            sink,
+            cancel,
+            policy,
+        }
+    }
+
+    /// No sink, no cancel, the default budgets.
+    pub(crate) fn detached() -> Self {
+        Self::new(None, None, SolvePolicy::default())
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+    }
+
+    /// Breaks once the cancel handle is set.
+    fn poll(&self) -> ControlFlow<()> {
+        if self.is_cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+}
+
+/// The mesh of a solve: its node coordinates and its element stiffnesses.
+#[derive(Clone, Copy)]
+pub(crate) struct StaticMesh<'a> {
+    pub(crate) coords: &'a [[f64; 3]],
+    pub(crate) elements: &'a [AssemblyElement<'a>],
+}
+
+/// A converged solve.
+pub(crate) struct StaticSolution {
+    /// Displacements, three per node.
+    pub(crate) u: Arc<Vec<f64>>,
+    pub(crate) report: SolveReport,
+    /// Whether PCG started from the prior warm state.
+    pub(crate) warm_started: bool,
+    pub(crate) donation: WarmDonation,
+}
+
+/// The warm state a solve hands back to the cache, and its eviction weight.
+pub(crate) struct WarmDonation {
+    pub(crate) state: OpaqueState,
+    /// The reciprocal of the state's size: a bigger state is pricier to keep.
+    pub(crate) cost_per_byte: Option<f64>,
+}
+
+impl WarmDonation {
+    fn of_displacement(u: Arc<Vec<f64>>) -> Self {
+        let state = CgWarmState::from_arc(u);
+        let size_bytes = state.estimated_size_bytes();
+        Self {
+            state: state.into_opaque_state(),
+            cost_per_byte: (size_bytes > 0).then(|| 1.0 / size_bytes as f64),
+        }
+    }
+}
+
+/// How a solve ended without a solution.
+#[derive(Debug, Clone)]
+pub(crate) enum StaticSolveStop {
+    Cancelled,
+    /// A coded Error.
+    Failed(Diagnostic),
+}
+
+/// Solves `K·u = f` on `mesh` with every DOF of `clamped_nodes` held at zero,
+/// `K` assembled from the element stiffnesses and `f` the load before
+/// elimination.
+///
+/// A part no clamped node holds fails before any assembly.
+///
+/// # Panics
+/// If `K` breaks the assembly's own contract (not square, not canonical, or
+/// a non-finite entry), which no decoded input can cause.
+pub(crate) fn solve_static(
+    mesh: StaticMesh<'_>,
+    mut f: Vec<f64>,
+    clamped_nodes: &[usize],
+    options: LinearSolveOptions,
+    _prior: Option<&OpaqueState>,
+    edge: &SolveEdge,
+) -> Result<StaticSolution, StaticSolveStop> {
+    let connectivity: Vec<&[usize]> = mesh.elements.iter().map(|e| e.connectivity).collect();
+    if let Some(part) =
+        unanchored_components(mesh.coords.len(), &connectivity, clamped_nodes).first()
+    {
+        return Err(StaticSolveStop::Failed(unanchored_error(part, mesh.coords)));
+    }
+
+    let ControlFlow::Continue(mut k) = assemble_stiffness(
+        mesh.coords.len(),
+        mesh.elements,
+        assembly_threads(options.threads),
+        &mut || edge.poll(),
+    ) else {
+        return Err(StaticSolveStop::Cancelled);
+    };
+    let clamps: Vec<DirichletBc> = clamped_nodes
+        .iter()
+        .flat_map(|node| (0..3).map(move |axis| 3 * node + axis))
+        .map(|dof| DirichletBc { dof, value: 0.0 })
+        .collect();
+    apply_dirichlet_row_elimination(&mut k, &mut f, &clamps);
+
+    let system = SpdSystem::new(k)
+        .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
+    let mut on_event = |_: &_| edge.poll();
+    let mut solver = SpdSolver::prepare(
+        Arc::new(system),
+        options.choice,
+        &edge.policy,
+        &mut SolveControl::new(&mut on_event),
+    )
+    .map_err(|stop| {
+        solve_stop(
+            stop,
+            opening_strategy(options.choice, &edge.policy),
+            mesh.coords,
+        )
+    })?;
+    let strategy = solver.decision().strategy;
+    let limits = SolveLimits {
+        tolerance: options.limits.tolerance,
+        max_iter: options.limits.max_iter,
+    };
+    let solution = solver
+        .solve(&f, limits, None, &mut SolveControl::new(&mut on_event))
+        .map_err(|stop| solve_stop(stop, strategy, mesh.coords))?;
+    Ok(StaticSolution {
+        donation: WarmDonation::of_displacement(Arc::clone(&solution.u)),
+        u: solution.u,
+        report: solution.report,
+        warm_started: false,
+    })
+}
+
+fn assembly_threads(requested: Option<usize>) -> NonZeroUsize {
+    match requested {
+        Some(threads) => {
+            NonZeroUsize::new(threads).expect("ElasticOptions.threads decodes as a positive count")
+        }
+        None => std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+    }
+}
+
+// ── The report as an Info ────────────────────────────────────────────────────
+
+/// The one spelling of each strategy, on the progress wire and in every
+/// diagnostic.
+fn strategy_name(strategy: Strategy) -> &'static str {
+    match strategy {
+        Strategy::Direct => "direct",
+        Strategy::Pcg(PreconditionerKind::Jacobi) => "jacobi-pcg",
+        Strategy::Pcg(PreconditionerKind::SmoothedAggregation) => "amg-pcg",
+    }
+}
+
+/// The strategy at work before the tier is decided: the direct tier, whose
+/// symbolic analysis Auto and Direct run first, or the iterative tier.
+fn opening_strategy(choice: LinearSolverChoice, policy: &SolvePolicy) -> Strategy {
+    match choice {
+        LinearSolverChoice::Auto | LinearSolverChoice::Direct => Strategy::Direct,
+        LinearSolverChoice::Iterative => {
+            choose_strategy(choice, None, policy)
+                .expect("an Iterative request needs no estimate and always has a tier")
+                .strategy
+        }
+    }
+}
+
+/// The Info naming what solved a mesh and why. Its text depends only on the
+/// report.
+pub(crate) fn strategy_info(report: &SolveReport) -> Diagnostic {
+    let reason = match report.decision.reason {
+        StrategyReason::AutoWithinBudget {
+            predicted_bytes,
+            budget,
+        } => format!(
+            "auto: the predicted factor of {} fits the budget of {}",
+            byte_count(predicted_bytes),
+            byte_count(budget)
+        ),
+        StrategyReason::AutoOverBudget {
+            predicted_bytes,
+            budget,
+        } => format!(
+            "auto: the predicted factor of {} exceeds the budget of {}",
+            byte_count(predicted_bytes),
+            byte_count(budget)
+        ),
+        StrategyReason::AutoOverWorkBudget {
+            predicted_flops,
+            budget,
+        } => format!(
+            "auto: the predicted factorisation of {predicted_flops:.3e} flops exceeds the budget \
+             of {budget:.3e}"
+        ),
+        StrategyReason::Requested => match report.factor {
+            Some(factor) => format!(
+                "requested; predicted factor of {}",
+                byte_count(factor.factor_bytes)
+            ),
+            None => "requested".to_string(),
+        },
+    };
+    Diagnostic::info(format!(
+        "linear solve: {} ({reason}); {} DOFs, {} iterations, true relative residual {:.3e}",
+        strategy_name(report.decision.strategy),
+        report.n_dofs,
+        report.iterations.unwrap_or(0),
+        report.true_rel_residual,
+    ))
+    .with_code(DiagnosticCode::FeaLinearSolveStrategy)
+}
+
+/// `bytes` exactly, then in the largest binary unit it reaches:
+/// `2147483648 bytes (2 GiB)`.
+fn byte_count(bytes: u64) -> String {
+    const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    match UNITS.into_iter().find(|&(size, _)| bytes >= size) {
+        Some((size, unit)) if bytes.is_multiple_of(size) => {
+            format!("{bytes} bytes ({} {unit})", bytes / size)
+        }
+        Some((size, unit)) => format!("{bytes} bytes ({:.1} {unit})", bytes as f64 / size as f64),
+        None => format!("{bytes} bytes"),
+    }
+}
+
+// ── Typed stops as coded Errors ──────────────────────────────────────────────
+
+/// `stop`, raised while `strategy` was at work on the mesh at `coords`.
+fn solve_stop(stop: SolveStop, strategy: Strategy, coords: &[[f64; 3]]) -> StaticSolveStop {
+    let error = match stop {
+        SolveStop::Cancelled { .. } => return StaticSolveStop::Cancelled,
+        SolveStop::NotConverged {
+            iterations,
+            cap,
+            true_rel_residual,
+            tolerance,
+        } => {
+            let verdict = CgCapExhausted {
+                iterations: iterations as usize,
+                max_iter: cap as usize,
+                relative_residual: true_rel_residual,
+                tolerance,
+            };
+            coded_error(
+                DiagnosticCode::FeaCgCapExhausted,
+                format!(
+                    "{verdict}, so no result is returned (strategy {}). Raise \
+                     ElasticOptions.max_iter, loosen ElasticOptions.cg_tolerance, or use \
+                     linear_solver: LinearSolver.Direct.",
+                    strategy_name(strategy)
+                ),
+            )
+        }
+        SolveStop::ResidualAboveTolerance {
+            true_rel_residual,
+            tolerance,
+        } => coded_error(
+            DiagnosticCode::FeaDirectResidualAboveTolerance,
+            format!(
+                "the direct solve's true relative residual {true_rel_residual:.3e} is above \
+                 cg_tolerance {tolerance:.3e}, so no result is returned. Loosen \
+                 ElasticOptions.cg_tolerance, or check the model for extreme stiffness or element \
+                 size ratios."
+            ),
+        ),
+        SolveStop::Failed(failure) => solve_failure_error(failure, coords),
+    };
+    StaticSolveStop::Failed(error)
+}
+
+fn solve_failure_error(failure: SolveFailure, coords: &[[f64; 3]]) -> Diagnostic {
+    match failure {
+        SolveFailure::NotPositiveDefinite {
+            site: NpdSite::Pivot { dof },
+        } => indefinite_at_dof(dof, coords),
+        SolveFailure::NotPositiveDefinite {
+            site: NpdSite::Curvature { iteration },
+        } => not_positive_definite(&format!(
+            "found at conjugate-gradient iteration {iteration}"
+        )),
+        SolveFailure::FactorExceedsCeiling { predicted, ceiling } => coded_error(
+            DiagnosticCode::FeaDirectFactorTooLarge,
+            format!(
+                "the direct solve's predicted factor of {} exceeds the engine's ceiling of {}. \
+                 Use linear_solver: LinearSolver.Iterative (or Auto), or a coarser mesh.",
+                byte_count(predicted),
+                byte_count(ceiling)
+            ),
+        ),
+        SolveFailure::OutOfMemory { requested, phase } => out_of_memory(&format!(
+            "could not reserve {} in its {phase:?} phase",
+            byte_count(requested)
+        )),
+        SolveFailure::IndexOverflow => out_of_memory(&format!("cannot run: {failure}")),
+    }
+}
+
+/// The Error for a `K` that [`SpdSystem::new`] refused.
+fn system_error(invalid: SystemInvalid, coords: &[[f64; 3]]) -> Diagnostic {
+    match invalid {
+        SystemInvalid::NonPositiveDiagonal { dof } => indefinite_at_dof(dof, coords),
+        SystemInvalid::NotSquare { .. }
+        | SystemInvalid::NonCanonical
+        | SystemInvalid::NonFiniteEntry { .. } => {
+            panic!("INV: assemble_stiffness returns a finite canonical square matrix: {invalid}")
+        }
+    }
+}
+
+fn unanchored_error(part: &UnanchoredComponent, coords: &[[f64; 3]]) -> Diagnostic {
+    not_positive_definite(&format!(
+        "a part of {} nodes, with node {} at {}, is unanchored: no support holds any of its nodes \
+         and no element joins it to a held part",
+        part.node_count,
+        part.node,
+        position(coords[part.node])
+    ))
+}
+
+fn indefinite_at_dof(dof: usize, coords: &[[f64; 3]]) -> Diagnostic {
+    let (node, axis) = (dof / 3, ["x", "y", "z"][dof % 3]);
+    not_positive_definite(&format!(
+        "found at node {node}, axis {axis}, at {}",
+        position(coords[node])
+    ))
+}
+
+fn not_positive_definite(finding: &str) -> Diagnostic {
+    coded_error(
+        DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+        format!(
+            "the stiffness matrix is not positive definite: {finding}. Some of the body can move \
+             without resistance: check that the supports hold every part, and that no part hangs \
+             on a single shared node or edge."
+        ),
+    )
+}
+
+fn out_of_memory(finding: &str) -> Diagnostic {
+    coded_error(
+        DiagnosticCode::FeaSolverOutOfMemory,
+        format!(
+            "the linear solve ran out of memory: it {finding}. Use linear_solver: \
+             LinearSolver.Iterative, or a coarser mesh."
+        ),
+    )
+}
+
+/// An Error carrying `code`, its message led by the code's mnemonic.
+fn coded_error(code: DiagnosticCode, text: String) -> Diagnostic {
+    let mnemonic = code
+        .mnemonic()
+        .expect("every code this adapter raises has a MNEMONICS row");
+    Diagnostic::error(format!("{mnemonic}: {text}")).with_code(code)
+}
+
+/// `[x, y, z]` metres, to the micrometre.
+fn position([x, y, z]: [f64; 3]) -> String {
+    format!("({x:.6}, {y:.6}, {z:.6}) m")
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::{Diagnostic, DiagnosticCode, Severity};
@@ -37,9 +488,7 @@ mod tests {
 
     impl Bar {
         fn new() -> Self {
-            let node = |i: [usize; 3]| {
-                i[0] + (CELLS[0] + 1) * (i[1] + (CELLS[1] + 1) * i[2])
-            };
+            let node = |i: [usize; 3]| i[0] + (CELLS[0] + 1) * (i[1] + (CELLS[1] + 1) * i[2]);
             let mut coords = vec![[0.0; 3]; N_DOFS / 3];
             for iz in 0..=CELLS[2] {
                 for iy in 0..=CELLS[1] {
@@ -232,7 +681,11 @@ mod tests {
         let solution = Bar::new()
             .solve(options(LinearSolverChoice::Auto), &edge_with(policy))
             .expect("the iterative tier solves the bar");
-        let factor_bytes = solution.report.factor.expect("Auto ran the analysis").factor_bytes;
+        let factor_bytes = solution
+            .report
+            .factor
+            .expect("Auto ran the analysis")
+            .factor_bytes;
         assert_reports(
             &strategy_info(&solution.report),
             DiagnosticCode::FeaLinearSolveStrategy,
@@ -270,7 +723,11 @@ mod tests {
     #[test]
     fn a_direct_request_says_requested_and_its_predicted_bytes() {
         let solution = Bar::new().solved(options(LinearSolverChoice::Direct));
-        let factor_bytes = solution.report.factor.expect("Direct analyses").factor_bytes;
+        let factor_bytes = solution
+            .report
+            .factor
+            .expect("Direct analyses")
+            .factor_bytes;
         assert_reports(
             &strategy_info(&solution.report),
             DiagnosticCode::FeaLinearSolveStrategy,
@@ -301,7 +758,12 @@ mod tests {
     fn a_direct_request_over_the_ceiling_fails_naming_both_byte_counts() {
         let bar = Bar::new();
         let choice = options(LinearSolverChoice::Direct);
-        let predicted = bar.solved(choice).report.factor.expect("analysed").factor_bytes;
+        let predicted = bar
+            .solved(choice)
+            .report
+            .factor
+            .expect("analysed")
+            .factor_bytes;
         let error = bar.failed(
             choice,
             &edge_with(SolvePolicy {
@@ -324,10 +786,9 @@ mod tests {
     fn an_unanchored_part_fails_before_any_solve_naming_its_node_and_size() {
         let probe = FaultProbe::new();
         let _installed = probe.install();
-        let error = Bar::new().with_free_tet().failed(
-            options(LinearSolverChoice::Auto),
-            &SolveEdge::detached(),
-        );
+        let error = Bar::new()
+            .with_free_tet()
+            .failed(options(LinearSolverChoice::Auto), &SolveEdge::detached());
         assert_reports(
             &error,
             DiagnosticCode::FeaStiffnessNotPositiveDefinite,
@@ -360,14 +821,11 @@ mod tests {
             k_e.data.iter_mut().for_each(|k| *k = -*k);
         }
         // Node 1 is the lowest free node; node 0 is clamped.
-        let error = bar.failed(
-            options(LinearSolverChoice::Auto),
-            &SolveEdge::detached(),
-        );
+        let error = bar.failed(options(LinearSolverChoice::Auto), &SolveEdge::detached());
         assert_reports(
             &error,
             DiagnosticCode::FeaStiffnessNotPositiveDefinite,
-            &["node 1", "axis x", "(0.05, 0, 0)"],
+            &["node 1", "axis x", "(0.050000, 0.000000, 0.000000) m"],
         );
     }
 
@@ -392,10 +850,7 @@ mod tests {
         let probe = FaultProbe::new();
         probe.fail_reservation(ReservationSite::FactorValues);
         let _installed = probe.install();
-        let error = Bar::new().failed(
-            options(LinearSolverChoice::Auto),
-            &SolveEdge::detached(),
-        );
+        let error = Bar::new().failed(options(LinearSolverChoice::Auto), &SolveEdge::detached());
         let requested = probe.reservations()[0].bytes;
         assert_reports(
             &error,

@@ -299,8 +299,9 @@ pub fn thin_body_advisory(
 /// A conjugate-gradient run that used its whole iteration cap without its
 /// relative residual reaching the tolerance: the iterate is not a solution.
 ///
-/// [`cg_cap_failure`] is the only producer. Every route that runs
-/// [`crate::solve_cg`] reports a capped run as this value. The dual solve
+/// [`cg_cap_failure`] builds it for every route that runs
+/// [`crate::solve_cg`], and a caller of the tiered seam builds it from
+/// [`crate::linear_solve::SolveStop::NotConverged`]. The dual solve
 /// hands it back beside its iterate in [`crate::qoi::DualSolution::cap`] (a
 /// warning, not an error). The other routes wrap it in their own failure type
 /// ([`FeaFailure::CgCapExhausted`], the buckling kernel's pre-stress arm, the
@@ -315,7 +316,9 @@ pub struct CgCapExhausted {
     pub iterations: usize,
     /// The cap the run was given ([`CgSolverOptions::max_iter`]).
     pub max_iter: usize,
-    /// The run's final relative residual `‖r‖ / ‖f‖`, above `tolerance`.
+    /// The run's final relative residual, above `tolerance`: the recurrence
+    /// residual `‖r‖ / ‖f‖` from [`crate::solve_cg`], the true residual
+    /// `‖f − K·u‖ / ‖f‖` from the tiered seam.
     pub relative_residual: f64,
     /// The tolerance the run was given ([`CgSolverOptions::tolerance`]).
     pub tolerance: f64,
