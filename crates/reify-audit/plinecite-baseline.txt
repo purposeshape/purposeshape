@@ -1416,8 +1416,6 @@ tests/infra/test_land_script.sh :: scripts/test_psi_gate.sh:69
 tests/infra/test_merge_role_lint_first_seam.sh :: test_cargo_incremental_lane_decision.sh:25
 tests/infra/test_no_new_wallclock_rust_deadlines.sh :: crates/reify-eval/src/compute_targets/fdm_slice.rs:821
 tests/infra/test_no_new_wallclock_rust_deadlines.sh :: crates/reify-fdm/src/slice.rs:333
-tests/infra/test_occt_flock_gate.sh :: tests/infra/test_verify_release_delta_skip.sh:73
-tests/infra/test_occt_flock_gate.sh :: verify.sh:2237
 tests/infra/test_occt_gated_scope.sh :: gen-nextest-config.sh:59
 tests/infra/test_occt_gated_scope.sh :: gen-nextest-config.sh:97
 tests/infra/test_portable_timeout.sh :: tree-sitter-generate.sh lines 141
@@ -1470,7 +1468,6 @@ tests/infra/test_seed_warm_lane.sh :: scripts/warm-lane-gc.sh:648
 tests/infra/test_seed_warm_lane.sh :: seed-warm-lane.sh:663
 tests/infra/test_seed_warm_lane.sh :: test_warm_lane_pool.sh:398
 tests/infra/test_seed_warm_lane.sh :: tests/infra/test_flock_detached_fork_guard.sh:762
-tests/infra/test_slot_holder_handshake_lib.sh :: test_occt_flock_gate_bounds.sh:156
 tests/infra/test_slot_holder_handshake_lib.sh :: tests/infra/test_verify_pipeline_guard.sh:81
 tests/infra/test_slot_timeout_marker.sh :: tests/infra/test_run_all_clock_marker_sanitize.sh:38
 tests/infra/test_slot_timeout_marker.sh :: tests/infra/test_test_run_semaphore.sh:61

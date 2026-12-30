@@ -629,10 +629,10 @@ assert "plan_narrowing_axis_count (j): comment-only dump -> 0" \
 # is the second half, kept fork-free for the same esc-4574-42 reason as the rest
 # of the lib (see the fork-free rationale in plan_capture_lib.sh's header).
 #
-# Comment stripping is load-bearing for the migration, not cosmetic: several occt
-# assertions (test_occt_flock_gate.sh's comment-stripped absence checks) assert a
-# pattern is ABSENT, and a retained comment line could satisfy the pattern and
-# flip them.
+# Comment stripping is load-bearing for the migration, not cosmetic: several of
+# those assertions (now test_verify_timeout_knobs.sh's comment-stripped absence
+# checks) assert a pattern is ABSENT, and a retained comment line could satisfy
+# the pattern and flip them.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- plan_strip_comments: fork-free comment stripping ---"
