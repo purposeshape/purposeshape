@@ -7,8 +7,8 @@
 //! `SubForm::Instantiation`'s `index`.
 //!
 //! Interim α→β rejection: rationale lives at the `TODO(#5482)` site in
-//! `lower_sub` (`crates/reify-syntax/src/ts_parser.rs`) — the single home for
-//! that narrative. [`indexed_sub_emits_interim_unelaborated_diagnostic`] pins
+//! `lower_sub_index` (`crates/reify-syntax/src/ts_parser.rs`) — the single home
+//! for that narrative. [`indexed_sub_emits_interim_unelaborated_diagnostic`] pins
 //! the contract; [`non_indexed_subs_emit_no_interim_diagnostic`] is the
 //! over-firing guard.
 
