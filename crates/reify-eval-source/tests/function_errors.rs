@@ -139,3 +139,104 @@ fn the_same_error_at_the_same_offset_of_two_files_is_two_errors() {
         "one error of each file is wanted: {found:#?}"
     );
 }
+
+/// A trait's default given to a structure of another module is compiled in
+/// that structure's module, where the error's own place is an offset of the
+/// trait's file.
+#[test]
+fn an_error_in_another_modules_default_is_reported_at_the_structure_given_it() {
+    for body in ["self.leaf.t", "if true then self.leaf.t else undef"] {
+        let default = format!("trait D {{ fn dd(self) -> Length {{ {body} }} }}\n");
+        let structures = "structure def L { param t : Length = 3mm }\n\
+                          structure def Top : D { sub leaf : L  let x = self.(D::dd)() }\n";
+        let twin = only_error(&format!("{default}{structures}"), &[]);
+        let main = format!("module main\nimport lib\n{structures}");
+        let lib = format!("module lib\npub {default}");
+        let error = only_error(&main, &[("lib.ri", &lib)]);
+        assert_eq!(error.code, twin.code);
+        for named in [&twin.message, "`dd`", "`D`", "`Top`"] {
+            assert!(
+                error.message.contains(named),
+                "`{named}` is wanted in the message `{}`",
+                error.message
+            );
+        }
+        let at = marked(&main, &error);
+        assert!(at.starts_with("structure def Top"), "it marks `{at}`");
+    }
+}
+
+/// Each refused part of a default, though all are reported at one place.
+#[test]
+fn every_error_in_another_modules_default_is_reported_for_each_structure_given_it() {
+    let lib = "module lib\n\
+               pub trait D { fn dd(self) -> Length { self.leaf.t + self.leaf.u } }\n";
+    let main = "module main\n\
+                import lib\n\
+                structure def L { param t : Length = 3mm  param u : Length = 4mm }\n\
+                structure def One : D { sub leaf : L }\n\
+                structure def Two : D { sub leaf : L }\n";
+    let found = errors(main, &[("lib.ri", lib)]);
+    let reported: Vec<(bool, &str)> = found
+        .iter()
+        .map(|error| {
+            let at = marked(main, error);
+            (error.message.ends_with(".t"), &at[..at.find(" :").unwrap()])
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (true, "structure def One"),
+            (false, "structure def One"),
+            (true, "structure def Two"),
+            (false, "structure def Two"),
+        ],
+        "{found:#?}"
+    );
+}
+
+/// Two defaults of one trait may share a name. The refused one is told by its
+/// own text, not by the other's, which writes an `undef`.
+#[test]
+fn an_error_in_one_of_another_modules_overloaded_defaults_is_reported() {
+    let lib = "module lib\n\
+               pub trait D {\n    \
+                   fn dd(self, a : Length) -> Length { if true then a else undef }\n    \
+                   fn dd(self, a : Angle) -> Length { self.leaf.t }\n\
+               }\n";
+    let main = "module main\n\
+                import lib\n\
+                structure def L { param t : Length = 3mm }\n\
+                structure def Top : D { sub leaf : L  let x = self.(D::dd)(1deg) }\n";
+    let error = only_error(main, &[("lib.ri", lib)]);
+    let at = marked(main, &error);
+    assert!(at.starts_with("structure def Top"), "it marks `{at}`");
+}
+
+/// The existing compile alone refuses the line that applies `thin`, at an
+/// offset that lies within the default's text in the library's file.
+#[test]
+fn an_error_of_the_modules_own_text_is_not_taken_for_one_in_another_modules_default() {
+    let main = "module main\n\
+                import lib\n\
+                purpose thin(s : Top) { constraint s.w > 1mm }\n\
+                structure def Top : D {\n    \
+                    param w : Length = 2mm\n    \
+                    let x = self.(D::dd)()\n    \
+                    purpose thin(self)\n\
+                }\n";
+    let refused = main.find("purpose thin(self)").expect("the line is there");
+    for body in ["2mm", "if true then 2mm else undef"] {
+        let padding = " ".repeat(2000);
+        let lib =
+            format!("module lib\npub trait D {{ fn dd(self) -> Length {{ {body}{padding} }} }}\n");
+        let text = lib.find("fn dd").expect("the default is there")..lib.rfind("} }").unwrap();
+        assert!(text.contains(&refused), "{refused} lies in {text:?}");
+        let found = errors(main, &[("lib.ri", &lib)]);
+        assert!(
+            found.is_empty(),
+            "the default `{body}` compiles: {found:#?}"
+        );
+    }
+}
