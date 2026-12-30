@@ -377,9 +377,10 @@ capture the construct's output. So `$(readlink /proc/self/fd/1)` reads back
 *inside* the substitution expands to the substitution subshell's PID, so
 `/proc/$BASHPID/fd/1` there is equally vacuous, as are the aliases `/dev/fd/1`
 and `/proc/thread-self/fd/1`. Census origin: codebook entry
-`entry-cand-20260818-22` — task #6219's Block V in `test_seed_warm_lane.sh`
-measured a memory-prescribed probe reading `pipe:*` unconditionally, fix or no
-fix. The correct idiom captures the PID **outside** any substitution:
+`entry-cand-20260818-22` — task #6219's Block V in
+`test_seed_warm_lane_fd_hygiene.sh` measured a memory-prescribed probe reading
+`pipe:*` unconditionally, fix or no fix. The correct idiom captures the PID
+**outside** any substitution:
 
 ```bash
 _pid=$BASHPID
