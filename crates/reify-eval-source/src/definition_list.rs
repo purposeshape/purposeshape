@@ -6,6 +6,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use reify_ast::{Annotation, Declaration, MemberDecl, PurposeDef, TraitBoundRef, TypeParamDecl};
+use reify_compiler::derived_sub_refusals;
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, InstancePath, SourceSpan,
 };
@@ -207,8 +208,9 @@ pub(crate) struct LoweredDefinition {
 /// The definitions and purposes `module` declares, in source order, the
 /// first of each name only; the traits they conform to may be declared in
 /// any of `modules`. Each `auto` the module writes where evaluation may skip
-/// or repeat it, each `auto(free)` it writes for a value and each objective
-/// of `cost_robustness_tradeoff` it writes is reported first.
+/// or repeat it, each `auto(free)` it writes for a value, each objective of
+/// `cost_robustness_tradeoff` it writes and each derived sub it writes, which
+/// no table lowers, is reported first.
 pub(crate) fn lower_module<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
@@ -217,6 +219,7 @@ pub(crate) fn lower_module<'p, 'm>(
     diagnostics.extend(auto_placement::rejections(&module.parsed().declarations));
     diagnostics.extend(free_auto_value::rejections(&module.parsed().declarations));
     diagnostics.extend(tradeoff_objective::rejections(&module.parsed().declarations));
+    diagnostics.extend(derived_sub_refusals(module.parsed()));
     diagnostics.extend(purpose_body::trait_rejections(
         &module.parsed().declarations,
     ));

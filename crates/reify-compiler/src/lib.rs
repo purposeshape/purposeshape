@@ -173,6 +173,9 @@ pub use types::*;
 // G-allow: reify-eval-source's ModuleContext types the lets of a sub's braces with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use written_types::WrittenTypes;
 #[doc(hidden)]
+// G-allow: reify-eval-source's definition_list::lower_module refuses derived subs with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
+pub use compile_builder::derived_sub_check::derived_sub_refusals;
+#[doc(hidden)]
 // G-allow: the module environment (PRD cross-module-lexical-scoping ζ); the compile scope reads it inside this crate, and its consumer outside it is the new core's ModuleContext (#11206)
 pub use compile_builder::module_env::{EnumBindings, ModuleEnv, OwnDefinitions, TypeNames};
 #[doc(hidden)]
@@ -561,7 +564,9 @@ fn compile_module_body(
         &mut compile_ctx.diagnostics,
     );
     compile_builder::assignment_path_check::validate_module(parsed, &mut compile_ctx.diagnostics);
-    compile_builder::derived_sub_check::validate_module(parsed, &mut compile_ctx.diagnostics);
+    compile_ctx
+        .diagnostics
+        .extend(derived_sub_refusals(parsed));
     compile_builder::sketch_unsupported::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 

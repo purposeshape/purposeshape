@@ -4188,7 +4188,7 @@ fn compile_match_arm_decl_group(
             // suggestion 1: where_clause and body are not yet supported inside
             // match-arm subs — emit a diagnostic so users get explicit feedback
             // rather than silent data loss.
-            if sub.where_clause.is_some() || sub.body.is_some() {
+            if sub.where_clause.is_some() || sub.body.is_some() || !sub.keyed_members.is_empty() {
                 diagnostics.push(
                     Diagnostic::error(
                         "where clauses and bodies are not yet supported \

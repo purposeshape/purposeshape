@@ -128,11 +128,11 @@ pub struct Member {
     /// which are its arguments, lowered as a definition's members are; `None`
     /// for a sub with no braces and for every other form.
     pub braces: Option<MemberTable>,
-    /// Whether the body the member is written in cannot hold it, or a member
-    /// that holds it (PRD 5.7): a sub's braces, or a purpose's body. It is
-    /// listed with its branches alone, with no units, arguments, collection
-    /// or braces. Always `false` for a structure or occurrence definition's
-    /// own or inherited member.
+    /// Whether the member is not lowered: the body it is written in, a sub's
+    /// braces or a purpose's body, cannot hold it or a member that holds it
+    /// (PRD 5.7), or it is a derived sub (`mirror of a …`), wherever written.
+    /// It is listed with its branches alone, with no units, arguments,
+    /// collection or braces.
     pub rejected: bool,
     /// Whether the member is written `aux`, a `let` or a sub
     /// (geometry-on-the-core 5.8): its instance's display list lists it
@@ -894,8 +894,8 @@ impl LoweredForm {
     }
 
     /// The table entry of the member `decl`, written `written`, whose form
-    /// this is: `guard` is its own guard, `rejected` whether the body it is
-    /// written in cannot hold it, and `objective` its objective's sense and
+    /// this is: `guard` is its own guard, `rejected` what
+    /// [`Lowering::rejects`] says of it, and `objective` its objective's sense and
     /// line. A rejected member keeps the marks its declaration gives.
     fn into_member(
         self,
@@ -1079,9 +1079,9 @@ impl<'l> Lowering<'l> {
     /// written in a sub's braces that the braces cannot hold is reported and
     /// listed with its branches alone, with no units, arguments, collection
     /// or braces, and what it holds is rejected with it, unreported. So is a
-    /// member a purpose's body cannot hold. Its guard takes its `k` before
-    /// the members a block holds are lowered, so guards are numbered
-    /// pre-order. A member written in a sub's braces reads the braces' scope,
+    /// member a purpose's body cannot hold, and a derived sub in any body. Its
+    /// guard takes its `k` before the members a block holds are lowered, so
+    /// guards are numbered pre-order. A member written in a sub's braces reads the braces' scope,
     /// guards and `let` types, never the definition's. The form is then
     /// dispatched on once: each arm lowers one form, and
     /// [`LoweredForm::into_member`] gives it the marks its declaration gives.
@@ -1147,10 +1147,14 @@ impl<'l> Lowering<'l> {
         )
     }
 
-    /// Whether the body `written` says the member `decl` is written in
-    /// cannot hold it: a sub's braces, a purpose's body, or a member that
-    /// holds it, which is rejected with it. A rejection is reported here, once,
-    /// unless a member that holds `decl` was rejected and reported it.
+    /// Whether `decl` is not lowered: the body `written` says it is written in
+    /// cannot hold it (a sub's braces, a purpose's body, or a member that
+    /// holds it, which is rejected with it), or it is a derived sub. A body's
+    /// rejection is reported here, once, unless a member that holds `decl` was
+    /// rejected and reported it. A derived sub is not:
+    /// [`derived_sub_refusals`](reify_compiler::derived_sub_refusals) reports
+    /// it where it is written, and a trait's is lowered here once for every
+    /// definition that conforms.
     fn rejects(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> bool {
         let rejection = match (written.braces, self.purpose()) {
             _ if written.held_by_rejected => None,
@@ -1160,7 +1164,8 @@ impl<'l> Lowering<'l> {
             (None, Some(purpose)) => purpose_body::rejection(decl, purpose),
             (None, None) => None,
         };
-        let rejected = written.held_by_rejected || rejection.is_some();
+        let derived = matches!(decl, MemberDecl::Sub(sub) if sub.derivation.is_some());
+        let rejected = written.held_by_rejected || rejection.is_some() || derived;
         self.diagnostics.extend(rejection);
         rejected
     }
@@ -1217,8 +1222,8 @@ impl<'l> Lowering<'l> {
         }
     }
 
-    /// What a member the body rejects lowers to: the branches it holds, each
-    /// member of them rejected with it, and no declared type, unit, arguments,
+    /// What a rejected member lowers to: the branches it holds, each member
+    /// of them rejected with it, and no declared type, unit, arguments,
     /// collection or braces. A rejected member is recorded for no rule.
     fn rejected_member(
         &mut self,
