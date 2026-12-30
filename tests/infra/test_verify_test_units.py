@@ -9,7 +9,12 @@ Every client here is the stand-in of units_client_stand_in.py.
 
 - TestOpenUnits to TestClose drive reify_verify.testunits in process, over a
   temporary repo root and pass files written by hand as the naming and
-  describe steps write them.
+  describe steps write them;
+- TestWholeRuns to TestQueries run verify.py in executor_harness's shared clone
+  on its stub farm. Every repo script a step runs is a stub; the naming,
+  describe and build stubs exec PASS_STEPS, which writes the pass files those
+  scripts write. The clone holds one set of pass files, so these runs never
+  overlap.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_test_units.sh.
@@ -18,10 +23,15 @@ thin wrapper tests/infra/test_verify_test_units.sh.
 import contextlib
 import json
 import os
+import shlex
+import signal
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -29,7 +39,34 @@ REPO_ROOT = INFRA_DIR.parents[1]
 sys.path.insert(0, str(INFRA_DIR))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, StandIn, build_answer  # noqa: E402
+from executor_harness import (  # noqa: E402
+    ALL_PASS_JUNIT,
+    BUILD_SCRIPT,
+    DESCRIBE_SCRIPT,
+    HANG_GUARD_SECS,
+    NAMING_SCRIPT,
+    NEXTEST_BUILD_CALL,
+    NEXTEST_CALL,
+    NEXTEST_LIST_CALL,
+    Outcome,
+    Scenario,
+    apply_overlay,
+    await_handshake,
+    cargo_knob,
+    combined,
+    confirm_state,
+    discard_farm,
+    failed_lines,
+    launch,
+    nextest_reports,
+    open_fifo,
+    plant_release_artifacts,
+    run_py,
+    stubbed,
+    tool_knob,
+)
+from scope_record_harness import discard_clone, the_clone  # noqa: E402
+from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, Call, StandIn, build_answer  # noqa: E402
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
 
 from reify_verify import nextest, programs, testunits  # noqa: E402
@@ -492,6 +529,398 @@ class TestClose(InProcess):
         (self.root / self.REPORT).mkdir()
         with self.lines(1, self.REPORT):
             session.close()
+
+
+# What a naming, describe or build stub execs in a whole run: it writes the pass files the real script writes, over
+# the programs of NAMED in every pass. A build appends `built <pass> <programs>` to the stub log and exits with the
+# status STUB_BUILD_STATUSES lists for this pass's nth build (0 beyond its end).
+PASS_STEPS = f"""\
+import json, os, sys
+NAMED, UNCOVERED = {NAMED!r}, {UNCOVERED!r}
+argv = sys.argv[1:]
+
+def value(option):
+    return argv[argv.index(option) + 1]
+
+def lines(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().splitlines()
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+def document(ids, pass_name):
+    entries = [{{"program": f"{{i}}@{{pass_name}}", "selection": "s", "facts": {{"packages": "p"}}}} for i in ids]
+    return json.dumps({{"schema": "df.verify-programs/1", "class": "rust",
+                       "launch": {{"files": [], "facts": {{}}}}, "programs": entries}})
+
+if argv[0] == "begin":
+    write(value("--document"), document(lines(value("--programs")), value("--pass")))
+elif argv[0] == "open":
+    directory = os.path.dirname(value("--document"))
+    write(value("--tests"), "{{}}")
+    write(value("--document"), document(lines(os.path.join(directory, "programs.txt")), os.path.basename(directory)))
+elif "--left-out" in argv:
+    write(value("--programs"), "".join(f"{{i}}\\n" for i in NAMED))
+    write(value("--left-out"), "".join(f"{{i}}\\n" for i in UNCOVERED))
+else:
+    pass_name = os.path.basename(os.path.dirname(value("--programs")))
+    earlier = sum(line.startswith(f"built {{pass_name}} ") for line in lines(os.environ["STUB_LOG"]))
+    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as handle:
+        handle.write(f"built {{pass_name}} {{','.join(lines(value('--programs')))}}\\n")
+    statuses = os.environ.get("STUB_BUILD_STATUSES", "").split()
+    sys.exit(int(statuses[earlier]) if earlier < len(statuses) else 0)
+"""
+WATCHED = (*SESSION_VARIABLES, *HAND_OVER)
+MERGE_TEST = ("test", "--scope", "all")
+MERGE_EVERYTHING = ("all", "--scope", "all", "--profile", "both", "--include-infra")
+DEBUG_TEST = ("test", "--scope", "all", "--profile", "debug")
+MERGE, TASK, OFFLINE = ({"DF_VERIFY_ROLE": role} for role in ("merge", "task", "offline"))
+CONFIRM = ("test", "--profile", "debug", "--confirm-failed")
+MERGE_PASSES = ("debug", "release", "debug+gui")
+UNITS_LINE = "units "
+# The steps of a pass as the stub log shows them, in the order they run: what each line opens with.
+PASS_LINES = (
+    ("naming", f"{NAMING_SCRIPT} "),
+    ("describe begin", f"{DESCRIBE_SCRIPT} begin "),
+    ("begin", f"{UNITS_LINE}begin "),
+    ("build", NEXTEST_BUILD_CALL),
+    ("listing", NEXTEST_LIST_CALL),
+    ("describe open", f"{DESCRIBE_SCRIPT} open "),
+    ("open", f"{UNITS_LINE}open "),
+    ("run", NEXTEST_CALL),
+)
+
+
+def session(can=None, *setups, watched: bool = True):
+    """A scenario setup: the pass-writing stubs, then, when `watched`, a stand-in session as this verify's own.
+
+    `can` is called with the stand-in before the run. The client verify starts is a wrapper that also logs its call
+    to the stub log, so the calls and the steps stand in one order.
+    """
+
+    def setup(inputs: Path) -> dict[str, str]:
+        steps = inputs / "pass-steps"
+        steps.write_text(f"#!{sys.executable} -IB\n{PASS_STEPS}", encoding="utf-8")
+        steps.chmod(0o755)
+        overrides = {tool_knob(script, "EXEC"): str(steps) for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT)}
+        overrides |= {"STUB_ENV_NAMES": " ".join(WATCHED), CALL_SECS: "60", CLOSE_SECS: "60"}
+        overrides |= nextest_reports(ALL_PASS_JUNIT, 0)(inputs)
+        overrides["REIFY_VERIFY_ATTEMPT_SIDECAR"] = str(inputs / "attempt.json")
+        if watched:
+            stand_in = StandIn(inputs / "units")
+            if can is not None:
+                can(stand_in)
+            client = inputs / "logged-client"
+            client.write_text(
+                f'#!/bin/sh\nprintf "{UNITS_LINE}%s\\n" "$*" >> "$STUB_LOG"\n'
+                f'exec {shlex.quote(str(stand_in.client))} "$@"\n',
+                encoding="utf-8",
+            )
+            client.chmod(0o755)
+            overrides |= {**stand_in.env, CLIENT_VARIABLE: str(client)}
+        return overrides | (combined(*setups)(inputs) if setups else {})
+
+    return setup
+
+
+def calls_under(inputs: Path) -> tuple[Call, ...]:
+    """The calls the stand-in of a scenario set up in `inputs` got."""
+    stand_in = object.__new__(StandIn)
+    stand_in.session = inputs / "units" / "session"
+    return stand_in.calls()
+
+
+def pass_of(line: str) -> str:
+    """The pass whose target/reify-verify/<pass>/ files `line` names."""
+    return line.split("target/reify-verify/", 1)[1].split("/", 1)[0]
+
+
+@dataclass(frozen=True)
+class Seen:
+    """A whole run: its outcome, the stub log, the client's calls, and each stub call's watched variables."""
+
+    outcome: Outcome
+    log: tuple[str, ...]
+    calls: tuple[Call, ...]
+    env: tuple[tuple[str, Mapping[str, str]], ...]
+
+    @classmethod
+    def read(cls, outcome: Outcome, root: Path, inputs: Path) -> "Seen":
+        def lines(name):
+            path = root / name
+            return tuple(path.read_text(encoding="utf-8").splitlines()) if path.exists() else ()
+
+        rows = lines("stub-env.log")
+        groups = [rows[at : at + len(WATCHED)] for at in range(0, len(rows), len(WATCHED))]
+        env = []
+        for group in groups:
+            label = group[0].split(" ", 1)[0]
+            pairs = dict(row.split(" ", 1)[1].split("=", 1) for row in group if not row.endswith(" unset"))
+            env.append((label, pairs))
+        return cls(outcome, lines("stub.log"), calls_under(inputs), tuple(env))
+
+    @property
+    def call_names(self) -> list[str]:
+        return [call.name for call in self.calls]
+
+    def of_pass(self, name: str) -> list[str]:
+        """The PASS_LINES names of `name`'s lines, in log order."""
+        return [
+            kind for line in self.log for kind, opening in PASS_LINES if line.startswith(opening) and pass_of(line) == name
+        ]
+
+    def built(self, name: str) -> list[str]:
+        """The programs each build of pass `name` was given, comma-joined."""
+        return [line.removeprefix(f"built {name} ") for line in self.log if line.startswith(f"built {name} ")]
+
+
+def tearDownModule():
+    discard_clone()
+    discard_farm()
+
+
+class WholeRuns(unittest.TestCase):
+    """verify.py run to its end in the shared clone, one run at a time."""
+
+    OVERLAY = (
+        stubbed("the merge gate", *MERGE_EVERYTHING, **MERGE),
+        stubbed("a task's debug pass", *DEBUG_TEST, **TASK),
+        stubbed("the offline debug pass", *DEBUG_TEST, **OFFLINE),
+        stubbed("the merge lint", "lint", "--scope", "all", **MERGE),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        plant_release_artifacts(clone)
+        apply_overlay(cls.OVERLAY)
+
+    @staticmethod
+    def ran(scenario: Scenario) -> Seen:
+        seen = []
+        run_py(scenario, keep=lambda side: seen.append(Seen.read(side.outcome, side.root, side.inputs)))
+        return seen[0]
+
+    @staticmethod
+    def units_lines(seen: Seen) -> list[str]:
+        return [line for line in seen.outcome.stderr.splitlines() if "test-unit cache" in line]
+
+
+class TestWholeRuns(WholeRuns):
+    """(1)-(3) The calls of a merge gate, and which of its steps see the session."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.unset = cls.ran(stubbed("no session", *MERGE_EVERYTHING, **MERGE, setup=session(watched=False)))
+        cls.set = cls.ran(stubbed("a session", *MERGE_EVERYTHING, **MERGE, setup=session()))
+
+    def test_without_a_session_no_step_sees_a_new_variable(self):
+        self.assertEqual(self.unset.outcome.returncode, 0, self.unset.outcome.stderr)
+        self.assertEqual((self.unset.calls, self.units_lines(self.unset)), ((), []))
+        self.assertTrue(self.unset.env, "premise: the stubs recorded their environments")
+        self.assertEqual([entry for entry in self.unset.env if entry[1]], [])
+        runs = [line for line in self.unset.log if line.startswith(NEXTEST_CALL)]
+        self.assertEqual([pass_of(line) for line in runs], list(MERGE_PASSES))
+        for line in runs:
+            self.assertRegex(line, r" --config-file \S+$", "the empty run-args file adds no word")
+
+    def test_each_pass_asks_before_its_build_and_tells_before_its_run(self):
+        self.assertEqual(self.set.outcome.returncode, 0, self.set.outcome.stderr)
+        for name in MERGE_PASSES:
+            with self.subTest(pass_name=name):
+                self.assertEqual(self.set.of_pass(name), [kind for kind, _ in PASS_LINES])
+        self.assertEqual(self.set.call_names, [*["begin", "open"] * len(MERGE_PASSES), "close"])
+        self.assertEqual(
+            [pass_of(call.value("--programs")) for call in self.set.calls[:-1]],
+            [name for name in MERGE_PASSES for _ in range(2)],
+        )
+        self.assertEqual(self.set.log[-1], f"{UNITS_LINE}close", "close comes after every step")
+
+    def test_every_call_is_made_in_verifys_own_session(self):
+        self.assertEqual({call.sid for call in self.set.calls}, {os.getsid(0)})
+
+    def test_only_the_runs_see_the_session_and_the_hand_over(self):
+        cargo_lines = [line for line in self.set.log if line.startswith("cargo ")]
+        cargo_env = [pairs for label, pairs in self.set.env if label == "cargo"]
+        self.assertEqual(len(cargo_lines), len(cargo_env), "premise: one environment per cargo call")
+        policy = str(the_clone().root.resolve() / "verify-units.toml")
+        for line, pairs in zip(cargo_lines, cargo_env):
+            with self.subTest(line=line[:60]):
+                if not line.startswith(NEXTEST_CALL):
+                    self.assertEqual(pairs, {})
+                    continue
+                self.assertEqual(set(pairs), set(WATCHED))
+                self.assertEqual((pairs[HAND_OVER[0]], pairs[HAND_OVER[2]]), (pass_of(line), policy))
+        others = [(label, pairs) for label, pairs in self.set.env if label != "cargo"]
+        self.assertEqual([entry for entry in others if entry[1]], [])
+        seen = {label for label, _ in others}
+        for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT, "tests/infra/run_all.sh", "npm"):
+            self.assertIn(script, seen, "premise: a step of each family recorded its environment")
+
+    def test_the_report_is_named_once(self):
+        (line,) = self.units_lines(self.set)
+        self.assertIn("target/reify-verify/test-units.txt", line)
+
+
+class TestEveryWayOut(WholeRuns):
+    """(4), (5) close is made exactly once whichever way the run ends, and nothing follows a signal but it."""
+
+    def test_a_run_without_a_rust_pass_makes_close_alone(self):
+        seen = self.ran(stubbed("lint", "lint", "--scope", "all", **MERGE, setup=session()))
+        self.assertEqual((seen.outcome.returncode, seen.call_names), (0, ["close"]), seen.outcome.stderr)
+
+    def test_a_failed_run(self):
+        for label, role in (("one that stops there", TASK), ("one that defers it", OFFLINE)):
+            with self.subTest(label):
+                setup = session(None, nextest_reports(ALL_PASS_JUNIT, 100))
+                seen = self.ran(stubbed(label, *DEBUG_TEST, **role, setup=setup))
+                self.assertEqual(seen.outcome.returncode, 100, seen.outcome.stderr)
+                self.assertEqual(seen.call_names, ["begin", "open", "close"])
+
+    def test_a_refused_and_an_empty_plan(self):
+        threads = {"REIFY_NEXTEST_TEST_THREADS": "2"}
+        cases = (
+            ("refused", stubbed("refused", *DEBUG_TEST, "--test-threads=3", **TASK, **threads, setup=session()), False),
+            ("empty", stubbed("empty", "test", "--scope", "staged", **TASK, setup=session()), True),
+        )
+        for label, scenario, green in cases:
+            with self.subTest(label):
+                seen = self.ran(scenario)
+                self.assertEqual((seen.outcome.returncode == 0, seen.call_names), (green, ["close"]), seen.outcome.stderr)
+
+    def launched(self, scenario: Scenario):
+        scratch = tempfile.TemporaryDirectory(prefix="verify-test-units-signal-")
+        self.addCleanup(scratch.cleanup)
+        started = launch(scenario, Path(scratch.name))
+        self.addCleanup(started.close)
+        return started
+
+    def terminated(self, started) -> tuple[int, list[str]]:
+        started.proc.send_signal(signal.SIGTERM)
+        outcome = started.finish()
+        return outcome.returncode, [call.name for call in calls_under(started.inputs)]
+
+    def test_term_in_the_run_step(self):
+        fifo = Path(tempfile.mkdtemp(prefix="verify-test-units-fifo-")) / "run.fifo"
+        self.addCleanup(fifo.parent.rmdir)
+        self.addCleanup(fifo.unlink)
+        reader = open_fifo(fifo)
+        self.addCleanup(os.close, reader)
+        started = self.launched(stubbed(
+            "TERM in the run step", *DEBUG_TEST, **TASK, REIFY_REAPER_GRACE_SECS="1",
+            setup=session(None, lambda _: {cargo_knob("nextest", "EXEC"): "", cargo_knob("nextest", "FIFO"): str(fifo)}),
+        ))
+        await_handshake(reader, started, "the run step's handshake")
+        self.assertEqual(self.terminated(started), (143, ["begin", "open", "close"]))
+
+    def test_term_during_begin(self):
+        started = self.launched(stubbed(
+            "TERM during begin", *DEBUG_TEST, **TASK, REIFY_REAPER_GRACE_SECS="1",
+            setup=session(lambda stand_in: stand_in.answers("begin", hang=True)),
+        ))
+        until = time.monotonic() + HANG_GUARD_SECS
+        while not calls_under(started.inputs):
+            self.assertLess(time.monotonic(), until, "hang guard: begin was never called")
+            self.assertIsNone(started.proc.poll(), "the run ended before begin")
+            time.sleep(0.05)
+        self.assertEqual(self.terminated(started), (143, ["begin", "close"]))
+
+
+class TestFailOpenInAWholeRun(WholeRuns):
+    """(6), (7) A call that fails costs time, never a test."""
+
+    LEFT = "alpha::only"
+    ALL = ",".join(NAMED)
+
+    def leaves_one_out(self, stand_in: StandIn) -> None:
+        stand_in.leaves_out({f"{self.LEFT}@debug": ["t"]})
+
+    def open_fails(self, stand_in: StandIn) -> None:
+        self.leaves_one_out(stand_in)
+        stand_in.answers("open", status=1, stderr="no journal\n")
+
+    def test_a_begin_that_hangs_is_given_up_and_everything_is_built(self):
+        seen = self.ran(stubbed(
+            "begin hangs", *DEBUG_TEST, **TASK,
+            setup=session(lambda stand_in: stand_in.answers("begin", hang=True), lambda _: {CALL_SECS: SHORT}),
+        ))
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual((seen.call_names, seen.built("debug")), (["begin", "open", "close"], [self.ALL]))
+        self.assertIn(f"begin (debug) took longer than {SHORT} s", self.units_lines(seen)[0])
+
+    def test_a_program_left_out_is_not_built_and_the_run_may_be_empty(self):
+        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **TASK, setup=session(self.leaves_one_out)))
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual(seen.built("debug"), [",".join(name for name in NAMED if name != self.LEFT)])
+        (run,) = [line for line in seen.log if line.startswith(NEXTEST_CALL)]
+        self.assertTrue(run.endswith(" --no-tests=pass"), run)
+
+    def test_an_open_that_fails_builds_the_whole_pass_again_before_its_run(self):
+        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **TASK, setup=session(self.open_fails)))
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual(seen.of_pass("debug"), [*[kind for kind, _ in PASS_LINES[:-1]], "build", "run"])
+        self.assertEqual(len(seen.built("debug")), 2)
+        self.assertEqual(seen.built("debug")[-1], self.ALL)
+        echoes = [line for line in seen.outcome.stderr.splitlines() if line.startswith("verify.sh: + ") and BUILD_SCRIPT in line]
+        self.assertEqual((len(echoes), len(set(echoes))), (2, 1), "the rebuild is the pass's own build line")
+        (run,) = [line for line in seen.log if line.startswith(NEXTEST_CALL)]
+        self.assertNotIn("--no-tests", run)
+
+    def test_a_rebuild_that_fails_is_the_steps_failure(self):
+        for label, role, runs in (("one that stops there", TASK, 0), ("one that defers it", OFFLINE, 1)):
+            with self.subTest(label):
+                seen = self.ran(stubbed(
+                    label, *DEBUG_TEST, **role, STUB_BUILD_STATUSES="0 101", setup=session(self.open_fails),
+                ))
+                self.assertEqual(seen.outcome.returncode, 101, seen.outcome.stderr)
+                (failed,) = failed_lines(seen.outcome)
+                self.assertIn(BUILD_SCRIPT, failed)
+                self.assertEqual(seen.of_pass("debug").count("run"), runs)
+                self.assertEqual(seen.call_names, ["begin", "open", "close"])
+
+
+class TestRetryAndConfirm(WholeRuns):
+    """(8) dark-factory's session says a run is a retry, so a retry makes its calls; a confirm makes none."""
+
+    def test_a_failed_only_retry_makes_the_calls_of_any_run(self):
+        def eligible(inputs: Path) -> dict[str, str]:
+            (inputs / "attempt.json").write_text('{"tree_oid":"some-tree"}\n', encoding="utf-8")
+            (inputs / "retry-filter.txt").write_text("alpha::t\n", encoding="utf-8")
+            return {
+                "REIFY_VERIFY_RETRY_SCOPE": "failed_only", "REIFY_VERIFY_RETRY_TREE_OID": "some-tree",
+                "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE": str(inputs / "retry-filter.txt"),
+            }
+
+        seen = self.ran(stubbed("a retry", *MERGE_TEST, **MERGE, setup=session(None, eligible)))
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertIn("@@REIFY_RETRY_SCOPE=failed_only@@", seen.outcome.stdout, "premise: the retry narrowed")
+        self.assertEqual(seen.call_names[-1], "close")
+        self.assertEqual(seen.call_names[:-1], ["begin", "open"] * len(MERGE_PASSES))
+
+    def test_a_confirm_makes_no_call_and_its_steps_see_no_session(self):
+        seen = self.ran(stubbed("a confirm", *CONFIRM, **OFFLINE, setup=session(None, confirm_state())))
+        self.assertEqual(seen.outcome.returncode, 100, seen.outcome.stderr)
+        self.assertEqual(seen.calls, ())
+        self.assertIn("run", seen.of_pass("debug"), "premise: the confirm ran its pass")
+        self.assertEqual([entry for entry in seen.env if entry[1]], [])
+
+
+class TestQueries(WholeRuns):
+    """(9) A query plans or reports; it runs nothing, so it has no session to end."""
+
+    def test_no_query_makes_a_call(self):
+        for query in ("--print-plan", "--print-plan=json", "--print-scope"):
+            with self.subTest(query=query):
+                seen = self.ran(stubbed(query, *MERGE_TEST, query, **MERGE, setup=session()))
+                self.assertEqual((seen.outcome.returncode, seen.calls), (0, ()), seen.outcome.stderr)
+        for query in ("--print-knobs", "--print-role-policy"):
+            with self.subTest(query=query):
+                seen = self.ran(stubbed(query, query, setup=session()))
+                self.assertEqual((seen.outcome.returncode, seen.calls), (0, ()), seen.outcome.stderr)
 
 
 if __name__ == "__main__":
