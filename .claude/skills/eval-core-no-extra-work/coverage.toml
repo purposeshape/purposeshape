@@ -17,7 +17,7 @@ join before following in `follow` only one owed a poll with no section running''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d811f810ae46db12d9fe316d0592460500160d4'
+blob = '56235cc3764943456c591722904c0f96148febff'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run; since #11941 a standing run owed a poll with no
@@ -81,39 +81,47 @@ body `withdraw` takes out with its section running where a request's end made
 the drop (`end`, `replace_demand`, `end_exhausted`), one under a view that end
 closes among them, is remembered in `dropped_sections`, and a section started at a remembered key in the
 `Ask::Exclusive` arm of `advance` is counted as started again, which no rule of
-this check reads'''
+this check reads; since #10575 `queue`,
+`next_ready` and `rank_turns` take the ready work by rank and then by arrival,
+which starts none that would not start without it; `end_out_of_time`, before
+each step of a turn, ends a request by `end_exhausted`, a cause as an end by a
+paths budget is; and a `wait` that takes a wake delivers no section'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
-blob = '24cbc8526584c3b49bbbffdd490fca5ad99c64c5'
+blob = 'cda00a3cbc344935ff075374d0e522ca1a053be1'
 what = '''
 since #11524: which nodes a demanded path waits on, kept up to date by the
 support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
 handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
 mutators put on and take off as nodes start and stop being wanted, and
 `Mark::Restarted`; since #11515 the entry a walk works on is no root
-(`Mark::Turn` is gone)'''
+of demand; since #10575 `Mark::Turn` makes it a root of rank alone, which orders
+the ready work and starts none'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits/demanded.rs'
-blob = '805f98a5e0a392afb3a32dc380c68a510046197f'
+blob = '6f9c5418eec9c03e851be9847971a262c2d9e748'
 what = '''
 since #11524: which nodes a demanded path waits on, kept up to date by the
 support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
 handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
 mutators put on and take off as nodes start and stop being wanted, and
 `Mark::Restarted`; since #11515 the entry a walk works on is no root
-(`Mark::Turn` is gone)'''
+of demand; since #10575 `Mark::Turn` makes it a root of rank alone, which orders
+the ready work and starts none'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '7349f3023d2b8dffd242e4ab2b1d38f33f041809'
+blob = '47d67987ad785db8280722c4949f8ba782e9a764'
 what = '''
 since #11524: which nodes a demanded path waits on, kept up to date by the
 support forest behind `Waits` (`is_demanded`, `awaits_work_on`), every mutator
 handing back what it loosened; the roots: `Mark::Wanted`, which `Requests`'
 mutators put on and take off as nodes start and stop being wanted,
-`Mark::Turn`, set by `sync_roots`, and `Mark::Restarted`'''
+and `Mark::Restarted`; since #10575 each at the highest priority a live request
+wants the node at, and the requests out of time (`out_of_time`), which
+`Executor::end_exhausted` ends as it ends one out of paths'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
@@ -249,9 +257,10 @@ nobody came for, the two counters R3's books compare with the instant count
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'fbc1110a2588bd779b7a6808fcb171269fd73640'
+blob = 'a9ca34331a5642af600e13a165701446ce201946'
 what = '''
-`Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
+`Core::wait` and `wake_handle` (since #10575: a wait that takes a wake delivers no
+section, and takes a turn as any wait does); `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
 `readers` (since #10576), host queries that only read a snapshot's index, so
 run no body and move no counter; the walks call them at each step (P9 of
 `eval-core-snapshot-function`) and judge the runs around them;
