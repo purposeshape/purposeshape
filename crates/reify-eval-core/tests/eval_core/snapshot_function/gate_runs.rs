@@ -86,13 +86,16 @@ pub(crate) fn two_shapes_of_one_side_as_requests() -> GateWalk {
 /// done for the snapshot once the charge for s2's path has ended the
 /// request.
 ///
-/// The host ends only the newest request. Ending the oldest, the walk
-/// reaches a session R6 fails, on this tree and before #11941 alike: [s2]
-/// on side := 2, the first request ended, [s1, s2] on side := 2 with a
-/// budget of 1 path, and a run to rest make two boxes of side 2, the
-/// budget's end having dropped s1's run while its section ran and before
-/// s2's lookup reached it (.claude/skills/eval-core-no-extra-work/SKILL.md,
-/// "Findings the walk records").
+/// The host ends only the newest request, by ruling. Ending the oldest,
+/// the walk reaches a session R6 fails, on this tree and before #11941
+/// alike: [s2] on side := 2, the first request ended, [s1, s2] on
+/// side := 2 with a budget of 1 path, and a run to rest make two boxes of
+/// side 2, the budget's end having dropped s1's run while its section ran
+/// and before s2's lookup reached it. That is inside the second known limit
+/// of contract 10 (Leo's ruling of 2026-12-27 on esc-13141-1; #13143), and
+/// `snapshot_function::started_again::a_box_dropped_as_a_paths_budget_ends_a_newer_request_on_the_snapshot_is_made_again_and_counted`
+/// pins it (.claude/skills/eval-core-no-extra-work/SKILL.md, "Findings the
+/// walk records").
 pub(crate) fn two_shapes_of_one_side_with_budgets() -> GateWalk {
     let family = two_shapes_of_one_side();
     let s2 = family.demand_labelled("[s2]");
