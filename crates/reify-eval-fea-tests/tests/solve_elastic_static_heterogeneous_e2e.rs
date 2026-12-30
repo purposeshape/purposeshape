@@ -35,7 +35,7 @@
 mod as_printed_zones_test_fixtures;
 use as_printed_zones_test_fixtures::het_as_printed_field;
 
-use reify_core::{diagnostics::Severity, Diagnostic, DiagnosticCode, DimensionVector};
+use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, diagnostics::Severity};
 use reify_eval::{CancellationHandle, ComputeOutcome};
 use reify_ir::{FieldSourceKind, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
@@ -492,7 +492,10 @@ fn heterogeneous_field_solve_fails_on_an_exhausted_cg_cap() {
         make_elastic_options(),
         &[
             ("max_iter", Value::Int(5)),
-            ("linear_solver", Value::enum_unit("LinearSolver", "Iterative")),
+            (
+                "linear_solver",
+                Value::enum_unit("LinearSolver", "Iterative"),
+            ),
         ],
     );
     let value_inputs = [

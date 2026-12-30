@@ -10,8 +10,8 @@
 
 - **Channel:** `solver-progress`
 - **Rust payload type:** `gui/src-tauri/src/types.rs` — `SolverProgress`
-- **Rust kernel callback seam:** `crates/reify-solver-elastic/src/solver.rs` — `cg_loop` (iteration-end
-  callback via `solve_cg_with_progress`).
+- **Rust kernel callback seam:** `crates/reify-solver-elastic/src/linear_solve/control.rs` —
+  `SolveControl` (one event per solve phase entered and per PCG iteration).
 - **Rust emit wrapper:** `gui/src-tauri/src/event_bus.rs` — `emit_typed`.
 - **Rust emit site:** `gui/src-tauri/src/main.rs` — `TauriSolverProgressEmitter::on_iteration`, which
   calls `emit_typed(&app, "solver-progress", &payload)`.
@@ -31,25 +31,29 @@ Field names match exactly (§3.2 — no `#[serde(rename_all)]`).
 /// Field names match the TS interface exactly (no `serde(rename_all)` per PRD §3.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
-    /// Solver kind identifier (e.g. `"cg"` for Conjugate Gradient).
+    /// The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`.
     pub solver_kind: String,
-    /// 1-based iteration number just completed.
+    /// 1-based PCG iteration just completed; 0 on entering a solve phase.
     pub iter: u32,
-    /// L2 residual norm at end of this iteration.
+    /// Relative residual at this iteration; 1.0 on entering a solve phase.
     pub residual: f64,
 }
 ```
 
 ```typescript
 export interface SolverProgress {
-  /** Solver kind identifier (e.g. "cg"). */
+  /** The solver at work: "direct", "jacobi-pcg" or "amg-pcg". */
   solver_kind: string;
-  /** 1-based iteration number just completed. */
+  /** 1-based PCG iteration just completed; 0 on entering a solve phase. */
   iter: number;
-  /** L2 residual norm at end of this iteration. */
+  /** Relative residual at this iteration; 1.0 on entering a solve phase. */
   residual: number;
 }
 ```
+
+A phase-entry update (`iter: 0`, `residual: 1.0`) is how a direct solve, which has no iterations,
+shows on this channel; #8383 gives phases their own field. `"amg-pcg"` is sent once #8376 adds that
+preconditioner.
 
 The payload has exactly these three keys. An earlier `eta_ms` field was never populated by any
 producer and was removed (PRD §13 Q3).
@@ -58,28 +62,34 @@ producer and was removed (PRD §13 Q3).
 
 ## 3. Producer site(s) and emission triggers
 
-### FEA conjugate gradient (`solver_kind: "cg"`) — live
+### Elastic-static linear solve (`"direct"`, `"jacobi-pcg"`) — live
 
-- **Kernel callback seam:** `crates/reify-solver-elastic/src/solver.rs` — end of each CG iteration
-  inside `cg_loop`, after the residual-norm update and convergence check. The callback is injected
-  via `solve_cg_with_progress(&k, &f, initial_guess, opts, mode, &mut |iter, residual| { … })`.
-- **Engine-side producer:** `crates/reify-eval/src/compute_targets/elastic_static.rs` —
-  `solve_elastic_static_trampoline` reads `solver_progress::current_solve_dispatch_context()`. That
+- **Kernel callback seam:** `SolveControl::on_event` in
+  `crates/reify-solver-elastic/src/linear_solve/control.rs`. The solve calls it on entering each
+  phase (`Analyse`, `Factor`, `Substitute` and `Verify` on the direct tier; `Iterate` and `Verify`
+  on the iterative one) and after each PCG iteration.
+- **Engine-side producer:** `SolveEdge` in
+  `crates/reify-eval/src/compute_targets/static_linear_solve.rs`, built by
+  `solve_elastic_static_trampoline` from `solver_progress::current_solve_dispatch_context()`. That
   context is installed by `run_compute_dispatch` in `crates/reify-eval/src/engine_compute.rs`
-  through `solver_progress::install_solve_dispatch_context`. When the context carries a sink, the
-  trampoline's iteration closure emits `SolverProgressUpdate { solver_kind: "cg", iter, residual }`.
+  through `solver_progress::install_solve_dispatch_context`. When the context carries a sink, each
+  phase entry emits `SolverProgressUpdate { solver_kind, iter: 0, residual: 1.0 }` and each reported
+  iteration emits its number and relative recurrence residual.
 - **GUI emit site:** `EngineSession::set_solver_progress_sink` (`gui/src-tauri/src/engine.rs`)
   installs `TauriSolverProgressEmitter` (`gui/src-tauri/src/main.rs`) during Tauri setup. The emitter
   maps each `SolverProgressUpdate` to `types::SolverProgress` and emits it on this channel via
   `event_bus::emit_typed`.
-- **Trigger:** on CG iteration 1 and every `PROGRESS_STRIDE` (10) iterations after it, during a
-  `solve_elastic_static` dispatch. A non-converging 2000-iteration solve emits about 200 events.
+- **Trigger:** during a `solve_elastic_static` dispatch, on every phase entry, and on PCG iteration 1
+  and every `PROGRESS_STRIDE` (10) iterations after it. A direct solve emits 4 events; a
+  2000-iteration solve about 200.
 - **Cooperative-cancellation seam:** the `cancel_solve` Tauri command (§1 above) calls `.cancel()`
   on the `CancellationHandle` that `EngineSession::with_solve_slot` published into
-  `AppState::pending_solve_cancel`. The same dispatch context carries that handle, and the
-  trampoline's iteration closure polls it on every iteration (not throttled), returning
-  `CgIterationControl::Cancel` once it is set. The adaptive-refinement solves poll it the same way
-  through `ambient_cg_cancel_poll` in `elastic_static.rs`. PRD §11 Q2 / compute-node-contract §2 SLA.
+  `AppState::pending_solve_cancel`. The same dispatch context carries that handle, and `SolveEdge`
+  polls it on every event (not throttled) and before each chunk of the stiffness assembly, ending
+  the solve as `Cancelled` once it is set. The adaptive-refinement solves poll it the same way
+  through `SolveEdge::cancel_only_from_dispatch_context`, without emitting. A cancel during a
+  factorisation takes effect when the factorisation ends (#8382 removes that wait). PRD §11 Q2 /
+  compute-node-contract §2 SLA.
 
 ### Constraint solver (Nelder-Mead) — producer only, no production caller
 
@@ -115,8 +125,9 @@ producer and was removed (PRD §13 Q3).
   into the window, so the reveal can lag 1 s by up to one producer report interval. The CG producer
   ticks on iterations 1, 10, 20, … (§3), so the first tick able to reveal is iteration 10's. On a
   model where one CG iteration takes 0.5–1 s, that tick comes about 4.5–9 s into the window. This
-  is the cost of revealing on a tick. A timer would reveal sooner, but it cannot tell a
-  running solve from a finished one.
+  is the cost of revealing on a tick. A direct solve ticks on its four phase entries only, so on a
+  long factorisation the reveal comes when the factorisation ends. A timer would reveal sooner, but
+  it cannot tell a running solve from a finished one.
 - **Subscription pattern:** store-owned subscription, props-driven panel (the
   `FeaCasePickerDropdown` precedent — PRD §7 convention).
 

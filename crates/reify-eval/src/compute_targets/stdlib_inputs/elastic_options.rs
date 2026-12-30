@@ -111,12 +111,12 @@ impl DecodeStdlibInput for ShellRouteParams {
     }
 }
 
-/// The solver's execution mode.
+/// The solver's execution knobs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ExecutionParams {
-    /// Single-threaded, fixed-order reductions for bit-stable results.
+    /// The answer must not depend on an earlier evaluation: no warm start.
     pub(crate) deterministic: bool,
-    /// `None` resolves to the host CPU count.
+    /// Assembly threads; `None` resolves to the host CPU count.
     pub(crate) threads: Option<usize>,
 }
 
@@ -522,9 +522,8 @@ mod tests {
 
     #[test]
     fn every_linear_solver_spelling_decodes_to_its_choice() {
-        let decode = |options: &Value| {
-            ElasticOptions::decode(options).map(|decoded| decoded.linear_solver)
-        };
+        let decode =
+            |options: &Value| ElasticOptions::decode(options).map(|decoded| decoded.linear_solver);
         assert_eq!(decode(&defaults()), Ok(LinearSolverChoice::Auto));
         for (name, choice) in [
             ("Auto", LinearSolverChoice::Auto),

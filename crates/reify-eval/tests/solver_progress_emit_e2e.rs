@@ -86,7 +86,10 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
     ));
     for (kind, iter, residual) in &recorded {
         assert_eq!(kind.as_str(), "jacobi-pcg");
-        assert!(residual.is_finite(), "iteration {iter}: residual {residual}");
+        assert!(
+            residual.is_finite(),
+            "iteration {iter}: residual {residual}"
+        );
     }
     let recorded: Vec<_> = recorded.into_iter().filter(|u| u.1 >= 1).collect();
 

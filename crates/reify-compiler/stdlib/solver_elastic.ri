@@ -197,12 +197,14 @@ enum QoIDescriptor {}
 //                            the per-purpose tolerancing chain; an explicit
 //                            `some(<L>)` value would pin the mesh density (for
 //                            refinement studies or reproducing a specific run).
-//   max_iter               — the conjugate-gradient iteration cap, on every
-//                            elastic_static route (tet and shell). Exhausting
-//                            it FAILS the solve with E_FEA_CG_CAP_EXHAUSTED:
-//                            the unconverged iterate is never returned as a
-//                            result. Default 20000, from the measured
-//                            Jacobi-PCG needs at cg_tolerance 1e-6:
+//   max_iter               — the conjugate-gradient iteration cap, on the
+//                            iterative tier (see `linear_solver`) and on the
+//                            shell route. Exhausting it FAILS the solve with
+//                            E_FEA_CG_CAP_EXHAUSTED: the unconverged iterate
+//                            is never returned as a result. A direct solve has
+//                            no iterations, so the cap does not apply to it.
+//                            Default 20000, from the measured Jacobi-PCG needs
+//                            at cg_tolerance 1e-6:
 //                              1000×100×100 mm cantilever, 2,562 DOFs: 718;
 //                              its 120×2×12 uniform refinement,
 //                                14,157 DOFs: 1,506;
@@ -219,15 +221,18 @@ enum QoIDescriptor {}
 //                            the realized meshes fails the thin plates. A cap
 //                            costs nothing on a converging solve; it bounds
 //                            only the time to failure.
-//   cg_tolerance           — the relative recurrence-residual stop: CG
-//                            converges when ‖r‖/‖f‖ < cg_tolerance. Default
-//                            `0.000001` (= 1e-6) is a standard FEA accuracy
-//                            target; tighten for high-precision work, loosen
-//                            for exploration. Honoured on every route.
-//   threads                — number of solver worker threads. `none` (default)
-//                            lets the solver pick (typically num-cpus or a
-//                            tiny-problem single-thread fallback); `some(n)`
-//                            pins the count.
+//   cg_tolerance           — how exactly the linear system must be solved,
+//                            as a relative residual. Conjugate gradients stop
+//                            when the recurrence residual ‖r‖/‖f‖ falls below
+//                            it. A direct solve is checked against it once,
+//                            on the true residual ‖f − K·u‖/‖f‖, and fails
+//                            with E_FEA_DIRECT_RESIDUAL_ABOVE_TOLERANCE above
+//                            it. Default `0.000001` (= 1e-6) is a standard FEA
+//                            accuracy target; tighten for high-precision work,
+//                            loosen for exploration.
+//   threads                — worker threads for stiffness assembly; never
+//                            changes a result bit. `none` (default) is the
+//                            host CPU count; `some(n)` pins the count.
 //   shell_threshold        — thickness/extent ratio below which a body is
 //                            classified as shell-eligible (Auto mode).
 //                            Default 0.2 (PRD T17, §"Resolved design
@@ -282,20 +287,20 @@ enum QoIDescriptor {}
 //                            v0_3/hex-wedge-meshing.md` task #9, §"Two opposing
 //                            escape hatches". Mutual exclusion: same constraint
 //                            as `force_tet` above.
-//   deterministic          — when `true`, forces single-threaded execution with
-//                            fixed-order pairwise-tree reductions in both global
-//                            stiffness assembly and the CG solve, yielding
-//                            bit-stable results that are reproducible across runs
-//                            AND across machines (independent of CPU count). The
-//                            cost is a 4–8× wallclock slowdown on large problems,
-//                            since the multi-threaded fast path is disabled.
-//                            Default `false` (the solver picks threads/modes by
-//                            problem size: tiny problems run single-threaded;
-//                            large problems parallelise). The flag IS part of the
-//                            FEA cache key, so a deterministic request is never
-//                            served a result computed without it. Use for golden
-//                            tests, regression baselines, and cross-machine
-//                            result comparison. PRD task #18.
+//   deterministic          — `true` asks for always the same answer
+//                            (bit-identical), regardless of the path taken to
+//                            get there. A direct solve already gives that. On
+//                            the iterative tier `true` disables the warm start
+//                            from earlier evaluations, which `false` (the
+//                            default) keeps for speed. Reuse that gives a
+//                            bit-identical answer (a shared factor) is still
+//                            allowed. Results are bit-identical across runs
+//                            and `threads` values on one machine, and
+//                            tolerance-equivalent across machines. The flag IS
+//                            part of the FEA cache key, so a deterministic
+//                            request is never served a result computed without
+//                            it. Use for golden tests and regression
+//                            baselines. PRD task #18.
 //   target_accuracy        — relative energy-norm error target for the
 //                            a-posteriori adaptive refinement loop: the loop
 //                            refines until the global relative energy-norm
@@ -559,14 +564,14 @@ structure def ElasticOptions {
 //                     Convenience scalar for safety-factor / yield-margin
 //                     comparisons; equivalent to
 //                     `field_max(von_mises(stress))`. Pressure-typed (Pa).
-//   converged       — true on every returned result: a solve whose CG
-//                     exhausts `ElasticOptions.max_iter` before reaching
-//                     `cg_tolerance` fails with E_FEA_CG_CAP_EXHAUSTED rather
-//                     than return an unconverged iterate.
-//   iterations      — the reported solve's CG iteration count, at most
-//                     `ElasticOptions.max_iter`. Useful for sizing `max_iter`
-//                     and for tightening / relaxing `cg_tolerance` on
-//                     subsequent runs.
+//   converged       — the solve met `ElasticOptions.cg_tolerance` (the true
+//                     residual on a direct solve). True on every returned
+//                     result: a solve that misses it fails with a coded error
+//                     instead of returning.
+//   iterations      — the reported solve's PCG iterations, at most
+//                     `ElasticOptions.max_iter`; 0 for a direct solve. Useful
+//                     for sizing `max_iter` and for tightening / relaxing
+//                     `cg_tolerance` on subsequent runs.
 //   warm_started    — solve telemetry: true iff the CG solve started from
 //                     the donated prior warm state (the warm-start heuristic
 //                     accepted it). False for a cold solve, the shell route,
@@ -705,7 +710,7 @@ structure def ElasticResult {
     //                     the real (possibly `NotConverged`) status through.
     param convergence_status : ConvergenceStatus = Converged { final_indicator: 0.0 }
 
-    // `iterations` is a CG iteration count — a negative value is impossible.
+    // `iterations` is a PCG iteration count — a negative value is impossible.
     // Declaring the lower bound at the structure-def level makes the contract
     // explicit in production code rather than relying solely on test coverage
     // (task 2544 convention).

@@ -1864,9 +1864,10 @@ fn gamma2_dimensioned_b1_fixture_solves_and_its_bare_respelling_is_refused() {
     let fixture =
         include_str!("../../../tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri");
     assert_eq!(fixture.matches(OPTIONS).count(), 1, "one options call");
-    let compiled = bootstrap_parse_and_compile_with_stdlib(
-        &fixture.replace(OPTIONS, "ElasticOptions(linear_solver: LinearSolver.Iterative)"),
-    );
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&fixture.replace(
+        OPTIONS,
+        "ElasticOptions(linear_solver: LinearSolver.Iterative)",
+    ));
     let structure = "DcrSolverLoadDroppedDimensioned";
 
     let mut engine = make_simple_engine();

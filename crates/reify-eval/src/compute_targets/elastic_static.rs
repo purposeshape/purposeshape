@@ -7,34 +7,31 @@
 //!   `(material, length, width, height, loads, supports, options)`
 //!
 //! Builds a P1-tet FEA mesh (1×1×6 hex blocks, 6 tets per hex = 36 tets,
-//! 28 nodes), assembles K, applies Dirichlet BCs, solves CG with warm-state
-//! support under the decoded `ElasticOptions.max_iter` / `cg_tolerance`,
-//! recovers element stresses, computes max von Mises.
+//! 28 nodes) or takes the body's realized one, hands the element stiffnesses,
+//! the loads and the clamped nodes to the linear solve, recovers element
+//! stresses, computes max von Mises.
 //!
-//! A CG solve that exhausts `max_iter` without reaching `cg_tolerance` fails
-//! the solve with an E_FEA_CG_CAP_EXHAUSTED Error (`ComputeOutcome::Failed`),
-//! on every route; an unconverged iterate is never returned as a result.
+//! A linear solve that returns no solution (a CG cap, an unheld part, a
+//! factor over the engine's ceiling, ...) fails the solve with a coded Error
+//! (`ComputeOutcome::Failed`) on every route; an unconverged iterate is never
+//! returned as a result.
 //!
 //! Otherwise returns `ComputeOutcome::Completed` with:
 //! - `result`         — `ElasticResult`-shaped `Value::StructureInstance`
-//! - `new_warm_state` — the `CgWarmState` serialised as `OpaqueState`
+//! - `new_warm_state` — the linear solve's donated warm state
 //! - `cost_per_byte`  — crude estimate for cache eviction
 //!
-//! # Determinism contract (PRD task #18)
+//! # The linear solve
 //!
-//! The `ElasticOptions.deterministic : Bool = false` field (decoded here as
-//! [`ExecutionParams`], alongside the runtime `threads` knob) selects the
-//! assembly + solve execution modes inside `solve_cantilever_fea` through the
-//! pure policy fn `reify_solver_elastic::resolve_execution_modes`:
-//!
-//! - `deterministic == true` forces **single-threaded execution with
-//!   fixed-order pairwise-tree reductions** for both `AssemblyMode::Deterministic`
-//!   and `SolverMode::Deterministic`, yielding **bit-stable, cross-machine
-//!   reproducible** results at a ~4–8× wallclock cost.
-//! - `deterministic == false` (the default) lets the resolver pick
-//!   `Parallel{threads}` once the problem clears `PARALLEL_DOF_THRESHOLD`
-//!   (10_000 DOFs); tiny problems (`n_dofs < threshold`) or `threads <= 1`
-//!   still collapse to the Deterministic modes.
+//! `static_linear_solve.rs` runs it, on the tiered seam of
+//! `reify_solver_elastic::linear_solve`: a sparse factorisation or
+//! preconditioned CG, by `ElasticOptions.linear_solver` and the engine's
+//! budgets, reported as one `FeaLinearSolveStrategy` Info per solved mesh.
+//! `threads` never changes a bit of the result. `deterministic` disables the
+//! iterative tier's warm start, the one thing that makes an answer depend on
+//! the evaluation before it. That adapter also owns the warm-state value: what
+//! it holds, when a prior one is used, and what is donated. Contract: PRD
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C6, C7 and C13.
 //!
 //! ## Cache key & determinism
 //!
@@ -47,18 +44,6 @@
 //! `deterministic: true` request is never served an entry that a
 //! non-deterministic solve wrote.
 //!
-//! ## Default-behavior change (PRD task #16)
-//!
-//! Before this wiring every elastostatic solve ran unconditionally in the
-//! `Deterministic` assembly/solve modes. With the new default `deterministic:
-//! false` and `threads: none` (→ host CPU count), any solve that clears
-//! `PARALLEL_DOF_THRESHOLD` (10_000 DOFs) now runs `Parallel` and is no longer
-//! bit-stable across runs/machines by default. All in-tree FEA solves use the
-//! coarse cantilever mesh (≈2.5K DOFs < threshold) and so still resolve to
-//! Deterministic; no existing golden/regression test depends on bit-stable
-//! output for a >10K-DOF default-options solve. A large-mesh consumer that needs
-//! reproducibility must pass `ElasticOptions(deterministic: true)`.
-//!
 //! # Analytical reference
 //!
 //! For a cantilever of length L, width b, height h under tip load P:
@@ -68,19 +53,6 @@
 //! h=0.1m, P=1000 N → σ_max = 6 MPa. The coarse P1-tet mesh underestimates
 //! this by 20–50% (documented method-error budget); the integration test
 //! asserts ±50% tolerance (3–9 MPa).
-//!
-//! # Warm-state contract (§5)
-//!
-//! Prior warm state (if any) is recovered via `CgWarmState::from_opaque_state`;
-//! a type mismatch silently falls back to cold start. The fresh `CgWarmState`
-//! (wrapping the new displacement vector u) is donated back as `new_warm_state`.
-//!
-//! A `deterministic == true` solve **ignores any recovered warm state** and
-//! starts cold (zero initial guess): a warm state produced by an earlier
-//! parallel / run-varying solve would otherwise perturb the CG iteration count
-//! and break the bit-stability guarantee (see the Determinism contract above).
-//! It still donates a fresh `CgWarmState` back for any later non-deterministic
-//! solve to reuse.
 //!
 //! # Cache-hit contract (§3 + significance_filter.rs)
 //!
@@ -456,9 +428,6 @@ fn route_with_point_supports(
 ///     `stress` aliases `shell_channels.mid` (I-2), and `displacement` + `frame`
 ///     are `Undef` (per-element shell displacement + global-frame surfacing is
 ///     task θ; the local→global frames ride in `ShellChannels.frame`).
-///
-/// The warm-state donate→checkout round-trip is exercised via
-/// `CgWarmState::from_opaque_state` / `CgWarmState::into_opaque_state`.
 pub fn solve_elastic_static_trampoline(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
@@ -763,8 +732,6 @@ fn decode_elastic_inputs<'a>(
         }
         None => (None, Vec::new()),
     };
-    // The CG limits of every route (task 8244): the decoded options', or for
-    // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
     let solve = options.as_ref().map_or_else(
         LinearSolveOptions::declared,
         LinearSolveOptions::from_elastic_options,
@@ -1202,8 +1169,7 @@ fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), 
 }
 
 /// The single-shot tet solve, `solve_cantilever_fea` under `bcs`, and the
-/// fresh `CgWarmState` it donates. A failure is `Cancelled` when the dispatch
-/// was cancelled, else the solve's failure carrying `route_diagnostics`.
+/// warm state it donates.
 ///
 /// It solves on `provided_mesh`, the realized tet `VolumeMesh` projected into
 /// `realization_inputs` (task 4091), or, when that is `None` (no handle
@@ -1459,12 +1425,9 @@ fn solve_tet_route(
 /// pre-computed first estimate, or the problem to cache `fea`'s (coords,
 /// tet_connectivity, u) as a one-shot seed. The cache is numerically
 /// equivalent only when the single-shot solve used the SAME inputs
-/// `solve_and_estimate` always uses internally (`provided_mesh: None`,
-/// `prior_cg: None`, `deterministic: true`, no threads or progress): a
-/// realized mesh (task 4091/4092), a warm-started prior_cg, or a
-/// non-deterministic/threaded solve would break the loop's own "bit-stable
-/// per-iteration solves" invariant (see `solve_and_estimate`'s
-/// `deterministic: true` comment) for iteration 1, so it is not done.
+/// `solve_and_estimate` does, and a warm-started seed does not: its bits
+/// depend on the evaluation before it, where every solve of the loop starts
+/// cold. So it is not done.
 ///
 /// The localized lane carries three further costs:
 ///  1. Serialized remeshes: since task #7447 `refine_volume_with_size_field`
@@ -1484,10 +1447,9 @@ fn solve_tet_route(
 ///     field directly, so no surface projection of it is paid.)
 ///
 /// Cancellation IS handled: `RealizedAdaptiveProblem::solve_and_estimate`
-/// polls the ambient cancel handle on every CG iteration and the post-loop
-/// check returns `ComputeOutcome::Cancelled`, so a long adaptive body solve
-/// is interruptible at CG granularity (the gmsh remesh itself is an FFI call
-/// and is not).
+/// solves under a cancel-only [`SolveEdge`], so a long adaptive body solve is
+/// interruptible at every phase and PCG iteration of each linear solve (the
+/// factorisation itself, and the gmsh remesh, an FFI call, are not).
 fn adaptive_refinement(
     inputs: &DecodedElasticInputs<'_>,
     bcs: &CantileverBcs,
@@ -2121,13 +2083,12 @@ fn aabb(coords: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
 /// carry such tet-unreferenced ("orphan") surface vertices; the realized
 /// solve's coordinate-based BC selection (`solve_cantilever_fea`'s realized
 /// arm) can pick one up as a clamp/tip node purely by its position, but
-/// `assemble_global_stiffness` sizes `K` at `3 * coords.len()`, so an orphan's
-/// row/column are entirely zero. The CG solver's Jacobi preconditioner
-/// (`reify_solver_elastic::solver::extract_diag_jacobi`) and the Dirichlet
-/// row-eliminator (`reify_solver_elastic::boundary::dirichlet::apply_dirichlet_row_elimination`)
-/// both unconditionally assert a stored, non-zero diagonal at EVERY row and
-/// panic otherwise — so every solve node must be element-referenced, not just
-/// every BC-selected node. Compaction keeps referenced nodes in ascending
+/// `assemble_stiffness` sizes `K` at `3 * coords.len()`, so an orphan's
+/// row/column are entirely zero. The Dirichlet row-eliminator
+/// (`reify_solver_elastic::boundary::dirichlet::apply_dirichlet_row_elimination`)
+/// panics on a clamped row with no stored diagonal, and the linear solve
+/// refuses any other as not positive definite — so every solve node must be
+/// element-referenced, not just every BC-selected node. Compaction keeps referenced nodes in ascending
 /// original-index order, so it is a no-op renumbering (byte-identical output)
 /// when the mesh has no orphans — the no-orphan case is short-circuited
 /// (task 5008 review #2) to return the already-widened buffers unchanged
@@ -2992,7 +2953,7 @@ impl TetRouteMesh {
 /// grid. An off-body point is a `FeaPointOffBody` Error; a point-only model
 /// (`!apply_face_clamp`) whose points leave rigid-body modes free is a
 /// `FeaPointSupportsUnderRestrained` Error. Both fail before the solve
-/// instead of snapping silently or reaching CG singular.
+/// instead of snapping silently or reaching the solve singular.
 fn point_support_violations(
     points: &[PointTarget],
     mesh: &TetRouteMesh,
@@ -9805,7 +9766,11 @@ mod tests {
             Some(DiagnosticCode::FeaStiffnessNotPositiveDefinite)
         );
         for needle in ["unanchored", &format!("node {first} "), "4 nodes"] {
-            assert!(error.message.contains(needle), "{needle}: {}", error.message);
+            assert!(
+                error.message.contains(needle),
+                "{needle}: {}",
+                error.message
+            );
         }
         assert_eq!(probe.symbolic_calls(), 0, "no solve may be attempted");
         assert_eq!(strategy_infos(&diagnostics), Vec::<&str>::new());
@@ -10326,7 +10291,15 @@ mod tests {
 
         let solve = |model: &MaterialModel| {
             let (sol, _) = solve_cantilever_fea(
-                model, L, W, H, None, tip_force, &[], [0.0; 3], &CantileverBcs::default(),
+                model,
+                L,
+                W,
+                H,
+                None,
+                tip_force,
+                &[],
+                [0.0; 3],
+                &CantileverBcs::default(),
                 None,
                 LinearSolveOptions::declared(),
                 None,
@@ -14136,7 +14109,10 @@ mod tests {
             &[vm_read_handle(make_box_tet_volume_mesh(DIMS, [6, 1, 1]))],
             elastic_options_with(&[
                 ("shell_force", Value::enum_unit("ShellForce", "Off")),
-                ("linear_solver", Value::enum_unit("LinearSolver", "Iterative")),
+                (
+                    "linear_solver",
+                    Value::enum_unit("LinearSolver", "Iterative"),
+                ),
                 ("max_iter", Value::Int(1)),
             ]),
         );
@@ -14217,11 +14193,8 @@ mod tests {
     /// uniform lane's solve of the seed grid and of its one refinement.
     #[test]
     fn the_uniform_adaptive_lane_reports_one_strategy_per_solved_mesh() {
-        let (_, diagnostics) = run_adaptive_trampoline_on(
-            [1.0, 0.1, 0.1],
-            &[],
-            adaptive_options_with_iterations(1),
-        );
+        let (_, diagnostics) =
+            run_adaptive_trampoline_on([1.0, 0.1, 0.1], &[], adaptive_options_with_iterations(1));
         let n_dofs: Vec<u64> = strategy_infos(&diagnostics)
             .iter()
             .map(|info| figure_before(info, " DOFs"))
