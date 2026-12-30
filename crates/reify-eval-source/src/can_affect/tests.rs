@@ -5,7 +5,7 @@ use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, Pat
 
 use crate::affects_test_support::{
     accepted, affects, affects_handed, braces_affects, braces_affects_handed, name, table, writer,
-    writer_below,
+    writer_below, writer_value,
 };
 use crate::table_affects::{
     ArgumentReads, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, WriterRead,
@@ -398,11 +398,117 @@ fn a_braces_read_of_a_keyed_sibling_is_named_with_its_key() {
     );
     assert_eq!(
         reads("h"),
-        [writer("xs"), of_a.clone(), writer_below("xs", Some("b"), "t")]
+        [
+            writer("xs"),
+            of_a.clone(),
+            writer_below("xs", Some("b"), "t")
+        ]
     );
     let h = inputs_at(u, &[step("h")]);
     assert_eq!(h.writer, [of_a]);
     assert_eq!(h.braces_constraints, [0]);
+}
+
+/// A sub or a keyed entry that braces read as a value, a function's argument,
+/// is named as one, and a collection read so, what `.count` counts, by the
+/// value of each entry beside which entries it has. What can affect the value
+/// is what can affect a parameter of it, or a value it is handed by path: an
+/// unknown that reaches another member alone does not (#13156).
+#[test]
+fn a_braces_read_of_an_instance_as_a_value_is_affected_by_its_parameters() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   pub let x : Length = auto }\n\
+         structure def Mid { sub leaf : Leaf }\n\
+         fn t_of(leaf : Leaf) -> Length { leaf.t }\n\
+         structure def Top { param u : Length = auto   param v : Length = auto   \
+         constraint u >= 1mm   constraint v >= 1mm   \
+         sub leaf : Leaf { t = u   constraint x >= self.v }   \
+         sub mid : Mid { leaf.t = u }   \
+         sub xs : Keyed<Leaf> { \"a\" => { t = u } \"b\" => { t = 2mm } }   \
+         sub f : Leaf { constraint t_of(self.leaf) <= 20mm }   \
+         sub g : Leaf { constraint t_of(self.xs[\"a\"]) <= 20mm }   \
+         sub h : Leaf { constraint self.xs.count >= 1 }   \
+         sub i : Leaf { constraint t_of(self.mid.leaf) <= 20mm } }\n",
+    );
+    let top = affects(&output, "Top");
+    let (u, v) = (reach(top, &member("u")), reach(top, &member("v")));
+    let (a, b) = (writer_value("xs", Some("a")), writer_value("xs", Some("b")));
+    assert_eq!(a.text(), "xs[\"a\"]");
+    let of_mid = WriterRead::as_value(vec![(name("mid"), None), (name("leaf"), None)]);
+    assert_eq!(of_mid.text(), "mid.leaf");
+    for (sub, read, reached) in [
+        (
+            "f",
+            vec![writer_value("leaf", None)],
+            vec![writer_value("leaf", None)],
+        ),
+        ("g", vec![a.clone()], vec![a.clone()]),
+        ("h", vec![writer("xs"), a.clone(), b], vec![a]),
+        ("i", vec![of_mid.clone()], vec![of_mid]),
+    ] {
+        let braces = braces_affects(&output, "Top", sub);
+        assert_eq!(
+            writer_reads(braces),
+            read.iter().collect::<Vec<_>>(),
+            "`{sub}`'s reads"
+        );
+        assert_eq!(
+            *inputs_at(u, &[step(sub)]),
+            InputsReached {
+                writer: reached,
+                braces_constraints: vec![0],
+                ..InputsReached::default()
+            },
+            "`u` reaches `{sub}`"
+        );
+        assert_eq!(below(v, &[step(sub)]), None, "`v` gives no parameter");
+    }
+}
+
+/// The value of an instance also carries what it is handed by path, as the
+/// parameter at the end of the path answers it. So what is handed can affect
+/// the value, and so can what decides whether a sub on the path is there, here
+/// an unknown of the instance that `v` bounds (#13156).
+#[test]
+fn a_value_is_affected_by_what_the_instance_is_handed_by_path() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   pub let x : Length = auto   \
+         constraint x >= 1mm   sub leaf : Leaf where x > 5mm }\n\
+         fn p_of(mid : Mid) -> Length { mid.p }\n\
+         structure def Top { param u : Length = auto   param v : Length = auto   \
+         constraint u >= 1mm   constraint v >= 1mm   \
+         sub mid : Mid { leaf.t = u   constraint x >= self.v }   \
+         sub f : Leaf { constraint p_of(self.mid) <= 20mm } }\n",
+    );
+    let top = affects(&output, "Top");
+    for source in ["u", "v"] {
+        let reached = inputs_at(reach(top, &member(source)), &[step("f")]);
+        assert_eq!(reached.writer, [writer_value("mid", None)], "`{source}`");
+        assert_eq!(reached.braces_constraints, [0], "`{source}`");
+    }
+}
+
+/// A structural query that braces ask of an instance reads what everything
+/// inside it follows from: its parameters and unknowns, the `auto`s it writes
+/// for the instances below it, and what it is handed by path (#13156).
+#[test]
+fn a_braces_query_of_the_writer_reads_what_its_inside_follows_from() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   let q = p * 2   \
+         sub leaf : Leaf   sub given : Leaf { t = auto }   \
+         sub other : Leaf { constraint self.children.count >= 1 } }\n\
+         structure def Top { sub m : Mid { leaf.t = 2mm } }\n",
+    );
+    assert_eq!(
+        writer_reads(braces_affects(&output, "Mid", "other")),
+        [
+            &writer("p"),
+            &writer_below("leaf", None, "t"),
+            &writer_below("given", None, "t"),
+        ]
+    );
 }
 
 /// A constructor `auto` that rule F anchors is a source of its own, reaching

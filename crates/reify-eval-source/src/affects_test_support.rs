@@ -50,6 +50,12 @@ pub(crate) fn writer_below(sub: &str, entry: Option<&str>, member: &str) -> Writ
     WriterRead::below(vec![(name(sub), entry.map(PathKey::new))], name(member))
 }
 
+/// What braces read of their writer as the value of its sub `sub`, of the
+/// entry `entry` where it names one.
+pub(crate) fn writer_value(sub: &str, entry: Option<&str>) -> WriterRead {
+    WriterRead::as_value(vec![(name(sub), entry.map(PathKey::new))])
+}
+
 /// The member table of `definition`.
 pub(crate) fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
     &output

@@ -3,9 +3,10 @@
 //! sub in its braces form and its call form, a structure value made inline,
 //! an argument that is an expression (`t = u * 2`), a writer's name read by
 //! a constraint in a sub's braces, a member of another sub read so
-//! (`self.e.t` counts and `self.e.w` does not, #13156), a forall block over a
-//! keyed collection, whose entries it reads whole, in the instance's own body
-//! and in a sub's braces, and two levels of nesting.
+//! (`self.e.t` counts and `self.e.w` does not, #13156), another sub read so as
+//! a value (a function's argument), a forall block over a keyed collection,
+//! each of whose entries it reads at the member it names, in the instance's own
+//! body and in a sub's braces, and two levels of nesting.
 //! A claim (leaf
 //! ψ₄, #12087): an `auto` written by path for a parameter below a sub
 //! (`sub m : Mid { leaf.t = auto }`) is the writer's unknown, its slot at the
@@ -85,6 +86,16 @@ pub fn designs() -> Vec<Design> {
                 "{PLATE}structure def Asm {{ let u : Length = {{u}}   sub e : Plate {{ t = u }}   \
                  sub d : Plate {{ t = 5mm   constraint self.e.t <= 20mm   \
                  constraint self.e.w >= 2mm }} }}"
+            ),
+        )
+        .unknown("u", "Asm.u", &VALUES),
+        Design::new(
+            "a sibling read as a value in a sub's braces",
+            "Asm",
+            format!(
+                "{PLATE}fn t_of(plate : Plate) -> Length {{ plate.t }}\n\
+                 structure def Asm {{ let u : Length = {{u}}   sub e : Plate {{ t = u }}   \
+                 sub d : Plate {{ t = 5mm   constraint t_of(self.e) <= 20mm }} }}"
             ),
         )
         .unknown("u", "Asm.u", &VALUES),

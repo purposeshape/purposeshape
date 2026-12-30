@@ -803,3 +803,17 @@ fn a_ring_closed_by_braces_objectives_names_the_siblings_values_they_read() {
         &["b.k", "a.k"],
     );
 }
+
+/// A ring closed by lines that read a sibling as a value is reported so too:
+/// each beam's objective takes the other as a function's argument, and each
+/// closing read is named by the sub it reads (#13156).
+#[test]
+fn a_ring_closed_by_reads_of_a_sibling_as_a_value_names_the_siblings() {
+    assert_ring_of_two_is_reported(
+        "fn k_of(beam : Beam) -> Length { beam.k }\n\
+         structure def Valued { sub a : Beam { len = 1mm   minimize k_of(self.b) * k }   \
+         sub b : Beam { len = 1mm   minimize k_of(self.a) * k } }\n",
+        "Valued",
+        &["b", "a"],
+    );
+}

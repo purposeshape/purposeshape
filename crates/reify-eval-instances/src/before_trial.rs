@@ -666,7 +666,7 @@ mod tests {
 
     use reify_eval_source::{DefinitionList, HandedPath, WriterRead};
 
-    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER, given_reads};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
@@ -920,6 +920,37 @@ mod tests {
                 "{member}'s group is given `f`"
             );
         }
+    }
+
+    /// What a group is given of its braces' writer is read at the very cell the
+    /// line reads: a member of another sub at that member, and a sub that a
+    /// function takes at its value, which is there only by what the sub is
+    /// given. Reading the sub alone, which says only that it is there, would
+    /// take in nothing of an outer trial, and the solve would wait for the
+    /// outer one (#13156).
+    #[test]
+    fn what_a_line_of_the_braces_reads_is_read_at_its_own_cell() {
+        let definitions = compiled(
+            "structure def Leaf { param t : Length = 1mm }\n\
+             fn t_of(leaf : Leaf) -> Length { leaf.t }\n\
+             structure def Plate { let x : Length = auto }\n\
+             structure def Asm { sub leaf : Leaf   sub p : Plate { constraint x >= self.leaf.t   \
+             constraint x >= t_of(self.leaf) } }\n",
+        );
+        let own = written_problem(&definitions, "Plate", "Asm", "p");
+        let group = [unknown_named(&own, "x")];
+        let read: Vec<Ref> = given_reads(&own, own.inputs_given_to(&group))
+            .into_iter()
+            .map(|read| read.at)
+            .collect();
+        let leaf = Ref::binding(WRITER).step(member_step("leaf"));
+        assert_eq!(
+            read,
+            [
+                leaf.clone().step(step_map::as_value()),
+                leaf.step(member_step("t")),
+            ]
+        );
     }
 
     /// A link whose guard no unknown of the group can affect is read

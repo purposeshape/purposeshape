@@ -18,7 +18,8 @@ const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
                            }\n\
                            structure def Box { param p : Length = 1mm  sub leaf : LeafD { t = \
                            self.p } }\n\
-                           fn t_of(leaf : LeafD) -> Length { leaf.t }\n";
+                           fn t_of(leaf : LeafD) -> Length { leaf.t }\n\
+                           fn w_of(leaf : LeafA) -> Length { leaf.w }\n";
 
 /// The lengths, in millimetres, every unknown is tried at unless a scenario
 /// says otherwise.
@@ -215,12 +216,20 @@ fn a_sub_two_values_come_to_apart_makes_no_cycle() {
 /// writer a braces constraint reads, or as one a braces objective reads.
 /// "Everything a sub's solve is given, arguments and the writer's names
 /// alike, is read before its first trial" (ruled 2026-12-08; decision D6).
+/// An instance read as a value holds every parameter of it, and a keyed
+/// collection's count reads the value of each entry, so one parameter given
+/// from the sub's own answer makes the read depend on it, whichever parameter
+/// the line goes on to use; the same value written as an argument does too.
 #[test]
 fn a_value_that_depends_on_the_subs_own_answer_is_a_cycle_however_it_is_read() {
     for body in [
         "sub other : LeafA { t = self.other.w + 1mm  minimize t * w }",
         "let q = self.other.w + 1mm  sub other : LeafA { constraint w <= self.q  minimize w }",
         "let q = self.other.w + 1mm  sub other : LeafA { minimize self.q * w }",
+        "sub leaf : LeafA { t = self.other.w  w = 5mm }  sub other : LeafA { constraint w >= \
+         w_of(self.leaf)  minimize w }",
+        "sub xs : Keyed<LeafD> { \"a\" => { t = self.other.w } }  sub other : LeafA { constraint w \
+         <= self.xs.count * 7mm  maximize w }",
     ] {
         assert_answers(
             &format!("structure def Top {{ {body} }}"),
@@ -459,6 +468,133 @@ fn a_forall_block_reads_each_entry_at_the_member_it_names() {
         &[
             ("Top.u", millimetres(6.0)),
             ("Top.other.w", millimetres(6.0)),
+        ],
+    );
+}
+
+/// A line in braces that reads another sub as a value, a function's argument,
+/// counts for the unknown that sub is given, which stays within it: the
+/// value is what the sub is given. So does one that reads an entry of a
+/// collection so, by its key or as a forall block's element, in a sub's braces
+/// and in the instance's own body.
+#[test]
+fn a_line_on_an_instance_as_a_value_holds_the_unknown_it_is_given() {
+    let leaf = "sub leaf : LeafD { t = GIVEN }";
+    let xs = "sub xs : Keyed<LeafD> { \"a\" => { t = GIVEN }  \"b\" => { t = 5mm } }";
+    for body in [
+        format!("{leaf}  sub other : LeafD {{ constraint t_of(self.leaf) <= 5mm }}"),
+        format!("{xs}  sub other : LeafD {{ constraint t_of(self.xs[\"a\"]) <= 5mm }}"),
+        format!("{xs}  sub other : LeafD {{ forall e in self.xs: constraint t_of(e) <= 5mm }}"),
+        format!("{xs}  forall e in self.xs: constraint t_of(e) <= 5mm"),
+    ] {
+        for (written, _) in here_and_one_down(&body) {
+            assert_answers(
+                &written,
+                &[("Top.u", TRIED)],
+                &[("Top.u", millimetres(5.0))],
+            );
+        }
+    }
+}
+
+/// The value of an instance holds its parameters, the answer of another solve
+/// among them, and what it was handed by path; and a structural query reads
+/// whatever is inside the instance it is asked of. A sub's own solve nests in
+/// the trials of an unknown that reaches it only so.
+#[test]
+fn a_subs_own_solve_nests_in_the_trials_that_reach_it_through_a_value_or_a_query() {
+    let top = |body: &str| {
+        format!(
+            "structure def Top {{ param u : Length = auto  constraint u <= 6mm  maximize u  {body} \
+             }}"
+        )
+    };
+    let mid = |body: &str, given: &str| {
+        format!(
+            "structure def Mid {{ {body} }}\n{}",
+            top(&format!("sub m : Mid {{ {given} }}"))
+        )
+    };
+    let other = |line: &str| format!("sub other : LeafA {{ {line}  maximize w }}");
+    for (written, solved, w) in [
+        (
+            top(&format!(
+                "sub leaf : LeafA {{ t = self.u  constraint w <= t  maximize w }}  {}",
+                other("constraint w <= w_of(self.leaf)")
+            )),
+            vec!["Top.leaf.w", "Top.other.w"],
+            6.0,
+        ),
+        (
+            top(&format!(
+                "sub leaf : LeafA {{ constraint w <= self.u  maximize w }}  {}",
+                other("constraint w <= w_of(self.leaf)")
+            )),
+            vec!["Top.leaf.w", "Top.other.w"],
+            6.0,
+        ),
+        (
+            mid(
+                &format!(
+                    "sub box : Box  {}",
+                    other("constraint w <= t_of(self.box.leaf)")
+                ),
+                "box.leaf.t = self.u",
+            ),
+            vec!["Top.m.other.w"],
+            6.0,
+        ),
+        (
+            top(&format!(
+                "sub box : Box {{ p = self.u }}  {}",
+                other("constraint w <= self.box.children.count * 7mm")
+            )),
+            vec!["Top.other.w"],
+            7.0,
+        ),
+        (
+            mid(
+                &format!(
+                    "sub leaf : LeafD  {}",
+                    other("constraint w <= self.children.count * 9mm")
+                ),
+                "leaf.t = self.u",
+            ),
+            vec!["Top.m.other.w"],
+            9.0,
+        ),
+    ] {
+        let lists: Vec<(&str, &[f64])> = [("Top.u", TRIED)]
+            .into_iter()
+            .chain(solved.iter().map(|at| (*at, TRIED)))
+            .collect();
+        let expected: Vec<(&str, HostAnswer)> = [("Top.u", millimetres(6.0))]
+            .into_iter()
+            .chain(solved.iter().map(|at| (*at, millimetres(w))))
+            .collect();
+        assert_answers(&written, &lists, &expected);
+    }
+}
+
+/// The value of an instance holds nothing else of it: an unknown that reaches
+/// only a `let` of the sub does not reach what reads the sub as a value.
+#[test]
+fn a_line_on_an_instance_as_a_value_reads_its_parameters_alone() {
+    assert_answers(
+        "structure def Slack { param p : Length = 1mm  pub let x : Length = auto }\n\
+         fn p_of(slack : Slack) -> Length { slack.p }\n\
+         structure def Top { param u : Length = auto  constraint u <= 6mm  maximize u  sub slack : \
+         Slack { constraint x <= self.u  maximize x }  sub other : LeafA { constraint w <= \
+         p_of(self.slack) + 6mm  maximize w } }",
+        &[
+            ("Top.u", TRIED),
+            ("Top.slack.x", TRIED),
+            ("Top.other.w", TRIED),
+        ],
+        &[
+            ("Top.u", millimetres(6.0)),
+            ("Top.slack.x", millimetres(6.0)),
+            ("Top.other.w", millimetres(7.0)),
         ],
     );
 }
