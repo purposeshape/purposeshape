@@ -113,11 +113,13 @@ pub fn current_solve_dispatch_context() -> SolveDispatchSnapshot {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use reify_solver_elastic::linear_solve::SolvePolicy;
+
     use crate::graph::CancellationHandle;
 
     use super::{
         SolverProgressSink, SolverProgressUpdate, current_solve_dispatch_context,
-        install_solve_dispatch_context,
+        current_solve_policy, install_solve_dispatch_context,
     };
 
     /// Recording sink: stores (iter, residual) tuples via a shared Arc<Mutex>.
@@ -159,8 +161,11 @@ mod tests {
         assert!(current_solve_dispatch_context().is_none());
 
         {
-            let _guard =
-                install_solve_dispatch_context(Some(Arc::clone(&sink)), Some(handle.clone()));
+            let _guard = install_solve_dispatch_context(
+                Some(Arc::clone(&sink)),
+                Some(handle.clone()),
+                SolvePolicy::default(),
+            );
 
             // Inside guard: Some, both components present.
             let ctx = current_solve_dispatch_context();
@@ -172,7 +177,7 @@ mod tests {
 
             // Sink is reachable: emit an update via the snapshot.
             got_sink.unwrap().on_iteration(&SolverProgressUpdate {
-                solver_kind: "cg",
+                solver_kind: "jacobi-pcg",
                 iter: 1,
                 residual: 0.5,
             });
@@ -194,5 +199,32 @@ mod tests {
         let locked = records.lock().unwrap();
         assert_eq!(locked.len(), 1, "expected 1 recorded update");
         assert_eq!(locked[0], (1, 0.5));
+    }
+
+    fn policy_with_ceiling(direct_ceiling: u64) -> SolvePolicy {
+        SolvePolicy {
+            direct_ceiling,
+            ..SolvePolicy::default()
+        }
+    }
+
+    #[test]
+    fn the_installed_policy_is_current_until_its_guard_drops() {
+        assert_eq!(current_solve_policy(), SolvePolicy::default());
+        {
+            let _guard = install_solve_dispatch_context(None, None, policy_with_ceiling(7));
+            assert_eq!(current_solve_policy(), policy_with_ceiling(7));
+        }
+        assert_eq!(current_solve_policy(), SolvePolicy::default());
+    }
+
+    #[test]
+    fn a_nested_install_restores_the_outer_policy() {
+        let _outer = install_solve_dispatch_context(None, None, policy_with_ceiling(7));
+        {
+            let _inner = install_solve_dispatch_context(None, None, policy_with_ceiling(9));
+            assert_eq!(current_solve_policy(), policy_with_ceiling(9));
+        }
+        assert_eq!(current_solve_policy(), policy_with_ceiling(7));
     }
 }
