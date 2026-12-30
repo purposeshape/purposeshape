@@ -5693,6 +5693,13 @@ entries:
       cat: .task/plan.json: No such file or directory
 
       tail: cannot open ''.task/iterations.jsonl'' for reading: No such file or directory'
+  - date: '2026-12-27'
+    project: reify
+    session: 78119c60-1571-479e-a999-b82a952f1b82
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'The warm-lane .task/plan.json is a symlink whose target does not exist. The agent proceeded to write a task and a false-premise writeup without surfacing that the plan source was unreadable. Moderate confidence: the digest does not explicitly show that no error was surfaced.'
+    evidence_quote: (the worktree's `.task/plan.json` is a symlink to a target that does not exist)
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261218
@@ -7847,6 +7854,13 @@ entries:
     manifested_phase: unknown
     note: The agent built a sed line-range from a grep-derived variable (n=$(grep -n ...)). When the grep matched nothing, n was empty and sed received a bare ',' range, failing with 'unknown command'. This is the fragile grep-into-sed line-range construction the entry names.
     evidence_quote: 'sed: -e expression #1, char 1: unknown command: `,'''
+  - date: '2026-12-27'
+    project: reify
+    session: 78119c60-1571-479e-a999-b82a952f1b82
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A grep -n result is captured into a shell variable and used to build a sed line range. The grep matched two lines, so the variable held two numbers and the $((L-75)) arithmetic failed with a bash syntax error.
+    evidence_quote: 'cd /home/leo/src/reify; L=$(grep -n ''pub fn apply_param_to_source'' gui/src-tauri/src/engine.rs | cut -d: -f1); sed -n "$((L-75)),$((L+150))p" gui/src-tauri/src/engine.rs; git grep -nE'
   last_seen_runs:
   - census-reify-20261022
 - id: entry-cand-20260703-4
@@ -9895,6 +9909,13 @@ entries:
     manifested_phase: unknown
     note: The session tried to tail .task/iterations.jsonl and got a missing-file error, which is the missing per-lane iterations file at the expected path that this entry names. Phase is unknown because the digest does not show which phase the session was in.
     evidence_quote: 'tail: cannot open ''.task/iterations.jsonl'' for reading: No such file or directory'
+  - date: '2026-12-27'
+    project: reify
+    session: 98beefed-d925-4837-a261-ef85497f1df1
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A wc call against .task/iterations.jsonl fails because the per-lane task-meta iterations file is absent at the path the agent expected.
+    evidence_quote: '(record 34) [no such file or directory] wc: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -13568,6 +13589,13 @@ entries:
     origin_phase: unknown
     manifested_phase: unknown
     note: Digest shows 13 not_found errors in a warm-lane worktree cwd (/home/leo/src/warm-lanes/worktrees/_lane-3), including repo-root-relative probes such as gui/src-tauri/sidecar/ returning 'No such file or directory' (turn 437). This fits the nested-worktree path-guess pattern. Phase is not determinable from the digest.
+  - date: '2026-12-27'
+    project: reify
+    session: 17567dcd-b83b-45a7-a07b-329085d0ccc5
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Session cwd is a warm-lane worktree nested under worktrees/_lane-11. Several repo-root-relative paths (config/, tests/infra/, CONTRIBUTING.md) fail with not-found from that cwd, which is the repeated repo-root-relative 404 pattern the entry names.
+    evidence_quote: 'cwd: "/home/leo/src/warm-lanes/worktrees/_lane-11" ... (record 461) [no such file or directory] ERR config/usage-accounts.yaml [Errno 2] No such file or directory: ''config/usage-accounts.yaml'' ... (record 640) [no such file or directory] ls: cannot access ''tests/infra/test_selector_resolution_ratchet*'': No such file or directory ... (record 733) [no such file or directory] grep: CONTRIBUTING.md: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -37440,6 +37468,19 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 'One part of the task text was wrong. `self.m == self.n` on two structures does not compile, so it can''t be the test signal. I recorded a correction: the tests use `set{self.m, self.n}.count`, which answers 1 today and should answer 2.'
+- id: cand-20261227-1
+  title: Sandboxed verify-gate copy omits modules the gate imports, so the gate fails with an opaque ModuleNotFoundError
+  cause: copy_verify_sandbox does not carry every module the verify gate imports (e.g. canon_cache, cargo_depinfo, reify_verify.passfacts), so --print-gates fails with a ModuleNotFoundError that surfaces only inside a test assertion message.
+  area: verify tooling / test infra
+  first_seen: '2026-12-27'
+  disposition: pending
+  sightings:
+  - date: '2026-12-27'
+    project: reify
+    session: 98beefed-d925-4837-a261-ef85497f1df1
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: 'verify.sh: ERROR — internal: ModuleNotFoundError: No module named ''cargo_depinfo'''
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
