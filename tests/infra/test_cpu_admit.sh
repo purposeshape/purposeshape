@@ -36,6 +36,8 @@ VERIFY="$REPO_ROOT/scripts/verify.sh"
 source "$REPO_ROOT/tests/infra/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/load_tolerance_lib.sh"
 
 if [ ! -r /proc/pressure/cpu ]; then
     echo "SKIP: kernel lacks /proc/pressure/cpu (PSI gate is Linux-only)"
@@ -43,7 +45,8 @@ if [ ! -r /proc/pressure/cpu ]; then
 fi
 
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+GATE_PID=""   # the gate_start gate not yet reaped, if any
+trap '[ -z "$GATE_PID" ] || kill "$GATE_PID" 2>/dev/null || true; rm -rf "$WORKDIR"' EXIT
 
 # ---------------------------------------------------------------------------
 # Hermeticity: neutralize default-ON memory gating for the verify.sh wrapper paths
@@ -77,10 +80,13 @@ export REIFY_CPU_ADMIT_MEM_PROC_PATH="$_MEM_PSI_QUIET"
 # ---------------------------------------------------------------------------
 
 # write_psi_file <path> <avg10>
-# Writes a /proc/pressure/cpu-formatted file at <path>.
+# Writes a /proc/pressure/cpu-formatted file at <path>.  It replaces the file by
+# rename, so a polling gate reads the old contents or the new, never an empty
+# file, which it would fail open on.
 write_psi_file() {
     printf 'some avg10=%s avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        "$2" > "$1"
+        "$2" > "$1.new"
+    mv -f "$1.new" "$1"
 }
 
 # make_psi_fixture <avg10>
@@ -159,6 +165,104 @@ run_cpu_admit_bounded() {
         || ADMIT_RC=$?
     ADMIT_STDERR="$(cat "$_stderr_file")"
     rm -f "$_stderr_file"
+}
+
+# ---------------------------------------------------------------------------
+# Gates that wait: started in the background, released or ended on what they are
+# seen to do. Startup latency has no bound under host load (`verify.sh psi-gate`:
+# 2-11s at load 290-500), so nothing here is timed from the launch. gate_start's
+# timeout is the backstop for a broken gate; its 124 fails every cycle.
+# ---------------------------------------------------------------------------
+GATE_LOG=""
+
+# gate_start <command...>: starts the gate, its stderr going to a fresh $GATE_LOG.
+gate_start() {
+    GATE_LOG="$(mktemp -p "$WORKDIR" gate-log.XXXXXX)"
+    timeout "$(load_tolerant_attempts 30)" "$@" 2>"$GATE_LOG" &
+    GATE_PID=$!
+}
+
+# gate_await <predicate...>: 0 once the predicate holds, 1 if the gate exits without it.
+gate_await() {
+    until "$@"; do
+        if ! kill -0 "$GATE_PID" 2>/dev/null; then
+            "$@"
+            return
+        fi
+        sleep 0.1
+    done
+}
+
+# gate_reap: waits for the gate to exit and sets ADMIT_RC.
+gate_reap() {
+    ADMIT_RC=0
+    wait "$GATE_PID" || ADMIT_RC=$?
+    GATE_PID=""
+}
+
+# gate_end: gate_reap for a gate that may still be waiting. ADMIT_RC is 143 iff
+# this ended it; `timeout` passes the TERM on to the gate's whole process group.
+gate_end() {
+    kill "$GATE_PID" 2>/dev/null || true
+    gate_reap
+}
+
+# gate_logged <pattern>: a line of $GATE_LOG matches the ERE, ignoring case.
+gate_logged() { grep -qiE -- "$1" "$GATE_LOG"; }
+gate_not_logged() { ! gate_logged "$1"; }
+
+# gate_holding: the gate has polled inside its wait and has not left it.
+gate_holding() {
+    kill -0 "$GATE_PID" 2>/dev/null \
+        && gate_logged '^@@REIFY_CLOCK_HEARTBEAT@@ ' && gate_not_logged '^@@REIFY_CLOCK_START@@ '
+}
+
+# gate_held_past <secs>: two heartbeats report a wait longer than <secs>. The
+# second proves a whole poll, deadline check included, ran past <secs>.
+gate_held_past() {
+    awk -v limit="$1" '
+        /^@@REIFY_CLOCK_HEARTBEAT@@ / && match($0, /waited=[0-9]+/) {
+            if (substr($0, RSTART + 7, RLENGTH - 7) + 0 > limit) n++
+        }
+        END { exit !(n >= 2) }
+    ' "$GATE_LOG"
+}
+
+# assert_gate_holds <label>: the started gate, run with MAX_WAIT=2, holds on
+# pressure past that deadline and never admits on a timer. Ends the gate.
+assert_gate_holds() {
+    local label="$1"
+    gate_await gate_held_past 2 || true
+    gate_end
+    assert "$label: still holding when the test ended it (rc 143; got $ADMIT_RC)" \
+        test "$ADMIT_RC" -eq 143
+    assert "$label: two heartbeats report a wait past MAX_WAIT=2s" \
+        gate_held_past 2
+    assert "$label: stderr contains @@REIFY_CLOCK_STOP@@ reason=psi_pressure (hold entered)" \
+        gate_logged '^@@REIFY_CLOCK_STOP@@ reason=psi_pressure'
+    assert "$label: stderr does NOT contain @@REIFY_CLOCK_START@@ (never admitted)" \
+        gate_not_logged '^@@REIFY_CLOCK_START@@'
+    assert "$label: stderr does NOT match admit/fairness/sustained-pressure" \
+        gate_not_logged 'sustained pressure|fairness floor'
+}
+
+# assert_gate_admits_on <label> <release-command...>: the started gate waits
+# until the release command runs, then admits with balanced clock markers.
+assert_gate_admits_on() {
+    local label="$1"
+    shift
+    gate_await gate_logged '^@@REIFY_CLOCK_HEARTBEAT@@ ' || true
+    assert "$label: waiting, not admitted, when the release runs" gate_holding
+    "$@"
+    gate_reap
+    assert "$label: admits once released (exit 0; got $ADMIT_RC)" \
+        test "$ADMIT_RC" -eq 0
+    assert "$label: stderr contains @@REIFY_CLOCK_STOP@@ reason=psi_pressure" \
+        gate_logged '^@@REIFY_CLOCK_STOP@@ reason=psi_pressure'
+    assert "$label: stderr contains @@REIFY_CLOCK_START@@ reason=psi_pressure (STOP/START balanced)" \
+        gate_logged '^@@REIFY_CLOCK_START@@ reason=psi_pressure'
+    assert "$label: stderr does NOT match fairness-floor admit-on-timeout message" \
+        gate_not_logged 'sustained pressure|fairness floor'
 }
 
 # "${LATE_START[@]}" <secs> <command...>: runs the command <secs> late, standing
@@ -922,10 +1026,10 @@ assert "O: stderr does NOT contain @@REIFY_CLOCK_STOP@@ (no marker coverage for 
 # Tests the @@REIFY_CLOCK_*@@ marker emission on both the requeue (CS-a/CS-c)
 # and admit (CS-b) paths.
 #
-# (CS-a) requeue MAX_WAIT=unlimited: high-PSI fixture cleared after ~2s by a
-#         backgrounded updater → exit 0 (never 75), elapsed >= 1500ms, stderr has
-#         @@REIFY_CLOCK_STOP@@ reason=psi_pressure + @@REIFY_CLOCK_START@@, and
-#         with REIFY_CLOCK_HEARTBEAT_SECS=1 also @@REIFY_CLOCK_HEARTBEAT@@.
+# (CS-a) requeue MAX_WAIT=unlimited under avg10=99: the test lowers the fixture
+#         once the gate is seen heartbeating → exit 0 (never 75), with
+#         @@REIFY_CLOCK_STOP@@ reason=psi_pressure balanced by
+#         @@REIFY_CLOCK_START@@.
 # (CS-b) admit mode under sustained pressure (task 4920): admit no longer
 #         admits-on-timeout — it HOLDS, so `timeout 8` kills the still-holding
 #         process (rc==124) and stderr DOES contain @@REIFY_CLOCK_STOP@@
@@ -939,44 +1043,15 @@ assert "O: stderr does NOT contain @@REIFY_CLOCK_STOP@@ (no marker coverage for 
 echo ""
 echo "--- Cycle CS: PSI-gate clock-stop markers ---"
 
-# CS-a: requeue MAX_WAIT=unlimited, fixture clears after ~2s → exit 0 + markers
+# CS-a: requeue MAX_WAIT=unlimited, released by a PSI drop → exit 0 + markers
 PSI_CS_A="$(make_psi_fixture 99)"
-_CS_A_STDERR="$(mktemp -p "$WORKDIR" cs-a-stderr.XXXXXX)"
-
-# Background updater: overwrite fixture with low avg10 after 2s.
-(
-    sleep 2
-    printf 'some avg10=10.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        > "$PSI_CS_A"
-) &
-_CS_A_UPDATER=$!
-
-_CS_A_START_NS="$(date +%s%N)"
-_CS_A_RC=0
-timeout 30 "${LATE_START[@]}" 3 \
+gate_start "${LATE_START[@]}" 3 \
     env REIFY_CPU_ADMIT_PROC_PATH="$PSI_CS_A" \
         REIFY_CPU_ADMIT_MAX_WAIT=unlimited \
         REIFY_CPU_ADMIT_POLL=1 \
         REIFY_CLOCK_HEARTBEAT_SECS=1 \
-        bash "$CPU_ADMIT" requeue \
-    2>"$_CS_A_STDERR" || _CS_A_RC=$?
-
-_CS_A_END_NS="$(date +%s%N)"
-_CS_A_ELAPSED_MS=$(( (_CS_A_END_NS - _CS_A_START_NS) / 1000000 ))
-
-kill "$_CS_A_UPDATER" 2>/dev/null || true
-wait "$_CS_A_UPDATER" 2>/dev/null || true
-
-assert "CS-a: requeue MAX_WAIT=unlimited exits 0 (never 75; got $_CS_A_RC)" \
-    test "$_CS_A_RC" -eq 0
-assert "CS-a: elapsed >= 1500ms (blocked by high PSI until fixture cleared; got ${_CS_A_ELAPSED_MS}ms)" \
-    test "$_CS_A_ELAPSED_MS" -ge 1500
-assert "CS-a: stderr contains @@REIFY_CLOCK_STOP@@ reason=psi_pressure" \
-    grep -q '@@REIFY_CLOCK_STOP@@ reason=psi_pressure' "$_CS_A_STDERR"
-assert "CS-a: stderr contains @@REIFY_CLOCK_START@@" \
-    grep -q '@@REIFY_CLOCK_START@@' "$_CS_A_STDERR"
-assert "CS-a: stderr contains @@REIFY_CLOCK_HEARTBEAT@@ (HEARTBEAT_SECS=1 + ~2s hold)" \
-    grep -q '@@REIFY_CLOCK_HEARTBEAT@@' "$_CS_A_STDERR"
+        bash "$CPU_ADMIT" requeue
+assert_gate_admits_on "CS-a" write_psi_file "$PSI_CS_A" 10.00
 
 # CS-b (task 4920, reversed): admit mode (compile_gate/CLI path) under
 # sustained pressure + short MAX_WAIT now HOLDS instead of admitting-on-
@@ -1199,25 +1274,21 @@ assert "W3: verify.sh all --print-plan still emits 'verify.sh compile-gate'" \
 # verify.sh psi_gate() properly sets _ca_clock_reason so cpu_admit's unlimited-mode detection
 # fires and markers are emitted on the real verify.sh path.
 #
-# run_psi_gate_wrapper(): models on test_psi_gate.sh run_gate — REIFY_PSI_GATE_* env overrides
-# + bash "$VERIFY" psi-gate; make_psi_fixture is already defined above.
 #
-# (V-a) WINDOW-forced wait — pre-touched dispatch (mtime=now), avg10=0, WINDOW=3,
-#         POLL=1, MAX_WAIT=unlimited, HEARTBEAT_SECS=1:
-#         → exit 0 (NOT 75, NOT a set-u abort), elapsed >= 2000ms,
-#           stderr has @@REIFY_CLOCK_STOP@@ reason=psi_pressure + HEARTBEAT + START.
-#         RED today: psi_gate() omits _ca_clock_reason → _ca_unlimited=0 → deadline
-#         arithmetic treats "unlimited" as var=0 → _deadline=_ca_start → first poll fails
-#         the WINDOW check → deadline already elapsed → returns 75 (not 0).
+# (V-a) WINDOW-forced wait — a freshly stamped dispatch file, avg10=0, a WINDOW too
+#         long to elapse during the test, MAX_WAIT=unlimited: the test backdates
+#         the dispatch file once the gate is seen heartbeating → exit 0 (NOT 75,
+#         NOT a set-u abort), with @@REIFY_CLOCK_STOP@@ reason=psi_pressure
+#         balanced by @@REIFY_CLOCK_START@@.
 # (V-b) Unbound-variable regression guard — MAX_WAIT=unlimited, immediately-passing
 #         fixture (avg10=40 < threshold=50, absent dispatch → age >> window):
 #         → exit 0 fast, NO @@REIFY_CLOCK_STOP@@ (uncontended balance).
 #         Regression guard: currently passes (immediate admit before deadline check),
 #         but would expose the deadline-arithmetic crash if the pass logic changes.
 # (V-c) compile_gate confirmation (task 4920, reversed) — verify.sh
-#         compile-gate under avg10=99, MAX_WAIT=2, HEARTBEAT_SECS=1, wrapped in
-#         `timeout 8`: → HOLDS past the old MAX_WAIT (rc==124), stderr DOES
-#         contain @@REIFY_CLOCK_STOP@@ reason=psi_pressure + @@REIFY_CLOCK_HEARTBEAT@@.
+#         compile-gate under avg10=99, MAX_WAIT=2, HEARTBEAT_SECS=1: → HOLDS past
+#         MAX_WAIT until the test ends it, with @@REIFY_CLOCK_STOP@@
+#         reason=psi_pressure and no START.
 #         Confirms compile_gate() now sets _ca_clock_reason=psi_pressure (PRD D2
 #         reversed: compile_gate moved INTO clock-stop scope by task 4920).
 # ---------------------------------------------------------------------------
@@ -1225,35 +1296,19 @@ echo ""
 echo "--- Cycle V: psi_gate() wrapper wiring (verify.sh psi-gate clock-stop markers) ---"
 
 # V-a: WINDOW-forced wait with unlimited + clock-stop markers.
-# Pre-touch dispatch to "now" so age=0, WINDOW=3 → gate blocks ~3s before passing.
+# mktemp stamps the dispatch file "now", so only its age holds the gate, and
+# backdating it ends the window.
 DISPATCH_V_A="$(mktemp -p "$WORKDIR" dispatch-va.XXXXXX)"
-touch "$DISPATCH_V_A"
 PSI_V_A="$(make_psi_fixture 0)"   # avg10=0: PSI is clear, only WINDOW forces the wait
-_V_A_STDERR="$(mktemp -p "$WORKDIR" va-stderr.XXXXXX)"
-_V_A_RC=0
-_V_A_START_NS="$(date +%s%N)"
-timeout 30 "${LATE_START[@]}" 3 \
+gate_start "${LATE_START[@]}" 3 \
     env REIFY_PSI_GATE_DISPATCH_FILE="$DISPATCH_V_A" \
         REIFY_PSI_GATE_PROC_PATH="$PSI_V_A" \
-        REIFY_PSI_GATE_WINDOW=3 \
+        REIFY_PSI_GATE_WINDOW=86400 \
         REIFY_PSI_GATE_POLL=1 \
         REIFY_PSI_GATE_MAX_WAIT=unlimited \
         REIFY_CLOCK_HEARTBEAT_SECS=1 \
-        bash "$VERIFY" psi-gate \
-    2>"$_V_A_STDERR" || _V_A_RC=$?
-_V_A_END_NS="$(date +%s%N)"
-_V_A_ELAPSED_MS=$(( (_V_A_END_NS - _V_A_START_NS) / 1000000 ))
-
-assert "V-a: WINDOW-forced wait + unlimited → exit 0 (not 75, not set-u abort; got $_V_A_RC)" \
-    test "$_V_A_RC" -eq 0
-assert "V-a: elapsed >= 2000ms (WINDOW=3s forces wait; got ${_V_A_ELAPSED_MS}ms)" \
-    test "$_V_A_ELAPSED_MS" -ge 2000
-assert "V-a: stderr contains @@REIFY_CLOCK_STOP@@ reason=psi_pressure" \
-    grep -q '@@REIFY_CLOCK_STOP@@ reason=psi_pressure' "$_V_A_STDERR"
-assert "V-a: stderr contains @@REIFY_CLOCK_HEARTBEAT@@" \
-    grep -q '@@REIFY_CLOCK_HEARTBEAT@@' "$_V_A_STDERR"
-assert "V-a: stderr contains @@REIFY_CLOCK_START@@" \
-    grep -q '@@REIFY_CLOCK_START@@' "$_V_A_STDERR"
+        bash "$VERIFY" psi-gate
+assert_gate_admits_on "V-a" touch -d @0 "$DISPATCH_V_A"
 
 # V-b: unbound-variable regression guard — MAX_WAIT=unlimited + immediately-passing fixture.
 # Absent dispatch → stat returns mtime=0 → age=now-0 >> window=20 (default) → passes on
@@ -1276,25 +1331,15 @@ assert "V-b: immediate-pass emits NO @@REIFY_CLOCK_STOP@@ (uncontended balance)"
     bash -c '! grep -q "@@REIFY_CLOCK_STOP@@" "$1"' _ "$_V_B_STDERR"
 
 # V-c (task 4920, reversed): compile_gate (verify.sh compile-gate) under
-# sustained pressure now HOLDS instead of admitting — `timeout 8` kills the
-# still-holding process and stderr DOES contain @@REIFY_CLOCK_STOP@@ +
-# @@REIFY_CLOCK_HEARTBEAT@@ (compile_gate now sets _ca_clock_reason=psi_pressure).
+# sustained pressure now HOLDS instead of admitting (compile_gate now sets
+# _ca_clock_reason=psi_pressure).
 PSI_V_C="$(make_psi_fixture 99)"
-_V_C_STDERR="$(mktemp -p "$WORKDIR" vc-stderr.XXXXXX)"
-_V_C_RC=0
-timeout 8 "${LATE_START[@]}" 9 \
+gate_start "${LATE_START[@]}" 9 \
     env REIFY_COMPILE_GATE_PROC_PATH="$PSI_V_C" \
         REIFY_COMPILE_GATE_MAX_WAIT=2 \
         REIFY_COMPILE_GATE_POLL=1 \
         REIFY_CLOCK_HEARTBEAT_SECS=1 \
-    bash "$VERIFY" compile-gate \
-    2>"$_V_C_STDERR" || _V_C_RC=$?
-
-assert "V-c: compile-gate under sustained pressure HOLDS (timeout 8 kills it; rc==124; got $_V_C_RC)" \
-    test "$_V_C_RC" -eq 124
-assert "V-c: compile-gate DOES emit @@REIFY_CLOCK_STOP@@ reason=psi_pressure (task 4920: compile_gate now IN clock-stop scope)" \
-    grep -q '@@REIFY_CLOCK_STOP@@ reason=psi_pressure' "$_V_C_STDERR"
-assert "V-c: compile-gate emits @@REIFY_CLOCK_HEARTBEAT@@ while holding" \
-    grep -q '@@REIFY_CLOCK_HEARTBEAT@@' "$_V_C_STDERR"
+        bash "$VERIFY" compile-gate
+assert_gate_holds "V-c"
 
 test_summary
