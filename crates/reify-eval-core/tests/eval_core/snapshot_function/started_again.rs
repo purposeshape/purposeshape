@@ -145,11 +145,12 @@ fn boxes_with_a_time_budget(ticks: usize) -> (usize, u64) {
     (boxes, started_again(&driver))
 }
 
-/// The second known limit of contract 10 again, by a time budget: "If the
-/// older request ends before that, by the host, by a budget or by a change
-/// of its demand, the run is dropped". The core ends request 2 as the turn
-/// starts, before request 3's lookup has reached the box's run, so the box
-/// is made again. With no tick request 3 joins the run.
+/// The second known limit of contract 10 again, by a time budget: "If
+/// another request ends before that, by the host, by a budget or by a
+/// change of its demand, and nothing else keeps the run, the run is
+/// dropped". The core ends request 2 as the turn starts, before request
+/// 3's lookup has reached the box's run, so the box is made again. With no
+/// tick request 3 joins the run.
 #[test]
 fn a_box_dropped_as_a_time_budget_ends_the_request_that_started_it_is_made_again_and_counted() {
     assert_eq!(boxes_with_a_time_budget(1), (2, 1));
