@@ -876,7 +876,8 @@ mod tests {
         let len_cell = vcid("Obj", "len_val");
         let fit_cell = vcid("Obj", "fit_val");
         let len_ref = CompiledExpr::value_ref(len_cell.clone(), Type::length());
-        let fit_ref = CompiledExpr::value_ref(fit_cell.clone(), Type::Enum("Fit".to_string()));
+        let fit_ref =
+            CompiledExpr::value_ref(fit_cell.clone(), reify_test_support::test_enum_type("Fit"));
         let expr = CompiledExpr::binop(BinOp::Gt, len_ref, fit_ref, Type::Bool);
 
         let mut values = ValueMap::new();
@@ -1225,7 +1226,8 @@ mod tests {
         let len_cell = vcid("Obj", "len_val");
         let fit_cell = vcid("Obj", "fit_val");
         let len_ref = CompiledExpr::value_ref(len_cell.clone(), Type::length());
-        let fit_ref = CompiledExpr::value_ref(fit_cell.clone(), Type::Enum("Fit".to_string()));
+        let fit_ref =
+            CompiledExpr::value_ref(fit_cell.clone(), reify_test_support::test_enum_type("Fit"));
         let expr = CompiledExpr::binop(BinOp::Gt, len_ref, fit_ref, Type::Bool);
         let mut values = ValueMap::new();
         values.insert(len_cell, mm(1.0));

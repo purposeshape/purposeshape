@@ -1462,7 +1462,10 @@ fn assert_is_pick_left(expr: &CompiledExpr) {
         ),
         "expected the enum value Pick.Left, got {expr:?}"
     );
-    assert_eq!(expr.result_type, Type::Enum("Pick".to_string()));
+    assert_eq!(
+        expr.result_type,
+        reify_test_support::enum_type_in("a", "Pick")
+    );
 }
 
 #[test]
@@ -1562,7 +1565,7 @@ fn imported_pub_enum_types_an_importers_param() {
     );
     assert_eq!(
         value_cell(program.entry(), "Main", "p").cell_type,
-        Type::Enum("Pick".into())
+        reify_test_support::enum_type_in("a", "Pick")
     );
 }
 

@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type,
     ValueCellId,
 };
-use reify_ir::CompiledExpr;
+use reify_ir::{CompiledExpr, EnumDef};
 
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::derived_sub::instantiated_sub;
@@ -162,10 +162,10 @@ pub(super) fn check_phase_resolve_structure_members(
     // spelling a hidden enum resolves through it, where `nameable()` would refuse the
     // name. It predates the hide set moving onto the table, and narrowing it changes
     // diagnostics, so it is left as found: #12223 will probe it and narrow it.
-    let enum_type_params: HashMap<&str, &[reify_ir::TypeParam]> = enum_defs
+    let enums_by_name: HashMap<&str, &EnumDef> = enum_defs
         .all_including_hidden()
         .iter()
-        .map(|e| (e.name.as_str(), e.type_params.as_slice()))
+        .map(|e| (e.name.as_str(), e))
         .collect();
 
     // Shared resolution logic for Param and Let type annotations in the filter_map.
@@ -234,11 +234,11 @@ pub(super) fn check_phase_resolve_structure_members(
                 // binder (task 9358 α₁): its padded type, or the coded arity
                 // error and `Type::Error`.
                 if let reify_ast::TypeExprKind::Named { name, type_args } = &te.kind
-                    && let Some(type_params) = enum_type_params.get(name.as_str())
+                    && let Some(enum_def) = enums_by_name.get(name.as_str())
                 {
                     resolve_enum_type_with_args(
-                        name,
-                        type_params,
+                        &enum_def.def_ref(),
+                        &enum_def.type_params,
                         type_args,
                         rctx,
                         diagnostics,

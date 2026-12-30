@@ -2106,7 +2106,7 @@ structure def Bearing<T: Seal> {
 // grouped 28-variant match arm has a byte-identical target for the whole
 // class, not just the single Int receiver step-1 covers.
 
-/// `Type::Enum(String)` receiver: an unsupported member falls to the
+/// `Type::Enum(DefRef)` receiver: an unsupported member falls to the
 /// poison tail with the byte-identical generic message; `.count` stays
 /// the receiver-agnostic `Type::Int` arm.
 #[test]
@@ -2662,10 +2662,11 @@ fn compile_expr_resolves_an_enum_variant_from_the_scopes_env() {
     let bare = EmptyModuleEnv::at(&path);
     let table = EnumTable::all_nameable_borrowed(&module.enum_defs);
     let with_enums = EnvWithTables::over(&bare, &table, &[]);
+    let shade_type = Type::Enum(reify_core::DefRef::new(module.path.clone(), "Shade"));
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &with_enums);
     assert!(error_codes(&diagnostics).is_empty(), "{diagnostics:?}");
-    assert_eq!(tree.result_type, Type::Enum("Shade".to_string()));
+    assert_eq!(tree.result_type, shade_type);
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &bare);
     assert_eq!(
@@ -2673,7 +2674,7 @@ fn compile_expr_resolves_an_enum_variant_from_the_scopes_env() {
         [Some(DiagnosticCode::UnresolvedName)],
         "an env with no enum table does not resolve Shade: {diagnostics:?}"
     );
-    assert_ne!(tree.result_type, Type::Enum("Shade".to_string()));
+    assert_ne!(tree.result_type, shade_type);
 }
 
 /// A call resolves against the function table of the scope's env, and against
@@ -2718,6 +2719,7 @@ fn a_hidden_enum_in_the_scopes_env_is_not_nameable_until_revealed() {
     let shade = HashSet::from(["Shade".to_string()]);
     let hidden = EnumTable::new(module.enum_defs.clone(), shade.clone());
     let revealed = hidden.revealing(&shade);
+    let shade_type = Type::Enum(reify_core::DefRef::new(module.path.clone(), "Shade"));
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &EnvWithTables::over(&bare, &hidden, &[]));
     assert_eq!(
@@ -2729,5 +2731,5 @@ fn a_hidden_enum_in_the_scopes_env_is_not_nameable_until_revealed() {
     let (tree, diagnostics) =
         compile_over("Shade.Dark", &EnvWithTables::over(&bare, &revealed, &[]));
     assert!(error_codes(&diagnostics).is_empty(), "{diagnostics:?}");
-    assert_eq!(tree.result_type, Type::Enum("Shade".to_string()));
+    assert_eq!(tree.result_type, shade_type);
 }

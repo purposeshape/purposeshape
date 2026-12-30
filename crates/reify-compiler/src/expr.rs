@@ -863,7 +863,7 @@ fn compile_enum_access(
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),
-                Type::Enum(type_name.to_string()),
+                Type::Enum(enum_def.def_ref()),
             )
         } else {
             diagnostics.push(
@@ -873,7 +873,7 @@ fn compile_enum_access(
                 ))
                 .with_label(DiagnosticLabel::new(span, "unknown variant")),
             );
-            CompiledExpr::literal(Value::Undef, Type::Enum(type_name.to_string()))
+            CompiledExpr::literal(Value::Undef, Type::Enum(enum_def.def_ref()))
         }
     } else {
         // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
@@ -4733,11 +4733,11 @@ fn compile_expr_guarded_with_expected_inner(
                 Option<&reify_ir::EnumDef>,
                 std::collections::HashMap<String, Type>,
             ) = match &compiled_discriminant.result_type {
-                Type::Enum(enum_name) => (
+                Type::Enum(def) => (
                     enum_defs
                         .all_including_hidden()
                         .iter()
-                        .find(|e| e.name == *enum_name),
+                        .find(|e| e.name == def.name),
                     std::collections::HashMap::new(),
                 ),
                 Type::Applied { name, args } => {
@@ -4943,7 +4943,7 @@ fn compile_expr_guarded_with_expected_inner(
             // resolving the enum_def from the Applied name — tag-only exhaustiveness
             // is independent of type args, so the existing logic applies unchanged.
             let exhaustiveness_enum_name: Option<&str> = match &compiled_discriminant.result_type {
-                Type::Enum(n) => Some(n.as_str()),
+                Type::Enum(def) => Some(def.name.as_str()),
                 Type::Applied { name, .. } => Some(name.as_str()),
                 _ => None,
             };

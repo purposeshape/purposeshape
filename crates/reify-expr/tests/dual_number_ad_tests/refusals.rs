@@ -379,7 +379,7 @@ fn match_reading_back_a_runtime_payload(payload: CompiledExpr) -> CompiledExpr {
         "Holder".into(),
         "Box".into(),
         vec![("w".into(), payload)],
-        reify_core::Type::Enum("Holder".into()),
+        reify_test_support::test_enum_type("Holder"),
     );
     let arms = vec![CompiledMatchArm {
         patterns: vec![CompiledPattern::VariantBind {

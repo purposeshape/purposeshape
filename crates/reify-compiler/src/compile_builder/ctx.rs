@@ -228,12 +228,11 @@ impl CompilationCtx {
         }
     }
 
-    /// An empty context whose module path is empty: only for a context that
-    /// builds no `CompiledFunction` (`WrittenTypes::of_module`, which reads the
-    /// resolution context's type tables) and for unit tests of single phases.
-    /// A context that runs the function phases of a real module is built with
-    /// [`Self::for_module`], or every function it compiles records the empty
-    /// path and an exact lookup of it misses.
+    /// An empty context whose module path is empty: only for unit tests of
+    /// single phases. A context over a real module is built with
+    /// [`Self::for_module`], or every function and enum type it makes names the
+    /// empty path and matches no other compile's.
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::for_module(reify_core::ModulePath::new(Vec::new()))
     }

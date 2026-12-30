@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type,
+    ContentHash, DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan,
+    Type,
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
@@ -121,10 +122,10 @@ impl<'a> EnumTable<'a> {
 
 /// The enums a bare type name falls back to when it names no builtin, alias,
 /// structure or trait (task 2998): each [`EnumTable::nameable`] enum's name,
-/// mapped to its declared type params so a bare GENERIC name is held to
-/// R2(b)/R3 by [`resolve_argless_enum_annotation`].
+/// mapped to its definition and its declared type params, so a bare GENERIC
+/// name is held to R2(b)/R3 by [`resolve_argless_enum_annotation`].
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EnumFallback(HashMap<String, Vec<reify_ir::TypeParam>>);
+pub(crate) struct EnumFallback(HashMap<String, (DefRef, Vec<reify_ir::TypeParam>)>);
 
 impl EnumFallback {
     /// The fallback over `table`'s nameable enums; a later same-named enum
@@ -133,7 +134,7 @@ impl EnumFallback {
         EnumFallback(
             table
                 .nameable()
-                .map(|e| (e.name.clone(), e.type_params.clone()))
+                .map(|e| (e.name.clone(), (e.def_ref(), e.type_params.clone())))
                 .collect(),
         )
     }
@@ -168,14 +169,15 @@ impl EnumFallback {
 /// bare-generic-enum arity rule to such a default instead (#5994).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EnumShadow {
-    names: HashSet<String>,
+    enums: HashMap<String, DefRef>,
     generic: HashSet<String>,
 }
 
 impl EnumShadow {
-    /// The shadow of `names`, of which the `generic` names are generic enums.
-    pub(crate) fn new(names: HashSet<String>, generic: HashSet<String>) -> Self {
-        EnumShadow { names, generic }
+    /// The shadow of `enums`, each name with the enum it means, of which the
+    /// `generic` names are generic enums.
+    pub(crate) fn new(enums: HashMap<String, DefRef>, generic: HashSet<String>) -> Self {
+        EnumShadow { enums, generic }
     }
 }
 
@@ -408,7 +410,7 @@ impl<'a> ResolutionCtx<'a> {
     /// resolver override and conformance's shadowed-obligation check both ask
     /// through here, so both see the same set.
     pub(crate) fn is_shadowing_enum_name(&self, name: &str) -> bool {
-        self.shadow.names.contains(name)
+        self.shadow.enums.contains_key(name)
     }
 
     /// A frame for resolving `entry`'s body under this context, or `None` when
@@ -586,9 +588,9 @@ fn resolve_fallback_bare_enum(
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Option<Type> {
-    let type_params = rctx.enum_fallback?.0.get(name)?;
+    let (def, type_params) = rctx.enum_fallback?.0.get(name)?;
     Some(resolve_argless_enum_annotation(
-        name,
+        def,
         type_params,
         diagnostics,
         span,
@@ -2067,37 +2069,36 @@ pub(crate) fn resolve_qualified_assoc_type(
 ///
 /// This function performs an O(N) scan over `enum_defs` on every call.
 /// In tight loops iterating over many type expressions (e.g. `check_trait_conformance`'s
-/// `structure_members` filter_map), callers should instead build a `HashSet<&str>` once
-/// before the loop and use `set.contains(name).then(|| Type::Enum(name.to_string()))`
+/// `structure_members` filter_map), callers should instead build a map from each name
+/// to its `EnumDef` once before the loop and take `Type::Enum(enum_def.def_ref())` from it
 /// directly — the same lookup but O(1) per call.  This helper remains the right choice
 /// at callsites that resolve a single name.
 pub(crate) fn resolve_enum_type(name: &str, enum_defs: &EnumTable) -> Option<Type> {
-    if enum_defs.nameable().any(|e| e.name == name) {
-        Some(Type::Enum(name.to_string()))
-    } else {
-        None
-    }
+    enum_defs
+        .nameable()
+        .find(|e| e.name == name)
+        .map(|e| Type::Enum(e.def_ref()))
 }
 
-/// The enum `name` under the binding `sigma`: the plain `Type::Enum` when the
+/// The enum `def` under the binding `sigma`: the plain `Type::Enum` when the
 /// enum declares no type parameters, its `Type::Applied` otherwise.
-fn enum_type(name: &str, sigma: &Sigma) -> Type {
+fn enum_type(def: &DefRef, sigma: &Sigma) -> Type {
     if sigma.args().is_empty() {
-        Type::Enum(name.to_string())
+        Type::Enum(def.clone())
     } else {
         Type::Applied {
-            name: name.to_string(),
+            name: def.name.clone(),
             args: sigma.args().to_vec(),
         }
     }
 }
 
-/// The enum `name` with `args` bound against its declared `type_params` by
+/// The enum `def` with `args` bound against its declared `type_params` by
 /// `type_args::bind_type_args` (task 9358 α₁): [`enum_type`] of the binding
 /// (padded with the trailing defaults), or the one coded arity error pushed and
 /// `Type::Error`, never an erased `Type::Enum`.
 fn bind_enum_annotation(
-    name: &str,
+    def: &DefRef,
     type_params: &[reify_ir::TypeParam],
     args: Vec<Type>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2105,10 +2106,10 @@ fn bind_enum_annotation(
 ) -> Type {
     let ctor = TypeCtor {
         kind: TypeCtorKind::Enum,
-        name,
+        name: &def.name,
     };
     match bind_type_args(TypeArity::Declared(type_params), args, ctor, span) {
-        Ok(sigma) => enum_type(name, &sigma),
+        Ok(sigma) => enum_type(def, &sigma),
         Err(diagnostic) => {
             diagnostics.push(diagnostic);
             Type::Error
@@ -2118,20 +2119,20 @@ fn bind_enum_annotation(
 
 /// Resolve an enum annotation written with no type arguments.
 ///
-/// A non-generic enum is `Type::Enum(name)`. A generic enum is filled from its
+/// A non-generic enum is `Type::Enum(def)`. A generic enum is filled from its
 /// declared defaults when every type parameter has one, and is otherwise the
 /// coded arity error and `Type::Error` (docs/prds/v0_6/generic-enum-type-arg-retention.md
 /// §6 R2(b), R3). The one binder decides both (task 9358 α₁).
 pub(crate) fn resolve_argless_enum_annotation(
-    name: &str,
+    def: &DefRef,
     type_params: &[reify_ir::TypeParam],
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Type {
-    bind_enum_annotation(name, type_params, Vec::new(), diagnostics, span)
+    bind_enum_annotation(def, type_params, Vec::new(), diagnostics, span)
 }
 
-/// Resolve the enum annotation `name<type_args>` against the enum's declared
+/// Resolve the enum annotation `def<type_args>` against the enum's declared
 /// `type_params`, for a caller that found the enum itself (the conformance
 /// checker, whose enum read includes hidden enums).
 ///
@@ -2140,7 +2141,7 @@ pub(crate) fn resolve_argless_enum_annotation(
 /// bound by [`bind_enum_annotation`]: the padded enum type, or the coded arity
 /// error and `Type::Error`. No arguments is [`resolve_argless_enum_annotation`].
 pub(crate) fn resolve_enum_type_with_args(
-    name: &str,
+    def: &DefRef,
     type_params: &[reify_ir::TypeParam],
     type_args: &[reify_ast::TypeExpr],
     rctx: &ResolutionCtx,
@@ -2152,7 +2153,7 @@ pub(crate) fn resolve_enum_type_with_args(
         .iter()
         .map(|arg_expr| resolve_type_expr(arg_expr, &arg_ctx, diagnostics).unwrap_or(Type::Error))
         .collect();
-    bind_enum_annotation(name, type_params, args, diagnostics, span)
+    bind_enum_annotation(def, type_params, args, diagnostics, span)
 }
 
 /// Controls whether [`resolve_type_alias_expr`] propagates inner-arg
@@ -2520,15 +2521,20 @@ fn combine_dimensions(
     }
 }
 
-/// Whether `name<type_args>` is a bare name in the module's enum shadow set:
-/// the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
-/// whose doc says why each conjunct exists.
-fn names_shadowing_enum(
+/// The enum `name<type_args>` means when it is a bare name in the module's enum
+/// shadow: the membership half of step 4 of
+/// [`resolve_entity_name_with_shadowing`], whose doc says why each conjunct
+/// exists.
+fn bare_shadowing_enum<'a>(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
-    rctx: &ResolutionCtx,
-) -> bool {
-    type_args.is_empty() && rctx.is_shadowing_enum_name(name)
+    rctx: &ResolutionCtx<'a>,
+) -> Option<&'a DefRef> {
+    if type_args.is_empty() {
+        rctx.shadow.enums.get(name)
+    } else {
+        None
+    }
 }
 
 /// Resolve a type NAME against all four entity namespaces, applying the
@@ -2746,8 +2752,14 @@ fn resolve_entity_name_with_shadowing(
             .iter()
             .map(|arg_expr| resolve_type_expr(arg_expr, rctx, diagnostics).unwrap_or(Type::Error))
             .collect();
-        let params = ctor_type_params(entry, rctx);
-        return Some(bind_enum_annotation(name, &params, args, diagnostics, span));
+        let params = ctor_type_params(&entry.type_params, rctx);
+        return Some(bind_enum_annotation(
+            &entry.def,
+            &params,
+            args,
+            diagnostics,
+            span,
+        ));
     }
 
     // Step 3a — a bare name given type arguments (task 9358 α₁, #7337, R9): a
@@ -2800,10 +2812,12 @@ fn resolve_entity_name_with_shadowing(
         _ => resolve_type_with_aliases(name, rctx),
     };
     if let Some(ty) = simple {
-        if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
+        if matches!(ty, Type::StructureRef(_))
+            && let Some(shadowing) = bare_shadowing_enum(name, type_args, rctx)
+        {
             return Some(
                 resolve_fallback_bare_enum(name, rctx, diagnostics, span)
-                    .unwrap_or_else(|| Type::Enum(name.to_string())),
+                    .unwrap_or_else(|| Type::Enum(shadowing.clone())),
             );
         }
         return Some(ty);
@@ -4217,10 +4231,11 @@ fn non_builtin_default(
     }
     let is_sibling = is_earlier_sibling || own_or_later.iter().any(|p| p.name == name);
     let is_generic_shadowing_enum = rctx.shadow.generic.contains(name);
-    if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args, rctx) {
-        Type::Enum(name.to_string())
-    } else {
-        Type::StructureRef(name.to_string())
+    match bare_shadowing_enum(name, type_args, rctx) {
+        Some(shadowing) if !is_sibling && !is_generic_shadowing_enum => {
+            Type::Enum(shadowing.clone())
+        }
+        _ => Type::StructureRef(name.to_string()),
     }
 }
 
@@ -5041,7 +5056,7 @@ mod tests {
         }]);
         assert_eq!(
             resolve_enum_type("Direction", &enum_defs),
-            Some(Type::Enum("Direction".to_string())),
+            Some(reify_test_support::test_enum_type("Direction")),
         );
     }
 
@@ -6251,7 +6266,7 @@ mod tests {
         ];
         let mut diagnostics = Vec::new();
         let ty = resolve_argless_enum_annotation(
-            "E",
+            &DefRef::new(reify_core::ModulePath::single("test"), "E"),
             &type_params,
             &mut diagnostics,
             reify_core::SourceSpan::new(0, 0),
@@ -6807,7 +6822,7 @@ mod tests {
     // non-`StructureRef` result. The shadow reaches the resolver as the
     // context's [`EnumShadow`] (#8643).
 
-    /// Build a `HashSet<String>` from string literals — used for the shadow set,
+    /// Build a `HashSet<String>` from string literals — used for the
     /// `structure_names`, `trait_names`, and `type_param_names` fixtures below.
     fn name_set(names: &[&str]) -> HashSet<String> {
         names.iter().map(|n| (*n).to_string()).collect()
@@ -6850,9 +6865,18 @@ mod tests {
         )
     }
 
+    /// The enums `names` of the module `test`, by name.
+    fn enums_named(names: &[&str]) -> HashMap<String, DefRef> {
+        let test = reify_core::ModulePath::single("test");
+        names
+            .iter()
+            .map(|n| ((*n).to_string(), DefRef::new(test.clone(), *n)))
+            .collect()
+    }
+
     /// An enum shadow of `names`, none of them generic.
     fn shadow_of(names: &[&str]) -> EnumShadow {
-        EnumShadow::new(name_set(names), HashSet::new())
+        EnumShadow::new(enums_named(names), HashSet::new())
     }
 
     /// Case 1 — the defect itself. With a context whose shadow holds
@@ -6876,7 +6900,7 @@ mod tests {
 
         assert_eq!(
             result,
-            Some(Type::Enum("Fit".to_string())),
+            Some(reify_test_support::test_enum_type("Fit")),
             "a module-local `enum Fit` must shadow the prelude `structure def Fit` \
              in a param position; got {result:?}"
         );
@@ -7090,7 +7114,7 @@ mod tests {
 
         assert_eq!(
             resolve(&child, "Inner"),
-            Some(Type::Enum("Inner".to_string())),
+            Some(reify_test_support::test_enum_type("Inner")),
             "the derived context's shadow must be live under it"
         );
         assert_eq!(
@@ -7101,7 +7125,7 @@ mod tests {
         );
         assert_eq!(
             resolve(&parent, "Outer"),
-            Some(Type::Enum("Outer".to_string())),
+            Some(reify_test_support::test_enum_type("Outer")),
             "deriving the child must leave the parent's shadow in place"
         );
         assert_eq!(
@@ -7338,7 +7362,9 @@ mod tests {
                 &ResolutionCtx::empty().with_enum_fallback(&fb),
                 &mut diags,
             ),
-            Some(Type::Option(Box::new(Type::Enum("Mode".to_string())))),
+            Some(Type::Option(Box::new(reify_test_support::test_enum_type(
+                "Mode"
+            )))),
         );
         assert!(diags.is_empty(), "no diagnostics expected, got: {diags:?}");
 
@@ -7383,9 +7409,10 @@ mod tests {
         // enum with no defaults: the binder's coded arity error, and the
         // poisoned `Type::Error` (task 9358 α₁), never the bare enum type.
         let mut expected_diags = Vec::new();
+        let pair = generic_table_enum("Pair", &["A", "B"]);
         let expected = resolve_argless_enum_annotation(
-            "Pair",
-            &generic_table_enum("Pair", &["A", "B"]).type_params,
+            &pair.def_ref(),
+            &pair.type_params,
             &mut expected_diags,
             reify_core::SourceSpan::new(0, 0),
         );
@@ -7428,7 +7455,7 @@ mod tests {
     /// type parameter outranks the shadow.
     #[test]
     fn provisional_type_params_generic_shadowing_default_keeps_structure_ref() {
-        let shadow = EnumShadow::new(name_set(&["G", "P"]), name_set(&["G"]));
+        let shadow = EnumShadow::new(enums_named(&["G", "P"]), name_set(&["G"]));
         let rctx = ResolutionCtx::empty().with_enum_shadow(&shadow);
         let defaults = |decls: &[reify_ast::TypeParamDecl]| {
             provisional_type_params(decls, &rctx)
@@ -7443,7 +7470,7 @@ mod tests {
                 type_param_decl("B", Some("G")),
             ]),
             vec![
-                Some(Type::Enum("P".to_string())),
+                Some(reify_test_support::test_enum_type("P")),
                 Some(Type::StructureRef("G".to_string())),
             ],
         );

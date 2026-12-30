@@ -1443,7 +1443,7 @@ constraint def K {
     let param: &CompiledConstraintParam = sole_param(&module, "K");
     assert_eq!(
         param.ty,
-        Some(Type::Enum("Zq".to_string())),
+        Some(reify_test_support::test_enum_type("Zq")),
         "expected param 'g' to carry the resolved enum type Enum(Zq); a `None` here \
          means the instantiation-site arg type check silently skips this param"
     );
@@ -1475,7 +1475,10 @@ constraint def K {
     let param: &CompiledConstraintParam = sole_param(&module, "K");
     assert_eq!(
         param.ty,
-        Some(Type::Enum("ThreadSystem".to_string())),
+        Some(reify_test_support::enum_type_in(
+            "std.ports.mechanical",
+            "ThreadSystem"
+        )),
         "expected param 'g' to carry the resolved stdlib enum type Enum(ThreadSystem)"
     );
 }
@@ -1523,7 +1526,9 @@ constraint def K {
     let param: &CompiledConstraintParam = sole_param(&module, "K");
     assert_eq!(
         param.ty,
-        Some(Type::Option(Box::new(Type::Enum("Zq".to_string())))),
+        Some(Type::Option(Box::new(reify_test_support::test_enum_type(
+            "Zq"
+        )))),
         "expected param 'g' to carry Option(Enum(Zq)) — the ambient enum-name set \
          must be live at the INNER type-arg resolution of a parameterised builtin, \
          which is the case `EnumNameScope` exists for. A `None` here means the \
@@ -1570,7 +1575,7 @@ constraint def K {
     let param: &CompiledConstraintParam = sole_param(&module, "K");
     assert_eq!(
         param.ty,
-        Some(Type::Enum("Zq".to_string())),
+        Some(reify_test_support::test_enum_type("Zq")),
         "expected param 'g' typed `AL` to carry the resolved BODY type Enum(Zq); \
          `None` here means the instantiation-site arg type check silently skips \
          every alias-typed enum param. This is an ABSOLUTE assertion on purpose — \
@@ -1608,7 +1613,7 @@ constraint def K {
     let param: &CompiledConstraintParam = sole_param(&module, "K");
     assert_eq!(
         param.ty,
-        Some(Type::Enum("Zq".to_string())),
+        Some(reify_test_support::test_enum_type("Zq")),
         "expected param 'g' typed `A2` (-> `A1` -> `Zq`) to carry Enum(Zq) — the \
          alias walker must reach the enum body through every link, not just one"
     );

@@ -38,7 +38,11 @@ pub struct WrittenTypes {
 impl WrittenTypes {
     /// The resolver of `parsed`, a module compiled against `prelude`.
     pub fn of_module(parsed: &ParsedModule, prelude: &PreludeContext) -> Self {
-        let mut resolution = resolution_context(CompilationCtx::new(), parsed, prelude);
+        let mut resolution = resolution_context(
+            CompilationCtx::for_module(parsed.path.clone()),
+            parsed,
+            prelude,
+        );
         enums_phase::resolve_enum_variant_payloads(
             &mut resolution.ctx,
             parsed,
@@ -76,5 +80,44 @@ impl WrittenTypes {
                 .with_plain_type_params(type_params),
             &mut Vec::new(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{DefRef, ModulePath};
+
+    use super::*;
+
+    /// A written type names the module's own enum by the identity its compiled
+    /// types carry, never by an empty path (PRD cross-module-lexical-scoping
+    /// C-I2, C-I10).
+    #[test]
+    fn a_written_type_names_the_modules_own_enum_by_its_module() {
+        let path = ModulePath::from_dotted("a.parts").expect("a dotted path");
+        let parsed = reify_syntax::parse(
+            "enum Grade { Soft, Hard }\nstructure def S { param g : Grade }\n",
+            path.clone(),
+        );
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let written = parsed
+            .declarations
+            .iter()
+            .find_map(|d| match d {
+                reify_ast::Declaration::Structure(s) => Some(s),
+                _ => None,
+            })
+            .and_then(|s| {
+                s.members.iter().find_map(|m| match m {
+                    reify_ast::MemberDecl::Param(p) => p.type_expr.as_ref(),
+                    _ => None,
+                })
+            })
+            .expect("S.g has a written type");
+        let types = WrittenTypes::of_module(&parsed, &PreludeContext::new(&[]));
+        assert_eq!(
+            types.resolve(written, &HashSet::new()),
+            Some(Type::Enum(DefRef::new(path, "Grade")))
+        );
     }
 }

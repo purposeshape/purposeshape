@@ -278,7 +278,7 @@ fn typed_auto(member: &str, param_type: Type) -> AutoParam {
 }
 
 fn fit_type() -> Type {
-    Type::Enum("Fit".to_string())
+    reify_test_support::test_enum_type("Fit")
 }
 
 fn component_holding<'c>(components: &'c [SubProblem], member: &str) -> &'c SubProblem {
@@ -453,7 +453,7 @@ fn a_logical_constraint_reaching_an_enum_whose_only_literal_is_in_another_compon
             cnid(E, 1),
             eq(
                 value_ref_typed(E, "fit2", fit_type()),
-                literal(Value::enum_unit("Fit", "Tight")),
+                CompiledExpr::literal(Value::enum_unit("Fit", "Tight"), fit_type()),
             ),
         ),
     ];

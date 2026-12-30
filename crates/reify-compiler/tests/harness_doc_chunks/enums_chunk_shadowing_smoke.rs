@@ -24,7 +24,7 @@
 use std::path::Path;
 
 use reify_compiler::CompiledModule;
-use reify_core::{DiagnosticCode, Type};
+use reify_core::DiagnosticCode;
 use reify_test_support::strict_compile::bootstrap_compile_entry_source;
 use reify_test_support::{diags_with_code, errors_only, get_value_cell_in};
 
@@ -127,7 +127,7 @@ fn the_rule_sample_binds_the_local_enum() {
         .clone();
     assert_eq!(
         lowered,
-        Type::Enum(RULE_ENUM.to_string()),
+        reify_test_support::enum_type_in("shadowing_rule", RULE_ENUM),
         "the rule sample's `{RULE_TEMPLATE}.{RULE_MEMBER}` must bind the local enum \
          `{RULE_ENUM}`, not the stdlib structure; got {lowered:?}\n--- sample ---\n{rule}"
     );

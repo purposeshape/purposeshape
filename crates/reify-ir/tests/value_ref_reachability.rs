@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use reify_ast::QuantifierKind;
-use reify_core::{ContentHash, Type, ValueCellId};
+use reify_core::{ContentHash, DefRef, ModulePath, Type, ValueCellId};
 use reify_ir::{
     BinOp, CellDependency, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern,
     DeterminacyPredicateKind, ReflectiveQueryKind, ResolvedFunction, SelectorKind, StructureTypeId,
@@ -374,7 +374,7 @@ fn corpus() -> Vec<Case> {
                     ("x".to_string(), r("a")),
                     ("y".to_string(), add(r("b"), r("a"))),
                 ],
-                Type::Enum("Shape".to_string()),
+                Type::Enum(DefRef::new(ModulePath::single("test"), "Shape")),
             ),
             cells(&["a", "b"]),
         ),

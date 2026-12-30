@@ -31,11 +31,11 @@ impl FnRef {
         &self.def.name
     }
 
-    /// Folds `def.content_hash()`, then each parameter type by its `Display`
-    /// spelling, as `compile_fn_body` hashes parameter types.
+    /// Folds `def.content_hash()`, then each parameter type's
+    /// `Type::content_hash()`, as `compile_function` hashes parameter types.
     pub fn content_hash(&self) -> ContentHash {
         self.params.iter().fold(self.def.content_hash(), |acc, ty| {
-            acc.combine(ContentHash::of_str(&format!("{ty}")))
+            acc.combine(ty.content_hash())
         })
     }
 }

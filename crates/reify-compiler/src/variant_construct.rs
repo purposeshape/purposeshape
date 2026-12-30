@@ -83,12 +83,13 @@ fn resolve_variant_head<'a>(
             .find(|v| v.name == variant_name)
             .map(|v| VariantHead::Declared(e, v))
     };
-    let annotated_enum = match expected_type {
-        Some(Type::Enum(name) | Type::Applied { name, .. }) => {
-            enum_defs.nameable().find(|e| &e.name == name)
-        }
+    let annotated_name = match expected_type {
+        Some(Type::Enum(def)) => Some(&def.name),
+        Some(Type::Applied { name, .. }) => Some(name),
         _ => None,
     };
+    let annotated_enum =
+        annotated_name.and_then(|name| enum_defs.nameable().find(|e| &e.name == name));
     match annotated_enum {
         Some(e) => declared_variant(e).unwrap_or(VariantHead::NotInAnnotatedEnum(e)),
         None => enum_defs
@@ -151,7 +152,7 @@ pub(crate) fn compile_variant_construct(
         Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
     };
     let enum_name = enum_def.name.as_str();
-    let constructed_type = Type::Enum(enum_name.to_string());
+    let constructed_type = Type::Enum(enum_def.def_ref());
 
     // Declared fields (declaration order). A bare/Unit variant declares none,
     // so its declared set is empty.

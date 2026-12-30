@@ -198,7 +198,10 @@ fn fdm_process_structure_has_seven_params_plus_seven_provenance_slots() {
         ("walls", Type::Int),
         ("top_bottom_layers", Type::Int),
         ("infill_density", Type::dimensionless_scalar()),
-        ("infill_pattern", Type::Enum("InfillPattern".to_string())),
+        (
+            "infill_pattern",
+            reify_test_support::enum_type_in("std.fdm", "InfillPattern"),
+        ),
         ("material", Type::TraitObject("ElasticMaterial".to_string())),
         ("build_direction_provenance", provenance_ty.clone()),
         ("layer_height_provenance", provenance_ty.clone()),

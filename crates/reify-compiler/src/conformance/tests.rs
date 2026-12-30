@@ -155,7 +155,7 @@ fn conform_source_editing_ast(
     );
     edit_ast(&mut parsed);
 
-    let mut ctx = CompilationCtx::new();
+    let mut ctx = CompilationCtx::for_module(parsed.path.clone());
     let decl_refs = collect_decl_refs(&mut ctx, &parsed);
     assert!(
         ctx.diagnostics.is_empty(),
@@ -727,7 +727,10 @@ fn enum_variant_param_default_is_injected_as_enum_typed_param() {
     let dir = injected_named(&run, "dir");
     assert_eq!(dir.len(), 1, "got: {:?}", run.injected_cells);
     assert_eq!(dir[0].kind, ValueCellKind::Param);
-    assert_eq!(dir[0].cell_type, Type::Enum("Polarity".to_string()));
+    assert_eq!(
+        dir[0].cell_type,
+        reify_test_support::enum_type_in("conformance_test", "Polarity")
+    );
     assert!(
         dir[0].default_expr.is_some(),
         "the variant default must travel with the injected cell"

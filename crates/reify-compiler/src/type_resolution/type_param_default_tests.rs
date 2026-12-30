@@ -179,7 +179,10 @@ fn trait_default_is_the_trait_object() {
 fn enum_default_resolves_through_the_fallback() {
     let (defaults, diagnostics) = lowered_defaults(&[decl("T", Some(bare("E")))]);
     assert!(diagnostics.is_empty(), "{:?}", messages(&diagnostics));
-    assert_eq!(defaults, vec![Some(Type::Enum("E".to_string()))]);
+    assert_eq!(
+        defaults,
+        vec![Some(reify_test_support::test_enum_type("E"))]
+    );
 }
 
 // (e) A structure default is the structure reference.

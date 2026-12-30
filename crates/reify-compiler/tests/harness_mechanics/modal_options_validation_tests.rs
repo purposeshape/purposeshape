@@ -952,7 +952,10 @@ fn modal_options_struct_has_correct_param_shape() {
         // task 4066 — P1/P2 finite-element-order selector for the (K, M)
         // assembly; `Type::Enum("ElementOrder")`, exactly like
         // `ElasticOptions.element_order` (solver_elastic_tests.rs:204).
-        ("element_order", Type::Enum("ElementOrder".to_string())),
+        (
+            "element_order",
+            reify_test_support::enum_type_in("std.solver.elastic", "ElementOrder"),
+        ),
     ];
 
     let expected_names: Vec<&str> = expected.iter().map(|(m, _)| *m).collect();

@@ -20,7 +20,7 @@
 use std::path::Path;
 
 use reify_compiler::CompiledModule;
-use reify_core::{Diagnostic, DiagnosticCode, Severity, Type};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_test_support::strict_compile::bootstrap_compile_entry_source;
 use reify_test_support::{bootstrap_compile_source_named, bootstrap_compile_source_with_prelude};
 
@@ -190,7 +190,7 @@ structure def W {
     let x = member_cell_type(&module, "W", "x");
     assert_eq!(
         x,
-        Type::Enum("Appearance".to_string()),
+        reify_test_support::enum_type_in("shadow_no_oblig", "Appearance"),
         "the local enum must win `param x : Appearance`; got {x:?}"
     );
 }

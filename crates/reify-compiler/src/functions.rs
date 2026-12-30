@@ -493,7 +493,7 @@ pub(crate) fn compile_fn_body(
         let param_hashes = sig
             .params
             .iter()
-            .map(|(n, t)| ContentHash::of_str(n).combine(ContentHash::of_str(&format!("{}", t))));
+            .map(|(n, t)| ContentHash::of_str(n).combine(t.content_hash()));
         // Discriminate None and Some in disjoint hash subspaces so that absent and
         // present defaults never collide: None → tag 0x00, Some(e) → tag 0x01 ‖ e.hash.
         // Without the tag a Some(e) whose content_hash happened to equal of(&[0u8])
@@ -987,7 +987,7 @@ pub(crate) fn compile_assoc_function(
         let name_hash = ContentHash::of_str(&fn_def.name);
         let param_hashes = params
             .iter()
-            .map(|(n, t)| ContentHash::of_str(n).combine(ContentHash::of_str(&format!("{}", t))));
+            .map(|(n, t)| ContentHash::of_str(n).combine(t.content_hash()));
         let default_hashes = param_defaults.iter().map(|d| match d {
             Some(e) => ContentHash::of(&[1u8]).combine(e.content_hash),
             None => ContentHash::of(&[0u8]),
@@ -1502,8 +1502,8 @@ pub(crate) fn compile_field(
     // Compute content hash
     let content_hash = {
         let name_hash = ContentHash::of_str(&field_def.name);
-        let domain_hash = ContentHash::of_str(&format!("{}", domain_type));
-        let codomain_hash = ContentHash::of_str(&format!("{}", codomain_type));
+        let domain_hash = domain_type.content_hash();
+        let codomain_hash = codomain_type.content_hash();
         let source_hash = match &source {
             CompiledFieldSource::Analytical { expr } => expr.content_hash,
             // Iteration preserved for non-compiler construction paths:

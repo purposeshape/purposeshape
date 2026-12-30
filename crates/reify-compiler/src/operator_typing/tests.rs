@@ -817,7 +817,9 @@ fn is_orderable_scalar_string_is_false() {
 /// (Enum EQUALITY is preserved via `is_equatable_kind`; only ORDER is rejected.)
 #[test]
 fn is_orderable_scalar_enum_is_false() {
-    assert!(!is_orderable_scalar(&Type::Enum("Direction".to_string())));
+    assert!(!is_orderable_scalar(&reify_test_support::test_enum_type(
+        "Direction"
+    )));
 }
 
 /// `Type::Tensor{..}` is NOT orderable — aggregate type, yields `Undef` for order ops.
@@ -907,7 +909,9 @@ fn is_equatable_kind_dimensioned_scalar_is_true() {
 /// task-4490 scoping decision (design_decision[0]).
 #[test]
 fn is_equatable_kind_enum_is_true() {
-    assert!(is_equatable_kind(&Type::Enum("Shape".to_string())));
+    assert!(is_equatable_kind(&reify_test_support::test_enum_type(
+        "Shape"
+    )));
 }
 
 /// `Type::Tensor{..}` is NOT equatable — aggregate type, `eval_eq` yields `Undef`.

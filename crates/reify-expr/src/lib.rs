@@ -6148,15 +6148,17 @@ mod tests {
             (Value::Undef, mm_val(5.0)),
             (Value::Undef, Value::Undef),
         ];
+        let typed = |value: &Value| {
+            let ty = match value {
+                Value::Enum { type_name, .. } => reify_test_support::test_enum_type(type_name),
+                _ => value.infer_type(),
+            };
+            lit(value.clone(), ty)
+        };
         let values = ValueMap::new();
         for (left, right) in &operand_pairs {
             for op in COMPARISON_OPS {
-                let expr = CompiledExpr::binop(
-                    op,
-                    lit(left.clone(), left.infer_type()),
-                    lit(right.clone(), right.infer_type()),
-                    Type::Bool,
-                );
+                let expr = CompiledExpr::binop(op, typed(left), typed(right), Type::Bool);
                 assert_eq!(
                     eval_comparison(op, left, right),
                     Some(eval_expr(&expr, &EvalContext::simple(&values))),
@@ -6221,7 +6223,7 @@ mod tests {
                 variant: variant.into(),
                 payload: vec![],
             },
-            Type::Enum(type_name.into()),
+            reify_test_support::test_enum_type(type_name),
         )
     }
 
@@ -6412,7 +6414,7 @@ mod tests {
                 variant: "Circle".into(),
                 payload: vec![("radius".into(), Value::length(0.005))],
             },
-            Type::Enum("Shape".into()),
+            reify_test_support::test_enum_type("Shape"),
         );
         let arms = vec![
             reify_ir::CompiledMatchArm {
@@ -6453,7 +6455,7 @@ mod tests {
                     ("ry".into(), Value::length(0.003)),
                 ],
             },
-            Type::Enum("Shape".into()),
+            reify_test_support::test_enum_type("Shape"),
         );
         let arms = vec![
             reify_ir::CompiledMatchArm {
@@ -6492,7 +6494,7 @@ mod tests {
                     ("height".into(), Value::length(0.010)),
                 ],
             },
-            Type::Enum("Shape".into()),
+            reify_test_support::test_enum_type("Shape"),
         );
         let arms = vec![reify_ir::CompiledMatchArm {
             patterns: vec![reify_ir::CompiledPattern::variant("Circle")],
@@ -10134,7 +10136,7 @@ mod tests {
                 variant: "Err".to_string(),
                 payload: vec![("error".to_string(), Value::String("x".to_string()))],
             },
-            Type::Enum("Result".to_string()),
+            reify_test_support::test_enum_type("Result"),
         );
         // f = |e| undef — unconditionally degrades to Undef regardless of
         // its argument, modelling a partial/mistyped `f`.
@@ -10146,7 +10148,7 @@ mod tests {
         );
         let call_expr = CompiledExpr {
             content_hash: ContentHash::of(b"map_err_degrading_f"),
-            result_type: Type::Enum("Result".to_string()),
+            result_type: reify_test_support::test_enum_type("Result"),
             kind: CompiledExprKind::UserFunctionCall {
                 callee: reify_test_support::builders::test_fn_ref("map_err", vec![]),
                 args: vec![subject, f],
@@ -10185,7 +10187,7 @@ mod tests {
         );
         let call_expr = CompiledExpr {
             content_hash: ContentHash::of(b"map_err_non_result_subject"),
-            result_type: Type::Enum("Result".to_string()),
+            result_type: reify_test_support::test_enum_type("Result"),
             kind: CompiledExprKind::UserFunctionCall {
                 callee: reify_test_support::builders::test_fn_ref("map_err", vec![]),
                 args: vec![subject, f],

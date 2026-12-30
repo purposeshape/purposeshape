@@ -1382,7 +1382,7 @@ pub(crate) fn check_builtin_arg_types(
 
                 // Correct — a value of the required enum type. The variant is
                 // already validated upstream (see `ExpectedArg::Enum`).
-                Type::Enum(actual) if actual == enum_name => continue,
+                Type::Enum(actual) if actual.name == *enum_name => continue,
 
                 // Any other concrete type — a `String` (the form task #6082
                 // removed), or an enum of the wrong type — is a definite

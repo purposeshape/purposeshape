@@ -1410,7 +1410,7 @@ mod tests {
         );
         assert_eq!(
             required_param_type(&compiled),
-            Type::Enum("Pick".to_string())
+            reify_test_support::test_enum_type("Pick")
         );
         assert!(
             diags.is_empty(),
@@ -1455,7 +1455,7 @@ mod tests {
         );
         assert_eq!(
             required_param_type(&compiled),
-            Type::Option(Box::new(Type::Enum("Pick".to_string())))
+            Type::Option(Box::new(reify_test_support::test_enum_type("Pick")))
         );
         assert!(
             diags.is_empty(),

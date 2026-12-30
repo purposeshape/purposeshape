@@ -370,7 +370,7 @@ fn constraint_arg_type_conforms_length_for_length_is_true() {
 /// (same-enum identity) Enum("Q") vs Enum("Q") → true.
 #[test]
 fn constraint_arg_type_conforms_same_enum_is_true() {
-    let enum_q = Type::Enum("Q".to_string());
+    let enum_q = reify_test_support::test_enum_type("Q");
     assert!(
         constraint_arg_type_conforms(&enum_q, &enum_q),
         "Enum(Q) vs Enum(Q) must be accepted"
@@ -470,7 +470,7 @@ fn force_ty() -> Type {
 #[test]
 fn enum_types_compatible_compares_spelled_args_and_tolerates_unknowns() {
     use crate::type_test_fixtures::tp;
-    let bare = |name: &str| Type::Enum(name.to_string());
+    let bare = |name: &str| reify_test_support::test_enum_type(name);
     let rows: Vec<(&str, Type, Type, bool)> = vec![
         (
             "identical applied enum",

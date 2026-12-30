@@ -376,7 +376,7 @@ fn enum_type_arg_compatible(declared: &Type, supplied: &Type, enum_defs: &[EnumD
 /// with an unrelated enum.
 pub(crate) fn base_enum_name<'t>(ty: &'t Type, enum_defs: &[EnumDef]) -> Option<&'t str> {
     match ty {
-        Type::Enum(name) => Some(name.as_str()),
+        Type::Enum(def) => Some(def.name.as_str()),
         Type::Applied { name, .. } if enum_defs.iter().any(|e| e.name == *name) => {
             Some(name.as_str())
         }

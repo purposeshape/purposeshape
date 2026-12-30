@@ -109,10 +109,7 @@ fn a_content_hash_folds_an_enums_module_and_moves_no_other_type() {
     let nmod = enum_type("nmod", "Grade");
     let main = enum_type("main", "Grade");
     assert_ne!(nmod.content_hash(), main.content_hash());
-    assert_ne!(
-        list(nmod.clone()).content_hash(),
-        list(main).content_hash()
-    );
+    assert_ne!(list(nmod.clone()).content_hash(), list(main).content_hash());
     assert_eq!(
         nmod.content_hash(),
         enum_type("nmod", "Grade").content_hash()

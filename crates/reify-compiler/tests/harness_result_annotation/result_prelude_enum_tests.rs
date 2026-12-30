@@ -24,7 +24,7 @@
 //! `load_stdlib()` returns `None`.
 
 use reify_compiler::CompiledModule;
-use reify_core::{DiagnosticCode, Severity, Type};
+use reify_core::{DiagnosticCode, Severity};
 use reify_ir::{CompiledExprKind, Value};
 use reify_test_support::{bootstrap_compile_source_with_stdlib, error_codes, get_let_expr_in};
 
@@ -108,7 +108,7 @@ fn prelude_ok_construction_infers_cleanly_and_builds_enum_value() {
     let expr = get_let_expr_in(&module, "Widget", "r");
     assert_eq!(
         expr.result_type,
-        Type::Enum("Result".to_string()),
+        reify_test_support::enum_type_in("std.result", "Result"),
         "'r' should be typed Type::Enum(\"Result\"), got {:?}",
         expr.result_type
     );
@@ -176,7 +176,7 @@ fn prelude_err_construction_checks_clean_and_builds_enum_value() {
     let expr = get_let_expr_in(&module, "Widget", "e");
     assert_eq!(
         expr.result_type,
-        Type::Enum("Result".to_string()),
+        reify_test_support::enum_type_in("std.result", "Result"),
         "'e' should be typed Type::Enum(\"Result\"), got {:?}",
         expr.result_type
     );

@@ -1304,7 +1304,7 @@ fn seeded_unresolved_non_parametric_alias_retains_its_body() {
 
     let direct_parsed = reify_syntax::parse(
         "enum Zq { Close, Medium }\nstructure def D { param p : Zq }",
-        ModulePath::single("body_carry_user_direct"),
+        ModulePath::single("body_carry_user"),
     );
     assert!(
         direct_parsed.errors.is_empty(),
@@ -1322,7 +1322,7 @@ fn seeded_unresolved_non_parametric_alias_retains_its_body() {
 
     let alias_parsed = reify_syntax::parse(
         "enum Zq { Close, Medium }\nstructure def D { param p : Gq }",
-        ModulePath::single("body_carry_user_alias"),
+        ModulePath::single("body_carry_user"),
     );
     assert!(
         alias_parsed.errors.is_empty(),
@@ -1524,14 +1524,14 @@ fn seeded_parametric_entity_bodied_alias_retains_its_body() {
 
     let direct_ty = param_type_against_prelude(
         "enum Zq { Close, Medium }\nstructure def D { param p : Option<Zq> }",
-        "parametric_body_carry_user_direct",
+        "parametric_body_carry_user",
         &prelude_m,
         "DIRECT baseline must compile cleanly",
     );
 
     let alias_parsed = reify_syntax::parse(
         "enum Zq { Close, Medium }\nstructure def D { param p : Gq<Real> }",
-        ModulePath::single("parametric_body_carry_user_alias"),
+        ModulePath::single("parametric_body_carry_user"),
     );
     assert!(
         alias_parsed.errors.is_empty(),

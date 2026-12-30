@@ -476,7 +476,7 @@ fn classify_undef_is_vacuous_for_every_declared_type() {
     for declared in [
         Type::Option(Box::new(Type::length())),
         Type::String,
-        Type::Enum("Result".to_string()),
+        reify_test_support::test_enum_type("Result"),
         Type::dimensionless_scalar(),
         Type::List(Box::new(Type::dimensionless_scalar())),
         Type::StructureRef("StressInvariants".to_string()),

@@ -88,8 +88,8 @@ impl CompiledFieldBuilder {
         // Mirror the real compiler's hashing pattern (lib.rs:5448-5464)
         let content_hash = {
             let name_hash = ContentHash::of_str(&self.name);
-            let domain_hash = ContentHash::of_str(&format!("{}", self.domain_type));
-            let codomain_hash = ContentHash::of_str(&format!("{}", self.codomain_type));
+            let domain_hash = self.domain_type.content_hash();
+            let codomain_hash = self.codomain_type.content_hash();
             let source_hash = match &source {
                 CompiledFieldSource::Analytical { expr } => expr.content_hash,
                 CompiledFieldSource::Sampled { config } => {

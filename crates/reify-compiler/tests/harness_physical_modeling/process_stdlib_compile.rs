@@ -354,7 +354,7 @@ fn dfmrule_trait_surface_has_rule_name_severity_and_process_applicability() {
     );
     assert_eq!(
         param_type("DFMRule", "severity"),
-        Type::Enum("DFMSeverity".into()),
+        reify_test_support::enum_type_in("std.process", "DFMSeverity"),
         "DFMRule.severity must be Type::Enum(\"DFMSeverity\")"
     );
     assert_eq!(

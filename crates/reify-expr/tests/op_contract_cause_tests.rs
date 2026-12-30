@@ -272,7 +272,7 @@ fn match_with_wildcard_arm(discriminant: CompiledExpr, body: Value) -> CompiledE
 fn enum_literal() -> CompiledExpr {
     CompiledExpr::literal(
         Value::enum_unit("Shape", "Point"),
-        Type::Enum("Shape".to_string()),
+        reify_test_support::test_enum_type("Shape"),
     )
 }
 

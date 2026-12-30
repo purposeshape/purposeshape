@@ -229,7 +229,7 @@ fn port_base_trait_requires_direction_directionality() {
         } => {
             assert_eq!(
                 *cell_type,
-                Type::Enum("Directionality".into()),
+                reify_test_support::enum_type_in("std.ports", "Directionality"),
                 "Port.direction default cell_type must be Type::Enum(\"Directionality\")"
             );
             let expr = default_decl
@@ -1150,7 +1150,10 @@ fn thread_spec_structure_surface() {
     let param_names: Vec<&str> = param_cells.iter().map(|vc| vc.id.member.as_str()).collect();
 
     let expected_params: [(&str, Type); 6] = [
-        ("system", Type::Enum("ThreadSystem".into())),
+        (
+            "system",
+            reify_test_support::enum_type_in("std.ports.mechanical", "ThreadSystem"),
+        ),
         (
             "nominal_diameter",
             Type::Scalar {
@@ -1163,8 +1166,14 @@ fn thread_spec_structure_surface() {
                 dimension: DimensionVector::LENGTH,
             },
         ),
-        ("thread_class", Type::Enum("ThreadClass".into())),
-        ("tightening", Type::Enum("ThreadTighteningDirection".into())),
+        (
+            "thread_class",
+            reify_test_support::enum_type_in("std.ports.mechanical", "ThreadClass"),
+        ),
+        (
+            "tightening",
+            reify_test_support::enum_type_in("std.ports.mechanical", "ThreadTighteningDirection"),
+        ),
         ("thread_form", Type::Option(Box::new(Type::Geometry))),
     ];
 
@@ -1620,7 +1629,7 @@ fn signal_port_trait_surface() {
     );
     assert_eq!(
         param_type("std/ports/electrical", "SignalPort", "signal_kind"),
-        Type::Enum("SignalKind".into()),
+        reify_test_support::enum_type_in("std.ports.electrical", "SignalKind"),
         "SignalPort.signal_kind must be Type::Enum(\"SignalKind\")"
     );
 
@@ -2375,7 +2384,7 @@ fn std_ports_fluid_loads_with_no_errors_and_fluid_port_trait() {
 
     assert_eq!(
         param_type("std/ports/fluid", "FluidPort", "fluid_type"),
-        Type::Enum("FluidType".into()),
+        reify_test_support::enum_type_in("std.ports.fluid", "FluidType"),
         "FluidPort.fluid_type must be Type::Enum(\"FluidType\")"
     );
 }
@@ -2611,7 +2620,7 @@ fn piped_fluid_port_trait_surface() {
     );
     assert_eq!(
         param_type("std/ports/fluid", "PipedFluidPort", "connection_type"),
-        Type::Enum("PipeConnectionType".into()),
+        reify_test_support::enum_type_in("std.ports.fluid", "PipeConnectionType"),
         "PipedFluidPort.connection_type must be Type::Enum(\"PipeConnectionType\")"
     );
 }
@@ -2783,7 +2792,7 @@ fn hydraulic_port_trait_surface() {
     );
     assert_eq!(
         param_type("std/ports/fluid", "HydraulicPort", "fitting_type"),
-        Type::Enum("FittingStandard".into()),
+        reify_test_support::enum_type_in("std.ports.fluid", "FittingStandard"),
         "HydraulicPort.fitting_type must be Type::Enum(\"FittingStandard\")"
     );
 }

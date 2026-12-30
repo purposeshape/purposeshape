@@ -126,7 +126,7 @@ fn io_refining_traits_with_correct_params_and_dimensions() {
     );
     assert_eq!(
         param_type("Output", "format"),
-        Type::Enum("OutputFormat".into())
+        reify_test_support::enum_type_in("std.io", "OutputFormat")
     );
 
     // Discard : Sink — reason: Enum("DiscardReason"), disposal_method: Enum("DisposalMethod")
@@ -139,11 +139,11 @@ fn io_refining_traits_with_correct_params_and_dimensions() {
     );
     assert_eq!(
         param_type("Discard", "reason"),
-        Type::Enum("DiscardReason".into())
+        reify_test_support::enum_type_in("std.io", "DiscardReason")
     );
     assert_eq!(
         param_type("Discard", "disposal_method"),
-        Type::Enum("DisposalMethod".into())
+        reify_test_support::enum_type_in("std.io", "DisposalMethod")
     );
 }
 

@@ -70,7 +70,7 @@ structure Fitting {
             entity: "Fitting",
             member: "finish",
             kind: PARAM,
-            cell_type: || Type::Enum("Finish".to_string()),
+            cell_type: || reify_test_support::test_enum_type("Finish"),
         },
     ],
 };

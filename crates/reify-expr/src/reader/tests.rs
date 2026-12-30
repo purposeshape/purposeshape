@@ -80,7 +80,7 @@ fn in_match_arm(body: CompiledExpr) -> CompiledExpr {
         body,
     };
     CompiledExpr::match_expr(
-        CompiledExpr::literal(discriminant, Type::Enum("Wrap".to_string())),
+        CompiledExpr::literal(discriminant, reify_test_support::test_enum_type("Wrap")),
         vec![arm],
         Type::Int,
     )

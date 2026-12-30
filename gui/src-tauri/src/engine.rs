@@ -4941,7 +4941,7 @@ impl EngineSession {
             for cell in &template.value_cells {
                 let cell_kind = cell_kind_tree_str(cell.kind);
                 let cell_path = format!("{}.{}", template.name, cell.id.member);
-                let cell_type_hash = ContentHash::of_str(&cell.cell_type.to_string());
+                let cell_type_hash = cell.cell_type.content_hash();
                 let structural_fingerprint =
                     format!("{}:{}:{}:{}", cell_kind, template.name, 0, cell_type_hash);
 
@@ -9686,7 +9686,7 @@ mod format_expr_tests {
                 ("width".to_string(), read("w")),
                 ("height".to_string(), read("h")),
             ],
-            Type::Enum("Shape".to_string()),
+            reify_test_support::test_enum_type("Shape"),
         );
 
         assert_eq!(format_expr(&expr), "Rect { width: w, height: h }");

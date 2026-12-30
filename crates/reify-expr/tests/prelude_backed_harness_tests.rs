@@ -308,7 +308,7 @@ fn overload_family(t: &reify_core::Type) -> String {
     match t {
         Type::Option(_) => "Option".to_string(),
         Type::Map(_, _) => "Map".to_string(),
-        Type::Enum(name) => name.clone(),
+        Type::Enum(def) => def.name.clone(),
         Type::Applied { name, .. } => name.clone(),
         other => format!("{other:?}"),
     }

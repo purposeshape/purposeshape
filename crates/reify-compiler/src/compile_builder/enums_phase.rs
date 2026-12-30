@@ -9,11 +9,11 @@
 //! (local enums, a direct import's `pub` enums, every std module's enums); a
 //! type-directed one sees them all.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use reify_ast::{Declaration, EnumDecl, ParsedModule};
 use reify_core::ty::Type;
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
+use reify_core::{DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 
 use crate::compile_builder::ctx::CompilationCtx;
@@ -189,7 +189,7 @@ pub(crate) fn resolve_enum_variant_payloads(
                                     .unwrap_or_else(|| name.clone());
                                     enums_in_scope.get(lookup.as_str()).map(|def| {
                                         resolve_argless_enum_annotation(
-                                            &lookup,
+                                            &def.def_ref(),
                                             &def.type_params,
                                             &mut ctx.diagnostics,
                                             type_expr.span,
@@ -276,9 +276,9 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
     ctx.resolution_enums = env.into_resolution_enums();
 }
 
-/// The enum shadow of this module's compile. It holds two sets drawn from ONE
+/// The enum shadow of this module's compile. It is drawn from ONE
 /// [`enums_shadowing`] result: the shadow set ([`build_enum_shadow_set`]'s
-/// names), and its generic members, which a type-parameter default does not
+/// names, each with the enum it means), and its generic members, which a type-parameter default does not
 /// lower to the bare enum (#6399; see [`EnumShadow`]).
 ///
 /// **Generic enums are shadow-set members.** A bare generic name shadows like a
@@ -307,24 +307,27 @@ pub(crate) fn enum_shadow(ctx: &CompilationCtx, prelude: &[&CompiledModule]) -> 
         .filter(|e| !e.type_params.is_empty())
         .map(|e| e.name.clone())
         .collect();
-    let names = shadowing.iter().map(|e| e.name.clone()).collect();
-    EnumShadow::new(names, generic)
+    EnumShadow::new(by_name(shadowing), generic)
 }
 
-/// The shadow set alone: the names of the enums a bare type name means over a
-/// same-named template, for a region that lowers no type-parameter head. The
+/// Each of `enums` by its name.
+fn by_name(enums: &[&EnumDef]) -> HashMap<String, DefRef> {
+    enums
+        .iter()
+        .map(|e| (e.name.clone(), e.def_ref()))
+        .collect()
+}
+
+/// The shadow set alone: the enums a bare type name means over a
+/// same-named template, by name, for a region that lowers no type-parameter head. The
 /// membership rule is [`name_env::enums_shadowing_templates`](crate::name_env::enums_shadowing_templates); this adapts
 /// [`CompilationCtx`] to it, as [`enum_shadow`] does.
 pub(crate) fn build_enum_shadow_set(
     ctx: &CompilationCtx,
     prelude: &[&CompiledModule],
-) -> HashSet<String> {
+) -> HashMap<String, DefRef> {
     let local_template_names = local_template_names(ctx);
-    shadow_env(ctx, &local_template_names, prelude)
-        .shadowing_enums()
-        .iter()
-        .map(|e| e.name.clone())
-        .collect()
+    by_name(shadow_env(ctx, &local_template_names, prelude).shadowing_enums())
 }
 
 /// The names the module's own templates define, before they are compiled.
@@ -395,7 +398,8 @@ mod tests {
     #[test]
     fn a_payload_field_is_typed_by_a_direct_imports_pub_enum() {
         let (field, errors) = importer_payload_field("pub enum Pick { Left, Right }\n");
-        assert_eq!(field, Type::Enum("Pick".into()));
+        let pick = DefRef::new(ModulePath::single("hidden"), "Pick");
+        assert_eq!(field, Type::Enum(pick));
         assert!(errors.is_empty(), "no Error expected, got {errors:?}");
     }
 

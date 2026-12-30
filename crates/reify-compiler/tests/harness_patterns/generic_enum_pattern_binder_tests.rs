@@ -111,7 +111,7 @@ structure def UseDir {
 
     assert_eq!(
         d_cell.cell_type,
-        Type::Enum("Dir".to_string()),
+        reify_test_support::test_enum_type("Dir"),
         "non-generic Dir must resolve to Type::Enum(\"Dir\"), got {:?}",
         d_cell.cell_type
     );

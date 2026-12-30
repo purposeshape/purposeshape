@@ -982,7 +982,10 @@ mod tests {
         assert_eq!(format_type_repr(&Type::Error), "Error");
 
         // Newtype-payload variants (13)
-        assert_eq!(format_type_repr(&Type::Enum("X".into())), "Enum");
+        assert_eq!(
+            format_type_repr(&reify_test_support::test_enum_type("X")),
+            "Enum"
+        );
         assert_eq!(format_type_repr(&Type::List(Box::new(Type::Bool))), "List");
         assert_eq!(format_type_repr(&Type::Set(Box::new(Type::Bool))), "Set");
         assert_eq!(

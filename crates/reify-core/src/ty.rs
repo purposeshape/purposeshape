@@ -277,6 +277,8 @@
 //! C1-C5 is the contract.
 
 use crate::dimension::DimensionVector;
+use crate::hash::ContentHash;
+use crate::identity::{DefRef, bare_names_collide};
 
 /// **Manifold dimensionality** of the sub-region targeted by a region reference.
 ///
@@ -377,8 +379,9 @@ pub enum Type {
     String,
     /// Dimensioned scalar (e.g., 80mm has dimension LENGTH).
     Scalar { dimension: DimensionVector },
-    /// Named enum type.
-    Enum(String),
+    /// An enum type, named by its definition's identity: two modules'
+    /// same-named enums are two types (PRD cross-module-lexical-scoping C-I10).
+    Enum(DefRef),
     /// Homogeneous list type.
     List(Box<Type>),
     /// Homogeneous set type.
@@ -883,10 +886,10 @@ impl Type {
     /// Used for registry lookups instead of Display formatting.
     pub fn as_name(&self) -> Option<&str> {
         match self {
-            Type::TypeParam(name)
-            | Type::StructureRef(name)
-            | Type::TraitObject(name)
-            | Type::Enum(name) => Some(name),
+            Type::TypeParam(name) | Type::StructureRef(name) | Type::TraitObject(name) => {
+                Some(name)
+            }
+            Type::Enum(def) => Some(&def.name),
             _ => None,
         }
     }
@@ -950,11 +953,68 @@ impl Type {
     pub fn any_descendant<F: Fn(&Type) -> bool>(&self, pred: &F) -> bool {
         pred(self) || self.children().any(|child| child.any_descendant(pred))
     }
+
+    /// This type rendered as `Display` renders it, except that an enum, at any
+    /// depth, prints its qualified name (`Enum(a.b::Name)`).
+    pub fn qualified(&self) -> impl std::fmt::Display + '_ {
+        Rendered {
+            ty: self,
+            naming: Naming::Qualified,
+        }
+    }
+
+    /// `a` and `b` as one diagnostic names them: bare, or both qualified where
+    /// their bare renderings are equal although the types differ (PRD
+    /// cross-module-lexical-scoping C-I6).
+    pub fn pair_names(a: &Type, b: &Type) -> (String, String) {
+        if bare_names_collide(a, b) {
+            (a.qualified().to_string(), b.qualified().to_string())
+        } else {
+            (a.to_string(), b.to_string())
+        }
+    }
+
+    /// The type as every content hash folds it: its qualified rendering, never
+    /// `Display`, which prints two modules' same-named enums alike (C-I6).
+    pub fn content_hash(&self) -> ContentHash {
+        ContentHash::of_str(&self.qualified().to_string())
+    }
+}
+
+/// How a rendered type names an enum: its bare name, or its qualified one.
+#[derive(Clone, Copy)]
+enum Naming {
+    Bare,
+    Qualified,
+}
+
+/// A type rendered with one [`Naming`], its nested types included.
+struct Rendered<'t> {
+    ty: &'t Type,
+    naming: Naming,
 }
 
 impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
+        let bare = Rendered {
+            ty: self,
+            naming: Naming::Bare,
+        };
+        bare.fmt(f)
+    }
+}
+
+impl<'t> std::fmt::Display for Rendered<'t> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nested = |ty: &'t Type| Rendered {
+            ty,
+            naming: self.naming,
+        };
+        let joined = |types: &'t [Type], separator: &str| {
+            let rendered: Vec<String> = types.iter().map(|ty| nested(ty).to_string()).collect();
+            rendered.join(separator)
+        };
+        match self.ty {
             Type::Bool => write!(f, "Bool"),
             Type::Int => write!(f, "Int"),
             Type::String => write!(f, "String"),
@@ -965,62 +1025,56 @@ impl std::fmt::Display for Type {
                     write!(f, "Scalar[{}]", dimension)
                 }
             }
-            Type::Enum(name) => write!(f, "Enum({})", name),
-            Type::List(inner) => write!(f, "List<{}>", inner),
-            Type::Set(inner) => write!(f, "Set<{}>", inner),
-            Type::Map(k, v) => write!(f, "Map<{}, {}>", k, v),
-            Type::Keyed(inner) => write!(f, "Keyed<{}>", inner),
-            Type::Option(inner) => write!(f, "Option<{}>", inner),
+            Type::Enum(def) => match self.naming {
+                Naming::Bare => write!(f, "Enum({})", def),
+                Naming::Qualified => write!(f, "Enum({})", def.qualified()),
+            },
+            Type::List(inner) => write!(f, "List<{}>", nested(inner)),
+            Type::Set(inner) => write!(f, "Set<{}>", nested(inner)),
+            Type::Map(k, v) => write!(f, "Map<{}, {}>", nested(k), nested(v)),
+            Type::Keyed(inner) => write!(f, "Keyed<{}>", nested(inner)),
+            Type::Option(inner) => write!(f, "Option<{}>", nested(inner)),
             Type::Function {
                 params,
                 return_type,
             } => {
-                let params_str: Vec<String> = params.iter().map(|p| format!("{}", p)).collect();
-                write!(f, "Function({}) -> {}", params_str.join(", "), return_type)
+                let params = joined(params, ", ");
+                write!(f, "Function({}) -> {}", params, nested(return_type))
             }
             Type::TypeParam(name) => write!(f, "{}", name),
             Type::StructureRef(name) => write!(f, "{}", name),
             Type::TraitObject(name) => write!(f, "{}", name),
-            Type::Field { domain, codomain } => write!(f, "Field<{}, {}>", domain, codomain),
+            Type::Field { domain, codomain } => {
+                write!(f, "Field<{}, {}>", nested(domain), nested(codomain))
+            }
             Type::Geometry => write!(f, "Geometry"),
             Type::Feature => write!(f, "Feature"), // task 4808 / P1 γ
-            Type::Point { n, quantity } => write!(f, "Point{}<{}>", n, quantity),
-            Type::Vector { n, quantity } => write!(f, "Vector{}<{}>", n, quantity),
-            Type::Tensor { rank, n, quantity } => write!(f, "Tensor{}x{}<{}>", rank, n, quantity),
-            Type::Complex(inner) => write!(f, "Complex<{}>", inner),
+            Type::Point { n, quantity } => write!(f, "Point{}<{}>", n, nested(quantity)),
+            Type::Vector { n, quantity } => write!(f, "Vector{}<{}>", n, nested(quantity)),
+            Type::Tensor { rank, n, quantity } => {
+                write!(f, "Tensor{}x{}<{}>", rank, n, nested(quantity))
+            }
+            Type::Complex(inner) => write!(f, "Complex<{}>", nested(inner)),
             Type::Orientation(n) => write!(f, "Orientation{}", n),
             Type::Frame(n) => write!(f, "Frame{}", n),
             Type::Transform(n) => write!(f, "Transform{}", n),
             Type::AffineMap(n) => write!(f, "AffineMap{}", n),
-            Type::Range(inner) => write!(f, "Range<{}>", inner),
+            Type::Range(inner) => write!(f, "Range<{}>", nested(inner)),
             Type::Plane => write!(f, "Plane"),
             Type::Axis => write!(f, "Axis"),
             Type::Direction => write!(f, "Direction"),
             Type::Relation => write!(f, "Relation"),
             Type::BoundingBox => write!(f, "BoundingBox"),
             Type::ScalarParam(name) => write!(f, "Scalar<{}>", name),
-            Type::Matrix { m, n, quantity } => write!(f, "Matrix{}x{}<{}>", m, n, quantity),
+            Type::Matrix { m, n, quantity } => {
+                write!(f, "Matrix{}x{}<{}>", m, n, nested(quantity))
+            }
             Type::Selector(kind) => write!(f, "{}", kind),
             Type::AnySelector => write!(f, "Selector"),
             Type::Error => write!(f, "<error>"),
-            Type::Union(arms) => write!(
-                f,
-                "Union<{}>",
-                arms.iter()
-                    .map(|a| format!("{}", a))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            ),
-            Type::Applied { name, args } => write!(
-                f,
-                "{}<{}>",
-                name,
-                args.iter()
-                    .map(|a| format!("{}", a))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Type::Projection { base, member } => write!(f, "{}::{}", base, member),
+            Type::Union(arms) => write!(f, "Union<{}>", joined(arms, " | ")),
+            Type::Applied { name, args } => write!(f, "{}<{}>", name, joined(args, ", ")),
+            Type::Projection { base, member } => write!(f, "{}::{}", nested(base), member),
         }
     }
 }
@@ -1028,10 +1082,15 @@ impl std::fmt::Display for Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::ModulePath;
+
+    fn enum_type(name: &str) -> Type {
+        Type::Enum(DefRef::new(ModulePath::single("test"), name))
+    }
 
     #[test]
     fn type_enum_display() {
-        assert_eq!(format!("{}", Type::Enum("Color".into())), "Enum(Color)");
+        assert_eq!(format!("{}", enum_type("Color")), "Enum(Color)");
     }
 
     #[test]
@@ -1111,7 +1170,7 @@ mod tests {
 
     #[test]
     fn type_new_variants_not_numeric() {
-        assert!(!Type::Enum("X".into()).is_numeric());
+        assert!(!enum_type("X").is_numeric());
         assert!(!Type::List(Box::new(Type::Int)).is_numeric());
         assert!(!Type::Set(Box::new(Type::Int)).is_numeric());
         assert!(!Type::Map(Box::new(Type::Int), Box::new(Type::Int)).is_numeric());
