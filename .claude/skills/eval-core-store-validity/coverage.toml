@@ -357,7 +357,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '9b969ad242f3823bc2a884b7be802953779de405'
+blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or

@@ -17,7 +17,7 @@ join before following in `follow` only one owed a poll with no section running''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '9b969ad242f3823bc2a884b7be802953779de405'
+blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run; since #11941 a standing run owed a poll with no
@@ -87,7 +87,11 @@ which starts none that would not start without it, unless a request is ended or
 its demand replaced with work left to do, when the order decides which of that
 work had started; `end_out_of_time`, before
 each step of a turn, ends a request by `end_exhausted`, a cause as an end by a
-paths budget is; and a `wait` that takes a wake delivers no section; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before'''
+paths budget is; and a `wait` that takes a wake delivers no section; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before;
+since #13236 `break_rings` has what each node of a ring of bodies answers worked
+out as the rings are judged (`cycle_answers`), before any lookup is made to
+miss: it only reads, and which lookups start again, which bodies run and what is
+withdrawn, and in what order, is as before'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
