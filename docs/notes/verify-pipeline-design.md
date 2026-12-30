@@ -279,7 +279,7 @@ With `REIFY_RELEASE_DELTA_SKIP=1`, a merge whose delta cannot change release beh
 A release-only breakage from a delta-clean merge is not caught at the gate. The backstops Leo accepted on 2026-12-26 (esc-13097-1; full record in `docs/prds/merge-gate-riders.md` §5.4) are:
 
 1. the next merge whose delta meets `scripts/release-sensitive-crates.txt`, which runs the release pass in full;
-2. dark-factory's periodic review checkpoint (role=background), whose plan includes the release-sensitive set. That pass runs only when the infra pool and the debug pass before it are green, and its failures land in a review report, not a red-main alarm;
+2. dark-factory's periodic review checkpoint (role=background), due every 40 landings; a full review is also due once 24 h have passed since the last full one and 20 landings have landed since it. It runs the release-sensitive set ahead of the node lane, the debug pass and the infra pool (next section), and its failures land in a review report, not a red-main alarm. No checkpoint run reached that set between 2026-12-01 and 2026-12-27; dark-factory task 11085 and #13144 restore it, as Leo ruled on 2026-12-27 (esc-13136-1; causes in §5.4);
 3. the narrow merge gate's list (esc-11729-3; `docs/notes/narrow-merge-gate.md` "Backstops"): later code merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify shadow cold leg and the task-role verify.
 
 Activation was first conditioned on the main-tip sweep, which Leo ruled off on 2026-11-29 and dark-factory task 12492 removed.
