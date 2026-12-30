@@ -271,7 +271,7 @@ impl WriterRead {
 
     /// The member `member` of the instance the read comes to through the
     /// subs `through` of the writer, each with the entry it names.
-    pub fn below(through: Vec<(PathName, Option<PathKey>)>, member: PathName) -> Self {
+    pub(crate) fn below(through: Vec<(PathName, Option<PathKey>)>, member: PathName) -> Self {
         Self { through, member }
     }
 
@@ -282,7 +282,7 @@ impl WriterRead {
 
     /// The writer's member it starts at: the one it reads, or the sub it
     /// passes through first.
-    pub fn first(&self) -> &PathName {
+    pub(crate) fn first(&self) -> &PathName {
         self.through.first().map_or(&self.member, |(sub, _)| sub)
     }
 

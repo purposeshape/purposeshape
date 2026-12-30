@@ -249,10 +249,10 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
 }
 
 /// The sources, in the problem's own terms, that can affect `guard`: an
-/// own guard cell's; a guard of the braces the declarer wrote, where it
-/// reads the instance's own members; a guard of braces the instance
-/// writes for a sub or a keyed entry, where it reads the instance's names;
-/// or a guard test of a hop of a claim the instance writes, a guard cell of
+/// own guard cell's; those of a guard of the braces the declarer wrote, what
+/// it reads of the writer, inputs of the problem, among them; those of a
+/// guard of braces the instance writes for a sub or a keyed entry that are
+/// the instance's own members; or those of a guard test of a hop of a claim the instance writes, a guard cell of
 /// an instance on the claim's path, by the claim record. None for a guard
 /// the second output records nothing of.
 fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
@@ -273,13 +273,9 @@ pub(super) fn recorded_sources(
             if let Some(k) = step_map::guard_index(step) {
                 own.guard(k).map(<[Source]>::to_vec)
             } else if let Some(k) = step_map::braces_guard_index(step) {
-                braced.and_then(|braced| braced.guard(k)).map(|sources| {
-                    sources
-                        .iter()
-                        .filter(|source| matches!(source, Source::Member(_)))
-                        .cloned()
-                        .collect()
-                })
+                braced
+                    .and_then(|braced| braced.guard(k))
+                    .map(<[Source]>::to_vec)
             } else {
                 None
             }
