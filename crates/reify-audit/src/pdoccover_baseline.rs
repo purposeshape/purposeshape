@@ -154,6 +154,14 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_file_names_this_baseline() {
+        assert_eq!(
+            crate::scope_predicates::declared("pdoccover.baseline"),
+            BASELINE_PATH.into()
+        );
+    }
+
+    #[test]
     fn a_bare_row_is_omission_debt() {
         assert_eq!(BaselineRow::parse("midplane"), undocumented("midplane"));
     }

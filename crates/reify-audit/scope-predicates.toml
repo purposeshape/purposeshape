@@ -105,7 +105,7 @@ examples_inside = [
 examples_outside = [
     "crates/reify-mcp/src/tools/chunks/stdlib.md.orig",
     "crates/reify-mcp/src/tools/chunks.rs",
-    "docs/prds/v0_6/doc-chunk-truth-enforcement.md",
+    "docs/x.md",
 ]
 
 # The oracle: where a builtin name may be declared.

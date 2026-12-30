@@ -727,7 +727,7 @@ fn is_swept_path(path: &str) -> bool {
 const SEVERITY_POLICY_DOC: &str = "docs/notes/diagnostic-severity-policy.md";
 
 /// The baseline manifest, repo-root-relative.
-pub(crate) const BASELINE_PATH: &str = "crates/reify-audit/pdiag-baseline.txt";
+const BASELINE_PATH: &str = "crates/reify-audit/pdiag-baseline.txt";
 
 /// The SINGLE canonical regenerator every Medium advisory names — hand-editing
 /// the manifest is how a ratchet quietly stops ratcheting.
@@ -2331,6 +2331,11 @@ mod tests {
         ] {
             assert!(!is_swept_path(path), "{path} must not be swept");
         }
+    }
+
+    #[test]
+    fn the_scope_file_names_this_baseline() {
+        assert_eq!(crate::scope_predicates::declared("pdiag.baseline"), BASELINE_PATH.into());
     }
 
     // -- baseline manifest parsing ------------------------------------------

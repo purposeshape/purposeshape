@@ -293,6 +293,14 @@ mod tests {
         read_stdlib_file(PATH, source).unwrap_or_else(|e| panic!("fixture must parse: {e}"))
     }
 
+    #[test]
+    fn the_scope_file_names_this_stdlib_root() {
+        assert_eq!(
+            crate::scope_predicates::declared("stdlib_census.roots"),
+            vec![STDLIB_PREFIX].into()
+        );
+    }
+
     /// A structure's own top-level params, in source order, at its
     /// `structure def` line; a `priv param` is a param, while `let` and
     /// `constraint` members are not.

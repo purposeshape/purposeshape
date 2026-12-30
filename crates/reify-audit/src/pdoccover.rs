@@ -195,7 +195,7 @@ pub const GEOMETRY_NAMES_CENSUS_PATH: &str = "crates/reify-builtins/src/geometry
 pub const REGISTRY_CENSUS_PATHS: [&str; 2] = [REGISTRY_CENSUS_PATH, GEOMETRY_NAMES_CENSUS_PATH];
 
 /// The documentation chunk corpus directory prefix.
-pub(crate) const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
+const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 
 /// `true` when `path` may carry evidence that a builtin name exists.
 ///
@@ -887,6 +887,15 @@ mod tests {
             vec!["extrude"],
             "only the identifier-shaped entry may enter the census"
         );
+    }
+
+    /// The census files and the chunk corpus this detector names are the ones
+    /// `scope-predicates.toml` declares.
+    #[test]
+    fn the_scope_file_names_this_census_and_chunk_corpus() {
+        use crate::scope_predicates::declared;
+        assert_eq!(declared("pdoccover.census"), REGISTRY_CENSUS_PATHS.to_vec().into());
+        assert_eq!(declared("pdoccover.chunks.roots"), vec![CHUNKS_PREFIX].into());
     }
 
     /// The oracle reads only sources that can carry a declaration.

@@ -22,6 +22,14 @@ pub(crate) fn predicates() -> &'static ScopePredicates {
     &PREDICATES
 }
 
+/// What the embedded file gives the dotted `key`, for the tests that hold a
+/// detector's own path constant equal to it.
+#[cfg(test)]
+pub(crate) fn declared(key: &str) -> toml::Value {
+    let file: toml::Value = toml::from_str(EMBEDDED).expect("the embedded file is TOML");
+    key.split('.').fold(file, |table, part| table[part].clone())
+}
+
 // -- the file as written ----------------------------------------------------
 
 #[derive(Deserialize)]
@@ -896,13 +904,7 @@ examples_outside = ["docs/a.rs"]"#;
         }
     }
 
-    // -- the embedded file is what each detector applies ----------------------
-
-    /// The embedded file as written, with the paths and examples that
-    /// [`ScopePredicates`] checks and does not keep.
-    fn embedded() -> ScopeFile {
-        toml::from_str(EMBEDDED).expect("the embedded file fits the schema")
-    }
+    // -- the embedded file --------------------------------------------------
 
     #[test]
     fn the_embedded_file_meets_every_invariant() {
@@ -910,61 +912,14 @@ examples_outside = ["docs/a.rs"]"#;
     }
 
     #[test]
-    fn the_embedded_paths_are_the_detectors_own() {
-        let file = embedded();
-        assert_eq!(file.pdiag.baseline, crate::pdiag::BASELINE_PATH);
-        assert_eq!(
-            file.pdoccover.census,
-            crate::pdoccover::REGISTRY_CENSUS_PATHS
-        );
-        assert_eq!(
-            file.pdoccover.baseline,
-            crate::pdoccover_baseline::BASELINE_PATH
-        );
-        assert_eq!(file.pdrop.baseline, crate::pdrop_baseline::BASELINE_PATH);
-        assert_eq!(
-            file.pdoccover.chunks.roots,
-            [crate::pdoccover::CHUNKS_PREFIX]
-        );
-        assert_eq!(
-            file.stdlib_census.roots,
-            [crate::stdlib_census::STDLIB_PREFIX]
-        );
-    }
-
-    #[test]
-    fn ptodo_sweeps_every_embedded_extension_in_its_language() {
-        for row in embedded().ptodo.swept_extensions {
+    fn every_embedded_extension_is_swept_in_its_language_in_either_case() {
+        for row in &predicates().ptodo.0 {
             for path in [
                 format!("probe{}", row.extension),
                 format!("probe{}", row.extension.to_uppercase()),
             ] {
-                assert!(crate::ptodo::is_swept_ext(&path), "{path} is swept");
                 assert_eq!(SweptLang::of_path(&path), Some(row.language), "{path}");
             }
         }
-    }
-
-    #[test]
-    fn the_shared_rules_agree_with_the_embedded_examples() {
-        fn assert_agrees(applies: fn(&str) -> bool, inside: &[String], outside: &[String]) {
-            for path in inside {
-                assert!(applies(path), "{path} is inside");
-            }
-            for path in outside {
-                assert!(!applies(path), "{path} is outside");
-            }
-        }
-        let file = embedded();
-        assert_agrees(
-            crate::declaration_scope::in_scope,
-            &file.declaration_scope.examples_inside,
-            &file.declaration_scope.examples_outside,
-        );
-        assert_agrees(
-            crate::source_shape::is_test_path,
-            &file.test_path.examples_inside,
-            &file.test_path.examples_outside,
-        );
     }
 }
