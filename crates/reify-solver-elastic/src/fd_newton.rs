@@ -9,9 +9,9 @@
 //! solves with `J` itself: `D`, plus how the stencil weights change with the
 //! geometry.
 
-use faer::Mat;
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
+use faer::{Mat, Side};
 
 /// How far a corner coordinate moves each way to difference its triangle's
 /// local matrix, as a fraction of the triangle's shortest altitude. The
@@ -38,9 +38,14 @@ const MAX_RELATIVE_CORNER_MOTION: f64 = 0.5;
 /// rows and columns in corner order; it depends on their differences only, and
 /// is `None` where the triangle has no such matrix.
 ///
-/// A step is untrusted when the tangent system has no solution, or when the step
-/// distorts a triangle too far for its linearisation to hold
-/// ([`MAX_RELATIVE_CORNER_MOTION`]).
+/// A step is untrusted when:
+/// - the tangent's symmetric part is not positive definite. Newton's step heads
+///   for any equilibrium, the unstable neck of a tube as readily as its stable
+///   form; where the tangent has a negative mode, the plain step would leave such
+///   an equilibrium, so the plain step decides there;
+/// - the tangent system has no solution;
+/// - it distorts a triangle too far for its linearisation to hold
+///   ([`MAX_RELATIVE_CORNER_MOTION`]).
 pub(crate) fn newton_step(
     d: &Mat<f64>,
     surfaces: &[(usize, usize, usize)],
@@ -83,6 +88,11 @@ pub(crate) fn newton_step(
         )?;
     }
 
+    if !is_symmetric_part_positive_definite(&tangent, unknowns) {
+        return None;
+    }
+    // LU, not that Cholesky factor: an anisotropic stencil's tangent is not
+    // symmetric.
     SparseColMat::<usize, f64>::try_new_from_triplets(unknowns, unknowns, &tangent)
         .ok()?
         .sp_lu()
@@ -152,6 +162,22 @@ fn push_weight_change(
         }
     }
     Some(())
+}
+
+/// Whether `J + Jᵀ` is positive definite, for the `n×n` matrix `J` whose entries
+/// are the sums of `triplets`: exactly when its Cholesky factorization exists.
+fn is_symmetric_part_positive_definite(triplets: &[Triplet<usize, usize, f64>], n: usize) -> bool {
+    let twice_symmetric_part: Vec<_> = triplets
+        .iter()
+        .flat_map(|t| {
+            [
+                Triplet::new(t.row, t.col, t.val),
+                Triplet::new(t.col, t.row, t.val),
+            ]
+        })
+        .collect();
+    SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &twice_symmetric_part)
+        .is_ok_and(|m| m.sp_cholesky(Side::Lower).is_ok())
 }
 
 /// The shortest altitude of a triangle, `2·Area` over its longest edge.
