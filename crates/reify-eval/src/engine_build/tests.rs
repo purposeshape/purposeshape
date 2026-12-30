@@ -6714,7 +6714,6 @@ structure Assembly {
     /// family is enough to guard against misclassification.
     #[test]
     fn parent_handles_for_op_returns_expected_handles_per_variant_family() {
-        use reify_ir::Value;
         use reify_ir::geometry::GeometryOpDiscriminants;
         use strum::IntoEnumIterator;
 
@@ -6824,7 +6823,7 @@ structure Assembly {
                     target: GeometryHandleId(81),
                     direction: [1.0, 0.0, 0.0],
                     count: 3,
-                    spacing: Value::Real(0.01),
+                    spacing: metres(0.01),
                 },
                 expected: vec![GeometryHandleId(81)],
                 label: "LinearPattern → [target] (single-target pattern)",
@@ -7199,7 +7198,7 @@ structure Assembly {
                     axis_origin: [0.0, 0.0, 0.0],
                     axis_dir: [0.0, 0.0, 1.0],
                     count: 4,
-                    angle: Value::Real(1.57),
+                    angle: radians(1.57),
                 },
                 expected: vec![GeometryHandleId(96)],
                 label: "CircularPattern → [target] (single-target pattern)",
@@ -7218,10 +7217,10 @@ structure Assembly {
                     target: GeometryHandleId(98),
                     direction1: [1.0, 0.0, 0.0],
                     count1: 3,
-                    spacing1: Value::Real(0.01),
+                    spacing1: metres(0.01),
                     direction2: [0.0, 1.0, 0.0],
                     count2: 3,
-                    spacing2: Value::Real(0.01),
+                    spacing2: metres(0.01),
                 },
                 expected: vec![GeometryHandleId(98)],
                 label: "LinearPattern2D → [target] (single-target pattern)",
@@ -7319,7 +7318,6 @@ structure Assembly {
     #[test]
     fn substitute_op_parents_rewrites_parents_per_variant_family() {
         use std::collections::HashMap;
-        use reify_ir::Value;
         use reify_ir::geometry::GeometryOpDiscriminants;
         use strum::IntoEnumIterator;
 
@@ -7547,11 +7545,11 @@ structure Assembly {
             10, 110, "AffineApply"
         );
         check_single_target!(
-            GeometryOp::LinearPattern { target: h(10), direction: [1.0, 0.0, 0.0], count: 3, spacing: Value::Real(0.01) },
+            GeometryOp::LinearPattern { target: h(10), direction: [1.0, 0.0, 0.0], count: 3, spacing: metres(0.01) },
             10, 110, "LinearPattern"
         );
         check_single_target!(
-            GeometryOp::CircularPattern { target: h(10), axis_origin: [0.0; 3], axis_dir: [0.0, 0.0, 1.0], count: 4, angle: Value::Real(1.57) },
+            GeometryOp::CircularPattern { target: h(10), axis_origin: [0.0; 3], axis_dir: [0.0, 0.0, 1.0], count: 4, angle: radians(1.57) },
             10, 110, "CircularPattern"
         );
         check_single_target!(
@@ -7559,7 +7557,7 @@ structure Assembly {
             10, 110, "Mirror"
         );
         check_single_target!(
-            GeometryOp::LinearPattern2D { target: h(10), direction1: [1.0, 0.0, 0.0], count1: 3, spacing1: Value::Real(0.01), direction2: [0.0, 1.0, 0.0], count2: 3, spacing2: Value::Real(0.01) },
+            GeometryOp::LinearPattern2D { target: h(10), direction1: [1.0, 0.0, 0.0], count1: 3, spacing1: metres(0.01), direction2: [0.0, 1.0, 0.0], count2: 3, spacing2: metres(0.01) },
             10, 110, "LinearPattern2D"
         );
         check_single_target!(
@@ -7890,12 +7888,11 @@ structure Assembly {
     /// RED before step-4 impl: `geometry_op_to_operation` does not exist yet.
     #[test]
     fn geometry_op_to_operation_maps_every_variant_family() {
-        use reify_ir::{Operation, Value};
+        use reify_ir::Operation;
         use reify_ir::geometry::GeometryOpDiscriminants;
         use strum::IntoEnumIterator;
 
         let h = |id| GeometryHandleId(id);
-        let r = |v| Value::Real(v);
 
         struct Case {
             op: GeometryOp,
@@ -8033,9 +8030,6 @@ structure Assembly {
                 op: GeometryOp::Draft {
                     target: h(1),
                     faces: vec![],
-                    // NOT `r(..)` — that closure builds a bare `Value::Real` and is
-                    // shared with the LENGTH-semantic Chamfer/Shell/Thicken cases
-                    // in this same table, so it must stay as it is (task 5777).
                     angle: radians(0.1),
                     plane_origin: [0.0, 0.0, 0.0],
                     plane_normal: [0.0, 0.0, 1.0],
@@ -8148,7 +8142,7 @@ structure Assembly {
                     target: h(1),
                     direction: [1.0, 0.0, 0.0],
                     count: 3,
-                    spacing: r(0.01),
+                    spacing: metres(0.01),
                 },
                 expected: Operation::PatternLinear,
                 label: "LinearPattern → PatternLinear",
@@ -8159,7 +8153,7 @@ structure Assembly {
                     axis_origin: [0.0, 0.0, 0.0],
                     axis_dir: [0.0, 0.0, 1.0],
                     count: 4,
-                    angle: r(1.57),
+                    angle: radians(1.57),
                 },
                 expected: Operation::PatternCircular,
                 label: "CircularPattern → PatternCircular",
@@ -8178,10 +8172,10 @@ structure Assembly {
                     target: h(1),
                     direction1: [1.0, 0.0, 0.0],
                     count1: 3,
-                    spacing1: r(0.01),
+                    spacing1: metres(0.01),
                     direction2: [0.0, 1.0, 0.0],
                     count2: 3,
-                    spacing2: r(0.01),
+                    spacing2: metres(0.01),
                 },
                 expected: Operation::PatternLinear2D,
                 label: "LinearPattern2D → PatternLinear2D",
