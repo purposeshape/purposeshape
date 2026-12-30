@@ -6,9 +6,11 @@
 # A sandbox is a throwaway tree holding the planner's declared inputs (what
 # scripts/verify.py --print-gates prints: scripts/verify.sh, verify.py, the
 # reify_verify package, the gate scripts it emits and the bash libs and data
-# files it reads), every lib those bash scripts source transitively, and the
-# data files those libs read, so a sandbox plans exactly as the checkout
-# does. A hand-maintained copy list silently drifts the moment the planner's
+# files it reads), every lib those bash scripts source transitively, the data
+# files those libs read, and the workspace's Cargo.tomls, so a sandbox plans
+# exactly as the checkout does, with one difference: it holds no crate
+# sources, so `cargo metadata` still fails there and affected_crates answers
+# ALL. A hand-maintained copy list silently drifts the moment the planner's
 # inputs change (copy-list-drift class: tasks 4525/4626/4625), and a sandbox
 # missing one fails opaquely, not with a clear message. copy_verify_sandbox
 # copies the DECLARED set instead, so a new planner input or a newly sourced
@@ -21,12 +23,15 @@
 #       Prints (sorted, unique, one per line) the repo-relative paths a
 #       sandbox holds: every path the checkout's `verify.py --print-gates`
 #       prints, <dir>/<lib> for every lib derive_source_closure finds from
-#       each listed *.sh, and each residual data file. The printer runs
+#       each listed *.sh, each residual data file, and every manifest
+#       `reify_path_attribution.py scope-manifests` lists: the plan reads each
+#       crate's scope classes from its Cargo.toml. The printer runs
 #       from the checkout this lib lives in, with every REIFY_* and DF_*
 #       variable unset (verify-pipeline-guard.sh::derive_print_gates's scrub)
 #       and stdin from /dev/null. Fails closed: when the printer exits
 #       non-zero or prints nothing, prints "copy_verify_sandbox: --print-gates
 #       failed (<reason>)" and the printer's stderr to stderr, and returns 1.
+#       A root Cargo.toml it cannot read returns 1 too, naming that file.
 #
 #   copy_verify_sandbox <dest>
 #       Copies every inventory path from this lib's checkout to <dest> and
@@ -190,8 +195,9 @@ _sandbox_declared_inputs() {
 }
 
 verify_sandbox_inventory() {
-    local declared path dir lib
+    local declared manifests path dir lib
     declared="$(_sandbox_declared_inputs)" || return 1
+    manifests="$(python3 -S "$_REIFY_VERIFY_SANDBOX_ROOT/scripts/reify_path_attribution.py" scope-manifests)" || return 1
     {
         printf '%s\n' "$declared"
         while IFS= read -r path; do
@@ -203,7 +209,7 @@ verify_sandbox_inventory() {
                 [ -n "$lib" ] && printf '%s/%s\n' "$dir" "$lib"
             done < <(derive_source_closure "$_REIFY_VERIFY_SANDBOX_ROOT/$dir" "${path##*/}")
         done <<< "$declared"
-        printf '%s\n' "${_REIFY_VERIFY_SANDBOX_DATA_FILES[@]}"
+        printf '%s\n' "${_REIFY_VERIFY_SANDBOX_DATA_FILES[@]}" "$manifests"
     } | sort -u
 }
 

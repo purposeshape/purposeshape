@@ -88,8 +88,10 @@ PLAN_ARGV = (
 # selective infra subset, which a --scope all run leaves empty.
 PLAN_ROLE = "merge"
 
-# Every suite that builds a verify sandbox; each must build it through
-# copy_verify_sandbox.
+# The suites that build a verify sandbox; each must build it through
+# copy_verify_sandbox. test_infra_git_env_isolation.sh,
+# test_verify_gate_exclude_heavy.sh and test_tree_sitter_pipeline.sh build
+# theirs after most of their cases, so probing them would cost whole runs.
 SANDBOX_BUILDER_SUITES = (
     "tests/infra/test_verify_scope.sh",
     "tests/infra/test_verify_scope_branch.sh",
