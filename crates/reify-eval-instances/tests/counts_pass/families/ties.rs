@@ -5,8 +5,8 @@
 //! the owner's unknown reaches only through the answer of that instance's
 //! own solve (specification 2.2, "Used": "the answer of a solve below
 //! included"); and a term of an objective written in a sub's braces, which
-//! reads the instance that wrote them through `self` (#13156): one instance
-//! down, a name of it times a member of another sub, each given from the
+//! reads the instance that wrote them through `self` (#13156): two of the
+//! owner's unknowns, which it ties; one instance down, a name of it times a member of another sub, each given from the
 //! owner; and a member of another sub that is given two of the owner's
 //! unknowns, of which it reads one.
 
@@ -50,6 +50,16 @@ pub fn designs() -> Vec<Design> {
             "structure def Pair { param a : Length   param b : Length   minimize a * b }\n\
              structure def Asm { let rail : Length = {rail}   let post : Length = {post}   \
              constraint rail >= 1mm   constraint post >= 1mm   sub p : Pair { a = rail   b = post } }",
+        )
+        .unknown("rail", "Asm.rail", &VALUES)
+        .unknown("post", "Asm.post", &VALUES),
+        Design::new(
+            "a product term in a sub's braces, of the writer's names",
+            "Asm",
+            "structure def Leaf { param t : Length = 1mm }\n\
+             structure def Asm { let rail : Length = {rail}   let post : Length = {post}   \
+             constraint rail >= 1mm   constraint post >= 1mm   \
+             sub p : Leaf { minimize self.rail * self.post } }",
         )
         .unknown("rail", "Asm.rail", &VALUES)
         .unknown("post", "Asm.post", &VALUES),

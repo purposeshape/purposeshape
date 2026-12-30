@@ -101,6 +101,29 @@ fn unknowns_a_childs_link_reads_together_are_one_group() {
     );
 }
 
+/// A term of an objective the owner writes in a sub's braces is a link of its
+/// unknowns as a term of its own objective is (#13156): a product of two of
+/// its names is one term, which ties them; a sum has a term for each, which
+/// ties nothing; and one term over two of the sub's parameters, which the
+/// owner gives them for, ties them.
+#[test]
+fn a_term_in_a_subs_braces_groups_the_unknowns_it_reads() {
+    let source = "structure def Leaf { param t : Length = 1mm   param w : Length = 1mm }\n\
+                  structure def Product { let a : Length = auto   let b : Length = auto   \
+                  sub other : Leaf { minimize self.a * self.b } }\n\
+                  structure def Sum { let a : Length = auto   let b : Length = auto   \
+                  sub other : Leaf { minimize self.a + self.b } }\n\
+                  structure def Given { let a : Length = auto   let b : Length = auto   \
+                  sub other : Leaf { t = self.a   w = self.b   minimize abs(t - w) } }\n";
+    let one = [vec![member("a"), member("b")]];
+    assert_eq!(groups_of(source, "Product"), one);
+    assert_eq!(groups_of(source, "Given"), one);
+    assert_eq!(
+        groups_of(source, "Sum"),
+        [vec![member("a")], vec![member("b")]]
+    );
+}
+
 /// unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open: `x`
 /// controls the guard of the sub `b`, for which the owner writes `len =
 /// auto`; `x` reaches `b` whole, so the two are one group, and the `auto`,
@@ -134,8 +157,8 @@ fn an_unknown_whose_presence_its_group_can_affect_is_marked() {
 /// twice: with its members `let`s written `auto`, whose groups the problem
 /// of a root lists; and with them parameters, whose tie classes the pass
 /// records for an owner writing it. Both name the same groups, on the
-/// Frame family, `Tie`, and owners whose members meet one level down and
-/// two. (A parameter written `auto` would not do for the first form: the
+/// Frame family, `Tie`, owners whose members meet one level down and two,
+/// and one whose members meet in a term it writes in a sub's braces. (A parameter written `auto` would not do for the first form: the
 /// relation of a parameter already follows its own solve's group.)
 #[test]
 fn the_groups_agree_with_the_tie_classes_the_pass_records() {
@@ -153,6 +176,11 @@ fn the_groups_agree_with_the_tie_classes_the_pass_records() {
         ("OwnerP", "x y", "sub pr : Pair { p = x   q = y }"),
         ("OwnerC", "x y", "sub pr : Pair { p = x   c = y }"),
         ("OwnerM", "u v", "sub m : Mid { a = u   b = v }"),
+        (
+            "OwnerB",
+            "x y",
+            "sub pr : Pair { p = 1mm   minimize self.x * self.y }",
+        ),
     ];
     let mut source = String::from(
         "structure def Pair { param p : Length   param q : Length = 1mm   \

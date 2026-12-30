@@ -226,3 +226,24 @@ fn a_value_that_depends_on_the_subs_own_answer_is_a_cycle_however_it_is_read() {
         );
     }
 }
+
+/// Two unknowns of one instance that meet only in a term of an objective
+/// written in a sub's braces are one group, decided together: each as near the
+/// other as its own bound lets it be. The term reads them through `self`, or
+/// as the arguments the sub is given for them.
+#[test]
+fn two_unknowns_that_meet_only_in_a_braces_objective_are_decided_together() {
+    for other in [
+        "sub other : LeafD { minimize abs(self.u - self.x) }",
+        "sub other : LeafW { t = self.u  w = self.x  minimize abs(t - w) }",
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Top {{ let u : Length = auto  constraint u <= 6mm  let x : Length \
+                 = auto  constraint x >= 7mm  {other} }}"
+            ),
+            &[("Top.u", TRIED), ("Top.x", TRIED)],
+            &[("Top.u", millimetres(6.0)), ("Top.x", millimetres(7.0))],
+        );
+    }
+}
