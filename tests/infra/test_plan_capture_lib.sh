@@ -19,6 +19,7 @@
 #   plan_header_field     — typed, order-independent plan header field reader
 #   plan_header_fields_are — several header fields of one line in one predicate
 #   plan_step_index       — 0-based index of a matching step in the commands block
+#   plan_grep_or_dump     — plan grep that dumps pattern, plan and stderr on no match
 
 set -euo pipefail
 
@@ -1194,5 +1195,130 @@ assert "plan_step_index (l1): invokes no external filter (grep/sed/awk shadowed 
 rm -f "$_STEP_FILTER_CALLS"
 assert "plan_step_index (l2): body contains no command substitution" \
     _defined_without plan_step_index '$('
+
+# ---------------------------------------------------------------------------
+# Section 12: plan_grep_or_dump — plan grep with a self-attributing no-match dump
+#
+# Synthetic plans only: no verify.sh, no sleeps. Matches a plan string against an
+# ERE; on no match it echoes the pattern, the plan and the captured child-plan
+# stderr (errfile) to STDOUT, so the assert() on-FAIL capture-dump
+# (test_helpers.sh, esc-4959-57) surfaces them, and returns non-zero
+# (PRD docs/prds/merge-gate-health.md W4d tail, task 5258).
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- plan_grep_or_dump: plan grep with a self-attributing no-match dump ---"
+
+# (a) pattern present in the plan → returns 0 (no dump).
+assert "plan_grep_or_dump: pattern present => returns 0" \
+    plan_grep_or_dump 'nextest run --workspace' 'x timeout 60m cargo nextest run --workspace y' /dev/null
+
+# (b) pattern absent → non-zero.  `bash -c "! ..."` runs the EXPORTED helper so
+#     the negation reflects the real return, not a vacuous command-not-found.
+assert "plan_grep_or_dump: pattern absent => non-zero" \
+    bash -c "! plan_grep_or_dump 'ABSENT_XYZ' 'some plan text' /dev/null"
+
+# (c) DUMP proof: on no-match the captured child stderr (errfile) is echoed to
+#     stdout, so a real assert failure would surface it via the on-FAIL dump.
+_errf="$(mktemp)"
+printf 'SENTINEL_DIAG_XYZ\n' > "$_errf"
+_dumpf="$(mktemp)"
+plan_grep_or_dump 'ABSENT_XYZ' 'some plan text' "$_errf" > "$_dumpf" 2>&1 || true
+assert "plan_grep_or_dump: no-match dumps captured child stderr (sentinel present)" \
+    grep -q SENTINEL_DIAG_XYZ "$_dumpf"
+
+# (d) NO spurious dump: on a MATCH the errfile is NOT echoed (sentinel absent),
+#     so an all-green run stays byte-for-byte unchanged.
+_dumpf2="$(mktemp)"
+plan_grep_or_dump 'plan' 'some plan text' "$_errf" > "$_dumpf2" 2>&1 || true
+assert "plan_grep_or_dump: match => no stderr dump (sentinel absent)" \
+    bash -c "! grep -q SENTINEL_DIAG_XYZ '$_dumpf2'"
+
+# (e) FORK-FREE MATCHING. A `printf | grep -qE` match is not a pure predicate on
+#     the plan string: grep -q exits on its FIRST match and closes the pipe, so
+#     once the plan exceeds the 64 KiB pipe buffer the printf still writing on
+#     the other end takes SIGPIPE — and under `set -o pipefail` the pipeline
+#     yields 141 for a pattern that is PRESENT. The race needs the match to land
+#     EARLY relative to the writer's remaining bytes, which is why this fixture
+#     puts the needle on LINE 1 of an oversize haystack; a needle at the END
+#     forces grep to read everything and the writer always finishes first.
+#
+#     THIS CASE MUST RUN IN THIS SHELL, NOT UNDER `bash -c`. SHELLOPTS is not
+#     exported, so a `bash -c` child does not inherit this file's
+#     `set -o pipefail` and the pipeline's 141 would be masked by grep's own 0 —
+#     making the assertion vacuous. assert() runs "$@" directly in this shell
+#     (test_helpers.sh, the no-subshell tmpfile idiom), so pipefail is live here.
+_OVERSIZE_NEEDLE='timeout --kill-after=60 45m cargo build --release -p reify-cli'
+_OVERSIZE_PLAN="$_OVERSIZE_NEEDLE"
+_filler='cargo nextest run --workspace --profile debug --filler-pad-to-exceed-the-64KiB-pipe-buffer'
+for _i in $(seq 1 3000); do
+    _OVERSIZE_PLAN+="
+$_filler $_i"
+done
+assert "plan_grep_or_dump: oversize plan, match on line 1 => returns 0 (no SIGPIPE/pipefail race)" \
+    plan_grep_or_dump "$_OVERSIZE_NEEDLE" "$_OVERSIZE_PLAN" /dev/null
+
+# (f) DIAGNOSTIC: the on-no-match dump must be SELF-ATTRIBUTING — it must name
+#     the PATTERN that failed and carry the PLAN that was searched, not only the
+#     child stderr. Motivation is measured: verify.sh --print-plan writes EMPTY
+#     stderr on a healthy run (25/25), so a failing plan assertion archives the
+#     literal "(child stderr was empty)" and nothing whatsoever about the plan —
+#     which is why such failures arrive unattributable and recur.
+_dumpf3="$(mktemp)"
+plan_grep_or_dump 'ABSENT_PATTERN_QQQ' 'plan line one
+plan line two SENTINEL_PLAN_TEXT_QQQ' /dev/null > "$_dumpf3" 2>&1 || true
+
+assert "plan_grep_or_dump: no-match dump names the PATTERN that failed" \
+    grep -q 'ABSENT_PATTERN_QQQ' "$_dumpf3"
+
+assert "plan_grep_or_dump: no-match dump carries the PLAN that was searched" \
+    grep -q 'SENTINEL_PLAN_TEXT_QQQ' "$_dumpf3"
+
+# (f2) BOUNDED: the plan dump must not swamp the archived verify log with a
+#      whole oversize plan, and must say so rather than truncate silently.
+_dumpf4="$(mktemp)"
+plan_grep_or_dump 'ABSENT_PATTERN_QQQ' "$_OVERSIZE_PLAN" /dev/null > "$_dumpf4" 2>&1 || true
+assert "plan_grep_or_dump: an oversize plan dump is bounded (fewer lines than the plan)" \
+    test "$(wc -l < "$_dumpf4")" -lt 3000
+assert "plan_grep_or_dump: a bounded dump says it is truncated" \
+    grep -qi 'truncat' "$_dumpf4"
+
+# (f3) THE BOUND MUST HOLD IN THE EXPORTED-FUNCTION CHILD TOO — the path case
+#      (b) already uses, and the one a `bash -c` caller gets. `bash -c` inherits
+#      the exported FUNCTION but NOT a plain shell variable, so a bound read
+#      from a source-time global is unset there: the comparison emits
+#      "integer expression expected" once per plan line and the plan dumps
+#      whole. (f2) cannot see that — it runs in THIS shell, where such a global
+#      is in scope — which is why the bound needs its own child-side pin.
+#      Measured before the fix: 208 dump lines + 201 stderr lines in the child
+#      against 128 and 0 in-shell, on the same plan.
+#      THE PLAN GOES THROUGH A FILE, NOT ARGV. Linux caps a SINGLE argv element
+#      at MAX_ARG_STRLEN (128 KiB) independently of the total ARG_MAX, and this
+#      fixture is ~218 KB, so passing it directly to `bash -c` fails E2BIG: the
+#      child never runs, its dump is EMPTY, and a "fewer lines than the plan"
+#      assert then passes for the wrong reason. Observed while writing this case.
+#      Comparing against (f2)'s in-shell dump rather than counting lines keeps it
+#      non-vacuous by construction — an absent child cannot match a 128-line dump
+#      — and states the real invariant: the bound is not path-dependent.
+_dumpf6="$(mktemp)"
+_errf6="$(mktemp)"
+_planf6="$(mktemp)"
+printf '%s' "$_OVERSIZE_PLAN" > "$_planf6"
+bash -c 'plan_grep_or_dump "ABSENT_PATTERN_QQQ" "$(cat "$1")" /dev/null' \
+    _ "$_planf6" > "$_dumpf6" 2> "$_errf6" || true
+assert "plan_grep_or_dump: exported-function child produces the SAME bounded dump as in-shell" \
+    cmp -s "$_dumpf4" "$_dumpf6"
+assert "plan_grep_or_dump: exported-function child leaks NO stderr (bound is live, not inert)" \
+    test ! -s "$_errf6"
+
+# (g) RE-PIN (d) against the (f) enrichment: on a MATCH the helper emits NOTHING
+#     AT ALL. (d) only proves the errfile sentinel is absent; the pattern and the
+#     plan are now dumped too, and neither may leak into the passing path or
+#     every green run grows a diff.
+_dumpf5="$(mktemp)"
+plan_grep_or_dump 'plan' 'some plan text' "$_errf" > "$_dumpf5" 2>&1 || true
+assert "plan_grep_or_dump: match => emits nothing at all (dump enrichment stays off the passing path)" \
+    test ! -s "$_dumpf5"
+
+rm -f "$_errf" "$_dumpf" "$_dumpf2" "$_dumpf3" "$_dumpf4" "$_dumpf5" "$_dumpf6" "$_errf6" "$_planf6"
 
 test_summary
