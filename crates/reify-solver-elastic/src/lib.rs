@@ -588,8 +588,8 @@ pub use adaptive::{
 // Task 3000: lazy-refinement timing contract.
 pub use adaptive::{RefineTrigger, should_run_refinement};
 pub use assembly::{
-    AssemblyElement, AssemblyMode, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
-    assemble_global_stiffness, assemble_stiffness, detect_orphan_dofs, element_stiffness,
+    AssemblyElement, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
+    assemble_stiffness, detect_orphan_dofs, element_stiffness,
     element_stiffness_bar_p1, never_cancel,
     hex::element_stiffness_hex_p1, wedge::element_stiffness_wedge_p1,
     // Task 3778: foundation β — field-aware assembly entry points.

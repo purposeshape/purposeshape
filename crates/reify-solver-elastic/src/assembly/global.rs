@@ -66,30 +66,6 @@ impl AssemblyElement<'_> {
     }
 }
 
-/// Thread count for [`assemble_global_stiffness`]: `Deterministic` is one
-/// thread, `Parallel { threads }` is `threads`. Both yield the same bits — the
-/// mode sets parallelism only.
-///
-/// A compatibility shim: ξ (#8375) moves the remaining callers to
-/// [`assemble_stiffness`], whose `NonZeroUsize` thread count cannot express
-/// zero, and deletes this enum with the wrapper.
-///
-/// `Parallel { threads: 0 }` panics rather than falling back to one thread,
-/// which would silently mask caller bugs (e.g. a misread config defaulting
-/// `threads` to 0). The "tiny problems run single-threaded" policy lives in
-/// the `ElasticOptions` resolution layer (PRD task #16), not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssemblyMode {
-    /// One thread.
-    Deterministic,
-    /// `threads` threads, the calling thread included. `threads` must be
-    /// `>= 1`; passing `0` panics.
-    Parallel {
-        /// Worker thread count.
-        threads: usize,
-    },
-}
-
 /// Summary returned by [`detect_orphan_dofs`] describing nodes whose DOF
 /// coverage falls short of the global `D` in a mixed-element mesh.
 ///
@@ -655,41 +631,6 @@ impl<'s, 'e> NodeOwnedRows<'s, 'e> {
             }
         }
     }
-}
-
-/// Assemble the global stiffness `K` with [`assemble_stiffness`], which owns
-/// the contract: shape, pattern, summation order and panics.
-/// `AssemblyMode` only chooses the thread count — `Deterministic` is one
-/// thread, `Parallel { threads }` is `threads` — so both give the same bits.
-///
-/// # Panics
-///
-/// - `AssemblyMode::Parallel { threads: 0 }`, checked first, even for an
-///   empty `elements`: auto-fallback to single-threaded would silently mask
-///   caller bugs (e.g. a misread config defaulting `threads` to 0). The
-///   "tiny problems run single-threaded" policy lives in the `ElasticOptions`
-///   resolution layer (PRD task #16), not here.
-/// - Every contract panic of [`assemble_stiffness`].
-pub fn assemble_global_stiffness(
-    n_nodes: usize,
-    elements: &[AssemblyElement<'_>],
-    mode: AssemblyMode,
-) -> SparseRowMat<usize, f64> {
-    let threads = match mode {
-        AssemblyMode::Deterministic => NonZeroUsize::MIN,
-        AssemblyMode::Parallel { threads } => NonZeroUsize::new(threads).unwrap_or_else(|| {
-            panic!(
-                "AssemblyMode::Parallel {{ threads: 0 }} is invalid: \
-                 auto-fallback to single-threaded would silently mask \
-                 caller bugs (e.g. a misread config defaulting threads to 0). \
-                 Pass threads >= 1, or use AssemblyMode::Deterministic for \
-                 single-threaded slice-order accumulation.",
-            )
-        }),
-    };
-    let ControlFlow::Continue(k) =
-        assemble_stiffness(n_nodes, elements, threads, &mut never_cancel);
-    k
 }
 
 /// Enforce the per-element contract of [`assemble_stiffness`] and return the
