@@ -8,10 +8,13 @@
 //! read is read so: a claim is there only where the subs on its path are,
 //! so a claim nothing of the solve reads does not make it wait.
 
-use reify_eval_instances::{AnswerFailure, HostAnswer};
+use reify_core::{PathName, PathStep};
+use reify_eval_instances::{AnswerFailure, Class, HostAnswer, SolveFailure, VerdictAnswer};
 use reify_ir::Value;
 
-use crate::ordered_answers::{assert_in_both_orders, candidates, mm, satisfied, violated};
+use crate::ordered_answers::{answers, assert_in_both_orders, candidates, mm, satisfied, violated};
+use crate::placed_shapes::{cube, re_expressed};
+use crate::scenario_builders::failed;
 use crate::solving::solve_kinds;
 
 /// Instances with a sub below them: under a guard their own unknown
@@ -460,5 +463,187 @@ fn a_value_only_an_objective_reads_is_given_by_path_as_by_name() {
                 ],
             );
         }
+    }
+}
+
+/// A leaf given shapes, and parts whose own solve reads how many it was
+/// given: through a leaf with no `at` (`MidL`), through one below a sub of a
+/// generic definition (`OuterL`), and as an argument by name (`ByNameL`).
+const SHAPES: &str = "structure def LeafL { param l : List<Solid> = []  param n : Length = 1mm }\n\
+                      structure def MidL { param x : Length = auto  sub leaf : LeafL  constraint \
+                      x == 8mm * self.leaf.l.count }\n\
+                      trait Tr {}\n\
+                      structure def Foo : Tr {}\n\
+                      structure def GenL<T: Tr> { param x : Length = auto  sub leaf : LeafL  \
+                      constraint x == 8mm * self.leaf.l.count }\n\
+                      structure def OuterL { sub g : GenL<Foo> }\n\
+                      structure def ByNameL { param l : List<Solid> = []  param x : Length = auto  \
+                      constraint x == 8mm * self.l.count }\n";
+
+/// The move by `x` along the x axis.
+fn moved_by(x: &str) -> String {
+    format!("transform3(orient_identity(), vec3({x}, 0mm, 0mm))")
+}
+
+/// Asserts that `Top`, which moves a part by its own unknown `u` and gives
+/// it a shape by path that the part's own solve reads, decides both, that
+/// solve nested inside its own trials: `u` is 6 mm and the part's unknown,
+/// at `x`, 8 mm. The list at `parameter` holds the shape re-expressed by the
+/// placement at `at`.
+fn assert_shape_nested(written: &str, x: &str, parameter: &str, at: &str) {
+    const TRIED: &[f64] = &[5.0, 6.0, 7.0, 8.0];
+    let written = format!("{SHAPES}{written}");
+    let tried: Vec<Value> = TRIED.iter().copied().map(mm).collect();
+    let answered = answers(
+        &format!("{DEFINITIONS}{written}\n"),
+        "Top",
+        &solve_kinds(),
+        Some(&candidates(&[("Top.u", &tried), (x, &tried)])),
+        &[at],
+    );
+    let [HostAnswer::Value(at)] = answered.as_slice() else {
+        panic!("`{at}` answers a placement, not {answered:?}");
+    };
+    let held = Value::Geometry(re_expressed(std::slice::from_ref(at), cube(1.0)));
+    assert_given(
+        &written,
+        "Top",
+        &["Top.u", x],
+        TRIED,
+        &[
+            ("Top.u", millimetres(6.0)),
+            (x, millimetres(8.0)),
+            (parameter, HostAnswer::Value(Value::List(vec![held]))),
+        ],
+    );
+}
+
+/// A shape given by path to a sub that the giver's own unknown moves is
+/// given to that sub's solve in the sub's frame, as one given by name is. So
+/// that solve takes in the giver's trial before it opens a view of its own,
+/// and neither waits on the other: with no guard and under one, written one
+/// instance further out, and through a sub of a generic definition, where
+/// the argument has no known type.
+#[test]
+fn a_shape_given_below_a_placement_an_outer_unknown_decides_nests() {
+    let at = moved_by("self.u");
+    for guard in ["", "where self.g"] {
+        assert_shape_nested(
+            &format!(
+                "structure def Top {{ param g : Bool = true  param u : Length = auto  constraint \
+                 self.m.x == u + 2mm  sub m : MidL {{ leaf.l = [box(1mm, 1mm, 1mm)] {guard} }} at \
+                 {at} }}"
+            ),
+            "Top.m.x",
+            "Top.m.leaf.l",
+            "Top/at[m]",
+        );
+    }
+    assert_shape_nested(
+        &format!(
+            "structure def HoldL {{ sub m : MidL }}\n\
+             structure def Top {{ param u : Length = auto  constraint self.h.m.x == u + 2mm  sub \
+             h : HoldL {{ m.leaf.l = [box(1mm, 1mm, 1mm)] }} at {at} }}"
+        ),
+        "Top.h.m.x",
+        "Top.h.m.leaf.l",
+        "Top/at[h]",
+    );
+    assert_shape_nested(
+        &format!(
+            "structure def Top {{ param u : Length = auto  constraint self.o.g.x == u + 2mm  sub \
+             o : OuterL {{ g.leaf.l = [box(1mm, 1mm, 1mm)] }} at {at} }}"
+        ),
+        "Top.o.g.x",
+        "Top.o.g.leaf.l",
+        "Top/at[o]",
+    );
+}
+
+/// A length given by path where its type is not known is never taken for a
+/// shape that a placement cannot place.
+#[test]
+fn a_length_of_no_known_type_given_below_a_placement_is_as_given() {
+    assert_given(
+        &format!(
+            "{SHAPES}structure def GenN<T: Tr> {{ param x : Length = auto  sub leaf : LeafL  \
+             constraint x == 2 * self.leaf.n }}\n\
+             structure def OuterN {{ sub g : GenN<Foo> }}\n\
+             structure def Top {{ param u : Length = auto  constraint self.o.g.x == u + 2mm  sub \
+             o : OuterN {{ g.leaf.n = 4mm }} at {} }}",
+            moved_by("self.u")
+        ),
+        "Top",
+        &["Top.u", "Top.o.g.x"],
+        &[5.0, 6.0, 7.0, 8.0],
+        &[
+            ("Top.u", millimetres(6.0)),
+            ("Top.o.g.x", millimetres(8.0)),
+            ("Top.o.g.leaf.n", millimetres(4.0)),
+        ],
+    );
+}
+
+/// The other side of the same rule: a shape is given to a solve in the frame
+/// of the solve's own instance, so the `at` of the sub it goes on to, which
+/// that solve's own unknown decides here, is not waited on.
+#[test]
+fn a_shape_given_through_a_sub_the_instance_s_own_unknown_places() {
+    assert_given(
+        &format!(
+            "{SHAPES}structure def MidOwn {{ param x : Length = auto  sub leaf : LeafL at {}  \
+             constraint x == 6mm * self.leaf.l.count }}\n\
+             structure def Top {{ sub m : MidOwn {{ leaf.l = [box(1mm, 1mm, 1mm)] }} }}",
+            moved_by("self.x")
+        ),
+        "Top",
+        &["Top.m.x"],
+        &[5.0, 6.0, 7.0, 8.0],
+        &[("Top.m.x", millimetres(6.0))],
+    );
+}
+
+/// What the placement above a solve is decides what that solve is given: a
+/// placement that waits on the solve's own answer is a cycle, one with no
+/// value gives the solve none, and a failed one blocks it. By path each is
+/// as by name.
+#[test]
+fn a_placement_with_no_value_above_a_solve_reaches_it_by_path_as_by_name() {
+    let member = |name: &str| PathStep::Member(PathName::new(name).expect("an identifier"));
+    for (mid, given, by) in [
+        ("MidL", "leaf.l", vec![member("leaf"), member("l")]),
+        ("ByNameL", "l", vec![member("l")]),
+    ] {
+        let below = |at: &str| {
+            format!(
+                "{SHAPES}structure def Top {{ param q : Length  sub m : {mid} {{ {given} = \
+                 [box(1mm, 1mm, 1mm)] }} at {at} }}"
+            )
+        };
+        let assert_below = |at: &str, expected: &[(&str, HostAnswer)]| {
+            assert_given(&below(at), "Top", &["Top.m.x"], &[5.0, 8.0], expected);
+        };
+        assert_below(
+            &moved_by("self.m.x"),
+            &[("Top.m.x", cycle()), ("Top/at[m]", cycle())],
+        );
+        assert_below(
+            &moved_by("self.q"),
+            &[
+                ("Top.m.x", HostAnswer::Value(Value::Undef)),
+                (
+                    "Top.m/constraint[0]",
+                    HostAnswer::Verdict(VerdictAnswer::Undetermined(Class::Partial)),
+                ),
+            ],
+        );
+        let blocked = SolveFailure::Blocked {
+            by,
+            constraints: Vec::new(),
+        };
+        assert_below(
+            "auto",
+            &[("Top.m.x", failed(AnswerFailure::Solve(blocked)))],
+        );
     }
 }

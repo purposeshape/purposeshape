@@ -107,8 +107,9 @@ mod tests {
     use super::{DeclaredHandedValue, declared, handed_on};
     use crate::declarations::{CellSource, GuardedArgument, GuardedDefault};
     use crate::given_arguments::GivenArguments;
+    use crate::handed_placements::HandedPlacement;
     use crate::member_evaluation::Evaluation;
-    use crate::test_support::{compiled, written_by};
+    use crate::test_support::{compiled, declared_with, written_by};
     use crate::written_arguments::{WrittenArguments, WrittenFor};
 
     /// `TopD` hands `Mid` a length, a claim and a guarded length by path,
@@ -132,10 +133,16 @@ mod tests {
         .expect("a handed path passes through a sub")
     }
 
+    /// The cell of each value handed by path through an instance given
+    /// `arguments`.
+    fn values(arguments: &WrittenArguments) -> Vec<DeclaredHandedValue> {
+        declared(Some(GivenArguments::Written(arguments)))
+    }
+
     /// Each path whose value has a cell, with how it is evaluated, for an
     /// instance given `arguments`.
     fn evaluated(arguments: &WrittenArguments) -> Vec<(HandedPath, Evaluation)> {
-        declared(Some(GivenArguments::Written(arguments)))
+        values(arguments)
             .into_iter()
             .map(|DeclaredHandedValue { path, evaluated_by }| (path, evaluated_by))
             .collect()
@@ -194,7 +201,7 @@ mod tests {
     #[test]
     fn a_value_is_handed_on_under_a_guard_where_its_argument_is() {
         let (arguments, _) = written_by(&compiled(SOURCE), "TopD", "m");
-        let values = declared(Some(GivenArguments::Written(&arguments)));
+        let values = values(&arguments);
         let guarded: Vec<(String, bool)> = handed_on(&values)
             .map(|handed| (handed.path.text(), handed.guarded))
             .collect();
@@ -239,7 +246,80 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert_eq!(declared(Some(GivenArguments::Written(&arguments))), vec![]);
+        assert_eq!(values(&arguments), vec![]);
         assert_eq!(declared(None), vec![], "a root is given nothing written");
+    }
+
+    /// `TopS` hands `MidS`, which writes its leaf with `at`, a shape, one
+    /// under a guard and a length by path: `m` written with `at`, `n` with
+    /// none.
+    const SHAPES: &str = "structure def LeafS { param b : Solid = box(1mm, 1mm, 1mm)  param c : \
+                          Solid = box(1mm, 1mm, 1mm)  param w : Length = 1mm }\n\
+                          structure def MidS { sub leaf : LeafS at transform3(orient_identity(), \
+                          vec3(10mm, 0mm, 0mm)) }\n\
+                          structure def TopS { param g : Bool = true  \
+                          sub m : MidS { leaf.b = box(5mm, 5mm, 5mm)  leaf.c = box(5mm, 5mm, \
+                          5mm) where self.g  leaf.w = 2mm } at transform3(orient_identity(), \
+                          vec3(10mm, 0mm, 0mm))  \
+                          sub n : MidS { leaf.b = box(5mm, 5mm, 5mm) } }\n";
+
+    /// The shape is handed on in the frame of the instance it is handed on
+    /// from, by the placement above that instance and never by the leaf's,
+    /// which the instance's own unknowns may decide.
+    #[test]
+    fn a_shape_is_handed_on_re_expressed_by_the_placements_above_alone() {
+        let definitions = compiled(SHAPES);
+        let m = declared_with(&definitions, "TopS", None, "m");
+        let evaluated_for_m = evaluated(&m);
+        let [(_, b), (_, c), (_, w)] = evaluated_for_m.as_slice() else {
+            panic!("three paths are handed on: {evaluated_for_m:#?}");
+        };
+        let at_m = [HandedPlacement::AtWriter(name("m"))];
+        assert!(
+            matches!(
+                b,
+                Evaluation::Geometry { source: CellSource::Braces { .. }, placements, .. }
+                    if *placements == at_m
+            ),
+            "{b:?}"
+        );
+        assert!(
+            matches!(
+                c,
+                Evaluation::Geometry { source: CellSource::GuardedBraces { .. }, placements, .. }
+                    if *placements == at_m
+            ),
+            "{c:?}"
+        );
+        assert!(
+            matches!(w, Evaluation::Cell(CellSource::Braces { .. })),
+            "a length: {w:?}"
+        );
+
+        let n = declared_with(&definitions, "TopS", None, "n");
+        let evaluated_for_n = evaluated(&n);
+        assert!(
+            matches!(
+                evaluated_for_n.as_slice(),
+                [(_, Evaluation::Cell(CellSource::Braces { .. }))]
+            ),
+            "no placement is above `n`: {evaluated_for_n:?}"
+        );
+    }
+
+    /// So the value of the sub leaves out a shape a false guard does not
+    /// give, as it does a length ([`crate::as_value`]).
+    #[test]
+    fn a_shape_written_under_a_guard_on_a_placed_sub_is_handed_on_guarded() {
+        let m = declared_with(&compiled(SHAPES), "TopS", None, "m");
+        let values = values(&m);
+        let guarded: Vec<(String, bool)> = handed_on(&values)
+            .map(|handed| (handed.path.text(), handed.guarded))
+            .collect();
+        assert_eq!(
+            guarded,
+            [("leaf.b", false), ("leaf.c", true), ("leaf.w", false)]
+                .map(|(path, guarded)| (path.to_owned(), guarded))
+        );
     }
 }

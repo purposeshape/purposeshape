@@ -12,11 +12,11 @@
 use reify_core::InstancePath;
 use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt};
 use reify_eval_solve::ReferenceCandidates;
-use reify_expr::transform_inverse::inverse_transform;
 use reify_ir::{GeometryDescription, Value};
 
 use crate::answer_check::listed_unknowns;
 use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm};
+use crate::placed_shapes::{cube, placed_by, re_expressed};
 use crate::scenario_builders::{failed, path};
 use crate::solving::{solve_host, solve_kinds};
 
@@ -366,26 +366,6 @@ fn placed(written: &str) -> String {
     )
 }
 
-/// The box of `side` millimetres.
-fn cube(side: f64) -> GeometryDescription {
-    GeometryDescription::operation("box", vec![mm(side), mm(side), mm(side)])
-        .expect("`box` of three lengths is a description")
-}
-
-/// `shape` placed by `at`, what the placement of a sub answers.
-fn placed_by(at: &Value, shape: GeometryDescription) -> GeometryDescription {
-    GeometryDescription::placed(at.clone(), shape).expect("a sub's placement is a transform")
-}
-
-/// `shape` re-expressed below the placements `through`, outermost first
-/// (Q22): placed by the inverse of each, so the innermost's is outermost.
-fn re_expressed(through: &[Value], shape: GeometryDescription) -> GeometryDescription {
-    through.iter().fold(shape, |shape, at| {
-        let inverse = inverse_transform(at).expect("a sub's placement has an inverse");
-        placed_by(&inverse, shape)
-    })
-}
-
 /// Asserts that `parameter`, given `given` by path in `written`, answers it
 /// re-expressed below the placements asked for at each of `through`,
 /// outermost first.
@@ -487,7 +467,8 @@ fn a_list_of_shapes_by_path_has_each_shape_re_expressed() {
 /// Under a braces guard the argument is re-expressed where the guard holds;
 /// where it does not, the leaf's own default, written in the leaf's own
 /// frame, is as it is. So too where the part between gives the leaf another
-/// shape by name.
+/// shape by name, and through the value of that part, which carries nothing
+/// for a guard that is false.
 #[test]
 fn a_guarded_shape_by_path_is_re_expressed_and_the_leaf_s_own_default_is_not() {
     for by_name in ["", "{ a = box(3mm, 3mm, 3mm) }"] {
@@ -495,25 +476,27 @@ fn a_guarded_shape_by_path_is_re_expressed_and_the_leaf_s_own_default_is_not() {
             let written = placed(&format!(
                 "structure def MidA {{ sub leaf : LeafB {by_name} at {T1} }}\n\
                  structure def Top {{ param g : Bool = {g}  sub m : MidA {{ leaf.b = box(5mm, \
-                 5mm, 5mm) where self.g }} }}"
+                 5mm, 5mm) where self.g }} at {T2}  let v = self.m }}"
             ));
-            let read = values(
-                &written,
-                &[],
-                &["Top.m/at[leaf]", "Top.m.leaf.b", "Top.m.leaf.a"],
-            );
-            let b = if g {
-                re_expressed(&read[..1], cube(5.0))
+            let paths = [
+                "Top/at[m]",
+                "Top.m/at[leaf]",
+                "Top.m.leaf.b",
+                "Top.v/open.leaf.b",
+                "Top.m.leaf.a",
+            ];
+            let read = values(&written, &[], &paths);
+            let b = Value::Geometry(if g {
+                re_expressed(&read[..2], cube(5.0))
             } else {
                 cube(1.0)
-            };
-            assert_eq!(read[1], Value::Geometry(b), "`g` {g}, {by_name:?}");
-            let a = if by_name.is_empty() {
+            });
+            let a = Value::Geometry(if by_name.is_empty() {
                 cube(2.0)
             } else {
-                re_expressed(&read[..1], cube(3.0))
-            };
-            assert_eq!(read[2], Value::Geometry(a), "`g` {g}, {by_name:?}");
+                re_expressed(&read[1..2], cube(3.0))
+            });
+            assert_eq!(read[2..], [b.clone(), b, a], "`g` {g}, {by_name:?}");
         }
     }
 }
