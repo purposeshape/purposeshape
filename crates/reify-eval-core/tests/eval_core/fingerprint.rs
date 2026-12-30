@@ -10,9 +10,9 @@
 use std::num::NonZeroU64;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Event, Fingerprint, Hash128, Input, InputKey,
-    Kind, KindId, Outcome, OutsideFailure, Path, Previous, Produced, Ref, Request, Snapshot, Store,
-    Substitution, Turn,
+    Answer, Budget, Builder, Core, Cx, Declaration, Demand, Event, Fingerprint, Hash128, Input,
+    InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Previous, Priority, Produced, Ref,
+    Request, Snapshot, Store, Substitution, Turn,
 };
 
 use crate::narrowing_host;
@@ -420,6 +420,22 @@ fn a_core_with_a_live_request_with_a_time_budget_gives_no_fingerprint() {
     let ended = toy::endings(&host.core.take_events(), request.id());
     assert_eq!(ended.len(), 1, "ended by its time budget: {ended:?}");
     assert!(host.core.state_fingerprint().is_some());
+}
+
+/// Which work a later turn takes first turns on the priority a request
+/// demands its paths at.
+#[test]
+fn the_priority_a_request_demands_a_path_at_is_in_the_fingerprint() {
+    let opened = |priority| {
+        let mut host = Host::debug();
+        let first = host.first.as_ref().expect("the host holds the snapshot");
+        let demand = Demand::at(Priority::new(priority), [x()]);
+        let _x = host.core.evaluate(first, demand, Budget::unlimited());
+        described(&host)
+    };
+    assert_eq!(opened(1), opened(1));
+    assert_ne!(opened(0), opened(1));
+    assert_ne!(opened(1), opened(2));
 }
 
 /// A wake no `wait` has taken makes the next one return at once, so it is
