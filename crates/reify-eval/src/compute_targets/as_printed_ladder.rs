@@ -479,6 +479,7 @@ mod tests {
     /// infill bead on a single 0.2 mm layer.
     const LADDER_GCODE: &str = "\
 M83
+M104 S210
 ;LAYER_CHANGE
 ;Z:0.2
 ;HEIGHT:0.2
@@ -542,8 +543,11 @@ G1 X30 Y10 E2.0
 
     /// [`cache_holding`] the parsed [`LADDER_GCODE`] toolpath.
     fn matching_cache(realizations: &[RealizationReadHandle]) -> (OpaqueState, Arc<Toolpath>) {
-        let toolpath = reify_fdm::parse_prusaslicer_gcode(LADDER_GCODE).expect("fixture parses");
-        cache_holding(realizations, toolpath)
+        cache_holding(realizations, parsed(LADDER_GCODE))
+    }
+
+    fn parsed(gcode: &str) -> Toolpath {
+        reify_fdm::parse_prusaslicer_gcode(gcode).expect("fixture parses")
     }
 
     fn dispatch(
@@ -925,21 +929,14 @@ G1 X30 Y10 E2.0
         assert_eq!(run_count(&counter), 1, "the cache hit re-runs no slicer");
     }
 
-    /// (j) A cached toolpath with no bead is no usable R0 input: the R-fast
-    /// field, one Warning FdmSliceFailed saying so, and the cache carried
-    /// forward.
-    #[test]
-    fn a_beadless_toolpath_falls_back_to_r_fast_and_keeps_the_cache() {
+    /// A cached `toolpath` R0 cannot use gives the R-fast field, one Warning
+    /// FdmSliceFailed whose message has every one of `needles`, and the cache
+    /// carried forward.
+    fn assert_unusable_toolpath_is_r_fast(toolpath: Toolpath, needles: &[&str]) {
         let dir = tempfile::tempdir().expect("tempdir");
         let slicer = absent_slicer(dir.path());
         let body = realized_body();
-        let beadless = Toolpath {
-            beads: Vec::new(),
-            layers: Vec::new(),
-            in_layer_adjacency: Vec::new(),
-            inter_layer_adjacency: Vec::new(),
-        };
-        let (prior, _) = cache_holding(&body, beadless);
+        let (prior, _) = cache_holding(&body, toolpath);
         let key = key_of(&prior);
         let ComputeOutcome::Completed {
             result,
@@ -960,12 +957,62 @@ G1 X30 Y10 E2.0
             Some(DiagnosticCode::FdmSliceFailed),
             "{diagnostic:?}"
         );
-        assert!(
-            diagnostic.message.contains("no usable toolpath"),
-            "{:?}",
-            diagnostic.message
-        );
+        for needle in needles {
+            assert!(
+                diagnostic.message.contains(needle),
+                "the message must have {needle:?}: {:?}",
+                diagnostic.message
+            );
+        }
         assert_carries_cache(&new_warm_state, key);
+    }
+
+    /// (j) A cached toolpath with no bead is no usable R0 input.
+    #[test]
+    fn a_beadless_toolpath_falls_back_to_r_fast_and_keeps_the_cache() {
+        let beadless = Toolpath {
+            beads: Vec::new(),
+            layers: Vec::new(),
+            in_layer_adjacency: Vec::new(),
+            inter_layer_adjacency: Vec::new(),
+        };
+        assert_unusable_toolpath_is_r_fast(beadless, &["no usable toolpath"]);
+    }
+
+    /// (j′) Neither is one R0 refuses to map: the warning names the zone and
+    /// what the print lacks for it.
+    #[test]
+    fn a_toolpath_r0_refuses_falls_back_to_r_fast_naming_the_zone_and_keeps_the_cache() {
+        let temperature_less = parsed(&LADDER_GCODE.replace("M104 S210\n", ""));
+        assert!(
+            temperature_less.beads.iter().all(|b| b.nominal_temp.is_none()),
+            "premise: no bead observed a temperature"
+        );
+        assert_unusable_toolpath_is_r_fast(
+            temperature_less,
+            &["no usable toolpath", "wall", "temperature"],
+        );
+    }
+
+    /// (j″) A print that lays no infill bead is usable: R0 completes with the
+    /// infill zone borrowed, and one Info says so.
+    #[test]
+    fn a_borrowed_zone_completes_r0_with_an_info_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let slicer = absent_slicer(dir.path());
+        let body = realized_body();
+        let (solid, _) = LADDER_GCODE
+            .split_once(";TYPE:Internal infill")
+            .expect("the fixture lays an infill bead");
+        let (prior, _) = cache_holding(&body, parsed(solid));
+        let outcome = dispatch(&inputs_at(1), &body, Some(&slicer), Some(&prior));
+        let (result, diagnostics) = completed_diagnostics(&outcome);
+        assert_eq!(zone_laws(result), ["OrthotropicMaterial"; 3]);
+        let [note] = diagnostics else {
+            panic!("expected exactly one note, got {diagnostics:?}");
+        };
+        assert_eq!(note.severity, Severity::Info, "{note:?}");
+        assert!(note.message.contains("infill"), "{:?}", note.message);
     }
 
     /// A body realized only as a volume mesh (one tetrahedron spanning the
