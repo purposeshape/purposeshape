@@ -47,7 +47,7 @@ pub struct ProblemRelation {
     /// What can affect each term of an objective the instance writes in the
     /// braces of an instance below: that instance's objective, which the
     /// problem does not list, but whose term the inputs and unknowns it
-    /// names meet in (leaf ψ₄ #12087).
+    /// names meet in (leaf ψ₄ #12087), and which so links its unknowns.
     pub braces_terms: Vec<Affectors>,
     /// The groups its unknowns fall into, every guard and count taken as
     /// "present if" (specification 1, "Group"), ordered by their first
@@ -132,7 +132,8 @@ pub struct PlaceRelation {
 /// Unknowns of the problem that share a link, directly or through others
 /// of the group: a constraint that counts for both, own, one level below or
 /// inside an instance both reach, a term of one of the problem's
-/// objectives, or a tie class of an instance below's inputs.
+/// objectives or of one its instance writes in the braces of an instance
+/// below, or a tie class of an instance below's inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownGroup {
     /// Its unknowns, in the problem's order.

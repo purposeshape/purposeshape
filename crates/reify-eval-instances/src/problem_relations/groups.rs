@@ -10,7 +10,8 @@
 //! unknown reaching it whole with every unknown reaching anything inside
 //! it; each tie class of an instance below, whose inputs some link inside
 //! it reads together at any depth, links every unknown reaching one of
-//! those inputs; and each term of an objective of the problem links every
+//! those inputs; and each term of an objective of the problem, or of one its
+//! instance writes in the braces of an instance below (#13156), links every
 //! unknown that can affect it. Every guard and count is taken as "present
 //! if": a link under a guard links as any other. Both sides take their
 //! groups from the one function, `reify_eval_source::link_groups`.
@@ -31,7 +32,7 @@ use reify_eval_source::{
 };
 
 use crate::affect::{
-    BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
+    Affectors, BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
@@ -46,6 +47,9 @@ pub(super) struct Listed<'a> {
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
+    /// What can affect each term of an objective the instance writes in the
+    /// braces of an instance below.
+    pub(super) braces_terms: &'a [Affectors],
     /// The definition's member table.
     pub(super) table: &'a MemberTable,
     pub(super) own: &'a TableAffects,
@@ -66,8 +70,10 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .objectives
         .iter()
         .flat_map(|objective| &objective.terms)
-        .map(|term| {
-            term.affected_by
+        .map(|term| &term.affected_by)
+        .chain(listed.braces_terms)
+        .map(|affected_by| {
+            affected_by
                 .unknowns
                 .iter()
                 .filter_map(|unknown| position(listed.sources, unknown))

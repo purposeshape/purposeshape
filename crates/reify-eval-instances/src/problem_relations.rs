@@ -112,11 +112,17 @@ pub(crate) fn relation_of(
         .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
         .map(|objective| names.objective(objective))
         .collect();
+    let braces_terms: Vec<Affectors> = own
+        .braces_terms
+        .iter()
+        .map(|sources| names.affectors(sources))
+        .collect();
     let groups = groups::of(&groups::Listed {
         problem,
         sources: &names.unknowns,
         unknowns: &unknowns,
         objectives: &objectives,
+        braces_terms: &braces_terms,
         table,
         own,
         braced,
@@ -141,11 +147,7 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
-        braces_terms: own
-            .braces_terms
-            .iter()
-            .map(|sources| names.affectors(sources))
-            .collect(),
+        braces_terms,
         groups,
         arguments,
         places,
