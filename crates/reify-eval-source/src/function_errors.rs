@@ -42,7 +42,7 @@ use crate::foreign_text;
 use crate::function_expressions::function_expressions;
 use crate::module_context::{InstanceFunction, ModuleContext, ModuleSet};
 use crate::value_member_reads::{body, written_in};
-use crate::written_members::each_member;
+use crate::written_members::{each_member, each_nested_member};
 
 /// The errors raised in the text of the functions `module` writes, called or
 /// not, each as it was raised. An error in a trait's default is there once
@@ -93,12 +93,7 @@ fn refused_functions<'p, 'm>(
             was_refused([function], [text]).then_some(text)
         });
     let declarations = &module.parsed().declarations;
-    let top_level = || {
-        declarations.iter().filter_map(|declared| match declared {
-            Declaration::Function(function) => Some(function),
-            _ => None,
-        })
-    };
+    let top_level = || declarations.iter().filter_map(as_top_level_fn);
     let of_module = top_level().filter(|function| {
         let named = top_level().filter(|other| other.name == function.name);
         was_refused(module.own_functions(&function.name), named)
@@ -201,22 +196,21 @@ impl RefusedDefault<'_, '_> {
 }
 
 /// Every function `declarations` write: each structure's, occurrence's and
-/// trait's `fn`, then each top-level one and each `fn` of a structure nested
-/// in a purpose, which is built outside it too.
+/// trait's `fn`, each `fn` of a structure nested in a purpose, which is built
+/// outside it too, then each top-level one.
 fn written_functions(declarations: &[Declaration]) -> Vec<&FnDef> {
     let mut functions = Vec::new();
     each_member(declarations, &mut |member| functions.extend(as_fn(member)));
-    for declaration in declarations {
-        match declaration {
-            Declaration::Function(function) => functions.push(function),
-            Declaration::Purpose(purpose) => {
-                let nested = purpose.structures.iter();
-                functions.extend(nested.flat_map(|def| &def.members).filter_map(as_fn));
-            }
-            _ => {}
-        }
-    }
+    each_nested_member(declarations, &mut |member| functions.extend(as_fn(member)));
+    functions.extend(declarations.iter().filter_map(as_top_level_fn));
     functions
+}
+
+fn as_top_level_fn(declaration: &Declaration) -> Option<&FnDef> {
+    match declaration {
+        Declaration::Function(function) => Some(function),
+        _ => None,
+    }
 }
 
 fn as_fn(member: &MemberDecl) -> Option<&FnDef> {
