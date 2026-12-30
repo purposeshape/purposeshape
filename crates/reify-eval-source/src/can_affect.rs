@@ -260,7 +260,7 @@ fn braces_record<'d>(
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
         members.extend(&member.name);
     });
-    read.sort_by_key(|read| members.iter().position(|name| *name == read.first()));
+    read.sort_by_key(|read| members.iter().position(|name| Some(*name) == read.first()));
     sources.extend(read.into_iter().map(Source::Writer));
     TableAffects {
         sources: sources

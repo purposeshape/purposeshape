@@ -409,9 +409,10 @@ pub(crate) struct GivenRead {
 impl GivenRead {
     /// Where `input` is read: a parameter's argument at the parameter's
     /// cell, a value handed on by path at the instance's cell of it,
-    /// `/handed[p]`, and what the braces read of their writer at its path
-    /// below the writer. The one place each kind of input is mapped to where
-    /// it is read.
+    /// `/handed[p]`, and what the braces read of their writer at the very cell
+    /// the line reads, below the writer: a member's, or the value of an
+    /// instance a function takes (`/as-value`). The one place each kind of
+    /// input is mapped to where it is read.
     ///
     /// A plain value's cell is there whatever the subs on the path are
     /// ([`crate::handed_cells`]), so a guard on the path the solve's own
@@ -640,7 +641,8 @@ impl FollowerSeam for Plain<'_> {
 ///
 /// On a typed step no kind of this crate declares a child at: the second
 /// output names a cell of the writer, or of an instance below it, by a
-/// member, an element, a connector or a made site.
+/// member, an element, a connector or a made site, or the value of one of
+/// these instances by `/as-value`.
 pub(crate) fn cell_at_writer(steps: &[PathStep]) -> Ref {
     step_map::core_steps(steps)
         .unwrap_or_else(|step| {

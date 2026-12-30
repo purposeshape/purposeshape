@@ -27,18 +27,20 @@
 //! block's element is each entry of the keyed collection it ranges over, read
 //! at the member the block names
 //! ([`crate::affect_sources::element_places`]), so what an entry is given for
-//! another member does not bear on the block. Whatever the pass does not see
-//! into is read whole: a structural query, a value no constructor call the
-//! pass sees makes (rule B). A sub or a collection a query reads is affected
-//! by whatever any instance it holds is given, beside its existence and its
-//! count. Where it cannot tell, the constraint counts: a constraint with no
-//! unit is affected by every source of its table.
+//! another member does not bear on the block. An instance read as a value (a
+//! function's argument) is affected by what its value holds: its parameters,
+//! and what it is handed by path; a keyed collection read so, by the value of
+//! each entry. Whatever the pass does not see into is read whole: what a
+//! structural query is asked of, by everything inside it; a value no
+//! constructor call the pass sees makes (rule B). Where it cannot tell, the
+//! constraint counts: a constraint with no unit is affected by every source
+//! of its table.
 //!
 //! A line of the braces a definition writes for an instance below is taken
 //! in two terms at once (`AffectClosures::braces_lines`). In the
 //! instance's, what it reads of the definition through `self` is a source of
-//! its own, named by the path of the member read ([`Source::Writer`],
-//! #13156); in the definition's, it is what can affect that member. Each such
+//! its own, named by the path of the cell read ([`Source::Writer`],
+//! #13156); in the definition's, it is what can affect that cell. Each such
 //! read, with what can affect it, is an input of the instance
 //! ([`BelowInstance`]), whichever of a constraint and an objective's term
 //! makes it.
@@ -75,7 +77,7 @@ use reify_ir::CompiledExpr;
 use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
     AutosAt, Sources, element_places, entry_read, numbers_holding, placement_source,
-    readable_below, unknown_sources, writer_members, writer_read, writer_reads,
+    readable_below, unknown_sources, writer_read, writer_reads,
 };
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -545,8 +547,7 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// What can affect what braces that an instance of `writer` writes read
-    /// of it as `read`, in its terms: what can affect the member at that path,
-    /// and nothing of what the instances that member holds are given.
+    /// of it as `read`, in its terms: what can affect the cell it reads.
     pub(crate) fn writer_sources(&self, writer: Form<'d>, read: &WriterRead) -> Sources {
         self.classified(writer, &read.steps(), false)
     }
@@ -712,12 +713,9 @@ impl<'d> AffectClosures<'_, 'd> {
             }
             (_, ReferenceRoot::Writer, _) => match (frame.writer, lift) {
                 (Some(writer), Some(_)) => self.instance_sources(writer, tree, reference, whole),
-                (Some(writer), None) if whole => {
-                    writer_members(writer.definition, &reference.steps)
-                }
                 (Some(writer), None) => read_steps(tree, reference)
                     .iter()
-                    .flat_map(|steps| writer_read(self.forms, writer, steps))
+                    .flat_map(|steps| writer_read(self.forms, writer, steps, whole))
                     .collect(),
                 (None, _) => Sources::new(),
             },
@@ -793,14 +791,17 @@ impl<'d> AffectClosures<'_, 'd> {
         sources
     }
 
-    /// What can affect the steps `steps` of an instance of `form`, in its
-    /// terms: of a sub or a collection they end at, whether it exists and its
-    /// count. `whole`, a structural query's read, adds whatever any instance
-    /// it holds is given, and reads a value whole.
+    /// What can affect the cell the steps `steps` reach from an instance of
+    /// `form`, in its terms: a sub's or a collection's own, whether it exists
+    /// and its count; at `/as-value`, what the value of the instance, or of
+    /// each entry of the collection, holds. With `whole`, everything inside
+    /// what they reach, a structural query's; a structure value is then taken
+    /// whole.
     pub(crate) fn classified(&self, form: Form<'d>, steps: &[PathStep], whole: bool) -> Sources {
         let closures = self.closures(form);
         let (name, rest) = match steps.split_first() {
             Some((PathStep::Member(name) | PathStep::Count(name), rest)) => (name, rest),
+            Some((PathStep::AsValue, _)) => return self.value_sources(form),
             _ => return closures.everything.clone(),
         };
         let Some(value) = closures.members.get(name) else {
@@ -843,16 +844,14 @@ impl<'d> AffectClosures<'_, 'd> {
             let (key, rest) = entry_read(rest);
             let mut inner: HashMap<FormKey<'d>, Sources> = HashMap::new();
             let mut sources = Sources::new();
-            let key = key.filter(|_| !whole);
+            if rest.is_empty() && !whole {
+                return Some(sources);
+            }
             for below in written.iter().filter(|below| below.key.read_by(key)) {
                 let target = below.target?;
-                let inner = inner.entry(target.key()).or_insert_with(|| {
-                    if whole || rest.is_empty() {
-                        self.every_input(target.definition)
-                    } else {
-                        self.classified(target, rest, false)
-                    }
-                });
+                let inner = inner
+                    .entry(target.key())
+                    .or_insert_with(|| self.classified(target, rest, whole));
                 sources.extend(self.lifted(form, target, &below.key, inner));
             }
             return Some(sources);
@@ -881,6 +880,36 @@ impl<'d> AffectClosures<'_, 'd> {
             }
         }
         Some(sources)
+    }
+
+    /// What can affect an instance of `form` read as a value, in its terms:
+    /// what can affect each of its parameters and what it is handed by path,
+    /// which the value carries (`as-value`, docs/prds/instances-on-the-core.md
+    /// 5.4), and nothing else of it. The value carries what is handed only
+    /// where the subs on the path are there, so what can affect whether they
+    /// are counts too: for each instance of the definition, since a form does
+    /// not tell which of them is handed the path.
+    fn value_sources(&self, form: Form<'d>) -> Sources {
+        let members = &self.closures(form).members;
+        let parameters = self.parameters.get(&form.definition.name);
+        let mut sources: Sources = parameters
+            .into_iter()
+            .flatten()
+            .filter_map(|parameter| members.get(parameter))
+            .flatten()
+            .cloned()
+            .collect();
+        for path in self.forms.handed_of(form.definition) {
+            let through: Vec<PathStep> = path
+                .through()
+                .iter()
+                .cloned()
+                .map(PathStep::Member)
+                .collect();
+            sources.extend(self.classified(form, &through, false));
+            sources.insert(Source::Handed(path.clone()));
+        }
+        sources
     }
 
     /// Each input of `definition`, as a source of its own: its parameters
@@ -1053,8 +1082,7 @@ impl<'d> AffectClosures<'_, 'd> {
     ) -> Sources {
         match lift {
             Some(_) => self.classified(writer, steps, whole),
-            None if whole => writer_members(writer.definition, steps),
-            None => writer_read(self.forms, writer, steps),
+            None => writer_read(self.forms, writer, steps, whole),
         }
     }
 
@@ -1441,7 +1469,7 @@ impl<'d> AffectClosures<'_, 'd> {
     pub(crate) fn everything(&self, frame: Frame<'d, Form<'d>>) -> Sources {
         let mut everything = self.closures(frame.instance).everything.clone();
         if let Some(writer) = frame.writer {
-            everything.extend(writer_members(writer.definition, &[]));
+            everything.extend(writer_read(self.forms, writer, &[], true));
         }
         everything
     }

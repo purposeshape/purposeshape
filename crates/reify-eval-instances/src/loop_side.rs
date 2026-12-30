@@ -31,9 +31,9 @@
 //!    an unknown of the group, kept where its own cell, read at the writer,
 //!    answers the cycle; both in the relation's order. A read is named by
 //!    its source text (`reify_eval_source::Argument::text`), a read of the
-//!    writer by its path (`s`, `leaf.t`). An argument whose source text was not recorded is
-//!    named by none, so the report says it has no text rather than naming
-//!    a stand-in.
+//!    writer by its path (`s`, `leaf.t`; `leaf` for a sub read as a value). An
+//!    argument whose source text was not recorded is named by none, so the
+//!    report says it has no text rather than naming a stand-in.
 
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref};

@@ -250,17 +250,31 @@ impl PartialOrd for HandedPath {
 /// What braces read of the instance that wrote them, through `self`, by its
 /// path below that instance: the subs the read passes through, outermost
 /// first, each with the key of the entry it names where it is a keyed
-/// collection, then the member read. `self.s` is `s`, `self.leaf.t` is
-/// `leaf.t` and `self.xs["a"].t` is `xs["a"].t`. The first name alone would
-/// say that `leaf` is read, not which of its members, so what one of them is
-/// given could not be told from what another is (#13156).
+/// collection, then the member read, or the instance they lead to, read as a
+/// value. `self.s` is `s`, `self.leaf.t` is `leaf.t`, `self.xs["a"].t` is
+/// `xs["a"].t`, and `self.leaf` as a function's argument is `leaf`, as a value.
+/// The first name alone would say that `leaf` is read, not which of its
+/// members, so what one of them is given could not be told from what another
+/// is (#13156).
 ///
-/// A read of a sub or a collection of the writer as a whole is that member of
-/// the writer, and counts for whatever any instance it holds is given.
+/// Its steps ([`Self::steps`]) are those of the very cell the line reads. Three
+/// things follow from them and from nothing else, so they cannot disagree: what
+/// can affect the read, which is what can affect that cell; where a solve given
+/// it reads it before its first trial; and where a loop's report reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WriterRead {
     through: Vec<(PathName, Option<PathKey>)>,
-    member: PathName,
+    end: ReadEnd,
+}
+
+/// What a read of the writer ends at.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ReadEnd {
+    /// The member of this name: its value; of a sub or a collection, whether
+    /// it is there and which elements it has.
+    Member(PathName),
+    /// The instance the read has come to, as a value: a function's argument.
+    AsValue,
 }
 
 impl WriterRead {
@@ -272,18 +286,41 @@ impl WriterRead {
     /// The member `member` of the instance the read comes to through the
     /// subs `through` of the writer, each with the entry it names.
     pub(crate) fn below(through: Vec<(PathName, Option<PathKey>)>, member: PathName) -> Self {
-        Self { through, member }
+        Self {
+            through,
+            end: ReadEnd::Member(member),
+        }
+    }
+
+    /// The instance the read comes to through the subs `through` of the
+    /// writer, read as a value; the writer itself through none.
+    pub(crate) fn as_value(through: Vec<(PathName, Option<PathKey>)>) -> Self {
+        Self {
+            through,
+            end: ReadEnd::AsValue,
+        }
     }
 
     /// The writer's own member it reads; none where it passes through a sub.
     pub fn own_member(&self) -> Option<&PathName> {
-        self.through.is_empty().then_some(&self.member)
+        self.member().filter(|_| self.through.is_empty())
+    }
+
+    /// The member it ends at; none where it reads an instance as a value.
+    fn member(&self) -> Option<&PathName> {
+        match &self.end {
+            ReadEnd::Member(member) => Some(member),
+            ReadEnd::AsValue => None,
+        }
     }
 
     /// The writer's member it starts at: the one it reads, or the sub it
-    /// passes through first.
-    pub(crate) fn first(&self) -> &PathName {
-        self.through.first().map_or(&self.member, |(sub, _)| sub)
+    /// passes through first; none where it reads the writer itself.
+    pub(crate) fn first(&self) -> Option<&PathName> {
+        match self.through.first() {
+            Some((sub, _)) => Some(sub),
+            None => self.member(),
+        }
     }
 
     /// Its typed steps below the writer.
@@ -297,22 +334,26 @@ impl WriterRead {
                     .map(|key| PathStep::Element(PathElement::Key(key))),
             );
         }
-        steps.push(PathStep::Member(self.member.clone()));
+        steps.push(match &self.end {
+            ReadEnd::Member(member) => PathStep::Member(member.clone()),
+            ReadEnd::AsValue => PathStep::AsValue,
+        });
         steps
     }
 
     /// The path text: the subs, each with its entry's key in brackets, then
-    /// the member, joined by `.`.
+    /// the member, joined by `.`; `self` for the writer itself.
     pub fn text(&self) -> String {
-        let mut text = String::new();
-        for (sub, entry) in &self.through {
-            text.push_str(sub.as_str());
-            if let Some(key) = entry {
-                text.push_str(&PathElement::Key(key.clone()).to_string());
-            }
-            text.push('.');
+        if self.through.is_empty() && self.end == ReadEnd::AsValue {
+            return "self".to_string();
         }
-        text + self.member.as_str()
+        let hops = self.through.iter().map(|(sub, entry)| match entry {
+            Some(key) => format!("{}{}", sub.as_str(), PathElement::Key(key.clone())),
+            None => sub.as_str().to_string(),
+        });
+        hops.chain(self.member().map(|member| member.as_str().to_string()))
+            .collect::<Vec<_>>()
+            .join(".")
     }
 
     /// Each name it passes through with its entry's key, then the member's.
@@ -320,15 +361,19 @@ impl WriterRead {
         self.through
             .iter()
             .map(|(sub, entry)| (sub.as_str(), entry.as_ref().map(PathKey::as_str)))
-            .chain([(self.member.as_str(), None)])
+            .chain(self.member().map(|member| (member.as_str(), None)))
     }
 }
 
 /// Reads of the writer by their names, sub by sub, each with its entry's
-/// key, then the member.
+/// key, then the member; of two of the same names, that of the member's cell
+/// before that of the instance's value.
 impl Ord for WriterRead {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.names().cmp(other.names())
+        let as_value = |read: &Self| read.end == ReadEnd::AsValue;
+        self.names()
+            .cmp(other.names())
+            .then_with(|| as_value(self).cmp(&as_value(other)))
     }
 }
 

@@ -177,8 +177,9 @@ pub enum Input {
     /// hands `m` the path `leaf.t`), or on a line handed down from further
     /// out (leaf ψ₄ #12087).
     Handed(HandedPath),
-    /// What its braces read, through `self`, of the instance that wrote them:
-    /// a member of that instance, or of one below it, by its path (#13156).
+    /// What its braces read, through `self`, of the instance that wrote them,
+    /// by its path: a member of that instance or of one below it, or one below
+    /// it read as a value (#13156).
     Writer(WriterRead),
 }
 
