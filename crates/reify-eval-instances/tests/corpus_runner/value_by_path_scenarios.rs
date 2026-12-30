@@ -579,24 +579,26 @@ fn a_claimed_shape_is_re_expressed_as_a_written_one_is() {
 }
 
 /// A shape below a placement with no value is undefined, and one below a
-/// placement that fails is blocked by it, as one given by name is.
+/// placement that fails is blocked by it, as one given by name is. Where one
+/// placement on the way is undefined and another fails, the failed one
+/// blocks it, whichever is further out.
 #[test]
 fn a_shape_by_path_below_a_placement_with_no_value_has_none() {
-    let below = |mid: &str| {
-        placed(&format!(
-            "structure def MidT {{ {mid} }}\n\
-             structure def Top {{ sub m : MidT {{ leaf.b = box(5mm, 5mm, 5mm) }} }}"
-        ))
-    };
-    for (mid, answer) in [
-        (
-            "param x : Length = undef  sub leaf : LeafB at transform3(orient_identity(), \
-             vec3(self.x, 0mm, 0mm))",
-            undefined(),
-        ),
-        ("sub leaf : LeafB at auto", failed(AnswerFailure::Blocked)),
+    const NO_X: &str = "param x : Length = undef";
+    let undef_at = "at transform3(orient_identity(), vec3(self.x, 0mm, 0mm))";
+    let failing_at = "at auto";
+    let blocked = || failed(AnswerFailure::Blocked);
+    for (at_m, at_leaf, answer) in [
+        ("", undef_at, undefined()),
+        ("", failing_at, blocked()),
+        (undef_at, failing_at, blocked()),
+        (failing_at, undef_at, blocked()),
     ] {
-        assert_answers(&below(mid), &[], &[("Top.m.leaf.b", answer)]);
+        let written = placed(&format!(
+            "structure def MidT {{ {NO_X}  sub leaf : LeafB {at_leaf} }}\n\
+             structure def Top {{ {NO_X}  sub m : MidT {{ leaf.b = box(5mm, 5mm, 5mm) }} {at_m} }}"
+        ));
+        assert_answers(&written, &[], &[("Top.m.leaf.b", answer)]);
     }
 }
 

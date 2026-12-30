@@ -14,11 +14,15 @@
 //! ([`reify_expr::transform_inverse::inverse_transform`]), by
 //! [`crate::placing`]: the outermost sub's first, so the innermost's inverse
 //! ends outermost. With no sub on the way written with `at` it binds
-//! nothing, and a placement that reads nothing there adds nothing. They are
-//! judged as those of a read through placed subs are
-//! ([`crate::placed_read`]): a failed one blocks the member at its ref; else
-//! the outermost undefined one, an `at auto` whose unknown is undefined
-//! among them, makes the member undefined of its class.
+//! nothing. Each placement it binds is there wherever its body runs: the
+//! placement is of a sub the member is below, and is declared under that
+//! sub's guards ([`crate::at_cells`]). So one that reads absent was read at
+//! the wrong place, a defect of this crate, and the body panics naming it
+//! rather than leave the shape short of a placement. The rest are judged as
+//! those of a read through placed subs are ([`crate::placed_read`]): a
+//! failed one blocks the member at its ref; else the outermost undefined
+//! one, an `at auto` whose unknown is undefined among them, makes the member
+//! undefined of its class.
 //!
 //! Under a braces guard, only the argument is re-expressed, where the guard
 //! holds; the member's own default is in its own instance's frame. A
@@ -34,7 +38,9 @@
 //! argument as given.
 //!
 //! The value an instance hands on by path is re-expressed so too, into that
-//! instance's own frame ([`crate::handed_cells`]).
+//! instance's own frame ([`crate::handed_cells`]), but for one an opened
+//! instance is given or hands down: that is as carried, in the frame of the
+//! leaf it is for.
 
 use reify_eval_core::{Cx, KindId, Outcome, Produced, Ref};
 use reify_expr::transform_inverse::inverse_transform;
@@ -54,6 +60,10 @@ use crate::step_map;
 /// `produced`, what a geometry member's body of the kind `kind` answered,
 /// re-expressed where it is a geometry value handed down to a placed sub,
 /// as this module says.
+///
+/// # Panics
+///
+/// If a placement on the way is absent, or is no cell.
 pub(crate) async fn re_expressed(
     cx: &Cx,
     kind: KindId,
@@ -82,7 +92,10 @@ pub(crate) async fn re_expressed(
                 placed_at.push(placement);
                 continue;
             }
-            Answered::Absent => continue,
+            Answered::Absent => panic!(
+                "the placement at {at:?} is of a sub written with `at`, so it is there wherever \
+                 this member is"
+            ),
             Answered::Undefined(why) => why.class(),
             Answered::PresenceUndetermined(class) => class,
             Answered::Failed => unreachable!("a failed placement blocked the member above"),
