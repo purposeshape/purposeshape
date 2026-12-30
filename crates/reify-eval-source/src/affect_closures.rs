@@ -94,7 +94,7 @@ use crate::member_table::{CollectionMember, Member, MemberTable};
 use crate::objective_terms;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
-use crate::table_affects::{Source, WriterRead};
+use crate::table_affects::{HandedPath, Source, WriterRead};
 use crate::table_walk::{
     Absorb, Frame, Settling, argument_units, named, own_units, parameters, settle, walk,
 };
@@ -804,7 +804,9 @@ impl<'d> AffectClosures<'_, 'd> {
         let closures = self.closures(form);
         let (name, rest) = match steps.split_first() {
             Some((PathStep::Member(name) | PathStep::Count(name), rest)) => (name, rest),
-            Some((PathStep::AsValue, _)) => return self.value_sources(form),
+            Some((PathStep::AsValue, _)) => {
+                return self.value_sources(form, self.forms.handed_of(form.definition));
+            }
             _ => return closures.everything.clone(),
         };
         let Some(value) = closures.members.get(name) else {
@@ -852,10 +854,16 @@ impl<'d> AffectClosures<'_, 'd> {
             }
             for below in written.iter().filter(|below| below.key.read_by(key)) {
                 let target = below.target?;
-                let inner = inner
-                    .entry(target.key())
-                    .or_insert_with(|| self.classified(target, rest, whole));
-                sources.extend(self.lifted(form, target, &below.key, inner));
+                let value;
+                let read = if let [PathStep::AsValue] = rest {
+                    value = self.value_sources(target, self.handed_to(form, &below.key));
+                    &value
+                } else {
+                    inner
+                        .entry(target.key())
+                        .or_insert_with(|| self.classified(target, rest, whole))
+                };
+                sources.extend(self.lifted(form, target, &below.key, read));
             }
             return Some(sources);
         }
@@ -885,14 +893,17 @@ impl<'d> AffectClosures<'_, 'd> {
         Some(sources)
     }
 
-    /// What can affect an instance of `form` read as a value, in its terms:
-    /// what can affect each of its parameters and what it is handed by path,
-    /// which the value carries (`as-value`, docs/prds/instances-on-the-core.md
-    /// 5.4), and nothing else of it. The value carries what is handed only
-    /// where the subs on the path are there, so what can affect whether they
-    /// are counts too: for each instance of the definition, since a form does
-    /// not tell which of them is handed the path.
-    fn value_sources(&self, form: Form<'d>) -> Sources {
+    /// What can affect an instance of `form` that is handed the paths
+    /// `handed`, read as a value, in its terms: what can affect each of its
+    /// parameters and what it is handed, which the value carries (`as-value`,
+    /// docs/prds/instances-on-the-core.md 5.4), and nothing else of it. The
+    /// value carries what is handed only where the subs on the path are there,
+    /// so what can affect whether they are counts too.
+    fn value_sources<'p>(
+        &self,
+        form: Form<'d>,
+        handed: impl IntoIterator<Item = &'p HandedPath>,
+    ) -> Sources {
         let members = &self.closures(form).members;
         let parameters = self.parameters.get(&form.definition.name);
         let mut sources: Sources = parameters
@@ -902,7 +913,7 @@ impl<'d> AffectClosures<'_, 'd> {
             .flatten()
             .cloned()
             .collect();
-        for path in self.forms.handed_of(form.definition) {
+        for path in handed {
             let through: Vec<PathStep> = path
                 .through()
                 .iter()
@@ -913,6 +924,20 @@ impl<'d> AffectClosures<'_, 'd> {
             sources.insert(Source::Handed(path.clone()));
         }
         sources
+    }
+
+    /// The paths the instance `form` writes at `key` is handed: those written
+    /// for it there, and those that go on into it of what `form` may itself be
+    /// handed, which no form tells of one instance.
+    fn handed_to(&self, form: Form<'d>, key: &BelowKey) -> impl Iterator<Item = &HandedPath> {
+        let given = self.closures(form).given.get(key);
+        given
+            .into_iter()
+            .flat_map(HashMap::keys)
+            .filter_map(|input| match input {
+                Source::Handed(path) => Some(path),
+                _ => None,
+            })
     }
 
     /// Each input of `definition`, as a source of its own: its parameters
