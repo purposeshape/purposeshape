@@ -294,7 +294,7 @@ point of this harness, and a copy in this file would be one more site to update
 in lockstep.
 
 The permanent regression guards are hermetic and live in
-`test_seed_warm_lane.sh` — `Q4b`/`Q4e` (structural release marker) and `Q7b`
+`test_seed_warm_lane_lock.sh` — `Q4b`/`Q4e` (structural release marker) and `Q7b`
 (an inherited FD 8 is never unlocked), plus **`Q4c`**, which forks a live
 holder of a dup of seed's lane-lock FD 8 and asserts the lock reads back free
 anyway; that last one is the only guard that fails if the release runs but has
@@ -334,7 +334,7 @@ allow-listed**, because flagging either would be actively harmful:
   right to advise.  (Whence `scripts/seed-warm-lane.sh` installs its release
   trap *inside* the branch that acquired the lock, and `scripts/lib_lane_lock.sh`'s
   `lane_lock_release` is a no-op in any shell that did not acquire;
-  `test_seed_warm_lane.sh`'s `Q7b` pins that.)
+  `test_seed_warm_lane_lock.sh`'s `Q7b` pins that.)
 
 The all-clear is only worth as much as the instrument, so three liveness
 controls ship with it: a floor on the corpus size, membership checks for known

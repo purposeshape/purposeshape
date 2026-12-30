@@ -1420,7 +1420,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
         lane_lock_release
         # STRUCTURAL RELEASE MARKER (technique S, docs/prds/
         # infra-test-wallclock-deflake.md §2): proves this path ran without a
-        # timing assertion. test_seed_warm_lane.sh's Q4b/Q4e grep the literal
+        # timing assertion. test_seed_warm_lane_lock.sh's Q4b/Q4e grep the literal
         # phrase "explicit flock -u before exit" -- keep it verbatim. STDERR
         # only, via info(): STDOUT is seed's machine-readable contract with
         # acquire_lane (exactly "<lane_dir>/target", pinned by Q7; asserted
