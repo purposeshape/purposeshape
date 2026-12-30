@@ -66,9 +66,12 @@ pub(crate) enum Located {
 }
 
 impl PlaceName {
-    /// The place at `steps`, below the owner when `located` is `Below` or
-    /// `Unresolved`, below its writer when `Outside`.
-    pub(crate) fn new(steps: Vec<Step>, located: Located) -> Self {
+    /// The place the node at `steps` is of ([`step_map::place_of`]), below
+    /// the owner when `located` is `Below` or `Unresolved`, below its writer
+    /// when `Outside`. So every name can be typed, and two nodes of one
+    /// instance that no typed step names are one place.
+    pub(crate) fn new(mut steps: Vec<Step>, located: Located) -> Self {
+        steps.truncate(step_map::place_of(&steps).len());
         Self { steps, located }
     }
 

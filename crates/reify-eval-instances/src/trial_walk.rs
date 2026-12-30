@@ -461,10 +461,10 @@ pub struct Place(Vec<Step>);
 impl Place {
     /// The place the read is of, typed below the owner: an instance's
     /// problem by the instance, a made list by the node that made it
-    /// (`cause_follow::read_place`). Read by the gap probe's tests alone.
+    /// (`step_map::place_of`). Read by the gap probe's tests alone.
     #[cfg(test)]
     pub(crate) fn typed(&self) -> Vec<PathStep> {
-        typed(cause_follow::read_place(&self.0))
+        typed(step_map::place_of(&self.0))
     }
 }
 
@@ -1369,7 +1369,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                         let cell = failure.as_ref().and_then(PresenceUndetermined::of).map(
                             |undetermined| self.placed_from(from, &at, &undetermined.undefined_at),
                         );
-                        let place = cause_follow::read_place(&at).to_vec();
+                        let place = step_map::place_of(&at).to_vec();
                         Some(follow_structure_presence(self.trial, place, cell).await)
                     }
                     false => None,
@@ -1378,7 +1378,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             }
             Read::Failed => {
                 let failure = failure.expect("a failed read gives its failure");
-                let place = cause_follow::read_place(&at).to_vec();
+                let place = step_map::place_of(&at).to_vec();
                 let failed = match follows {
                     true => {
                         let hop = cause_follow::blocked_at(&failure)

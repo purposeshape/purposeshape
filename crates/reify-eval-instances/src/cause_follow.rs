@@ -37,9 +37,11 @@
 //! the instances that cell made, to each such parameter. A binding that
 //! cannot be placed is a start, unresolved, at the node that read it,
 //! never dropped and never a first hop; a name of the owner's writer is a
-//! start outside the owner. Each place is followed once, so it ends; and an
-//! undetermined verdict never ends without a start: where nothing else is
-//! found, the gap starts at the verdict.
+//! start outside the owner. A start at a node no typed step names, a
+//! structural query's list or a `constrained` node, is named by the instance
+//! or collection that holds it. Each place is followed once, so it ends;
+//! and an undetermined verdict never ends without a start: where nothing
+//! else is found, the gap starts at the verdict.
 //!
 //! A failure is followed here too ([`FailureFollowing`], leaf η #11843):
 //! while what failed is the core's blocked-by at a ref, the ref is placed by
@@ -969,19 +971,6 @@ pub(crate) fn placed_from_reader(
             }
         }
         _ => Placed::Unplaced,
-    }
-}
-
-/// The place a structure read at `node` is of: an instance's problem is
-/// of the instance, a node's made list of the node, any other read of its
-/// own node. It is where a structure read that gives no further hop starts,
-/// named as a relation names a place.
-pub(crate) fn read_place(node: &[Step]) -> &[Step] {
-    match node.split_last() {
-        Some((last, held)) if *last == step_map::problem() || *last == step_map::made_list() => {
-            held
-        }
-        _ => node,
     }
 }
 
