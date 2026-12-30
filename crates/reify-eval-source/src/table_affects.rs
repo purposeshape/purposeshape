@@ -20,6 +20,12 @@
 //! follows a claim one level at a time, each instance on the way naming
 //! the handed path one hop shorter (leaf ψ₄ #12087).
 //!
+//! What braces read of the instance that wrote them, through `self`, is a
+//! source of their table too, [`Source::Writer`], named by the path it takes
+//! to the member it reads ([`WriterRead`]), and an input of the instance they
+//! are written for: whichever of a constraint and an objective's term reads
+//! it (#13156).
+//!
 //! Where the pass cannot tell, the constraint counts: a constraint with no
 //! unit is affected by every source of its table, and an instance whose
 //! existence a source can affect (a guard, a count), or which a unit makes
@@ -28,7 +34,10 @@
 
 use std::cmp::Ordering;
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep, Type};
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathElement, PathKey, PathName, PathStep,
+    Type,
+};
 
 use crate::group::BranchCondition;
 use crate::located_term::Term;
@@ -237,6 +246,97 @@ impl PartialOrd for HandedPath {
     }
 }
 
+/// What braces read of the instance that wrote them, through `self`, by its
+/// path below that instance: the subs the read passes through, outermost
+/// first, each with the key of the entry it names where it is a keyed
+/// collection, then the member read. `self.s` is `s`, `self.leaf.t` is
+/// `leaf.t` and `self.xs["a"].t` is `xs["a"].t`. The first name alone would
+/// say that `leaf` is read, not which of its members, so what one of them is
+/// given could not be told from what another is (#13156).
+///
+/// A read of a sub or a collection of the writer as a whole is that member of
+/// the writer, and counts for whatever any instance it holds is given.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WriterRead {
+    through: Vec<(PathName, Option<PathKey>)>,
+    member: PathName,
+}
+
+impl WriterRead {
+    /// The writer's own member `member`.
+    pub fn own(member: PathName) -> Self {
+        Self::below(Vec::new(), member)
+    }
+
+    /// The member `member` of the instance the read comes to through the
+    /// subs `through` of the writer, each with the entry it names.
+    pub fn below(through: Vec<(PathName, Option<PathKey>)>, member: PathName) -> Self {
+        Self { through, member }
+    }
+
+    /// The writer's own member it reads; none where it passes through a sub.
+    pub fn own_member(&self) -> Option<&PathName> {
+        self.through.is_empty().then_some(&self.member)
+    }
+
+    /// The writer's member it starts at: the one it reads, or the sub it
+    /// passes through first.
+    pub fn first(&self) -> &PathName {
+        self.through.first().map_or(&self.member, |(sub, _)| sub)
+    }
+
+    /// Its typed steps below the writer.
+    pub fn steps(&self) -> Vec<PathStep> {
+        let mut steps = Vec::new();
+        for (sub, entry) in &self.through {
+            steps.push(PathStep::Member(sub.clone()));
+            steps.extend(
+                entry
+                    .clone()
+                    .map(|key| PathStep::Element(PathElement::Key(key))),
+            );
+        }
+        steps.push(PathStep::Member(self.member.clone()));
+        steps
+    }
+
+    /// The path text: the subs, each with its entry's key in brackets, then
+    /// the member, joined by `.`.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for (sub, entry) in &self.through {
+            text.push_str(sub.as_str());
+            if let Some(key) = entry {
+                text.push_str(&PathElement::Key(key.clone()).to_string());
+            }
+            text.push('.');
+        }
+        text + self.member.as_str()
+    }
+
+    /// Each name it passes through with its entry's key, then the member's.
+    fn names(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.through
+            .iter()
+            .map(|(sub, entry)| (sub.as_str(), entry.as_ref().map(PathKey::as_str)))
+            .chain([(self.member.as_str(), None)])
+    }
+}
+
+/// Reads of the writer by their names, sub by sub, each with its entry's
+/// key, then the member.
+impl Ord for WriterRead {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.names().cmp(other.names())
+    }
+}
+
+impl PartialOrd for WriterRead {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// A place where an undetermined verdict's cause can start, and the
 /// sources that can affect it, in the table's order of sources.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -333,11 +433,11 @@ pub enum WrittenValue {
         steps: Vec<PathStep>,
         parameter: PathName,
     },
-    /// The name `name` of the table's instance, which a constraint of the
-    /// braces written for the instance at `steps` below reads.
+    /// What a constraint of the braces written for the instance at `steps`
+    /// below reads of the table's instance.
     Writer {
         steps: Vec<PathStep>,
-        name: PathName,
+        read: WriterRead,
     },
 }
 
@@ -363,7 +463,7 @@ pub struct SourceAffects {
 
 /// Where a value can come into the table's instance that the source does
 /// not fix: an unknown of the instance, an input a writer may give, or a
-/// name of the braces' writer.
+/// member the braces read of their writer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A member of the instance: a named unknown (a typed `let` or a `param`
@@ -377,15 +477,17 @@ pub enum Source {
     /// A value handed into the instance by path, which a writer above may
     /// give: an input, as a parameter is (leaf ψ₄ #12087).
     Handed(HandedPath),
-    /// A name of the scope that wrote the braces the table is written in,
-    /// read through `self`; only a braces table holds one.
-    Writer(PathName),
+    /// What the braces the table is written in read of the instance that
+    /// wrote them, through `self`; only a braces table holds one.
+    Writer(WriterRead),
 }
 
 /// Sources are ordered by their structure: a member, then an `auto`, then a
-/// handed path, then a writer's name; names by their text; an `auto` by its
-/// anchor, then its segments in turn; a handed path by its names. The pass lists sources its table's order does not hold
-/// in this order, so what it records never depends on how a source prints.
+/// handed path, then a read of the writer; names by their text; an `auto` by
+/// its anchor, then its segments in turn; a handed path and a read of the
+/// writer by their names. The pass lists sources its table's order does not
+/// hold in this order, so what it records never depends on how a source
+/// prints.
 impl Ord for Source {
     fn cmp(&self, other: &Self) -> Ordering {
         let rank = |source: &Source| match source {
@@ -395,11 +497,10 @@ impl Ord for Source {
             Source::Writer(_) => 3,
         };
         match (self, other) {
-            (Source::Member(a), Source::Member(b)) | (Source::Writer(a), Source::Writer(b)) => {
-                a.as_str().cmp(b.as_str())
-            }
+            (Source::Member(a), Source::Member(b)) => a.as_str().cmp(b.as_str()),
             (Source::Auto(a), Source::Auto(b)) => site_order(a, b),
             (Source::Handed(a), Source::Handed(b)) => a.cmp(b),
+            (Source::Writer(a), Source::Writer(b)) => a.cmp(b),
             _ => rank(self).cmp(&rank(other)),
         }
     }
@@ -469,7 +570,8 @@ pub enum Reached {
     /// It can affect whether the instance exists, or what it is given in a
     /// way the pass cannot tell: every constraint inside it counts.
     Whole,
-    /// It can affect what the instance's inputs are given.
+    /// It can affect what the instance's inputs are given, or what its
+    /// braces read of the table's instance.
     Inputs(InputsReached),
 }
 
@@ -482,8 +584,12 @@ pub struct InputsReached {
     /// The paths handed into the instance whose values it can affect,
     /// ordered (leaf ψ₄ #12087).
     pub handed: Vec<HandedPath>,
-    /// The instance's own constraints those inputs can affect, by their
-    /// number among its constraints, ascending.
+    /// What the instance's braces read of the table's instance, through
+    /// `self`, that it can affect, ordered (#13156). A reader follows each
+    /// into the braces' own table, as it follows an input.
+    pub writer: Vec<WriterRead>,
+    /// The instance's own constraints its parameters and handed paths can
+    /// affect, by their number among its constraints, ascending.
     pub constraints: Vec<u64>,
     /// The constraints written in the instance's braces it can affect, by
     /// their number among the braces', ascending.

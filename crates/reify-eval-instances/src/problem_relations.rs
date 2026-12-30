@@ -12,8 +12,8 @@
 //! problem lists as an unknown, or a constructor's or an argument's `auto`
 //! at its site (a claim's included, written by path), is that unknown; a
 //! parameter its declarer gives, a path handed into the instance that
-//! continues below it (leaf ψ₄ #12087), or a name of its braces' writer, is
-//! an input; a parameter given under a guard is both. Any other source is
+//! continues below it (leaf ψ₄ #12087), or what its braces read of their
+//! writer, is an input; a parameter given under a guard is both. Any other source is
 //! fixed for this instance: a parameter that keeps its default, at a root
 //! or where no argument is written, and a path the definition can be
 //! handed that this instance is not.
@@ -252,7 +252,7 @@ impl Names {
             .into_iter()
             .flat_map(|braced| &braced.sources)
             .filter_map(|held| match &held.source {
-                Source::Writer(name) => Some((held.source.clone(), Input::Writer(name.clone()))),
+                Source::Writer(read) => Some((held.source.clone(), Input::Writer(read.clone()))),
                 Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
             });
         Self {
@@ -374,9 +374,9 @@ impl Names {
                     steps: steps.clone(),
                     parameter: parameter.clone(),
                 },
-                WrittenValue::Writer { steps, name } => ArgumentRead::Writer {
+                WrittenValue::Writer { steps, read } => ArgumentRead::Writer {
                     steps: steps.clone(),
-                    name: name.clone(),
+                    read: read.clone(),
                 },
             },
             own: self

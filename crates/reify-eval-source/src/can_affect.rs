@@ -12,7 +12,9 @@
 //! instance one level below it reaches: whole, where the source can affect
 //! the instance's existence or the pass cannot see what it is given, and
 //! otherwise with the inputs it reaches there, that instance's own
-//! constraints those inputs reach, and the constraints its braces write.
+//! constraints those inputs reach, what the instance's braces read of the
+//! table's instance that it can affect (#13156), and the constraints those
+//! braces write.
 //! A definition's own table also records the deep summaries a problem
 //! cannot read from its children: for each instance one level below, which
 //! of its inputs some link inside it reads together at any depth; each
@@ -36,10 +38,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use reify_core::PathName;
+
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{
-    Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources,
+    Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources, writer_reads,
 };
 use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
@@ -51,7 +55,7 @@ use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::table_affects::{
     BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached, ObjectiveAffects,
-    Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
+    Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass, WriterRead,
 };
 use crate::table_walk::{Frame, Written, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
@@ -107,8 +111,9 @@ fn recorded<'d>(
         .into_iter()
         .map(|(member, written)| {
             // The forms the instance the braces are written for takes, over
-            // those of its writer. What the braces read of the writer is its
-            // names alone, so the record is one per form of the instance.
+            // those of its writer. What names a read of the writer is the
+            // definitions it passes through, never the writer's form, so the
+            // record is one per form of the instance.
             let key = BelowKey::Written(written.holder.clone());
             let taken: Vec<Form<'d>> = each
                 .iter()
@@ -207,9 +212,9 @@ fn own_record<'d>(
             direct,
             &order,
         ),
-        braces_terms: closures
-            .braces_terms(form)
+        braces_terms: below
             .iter()
+            .flat_map(|instance| &instance.braces_terms)
             .map(|sources| ordered(sources, &order))
             .collect(),
         guards: guards_record(closures, frame, &definition.members, [], &order),
@@ -239,7 +244,9 @@ fn braces_record<'d>(
         .braces
         .expect("braces_tables lists only braces written");
     let frame = Frame::braces(target, forms.plain(writer), Some(table));
+    let term_frame = LetFrame::braces(target.definition, table, writer);
     let constraints = closures.table_constraints(frame, table, None);
+    let terms = closures.table_terms(frame, term_frame, table, None);
     let mut sources = named_sources(target.definition);
     sources.extend(
         forms
@@ -248,14 +255,14 @@ fn braces_record<'d>(
             .cloned()
             .map(Source::Handed),
     );
+    // By the writer's member each starts at, in its table's order.
+    let mut read = writer_reads(constraints.iter().chain(&terms));
+    let mut members: Vec<&PathName> = Vec::new();
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
-        if let Some(name) = &member.name {
-            let writer = Source::Writer(name.clone());
-            if !sources.contains(&writer) && constraints.iter().any(|read| read.contains(&writer)) {
-                sources.push(writer);
-            }
-        }
+        members.extend(&member.name);
     });
+    read.sort_by_key(|read| members.iter().position(|name| *name == read.first()));
+    sources.extend(read.into_iter().map(Source::Writer));
     TableAffects {
         sources: sources
             .iter()
@@ -265,14 +272,7 @@ fn braces_record<'d>(
             })
             .collect(),
         below_ties: Vec::new(),
-        objectives: objectives_record(
-            closures,
-            frame,
-            LetFrame::braces(target.definition, table, writer),
-            table,
-            direct,
-            &sources,
-        ),
+        objectives: objectives_record(closures, frame, term_frame, table, direct, &sources),
         braces_terms: Vec::new(),
         guards: guards_record(
             closures,
@@ -499,11 +499,22 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
     }
     handed.sort();
     handed.dedup();
+    let writer: Vec<WriterRead> = instance
+        .writer
+        .iter()
+        .filter(|(_, sources)| sources.contains(source))
+        .map(|(read, _)| read.clone())
+        .collect();
     let braces_constraints = numbers_holding(&instance.braces, source);
-    (!inputs.is_empty() || !handed.is_empty() || !braces_constraints.is_empty()).then(|| {
+    let reached = !inputs.is_empty()
+        || !handed.is_empty()
+        || !writer.is_empty()
+        || !braces_constraints.is_empty();
+    reached.then(|| {
         Reached::Inputs(InputsReached {
             inputs,
             handed,
+            writer,
             constraints: constraints.into_iter().collect(),
             braces_constraints,
         })

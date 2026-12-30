@@ -27,6 +27,7 @@
 
 use reify_core::{PathElement, PathStep};
 use reify_eval_core::Step;
+use reify_eval_source::WriterRead;
 
 use crate::affect::{
     Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
@@ -300,7 +301,7 @@ impl PartReach {
             .iter()
             .filter_map(|held| match &held.place {
                 Place::Member(name) if self.meets(&held.affected_by) => {
-                    Some(Input::Writer(name.clone()))
+                    Some(Input::Writer(WriterRead::own(name.clone())))
                 }
                 _ => None,
             })
@@ -367,10 +368,10 @@ fn reads_into(
             (
                 ArgumentRead::Writer {
                     steps: at,
-                    name: read,
+                    read: listed,
                 },
-                Input::Writer(name),
-            ) => at == steps && read == name,
+                Input::Writer(read),
+            ) => at == steps && listed == read,
             _ => false,
         })
         .peekable();

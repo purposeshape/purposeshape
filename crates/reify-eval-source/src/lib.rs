@@ -136,7 +136,8 @@ pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
     ArgumentReads, BelowReach, BelowTies, ClaimHops, EmptyHandedPath, GapPlace, GuardAffects,
     HandedPath, HopGuard, HopGuards, InputsReached, ObjectiveAffects, PlaceAffects, Reach, Reached,
-    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WrittenValue,
+    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead,
+    WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

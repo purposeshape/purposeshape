@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
+use reify_eval_source::WriterRead;
 
 use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
@@ -377,7 +378,10 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     let arguments = outside.arguments.iter().cloned().map(Input::Parameter);
-    let writer = outside.writer.iter().cloned().map(Input::Writer);
+    let writer = outside
+        .writer
+        .iter()
+        .map(|name| Input::Writer(WriterRead::own(name.clone())));
     read_given(cx, problem, arguments.chain(writer).collect()).await
 }
 
@@ -393,8 +397,9 @@ pub(crate) struct GivenRead {
 impl GivenRead {
     /// Where `input` is read: a parameter's argument at the parameter's
     /// cell, a value handed on by path at the instance's cell of it,
-    /// `/handed[p]`, and a name of the braces' writer at the writer. The one
-    /// place each kind of input is mapped to where it is read.
+    /// `/handed[p]`, and what the braces read of their writer at its path
+    /// below the writer. The one place each kind of input is mapped to where
+    /// it is read.
     ///
     /// A plain value's cell is there whatever the subs on the path are
     /// ([`crate::handed_cells`]), so a guard on the path the solve's own
@@ -418,7 +423,7 @@ impl GivenRead {
                         .collect(),
                 ),
             ),
-            Input::Writer(name) => (Ref::binding(WRITER).step(step_map::member(name)), None),
+            Input::Writer(read) => (cell_at_writer(&read.steps()), None),
         };
         Self { input, at, below }
     }
@@ -617,6 +622,22 @@ impl FollowerSeam for Plain<'_> {
     }
 }
 
+/// The ref of the cell at the typed steps `steps` below the solve's writer.
+///
+/// # Panics
+///
+/// On a typed step no kind of this crate declares a child at: the second
+/// output names a cell of the writer, or of an instance below it, by a
+/// member, an element, a connector or a made site.
+pub(crate) fn cell_at_writer(steps: &[PathStep]) -> Ref {
+    step_map::core_steps(steps)
+        .unwrap_or_else(|step| {
+            panic!("the second output names a cell below the writer by steps it declares: {step:?}")
+        })
+        .into_iter()
+        .fold(Ref::binding(WRITER), Ref::step)
+}
+
 /// The ref of the node at `steps` below the solve's instance.
 pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Ref {
     steps
@@ -631,7 +652,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use reify_eval_source::{DefinitionList, HandedPath};
+    use reify_eval_source::{DefinitionList, HandedPath, WriterRead};
 
     use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER};
     use crate::affect::{Affectors, Input};
@@ -855,7 +876,10 @@ mod tests {
         assert_eq!(own.inputs_given_to(&x), Vec::<Input>::new());
         assert_eq!(
             own.inputs_given_to(&y),
-            [Input::Parameter(name("note")), Input::Writer(name("s"))]
+            [
+                Input::Parameter(name("note")),
+                Input::Writer(WriterRead::own(name("s")))
+            ]
         );
     }
 
@@ -880,7 +904,7 @@ mod tests {
             let group = [unknown_named(&own, member)];
             assert!(
                 own.inputs_given_to(&group)
-                    .contains(&Input::Writer(name("f"))),
+                    .contains(&Input::Writer(WriterRead::own(name("f")))),
                 "{member}'s group is given `f`"
             );
         }

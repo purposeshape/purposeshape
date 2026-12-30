@@ -27,7 +27,7 @@
 //! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
 use reify_core::{AutoSite, PathName, PathStep};
-use reify_eval_source::HandedPath;
+use reify_eval_source::{HandedPath, WriterRead};
 
 use crate::constraint_name::{ConstraintName, UnknownName};
 
@@ -174,8 +174,9 @@ pub enum Input {
     /// hands `m` the path `leaf.t`), or on a line handed down from further
     /// out (leaf ψ₄ #12087).
     Handed(HandedPath),
-    /// A name of the scope that wrote its braces, which they read.
-    Writer(PathName),
+    /// What its braces read, through `self`, of the instance that wrote them:
+    /// a member of that instance, or of one below it, by its path (#13156).
+    Writer(WriterRead),
 }
 
 /// What one unknown or input can affect: the constraints that count for it,
@@ -275,11 +276,11 @@ pub enum ArgumentRead {
         steps: Vec<PathStep>,
         parameter: PathName,
     },
-    /// The instance's name `name`, which a constraint of the braces written
-    /// for the instance at `steps` below reads.
+    /// What a constraint of the braces written for the instance at `steps`
+    /// below reads of the instance.
     Writer {
         steps: Vec<PathStep>,
-        name: PathName,
+        read: WriterRead,
     },
 }
 

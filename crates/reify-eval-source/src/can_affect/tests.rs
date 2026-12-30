@@ -191,6 +191,23 @@ fn a_count_reaches_every_element_whole() {
     assert_eq!(below(n, &[step("vents")]), Some(&Reached::Whole));
 }
 
+/// A forall block reads its collection whole (PRD 5.3): what any entry of it
+/// is given can affect the block's verdicts, though the block reads no entry
+/// by its key (#13156).
+#[test]
+fn a_forall_block_is_affected_by_what_any_entry_of_its_collection_is_given() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Asm { let x : Length = auto   let y : Length = auto   \
+         let z : Length = auto   sub xs : Keyed<Leaf> { \"a\" => { t = x } \"b\" => { t = y } }   \
+         forall e in self.xs: constraint e.t <= 20mm   constraint z >= 1mm }\n",
+    );
+    let asm = affects(&output, "Asm");
+    assert_eq!(reach(asm, &member("x")).constraints, vec![0]);
+    assert_eq!(reach(asm, &member("y")).constraints, vec![0]);
+    assert_eq!(reach(asm, &member("z")).constraints, vec![1]);
+}
+
 /// A constraint in an alternative counts for each source its guard or its
 /// body reads, and where it has no unit (memory fcd24aaa) for every source
 /// of its table.

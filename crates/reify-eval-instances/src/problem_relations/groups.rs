@@ -302,7 +302,7 @@ pub(super) fn recorded_sources(
                     sources
                         .into_iter()
                         .filter_map(|source| match source {
-                            Source::Writer(name) => Some(Source::Member(name)),
+                            Source::Writer(read) => read.own_member().cloned().map(Source::Member),
                             Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
                         })
                         .collect()

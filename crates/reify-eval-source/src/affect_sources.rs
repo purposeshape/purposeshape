@@ -2,10 +2,12 @@
 //! form's table ([`crate::affect_forms`]): its unknowns and parameters, the
 //! `auto`s anchored at its members and at what it writes one level below,
 //! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
-//! guard tests of each hop. These are the names every layer above reads and
-//! records by; nothing here reads a closure.
+//! guard tests of each hop; and how it names what a table's braces read of
+//! the instance that wrote them ([`writer_read`], #13156). These are the
+//! names every layer above reads and records by; nothing here reads a
+//! closure.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, PathElement, PathKey, PathName, PathStep, Type,
@@ -15,10 +17,11 @@ use crate::affect_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
 use crate::hop_declarations::next_definitions;
+use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, Member};
 use crate::reference_table::Reference;
 use crate::sub_placement::At;
-use crate::table_affects::{ClaimHops, HopGuards, Source};
+use crate::table_affects::{ClaimHops, HopGuards, Source, WriterRead};
 use crate::table_walk::{named, walk};
 use crate::unit::{Argument, PathArgument, Unit};
 
@@ -48,6 +51,98 @@ pub(crate) fn readable_below<'f, 'd>(
         return &[];
     }
     forms.written(form, member)
+}
+
+/// What braces read of the instance that wrote them, one of `writer`, by the
+/// steps `steps` from it, as sources of the braces' table: the member they
+/// name, by its path down through the writer's subs ([`member_read_below`]);
+/// where that does not tell, what [`writer_members`] gives.
+pub(crate) fn writer_read<'d>(forms: &Forms<'d>, writer: Form<'d>, steps: &[PathStep]) -> Sources {
+    match member_read_below(forms, writer, steps) {
+        Some(read) => Sources::from([Source::Writer(read)]),
+        None => writer_members(writer.definition, steps),
+    }
+}
+
+/// The member a read of `steps` from an instance of `writer` names, down
+/// through single subs, and keyed entries it names by their key, to the first
+/// member that holds no instance: a parameter, a `let` (a structure value is
+/// read whole), a port, or a collection's count. `None` where the steps end
+/// at an instance or a collection, or pass what the pass does not see into:
+/// an element of no known key, or a sub whose definition it does not know.
+///
+/// It depends on the definitions the read passes through and never on the
+/// form `writer` is, which tells only what arguments decide.
+fn member_read_below<'d>(
+    forms: &Forms<'d>,
+    writer: Form<'d>,
+    steps: &[PathStep],
+) -> Option<WriterRead> {
+    let mut through = Vec::new();
+    let mut at = vec![writer];
+    let mut rest = steps;
+    loop {
+        let (name, after) = match rest.split_first()? {
+            (PathStep::Member(name), after) => (name, after),
+            (PathStep::Count(name), _) => return Some(WriterRead::below(through, name.clone())),
+            _ => return None,
+        };
+        let members: Vec<(Form<'d>, &'d Member)> = at
+            .iter()
+            .flat_map(|&form| {
+                named(&form.definition.members, name)
+                    .into_iter()
+                    .map(move |member| (form, member))
+            })
+            .collect();
+        let of_kind = |kind| members.iter().any(|(_, member)| member.kind == kind);
+        if !of_kind(MemberKind::Sub) && !of_kind(MemberKind::Collection) {
+            return Some(WriterRead::below(through, name.clone()));
+        }
+        let (key, inner) = entry_read(after);
+        if inner.is_empty() || (key.is_none() && of_kind(MemberKind::Collection)) {
+            return None;
+        }
+        at = members
+            .iter()
+            .flat_map(|(form, member)| readable_below(forms, *form, member))
+            .filter(|below| below.key.read_by(key))
+            .map(|below| below.target)
+            .collect::<Option<_>>()?;
+        if at.is_empty() {
+            return None;
+        }
+        through.push((name.clone(), key.cloned()));
+        rest = inner;
+    }
+}
+
+/// What a thing the pass does not see into can read of the instance of
+/// `writer` that wrote the braces it stands in, by the steps `steps`: the
+/// first member they name, as a whole; every member, where they name none.
+pub(crate) fn writer_members(writer: &Definition, steps: &[PathStep]) -> Sources {
+    let own = |name: &PathName| Source::Writer(WriterRead::own(name.clone()));
+    if let Some(PathStep::Member(name) | PathStep::Count(name)) = steps.first() {
+        return Sources::from([own(name)]);
+    }
+    let mut members = Sources::new();
+    walk(&writer.members, &mut Vec::new(), &mut |member, _| {
+        members.extend(member.name.as_ref().map(own));
+    });
+    members
+}
+
+/// The reads of the writer among `read`, each once, in their order.
+pub(crate) fn writer_reads<'s>(read: impl IntoIterator<Item = &'s Sources>) -> Vec<WriterRead> {
+    let reads: BTreeSet<&WriterRead> = read
+        .into_iter()
+        .flatten()
+        .filter_map(|source| match source {
+            Source::Writer(read) => Some(read),
+            Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
+        })
+        .collect();
+    reads.into_iter().cloned().collect()
 }
 
 /// Where the constructor `auto`s one unit writes are named, and which of

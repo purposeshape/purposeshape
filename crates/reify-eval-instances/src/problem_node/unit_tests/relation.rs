@@ -8,7 +8,7 @@
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathName, PathStep,
 };
-use reify_eval_source::HandedPath;
+use reify_eval_source::{HandedPath, WriterRead};
 
 use super::models::{GAP_MODELS, SOURCE, answered_relation, frames, name, problem, root_problem};
 use crate::affect::{
@@ -183,7 +183,7 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     assert!(base.contains(&at("/braces/constraint[0]")), "{relation:#?}");
     assert!(base.contains(&at("/constraint[0]")), "{relation:#?}");
     let writer = relation
-        .of_input(&Input::Writer(name("s")))
+        .of_input(&Input::Writer(WriterRead::own(name("s"))))
         .unwrap_or_else(|| panic!("the writer's `s` is an input: {relation:#?}"));
     assert_eq!(counted(writer), [at("/braces/constraint[0]")]);
     let span = relation

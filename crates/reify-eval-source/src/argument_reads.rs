@@ -11,7 +11,9 @@ use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
 use crate::affect_forms::{BelowKey, Form, Forms};
-use crate::affect_sources::{Sources, entry_read, ordered, own_sources, readable_below};
+use crate::affect_sources::{
+    Sources, entry_read, ordered, own_sources, readable_below, writer_reads,
+};
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
@@ -81,40 +83,15 @@ pub(crate) fn argument_reads<'d>(
             }
             if let (Some(table), Some(target)) = (below.braces, target) {
                 let braces = Frame::braces(target, form, Some(table));
-                let mut names: Vec<PathName> = Vec::new();
-                for read in direct.table_constraints(braces, table, None) {
-                    for source in read {
-                        if let Source::Writer(name) = source
-                            && !names.contains(&name)
-                        {
-                            names.push(name);
-                        }
-                    }
-                }
-                names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-                for name in names {
+                for read in writer_reads(&direct.table_constraints(braces, table, None)) {
                     let mut reads = BelowReads::default();
-                    let mut visited = HashSet::new();
-                    for held in named(&definition.members, &name) {
-                        for unit in own_units(held) {
-                            let unit = definition.units.get(unit);
-                            reader.unknown_reads(
-                                frame,
-                                None,
-                                unit,
-                                &unit.tree,
-                                &mut reads,
-                                &mut visited,
-                            );
-                        }
-                    }
-                    let read = direct.classified(form, &[PathStep::Member(name.clone())], false);
+                    reader.reads_into(form, &read.steps(), &mut reads, &mut HashSet::new());
                     found.push(ArgumentReads {
+                        own: own(direct.writer_sources(form, &read)),
                         read: WrittenValue::Writer {
                             steps: steps.clone(),
-                            name,
+                            read,
                         },
-                        own: own(read),
                         below: reads.listed(direct.forms()),
                     });
                 }
@@ -240,8 +217,9 @@ impl<'d> Reader<'_, '_, 'd> {
     }
 
     /// Adds to `reads` what a read of `steps` from an instance of `form`
-    /// reads of the unknowns of the instances one level below it, following
-    /// its `let`s.
+    /// reads of the unknowns of the instances one level below it: of the one
+    /// it goes into, and through the text of the member it reads, its guard's
+    /// included.
     fn reads_into(
         &self,
         form: Form<'d>,
@@ -252,37 +230,43 @@ impl<'d> Reader<'_, '_, 'd> {
         let Some((PathStep::Member(name), rest)) = steps.split_first() else {
             return;
         };
-        let forms = self.direct.forms();
+        let first_read = visited.insert((false, name.clone()));
+        let (key, inner) = entry_read(rest);
         for member in named(&form.definition.members, name) {
-            let written = readable_below(forms, form, member);
-            if !written.is_empty() {
-                let (key, rest) = entry_read(rest);
-                for below in written.iter().filter(|below| below.key.read_by(key)) {
-                    if let Some(target) = below.target {
-                        self.read_below(target, below.key.steps(), rest, reads);
-                    }
-                }
-                continue;
-            }
-            if member.kind == MemberKind::Collection || member.parameter || member.unknown {
-                continue;
-            }
-            let Some(unit) = member.unit else {
-                continue;
-            };
-            let unit = form.definition.units.get(unit);
-            if let Some(made) = made_value(unit)
-                && let Some(target) = forms.made(&made.definition)
-                && !rest.is_empty()
+            for below in readable_below(self.direct.forms(), form, member)
+                .iter()
+                .filter(|below| below.key.read_by(key))
             {
-                let below = vec![PathStep::Member(name.clone()), PathStep::Made(made.chain)];
-                self.read_below(target, below, rest, reads);
+                if let Some(target) = below.target {
+                    self.read_below(target, below.key.steps(), inner, reads);
+                }
+            }
+            if !rest.is_empty()
+                && let Some((target, made)) = self.made_by(form, member)
+            {
+                self.read_below(target, made, rest, reads);
                 continue;
             }
-            if member.kind == MemberKind::Cell && visited.insert((false, name.clone())) {
-                self.unknown_reads(Frame::own(form), None, unit, &unit.tree, reads, visited);
+            if first_read {
+                for unit in own_units(member) {
+                    let unit = form.definition.units.get(unit);
+                    self.unknown_reads(Frame::own(form), None, unit, &unit.tree, reads, visited);
+                }
             }
         }
+    }
+
+    /// The instance the value of `form`'s member `member` is, by its typed
+    /// steps, where the pass sees the constructor call that makes it.
+    fn made_by(&self, form: Form<'d>, member: &'d Member) -> Option<(Form<'d>, Vec<PathStep>)> {
+        let (name, unit) = (member.name.as_ref()?, member.unit?);
+        if member.parameter {
+            return None;
+        }
+        let made = made_value(form.definition.units.get(unit))?;
+        let target = self.direct.forms().made(&made.definition)?;
+        let steps = vec![PathStep::Member(name.clone()), PathStep::Made(made.chain)];
+        Some((target, steps))
     }
 
     /// Adds to `reads` the unknowns of the instance of `target` at `below`
