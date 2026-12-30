@@ -357,7 +357,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '3f7fa7543aed35d332c7b7c029fb2f567e67e6e4'
+blob = '9b969ad242f3823bc2a884b7be802953779de405'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -421,7 +421,7 @@ or found; `unwanted` asks `is_turn`; and the `Cause` of a drop, which only feeds
 a counter; and since #10575 ready work is taken by rank (`queue`,
 `next_ready`, `rank_turns`), a request can end for its time budget
 (`end_out_of_time`) and a `wait` can take a wake: which work runs and when,
-never what is kept, filed or found'''
+never what is kept, filed or found; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before: which work runs and when, never what is kept, filed or found'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor/openers.rs'
@@ -431,11 +431,11 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/builder.rs'
-blob = '2a61f38690aef436c1d0c76b93cd44b0c9990c85'
+blob = 'b2004b80965bfc47c455b826932d95660e2f9b2d'
 what = '''
 `Builder::on_store`, whose store's results are found only where this core's
 resource of a section's type states the engine the other core's did (since
-#12077)'''
+#12077); `Builder::schedule` (since the schedule hook of gate #10948, 2026-12-30), a setting no walk of this check gives: it decides which ready work a turn takes next, never what is kept, filed or found'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
