@@ -8,7 +8,7 @@
 //! `vertices_old + u`.
 //!
 //! Composes four primitives shipped by `reify-solver-elastic`:
-//! [`element_stiffness`] (per-tet `K_e`), [`assemble_global_stiffness`]
+//! [`element_stiffness`] (per-tet `K_e`), [`assemble_stiffness`]
 //! (sparse `K`), [`apply_dirichlet_row_elimination`] (in-place BC application),
 //! and [`solve_cg`] (Jacobi-preconditioned CG). All heavy lifting lives in
 //! the FEA crate; this module is plumbing.
@@ -17,10 +17,13 @@
 //! [`crate::laplacian::laplacian_smooth`] based on the magnitude of the
 //! parameter change and the laplacian-quickpass-threshold.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, CgCapExhausted, CgSolverOptions, DirichletBc, ElementOrder,
-    ElementStiffness, IsotropicElastic, SolverMode, apply_dirichlet_row_elimination,
-    assemble_global_stiffness, cg_cap_failure, element_stiffness, solve_cg, tet_volume_p1,
+    AssemblyElement, CgCapExhausted, CgSolverOptions, DirichletBc, ElementOrder, ElementStiffness,
+    IsotropicElastic, SolverMode, apply_dirichlet_row_elimination, assemble_stiffness,
+    cg_cap_failure, element_stiffness, never_cancel, solve_cg, tet_volume_p1,
 };
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 
@@ -134,9 +137,8 @@ pub enum ElasticityFailure {
 
     /// An entry in `old_mesh.tet_indices` references a node index ≥ `n_nodes`
     /// (overflow-safe check via `(*idx as usize) >= n_nodes`). Validated
-    /// upfront before assembly to avoid coupling to
-    /// `assemble_global_stiffness`'s debug-only panic shape. The first
-    /// offending index is returned as the payload.
+    /// before assembly, because `assemble_stiffness` panics on such an index.
+    /// The first offending index is returned as the payload.
     InvalidTetIndex(u32),
 
     /// `old_mesh.tet_indices` is empty (no continuum elements) but
@@ -282,7 +284,7 @@ pub fn elasticity_morph_with_cg_opts(
 
     // Short-circuit when there are no tets to assemble. Without this guard a
     // no-tet mesh falls into the FEA pipeline and panics:
-    // assemble_global_stiffness emits a 3N×3N matrix with zero stored entries,
+    // assemble_stiffness emits a 3N×3N matrix with zero stored entries,
     // apply_dirichlet_row_elimination asserts 'DirichletBc has no explicit
     // diagonal entry' (debug build), or solve_cg panics in
     // extract_diag_jacobi on a zero/missing diagonal.
@@ -411,17 +413,13 @@ pub fn elasticity_morph_with_cg_opts(
         })
         .collect();
 
-    // Both modes below are serial by choice. The speed-ups that would change
-    // that — caching the factorisation of the tick-invariant post-BC K, and
-    // parallel assembly/CG (giving up the bit-determinism the tests below pin)
-    // — are recorded in docs/prds/v0_3/mesh-morphing.md §"Measured performance
-    // status"; whether to take either is decided by [MILESTONE] #7836.
-    //
-    // AssemblyMode::Deterministic — bit-stable across runs and machines (load-
-    // bearing for the FEA warm-start cache, PRD task #15). Parallel-mode
-    // policy lives in PRD task #16's ElasticOptions resolution layer, not in
-    // this primitive.
-    let mut k_global = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+    // One thread. Assembly gives the same bits at any thread count and
+    // `solve_cg` is single-threaded, so the morph is bit-identical across runs
+    // on one machine. Caching the factorisation of the tick-invariant post-BC K
+    // is recorded in docs/prds/v0_3/mesh-morphing.md §"Measured performance
+    // status"; whether to take it is decided by [MILESTONE] #7836.
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // f = 0 — the morph BVP has no body forces or surface tractions; surface
     // motion is prescribed entirely via Dirichlet BCs.
@@ -445,8 +443,7 @@ pub fn elasticity_morph_with_cg_opts(
     }
     apply_dirichlet_row_elimination(&mut k_global, &mut f, &bcs);
 
-    // SolverMode::Deterministic — same rationale as AssemblyMode::Deterministic
-    // above. The `cg_opts` parameter controls tolerance and max_iter; default
+    // The `cg_opts` parameter controls tolerance and max_iter; default
     // opts (tolerance 1e-8, max_iter 1000) are calibrated for general FEA
     // workloads. Custom opts (e.g. tight tolerance + max_iter=1) let tests
     // exercise the SolverNotConverged path without a pathological mesh.
@@ -571,7 +568,7 @@ mod tests {
     /// With every DOF Dirichlet-pinned (12/12), the post-Dirichlet K becomes
     /// `diag(1.0)`; CG converges in ≤ 1 iteration; `u = prescribed
     /// displacements = 0`; output positions equal input positions within fp
-    /// tolerance. Exercises element_stiffness + assemble_global_stiffness +
+    /// tolerance. Exercises element_stiffness + assemble_stiffness +
     /// apply_dirichlet_row_elimination + solve_cg in one shot.
     #[test]
     fn elasticity_morph_with_zero_displacement_bcs_on_single_tet_returns_input_positions_within_fp_tolerance()
@@ -752,11 +749,8 @@ mod tests {
     /// Two `elasticity_morph` calls on the same input must produce
     /// bit-equal `vertices`. Pins the contract that the FEA warm-start
     /// cache (PRD task #15) and reproducible morphed-mesh caching rely on.
-    /// Defends against a future refactor swapping `AssemblyMode::Deterministic`
-    /// or `SolverMode::Deterministic` for their `Parallel` counterparts —
-    /// those produce tolerance-equivalent but not bit-equal results across
-    /// thread counts (per the `Parallel` docs of `reify_solver_elastic::SolverMode`
-    /// and `reify_solver_elastic::AssemblyMode`). Reuses the cone fixture from
+    /// Defends against a future refactor whose results depend on thread
+    /// timing, such as a parallel CG reduction. Reuses the cone fixture from
     /// step-9. Mirrors `laplacian_smooth_is_deterministic_across_runs_with_same_input`
     /// (laplacian.rs).
     #[test]
@@ -976,12 +970,8 @@ mod tests {
             .expect("InverseEdgeLengthSquared should succeed");
 
         // (b) Determinism: running InverseEdgeLengthSquared twice yields bit-equal output.
-        // The assertion is intentionally bit-exact (not tolerance-based): this is the
-        // correct contract while AssemblyMode::Deterministic + SolverMode::Deterministic
-        // are in effect (see elasticity_morph's assembly and CG calls). If the solver is
-        // ever parallelised (e.g. rayon-based reductions), this assertion will go flaky
-        // — update it to a tolerance-based check and document the new determinism
-        // contract at that point.
+        // Bit-exact, not tolerance-based: assembly and CG give the same bits on every
+        // run on one machine.
         let out_inv_edge_2 = elasticity_morph(&mesh, &prescribed, &opts_inv_edge)
             .expect("InverseEdgeLengthSquared second run should succeed");
         assert_eq!(
@@ -1134,7 +1124,7 @@ mod tests {
     /// contract: silently dropping BCs would be semantically wrong.
     ///
     /// Without the `tet_indices.is_empty()` guard the no-BC path would fall
-    /// into the FEA pipeline and panic: `assemble_global_stiffness` emits a
+    /// into the FEA pipeline and panic: `assemble_stiffness` emits a
     /// 3N×3N matrix with zero stored entries and `solve_cg` panics in
     /// `extract_diag_jacobi` on a zero/missing diagonal.
     #[test]
