@@ -5,7 +5,7 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a9ca34331a5642af600e13a165701446ce201946'
+blob = '1f35c8c415b4924ef4b3e2109efc3deaf6967634'
 what = '''
 `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
 `wait`, `run`, `drain`, `trim`, and since #10575 `wake_handle`: the calls the

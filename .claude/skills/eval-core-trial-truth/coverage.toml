@@ -212,7 +212,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '9023eeec4a19624b85828133db19ff4d0ba4f213'
+blob = '9ffb8a581e223da56ddcfdc3d30fffc8f128ddc3'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
 and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
@@ -222,8 +222,9 @@ since #12077 the toy kernel's make, which returns the kernel with the outside
 engine `toy.kernel` at version 1; since #11515 the counts of bodies set aside
 per kind and of cheap parts (`Work::set_aside`, `run_twice`, `nobody_came_for`),
 which no trial reads; since #11941 `two_shapes_of_one_side`, which no trial
-reads; since #10575 `endings`, the errors that ended a request, which it does
-not use'''
+reads; since #10575 `endings`, the errors that ended a request, and
+`run_through_gate`, which runs a gated core to rest, neither of which it
+uses'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'

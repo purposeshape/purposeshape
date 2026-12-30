@@ -83,7 +83,9 @@ closes among them, is remembered in `dropped_sections`, and a section started at
 `Ask::Exclusive` arm of `advance` is counted as started again, which no rule of
 this check reads; since #10575 `queue`,
 `next_ready` and `rank_turns` take the ready work by rank and then by arrival,
-which starts none that would not start without it; `end_out_of_time`, before
+which starts none that would not start without it, unless a request is ended or
+its demand replaced with work left to do, when the order decides which of that
+work had started; `end_out_of_time`, before
 each step of a turn, ends a request by `end_exhausted`, a cause as an end by a
 paths budget is; and a `wait` that takes a wake delivers no section'''
 
@@ -257,7 +259,7 @@ nobody came for, the two counters R3's books compare with the instant count
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a9ca34331a5642af600e13a165701446ce201946'
+blob = '1f35c8c415b4924ef4b3e2109efc3deaf6967634'
 what = '''
 `Core::wait` and `wake_handle` (since #10575: a wait that takes a wake delivers no
 section, and takes a turn as any wait does); `Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and

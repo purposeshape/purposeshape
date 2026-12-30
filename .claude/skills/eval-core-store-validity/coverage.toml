@@ -439,7 +439,7 @@ resource of a section's type states the engine the other core's did (since
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'a9ca34331a5642af600e13a165701446ce201946'
+blob = '1f35c8c415b4924ef4b3e2109efc3deaf6967634'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a

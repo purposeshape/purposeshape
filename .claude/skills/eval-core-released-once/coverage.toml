@@ -203,7 +203,7 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '9023eeec4a19624b85828133db19ff4d0ba4f213'
+blob = '9ffb8a581e223da56ddcfdc3d30fffc8f128ddc3'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
@@ -211,7 +211,8 @@ the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 kernel's make returns it with the outside engine `toy.kernel` at version 1;
 since #11941 `two_shapes_of_one_side`, a design of the snapshot-function walk
 moved here, which no walk of this check uses; since #10575 `endings`, the errors
-that ended a request, which it does not use either'''
+that ended a request, and `run_through_gate`, which opens the gate once for each
+`wait` until a gated core rests, neither of which it uses'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/logged.rs'
@@ -263,12 +264,23 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '65543e62c3335160aa0d2a558511e5254b700007'
+blob = '09f7ee323be7e004e60c1127a47b9e7bb50761be'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;
 since #11251 `accepted_trial_census`, which builds a fresh core in the
 session's world and drops it before the session goes on; since #10575 a
 `Together` event runs the core to rest and is judged and drained as an `Evaluate`
-is, and check 2's core may be handed the warm kinds' cold results, which hold no
-box'''
+is; and `Session::fresh_check`, which has check 2's core built in the session's
+world'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/fresh_checks.rs'
+blob = 'fb4c72ad66a5e7f8820934cb45372f0c540b0963'
+what = '''
+moved out of `sequences/session.rs` by #10575: `FreshCheck::handed`, what the
+fresh core of check 2, in the session's world, holds of the session core's boxes
+(the results not claimed deterministic, a shape's among them; the warm kinds'
+cold results it may be handed too hold no box) and that the order check's, in a
+world of its own, is handed none; and `FreshCheck::ask`, which drains and drops
+that core before the session's closing sequence'''
