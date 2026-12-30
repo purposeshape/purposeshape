@@ -9,7 +9,7 @@ use reify_eval_core::Budget;
 use super::choices::{Extent, Plan};
 use super::drive::{Bounds, Broken, Drive, Ran, run};
 use super::family::Family;
-use super::judge::{Breach, Judge};
+use super::judge::{Breach, Judge, Told};
 use super::reached::Reached;
 use super::walk::{Failed, judge_of, walk_orders};
 use crate::ticking::Ticking;
@@ -69,7 +69,7 @@ impl Race {
 struct Raced {
     /// Whether the time budget ended its request.
     ended: bool,
-    told_cycle: bool,
+    told: Told,
 }
 
 /// Runs `race` with a time budget of `ticks` ticks, and then asks again
@@ -91,10 +91,10 @@ fn host(drive: &mut Drive, race: &Race, ticks: u32, judge: &Judge) -> Result<Rac
     let again = drive.ask(&race.timed, Budget::unlimited());
     drive.rest();
     events.extend(drive.take_events());
-    let told_cycle = judge.told_everything(&events, &unbounded)?;
+    let mut told = judge.told_everything(&events, &unbounded)?;
     let ended = judge.told_everything_or_ended(&events, &timed)?;
-    let told_cycle = judge.told_everything(&events, &again)? || told_cycle;
-    Ok(Raced { ended, told_cycle })
+    told |= judge.told_everything(&events, &again)?;
+    Ok(Raced { ended, told })
 }
 
 /// The time budget that ends no request: more ticks than any run reads.
@@ -123,7 +123,7 @@ fn walk_budget(
             host(drive, race, ticks, judge)
         })?;
         some_ended |= raced.ended;
-        reached.ran(&ran, raced.told_cycle);
+        reached.ran(&ran, raced.told);
         reached.raced(raced.ended);
         let Ran { made, .. } = ran;
         Ok(made)

@@ -8,7 +8,7 @@ use reify_eval_core::Budget;
 use super::choices::{Choice, Extent, Plan, departures, each_order};
 use super::drive::{Asked, Bounds, Broken, Drive, Ran, run};
 use super::family::{Case, Entry, Family};
-use super::judge::{Breach, Judge};
+use super::judge::{Breach, Judge, Told};
 use super::reached::Reached;
 
 /// A run that broke what it is held to, told so that it can be run again.
@@ -60,12 +60,12 @@ pub fn walk_orders(
 }
 
 /// Asks for the paths of `case` and comes to rest, as its entry says, each
-/// request held at each rest to what it must be told; whether one was told
-/// "cycle".
-fn host(drive: &mut Drive, case: &Case, judge: &Judge) -> Result<bool, Breach> {
+/// request held at each rest to what it must be told; what they were told
+/// of.
+fn host(drive: &mut Drive, case: &Case, judge: &Judge) -> Result<Told, Breach> {
     let mut asked: Vec<Asked> = Vec::new();
     let mut events = Vec::new();
-    let mut told_cycle = false;
+    let mut told = Told::default();
     let requests: Vec<&[usize]> = match case.entry {
         Entry::Together => vec![&case.order],
         Entry::Apart | Entry::InTurn => case.order.chunks(1).collect(),
@@ -77,11 +77,11 @@ fn host(drive: &mut Drive, case: &Case, judge: &Judge) -> Result<bool, Breach> {
             drive.rest();
             events.extend(drive.take_events());
             for asked in &asked {
-                told_cycle |= judge.told_everything(&events, asked)?;
+                told |= judge.told_everything(&events, asked)?;
             }
         }
     }
-    Ok(told_cycle)
+    Ok(told)
 }
 
 /// Walks `case` under each order of `extent`, counting in `reached`.
@@ -96,8 +96,8 @@ fn walk_case(
     let (own, _) = run_by(Plan::OWN_ORDER, Bounds::OWN_ORDER)?;
     let bounds = Bounds::for_a_case_that_took(&own);
     walk_orders(extent, |plan| {
-        let (ran, told_cycle) = run_by(plan, bounds)?;
-        reached.ran(&ran, told_cycle);
+        let (ran, told) = run_by(plan, bounds)?;
+        reached.ran(&ran, told);
         let Ran { made, .. } = ran;
         Ok(made)
     })

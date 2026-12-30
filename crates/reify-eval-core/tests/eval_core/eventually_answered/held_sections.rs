@@ -1,8 +1,9 @@
 //! Two resources whose sections wait until the test lets them finish, and
-//! the kind that runs a section on one. The test knows which resource has a
+//! the kinds that run a section on one. The test knows which resource has a
 //! section in flight from a ledger the bodies write as they ask, on the
 //! thread that drives the core, so nothing here turns on a thread's timing.
 
+use std::panic::resume_unwind;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -188,6 +189,22 @@ async fn ledger(cx: &Cx) -> SharedLedger {
     }
 }
 
+/// Runs `work` in a section on resource `N`, once the test lets the section
+/// through.
+async fn in_a_held_section<const N: usize>(
+    cx: &Cx,
+    work: impl FnOnce() -> i64 + Send + 'static,
+) -> i64 {
+    let asked = ledger(cx).await.asking(N);
+    let section = move |holding: &mut Holding<N>, _: &_| {
+        asked.begin();
+        let _ = holding.begun.send(());
+        let _ = holding.let_through.recv();
+        work()
+    };
+    cx.exclusive(section).await
+}
+
 impl<const N: usize> Kind for Sectioned<N> {
     type Out = i64;
     const ID: KindId = KindId(["test.sectioned.0", "test.sectioned.1"][N]);
@@ -198,14 +215,39 @@ impl<const N: usize> Kind for Sectioned<N> {
             Ok(Some(value)) => value,
             without_one => return toy::produced_int(without_one),
         };
-        let asked = ledger(cx).await.asking(N);
-        let section = move |holding: &mut Holding<N>, _: &_| {
-            asked.begin();
-            let _ = holding.begun.send(());
-            let _ = holding.let_through.recv();
-            value
-        };
-        toy::produced_int(Ok(Some(cx.exclusive(section).await)))
+        toy::produced_int(Ok(Some(in_a_held_section::<N>(cx, move || value).await)))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Runs a section on resource 1 that panics, which leaves its node without
+/// an answer for a failure outside the inputs and the resource dead. In a
+/// family that has one, no other node runs a section there, and no walk
+/// ends a request part way: a section asked for behind the one that panics
+/// never begins, and the test would wait for it.
+pub struct PanicsInItsSection;
+
+impl PanicsInItsSection {
+    pub fn declared() -> Declaration {
+        Declaration::new(Self::ID).bind("ledger", toy::input(LEDGER))
+    }
+}
+
+impl Kind for PanicsInItsSection {
+    type Out = i64;
+    const ID: KindId = KindId("test.panics_in_its_section");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let panics = || resume_unwind(Box::new("the section of a node that always panics"));
+        toy::produced_int(Ok(Some(in_a_held_section::<1>(cx, panics).await)))
     }
 
     fn content(out: &i64) -> Option<Hash128> {

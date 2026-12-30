@@ -5,7 +5,7 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use reify_eval_core::{Budget, Builder, Core, Event, Request, Snapshot, Turn};
+use reify_eval_core::{Budget, Builder, Core, Counters, Event, Request, Snapshot, Turn};
 
 use super::choices::{Among, Choice, Choices, Plan};
 use super::family::{Family, Sections};
@@ -47,6 +47,8 @@ pub struct Ran {
     pub made: Vec<Choice>,
     pub rounds: u64,
     pub waits: u64,
+    /// Whether work of two priorities was ready at one time.
+    pub met_two_ranks: bool,
 }
 
 impl Ran {
@@ -89,16 +91,30 @@ pub fn core_for(family: &Family, builder: Builder) -> (Option<HeldSections>, Cor
     let mut core = builder.build();
     let held = match family.sections {
         Sections::None => None,
-        Sections::OnTwoResources => Some(HeldSections::add_to(&mut core)),
+        Sections::OneAtATime | Sections::TwoAtOnce => Some(HeldSections::add_to(&mut core)),
     };
     let ledger = held.iter().map(HeldSections::input);
     let snapshot = core.snapshot(family.inputs.iter().cloned().chain(ledger));
     (held, core, snapshot)
 }
 
+/// `builder`, on the store left by the earlier core of `family`, if any.
+fn on_the_earlier_store(family: &Family, builder: Builder) -> Builder {
+    let Some(earlier) = &family.earlier else {
+        return builder;
+    };
+    let mut core = with_the_walks_kinds().build();
+    let snapshot = core.snapshot(earlier.inputs.iter().cloned());
+    let asked: Vec<_> = earlier.asked.iter().collect();
+    let (request, _) = toy::evaluate_to_idle(&mut core, &snapshot, &asked);
+    core.end(request);
+    builder.on_store(core.into_store())
+}
+
 impl<'a> Drive<'a> {
     fn new(family: &'a Family, choices: Choices, most_waits: u64) -> Self {
         let builder = with_the_walks_kinds().schedule(choices.clone());
+        let builder = on_the_earlier_store(family, builder);
         let (held, core, snapshot) = core_for(family, builder);
         Self {
             family,
@@ -113,10 +129,8 @@ impl<'a> Drive<'a> {
 
     /// Opens a request for the asked paths at `places`, in that order.
     pub fn ask(&mut self, places: &[usize], budget: Budget) -> Asked {
-        let paths = places.iter().map(|at| &self.family.asked[*at]);
-        let request = self
-            .core
-            .evaluate(&self.snapshot, toy::demand(paths), budget);
+        let demand = self.family.demand(places);
+        let request = self.core.evaluate(&self.snapshot, demand, budget);
         Asked {
             request,
             places: places.to_vec(),
@@ -152,6 +166,10 @@ impl<'a> Drive<'a> {
     pub fn take_events(&mut self) -> Vec<Event> {
         self.core.take_events()
     }
+
+    pub fn counters(&self) -> &Counters {
+        self.core.counters()
+    }
 }
 
 /// Runs `host` on a fresh core of `family` that chooses by `plan`; what it
@@ -163,7 +181,7 @@ pub fn run<T>(
     bounds: Bounds,
     host: impl FnOnce(&mut Drive) -> Result<T, Breach>,
 ) -> Result<(Ran, T), Broken> {
-    let choices = Choices::new(plan, bounds.rounds);
+    let choices = Choices::new(plan, family.offered, bounds.rounds);
     let hosted = || {
         let mut drive = Drive::new(family, choices.clone(), bounds.waits);
         let given = host(&mut drive)?;
@@ -175,11 +193,11 @@ pub fn run<T>(
     let made = choices.made();
     match ended {
         Ok((waits, given)) => {
-            let rounds = choices.rounds();
             let ran = Ran {
                 made,
-                rounds,
+                rounds: choices.rounds(),
                 waits,
+                met_two_ranks: choices.met_two_ranks(),
             };
             Ok((ran, given))
         }

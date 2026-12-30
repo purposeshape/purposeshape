@@ -3,8 +3,9 @@
 
 use std::fmt;
 
-use reify_eval_core::{Input, InputKey, Path, StepKey};
+use reify_eval_core::{Demand, Input, InputKey, Path, Priority, StepKey};
 
+use super::choices::Offered;
 use crate::every_order;
 
 pub struct Family {
@@ -14,18 +15,61 @@ pub struct Family {
     /// Those of `asked` that answer "cycle": each on a ring of waits, or
     /// below a node on one.
     pub on_a_ring: Vec<Path>,
+    /// Those of `asked` that a failure outside the inputs leaves pending.
+    pub pending: Vec<Path>,
+    /// Those of `asked` demanded at a higher priority than the others.
+    pub urgent: Vec<Path>,
     pub sections: Sections,
+    /// What a core before the walked one was asked, where the walked core
+    /// is built on the store it left; an empty store where none was.
+    pub earlier: Option<Earlier>,
+    pub offered: Offered,
 }
 
-/// Whether a family's nodes run sections.
+/// What an earlier core was asked, in one request on a snapshot of its own.
+pub struct Earlier {
+    pub inputs: Vec<(InputKey, Input)>,
+    pub asked: Vec<Path>,
+}
+
+/// Whether a family's nodes run sections, on the resources of
+/// held_sections.rs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sections {
     None,
-    /// On both resources of held_sections.rs, at one time in some order.
-    OnTwoResources,
+    /// No two resources have a section in flight at one time.
+    OneAtATime,
+    /// Both resources have, in some order.
+    TwoAtOnce,
 }
 
 impl Family {
+    /// The paths `asked` of a design of `inputs`, each at the lowest
+    /// priority on an empty store, where none is on a ring or pending and
+    /// no node runs a section.
+    pub fn of(name: &'static str, inputs: Vec<(InputKey, Input)>, asked: Vec<Path>) -> Self {
+        Self {
+            name,
+            inputs,
+            asked,
+            on_a_ring: Vec::new(),
+            pending: Vec::new(),
+            urgent: Vec::new(),
+            sections: Sections::None,
+            earlier: None,
+            offered: Offered::HighestRank,
+        }
+    }
+
+    /// A demand for the asked paths at `places`, each at its priority.
+    pub fn demand(&self, places: &[usize]) -> Demand {
+        let asked = places.iter().map(|at| &self.asked[*at]);
+        let (urgent, others) = asked
+            .cloned()
+            .partition::<Vec<_>, _>(|path| self.urgent.contains(path));
+        Demand::of(others).with(Priority::new(1), urgent)
+    }
+
     /// The asked paths at `places`, by name.
     pub fn shown(&self, places: &[usize]) -> String {
         let named: Vec<_> = places.iter().map(|at| shown(&self.asked[*at])).collect();
@@ -35,7 +79,15 @@ impl Family {
     /// The family, asked for those of its paths at `places` alone.
     pub fn asking(mut self, places: &[usize]) -> Self {
         self.asked = places.iter().map(|at| self.asked[*at].clone()).collect();
-        self.on_a_ring.retain(|path| self.asked.contains(path));
+        for some in [&mut self.on_a_ring, &mut self.pending, &mut self.urgent] {
+            some.retain(|path| self.asked.contains(path));
+        }
+        self
+    }
+
+    /// The family, its orders those among the entries `offered`.
+    pub fn offering(mut self, offered: Offered) -> Self {
+        self.offered = offered;
         self
     }
 

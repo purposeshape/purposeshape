@@ -4,14 +4,27 @@
 //! extent was fixed from the measured size of its family's walk. The walks
 //! are in `gate_walk.rs`.
 
-use super::choices::Extent;
-use super::families::{
-    a_call_and_its_child, a_diamond, a_reader_that_goes_on_past_a_ring_to_join_another,
-    a_reader_that_goes_on_past_a_ring_to_join_one_of_two, a_ring_of_three,
-    a_ring_of_two_and_its_reader, a_ring_through_a_guard, cells_that_wait_on_themselves,
-    sections_beside_a_ring, sections_on_two_resources,
+use reify_eval_core::Kind;
+
+use super::choices::{Extent, Offered};
+use super::families::solves::{
+    a_reader_of_a_solve_that_joins_a_ring, a_solve_and_its_readers, a_solve_its_constraint_reads,
+    a_solve_whose_trials_read_one_alike, an_inner_solve_beside_an_outer_one,
 };
-use super::gate_walk::{walked, walked_with_a_request_ended};
+use super::families::stored::{
+    a_checked_solve_beside_a_ring_in_its_check, a_mutual_reference_that_is_no_ring,
+    a_ring_of_lookups, a_stored_solve,
+};
+use super::families::{
+    a_call_and_its_child, a_call_that_calls_itself, a_child_whose_declarer_ends_on_a_ring,
+    a_diamond, a_diamond_at_two_priorities, a_reader_that_goes_on_past_a_ring_to_join_another,
+    a_reader_that_goes_on_past_a_ring_to_join_one_of_two, a_ring_of_three,
+    a_ring_of_two_and_its_reader, a_ring_through_a_guard, a_section_that_panics,
+    alike_over_a_held_section, cells_that_wait_on_themselves, sections_beside_a_ring,
+    sections_on_two_resources,
+};
+use super::gate_walk::{counted, walked, walked_with_a_request_ended};
+use crate::toy::Solve;
 
 #[test]
 fn a_diamond_of_cells_is_answered_alike_in_every_order() {
@@ -104,4 +117,150 @@ fn a_reader_that_goes_on_past_a_ring_joins_a_ring_of_two_in_every_order() {
         &a_reader_that_goes_on_past_a_ring_to_join_one_of_two(),
         Extent::EveryOrder,
     );
+}
+
+#[test]
+fn a_solve_and_its_readers_are_answered_alike_in_orders_near_the_core_s_own() {
+    walked(&a_solve_and_its_readers(), Extent::DepartingAtMost(4));
+}
+
+#[test]
+fn a_solve_and_its_unknown_are_answered_alike_in_every_order() {
+    let (s, u) = (0, 1);
+    walked(
+        &a_solve_and_its_readers().asking(&[s, u]),
+        Extent::EveryOrder,
+    );
+}
+
+#[test]
+fn a_solve_is_answered_whichever_round_a_request_beside_it_ends_at() {
+    walked_with_a_request_ended(&a_solve_and_its_readers(), Extent::DepartingAtMost(1));
+}
+
+#[test]
+fn a_solve_its_constraint_reads_answers_cycle_and_blocks_its_readers_in_orders_near_the_core_s_own()
+{
+    walked(&a_solve_its_constraint_reads(), Extent::DepartingAtMost(4));
+}
+
+#[test]
+fn a_solve_its_constraint_reads_answers_cycle_in_every_order() {
+    let (s, c) = (0, 1);
+    walked(
+        &a_solve_its_constraint_reads().asking(&[s, c]),
+        Extent::EveryOrder,
+    );
+}
+
+#[test]
+fn a_solve_read_under_another_s_trials_is_answered_alike_in_orders_near_the_core_s_own() {
+    walked(
+        &an_inner_solve_beside_an_outer_one(),
+        Extent::DepartingAtMost(3),
+    );
+}
+
+#[test]
+fn solves_read_under_trials_are_answered_whichever_round_a_request_beside_them_ends_at() {
+    walked_with_a_request_ended(
+        &an_inner_solve_beside_an_outer_one(),
+        Extent::DepartingAtMost(1),
+    );
+}
+
+#[test]
+fn a_solve_whose_trials_read_one_alike_answers_no_cycle_in_orders_near_the_core_s_own() {
+    walked(
+        &a_solve_whose_trials_read_one_alike(),
+        Extent::DepartingAtMost(4),
+    );
+}
+
+#[test]
+#[ignore = "blocked on #13233 — the core answers a ring while a node on it still waits on unfinished work outside it, so what the reader answers turns on what was asked first and on the order ready work is taken in"]
+fn a_reader_of_a_solve_joins_the_ring_it_reads_next_from_every_entry() {
+    walked(
+        &a_reader_of_a_solve_that_joins_a_ring(),
+        Extent::DepartingAtMost(2),
+    );
+}
+
+#[test]
+fn a_stored_solve_is_found_and_answered_alike_in_every_order() {
+    walked(&a_stored_solve(), Extent::EveryOrder);
+}
+
+#[test]
+fn a_stored_solve_s_body_is_not_run_again() {
+    let solve_runs = counted(&a_stored_solve(), |counters| counters.body_runs(Solve::ID));
+    assert_eq!(solve_runs, 0, "a check of its record finds the solve");
+}
+
+#[test]
+fn a_ring_of_cells_that_start_as_lookups_answers_cycle_on_each_in_every_order() {
+    walked(&a_ring_of_lookups(), Extent::EveryOrder);
+}
+
+#[test]
+fn stored_cells_that_read_each_other_on_either_side_of_a_flag_answer_no_cycle_in_every_order() {
+    walked(&a_mutual_reference_that_is_no_ring(), Extent::EveryOrder);
+}
+
+#[test]
+#[ignore = "blocked on #13236 — the core panics where a lookup checking a stored solve is made to miss and a ring in the view it checked in is answered at one rest"]
+fn a_stored_solve_checked_beside_a_ring_answers_cycle_in_every_order() {
+    walked(
+        &a_checked_solve_beside_a_ring_in_its_check(),
+        Extent::EveryOrder,
+    );
+}
+
+#[test]
+fn nodes_alike_over_a_held_section_are_answered_alike_in_every_order() {
+    walked(&alike_over_a_held_section(), Extent::EveryOrder);
+}
+
+#[test]
+fn a_node_joins_the_run_of_one_alike_whose_section_is_held() {
+    let sections = counted(&alike_over_a_held_section(), |counters| counters.sections());
+    assert_eq!(sections, 2, "one for what both read, and one for the two");
+}
+
+#[test]
+fn a_node_joined_to_a_run_is_answered_whichever_round_the_run_s_request_ends_at() {
+    walked_with_a_request_ended(&alike_over_a_held_section(), Extent::DepartingAtMost(1));
+}
+
+#[test]
+fn a_diamond_asked_at_two_priorities_is_answered_alike_in_every_order() {
+    walked(&a_diamond_at_two_priorities(), Extent::EveryOrder);
+}
+
+#[test]
+fn a_diamond_asked_at_two_priorities_is_answered_alike_whatever_rank_is_taken_first() {
+    let (d, c) = (0, 2);
+    let any_rank = a_diamond_at_two_priorities().offering(Offered::EveryEntry);
+    walked(&any_rank.asking(&[d, c]), Extent::EveryOrder);
+}
+
+#[test]
+fn a_reader_of_a_section_that_panics_is_told_so_and_no_other_in_every_order() {
+    let (c, x) = (0, 2);
+    walked(&a_section_that_panics().asking(&[c, x]), Extent::EveryOrder);
+}
+
+#[test]
+fn every_reader_of_a_section_that_panics_is_told_so_in_orders_near_the_core_s_own() {
+    walked(&a_section_that_panics(), Extent::DepartingAtMost(2));
+}
+
+#[test]
+fn a_child_whose_declarer_ends_on_a_ring_answers_as_declared_in_every_order() {
+    walked(&a_child_whose_declarer_ends_on_a_ring(), Extent::EveryOrder);
+}
+
+#[test]
+fn a_call_that_calls_itself_comes_to_rest_at_the_depth_setting_in_every_order() {
+    walked(&a_call_that_calls_itself(), Extent::EveryOrder);
 }

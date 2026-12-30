@@ -1,10 +1,15 @@
-//! What a run is held to: every request is told exactly one final answer at
-//! each path it demands, and each answer is the one a fresh core built
-//! without a schedule gives where it is asked for that path alone.
+//! What a run is held to: every request is told exactly one answer at each
+//! path it demands, final or, where a failure outside the inputs leaves the
+//! path without one, pending; and each answer is the one a fresh core built
+//! without a schedule, on an empty store, gives where it is asked for that
+//! path alone.
 
 use std::fmt;
+use std::ops::BitOrAssign;
 
-use reify_eval_core::{Answer, Budget, Event, Failure, RequestError};
+use reify_eval_core::{
+    Answer, Budget, Event, Failure, OutsideFailure, RequestError, ResourceDeath,
+};
 
 use super::choices::Plan;
 use super::drive::{Asked, Bounds, Broken, core_for, run};
@@ -73,8 +78,8 @@ impl<'a> Judge<'a> {
     ///
     /// # Panics
     ///
-    /// If one is pending, or if the paths that answer "cycle" are not those
-    /// the family says are on a ring.
+    /// If the paths that answer "cycle" are not those the family says are on
+    /// a ring, or those that are pending not those it says are.
     pub fn of(family: &'a Family) -> Result<Self, (usize, Broken)> {
         let mut asked_alone = Vec::new();
         for at in 0..family.asked.len() {
@@ -90,11 +95,11 @@ impl<'a> Judge<'a> {
             family,
             asked_alone,
         };
-        judge.assert_the_rings_are_the_family_s();
+        judge.assert_the_family_says_so();
         Ok(judge)
     }
 
-    fn assert_the_rings_are_the_family_s(&self) {
+    fn assert_the_family_says_so(&self) {
         let answers = self.family.asked.iter().zip(&self.asked_alone);
         for (path, answer) in answers {
             assert_eq!(
@@ -105,9 +110,11 @@ impl<'a> Judge<'a> {
                 self.family.name,
                 shown(path)
             );
-            assert!(
-                !matches!(answer, Got::Pending(_)),
-                "{}: {} is pending, asked alone",
+            assert_eq!(
+                is_pending(answer),
+                self.family.pending.contains(path),
+                "{}: whether {} is pending asked alone, and whether the design leaves it so; it \
+                 answers {answer:?}",
                 self.family.name,
                 shown(path)
             );
@@ -129,9 +136,9 @@ impl<'a> Judge<'a> {
     }
 
     /// Holds that `events` tell `asked`, which nothing ends, one answer at
-    /// each path it demands, that of a core asked for the path alone;
-    /// whether one was "cycle".
-    pub fn told_everything(&self, events: &[Event], asked: &Asked) -> Result<bool, Breach> {
+    /// each path it demands, that of a core asked for the path alone; what
+    /// it was told of.
+    pub fn told_everything(&self, events: &[Event], asked: &Asked) -> Result<Told, Breach> {
         no_stray(events)?;
         let endings = toy::endings(events, asked.request.id());
         if !endings.is_empty() {
@@ -144,7 +151,11 @@ impl<'a> Judge<'a> {
             };
             self.is_as_asked_alone(*at, told)?;
         }
-        Ok(told.iter().flatten().any(is_cycle))
+        let told = || told.iter().flatten();
+        Ok(Told {
+            cycle: told().any(is_cycle),
+            pending: told().any(is_pending),
+        })
     }
 
     /// Holds that `events` either tell `asked`, which has a time budget,
@@ -183,7 +194,7 @@ impl<'a> Judge<'a> {
 
     fn is_as_asked_alone(&self, at: usize, told: &Got) -> Result<(), Breach> {
         let asked_alone = &self.asked_alone[at];
-        if told == asked_alone {
+        if alike(told, asked_alone) {
             return Ok(());
         }
         Err(Breach::ToldOtherwise {
@@ -194,11 +205,53 @@ impl<'a> Judge<'a> {
     }
 }
 
+/// What some request was told of.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Told {
+    pub cycle: bool,
+    pub pending: bool,
+}
+
+impl BitOrAssign for Told {
+    fn bitor_assign(&mut self, other: Self) {
+        self.cycle |= other.cycle;
+        self.pending |= other.pending;
+    }
+}
+
+/// Whether `told` is the answer `asked_alone` is. Two pending answers are
+/// alike where one death of one resource left the path so: the body whose
+/// section killed it is told that the section panicked, and one that asks
+/// for a section later that the resource is dead.
+fn alike(told: &Got, asked_alone: &Got) -> bool {
+    let death = death_told_of(told);
+    told == asked_alone || (death.is_some() && death == death_told_of(asked_alone))
+}
+
+/// The resource a section's panic killed, and the panic's message, where
+/// that left the path `got` is told of pending.
+fn death_told_of(got: &Got) -> Option<(&str, &str)> {
+    match got {
+        Got::Pending(
+            OutsideFailure::SectionPanicked { resource, message }
+            | OutsideFailure::ResourceDead {
+                resource,
+                death: ResourceDeath::SectionPanicked { message },
+            },
+        ) => Some((resource, message)),
+        _ => None,
+    }
+}
+
+fn is_pending(got: &Got) -> bool {
+    matches!(got, Got::Pending(_))
+}
+
 fn is_cycle(got: &Got) -> bool {
     *got == Got::Failed(Failure::Cycle)
 }
 
-/// Holds that `events` are answers for good and endings alone: no kind of
+/// Holds that `events` are final and pending answers and endings alone: no kind of
 /// the walks publishes a partial or a note, and no core of them is in the
 /// debug mode.
 fn no_stray(events: &[Event]) -> Result<(), Breach> {

@@ -12,7 +12,7 @@ use reify_eval_core::{Hash128, Priority, Schedule};
 /// What a choice is made among.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Among {
-    /// The ready entries of the highest rank, first to arrive first.
+    /// The ready entries offered, in the order the core takes them.
     ReadyEntries,
     /// The resources that have a section in flight, the one whose section
     /// started first first.
@@ -76,9 +76,24 @@ fn drawn(seed: u64, at: usize, options: usize) -> usize {
     usize::try_from(option).expect("an option is below a usize")
 }
 
+/// Which of the ready entries a turn chooses among.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// Those of the highest rank ready: at one time what a higher priority
+    /// needs starts first (contract 10), so no other order is one the core
+    /// may take.
+    HighestRank,
+    /// Every one, whatever its rank. A priority changes no answer, so what
+    /// a run is held to holds in these orders too.
+    EveryEntry,
+}
+
 /// One run as it goes: its plan, the choices made and the rounds so far.
 struct Script {
     plan: Plan,
+    offered: Offered,
+    /// Whether some choice was made while entries of two ranks were ready.
+    met_two_ranks: bool,
     made: Vec<Choice>,
     /// How many times a turn came for ready work.
     rounds: u64,
@@ -136,10 +151,13 @@ impl Script {
 pub struct Choices(Arc<Mutex<Script>>);
 
 impl Choices {
-    /// The choices of a run by `plan`, which may take `most_rounds` rounds.
-    pub fn new(plan: Plan, most_rounds: u64) -> Self {
+    /// The choices of a run by `plan` among the entries `offered`, which
+    /// may take `most_rounds` rounds.
+    pub fn new(plan: Plan, offered: Offered, most_rounds: u64) -> Self {
         Self(Arc::new(Mutex::new(Script {
             plan,
+            offered,
+            met_two_ranks: false,
             made: Vec::new(),
             rounds: 0,
             most_rounds,
@@ -166,6 +184,11 @@ impl Choices {
         self.script().rounds
     }
 
+    /// Whether entries of two ranks were ready at one time.
+    pub fn met_two_ranks(&self) -> bool {
+        self.script().met_two_ranks
+    }
+
     /// # Panics
     ///
     /// If the run ended before it made every choice of the run it follows.
@@ -183,15 +206,17 @@ impl Choices {
     }
 }
 
-/// Offers the entries of the highest rank ready alone: at one time what a
-/// higher priority needs starts first (contract 10), so no other order is
-/// one the core may take.
 impl Schedule for Choices {
     fn take(&mut self, ready: &[Priority]) -> usize {
         let highest = ready[0];
-        let options = ready.iter().take_while(|rank| **rank == highest).count();
+        let of_the_highest = ready.iter().take_while(|rank| **rank == highest).count();
         let mut script = self.script();
         script.round();
+        script.met_two_ranks |= of_the_highest < ready.len();
+        let options = match script.offered {
+            Offered::HighestRank => of_the_highest,
+            Offered::EveryEntry => ready.len(),
+        };
         script.choose(Among::ReadyEntries, options)
     }
 
@@ -266,7 +291,18 @@ mod tests {
 
     use reify_eval_core::{Priority, Schedule};
 
-    use super::{Among, Choices, Extent, Plan, departures, each_order};
+    use super::{Among, Choices, Extent, Offered, Plan, departures, each_order};
+
+    /// The choices of a run in the core's own order, which may take
+    /// `most_rounds` rounds.
+    fn own_order(most_rounds: u64) -> Choices {
+        Choices::new(Plan::OWN_ORDER, Offered::HighestRank, most_rounds)
+    }
+
+    /// The choices of a run that follows the one that made `earlier`.
+    fn following(earlier: &Choices) -> Choices {
+        Choices::new(Plan::Following(earlier.made()), Offered::HighestRank, 0)
+    }
 
     /// The option each run of `extent` took at each choice, where a run
     /// chooses among 3, then among as many as it took before and 1 more,
@@ -274,7 +310,7 @@ mod tests {
     fn orders_of(extent: Extent) -> Vec<Vec<usize>> {
         let mut orders = Vec::new();
         let Ok(()) = each_order::<Infallible>(extent, |plan| {
-            let choices = Choices::new(plan, 0);
+            let choices = Choices::new(plan, Offered::HighestRank, 0);
             let first = choices.choose(Among::ReadyEntries, 3);
             choices.choose(Among::Sections, first + 1);
             choices.choose(Among::ReadyEntries, 2);
@@ -320,7 +356,7 @@ mod tests {
     #[test]
     fn the_schedule_offers_the_entries_of_the_highest_rank_alone() {
         let (low, high) = (Priority::default(), Priority::new(1));
-        let mut choices = Choices::new(Plan::OWN_ORDER, 9);
+        let mut choices = own_order(9);
         assert_eq!(choices.take(&[high, high, low]), 0);
         choices.nothing_ready();
         let made = choices.made();
@@ -329,26 +365,38 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_told_to_offers_every_entry_whatever_its_rank() {
+        let (low, high) = (Priority::default(), Priority::new(1));
+        let mut choices = Choices::new(Plan::OWN_ORDER, Offered::EveryEntry, 9);
+        choices.take(&[high, high]);
+        assert!(!choices.met_two_ranks());
+        choices.take(&[high, high, low]);
+        assert!(choices.met_two_ranks());
+        let options: Vec<_> = choices.made().iter().map(|choice| choice.options).collect();
+        assert_eq!(options, [2, 3]);
+    }
+
+    #[test]
     #[should_panic(expected = "something other than the schedule decided the run")]
     fn a_run_that_meets_other_options_than_the_one_it_follows_is_refused() {
-        let earlier = Choices::new(Plan::OWN_ORDER, 0);
+        let earlier = own_order(0);
         earlier.choose(Among::ReadyEntries, 2);
-        let later = Choices::new(Plan::Following(earlier.made()), 0);
+        let later = following(&earlier);
         later.choose(Among::ReadyEntries, 3);
     }
 
     #[test]
     #[should_panic(expected = "before the 1 it follows")]
     fn a_run_that_ends_before_the_one_it_follows_is_refused() {
-        let earlier = Choices::new(Plan::OWN_ORDER, 0);
+        let earlier = own_order(0);
         earlier.choose(Among::ReadyEntries, 2);
-        Choices::new(Plan::Following(earlier.made()), 0).assert_followed_to_the_end();
+        following(&earlier).assert_followed_to_the_end();
     }
 
     #[test]
     #[should_panic(expected = "not at rest after 2 rounds")]
     fn a_run_past_its_rounds_is_stopped() {
-        let mut choices = Choices::new(Plan::OWN_ORDER, 2);
+        let mut choices = own_order(2);
         for _ in 0..3 {
             choices.nothing_ready();
         }

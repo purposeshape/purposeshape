@@ -14,9 +14,10 @@
 //! Layout: choices.rs holds one run's choices, the schedule that makes
 //! them and the walk of every order; held_sections.rs holds the two
 //! resources whose sections the test lets finish one at a time, and the
-//! kind that runs one; kinds.rs holds the kinds of the walks; family.rs
-//! says what a family of cases is, and families.rs holds each; drive.rs
-//! drives one core to rest, within bounds; judge.rs holds what a run is
+//! kinds that run one; kinds.rs holds the kinds of the walks; family.rs
+//! says what a family of cases is, and families.rs and families/ hold
+//! each; drive.rs drives one core to rest, within bounds, on an empty store
+//! or on the one an earlier core left; judge.rs holds what a run is
 //! held to; walk.rs walks the orders of every way to ask a family's paths;
 //! ended.rs walks a request ended at every round beside one that is not;
 //! reached.rs counts what a walk reached; gate_walk.rs says what a walk of

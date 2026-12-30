@@ -1,10 +1,15 @@
 //! The families of the walks, each a design of a few nodes under root scope
-//! R. Each says what it is there to reach.
+//! R. Each says what it is there to reach. Those here hold cells, calls and
+//! sections, on an empty store; solves.rs holds those with solves, and
+//! stored.rs those on a store that holds results.
 
-use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Path, Step};
+pub mod solves;
+pub mod stored;
+
+use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Path, Ref, Step};
 
 use super::family::{Family, Sections};
-use super::held_sections::Sectioned;
+use super::held_sections::{PanicsInItsSection, Sectioned};
 use super::kinds::Onward;
 use crate::toy::{self, Calls, Cell, Pair, sibling};
 
@@ -46,13 +51,11 @@ pub fn a_diamond() -> Family {
         ("c", over(&["a"])),
         ("d", over(&["b", "c"])),
     ];
-    Family {
-        name: "a diamond of cells",
-        inputs: scope_r(members, [toy::named("one", 1_i64)]),
-        asked: vec![r("d"), r("b"), r("c")],
-        on_a_ring: Vec::new(),
-        sections: Sections::None,
-    }
+    Family::of(
+        "a diamond of cells",
+        scope_r(members, [toy::named("one", 1_i64)]),
+        vec![r("d"), r("b"), r("c")],
+    )
 }
 
 /// a and b read each other, and c reads a. It is there for a ring of two
@@ -65,11 +68,12 @@ pub fn a_ring_of_two_and_its_reader() -> Family {
         ("c", over(&["a"])),
     ];
     Family {
-        name: "a ring of two cells and a reader of it",
-        inputs: scope_r(members, [toy::named("one", 1_i64)]),
-        asked: vec![r("a"), r("b"), r("c")],
         on_a_ring: vec![r("a"), r("b")],
-        sections: Sections::None,
+        ..Family::of(
+            "a ring of two cells and a reader of it",
+            scope_r(members, [toy::named("one", 1_i64)]),
+            vec![r("a"), r("b"), r("c")],
+        )
     }
 }
 
@@ -83,11 +87,12 @@ pub fn a_ring_of_three() -> Family {
         ("c", over(&["a"])),
     ];
     Family {
-        name: "a ring of three cells",
-        inputs: scope_r(members, []),
-        asked: vec![r("a"), r("b"), r("c")],
         on_a_ring: vec![r("a"), r("b"), r("c")],
-        sections: Sections::None,
+        ..Family::of(
+            "a ring of three cells",
+            scope_r(members, []),
+            vec![r("a"), r("b"), r("c")],
+        )
     }
 }
 
@@ -101,11 +106,12 @@ pub fn cells_that_wait_on_themselves() -> Family {
         ("c", over(&["a"])),
     ];
     Family {
-        name: "a cell reading itself and one reading below itself",
-        inputs: scope_r(members, []),
-        asked: vec![r("a"), r("b"), r("c")],
         on_a_ring: vec![r("a"), r("b")],
-        sections: Sections::None,
+        ..Family::of(
+            "a cell reading itself and one reading below itself",
+            scope_r(members, []),
+            vec![r("a"), r("b"), r("c")],
+        )
     }
 }
 
@@ -121,11 +127,12 @@ pub fn a_ring_through_a_guard() -> Family {
     let others = [toy::named("g.members", under_g), toy::named("one", 1_i64)];
     let asked = vec![r("a"), r("g"), toy::below("R", &["g", "x"])];
     Family {
-        name: "a ring through a member of a guard and its condition",
-        inputs: scope_r(members, others),
         on_a_ring: asked.clone(),
-        asked,
-        sections: Sections::None,
+        ..Family::of(
+            "a ring through a member of a guard and its condition",
+            scope_r(members, others),
+            asked,
+        )
     }
 }
 
@@ -145,13 +152,11 @@ pub fn a_call_and_its_child() -> Family {
         ),
     ];
     let others = [toy::named("calls", calls), toy::named("five", 5_i64)];
-    Family {
-        name: "a call, its child and a reader of the child",
-        inputs: scope_r(members, others),
-        asked: vec![r("p"), child, r("n")],
-        on_a_ring: Vec::new(),
-        sections: Sections::None,
-    }
+    Family::of(
+        "a call, its child and a reader of the child",
+        scope_r(members, others),
+        vec![r("p"), child, r("n")],
+    )
 }
 
 /// x and y each run a section, on a resource of its own, and d reads both
@@ -172,11 +177,12 @@ fn one_and_two() -> [(InputKey, Input); 2] {
 /// in either order.
 pub fn sections_on_two_resources() -> Family {
     Family {
-        name: "sections on two resources and a reader of both",
-        inputs: scope_r(two_sections_and_their_reader(), one_and_two()),
-        asked: vec![r("d"), r("x"), r("y")],
-        on_a_ring: Vec::new(),
-        sections: Sections::OnTwoResources,
+        sections: Sections::TwoAtOnce,
+        ..Family::of(
+            "sections on two resources and a reader of both",
+            scope_r(two_sections_and_their_reader(), one_and_two()),
+            vec![r("d"), r("x"), r("y")],
+        )
     }
 }
 
@@ -187,11 +193,13 @@ pub fn sections_beside_a_ring() -> Family {
     let ring = [("a", over(&["b"])), ("b", over(&["a"]))];
     let members = two_sections_and_their_reader().into_iter().chain(ring);
     Family {
-        name: "sections on two resources beside a ring of two cells",
-        inputs: scope_r(members, one_and_two()),
-        asked: vec![r("d"), r("a"), r("b")],
         on_a_ring: vec![r("a"), r("b")],
-        sections: Sections::OnTwoResources,
+        sections: Sections::TwoAtOnce,
+        ..Family::of(
+            "sections on two resources beside a ring of two cells",
+            scope_r(members, one_and_two()),
+            vec![r("d"), r("a"), r("b")],
+        )
     }
 }
 
@@ -206,11 +214,12 @@ pub fn a_reader_that_goes_on_past_a_ring_to_join_another() -> Family {
         ("e", Onward::of(sibling(&["r"]), sibling(&["a"]))),
     ];
     Family {
-        name: "a reader that goes on past one ring and joins another",
-        inputs: scope_r(members, []),
-        asked: vec![r("a"), r("e")],
         on_a_ring: vec![r("a"), r("e")],
-        sections: Sections::None,
+        ..Family::of(
+            "a reader that goes on past one ring and joins another",
+            scope_r(members, []),
+            vec![r("a"), r("e")],
+        )
     }
 }
 
@@ -225,10 +234,114 @@ pub fn a_reader_that_goes_on_past_a_ring_to_join_one_of_two() -> Family {
         ("e", Onward::of(sibling(&["r"]), sibling(&["a"]))),
     ];
     Family {
-        name: "a reader that goes on past one ring and joins one of two cells",
-        inputs: scope_r(members, []),
-        asked: vec![r("a"), r("e")],
         on_a_ring: vec![r("a"), r("e")],
-        sections: Sections::None,
+        ..Family::of(
+            "a reader that goes on past one ring and joins one of two cells",
+            scope_r(members, []),
+            vec![r("a"), r("e")],
+        )
+    }
+}
+
+/// a and b, declared alike, each run a section over s, which runs one of
+/// its own. It is there for a lookup that joins the run of a node alike
+/// while that run's section is held, and for a run dropped while a lookup
+/// has joined it.
+pub fn alike_over_a_held_section() -> Family {
+    let over_s = || Sectioned::<1>::of(sibling(&["s"]));
+    let members = [
+        ("s", Sectioned::<0>::of(toy::input("one"))),
+        ("a", over_s()),
+        ("b", over_s()),
+    ];
+    let inputs = scope_r(members, [toy::named("one", 1_i64)]);
+    let name = "two nodes alike, each a section over a held section";
+    Family {
+        sections: Sections::OneAtATime,
+        ..Family::of(name, inputs, vec![r("a"), r("b")])
+    }
+}
+
+/// The diamond, with d and b urgent. It is there for a node that is ready
+/// at the priority of c when what d needs comes to wait on it.
+pub fn a_diamond_at_two_priorities() -> Family {
+    Family {
+        name: "a diamond of cells asked at two priorities",
+        urgent: vec![r("d"), r("b")],
+        ..a_diamond()
+    }
+}
+
+/// The section of z panics, and c reads z; d reads x and z at once, and x
+/// runs a section on the other resource. It is there for a failure outside
+/// the inputs, which leaves c and d pending while x answers.
+pub fn a_section_that_panics() -> Family {
+    let members = [
+        ("x", Sectioned::<0>::of(toy::input("one"))),
+        ("z", PanicsInItsSection::declared()),
+        ("c", over(&["z"])),
+        ("d", pair("x", "z")),
+    ];
+    let inputs = scope_r(members, [toy::named("one", 1_i64)]);
+    let name = "a section that panics beside one that does not";
+    Family {
+        pending: vec![r("c"), r("d")],
+        sections: Sections::TwoAtOnce,
+        ..Family::of(name, inputs, vec![r("c"), r("d"), r("x")])
+    }
+}
+
+/// The call v declares a call of its own recipe, which declares another,
+/// without end, where a path may be 3 steps deep; w reads v. It is there
+/// for a body that would declare children for ever, which the depth setting
+/// stops.
+pub fn a_call_that_calls_itself() -> Family {
+    let callee =
+        Declaration::new(toy::Call::ID).bind("calls", Binding::Passed(Ref::binding("calls")));
+    let calls = Calls(vec![toy::site(&[1], false, 1, callee)]);
+    let v = toy::call([toy::input("one")], toy::input("calls"));
+    let others = [
+        toy::named("calls", calls),
+        toy::named("one", 1_i64),
+        toy::limit(Limit::Depth, 3),
+    ];
+    let step = || toy::call_step(&[1], None);
+    let too_deep = [step(), step(), step()]
+        .into_iter()
+        .fold(r("v"), |path, step| path.child(step));
+    let asked = vec![r("v"), r("w"), too_deep];
+    Family::of(
+        "a call that calls itself, as deep as a path may be",
+        scope_r([("v", v), ("w", over(&["v"]))], others),
+        asked,
+    )
+}
+
+/// The call p reads x and its one child in one read; x reads p, and the
+/// child reads y, which is on a ring with z. It is there for a child whose
+/// declarer is answered, on one ring, while the child waits on another: it
+/// answers as it was declared, blocked by y, whether it is asked before p
+/// or after.
+pub fn a_child_whose_declarer_ends_on_a_ring() -> Family {
+    let callee = Declaration::new(Cell::ID).bind("1", Binding::Passed(Ref::binding("y")));
+    let calls = Calls(vec![toy::site(&[1], false, 1, callee).reading_beside()]);
+    let p = toy::call([], toy::input("calls"))
+        .bind(toy::BESIDE, sibling(&["x"]))
+        .bind("y", sibling(&["y"]));
+    let members = [
+        ("p", p),
+        ("x", over(&["p"])),
+        ("y", over(&["z"])),
+        ("z", over(&["y"])),
+    ];
+    let child = r("p").child(toy::call_step(&[1], None));
+    let name = "a child whose declarer is on one ring, waiting on another";
+    Family {
+        on_a_ring: vec![r("p"), r("x")],
+        ..Family::of(
+            name,
+            scope_r(members, [toy::named("calls", calls)]),
+            vec![r("p"), child, r("x")],
+        )
     }
 }
