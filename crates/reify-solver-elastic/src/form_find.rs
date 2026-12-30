@@ -596,8 +596,10 @@ const SURFACE_EQUILIBRIUM_REL_TOL: f64 = 1e-11;
 /// - a surface stress that collapses the membrane against its cables, which
 ///   flattens its triangles ever more slowly;
 /// - a membrane whose free nodes keep sliding along its surface, so its tangent
-///   keeps negative modes: over a saddle-shaped frame (a square with raised
-///   opposite corners), and on some tubes with more warp than weft stress.
+///   keeps negative modes: over a frame that is not flat, such as a saddle (a
+///   square with raised opposite corners) or an arch (a square with two opposite
+///   sides curved), unless few nodes span it, and on some tubes with more warp
+///   than weft stress.
 const MAX_SURFACE_ITERS: usize = 5000;
 
 /// The first iteration at which [`anchored_fixed_point`] tries a Newton step.
