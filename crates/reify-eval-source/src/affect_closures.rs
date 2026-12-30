@@ -60,8 +60,8 @@ use reify_ir::CompiledExpr;
 
 use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
-    AutosAt, Sources, entry_read, numbers_holding, placement_source, readable_below,
-    unknown_sources,
+    AutosAt, SourceOrder, Sources, entry_read, numbers_holding, own_sources, placement_source,
+    readable_below, unknown_sources,
 };
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -200,6 +200,8 @@ pub(crate) struct AffectClosures<'f, 'd> {
     forms: &'f Forms<'d>,
     /// Each definition's parameters, whatever its form.
     parameters: HashMap<&'d DefinitionName, HashSet<PathName>>,
+    /// Each form's own sources, in its table's order.
+    own_sources: HashMap<FormKey<'d>, SourceOrder>,
     /// Each form's unknowns, as sources of its own.
     unknowns: HashMap<FormKey<'d>, Sources>,
     closures: HashMap<FormKey<'d>, Closures>,
@@ -220,6 +222,10 @@ impl<'f, 'd> AffectClosures<'f, 'd> {
     /// through its solve.
     pub(crate) fn settled(forms: &'f Forms<'d>, through_solves: bool) -> Self {
         let each = forms.each();
+        let own_sources: HashMap<_, _> = each
+            .iter()
+            .map(|&form| (form.key(), own_sources(forms, form)))
+            .collect();
         let mut pass = AffectClosures {
             through_solves,
             forms,
@@ -233,8 +239,13 @@ impl<'f, 'd> AffectClosures<'f, 'd> {
                 .collect(),
             unknowns: each
                 .iter()
-                .map(|&form| (form.key(), unknown_sources(forms, form)))
+                .map(|form| {
+                    let key = form.key();
+                    let unknowns = unknown_sources(form.definition, &own_sources[&key]);
+                    (key, unknowns)
+                })
                 .collect(),
+            own_sources,
             closures: HashMap::new(),
             none: Closures::default(),
             reaches: HashMap::new(),
@@ -1220,10 +1231,33 @@ impl<'d> AffectClosures<'_, 'd> {
         }
     }
 
+    /// `form`'s own sources, in its table's order: [`own_sources`], built
+    /// once.
+    ///
+    /// # Panics
+    ///
+    /// If `form` is not one the pass settles.
+    pub(crate) fn own_sources_of(&self, form: Form<'d>) -> &SourceOrder {
+        self.own_sources.get(&form.key()).unwrap_or_else(|| {
+            panic!(
+                "the pass holds no own sources for `{:?}`: every form it settles has them listed",
+                form.key()
+            )
+        })
+    }
+
+    /// `form`'s unknowns.
+    ///
+    /// # Panics
+    ///
+    /// If `form` is not one the pass settles.
     pub(crate) fn unknowns_of(&self, form: Form<'d>) -> &Sources {
-        self.unknowns
-            .get(&form.key())
-            .expect("every form the pass settles has its unknowns listed")
+        self.unknowns.get(&form.key()).unwrap_or_else(|| {
+            panic!(
+                "the pass holds no unknowns for `{:?}`: every form it settles has them listed",
+                form.key()
+            )
+        })
     }
 
     /// The source sets of `form`'s links, in its terms: its own constraints
