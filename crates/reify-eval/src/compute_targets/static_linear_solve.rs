@@ -14,9 +14,9 @@ use reify_ir::OpaqueState;
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
-    LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveFailure, SolveLimits,
-    SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy, StrategyReason,
-    SystemInvalid, choose_strategy,
+    LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveEvent, SolveFailure,
+    SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy,
+    StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
     AssemblyElement, CgSolverOptions, CgWarmState, DirichletBc, apply_dirichlet_row_elimination,
@@ -27,7 +27,13 @@ use super::stdlib_inputs::{
     ElasticOptions, ExecutionParams, declared_cg_solver_options, declared_linear_solver,
 };
 use crate::CancellationHandle;
-use crate::solver_progress::SolverProgressSink;
+use crate::solver_progress::{
+    SolverProgressSink, SolverProgressUpdate, current_solve_dispatch_context, current_solve_policy,
+};
+
+/// PCG iteration 1 and every `PROGRESS_STRIDE`th after it reach the progress
+/// sink, which bounds the IPC cost of a long solve.
+pub(crate) const PROGRESS_STRIDE: u32 = 10;
 
 /// What the caller asks of a solve: the tier, its limits, and the execution
 /// knobs, from `ElasticOptions`.
@@ -95,6 +101,24 @@ impl SolveEdge {
         }
     }
 
+    /// The engine's edge: the sink, cancel handle and policy its dispatch
+    /// context installed on this thread.
+    pub(crate) fn from_dispatch_context() -> Self {
+        let (sink, cancel) = current_solve_dispatch_context().unwrap_or((None, None));
+        Self::new(sink, cancel, current_solve_policy())
+    }
+
+    /// The engine's edge without its sink, for the solves of an adaptive
+    /// refinement loop: they stay cancellable and under the engine's policy,
+    /// but one progress stream per refinement would read as a diverging
+    /// solve. The seed solve has already reported.
+    pub(crate) fn cancel_only_from_dispatch_context() -> Self {
+        Self {
+            sink: None,
+            ..Self::from_dispatch_context()
+        }
+    }
+
     /// No sink, no cancel, the default budgets.
     pub(crate) fn detached() -> Self {
         Self::new(None, None, SolvePolicy::default())
@@ -104,12 +128,40 @@ impl SolveEdge {
         self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
     }
 
+    /// Reports `event` of `strategy`, then polls the cancel handle: an update
+    /// is always delivered before a cancel it raised takes effect. Reporting
+    /// is strided, the poll never is.
+    fn on_event(&self, strategy: Strategy, event: &SolveEvent) -> ControlFlow<()> {
+        if let Some(sink) = &self.sink
+            && let Some((iter, residual)) = reported_progress(event)
+        {
+            sink.on_iteration(&SolverProgressUpdate {
+                solver_kind: strategy_name(strategy),
+                iter,
+                residual,
+            });
+        }
+        self.poll()
+    }
+
     /// Breaks once the cancel handle is set.
     fn poll(&self) -> ControlFlow<()> {
         if self.is_cancelled() {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
+        }
+    }
+}
+
+/// The `(iter, residual)` an update for `event` carries, or `None` when the
+/// stride skips it. A phase entry reads as iteration 0 at relative residual
+/// 1, the true value of a cold start.
+fn reported_progress(event: &SolveEvent) -> Option<(u32, f64)> {
+    match *event {
+        SolveEvent::Phase(_) => Some((0, 1.0)),
+        SolveEvent::Iteration { iter, residual } => {
+            (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE)).then_some((iter, residual))
         }
     }
 }
@@ -163,6 +215,10 @@ pub(crate) enum StaticSolveStop {
 ///
 /// A part no clamped node holds fails before any assembly.
 ///
+/// `prior` is the warm state of an earlier solve. It seeds PCG when the caller
+/// did not ask for a deterministic answer and it starts closer than zero does;
+/// a direct solve, or a prior of another type or size, ignores it.
+///
 /// # Panics
 /// If `K` breaks the assembly's own contract (not square, not canonical, or
 /// a non-finite entry), which no decoded input can cause.
@@ -171,7 +227,7 @@ pub(crate) fn solve_static(
     mut f: Vec<f64>,
     clamped_nodes: &[usize],
     options: LinearSolveOptions,
-    _prior: Option<&OpaqueState>,
+    prior: Option<&OpaqueState>,
     edge: &SolveEdge,
 ) -> Result<StaticSolution, StaticSolveStop> {
     let connectivity: Vec<&[usize]> = mesh.elements.iter().map(|e| e.connectivity).collect();
@@ -196,35 +252,43 @@ pub(crate) fn solve_static(
         .collect();
     apply_dirichlet_row_elimination(&mut k, &mut f, &clamps);
 
+    // Probed here because `SpdSystem` takes `K`; a direct decision drops it.
+    let better_start = prior
+        .filter(|_| !options.deterministic)
+        .and_then(|state| state.downcast_ref::<CgWarmState>())
+        .map(|warm| warm.u.as_slice())
+        .filter(|u| warm_start_beneficial(&k, &f, u));
+
     let system = SpdSystem::new(k)
         .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
-    let mut on_event = |_: &_| edge.poll();
+    let opening = opening_strategy(options.choice, &edge.policy);
     let mut solver = SpdSolver::prepare(
         Arc::new(system),
         options.choice,
         &edge.policy,
-        &mut SolveControl::new(&mut on_event),
+        &mut SolveControl::new(&mut |event| edge.on_event(opening, event)),
     )
-    .map_err(|stop| {
-        solve_stop(
-            stop,
-            opening_strategy(options.choice, &edge.policy),
-            mesh.coords,
-        )
-    })?;
+    .map_err(|stop| solve_stop(stop, opening, mesh.coords))?;
+
     let strategy = solver.decision().strategy;
+    let warm = better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
     let limits = SolveLimits {
         tolerance: options.limits.tolerance,
         max_iter: options.limits.max_iter,
     };
     let solution = solver
-        .solve(&f, limits, None, &mut SolveControl::new(&mut on_event))
+        .solve(
+            &f,
+            limits,
+            warm,
+            &mut SolveControl::new(&mut |event| edge.on_event(strategy, event)),
+        )
         .map_err(|stop| solve_stop(stop, strategy, mesh.coords))?;
     Ok(StaticSolution {
         donation: WarmDonation::of_displacement(Arc::clone(&solution.u)),
         u: solution.u,
         report: solution.report,
-        warm_started: false,
+        warm_started: warm.is_some(),
     })
 }
 
@@ -235,6 +299,64 @@ fn assembly_threads(requested: Option<usize>) -> NonZeroUsize {
         }
         None => std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
     }
+}
+
+/// Returns `true` when the warm guess `u_warm` provides a better initial CG
+/// residual than a cold (zero) start, i.e. when `‖f − K·u_warm‖ < ‖f‖`.
+///
+/// # Why this works
+///
+/// `build_initial_u_r` in `reify-solver-elastic` seeds the CG residual as:
+/// - Cold start (`None`): `r = f` (‖r_cold‖ = ‖f‖).
+/// - Warm start (`Some(u₀)`): `r = f − K·u₀` (‖r_warm‖ = ‖f − K·u₀‖).
+///
+/// CG converges faster from the smaller seeded residual, so we keep the warm
+/// start if and only if its initial residual is **strictly** smaller (β = 1,
+/// parameter-free). Ties go cold — the warm guess is no better than zero.
+///
+/// # Cost
+///
+/// One extra SpMV (≈ one CG iteration cost). This function mirrors the sparse
+/// index walk of `spmv_seq` (faer `k.parts()` / `row_ptr()` / `col_idx()`),
+/// but accumulates each row's dot product with a plain left-to-right
+/// `.map(...).sum()` rather than `spmv_seq`'s `pairwise_tree_sum_fn`.
+/// The residual norm comparison is therefore a heuristic estimate, not
+/// bit-identical to the CG-seeded residual — this is intentional: numerical
+/// stability is not required for a binary warm/cold selection. No allocation.
+///
+/// # Guards
+///
+/// Returns `false` on DOF-count mismatch (`u_warm.len() != f.len()`) —
+/// a stale warm-state from a different mesh cannot be used as an initial guess.
+pub(crate) fn warm_start_beneficial(
+    k: &faer::sparse::SparseRowMat<usize, f64>,
+    f: &[f64],
+    u_warm: &[f64],
+) -> bool {
+    // Guard: DOF-count mismatch → cold (stale warm-state from a different mesh).
+    if u_warm.len() != f.len() {
+        return false;
+    }
+    let n = f.len();
+    let (sym, vals) = k.parts();
+    let row_ptr = sym.row_ptr();
+    let col_idx = sym.col_idx();
+
+    // Compute warm seeded residual r_i = f_i − (K·u_warm)_i and ‖r‖².
+    let mut warm_res_sq = 0.0f64;
+    for i in 0..n {
+        let start = row_ptr[i];
+        let end = row_ptr[i + 1];
+        let ku_i: f64 = (start..end).map(|kk| vals[kk] * u_warm[col_idx[kk]]).sum();
+        let r_i = f[i] - ku_i;
+        warm_res_sq += r_i * r_i;
+    }
+
+    // Cold seeded residual squared norm ‖f‖².
+    let f_norm_sq: f64 = f.iter().map(|&x| x * x).sum();
+
+    // Keep warm start iff strictly better than cold; ties (‖r‖==‖f‖) go cold.
+    warm_res_sq < f_norm_sq
 }
 
 // ── The report as an Info ────────────────────────────────────────────────────

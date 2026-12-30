@@ -238,6 +238,7 @@ use super::stdlib_inputs::{
     material_density, partition_supports, read_component, read_point3, read_positional,
     required_field, structure_fields, support_structure_name, declared_cg_solver_options,
 };
+use super::static_linear_solve::{PROGRESS_STRIDE, warm_start_beneficial};
 use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -320,13 +321,6 @@ pub(crate) struct CantileverFeaSolve {
     /// Number of element intervals along z (beam height axis).
     pub nz: usize,
 }
-
-// ── Progress-emit throttle ────────────────────────────────────────────────────
-
-/// Emit a `SolverProgressUpdate` on iteration 1 and every `PROGRESS_STRIDE`
-/// iterations thereafter, bounding IPC overhead for long solves (e.g. one that
-/// runs to the default max_iter=20000 → ≤2000 sink calls rather than 20000).
-const PROGRESS_STRIDE: usize = 10;
 
 /// Find the first `Value::StructureInstance` element of `list` and return its
 /// `source_span()` overlay (task 4089's `@@source_span` key, `reify-ir`
@@ -1187,7 +1181,7 @@ impl DispatchProgress {
         }
         Some(move |iter: usize, residual: f64| -> CgIterationControl {
             if let Some(sink) = &self.sink
-                && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
+                && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE as usize))
             {
                 sink.on_iteration(&crate::solver_progress::SolverProgressUpdate {
                     solver_kind: "cg",
@@ -2917,66 +2911,6 @@ pub(crate) fn elastic_result_parts_from_persisted(er: &ElasticResult) -> Elastic
         warm_started: false,
         aposteriori,
     }
-}
-
-// ── warm_start_beneficial (task #4869) ───────────────────────────────────────
-
-/// Returns `true` when the warm guess `u_warm` provides a better initial CG
-/// residual than a cold (zero) start, i.e. when `‖f − K·u_warm‖ < ‖f‖`.
-///
-/// # Why this works
-///
-/// `build_initial_u_r` in `reify-solver-elastic` seeds the CG residual as:
-/// - Cold start (`None`): `r = f` (‖r_cold‖ = ‖f‖).
-/// - Warm start (`Some(u₀)`): `r = f − K·u₀` (‖r_warm‖ = ‖f − K·u₀‖).
-///
-/// CG converges faster from the smaller seeded residual, so we keep the warm
-/// start if and only if its initial residual is **strictly** smaller (β = 1,
-/// parameter-free). Ties go cold — the warm guess is no better than zero.
-///
-/// # Cost
-///
-/// One extra SpMV (≈ one CG iteration cost). This function mirrors the sparse
-/// index walk of `spmv_seq` (faer `k.parts()` / `row_ptr()` / `col_idx()`),
-/// but accumulates each row's dot product with a plain left-to-right
-/// `.map(...).sum()` rather than `spmv_seq`'s `pairwise_tree_sum_fn`.
-/// The residual norm comparison is therefore a heuristic estimate, not
-/// bit-identical to the CG-seeded residual — this is intentional: numerical
-/// stability is not required for a binary warm/cold selection. No allocation.
-///
-/// # Guards
-///
-/// Returns `false` on DOF-count mismatch (`u_warm.len() != f.len()`) —
-/// a stale warm-state from a different mesh cannot be used as an initial guess.
-fn warm_start_beneficial(
-    k: &faer::sparse::SparseRowMat<usize, f64>,
-    f: &[f64],
-    u_warm: &[f64],
-) -> bool {
-    // Guard: DOF-count mismatch → cold (stale warm-state from a different mesh).
-    if u_warm.len() != f.len() {
-        return false;
-    }
-    let n = f.len();
-    let (sym, vals) = k.parts();
-    let row_ptr = sym.row_ptr();
-    let col_idx = sym.col_idx();
-
-    // Compute warm seeded residual r_i = f_i − (K·u_warm)_i and ‖r‖².
-    let mut warm_res_sq = 0.0f64;
-    for i in 0..n {
-        let start = row_ptr[i];
-        let end = row_ptr[i + 1];
-        let ku_i: f64 = (start..end).map(|kk| vals[kk] * u_warm[col_idx[kk]]).sum();
-        let r_i = f[i] - ku_i;
-        warm_res_sq += r_i * r_i;
-    }
-
-    // Cold seeded residual squared norm ‖f‖².
-    let f_norm_sq: f64 = f.iter().map(|&x| x * x).sum();
-
-    // Keep warm start iff strictly better than cold; ties (‖r‖==‖f‖) go cold.
-    warm_res_sq < f_norm_sq
 }
 
 // ── synthetic mesh / solve_cantilever_fea ───────────────────────────────────
