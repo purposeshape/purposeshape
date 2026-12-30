@@ -46,6 +46,7 @@ mod placement_scenarios;
 mod plan;
 mod planning_scenarios;
 mod port_scenarios;
+mod probe_13156;
 mod problem_scenarios;
 mod rank_scenarios;
 mod ranks_check;

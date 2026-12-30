@@ -83,17 +83,12 @@ impl PartReach {
     /// input's reach names, once, with what they reach there together.
     fn reached_below(&self, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
         let mut found: Vec<(Vec<PathStep>, PartReach)> = Vec::new();
-        let writer = self.writer_names(relation);
         for reached in self.reaches(relation).flat_map(|reach| &reach.below) {
             let reach = match &reached.reached {
                 Reached::Whole => PartReach::Whole,
                 Reached::Inputs(inputs) => PartReach::Moving {
                     unknowns: Vec::new(),
-                    inputs: inputs
-                        .iter()
-                        .cloned()
-                        .chain(writer.iter().cloned())
-                        .collect(),
+                    inputs: inputs.clone(),
                 },
             };
             absorbed(&mut found, reached.steps.clone(), reach);
@@ -290,21 +285,6 @@ impl PartReach {
             .filter(move |given| inputs.contains(&given.input))
             .map(|given| &given.reach);
         unknowns.chain(inputs)
-    }
-
-    /// The names of the instance whose relation is `relation` that the part
-    /// can affect, as the writer's names the braces it writes read.
-    fn writer_names(&self, relation: &ProblemRelation) -> Vec<Input> {
-        relation
-            .places
-            .iter()
-            .filter_map(|held| match &held.place {
-                Place::Member(name) if self.meets(&held.affected_by) => {
-                    Some(Input::Writer(name.clone()))
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     /// Adds what `other` reaches.

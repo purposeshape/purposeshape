@@ -148,7 +148,7 @@ fn a_braces_table_lists_its_constraints_places() {
     ));
     let braces = braces_affects(&output, "Top", "a");
     let mut expected = named(&["len"]);
-    expected.insert(Source::Writer(name("s")));
+    expected.insert(Source::Writer(crate::table_affects::WriterRead::own(name("s"))));
     assert_eq!(sources_of(braces, &GapPlace::Constraint(0)), expected);
     assert!(
         place_sources(braces, &GapPlace::Constraint(1)).is_none(),

@@ -28,7 +28,7 @@
 
 use std::cmp::Ordering;
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep, Type};
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathElement, PathKey, PathName, PathStep, Type};
 
 use crate::group::BranchCondition;
 use crate::located_term::Term;
@@ -237,6 +237,78 @@ impl PartialOrd for HandedPath {
     }
 }
 
+/// What braces read of the scope that wrote them, through `self`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WriterRead {
+    through: Vec<(PathName, Option<PathKey>)>,
+    name: PathName,
+}
+
+impl WriterRead {
+    pub fn new(through: Vec<(PathName, Option<PathKey>)>, name: PathName) -> Self {
+        Self { through, name }
+    }
+
+    pub fn own(name: PathName) -> Self {
+        Self { through: Vec::new(), name }
+    }
+
+    /// The writer's own member it is, where it is one.
+    pub fn own_member(&self) -> Option<&PathName> {
+        self.through.is_empty().then_some(&self.name)
+    }
+
+    /// The writer's member it reads or goes through first.
+    pub fn first(&self) -> &PathName {
+        self.through.first().map_or(&self.name, |(sub, _)| sub)
+    }
+
+    pub fn steps(&self) -> Vec<PathStep> {
+        self.through
+            .iter()
+            .flat_map(|(sub, key)| {
+                [PathStep::Member(sub.clone())].into_iter().chain(
+                    key.iter()
+                        .map(|key| PathStep::Element(PathElement::Key(key.clone()))),
+                )
+            })
+            .chain([PathStep::Member(self.name.clone())])
+            .collect()
+    }
+
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for (sub, key) in &self.through {
+            text.push_str(sub.as_str());
+            if let Some(key) = key {
+                text.push_str(&format!("[{:?}]", key.as_str()));
+            }
+            text.push('.');
+        }
+        text.push_str(self.name.as_str());
+        text
+    }
+
+    fn order(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.through
+            .iter()
+            .map(|(sub, key)| (sub.as_str(), key.as_ref().map(|key| key.as_str())))
+            .chain([(self.name.as_str(), None)])
+    }
+}
+
+impl Ord for WriterRead {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.order().cmp(other.order())
+    }
+}
+
+impl PartialOrd for WriterRead {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// A place where an undetermined verdict's cause can start, and the
 /// sources that can affect it, in the table's order of sources.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -337,7 +409,7 @@ pub enum WrittenValue {
     /// braces written for the instance at `steps` below reads.
     Writer {
         steps: Vec<PathStep>,
-        name: PathName,
+        name: WriterRead,
     },
 }
 
@@ -379,7 +451,7 @@ pub enum Source {
     Handed(HandedPath),
     /// A name of the scope that wrote the braces the table is written in,
     /// read through `self`; only a braces table holds one.
-    Writer(PathName),
+    Writer(WriterRead),
 }
 
 /// Sources are ordered by their structure: a member, then an `auto`, then a
@@ -395,9 +467,8 @@ impl Ord for Source {
             Source::Writer(_) => 3,
         };
         match (self, other) {
-            (Source::Member(a), Source::Member(b)) | (Source::Writer(a), Source::Writer(b)) => {
-                a.as_str().cmp(b.as_str())
-            }
+            (Source::Member(a), Source::Member(b)) => a.as_str().cmp(b.as_str()),
+            (Source::Writer(a), Source::Writer(b)) => a.cmp(b),
             (Source::Auto(a), Source::Auto(b)) => site_order(a, b),
             (Source::Handed(a), Source::Handed(b)) => a.cmp(b),
             _ => rank(self).cmp(&rank(other)),
@@ -488,4 +559,7 @@ pub struct InputsReached {
     /// The constraints written in the instance's braces it can affect, by
     /// their number among the braces', ascending.
     pub braces_constraints: Vec<u64>,
+    /// What the instance's braces read of the table's instance that it can
+    /// affect, ordered.
+    pub writer: Vec<WriterRead>,
 }

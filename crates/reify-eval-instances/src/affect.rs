@@ -27,7 +27,7 @@
 //! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
 use reify_core::{AutoSite, PathName, PathStep};
-use reify_eval_source::HandedPath;
+use reify_eval_source::{HandedPath, WriterRead};
 
 use crate::constraint_name::{ConstraintName, UnknownName};
 
@@ -175,7 +175,7 @@ pub enum Input {
     /// out (leaf ψ₄ #12087).
     Handed(HandedPath),
     /// A name of the scope that wrote its braces, which they read.
-    Writer(PathName),
+    Writer(WriterRead),
 }
 
 /// What one unknown or input can affect: the constraints that count for it,
@@ -215,6 +215,19 @@ pub enum Reached {
     /// handed paths. A reader follows them through that instance's own
     /// problem, which lists each as an input.
     Inputs(Vec<Input>),
+}
+
+impl Reached {
+    /// Whether it is reached by more than what its braces read of the
+    /// writer.
+    pub(crate) fn enters(&self) -> bool {
+        match self {
+            Reached::Whole => true,
+            Reached::Inputs(inputs) => inputs
+                .iter()
+                .any(|input| !matches!(input, Input::Writer(_))),
+        }
+    }
 }
 
 /// One objective of the problem.
@@ -279,7 +292,7 @@ pub enum ArgumentRead {
     /// for the instance at `steps` below reads.
     Writer {
         steps: Vec<PathStep>,
-        name: PathName,
+        name: WriterRead,
     },
 }
 

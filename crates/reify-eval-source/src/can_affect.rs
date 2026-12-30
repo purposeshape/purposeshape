@@ -51,7 +51,7 @@ use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::table_affects::{
     BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached, ObjectiveAffects,
-    Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
+    Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass, WriterRead,
 };
 use crate::table_walk::{Frame, Written, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
@@ -207,9 +207,9 @@ fn own_record<'d>(
             direct,
             &order,
         ),
-        braces_terms: closures
-            .braces_terms(form)
+        braces_terms: below
             .iter()
+            .flat_map(|instance| &instance.braces_terms)
             .map(|sources| ordered(sources, &order))
             .collect(),
         guards: guards_record(closures, frame, &definition.members, [], &order),
@@ -240,6 +240,8 @@ fn braces_record<'d>(
         .expect("braces_tables lists only braces written");
     let frame = Frame::braces(target, forms.plain(writer), Some(table));
     let constraints = closures.table_constraints(frame, table, None);
+    let term_frame = LetFrame::braces(target.definition, table, writer);
+    let terms = closures.table_terms(frame, term_frame, table, None);
     let mut sources = named_sources(target.definition);
     sources.extend(
         forms
@@ -250,9 +252,17 @@ fn braces_record<'d>(
     );
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
         if let Some(name) = &member.name {
-            let writer = Source::Writer(name.clone());
-            if !sources.contains(&writer) && constraints.iter().any(|read| read.contains(&writer)) {
-                sources.push(writer);
+            let mut reads: Vec<&Source> = constraints
+                .iter()
+                .chain(&terms)
+                .flatten()
+                .filter(|source| matches!(source, Source::Writer(read) if read.first() == name))
+                .collect();
+            reads.sort();
+            for read in reads {
+                if !sources.contains(read) {
+                    sources.push(read.clone());
+                }
             }
         }
     });
@@ -484,6 +494,7 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
     }
     let mut inputs = Names::default();
     let mut handed: Vec<HandedPath> = Vec::new();
+    let mut writer: Vec<WriterRead> = Vec::new();
     let mut constraints = BTreeSet::new();
     for (input, sources, reach) in &instance.inputs {
         if sources.contains(source) {
@@ -492,7 +503,8 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
                     inputs.insert(parameter);
                 }
                 Source::Handed(path) => handed.push(path.clone()),
-                Source::Auto(_) | Source::Writer(_) => continue,
+                Source::Writer(read) => writer.push(read.clone()),
+                Source::Auto(_) => continue,
             }
             constraints.extend(reach.iter().copied());
         }
@@ -500,12 +512,15 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
     handed.sort();
     handed.dedup();
     let braces_constraints = numbers_holding(&instance.braces, source);
-    (!inputs.is_empty() || !handed.is_empty() || !braces_constraints.is_empty()).then(|| {
+    writer.sort();
+    writer.dedup();
+    (!inputs.is_empty() || !handed.is_empty() || !braces_constraints.is_empty() || !writer.is_empty()).then(|| {
         Reached::Inputs(InputsReached {
             inputs,
             handed,
             constraints: constraints.into_iter().collect(),
             braces_constraints,
+            writer,
         })
     })
 }

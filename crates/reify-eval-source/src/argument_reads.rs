@@ -13,11 +13,12 @@ use crate::affect_closures::AffectClosures;
 use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{Sources, entry_read, ordered, own_sources, readable_below};
 use crate::definition_list::Definition;
+use crate::let_frame::LetFrame;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::Member;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
-use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WrittenValue};
+use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WriterRead, WrittenValue};
 use crate::table_walk::{Frame, named, own_units, walk};
 use crate::unit::{ArgumentScope, Unit};
 
@@ -81,8 +82,13 @@ pub(crate) fn argument_reads<'d>(
             }
             if let (Some(table), Some(target)) = (below.braces, target) {
                 let braces = Frame::braces(target, form, Some(table));
-                let mut names: Vec<PathName> = Vec::new();
-                for read in direct.table_constraints(braces, table, None) {
+                let mut names: Vec<WriterRead> = Vec::new();
+                let term_frame = LetFrame::braces(target.definition, table, definition);
+                let read_by = direct
+                    .table_constraints(braces, table, None)
+                    .into_iter()
+                    .chain(direct.table_terms(braces, term_frame, table, None));
+                for read in read_by {
                     for source in read {
                         if let Source::Writer(name) = source
                             && !names.contains(&name)
@@ -91,11 +97,12 @@ pub(crate) fn argument_reads<'d>(
                         }
                     }
                 }
-                names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                names.sort();
                 for name in names {
                     let mut reads = BelowReads::default();
                     let mut visited = HashSet::new();
-                    for held in named(&definition.members, &name) {
+                    match name.own_member() {
+                        Some(own) => for held in named(&definition.members, own) {
                         for unit in own_units(held) {
                             let unit = definition.units.get(unit);
                             reader.unknown_reads(
@@ -107,8 +114,10 @@ pub(crate) fn argument_reads<'d>(
                                 &mut visited,
                             );
                         }
+                    },
+                        None => reader.reads_into(form, &name.steps(), &mut reads, &mut visited),
                     }
-                    let read = direct.classified(form, &[PathStep::Member(name.clone())], false);
+                    let read = direct.writer_read_sources(form, &name);
                     found.push(ArgumentReads {
                         read: WrittenValue::Writer {
                             steps: steps.clone(),

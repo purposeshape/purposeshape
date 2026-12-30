@@ -187,7 +187,7 @@ fn cell_at_writer(read: &ArgumentRead) -> Ref {
             .into_iter()
             .chain([step_map::member(parameter)])
             .fold(Ref::binding(WRITER), Ref::step),
-        ArgumentRead::Writer { name, .. } => Ref::binding(WRITER).step(step_map::member(name)),
+        ArgumentRead::Writer { name, .. } => crate::before_trial::writer_ref(name),
     }
 }
 
@@ -247,7 +247,7 @@ fn text_of(writer: &Problem, read: &ArgumentRead) -> Option<String> {
             })
             .and_then(|argument| argument.text.as_deref())
             .map(str::to_string),
-        ArgumentRead::Writer { name, .. } => Some(name.as_str().to_string()),
+        ArgumentRead::Writer { name, .. } => Some(name.text()),
     }
 }
 
