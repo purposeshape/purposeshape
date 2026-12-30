@@ -9897,105 +9897,196 @@ mod tests {
         );
     }
 
-    // ── task 4366: cancel short-circuit + cadence ─────────────────────────────
+    // ── the lanes on the tiered linear solve ─────────────────────────────────
 
-    /// Task 4366: when the progress closure returns
-    /// `CgIterationControl::Cancel` on its first call, `solve_cantilever_fea`
-    /// must NOT run the stress-recovery loop: `nodal_stress` must be empty and
-    /// `max_von_mises` must be 0.0.
-    ///
-    /// Contrast case: the same fixture solved with `None` progress (no cancel)
-    /// must converge, populate `nodal_stress`, and have `max_von_mises > 0`.
-    #[test]
-    fn solve_cantilever_fea_cancelled_skips_stress_recovery() {
-        let iso = IsotropicElastic {
-            youngs_modulus: 200e9_f64,
-            poisson_ratio: 0.3_f64,
+    /// The messages of the `FeaLinearSolveStrategy` Infos in `diagnostics`.
+    fn strategy_infos(diagnostics: &[Diagnostic]) -> Vec<&str> {
+        diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::FeaLinearSolveStrategy))
+            .map(|d| {
+                assert_eq!(d.severity, reify_core::Severity::Info, "{d:?}");
+                d.message.as_str()
+            })
+            .collect()
+    }
+
+    fn options_with_linear_solver(solver: &str) -> Value {
+        elastic_options_with(&[
+            ("shell_force", Value::enum_unit("ShellForce", "Off")),
+            ("linear_solver", Value::enum_unit("LinearSolver", solver)),
+        ])
+    }
+
+    /// The 1 m steel cantilever solved under `options` on the synthetic box.
+    fn solve_dims_cantilever(options: Value) -> ComputeOutcome {
+        run_adaptive_trampoline_outcome_on([1.0, 0.1, 0.1], &[], options)
+    }
+
+    /// Cancels its handle on the first update `trigger` accepts.
+    struct CancellingSink {
+        cancel: CancellationHandle,
+        trigger: fn(&crate::solver_progress::SolverProgressUpdate) -> bool,
+    }
+
+    impl crate::solver_progress::SolverProgressSink for CancellingSink {
+        fn on_iteration(&self, update: &crate::solver_progress::SolverProgressUpdate) {
+            if (self.trigger)(update) {
+                self.cancel.cancel();
+            }
+        }
+    }
+
+    /// The cantilever solved with `cancel` installed as the engine does, and a
+    /// sink that sets it on the first update `trigger` accepts.
+    fn solve_dims_cantilever_cancelling(
+        cancel: CancellationHandle,
+        trigger: fn(&crate::solver_progress::SolverProgressUpdate) -> bool,
+        linear_solver: &str,
+    ) -> ComputeOutcome {
+        let sink = CancellingSink {
+            cancel: cancel.clone(),
+            trigger,
         };
-        let model = MaterialModel::Isotropic(iso);
-        let length = 1.0_f64;
-        let width = 0.1_f64;
-        let height = 0.1_f64;
-        let tip_force = [0.0_f64, 0.0, -1000.0];
+        let _context = crate::solver_progress::install_solve_dispatch_context(
+            Some(Arc::new(sink)),
+            Some(cancel),
+            reify_solver_elastic::linear_solve::SolvePolicy::default(),
+        );
+        solve_dims_cantilever(options_with_linear_solver(linear_solver))
+    }
 
-        // ── Case 1: cancel on first iteration ──────────────────────────────────
-        let mut cancelled = false;
-        let (fea_cancelled, _) = solve_cantilever_fea(
-            &model,
-            length,
-            width,
-            height,
-            None,
-            tip_force,
-            None,
+    /// A cancel before the solve, during PCG, or on the direct tier's first
+    /// phase ends the trampoline as `Cancelled`; an uncancelled run completes
+    /// with a stress.
+    #[test]
+    fn a_cancel_at_any_point_of_the_solve_is_cancelled() {
+        let already_set = CancellationHandle::new();
+        already_set.cancel();
+        let cancelled = [
+            solve_dims_cantilever_cancelling(already_set, |_| false, "Auto"),
+            solve_dims_cantilever_cancelling(
+                CancellationHandle::new(),
+                |update| update.iter >= 1,
+                "Iterative",
+            ),
+            solve_dims_cantilever_cancelling(
+                CancellationHandle::new(),
+                |update| (update.solver_kind, update.iter) == ("direct", 0),
+                "Auto",
+            ),
+        ];
+        for (case, outcome) in ["before the call", "during PCG", "on Analyse"]
+            .into_iter()
+            .zip(cancelled)
+        {
+            assert!(
+                matches!(outcome, ComputeOutcome::Cancelled),
+                "cancelled {case}: got {outcome:?}"
+            );
+        }
+
+        let completed =
+            solve_dims_cantilever_cancelling(CancellationHandle::new(), |_| false, "Auto");
+        let ComputeOutcome::Completed { result, .. } = completed else {
+            panic!("an uncancelled solve must complete, got {completed:?}");
+        };
+        let result = elastic_result_from_value(&result).expect("an ElasticResult");
+        assert!(result.converged);
+        assert!(result.max_von_mises > 0.0);
+    }
+
+    #[test]
+    fn a_dims_solve_reports_exactly_one_strategy() {
+        let outcome = solve_dims_cantilever(options_with_linear_solver("Auto"));
+        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+            panic!("the cantilever must complete, got {outcome:?}");
+        };
+        let infos = strategy_infos(&diagnostics);
+        assert_eq!(infos.len(), 1, "{diagnostics:?}");
+        assert!(infos[0].contains("direct"), "{}", infos[0]);
+        assert!(infos[0].contains("2562 DOFs"), "{}", infos[0]);
+    }
+
+    /// Every load 0 N: `u = 0` solves it, on the default tier, with no Error.
+    #[test]
+    fn a_zero_load_solve_completes_with_zero_displacement() {
+        let value_inputs = [
+            shell9_make_isotropic_material(200e9, 0.3),
+            shell9_make_len(1.0),
+            shell9_make_len(0.1),
+            shell9_make_len(0.1),
+            shell9_make_point_loads(0.0),
+            shell9_make_supports(),
+            options_with_linear_solver("Auto"),
+        ];
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
             &[],
-            [0.0; 3],
-            true,
+            &Value::Undef,
             None,
-            Some(&mut |_iter: usize, _residual: f64| -> CgIterationControl {
-                cancelled = true;
-                CgIterationControl::Cancel
-            }),
-            &CantileverBcs::default(),
-            None,
-            declared_cg_solver_options(),
-        )
-        .expect("well-shaped test mesh passes the degenerate-tet gate");
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("a zero load must complete, got {outcome:?}");
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.severity != reify_core::Severity::Error),
+            "{diagnostics:?}"
+        );
+        assert_eq!(strategy_infos(&diagnostics).len(), 1, "{diagnostics:?}");
+        let result = elastic_result_from_value(&result).expect("an ElasticResult");
+        assert!(result.converged);
+        let displacement = sampled_field_data(&result.displacement);
+        assert!(!displacement.is_empty());
+        assert!(displacement.iter().all(|&u| u == 0.0));
+    }
 
-        assert!(
-            cancelled,
-            "progress closure must have been invoked at least once"
-        );
-        assert!(
-            !fea_cancelled.converged,
-            "cancelled solve must report converged=false"
-        );
-        assert!(
-            fea_cancelled.iterations >= 1,
-            "cancelled solve must report ≥1 iteration, got {}",
-            fea_cancelled.iterations
-        );
-        assert!(
-            fea_cancelled.nodal_stress.is_empty(),
-            "cancelled solve must skip stress recovery — nodal_stress must be empty, \
-             got {} entries",
-            fea_cancelled.nodal_stress.len()
-        );
+    /// A realized mesh with a tet no element joins to the box and no support
+    /// holds fails, naming that part, before any factorisation is tried.
+    #[test]
+    fn a_floating_part_of_a_realized_mesh_fails_before_the_solve() {
+        use reify_solver_elastic::linear_solve::fault_injection::FaultProbe;
+
+        let mut vm = make_box_tet_volume_mesh([1.0, 0.1, 0.1], [4, 2, 2]);
+        let first = u32::try_from(vm.vertices.len() / 3).expect("a small mesh");
+        // Beside the box, clear of its x_min and x_max faces.
+        for corner in [
+            [0.4, 0.3, 0.0],
+            [0.5, 0.3, 0.0],
+            [0.4, 0.4, 0.0],
+            [0.4, 0.3, 0.1],
+        ] {
+            vm.vertices.extend(corner.map(|c: f64| c as f32));
+        }
+        tet_indices_mut(&mut vm).extend([first, first + 1, first + 2, first + 3]);
+
+        let probe = FaultProbe::new();
+        let _installed = probe.install();
+        let outcome = solve_body_overload_on(vm);
+        let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+            panic!("a floating part must fail the solve, got {outcome:?}");
+        };
+        let error = diagnostics
+            .iter()
+            .find(|d| d.severity == reify_core::Severity::Error)
+            .expect("a Failed outcome carries an Error");
         assert_eq!(
-            fea_cancelled.max_von_mises, 0.0,
-            "cancelled solve must skip stress recovery — max_von_mises must be 0.0"
+            error.code,
+            Some(DiagnosticCode::FeaStiffnessNotPositiveDefinite)
         );
-
-        // ── Case 2: no cancel (None progress) → full stress recovery ───────────
-        let (fea_full, _) = solve_cantilever_fea(
-            &model,
-            length,
-            width,
-            height,
-            None,
-            tip_force,
-            None,
-            &[],
-            [0.0; 3],
-            true,
-            None,
-            None,
-            &CantileverBcs::default(),
-            None,
-            declared_cg_solver_options(),
-        )
-        .expect("well-shaped test mesh passes the degenerate-tet gate");
-
-        assert!(fea_full.converged, "uncancelled solve must converge");
-        assert!(
-            !fea_full.nodal_stress.is_empty(),
-            "uncancelled solve must populate nodal_stress"
-        );
-        assert!(
-            fea_full.max_von_mises > 0.0,
-            "uncancelled solve must have max_von_mises > 0, got {}",
-            fea_full.max_von_mises
-        );
+        for needle in ["unanchored", &format!("node {first} "), "4 nodes"] {
+            assert!(error.message.contains(needle), "{needle}: {}", error.message);
+        }
+        assert_eq!(probe.symbolic_calls(), 0, "no solve may be attempted");
+        assert_eq!(strategy_infos(&diagnostics), Vec::<&str>::new());
     }
 
     /// Task 4245: `solve_cantilever_fea` honours a -Y tip_force.

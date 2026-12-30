@@ -235,6 +235,10 @@ name = "harness_engine"
 path = "tests/harness_engine/main.rs"
 
 [[test]]
+name = "harness_fea_linear_solve"
+path = "tests/harness_fea_linear_solve/main.rs"
+
+[[test]]
 name = "harness_fea_solver_e2e"
 path = "tests/harness_fea_solver_e2e/main.rs"
 

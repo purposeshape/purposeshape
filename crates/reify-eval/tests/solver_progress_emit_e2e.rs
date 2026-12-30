@@ -1,24 +1,7 @@
-//! End-to-end tests for the per-CG-iteration solver-progress emit path
-//! (task 4079, steps 7–8).
-//!
-//! Two behaviours under test:
-//!
-//!   **Test A (progress emit)** — `engine.eval()` on the cantilever smoke
-//!   fixture emits ≥1 `SolverProgressUpdate` with `iter ≥ 1`, a finite
-//!   residual, and `solver_kind == "cg"` to an installed `SolverProgressSink`.
-//!
-//!   **Test B (cancel interruption)** — pre-cancelling the handle installed via
-//!   `engine.set_active_solve_cancel(Some(h))` causes the trampoline to return
-//!   `ComputeOutcome::Cancelled`; the `solver::elastic_static` output VC is
-//!   left `Freshness::Pending` (NOT Final).
-//!
-//! Both tests FAIL on the base branch (step-7 RED):
-//! - Test A: the sink receives 0 updates (trampoline calls `solve_cg_with_warm_state`,
-//!   which has no callback).
-//! - Test B: the VC is `Freshness::Final` (trampoline ignores the cancel handle).
-//!
-//! Both tests pass after step-8 GREEN (trampoline reads the thread-local context
-//! and threads a closure into `solve_cg_with_warm_state_progress`).
+//! End-to-end tests for the elastic-static solve's progress and cancel edge
+//! (task 4079): what an installed `SolverProgressSink` sees of the smoke
+//! cantilever's solve on each tier, and that a pre-cancelled handle leaves
+//! the solve's output cell `Freshness::Pending`.
 
 use std::sync::{Arc, Mutex};
 
@@ -53,16 +36,10 @@ impl SolverProgressSink for RecordingSolverProgressSink {
 
 // ── Test A: progress emit ─────────────────────────────────────────────────────
 
-/// After installing a `RecordingSolverProgressSink` on the engine and calling
-/// `engine.eval()` on the cantilever smoke fixture, the sink must have received
-/// ≥1 update with `iter ≥ 1`, a finite residual, and `solver_kind == "cg"`.
-///
-/// RED on the base branch: the trampoline does not yet read the thread-local
-/// context → 0 updates recorded.
-#[test]
-fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
-    let compiled = bootstrap_parse_and_compile_with_stdlib(cantilever_source());
-
+/// Every `(solver_kind, iter, residual)` update the engine's sink receives
+/// while evaluating `source`, whose solve must raise no Error.
+fn recorded_updates(source: &str) -> Vec<(String, u32, f64)> {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let updates: Arc<Mutex<Vec<(String, u32, f64)>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::new(RecordingSolverProgressSink {
         updates: Arc::clone(&updates),
@@ -71,11 +48,8 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     engine.set_solver_progress_sink(sink);
-
     let eval_result = engine.eval(&compiled);
 
-    // No Error diagnostics — the solve must complete cleanly before testing
-    // the progress events.
     let errors: Vec<_> = eval_result
         .diagnostics
         .iter()
@@ -83,36 +57,38 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
         .collect();
     assert!(
         errors.is_empty(),
-        "expected no Error diagnostics from cantilever eval, got: {:?}",
-        errors
+        "expected no Error diagnostics from cantilever eval, got: {errors:?}"
     );
-
     let recorded = updates.lock().unwrap();
+    recorded.clone()
+}
 
-    // At least one progress update must have been emitted.
-    assert!(
-        !recorded.is_empty(),
-        "expected ≥1 SolverProgressUpdate on the cantilever fixture, got 0; \
-         the trampoline must read the thread-local context and pass a closure \
-         to solve_cg_with_warm_state_progress"
+/// The default tier factors the smoke cantilever directly, and reports one
+/// update on entering each phase: Analyse, Factor, Substitute, Verify.
+#[test]
+fn solver_progress_sink_receives_one_update_per_phase_of_a_direct_solve() {
+    let phase_entry = ("direct".to_string(), 0, 1.0);
+    assert_eq!(
+        recorded_updates(cantilever_source()),
+        vec![phase_entry; 4]
     );
+}
 
-    // Every update must have iter ≥ 1 (1-indexed), a finite residual, and
-    // solver_kind == "cg".
-    for (kind, iter, residual) in recorded.iter() {
-        assert!(*iter >= 1, "iter must be ≥ 1 (1-indexed), got {}", iter);
-        assert!(
-            residual.is_finite(),
-            "residual must be finite, got {}",
-            residual
-        );
-        assert_eq!(
-            kind.as_str(),
-            "cg",
-            "solver_kind must be \"cg\", got {:?}",
-            kind
-        );
+/// On the iterative tier the sink receives the CG iterations of the smoke
+/// cantilever, throttled to a stride, between two phase entries (`iter` 0).
+#[test]
+fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
+    const OPTIONS: &str = "[mount], ElasticOptions()";
+    assert_eq!(cantilever_source().matches(OPTIONS).count(), 1);
+    let recorded = recorded_updates(&cantilever_source().replace(
+        OPTIONS,
+        "[mount], ElasticOptions(linear_solver: LinearSolver.Iterative)",
+    ));
+    for (kind, iter, residual) in &recorded {
+        assert_eq!(kind.as_str(), "jacobi-pcg");
+        assert!(residual.is_finite(), "iteration {iter}: residual {residual}");
     }
+    let recorded: Vec<_> = recorded.into_iter().filter(|u| u.1 >= 1).collect();
 
     // ── Cadence hardening (task 4366 step-5) ─────────────────────────────────
     // The throttle stride is observed through the sink: emits must run
@@ -120,7 +96,7 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
 
     let iters: Vec<u32> = recorded.iter().map(|u| u.1).collect();
 
-    // (a) Stride exercised: the ~2520-DOF cantilever solve runs hundreds of CG
+    // (a) Stride exercised: the 2562-DOF cantilever solve runs hundreds of CG
     // iterations, so at least one stride emit must follow iter 1.  Failing
     // here means the fixture shrank below one stride, making the cadence
     // check vacuous.

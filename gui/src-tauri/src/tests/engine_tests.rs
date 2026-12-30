@@ -14750,14 +14750,12 @@ impl reify_eval::SolverProgressSink for RecordingSolverProgressSink {
 }
 
 /// Installing a `RecordingSolverProgressSink` via `set_solver_progress_sink`
-/// and loading `fea_cantilever_smoke.ri` must emit ≥1 progress update with
-/// `iter ≥ 1`, a finite residual, and `solver_kind == "cg"`.
+/// and loading `fea_cantilever_smoke.ri`, whose solve is direct, must emit
+/// phase-entry updates only: `("direct", 0, 1.0)`.
 ///
 /// Proves that `EngineSession::set_solver_progress_sink` forwards the sink to
 /// the reify-eval `Engine` and that `run_compute_dispatch` installs it in the
 /// thread-local context visible to the trampoline.
-///
-/// RED: `set_solver_progress_sink` does not yet exist on `EngineSession`.
 #[test]
 fn set_solver_progress_sink_forwards_to_engine_and_emits_on_cantilever() {
     use std::sync::Arc;
@@ -14781,19 +14779,8 @@ fn set_solver_progress_sink_forwards_to_engine_and_emits_on_cantilever() {
         !updates.is_empty(),
         "expected ≥1 SolverProgressUpdate after load_from_source; got 0"
     );
-    for (kind, iter, residual) in updates.iter() {
-        assert!(*iter >= 1, "iter must be ≥ 1 (1-indexed), got {}", iter);
-        assert!(
-            residual.is_finite(),
-            "residual must be finite, got {}",
-            residual
-        );
-        assert_eq!(
-            kind.as_str(),
-            "cg",
-            "solver_kind must be \"cg\", got {:?}",
-            kind
-        );
+    for update in updates.iter() {
+        assert_eq!(*update, ("direct".to_string(), 0, 1.0));
     }
 }
 
