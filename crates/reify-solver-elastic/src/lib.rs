@@ -529,6 +529,8 @@ pub(crate) mod fd_matrix;
 pub(crate) mod group_spec;
 // Task 9272 (solver-crates-layering η₃): the scale-free equilibrium criterion, below form_find and form_find_free.
 pub(crate) mod fd_criteria;
+// Task 13222: one trusted Newton step on the anchored membrane fixed point, below form_find.
+pub(crate) mod fd_newton;
 // Task 3794: Tensegrity T1a — anchored Force-Density form-finding kernel.
 pub mod form_find;
 // Task 3795: Tensegrity T1b — free-standing Force-Density form-finding kernel.
