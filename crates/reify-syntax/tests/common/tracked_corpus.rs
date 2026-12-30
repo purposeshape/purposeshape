@@ -114,7 +114,7 @@ fn classifier_inert_facts(classifier: &Path, paths: &[impl AsRef<str>]) -> Vec<b
         .unwrap_or_else(|e| panic!("cannot write paths to {}: {e}", classifier.display()));
 
     // One record per input path, in order:
-    // `<is_global>\t<inert>\t<tree>\t<seed_crates>\t<unioned_crates>\t<path>`.
+    // `<is_global>\t<inert>\t<tree>\t<seed_crates>\t<seed_classes>\t<unioned_crates>\t<path>`.
     let stdout = String::from_utf8(output.stdout).expect("classifier output must be UTF-8");
     let records: Vec<&str> = stdout.lines().collect();
     assert_eq!(
@@ -130,8 +130,8 @@ fn classifier_inert_facts(classifier: &Path, paths: &[impl AsRef<str>]) -> Vec<b
             let path = path.as_ref();
             let fields: Vec<&str> = record.split('\t').collect();
             match fields.as_slice() {
-                [_, "0", _, _, _, echoed] if *echoed == path => false,
-                [_, "1", _, _, _, echoed] if *echoed == path => true,
+                [_, "0", _, _, _, _, echoed] if *echoed == path => false,
+                [_, "1", _, _, _, _, echoed] if *echoed == path => true,
                 _ => panic!("unexpected classifier record for {path}: {record:?}"),
             }
         })
@@ -158,7 +158,7 @@ const FAKE_SCOPE_CLASSIFIER: &str = r#"import sys
 for line in sys.stdin:
     path = line.rstrip("\n")
     inert = 1 if path.startswith("notes/") else 0
-    sys.stdout.write(f"0\t{inert}\tother\t-\t-\t{path}\n")
+    sys.stdout.write(f"0\t{inert}\tother\t-\t-\t-\t{path}\n")
 "#;
 
 #[test]

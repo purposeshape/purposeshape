@@ -50,8 +50,8 @@
 #  18. (task 7427) EXAMPLES-CORPUS: examples/**/*.ri (flat and nested) maps
 #      to the declared reader crates instead of C5-widening to ALL, while
 #      non-.ri, non-inert content under examples/ still widens; plus
-#      RI-CORPUS-DRIFT, a derived-⊆-declared guard that keeps the declared
-#      reader list honest against the repo's real Rust sources
+#      CORPUS-READERS-DECLARED, a derived-⊆-declared guard that holds the
+#      crates' corpus_reader declarations to the repo's real Rust sources
 #  19. (task 7096) a per-crate manifest touch (crates/*/Cargo.toml,
 #      gui/src-tauri/Cargo.toml) additionally contributes the crate that
 #      hosts the workspace crate-DAG gate, a non-manifest source touch
@@ -70,18 +70,21 @@
 #      tests/infra and its prefix boundary (tests/infrastructure/), docs,
 #      every C4 global glob, an empty crate name, a crates/ root manifest,
 #      the dev-dep-of-a-dev-dep exclusion, gui/src-tauri, gui/src, a renamed
-#      or deleted crate directory (with its stderr cause) and an unmappable
-#      path.
-#      (task 8662) ONCE pins one `attribute` (and at most one `closure`) per
-#      affected_crates call
+#      or deleted crate directory (with its stderr cause), an unmappable
+#      path, and (task 9313) an examples/*.ri path, which seeds the crates
+#      declaring corpus_reader: their closure, unioned with a crate source's,
+#      or ALL with the cause on stderr when the class cannot be resolved.
+#      (task 8662) ONCE pins one `attribute` (and at most one `closure` and
+#      one `cargo metadata`) per affected_crates call
 #  21. (task 8662) PATH-FACTS: reify_path_attribution.py's `attribute` CLI
 #      prints one record of independent facts (is_global, inert, tree, seed
-#      and unioned crates) per input line, in order; JSON agrees with TSV;
-#      bad argv exits non-zero
+#      crates, seed classes and unioned crates) per input line, in order;
+#      JSON agrees with TSV; bad argv exits non-zero
 #  22. (task 8662) CLOSURE: reify_path_attribution.py's `closure` CLI over a
 #      synthetic workspace — normal/build edges propagate, a dev edge only
 #      from the tested member, non-members never reported; an unknown seed is
-#      an empty exit-0 answer, malformed metadata exits non-zero; and
+#      an empty exit-0 answer, malformed metadata exits non-zero; --class
+#      seeds the crates declaring a scope class (task 9313); and
 #      affected_crates_closure (task 9319) prints the same A B E F G, fails
 #      wide to ALL naming the unresolvable seed for an unknown one, and prints
 #      nothing for no seeds
@@ -148,8 +151,9 @@ assert_infra_input "cargo fetch --locked obtains the workspace's locked registry
 # _synthetic_cargo_meta <package>... [-- <non-member package>...] — print
 # `cargo metadata --format-version 1` JSON holding the keys the closure reads:
 # workspace_members, packages and resolve.nodes. A <package> is
-# <name>[:<dep>:<kind>]..., one <dep>:<kind> pair per edge to a dependency,
-# <kind> being normal, build or dev. A package after `--` is in packages and
+# <name>[@<class>]...[:<dep>:<kind>]...: the keys its reify-scope table sets to
+# true, then one <dep>:<kind> pair per edge to a dependency, <kind> being
+# normal, build or dev. A package after `--` is in packages and
 # resolve.nodes but not in workspace_members. Exits non-zero on a malformed
 # <package>.
 _synthetic_cargo_meta() {
@@ -164,13 +168,15 @@ members, packages, nodes = [], [], []
 for i, spec in enumerate(specs):
     if i == first_non_member:
         continue
-    name, *edge_fields = spec.split(":")
+    declared, *edge_fields = spec.split(":")
+    name, *classes = declared.split("@")
     deps, kinds = edge_fields[0::2], edge_fields[1::2]
     if not name or len(deps) != len(kinds) or not set(kinds) <= KINDS.keys():
-        sys.exit(f"_synthetic_cargo_meta: bad package {spec!r}: want <name>[:<dep>:<normal|build|dev>]...")
+        sys.exit(f"_synthetic_cargo_meta: bad package {spec!r}: want <name>[@<class>]...[:<dep>:<normal|build|dev>]...")
     if i < first_non_member:
         members.append(pkg_id(name))
-    packages.append({"id": pkg_id(name), "name": name})
+    packages.append({"id": pkg_id(name), "name": name,
+                     "metadata": {"reify-scope": dict.fromkeys(classes, True)} if classes else None})
     nodes.append({"id": pkg_id(name),
                   "deps": [{"pkg": pkg_id(d), "dep_kinds": [{"kind": KINDS[k]}]}
                            for d, k in zip(deps, kinds)]})
@@ -218,6 +224,8 @@ _with_stub_metadata() {
 #   rt-tested-dev     dev -> rt-tested   a dev-dep of a dev-dep of rt-lib
 #   reify-gui                        no edges (gui/src-tauri's crate)
 #   reify-build-utils                no edges (the crate-DAG gate's host)
+#   rt-corpus                        no edges; declares corpus_reader
+#   rt-corpus-user normal -> rt-corpus
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- ROUTING: named boundary cases through affected_crates (synthetic workspace) ---"
@@ -226,7 +234,8 @@ _ROUTING_META=""
 _routing_meta_once() {
     [ -n "$_ROUTING_META" ] && return 0
     _ROUTING_META="$(_synthetic_cargo_meta rt-leaf rt-lib rt-app:rt-lib:normal \
-        rt-tested:rt-lib:dev rt-tested-dev:rt-tested:dev reify-gui reify-build-utils)"
+        rt-tested:rt-lib:dev rt-tested-dev:rt-tested:dev reify-gui reify-build-utils \
+        rt-corpus@corpus_reader rt-corpus-user:rt-corpus:normal)"
 }
 
 # _routing_run <path>... — affected_crates over the synthetic workspace. Sets
@@ -281,6 +290,9 @@ _routing_case "gui/src frontend path"          gui/src/App.tsx             ""
 _routing_case "renamed or deleted crate directory (C5)" \
                                                crates/rt-gone/src/lib.rs   "ALL"
 _routing_case "unmappable path (C5)"           some/unknown/place.zzz      "ALL"
+_routing_case "corpus .ri (the corpus_reader crates)" \
+                                               examples/a.ri               "rt-corpus rt-corpus-user"
+_routing_case "nested corpus .ri"              examples/d/a.ri             "rt-corpus rt-corpus-user"
 
 # The renamed/deleted row's ALL must come from the closure's unresolvable-seed
 # C5 rule: affected_crates' own second empty-closure enforcement would print
@@ -292,6 +304,30 @@ _check_routing_unresolved_seed_names_cause() {
 }
 assert "ROUTING renamed or deleted crate directory: stderr names the unresolvable seed" \
     _check_routing_unresolved_seed_names_cause
+
+_check_routing_corpus_with_crate_source() {
+    _routing_run examples/a.ri crates/rt-leaf/src/lib.rs || return 1
+    echo "got=[$_ROUTING_OUT] rc=$_ROUTING_RC stderr=[$_ROUTING_ERR]"
+    [ "$_ROUTING_RC" = 0 ] && [ "$_ROUTING_OUT" = "rt-corpus rt-corpus-user rt-leaf" ]
+}
+assert "ROUTING corpus .ri with a crate source: the union of both closures" \
+    _check_routing_corpus_with_crate_source
+
+# _check_routing_unresolvable_class <word> <package>... — over this workspace,
+# which cannot resolve corpus_reader, a corpus .ri is exactly ALL with <word>
+# on stderr, while a crate source alone still narrows.
+_check_routing_unresolvable_class() {
+    local word="$1" _ROUTING_META
+    shift
+    _ROUTING_META="$(_synthetic_cargo_meta "$@")" || return 1
+    _check_routing_case examples/a.ri ALL || return 1
+    [[ "$_ROUTING_ERR" == *"$word"* ]] || return 1
+    _check_routing_case crates/rt-leaf/src/lib.rs rt-leaf
+}
+assert "ROUTING corpus .ri, no crate declares corpus_reader: ALL, stderr naming the class; a crate source still narrows" \
+    _check_routing_unresolvable_class corpus_reader rt-leaf rt-lib
+assert "ROUTING corpus .ri, a misspelt scope key: ALL, stderr naming the key; a crate source still narrows" \
+    _check_routing_unresolvable_class corpus_raeder rt-leaf rt-lib@corpus_raeder
 
 # ---------------------------------------------------------------------------
 # INERT-SPOT (task 7427): the inert class is ONE list, shared with decide_scope.
@@ -607,18 +643,18 @@ assert "examples/**/.gitkeep still forces ALL (C5 preserved)" \
     test "$(affected_crates examples/generics/.gitkeep)" = "ALL"
 
 # ---------------------------------------------------------------------------
-# RI-CORPUS-DRIFT: the declared reader set is derived from the repo, not
-# hand-maintained (house pattern; mirrors PG-DRIFT and
-# test_release_scoped_scope.sh).
+# CORPUS-READERS-DECLARED: every crate whose Rust sources read the corpus
+# declares corpus_reader in its Cargo.toml (the same shape as
+# test_release_scoped_scope.sh's Test 3).
 #
 # DERIVED ⊆ DECLARED, deliberately a subset and not an equality: an extra
 # DECLARED crate only ever WIDENS the closure, which is the direction of error
-# C5 already blesses. A new corpus reader that nobody declared is the real
+# C5 already blesses. A new corpus reader that does not declare it is the real
 # regression — that crate's tests would be narrowed AWAY by an edit to the
 # very fixture they read.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- RI-CORPUS-DRIFT: every workspace member whose Rust sources read the examples/ corpus is declared ---"
+echo "--- CORPUS-READERS-DECLARED: every workspace member whose Rust sources read the examples/ corpus declares corpus_reader ---"
 
 # _workspace_member_dirs — every workspace member's repo-relative directory and
 # package name, TAB-separated, longest directory first so the prefix match below
@@ -665,17 +701,16 @@ for d, name in sorted(rows, key=lambda r: (-len(r[0]), r[0])):
 # crate's own edits do.
 _RI_CORPUS_READ_RE='examples/|"examples"'
 
-# The DECLARED reader set: the module's seeds for a corpus leaf, read through
-# its public CLI once.
+# The DECLARED reader set, read through the module's public CLI once.
 _declared_corpus_readers() {
-    printf 'examples/x.ri\n' | python3 -S "$_ATTRIBUTION_CLI" attribute | cut -f4 | tr ',' ' '
+    python3 -S "$_ATTRIBUTION_CLI" scope-members corpus_reader | tr '\n' ' '
 }
 _DECLARED_CORPUS_READERS="$(_declared_corpus_readers)" || _DECLARED_CORPUS_READERS=""
 
 _derived_ri_corpus_crates() { _derived_reader_crates "$_RI_CORPUS_READ_RE"; }
 
 # _derived_reader_crates <ERE> — every workspace member with a non-comment Rust
-# source line matching <ERE>, one package name per line. RI-CORPUS-DRIFT's
+# source line matching <ERE>, one package name per line. CORPUS-READERS-DECLARED's
 # derivation, shared with SPEC-READERS-DRIFT (task 6909).
 _derived_reader_crates() {
     local read_re="$1" members
@@ -716,7 +751,7 @@ _check_derived_subset_of_declared() {
     echo "derived:  [$(printf '%s' "$derived" | tr '\n' ' ')]"
     echo "declared: [$_DECLARED_CORPUS_READERS]"
     [ -n "$derived" ] || { echo "derivation produced NOTHING — cargo metadata, the grep or the projection broke"; return 1; }
-    case "$_DECLARED_CORPUS_READERS" in ""|-) echo "the module declared NO corpus readers"; return 1 ;; esac
+    [ -n "$_DECLARED_CORPUS_READERS" ] || { echo "no declared corpus reader could be read"; return 1; }
     local c
     while IFS= read -r c; do
         [ -n "$c" ] || continue
@@ -725,87 +760,99 @@ _check_derived_subset_of_declared() {
             *) missing+=" $c" ;;
         esac
     done <<< "$derived"
-    [ -z "$missing" ] || { echo "UNDECLARED corpus readers:$missing"; return 1; }
+    [ -z "$missing" ] || {
+        echo "UNDECLARED corpus readers:$missing"
+        echo "Add 'corpus_reader = true' under [package.metadata.reify-scope] in each one's Cargo.toml."
+        return 1
+    }
     return 0
 }
-assert "derived examples/*.ri reader crates ⊆ the module's declared corpus seeds" \
+assert "derived examples/*.ri reader crates ⊆ the crates declaring corpus_reader" \
     _check_derived_subset_of_declared
 
 # ---------------------------------------------------------------------------
 # ONCE (task 8662; PRD D10): affected_crates runs the module ONCE per
 # invocation over its whole path list — one `attribute`, plus one `closure`
-# only when something seeds — never once per path (#7491 measured 73 s per
-# path against 3.9 s fork-free over 4,725 paths). A python3 shim on PATH logs
-# every invocation.
+# over one `cargo metadata` only when something seeds — never once per path
+# (#7491 measured 73 s per path against 3.9 s fork-free over 4,725 paths). A
+# python3 shim on PATH and a cargo function log every invocation.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- ONCE: affected_crates runs attribute once per call, closure at most once ---"
+echo "--- ONCE: affected_crates runs attribute once per call, closure and cargo metadata at most once ---"
 
 _ONCE_DONE=""
-_ONCE_DOCS_N=0
-_ONCE_DOCS_OUT=""
-_ONCE_DOCS_LOG=""
-_ONCE_CLI_N=0
-_ONCE_CLI_OUT=""
-_ONCE_CLI_LOG=""
+# Keyed by probe: docs, cli, mixed.
+declare -A _ONCE_N=() _ONCE_OUT=() _ONCE_LOG=()
 
-# _once_run <log> <path>... — affected_crates <path>... with the python3 shim
-# on PATH; its invocations land in <log>. Prints affected_crates' output.
+# _once_run <log> <path>... — affected_crates <path>... with its python3 and
+# cargo invocations logged to <log>, one `<tool> <argv>` line each. Prints
+# affected_crates' output.
 _once_run() {
     local log="$1" shim real
     shift
     real="$(command -v python3)" || return 1
     shim="$(dirname "$log")/bin"
     mkdir -p "$shim"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexec %q "$@"\n' "$log" "$real" >"$shim/python3"
+    printf '#!/usr/bin/env bash\nprintf "python3 %%s\\n" "$*" >>%q\nexec %q "$@"\n' "$log" "$real" >"$shim/python3"
     chmod +x "$shim/python3"
     : >"$log"
-    ( PATH="$shim:$PATH"; affected_crates "$@" )
+    (
+        PATH="$shim:$PATH"
+        cargo() { printf 'cargo %s\n' "$*" >>"$log"; command cargo "$@"; }
+        affected_crates "$@"
+    )
+}
+
+# _once_probe <dir> <probe> <path>... — record the probe's run.
+_once_probe() {
+    local log="$1/$2.log" probe="$2"
+    shift 2
+    _ONCE_N[$probe]="$#"
+    _ONCE_OUT[$probe]="$(cd "$REPO_ROOT" && _once_run "$log" "$@")"
+    _ONCE_LOG[$probe]="$(cat "$log")"
 }
 
 _once_probe_once() {
     [ -n "$_ONCE_DONE" ] && return 0
     local dir
-    local -a docs cli
+    local -a docs cli corpus
     dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-once.XXXXXX")" || return 1
     # Minus the language spec, the one docs/*.md that seeds a crate (task 6909;
     # SPEC-COUPLED below), so this list still seeds nothing.
     mapfile -t docs < <(git -C "$REPO_ROOT" ls-files -- 'docs/*.md' ':!docs/reify-language-spec.md')
     mapfile -t cli < <(git -C "$REPO_ROOT" ls-files -- crates/reify-cli)
-    _ONCE_DOCS_N="${#docs[@]}"
-    _ONCE_CLI_N="${#cli[@]}"
-    _ONCE_DOCS_OUT="$(cd "$REPO_ROOT" && _once_run "$dir/docs.log" "${docs[@]}")"
-    _ONCE_DOCS_LOG="$(cat "$dir/docs.log")"
-    _ONCE_CLI_OUT="$(cd "$REPO_ROOT" && _once_run "$dir/cli.log" "${cli[@]}")"
-    _ONCE_CLI_LOG="$(cat "$dir/cli.log")"
+    mapfile -t corpus < <(git -C "$REPO_ROOT" ls-files -- 'examples/*.ri')
+    _once_probe "$dir" docs "${docs[@]}"
+    _once_probe "$dir" cli "${cli[@]}"
+    _once_probe "$dir" mixed "${corpus[@]}" crates/reify-doc/src/lib.rs
     rm -rf "$dir"
     _ONCE_DONE=1
 }
 
-# _once_count <log text> <verb> — invocations whose argv carries ` <verb>`.
+# _once_count <log text> <ERE> — logged invocations matching <ERE>.
 _once_count() {
-    grep -c -- " $2" <<<"$1" || true
+    grep -cE -- "$2" <<<"$1" || true
 }
 
 _check_once() {
-    # Usage: <docs|cli> <want attribute> <want closure>
+    # Usage: <probe> <want attribute> <want closure and cargo metadata>
     local log out n
     _once_probe_once || return 1
-    case "$1" in
-        docs) log="$_ONCE_DOCS_LOG"; out="$_ONCE_DOCS_OUT"; n="$_ONCE_DOCS_N" ;;
-        cli)  log="$_ONCE_CLI_LOG";  out="$_ONCE_CLI_OUT";  n="$_ONCE_CLI_N" ;;
-    esac
+    log="${_ONCE_LOG[$1]}" out="${_ONCE_OUT[$1]}" n="${_ONCE_N[$1]}"
     echo "$1: $n paths -> affected_crates [${out//$'\n'/ }]"
-    echo "python3 invocations (argv, first 160 chars):"
+    echo "invocations (first 160 chars):"
     cut -c1-160 <<<"$log" | sed 's/^/  /'
     [ "$n" -ge 2 ] \
-        && [ "$(_once_count "$log" attribute)" -eq "$2" ] \
-        && [ "$(_once_count "$log" closure)" -eq "$3" ]
+        && [ "$(_once_count "$log" '^python3 .* attribute')" -eq "$2" ] \
+        && [ "$(_once_count "$log" '^python3 .* closure')" -eq "$3" ] \
+        && [ "$(_once_count "$log" '^cargo metadata')" -eq "$3" ]
 }
-assert "ONCE: affected_crates over every tracked docs/**/*.md runs attribute exactly once and closure never" \
+assert "ONCE: affected_crates over every tracked docs/**/*.md runs attribute exactly once, closure and cargo metadata never" \
     _check_once docs 1 0
-assert "ONCE: affected_crates over every tracked crates/reify-cli/** runs attribute exactly once and closure exactly once" \
+assert "ONCE: affected_crates over every tracked crates/reify-cli/** runs attribute, closure and cargo metadata exactly once each" \
     _check_once cli 1 1
+assert "ONCE: affected_crates over every tracked examples/**/*.ri and a crate source runs attribute, closure and cargo metadata exactly once each" \
+    _check_once mixed 1 1
 
 # ---------------------------------------------------------------------------
 # GV-PREMISE (task 7427): the two crates the vitest-gate fixtures are built on.
@@ -990,7 +1037,7 @@ assert "C5 integrity: a manifest whose crate resolves to no workspace package ->
 #
 # Compared as sets against affected_crates_closure's own answer for the seed,
 # so the expectation follows the graph. Real cargo, so the block sits before
-# the stub sections at the end of this file, and after RI-CORPUS-DRIFT, whose
+# the stub sections at the end of this file, and after CORPUS-READERS-DECLARED, whose
 # _derived_reader_crates SPEC-READERS-DRIFT reuses.
 # ---------------------------------------------------------------------------
 echo ""
@@ -1030,7 +1077,7 @@ assert "premise: reify-spec-conformance's closure holds reify-audit and neither 
 
 # SPEC-READERS-DRIFT: every workspace member whose Rust sources name the spec
 # (or its tombstones) on a non-comment line is in that path's affected set.
-# Derived ⊆ affected, as RI-CORPUS-DRIFT: over-derivation (an assertion message
+# Derived ⊆ affected, as CORPUS-READERS-DECLARED: over-derivation (an assertion message
 # naming the spec) only forces a declaration, while an undeclared reader would
 # have its tests narrowed away by an edit to the very file it reads.
 _check_spec_readers_within_affected() {
@@ -1359,8 +1406,8 @@ rm -rf "$_ACL_PIN_HOME"
 #
 # `reify_path_attribution.py attribute` reads paths on stdin and writes one
 # record per input line, in input order, an empty line included:
-#   <is_global>\t<inert>\t<tree>\t<seed_crates>\t<unioned_crates>\t<path>
-# Booleans are 0/1; crate sets are comma-joined and sorted, `-` when empty;
+#   <is_global>\t<inert>\t<tree>\t<seed_crates>\t<seed_classes>\t<unioned_crates>\t<path>
+# Booleans are 0/1; the sets are comma-joined and sorted, `-` when empty;
 # the path is last. The facts are independent: precedence between them is each
 # consumer's (affected_crates' lives in affected-crates-lib.sh), so a
 # crate-owned *.md reports BOTH its seed and inert=1.
@@ -1374,24 +1421,24 @@ echo "--- PATH-FACTS: reify_path_attribution.py attribute prints independent per
 # Expected TSV records, hand-derived from the contract. The empty path sits
 # mid-list so the in-order check proves an empty line keeps its slot.
 _PATH_FACTS_EXPECTED=(
-    $'0\t1\tcrates\t-\t-\tcrates/README.md'
-    $'0\t1\tcrates\treify-mcp\t-\tcrates/reify-mcp/src/tools/chunks/syntax.md'
-    $'0\t0\tgui_tauri\treify-gui\t-\tgui/src-tauri/src/main.rs'
-    $'0\t0\tgui_src\t-\t-\tgui/src/App.tsx'
-    $'0\t1\tgui_other\t-\t-\tgui/README.md'
-    $'0\t0\tgui_other\t-\t-\tgui/package.json'
-    $'0\t0\ttests_infra\t-\t-\ttests/infra/x.sh'
-    $'0\t0\texamples\t-\t-\texamples/foo.gcode'
-    $'0\t0\texamples\treify-cli,reify-compiler,reify-eval,reify-eval-fea-tests,reify-gui,reify-syntax,reify-test-support\t-\texamples/bracket.ri'
-    $'0\t1\tother\t-\t-\tdocs/x.md'
-    $'0\t1\tother\treify-spec-conformance\treify-syntax,tree-sitter-reify\tdocs/reify-language-spec.md'
-    $'0\t1\tother\treify-spec-conformance\t-\tdocs/reify-language-spec.tombstones'
-    $'0\t0\tother\t-\t-\t'
-    $'1\t0\tother\t-\t-\tCargo.lock'
-    $'0\t0\tcrates\treify-expr\treify-build-utils\tcrates/reify-expr/Cargo.toml'
-    $'0\t0\tother\t-\t-\tscripts/verify.sh'
+    $'0\t1\tcrates\t-\t-\t-\tcrates/README.md'
+    $'0\t1\tcrates\treify-mcp\t-\t-\tcrates/reify-mcp/src/tools/chunks/syntax.md'
+    $'0\t0\tgui_tauri\treify-gui\t-\t-\tgui/src-tauri/src/main.rs'
+    $'0\t0\tgui_src\t-\t-\t-\tgui/src/App.tsx'
+    $'0\t1\tgui_other\t-\t-\t-\tgui/README.md'
+    $'0\t0\tgui_other\t-\t-\t-\tgui/package.json'
+    $'0\t0\ttests_infra\t-\t-\t-\ttests/infra/x.sh'
+    $'0\t0\texamples\t-\t-\t-\texamples/foo.gcode'
+    $'0\t0\texamples\t-\tcorpus_reader\t-\texamples/bracket.ri'
+    $'0\t1\tother\t-\t-\t-\tdocs/x.md'
+    $'0\t1\tother\treify-spec-conformance\t-\treify-syntax,tree-sitter-reify\tdocs/reify-language-spec.md'
+    $'0\t1\tother\treify-spec-conformance\t-\t-\tdocs/reify-language-spec.tombstones'
+    $'0\t0\tother\t-\t-\t-\t'
+    $'1\t0\tother\t-\t-\t-\tCargo.lock'
+    $'0\t0\tcrates\treify-expr\t-\treify-build-utils\tcrates/reify-expr/Cargo.toml'
+    $'0\t0\tother\t-\t-\t-\tscripts/verify.sh'
 )
-# The record the JSON check below requires to carry seeds.
+# The record the JSON check below requires to carry a seed class.
 _PATH_FACTS_SEEDED_PROBE="examples/bracket.ri"
 
 _PATH_FACTS_DONE=""
@@ -1455,12 +1502,12 @@ _check_path_facts_one_record_per_line_in_order() {
     local i tabs
     for i in "${!_PATH_FACTS_PROBES[@]}"; do
         tabs="${_PATH_FACTS_TSV[$i]//[!$'\t']/}"
-        [ "${#tabs}" -eq 5 ] || { echo "record $i has ${#tabs} tabs, want 5"; return 1; }
+        [ "${#tabs}" -eq 6 ] || { echo "record $i has ${#tabs} tabs, want 6"; return 1; }
         [ "${_PATH_FACTS_TSV[$i]##*$'\t'}" = "${_PATH_FACTS_PROBES[$i]}" ] \
             || { echo "record $i is for [${_PATH_FACTS_TSV[$i]##*$'\t'}], input line $i is [${_PATH_FACTS_PROBES[$i]}]"; return 1; }
     done
 }
-assert "attribute: N input lines (one empty) -> exactly N six-column records, in input order, from one process" \
+assert "attribute: N input lines (one empty) -> exactly N seven-column records, in input order, from one process" \
     _check_path_facts_one_record_per_line_in_order
 
 # _check_path_facts_record_is <expected record> — the record for the expected
@@ -1480,7 +1527,7 @@ done
 unset _pf_rec
 
 # --format json: one object per input line with the same facts as the TSV
-# record on that line (JSON booleans, sorted crate lists, the tree's value).
+# record on that line (JSON booleans, sorted lists, the tree's value).
 _check_path_facts_json_agrees_with_tsv() {
     _path_facts_probe_once || return 1
     _path_facts_report
@@ -1492,7 +1539,8 @@ json_lines = json_text.split("\n") if json_text else []
 print(f"json lines={len(json_lines)} tsv lines={len(tsv_lines)}")
 if len(json_lines) != len(tsv_lines):
     sys.exit(1)
-keys = {"path", "is_global", "inert", "tree", "seed_crates", "unioned_crates"}
+sets = ("seed_crates", "seed_classes", "unioned_crates")
+keys = {"path", "is_global", "inert", "tree", *sets}
 seen_probe = False
 for j, t in zip(json_lines, tsv_lines):
     o = json.loads(j)
@@ -1500,17 +1548,16 @@ for j, t in zip(json_lines, tsv_lines):
         sys.exit(f"keys {sorted(o)} != {sorted(keys)}")
     if not (isinstance(o["is_global"], bool) and isinstance(o["inert"], bool)):
         sys.exit(f"non-boolean flag in {j}")
-    for k in ("seed_crates", "unioned_crates"):
+    for k in sets:
         if o[k] != sorted(o[k]):
             sys.exit(f"{k} not a sorted list in {j}")
     as_tsv = "\t".join([
         str(int(o["is_global"])), str(int(o["inert"])), o["tree"],
-        ",".join(o["seed_crates"]) or "-", ",".join(o["unioned_crates"]) or "-",
-        o["path"],
+        *(",".join(o[k]) or "-" for k in sets), o["path"],
     ])
     if as_tsv != t:
         sys.exit(f"json {j!r} disagrees with tsv {t!r}")
-    seen_probe |= o["path"] == probe and len(o["seed_crates"]) > 0
+    seen_probe |= o["path"] == probe and len(o["seed_classes"]) > 0
 if not seen_probe:
     sys.exit(f"no seeded json record for {probe}")
 ' "$_PATH_FACTS_JSON_TEXT" "$_PATH_FACTS_SEEDED_PROBE" "${_PATH_FACTS_TSV[@]+"${_PATH_FACTS_TSV[@]}"}"
@@ -1534,9 +1581,10 @@ assert "attribute rejects --format xml (non-zero exit)" \
 # compile closure; occt-scope-lib.sh's _reify_compile_closure is its entry
 # point for occt_touching_set and affected_crates_closure.
 #
-# Hermetic: synthetic `cargo metadata` JSON, no cargo. Workspace members A-G
+# Hermetic: synthetic `cargo metadata` JSON, no cargo. Workspace members A-I
 # and one NON-member X:
 #   B dev->A   C dev->B   D normal->B   E build->A   F normal->A   G dev->F
+#   H declares corpus_reader   I normal->H
 #   X normal->A   (in packages and resolve.nodes, absent from workspace_members)
 # A member is affected by seed A iff its own normal/build closure, or that of
 # one of its DIRECT dev-deps, reaches A. So the closure of A is exactly
@@ -1551,7 +1599,7 @@ _CLOSURE_META=""
 _closure_meta_once() {
     [ -n "$_CLOSURE_META" ] && return 0
     _CLOSURE_META="$(_synthetic_cargo_meta A B:A:dev C:B:dev D:B:normal E:A:build \
-        F:A:normal G:F:dev -- X:A:normal)"
+        F:A:normal G:F:dev H@corpus_reader I:H:normal -- X:A:normal)"
 }
 
 # _closure_cli_run <stdin text> <arg>... — sets _CLOSURE_RUN_{RC,OUT,ERR}.
@@ -1598,6 +1646,26 @@ _check_closure_of_unknown_seed_is_empty() {
 }
 assert "closure of a seed naming no package prints nothing and exits 0 (affected_crates_closure owns the C5 rule for that case)" \
     _check_closure_of_unknown_seed_is_empty
+
+_check_closure_of_a_class_joins_its_members_to_the_seeds() {
+    _closure_meta_once || return 1
+    _closure_cli_run "$_CLOSURE_META" --class corpus_reader A || return 1
+    [ "$_CLOSURE_RUN_RC" = "0" ] && [ "$_CLOSURE_RUN_OUT" = "$_CLOSURE_EXPECTED"$'\nH\nI' ]
+}
+assert "closure --class corpus_reader A prints the closure of A and of the declaring H: A B E F G H I" \
+    _check_closure_of_a_class_joins_its_members_to_the_seeds
+
+_check_closure_of_a_class_nobody_declares() {
+    _closure_meta_once || return 1
+    _closure_cli_run "$_CLOSURE_META" --class release_sensitive A || return 1
+    [ "$_CLOSURE_RUN_RC" -ne 0 ] && [ -z "$_CLOSURE_RUN_OUT" ] \
+        && [[ "$_CLOSURE_RUN_ERR" == *release_sensitive* ]] && [[ "$_CLOSURE_RUN_ERR" != *usage:* ]]
+}
+assert "closure --class with a class no crate declares prints nothing and exits non-zero naming it" \
+    _check_closure_of_a_class_nobody_declares
+
+assert "closure rejects an unknown --class (non-zero exit)" \
+    _check_path_facts_cli_rejects closure --class no_such_class A
 
 # Non-zero because the METADATA is bad, not because argv was refused: an
 # argparse refusal prints `usage:`.
