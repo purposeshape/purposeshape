@@ -21,10 +21,9 @@
 #     - strict prefix/suffix of a declared crate   => rc1  (whole-line match)
 #     - glob metacharacter in a word               => rc1  (matched literally)
 #     - affected_crates fails (real-merge arm)     => rc0  (fail-wide)
-#     - declared set unreadable (file missing)     => rc0  (fail-wide)
-#   The sensitive crate name is read from release_declared_set (the single source
-#   of truth), never hard-coded, so this test cannot drift from
-#   scripts/release-sensitive-crates.txt.
+#     - declared set unreadable                    => rc0  (fail-wide)
+#   The sensitive crate name is read from release_declared_set, never
+#   hard-coded, so this test cannot drift from what the crates declare.
 #   SIGPIPE regression sub-block (task 9911): 1 MiB payloads pin both membership arms.
 #   no-file-writes sub-block (task 10086): ulimit -f 0 pins both membership arms against
 #   a here-string that cannot be buffered.
@@ -77,29 +76,32 @@ echo "--- UNIT: release_delta_requires_pass exit-code contract ---"
 
 # Single source of truth for the crate names below: read the declared
 # release-sensitive set from the shared lib and take its first entry as the
-# "sensitive" fixture. Hard-coding would let this test drift from
-# scripts/release-sensitive-crates.txt.
+# "sensitive" fixture.
 _DECLARED_SET="$(release_declared_set)"
 [ -n "$_DECLARED_SET" ] || { echo "ERROR: release_declared_set is empty — cannot pick a sensitive crate"; exit 1; }
 _SENSITIVE_CRATE="${_DECLARED_SET%%$'\n'*}"
 
 # A crate guaranteed NOT release-sensitive. reify-cli is a real workspace member
-# with zero release-sensitive tests. Guard against future drift: if reify-cli is
-# ever added to release-sensitive-crates.txt this fails loudly rather than
-# silently inverting the delta-clean case.
+# with zero release-sensitive tests. Guard against future drift: if reify-cli
+# ever declares release_sensitive this fails loudly rather than silently
+# inverting the delta-clean case.
 _NONSENSITIVE_CRATE="reify-cli"
 if printf '%s\n' "$_DECLARED_SET" | grep -qxF "$_NONSENSITIVE_CRATE"; then
     echo "ERROR: chosen non-sensitive crate '$_NONSENSITIVE_CRATE' is in release_declared_set — pick another"
     exit 1
 fi
 
-# Runs the predicate in a subshell with <override> as the affected set (no git, no cargo).
+# Runs the predicate in a subshell with <override> as the affected set (no git, no cargo) and,
+# when given, <stand-in> answering for release_declared_set, redefined where it cannot leak.
 # A plain assignment, never a `VAR=x fn` prefix: that exports VAR, and a value over 128 KiB then fails every exec (E2BIG).
-_run_predicate() {  # <override> [declared_file]
+_run_predicate() {  # <override> [<stand-in>]
     (
         unset REIFY_AFFECTED_CRATES_OVERRIDE
         REIFY_AFFECTED_CRATES_OVERRIDE="$1"
-        RELEASE_SENSITIVE_CRATES_FILE="${2:-$RELEASE_SENSITIVE_CRATES_FILE}"
+        if [ "$#" -gt 1 ]; then
+            _stand_in="$2"
+            release_declared_set() { "$_stand_in"; }
+        fi
         release_delta_requires_pass
     )
 }
@@ -194,19 +196,17 @@ assert "affected_crates answers $_NONSENSITIVE_CRATE (control) => SKIPPABLE (rc1
 echo ""
 echo "--- UNIT: the declared-set read fails wide (task 10086) ---"
 
-# Both arms read the declared set after the affected set. A read that fails, here a missing file,
-# which release_declared_set answers with status 1, must answer REQUIRED. Taken for an empty
-# declared set it would answer SKIPPABLE for every non-ALL crate. The control reads a declared file
-# that exists, so the two cases differ only in whether the file is there.
-_DECLARED_FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/reify-declared-fixture.XXXXXX")"
-_TMPDIRS+=("$_DECLARED_FIXTURE_DIR")
-echo "reify-declared-fixture" > "$_DECLARED_FIXTURE_DIR/present.txt"
+# Both arms read the declared set after the affected set. A read that fails must answer REQUIRED:
+# taken for an empty declared set it would answer SKIPPABLE for every non-ALL crate. The control
+# prints what the failing stand-in prints, so the two cases differ only in exit status.
+_declared_answers() { echo "reify-declared-fixture"; }
+_declared_fails() { _declared_answers; return 1; }
 
-assert "declared file missing => REQUIRED (rc0, fail-wide)" \
-    _predicate_requires "$_NONSENSITIVE_CRATE" "$_DECLARED_FIXTURE_DIR/absent.txt"
+assert "declared set unreadable => REQUIRED (rc0, fail-wide)" \
+    _predicate_requires "$_NONSENSITIVE_CRATE" _declared_fails
 
-assert "declared file present (control): the same crate => SKIPPABLE (rc1)" \
-    _predicate_skips "$_NONSENSITIVE_CRATE" "$_DECLARED_FIXTURE_DIR/present.txt"
+assert "declared set readable (control): the same crate => SKIPPABLE (rc1)" \
+    _predicate_skips "$_NONSENSITIVE_CRATE" _declared_answers
 
 echo ""
 echo "--- UNIT: SIGPIPE regression (task 9911) ---"
@@ -225,6 +225,7 @@ _SIGPIPE_PROBE_CRATE="reify-sigpipe-probe"
 _SIGPIPE_DECLARED_FILE="$(mktemp "${TMPDIR:-/tmp}/reify-sigpipe-declared.XXXXXX")"
 _TMPDIRS+=("$_SIGPIPE_DECLARED_FILE")
 { echo "$_SIGPIPE_PROBE_CRATE"; seq -f 'filler-%.0f' 1 100000; } > "$_SIGPIPE_DECLARED_FILE"
+_declared_is_1mib() { cat "$_SIGPIPE_DECLARED_FILE"; }
 
 assert "SIGPIPE ALL arm: ALL sentinel followed by 1 MiB of fillers => REQUIRED (rc0)" \
     _predicate_requires "ALL$_SIGPIPE_FILLERS"
@@ -233,10 +234,10 @@ assert "SIGPIPE ALL arm control: the same 1 MiB without ALL => SKIPPABLE (rc1)" 
     _predicate_skips "$_SIGPIPE_FILLERS"
 
 assert "SIGPIPE intersect arm: $_SIGPIPE_PROBE_CRATE on line 1 of a 1 MiB declared set => REQUIRED (rc0)" \
-    _predicate_requires "$_SIGPIPE_PROBE_CRATE" "$_SIGPIPE_DECLARED_FILE"
+    _predicate_requires "$_SIGPIPE_PROBE_CRATE" _declared_is_1mib
 
 assert "SIGPIPE intersect arm control: a crate absent from the 1 MiB declared set => SKIPPABLE (rc1)" \
-    _predicate_skips reify-sigpipe-absent "$_SIGPIPE_DECLARED_FILE"
+    _predicate_skips reify-sigpipe-absent _declared_is_1mib
 
 echo ""
 echo "--- UNIT: membership tests need no file writes (task 10086) ---"
@@ -244,8 +245,8 @@ echo "--- UNIT: membership tests need no file writes (task 10086) ---"
 # A here-string over the pipe buffer is staged in a temp file. When that write fails, as on a
 # full TMPDIR, bash skips the command and reports status 1, which a test that reads status 1 as
 # "absent" takes for an answer. RLIMIT_FSIZE 0 fails every regular-file write the same way,
-# deterministically; pipes are not subject to it, so release_declared_set's grep|grep|sed
-# capture still works. Ignoring SIGXFSZ turns the failure into an EFBIG write error instead of
+# deterministically; pipes are not subject to it, so the capture of release_declared_set
+# still works. Ignoring SIGXFSZ turns the failure into an EFBIG write error instead of
 # a killed shell with a core dump (status 153); `ulimit -c 0` keeps a regression from leaving
 # cores behind. The 1 MiB fixtures above are over the pipe buffer, so each arm needs a temp
 # file under the limit. The failing cases expect REQUIRED, which every fail-wide path also
@@ -259,10 +260,10 @@ assert "no file writes: the same 1 MiB without ALL (control) => SKIPPABLE (rc1)"
     _no_file_writes _predicate_skips "$_SIGPIPE_FILLERS"
 
 assert "no file writes: $_SIGPIPE_PROBE_CRATE on line 1 of the 1 MiB declared set => REQUIRED (rc0)" \
-    _no_file_writes _predicate_requires "$_SIGPIPE_PROBE_CRATE" "$_SIGPIPE_DECLARED_FILE"
+    _no_file_writes _predicate_requires "$_SIGPIPE_PROBE_CRATE" _declared_is_1mib
 
 assert "no file writes: a crate absent from the 1 MiB declared set (control) => SKIPPABLE (rc1)" \
-    _no_file_writes _predicate_skips reify-sigpipe-absent "$_SIGPIPE_DECLARED_FILE"
+    _no_file_writes _predicate_skips reify-sigpipe-absent _declared_is_1mib
 
 # ===========================================================================
 # SCENARIO block: five hermetic verify.sh --print-plan scenarios (§5.2).
@@ -620,7 +621,6 @@ print(skips, "|".join(diagnostics))
 # The files scripts/release-scope-lib.sh loads, itself included.
 _PORT_LIB_CLOSURE=(
     release-scope-lib.sh
-    release-sensitive-crates.txt
     affected-crates-lib.sh
     occt-scope-lib.sh
     occt-touching-crates.txt
@@ -642,14 +642,22 @@ _port_stub_root() {
     printf '%s\n' "$2" > "${!1}/scripts/release-scope-lib.sh"
 }
 
+# The one member of a real-lib root's workspace, the crate that declares release_sensitive.
+_PORT_MEMBER_MANIFEST="crates/port-sensitive/Cargo.toml"
+
 # _port_real_lib_root VARNAME <omitted-basename> — a root holding the real lib's
-# load closure minus <omitted-basename>; an empty basename keeps the full closure.
+# load closure minus <omitted-basename>, and a one-member workspace; an empty
+# basename keeps the full closure.
 _port_real_lib_root() {
     local _file
     _port_root "$1"
     for _file in "${_PORT_LIB_CLOSURE[@]}"; do
         [ "$_file" = "$2" ] || cp "$REPO_ROOT/scripts/$_file" "${!1}/scripts/$_file"
     done
+    mkdir -p "${!1}/${_PORT_MEMBER_MANIFEST%/*}"
+    printf '[workspace]\nmembers = ["%s"]\n' "${_PORT_MEMBER_MANIFEST%/*}" > "${!1}/Cargo.toml"
+    printf '[package]\nname = "port-sensitive"\n\n[package.metadata.reify-scope]\nrelease_sensitive = true\n' \
+        > "${!1}/$_PORT_MEMBER_MANIFEST"
 }
 
 # _port_decide VARNAME <root> — sets VARNAME to the "<skips> <diagnostics>" line
@@ -697,6 +705,13 @@ _port_real_lib_root _PORT_ROOT ''
 _port_decide _PORT_DECISION "$_PORT_ROOT"
 assert "PORT CONTROL: real lib, full load closure => release pass skipped" \
     _port_skips "$_PORT_DECISION"
+
+rm "$_PORT_ROOT/$_PORT_MEMBER_MANIFEST"
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT real lib, the member's manifest missing => release pass kept (fail-wide)" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT real lib, the member's manifest missing => stderr names it" \
+    _port_says "$_PORT_DECISION" "$_PORT_MEMBER_MANIFEST"
 
 _port_real_lib_root _PORT_ROOT affected-crates-lib.sh
 _port_decide _PORT_DECISION "$_PORT_ROOT"

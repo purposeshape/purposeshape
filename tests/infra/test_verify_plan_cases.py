@@ -1121,8 +1121,9 @@ DELTA_SKIP_MERGE = {"DF_VERIFY_ROLE": "merge", "REIFY_RELEASE_DELTA_SKIP": "1"}
 NAMED_PROFILES = {"implicit": (), "release": ("--profile", "release"), "debug": ("--profile", "debug")}
 DELTA_DOCS_CHANGE = "docs/plan-cases-release-delta.md"
 EVAL_CHANGE = "crates/reify-eval/src/cache.rs"
-DECLARED_LIST = "scripts/release-sensitive-crates.txt"
-DECLARED_MISSING = "ERROR: release-sensitive-crates.txt not found at "
+RELEASE_SENSITIVE = "release_sensitive"
+DOC_MANIFEST = "crates/reify-doc/Cargo.toml"
+BOGUS_CLIPPY_TIMEOUT = {"REIFY_VERIFY_CLIPPY_TIMEOUT": "bogus"}
 CLIPPY_WARNING = "WARNING: invalid REIFY_VERIFY_CLIPPY_TIMEOUT=bogus; using default "
 
 
@@ -1192,49 +1193,48 @@ class TestReleaseDelta(PlanCases):
         ]
         self.check(*cases)
 
-    def test_a_scratch_declared_list(self):
-        declared = self.scratch / "release-sensitive-crates.txt"
-        declared.write_text("# scratch list\n  reify-doc  \n\nreify-ir\n", encoding="utf-8")
-        listed = {"RELEASE_SENSITIVE_CRATES_FILE": str(declared)}
+    def test_the_declaring_crates_are_the_release_pass(self):
+        self.clone.declare_scope_class(RELEASE_SENSITIVE, "reify-doc", "reify-ir")
         self.check(
             *(
-                Case(plan(f"role={role_label(role)} scratch declared list", "test", "--scope", "all",
-                          "--profile", "both", env={"DF_VERIFY_ROLE": role, **listed}),
+                Case(plan(f"role={role_label(role)}, reify-doc and reify-ir declare", "test", "--scope", "all",
+                          "--profile", "both", env={"DF_VERIFY_ROLE": role}),
                      stdout=(pass_build("release", "-p reify-doc -p reify-ir --release"),))
                 for role in (None, "merge")
             ),
-            Case(merge_all("merge skip override=reify-doc, reify-doc declared",
-                           env={**listed, "REIFY_AFFECTED_CRATES_OVERRIDE": "reify-doc"}), **KEPT),
+            Case(merge_all("merge skip override=reify-doc, reify-doc declares",
+                           env={"REIFY_AFFECTED_CRATES_OVERRIDE": "reify-doc"}), **KEPT),
         )
 
-    def test_a_declared_list_with_no_crate_refuses(self):
-        declared = self.scratch / "release-sensitive-crates.txt"
-        declared.write_text("# scratch list, no crate\n\n   \n", encoding="utf-8")
-        listed = {"RELEASE_SENSITIVE_CRATES_FILE": str(declared)}
+    def test_no_declaring_crate_refuses(self):
+        self.clone.declare_scope_class(RELEASE_SENSITIVE)
         self.check(
             *(
-                Case(plan(f"{action}, a declared list with no crate", action, "--scope", "all",
-                          env={"REIFY_VERIFY_CLIPPY_TIMEOUT": "bogus", **listed}),
-                     exit_code=1, stderr=(CLIPPY_WARNING,), stderr_absent=(DECLARED_MISSING,))
+                Case(plan(f"{action}, no crate declares", action, "--scope", "all", env=BOGUS_CLIPPY_TIMEOUT),
+                     exit_code=1, stderr=(CLIPPY_WARNING, RELEASE_SENSITIVE))
                 for action in ("lint", "test")
             ),
-            Case(plan("test --profile release, a declared list with no crate", "test", "--profile", "release",
-                      env=listed),
-                 exit_code=1),
-            Case(plan("merge skip override=reify-eval, a declared list with no crate", "test", "--scope", "all",
+            Case(plan("test --profile release, no crate declares", "test", "--profile", "release"),
+                 exit_code=1, stderr=(RELEASE_SENSITIVE,)),
+            Case(plan("merge skip override=reify-eval, no crate declares", "test", "--scope", "all",
                       "--profile", "both",
-                      env={**DELTA_SKIP_MERGE, "REIFY_AFFECTED_CRATES_OVERRIDE": "reify-eval", **listed}),
-                 exit_code=1, absent=(RELEASE_SKIP_MARKER,)),
+                      env={**DELTA_SKIP_MERGE, "REIFY_AFFECTED_CRATES_OVERRIDE": "reify-eval"}),
+                 exit_code=1, absent=(RELEASE_SKIP_MARKER,), stderr=(RELEASE_SENSITIVE,)),
         )
 
-    def test_a_missing_declared_list_refuses(self):
-        (self.clone.root / DECLARED_LIST).unlink()
-        self.check(*(
-            Case(plan(f"{action}, {DECLARED_LIST} deleted", action, "--scope", "all",
-                      env={"REIFY_VERIFY_CLIPPY_TIMEOUT": "bogus"}),
-                 exit_code=1, stderr=(CLIPPY_WARNING, DECLARED_MISSING, f"/{DECLARED_LIST}"))
-            for action in ("lint", "test")
-        ))
+    def test_an_unreadable_declaration_refuses(self):
+        def refused(shape, *names):
+            return (
+                Case(plan(f"{action}, {shape}", action, "--scope", "all", env=BOGUS_CLIPPY_TIMEOUT),
+                     exit_code=1, stderr=(CLIPPY_WARNING, *names))
+                for action in ("lint", "test")
+            )
+
+        (self.clone.root / DOC_MANIFEST).unlink()
+        self.check(*refused(f"{DOC_MANIFEST} deleted", DOC_MANIFEST))
+        self.clone.reset()
+        self.clone.declare_scope_class("release_sensitve", "reify-doc")
+        self.check(*refused("a misspelt key", "reify-doc", "release_sensitve"))
 
 
 # --- the failed_only retry ---

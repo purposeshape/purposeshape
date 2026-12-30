@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ BRANCH_PLAN = ["test", "--scope", "branch", "--print-plan"]
 DOCS_PATH = "docs/getting-started.md"
 CLOSURE_WITHOUT_GUI = "crates/reify-doc/src/lib.rs"
 CARGO_REPLAY_DIR = "cargo-metadata-replay"
+SCOPE_TABLE_HEADER = "[package.metadata.reify-scope]\n"
 
 
 def base_env(**overrides):
@@ -175,6 +177,23 @@ class Clone:
     def commit_change(self, path, text="\n"):
         self.stage(path, text)
         self.commit(f"scope-record probe: {path}")
+
+    def declare_scope_class(self, scope_class, *crates):
+        """Rewrite the clone's manifests so that exactly `crates` declare `scope_class` in their scope table."""
+        declaration = f"{scope_class} = true\n"
+        undeclared = set(crates)
+        for rel in self.git("ls-files", "--", "*Cargo.toml").splitlines():
+            manifest = self.root / rel
+            text = manifest.read_text(encoding="utf-8")
+            edited = text.replace(f"\n{declaration}", "\n")
+            crate = tomllib.loads(text).get("package", {}).get("name")
+            if crate in undeclared:
+                undeclared.remove(crate)
+                if SCOPE_TABLE_HEADER not in edited:
+                    edited = f"{edited}\n{SCOPE_TABLE_HEADER}"
+                edited = edited.replace(SCOPE_TABLE_HEADER, SCOPE_TABLE_HEADER + declaration)
+            manifest.write_text(edited, encoding="utf-8")
+        assert not undeclared, f"no tracked manifest names {sorted(undeclared)}"
 
     def start_branch(self):
         """Point main at HEAD, so `--scope branch` diffs from here to the working tree."""
