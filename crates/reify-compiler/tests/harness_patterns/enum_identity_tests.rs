@@ -256,3 +256,179 @@ fn a_match_covering_its_own_modules_enum_is_no_error() {
     );
     assert_no_errors(&program);
 }
+
+// ── A mismatch of two same-named enums names both modules (C-I6) ────────────
+
+/// Two private enums named `Grade`, one per module, and lib's reach main as a
+/// function's result.
+const LIB: &str = "module lib\n\
+     enum Grade { Soft, Hard }\n\
+     pub fn lib_grade() -> Grade { Grade.Hard }\n";
+
+/// `lib`'s trait whose member `g` is written with lib's own `Grade`; `default`
+/// follows its annotation.
+fn graded_lib(default: &str) -> String {
+    format!(
+        "module lib\n\
+         enum Grade {{ Soft, Hard }}\n\
+         pub trait Has {{\n\
+             param g : Grade{default}\n\
+             let code = match g {{ Soft => 1.0, Hard => 2.0 }}\n\
+         }}\n"
+    )
+}
+
+/// A conformer that writes the member with its own module's `Grade` does not
+/// meet the trait's, whether the trait only requires it or gives it a default.
+#[test]
+fn a_conformers_same_named_enum_does_not_meet_the_traits() {
+    for default in ["", " = Grade.Hard"] {
+        let program = compile_beside(
+            &[("lib", &graded_lib(default))],
+            "module main\n\
+             import lib\n\
+             enum Grade { Hard, Soft }\n\
+             structure def Pad : Has { param g : Grade = Grade.Hard }\n\
+             structure def Entry {\n\
+                 sub pad = Pad()\n\
+                 let c = pad.code\n\
+             }\n",
+        );
+        assert_errors_name(
+            &program,
+            DiagnosticCode::TypeMismatchForTraitMember,
+            1,
+            &["'g'", "lib::Grade", "main::Grade"],
+        );
+    }
+}
+
+/// Every other check that compares a declared type with a supplied one, each
+/// given lib's `Grade` where main's is declared.
+#[test]
+fn every_check_of_a_declared_type_names_both_modules_enums() {
+    use DiagnosticCode as Code;
+    let rows = [
+        (
+            "a structure's constructor argument",
+            Code::ArgTypeMismatch,
+            "structure def S { param g : Grade = Grade.Hard }\n\
+             structure def Entry { sub s = S(g: lib_grade()) }\n",
+        ),
+        (
+            "a function's argument",
+            Code::NoMatchingOverload,
+            "fn stiffness(g : Grade) -> Real { 1.0 }\n\
+             structure def Entry { let k = stiffness(lib_grade()) }\n",
+        ),
+        (
+            "a function parameter's default",
+            Code::FnParamDefaultTypeMismatch,
+            "fn stiffness(g : Grade = lib_grade()) -> Real { 1.0 }\n",
+        ),
+        (
+            "a function's result",
+            Code::FnReturnTypeMismatch,
+            "fn own() -> Grade { lib_grade() }\n",
+        ),
+        (
+            "a variant's payload field",
+            Code::VariantPayloadType,
+            "enum Wrap { W { g : Grade }, Empty }\n\
+             structure def Entry { let w = W { g: lib_grade() } }\n",
+        ),
+        (
+            "a constraint definition's argument",
+            Code::ConstraintArgTypeMismatch,
+            "constraint def IsHard {\n\
+                 param g : Grade\n\
+                 g == Grade.Hard\n\
+             }\n\
+             structure def Entry { constraint IsHard(g: lib_grade()) }\n",
+        ),
+        (
+            "a field's codomain",
+            Code::FieldCodomainMismatch,
+            "field def graded : Real -> Grade { source = analytical { |x| lib_grade() } }\n",
+        ),
+    ];
+    for (position, code, source) in rows {
+        let program = compile_beside(
+            &[("lib", LIB)],
+            &format!("module main\nimport lib\nenum Grade {{ Hard, Brittle }}\n{source}"),
+        );
+        let errors = errors_only(program.entry());
+        let mismatch = errors
+            .iter()
+            .find(|d| d.code == Some(code))
+            .unwrap_or_else(|| panic!("{position} reports {code:?}, got: {errors:#?}"));
+        assert_message_names(mismatch, &["lib::Grade", "main::Grade"]);
+    }
+}
+
+/// The arms' structures declare `g` by two modules' `Grade`, so the cluster has
+/// no one type for it.
+#[test]
+fn arms_whose_members_have_same_named_enum_types_diverge() {
+    let program = compile_beside(
+        &[("nmod", NMOD)],
+        "module main\n\
+         import nmod\n\
+         enum Grade { Hard, Brittle }\n\
+         enum Kind { Near, Far }\n\
+         structure def T { let g = Grade.Hard }\n\
+         structure def Entry {\n\
+             param k : Kind = Kind.Near\n\
+             match k { Near => sub part : T, Far => sub part : S }\n\
+             let g = part.g\n\
+         }\n",
+    );
+    let errors = errors_only(program.entry());
+    let divergent = errors
+        .iter()
+        .find(|d| d.message.contains("divergent types"))
+        .unwrap_or_else(|| panic!("the arms' types diverge, got: {errors:#?}"));
+    assert_message_names(divergent, &["nmod::Grade", "main::Grade"]);
+}
+
+/// The same positions accept the enum itself, reached by name from another
+/// module.
+#[test]
+fn an_imported_enum_is_accepted_wherever_its_own_module_declares_it() {
+    let program = compile_beside(
+        &[(
+            "lib",
+            "module lib\n\
+             pub enum Grade { Soft, Hard }\n\
+             pub trait Has { param g : Grade }\n\
+             pub structure def S { param g : Grade = Grade.Soft }\n\
+             pub fn stiffness(g : Grade) -> Real { 1.0 }\n",
+        )],
+        "module main\n\
+         import lib\n\
+         structure def Pad : Has { param g : Grade = Grade.Hard }\n\
+         structure def Entry {\n\
+             sub s = S(g: Grade.Hard)\n\
+             let k = stiffness(Grade.Hard)\n\
+         }\n",
+    );
+    assert_no_errors(&program);
+}
+
+#[test]
+fn a_mismatch_of_differently_named_enums_keeps_bare_names() {
+    let program = compile_beside(
+        &[("lib", LIB)],
+        "module main\n\
+         import lib\n\
+         enum Other { Hard, Brittle }\n\
+         structure def S { param o : Other = Other.Hard }\n\
+         structure def Entry { sub s = S(o: lib_grade()) }\n",
+    );
+    assert_errors_name(
+        &program,
+        DiagnosticCode::ArgTypeMismatch,
+        1,
+        &["Enum(Grade)", "Enum(Other)"],
+    );
+}
