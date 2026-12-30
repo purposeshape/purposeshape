@@ -137,8 +137,8 @@ impl OwnProblem {
     /// The inputs given to the group of `unknowns` (decision D6;
     /// specification Part 5 point 11, per group): each input of the
     /// relation that reaches a constraint an unknown of the group reaches, or
-    /// an instance below that both reach through what it is given, or that
-    /// affects a term of an objective
+    /// an instance below that both go into ([`ProblemRelation::goes_into`]),
+    /// or that affects a term of an objective
     /// an unknown of the group affects too, the problem's own or one its
     /// instance writes in the braces of an instance below; and what a braces
     /// constraint counting for no unknown of the problem reads of the
@@ -148,13 +148,15 @@ impl OwnProblem {
     /// "Counts"); in the relation's order.
     ///
     /// An instance below that an input or the group reaches only through
-    /// what its braces read of this one is not common to them: that read
-    /// leads to the lines of the braces that make it, which are compared one
-    /// by one, by the constraint or the term, and no deeper
-    /// ([`crate::affect::Reached::through_what_it_is_given`]). Taking the
-    /// instance as common would give the solve a value nothing of it reads,
-    /// so a value that depends on the group's own answer would make a cycle
-    /// of nothing (#13156).
+    /// what its braces read of this one is not common to them as such: that
+    /// read leads to the lines of the braces that make it, which are compared
+    /// one by one, by the constraint or the term. Taking the instance as
+    /// common would give the solve a value nothing of it reads, so a value
+    /// that depends on the group's own answer would make a cycle of nothing.
+    /// It is common where a solve of the instance's own is given the read:
+    /// whoever reads that solve's answer rests on it, and a solve that did
+    /// not take it in before its first trial would wait on the outer solve
+    /// that decides it (#13156).
     ///
     /// A value handed on by path that reaches an instance below is given
     /// only where something can read it: a constraint or an objective term
@@ -170,7 +172,7 @@ impl OwnProblem {
             .collect();
         let shares = |given: &InputAffects| {
             let read_there = |below: &BelowReach| {
-                below.reached.through_what_it_is_given()
+                self.0.relation.goes_into(below)
                     && match given.input {
                         Input::Handed(_) => given.read_inside.contains(&below.steps),
                         Input::Parameter(_) | Input::Writer(_) => true,
@@ -187,7 +189,7 @@ impl OwnProblem {
                             read_there(below)
                                 && group.below.iter().any(|reached| {
                                     reached.steps == below.steps
-                                        && reached.reached.through_what_it_is_given()
+                                        && self.0.relation.goes_into(reached)
                                 })
                         })
                 })

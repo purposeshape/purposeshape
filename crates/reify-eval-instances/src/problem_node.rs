@@ -125,6 +125,7 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.arguments.as_slice())
             + std::mem::size_of_val(out.relation.places.as_slice())
             + std::mem::size_of_val(out.relation.instances_below.as_slice())
+            + std::mem::size_of_val(out.relation.given_to_solves_below.as_slice())
             + std::mem::size_of_val(out.read_at_writer.as_slice())
             + std::mem::size_of_val(out.read_handed.as_slice())
             + std::mem::size_of_val(out.links.as_slice())

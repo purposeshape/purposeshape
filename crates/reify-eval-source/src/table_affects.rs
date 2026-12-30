@@ -60,6 +60,11 @@ pub struct TableAffects {
     /// link (specification 1, "Group"), though no constraint of that
     /// instance's own may count for both. A definition's table only.
     pub below_ties: Vec<BelowTies>,
+    /// Each instance one level below whose braces give a solve of its own
+    /// something they read of the table's instance, with what (#13156): a
+    /// solve that reads that solve's answer rests on it. A definition's table
+    /// only.
+    pub below_given: Vec<BelowGiven>,
     /// Each objective of the table, in table order.
     pub objectives: Vec<ObjectiveAffects>,
     /// Each term of an objective the table writes in the braces of an
@@ -460,6 +465,18 @@ pub struct BelowTies {
     pub classes: Vec<TieClass>,
 }
 
+/// What the solves of one instance below are given of the table's instance by
+/// what its braces read of it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowGiven {
+    /// The instance, by typed steps below the table's instance, as
+    /// [`BelowReach::steps`] names it.
+    pub steps: Vec<PathStep>,
+    /// What a constraint of its braces, or a term of an objective there that
+    /// reads an unknown of it, reads of the table's instance, ordered.
+    pub reads: Vec<WriterRead>,
+}
+
 /// One tie class of an instance's inputs: its parameters and the paths it
 /// is handed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -575,8 +592,10 @@ pub enum Source {
 /// handed path, then a read of the writer; names by their text; an `auto` by
 /// its anchor, then its segments in turn; a handed path and a read of the
 /// writer by their names. The pass lists sources its table's order does not
-/// hold in this order, so what it records never depends on how a source
-/// prints.
+/// hold in this order, so what it records does not depend on how a source
+/// prints, but for one tie: two reads of one member of the writer that go on
+/// by different steps inside its value are told apart by those steps' debug
+/// text (`Ord for WriterRead`).
 impl Ord for Source {
     fn cmp(&self, other: &Self) -> Ordering {
         let rank = |source: &Source| match source {

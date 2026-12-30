@@ -53,8 +53,9 @@ use crate::let_frame::LetFrame;
 use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::table_affects::{
-    BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached, ObjectiveAffects,
-    Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass, WriterRead,
+    BelowGiven, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached,
+    ObjectiveAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
+    WriterRead,
 };
 use crate::table_walk::{Frame, Written, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
@@ -203,6 +204,14 @@ fn own_record<'d>(
                 })
             })
             .collect(),
+        below_given: below
+            .iter()
+            .filter(|instance| !instance.given_to_solves.is_empty())
+            .map(|instance| BelowGiven {
+                steps: instance.steps.clone(),
+                reads: instance.given_to_solves.clone(),
+            })
+            .collect(),
         objectives: objectives_record(
             closures,
             frame,
@@ -271,6 +280,7 @@ fn braces_record<'d>(
             })
             .collect(),
         below_ties: Vec::new(),
+        below_given: Vec::new(),
         objectives: objectives_record(closures, frame, term_frame, table, direct, &sources),
         braces_terms: Vec::new(),
         guards: guards_record(

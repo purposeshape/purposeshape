@@ -202,6 +202,9 @@ pub(crate) struct BelowInstance<'d> {
     /// Each read a constraint or a term of its braces makes of the owner,
     /// ordered, with the sources, in the owner's terms, that can affect it.
     pub(crate) writer: Vec<(WriterRead, Sources)>,
+    /// Those of them a solve of the instance is given
+    /// ([`AffectClosures::given_to_solves`]), ordered.
+    pub(crate) given_to_solves: Vec<WriterRead>,
 }
 
 impl BelowInstance<'_> {
@@ -216,6 +219,7 @@ impl BelowInstance<'_> {
             braces: Vec::new(),
             braces_terms: Vec::new(),
             writer: Vec::new(),
+            given_to_solves: Vec::new(),
         }
     }
 }
@@ -1233,6 +1237,7 @@ impl<'d> AffectClosures<'_, 'd> {
             .collect();
         let lines = self.braces_lines(form, below);
         let writer = self.reads_of(form, &lines);
+        let given_to_solves = self.given_to_solves(target, &lines);
         let BracesLines { constraints, terms } = lines;
         let in_writer =
             |lines: Vec<BracesLine>| lines.into_iter().map(|line| line.in_writer).collect();
@@ -1244,7 +1249,26 @@ impl<'d> AffectClosures<'_, 'd> {
             braces: in_writer(constraints),
             braces_terms: in_writer(terms),
             writer,
+            given_to_solves,
         }
+    }
+
+    /// What the solves of an instance of `target` are given of the instance
+    /// that wrote its braces, whose lines are `lines`: each read a constraint
+    /// makes, which counts for an unknown of the instance or, counting for
+    /// none, is given to each of its solves; and each read a term of an
+    /// objective makes that reads an unknown of it too. None where it has no
+    /// unknown, and so no solve.
+    fn given_to_solves(&self, target: Form<'d>, lines: &BracesLines) -> Vec<WriterRead> {
+        let unknowns = self.unknowns_of(target);
+        if unknowns.is_empty() {
+            return Vec::new();
+        }
+        let terms = lines
+            .terms
+            .iter()
+            .filter(|line| !line.own.is_disjoint(unknowns));
+        writer_reads(lines.constraints.iter().chain(terms).map(|line| &line.own))
     }
 
     /// The instances the unit `unit` of `form`'s member `member`,
@@ -1306,6 +1330,7 @@ impl<'d> AffectClosures<'_, 'd> {
             braces: Vec::new(),
             braces_terms: Vec::new(),
             writer: Vec::new(),
+            given_to_solves: Vec::new(),
         }];
         let others: Vec<_> = unit
             .sites

@@ -27,7 +27,7 @@
 //! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
 use reify_core::{AutoSite, PathName, PathStep};
-use reify_eval_source::{HandedPath, WriterRead};
+use reify_eval_source::{BelowGiven, HandedPath, WriterRead};
 
 use crate::constraint_name::{ConstraintName, UnknownName};
 
@@ -67,6 +67,10 @@ pub struct ProblemRelation {
     /// anything reaches it: below an instance reached whole, every one is
     /// reached (leaf γ₂ #11837).
     pub instances_below: Vec<Vec<PathStep>>,
+    /// Each instance one level below, by the steps [`BelowReach::steps`]
+    /// names it by, whose braces give a solve of its own something they read
+    /// of the problem's instance, with what (#13156).
+    pub given_to_solves_below: Vec<BelowGiven>,
 }
 
 impl ProblemRelation {
@@ -84,6 +88,20 @@ impl ProblemRelation {
         self.groups
             .iter()
             .find(|group| group.unknowns.contains(unknown))
+    }
+
+    /// Whether what `below` is reached through can bear on more of that
+    /// instance than the lines of its braces that read it: the instance is
+    /// reached through what it is given, or through a read of its braces that
+    /// a solve of its own is given, on which that solve's answer then rests.
+    pub(crate) fn goes_into(&self, below: &BelowReach) -> bool {
+        below.reached.through_what_it_is_given()
+            || self
+                .given_to_solves_below
+                .iter()
+                .filter(|given| given.steps == below.steps)
+                .flat_map(|given| &given.reads)
+                .any(|read| below.reached.through_writer(read))
     }
 
     /// What can affect `place`, where the problem lists it.
@@ -226,13 +244,25 @@ impl Reached {
     /// Whether the instance is reached through what it is given: whole, a
     /// parameter or a path handed into it. One reached only through what its
     /// braces read of their writer is not: such a read leads to the lines of
-    /// the braces that make it, and no deeper into the instance.
-    pub(crate) fn through_what_it_is_given(&self) -> bool {
+    /// the braces that make it, and deeper only where a solve of the
+    /// instance's own is given it ([`ProblemRelation::goes_into`]).
+    fn through_what_it_is_given(&self) -> bool {
         match self {
             Reached::Whole => true,
             Reached::Inputs(inputs) => inputs
                 .iter()
                 .any(|input| !matches!(input, Input::Writer(_))),
+        }
+    }
+
+    /// Whether the instance is reached through its braces' read `read` of
+    /// their writer.
+    fn through_writer(&self, read: &WriterRead) -> bool {
+        match self {
+            Reached::Whole => false,
+            Reached::Inputs(inputs) => inputs
+                .iter()
+                .any(|input| matches!(input, Input::Writer(reached) if reached == read)),
         }
     }
 }

@@ -744,6 +744,33 @@ fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
     assert_eq!(ties("Top3", "t"), vec![vec!["r", "s"], vec!["z"]]);
 }
 
+/// What an instance below's own solves are given of what its braces read of
+/// the writer (#13156): each read of a constraint, whether or not it counts
+/// for an unknown of the instance, and each read of an objective's term that
+/// reads one too. An instance with no unknown has no solve, and is not listed.
+#[test]
+fn an_instance_below_records_what_its_braces_give_its_own_solves() {
+    let output = accepted(
+        "structure def Plain { param t : Length = 1mm }\n\
+         structure def Solved { param t : Length = 1mm   param w : Length = auto }\n\
+         structure def Mid { param a : Length   param b : Length   param c : Length   \
+         param d : Length   \
+         sub x : Plain { constraint self.a <= 8mm }   \
+         sub y : Solved { constraint self.a <= 8mm   constraint w <= self.b   \
+         maximize self.c * w   maximize self.d } }\n",
+    );
+    let given: Vec<(Vec<PathStep>, Vec<String>)> = affects(&output, "Mid")
+        .below_given
+        .iter()
+        .map(|below| {
+            let reads = below.reads.iter().map(WriterRead::text).collect();
+            (below.steps.clone(), reads)
+        })
+        .collect();
+    let read = ["a", "b", "c"].map(str::to_owned).to_vec();
+    assert_eq!(given, vec![(vec![step("y")], read)]);
+}
+
 /// Each instance below records its inputs' tie classes, a class of one
 /// included, so that an owner's unknowns written into two inputs some link
 /// inside reads together are seen to share it: `OwnerM` writes `u` and `v`

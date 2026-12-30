@@ -816,11 +816,11 @@ fn a_subs_own_unknown_is_decided_beside_a_member_of_a_structure_value() {
     }
 }
 
-/// A sub with an unknown of its own, whose braces hold a constraint that
-/// counts for no unknown of it: the sub's solve still reads what that
-/// constraint reads of the writer before its first trial (decision D6). So a
-/// solve of the writer that reads the sub's answer reads it too, and nests in
-/// the outer solve whose trials decide it.
+/// A sub with an unknown of its own. Its solve reads what a constraint of its
+/// braces reads of the writer before its first trial (decision D6), also one
+/// that counts for no unknown of the sub. So a solve of the writer that reads
+/// the sub's answer reads it too, and nests in the outer solve whose trials
+/// decide it.
 const BOUNDED: &str = "structure def S2 { param t : Length = 1mm  param w : Length = auto  \
                        constraint w <= t  maximize w }\n";
 
@@ -895,6 +895,33 @@ fn an_inner_solve_nests_in_the_trials_its_subs_braces_read() {
     );
 }
 
+/// The unknown of `Mid` comes to the sub only through a read of its braces:
+/// beside the sub's unknown in an objective, or in a guard on a constraint
+/// that counts for it. The sub is given what `Top` gives `Mid`.
+#[test]
+fn an_inner_solve_that_a_subs_braces_alone_read_nests_in_the_outer_trials() {
+    let other = "Top.m.other.w";
+    for (sub, w) in [
+        (
+            "sub other : LeafA { t = self.p  constraint self.p <= 8mm  maximize self.x * w }",
+            9.0,
+        ),
+        (
+            "sub other : LeafA { constraint self.p <= 8mm  \
+             constraint w <= 7mm where self.x > 5mm  maximize w }",
+            7.0,
+        ),
+    ] {
+        assert_nested(
+            &format!("constraint x <= 7mm  maximize x  {sub}"),
+            "constraint u <= 8mm  maximize u * self.m.x",
+            millimetres(8.0),
+            7.0,
+            (other, w),
+        );
+    }
+}
+
 /// The same where nothing decides the outer unknown: it stays undefined, and
 /// the inner ones do not depend on it.
 #[test]
@@ -936,15 +963,15 @@ fn an_outer_solve_is_decided_beside_an_inner_unknown_its_subs_braces_read() {
     );
 }
 
-/// What a sub's braces read is given to the writer's solve only for the sub's
-/// own solve's sake: a sub with no unknown has none, and a constraint that
-/// counts for the sub's unknown is compared by itself. So a `p` given from the
-/// answer of `x` is no cycle there.
+/// What a sub's braces read is given to the writer's solve only where a solve
+/// of the sub is given it. A sub with no unknown has none; and an objective
+/// term that reads no unknown of the sub is not among what its solve is
+/// given. So a `p` given from the answer of `x` is no cycle there.
 #[test]
-fn a_braces_read_no_solve_an_unknown_rests_on_is_given_makes_no_cycle() {
+fn a_braces_read_no_solve_of_the_sub_is_given_makes_no_cycle() {
     for sub in [
         "sub other : LeafW { t = self.x  constraint self.p <= 8mm }",
-        "sub other : LeafA { t = self.x  constraint w <= self.p }",
+        "sub other : LeafA { t = self.p  maximize self.x }",
     ] {
         assert_answers(
             &format!(

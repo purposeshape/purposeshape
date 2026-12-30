@@ -152,6 +152,7 @@ pub(crate) fn relation_of(
         arguments,
         places,
         instances_below: own.instances_below.clone(),
+        given_to_solves_below: own.below_given.clone(),
     }
 }
 
