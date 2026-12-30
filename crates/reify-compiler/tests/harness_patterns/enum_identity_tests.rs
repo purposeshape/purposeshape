@@ -6,10 +6,10 @@
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
-use reify_core::{Diagnostic, DiagnosticCode};
+use reify_core::{Diagnostic, DiagnosticCode, Type};
 use reify_ir::Satisfaction;
-use reify_test_support::errors_only;
 use reify_test_support::mocks::MockConstraintChecker;
+use reify_test_support::{errors_only, get_value_cell_in};
 
 /// Compile the program whose entry `main.ri` is `main` beside the other
 /// modules' files, each `(module name, source)`.
@@ -136,6 +136,122 @@ fn comparing_an_imported_enums_value_with_its_literal_is_no_error() {
          structure def Entry {\n\
              param f : Fit = Fit.Close\n\
              let loose = f == Fit.Loose\n\
+         }\n",
+    );
+    assert_no_errors(&program);
+}
+
+// ── A match reads its scrutinee's own enum (C-I11) ──────────────────────────
+
+/// The messages of the entry's Errors, in order.
+fn error_messages(program: &CompiledProgram) -> Vec<&str> {
+    errors_only(program.entry())
+        .into_iter()
+        .map(|d| d.message.as_str())
+        .collect()
+}
+
+/// The enum is two imports away, so main binds no `E`: the match is still
+/// checked against it, and its name prints bare.
+#[test]
+fn a_match_on_an_enum_two_imports_away_is_checked_for_exhaustiveness() {
+    let program = compile_beside(
+        &[
+            ("pmod", "module pmod\npub enum E { A, B, C }\n"),
+            (
+                "nmod",
+                "module nmod\nimport pmod\npub structure def S { param e : E = E.B }\n",
+            ),
+        ],
+        "module main\n\
+         import nmod\n\
+         structure def Entry {\n\
+             sub s : S\n\
+             let m = match s.e { A => 1.0 }\n\
+         }\n",
+    );
+    assert_eq!(
+        error_messages(&program),
+        ["non-exhaustive match on 'E': missing variant(s) B, C"]
+    );
+}
+
+/// Main's own `Grade` is not the scrutinee's, whose name therefore prints
+/// with its module.
+#[test]
+fn a_match_is_checked_against_the_scrutinees_enum_not_a_same_named_one() {
+    let program = compile_beside(
+        &[("nmod", NMOD)],
+        "module main\n\
+         import nmod\n\
+         enum Grade { Hard, Brittle }\n\
+         structure def Entry {\n\
+             sub s : S\n\
+             let m = match s.g { Hard => 10.0, Brittle => 20.0 }\n\
+         }\n",
+    );
+    assert_eq!(
+        error_messages(&program),
+        ["non-exhaustive match on 'nmod::Grade': missing variant(s) Soft"]
+    );
+}
+
+#[test]
+fn a_match_binder_two_imports_away_has_its_declared_payload_type() {
+    let program = compile_beside(
+        &[
+            ("pmod", "module pmod\npub enum E { A { w : Length }, B }\n"),
+            (
+                "nmod",
+                "module nmod\nimport pmod\npub structure def S { param e : E = A { w: 2mm } }\n",
+            ),
+        ],
+        "module main\n\
+         import nmod\n\
+         structure def Entry {\n\
+             sub s : S\n\
+             let m = match s.e { A { w: v } => v, B => 0mm }\n\
+         }\n",
+    );
+    assert_no_errors(&program);
+    assert_eq!(
+        get_value_cell_in(program.entry(), "Entry", "m").cell_type,
+        Type::length()
+    );
+}
+
+#[test]
+fn a_member_level_match_is_checked_against_the_discriminants_enum() {
+    let program = compile_beside(
+        &[("nmod", NMOD)],
+        "module main\n\
+         import nmod\n\
+         enum Grade { Hard, Brittle }\n\
+         structure def P { }\n\
+         structure def Entry {\n\
+             sub s : S\n\
+             let g = s.g\n\
+             match g { Hard => sub part : P, Brittle => sub part : P }\n\
+         }\n",
+    );
+    assert_eq!(
+        error_messages(&program),
+        [
+            "match-arm pattern 'Brittle' is not a variant of enum 'nmod::Grade'",
+            "non-exhaustive match on 'nmod::Grade': missing variant(s) 'Soft'",
+        ]
+    );
+}
+
+#[test]
+fn a_match_covering_its_own_modules_enum_is_no_error() {
+    let program = compile_beside(
+        &[],
+        "module main\n\
+         enum Grade { Soft, Hard }\n\
+         structure def Entry {\n\
+             let g = Grade.Hard\n\
+             let m = match g { Soft => 1.0, Hard => 2.0 }\n\
          }\n",
     );
     assert_no_errors(&program);
