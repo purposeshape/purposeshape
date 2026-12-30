@@ -32,11 +32,9 @@ use std::thread::ThreadId;
 use reify_eval_core::{
     Answer, Budget, ClaimFailure, Core, Demand, Erased, Event, Failure, Kind, KindId, Link,
     Outcome, Path, Priority, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space,
-    Step, StepKey, Store, StoredResult,
+    Step, StepKey, Store,
 };
-use reify_eval_kind_checks::{
-    Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
-};
+use reify_eval_kind_checks::{Answered, At};
 
 use super::accepted_trial::{self, Checked};
 use super::answer_reads;
@@ -48,6 +46,7 @@ use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::filed_nowhere::{unstored_solves_worked_out_into, worked_out_from_answers_in_no_store};
 use super::flag_shapes;
+use super::fresh_checks::{Carried, FreshCheck};
 use super::inherited_shapes::{self, Side, changed_keys, places_reached};
 use super::kernel_census;
 use super::limit_shapes;
@@ -246,52 +245,6 @@ pub fn core_with_probe<P: Kind<Out = Log>>(
 /// what a result names in a world, and its toy kernel's switch of
 /// transient faults.
 pub type MakeCore = dyn Fn(Store, &toy::World, &toy::Faults) -> Core;
-
-/// Which check asked a fresh core. Each is asked for the session's
-/// answers a store can carry (`Carried`).
-#[derive(Clone, Copy)]
-enum FreshCheck {
-    /// Check 2: handed the session core's results not claimed
-    /// deterministic, asked in the session's order; and, where requests on
-    /// two snapshots waited at once, those of the warm kinds, whatever they
-    /// claim.
-    Selection,
-    /// The order check: handed the session core's results of the warm
-    /// kinds, whatever they claim, asked latest first.
-    Order,
-}
-
-impl FreshCheck {
-    /// The shape counting an answer this check left out.
-    fn left_out(self) -> Shape {
-        match self {
-            FreshCheck::Selection => Shape::FreshCheckLeftOutFiledNowhere,
-            FreshCheck::Order => Shape::OrderCheckLeftOutFiledNowhere,
-        }
-    }
-}
-
-/// Whether `result` is of a kind that starts from what was there last time.
-fn is_of_a_warm_kind(result: &StoredResult) -> bool {
-    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
-}
-
-/// The session's first answers, split by what a store can carry. An answer
-/// worked out from an answer no store holds
-/// (`filed_nowhere::worked_out_from_an_answer_in_no_store`) is carried to
-/// no other core, so a fresh core works it out itself (contract 6, "When
-/// nothing is filed"; contract 11, as Leo's ruling of 2026-12-17 on
-/// esc-11997-3 states it): check 2 and the order check leave it out,
-/// whatever it claims.
-struct Carried {
-    /// The answers a fresh core is asked for, in the session's order.
-    compared: Vec<Answered<At, Seen>>,
-    /// The answers left out.
-    left_out: Vec<At>,
-    /// How many of `compared` are at a warm-started solve: its run is
-    /// filed.
-    warm_solves: u64,
-}
 
 /// Runs `case` on a core `make_core` builds on an empty store in a world
 /// of its own, checking after every host event; then check 2 and the
@@ -846,37 +799,10 @@ impl<'m> Session<'m> {
 
     /// A fresh core asked for every answered path a store can carry
     /// (`carried`, the one split both checks are given) gives the same
-    /// answers. Check 2 builds it on the session core's selection of the
-    /// results not claimed deterministic (PRD 5.5 check 2) and asks in the
-    /// session's order, so its answers are those of an evaluation handed the
-    /// results the session's run gave.
-    ///
-    /// Such an evaluation is of one snapshot, and this core is asked for
-    /// them all, one path at a time. So it starts a warm run from the answer
-    /// it gave there on another snapshot, where the session may have started
-    /// both runs before either answered, each given nothing, and filed each
-    /// as the cold, deterministic result it is. Where requests on two
-    /// snapshots waited at once, the core is therefore handed every result
-    /// of the warm kinds, whatever it claims, as the order check's always
-    /// is. The debug mode's re-runs hold such a claim to a cold run, and
-    /// check 1 holds the answer to its kind's tolerance.
-    ///
-    /// The order check asks latest first, on
-    /// a core handed only the session's results of the kinds that start from
-    /// what was there last time, warm nodes' and warm-started solves',
-    /// claimed deterministic or not: such a result depends on what was there
-    /// before it, so a core asked in another order would make others by
-    /// design (contract 5.7), even where the session's run was given nothing
-    /// and ran cold, the first at its path, which a core asked latest first
-    /// would start from a later answer. It is handed no other result, and no
-    /// shape, which would hold a box in a kernel world its own never issued.
-    /// Both leave out, and count, each answer worked out from an answer no
-    /// store holds, whatever it claims: a warm-started solve's first answer,
-    /// made with nothing there last time, claims determinism, yet a core
-    /// asked latest first, holding no record of it, starts it from a later
-    /// answer. Check 2 also counts each answer it leaves out at which check
-    /// 1 compared nothing (`Reach::compared_by_no_check`), which the gate
-    /// holds at zero.
+    /// answers (`fresh_checks`). `make_core` builds the core of `check`, in
+    /// `world`. The answers it leaves out are counted; check 2 also counts
+    /// each of those at which check 1 compared nothing
+    /// (`Reach::compared_by_no_check`), which the gate holds at zero.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
@@ -884,46 +810,18 @@ impl<'m> Session<'m> {
         make_core: &MakeCore,
         world: &toy::World,
     ) -> Result<(), Mismatch> {
-        let (mut seeded_shapes, mut seeded_solves, mut seeded_warm) = (0_u64, 0_u64, 0_u64);
-        let core = match check {
-            FreshCheck::Selection => {
-                let mut handed_cold = 0_u64;
-                let cold_too = self.two_snapshots_at_once;
-                let selected = self.core.selected_store(|result| {
-                    let kept = !result.deterministic();
-                    let cold = cold_too && !kept && is_of_a_warm_kind(result);
-                    handed_cold += u64::from(cold);
-                    seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
-                    seeded_solves += u64::from(kept && result.kind() == toy::Solve::ID);
-                    seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
-                    kept || cold
-                });
-                self.reach
-                    .reached_times(Shape::HandedColdWarmResult, handed_cold);
-                make_core(selected, world, &toy::Faults::default())
-            }
-            FreshCheck::Order => {
-                let warm_results = self.core.selected_store(is_of_a_warm_kind);
-                make_core(warm_results, world, &toy::Faults::default())
-            }
-        };
-        let mut fresh = OnePerRequest::new(core, self.models.iter().map(to_core));
-        let ask = |at: &At| fresh.ask(at).map(Seen::of_answer);
-        let found = match check {
-            FreshCheck::Selection => fresh_check(&carried.compared, Order::AsAnswered, ask),
-            FreshCheck::Order => order_check(&carried.compared, ask),
-        };
-        let compared = found.map_err(|mismatches| {
-            let first = mismatches.into_iter().next();
-            self.fresh_mismatch(check, first.expect("a failed check found a mismatch"))
-        })?;
-        fresh.finish();
+        let handed = check.handed(&self.core, self.two_snapshots_at_once);
+        let core = make_core(handed.store, world, &toy::Faults::default());
+        let snapshots = self.models.iter().map(to_core);
+        let compared = check.ask(core, snapshots, carried, |path| self.model_path(path))?;
         let compared = u64::try_from(compared).expect("a count fits u64");
         let left_out = u64::try_from(carried.left_out.len()).expect("a count fits u64");
         self.reach.reached_times(check.left_out(), left_out);
         match check {
             FreshCheck::Order => self.reach.reached_times(Shape::OrderComparison, compared),
             FreshCheck::Selection => {
+                self.reach
+                    .reached_times(Shape::HandedColdWarmResult, handed.cold_warm);
                 let compared_by_check_1 = &self.compared_by_check_1;
                 let uncompared = carried
                     .left_out
@@ -932,16 +830,16 @@ impl<'m> Session<'m> {
                     .count();
                 let uncompared = u64::try_from(uncompared).expect("a count fits u64");
                 self.reach.compared_by_no_check_times(uncompared);
-                if seeded_shapes > 0 {
+                if handed.shapes > 0 {
                     let downstream = self.downstream_of_nondeterministic_shapes(&carried.compared);
                     self.reach
                         .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
                 }
-                if seeded_solves > 0 {
+                if handed.solves > 0 {
                     self.reach
                         .reached_times(Shape::SeededNondeterministicSolve, compared);
                 }
-                if seeded_warm > 0 {
+                if handed.warm > 0 {
                     self.reach.reached_times(Shape::SeededWarm, compared);
                 }
             }
@@ -1006,57 +904,6 @@ impl<'m> Session<'m> {
                 .any(|place| is_nondeterministic_shape_value(reference, place))
         });
         u64::try_from(downstream.count()).expect("a count fits u64")
-    }
-
-    /// `mismatch`, found by `check`, at the model path the session
-    /// demanded.
-    fn fresh_mismatch(
-        &self,
-        check: FreshCheck,
-        mismatch: FreshMismatch<At, Seen, Option<RequestError>>,
-    ) -> Mismatch {
-        match mismatch {
-            FreshMismatch::Differs {
-                at: At { snapshot, path },
-                session,
-                fresh,
-            } => {
-                let (path, session, fresh) =
-                    (self.model_path(&path), Box::new(session), Box::new(fresh));
-                match check {
-                    FreshCheck::Selection => Mismatch::Fresh {
-                        snapshot,
-                        path,
-                        session,
-                        fresh,
-                    },
-                    FreshCheck::Order => Mismatch::Order {
-                        snapshot,
-                        path,
-                        session,
-                        fresh,
-                    },
-                }
-            }
-            FreshMismatch::Unanswered {
-                at: At { snapshot, path },
-                why: ended,
-            } => {
-                let path = self.model_path(&path);
-                match check {
-                    FreshCheck::Selection => Mismatch::FreshUnanswered {
-                        snapshot,
-                        path,
-                        ended,
-                    },
-                    FreshCheck::Order => Mismatch::OrderUnanswered {
-                        snapshot,
-                        path,
-                        ended,
-                    },
-                }
-            }
-        }
     }
 
     /// The model path a request demanded as `path`.

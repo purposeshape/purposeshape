@@ -19,6 +19,7 @@ mod faulty_logs;
 mod faulty_probe;
 mod filed_nowhere;
 mod flag_shapes;
+mod fresh_checks;
 mod g0;
 mod generator;
 mod inherited_shapes;
