@@ -1268,7 +1268,8 @@ fn reshaped(side: i64) -> Vec<(InputKey, Input)> {
 /// returned again keeps its content, so its readers' lookups find what
 /// they found before. S2 inherits from S1 where S1's request is left live
 /// (contract 4.4), and starts empty, finding its readers in the store,
-/// where it was ended first.
+/// where it was ended first. f asks for its section on S2 too (contract
+/// O2), so where S2 inherits it, 4.4 drops its body there once.
 #[test]
 fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
     for s1_live in [true, false] {
@@ -1297,10 +1298,17 @@ fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
             Got::Int(8),
             "r's answer is unchanged (S1's request live: {s1_live})"
         );
+        let dropped = work.set_aside_of(Reshape::ID);
         assert_eq!(
-            work.runs_of(Reshape::ID),
-            1,
-            "f's body runs once (S1's request live: {s1_live})"
+            (work.runs_of(Reshape::ID) - dropped, dropped),
+            (1, u64::from(s1_live)),
+            "f's body runs to its end once; where S2 inherits it, it is first dropped at its \
+             section, until r waits on it (S1's request live: {s1_live})"
+        );
+        assert_eq!(
+            work.sections, 1,
+            "f asks for its section given its last box, as it does cold (S1's request live: \
+             {s1_live})"
         );
         assert_eq!(
             work.runs_of(toy::Measure::ID) + work.runs_of(toy::Cell::ID),
@@ -1318,6 +1326,25 @@ fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
             core.end(first);
         }
     }
+}
+
+/// Contract 5.6 (ruled on Q-C12): along a chain of edits each within the
+/// tolerance, a box returned again stays within it of the box a cold run
+/// makes, since its distance is taken from the side it was made at. Sides
+/// 2, 3, 4: the box of side 2 answers at 3, and a new one at 4.
+#[test]
+fn a_box_returned_again_stays_within_tolerance_of_a_cold_one_along_a_chain_of_edits() {
+    let watch = Watch::default();
+    let mut core = toy::ungated(builder(), &watch);
+    let m = toy::member("m");
+    let mut snapshot = core.snapshot(reshaped(2));
+    let mut told = Vec::new();
+    for side in [2_i64, 3, 4] {
+        snapshot = toy::edited(&snapshot, [toy::named("side", side)]);
+        told.push(toy::got(ran(&mut core, &snapshot, &m)));
+    }
+    assert_eq!(told, [8, 8, 64].map(Got::Int));
+    assert_eq!(watch.sides_in_order(), [2, 4]);
 }
 
 /// How far the target of an `Again` may move from the target it kept
