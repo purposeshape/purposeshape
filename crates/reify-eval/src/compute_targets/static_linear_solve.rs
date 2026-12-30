@@ -458,18 +458,27 @@ fn position([x, y, z]: [f64; 3]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use reify_core::{Diagnostic, DiagnosticCode, Severity};
+    use reify_ir::OpaqueState;
     use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
     use reify_solver_elastic::linear_solve::{
-        LinearSolverChoice, PreconditionerKind, SolvePolicy, Strategy, StrategyReason,
+        LinearSolverChoice, NpdSite, PreconditionerKind, SolveFailure, SolvePolicy, Strategy,
+        StrategyReason,
     };
     use reify_solver_elastic::{
-        AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic, element_stiffness,
+        AssemblyElement, CgWarmState, ElementOrder, ElementStiffness, IsotropicElastic,
+        element_stiffness,
     };
 
     use super::{
-        LinearSolveOptions, SolveEdge, StaticMesh, StaticSolution, StaticSolveStop, solve_static,
-        strategy_info,
+        LinearSolveOptions, PROGRESS_STRIDE, SolveEdge, StaticMesh, StaticSolution,
+        StaticSolveStop, solve_failure_error, solve_static, strategy_info, warm_start_beneficial,
+    };
+    use crate::CancellationHandle;
+    use crate::solver_progress::{
+        SolverProgressSink, SolverProgressUpdate, install_solve_dispatch_context,
     };
 
     /// A steel bar of P1 tets, clamped on its `x = 0` face and loaded
@@ -577,6 +586,15 @@ mod tests {
             options: LinearSolveOptions,
             edge: &SolveEdge,
         ) -> Result<StaticSolution, StaticSolveStop> {
+            self.solve_from(options, None, edge)
+        }
+
+        fn solve_from(
+            &self,
+            options: LinearSolveOptions,
+            prior: Option<&OpaqueState>,
+            edge: &SolveEdge,
+        ) -> Result<StaticSolution, StaticSolveStop> {
             let elements: Vec<_> = self
                 .tets
                 .iter()
@@ -592,7 +610,7 @@ mod tests {
                 coords: &self.coords,
                 elements: &elements,
             };
-            solve_static(mesh, self.load.clone(), &self.clamped, options, None, edge)
+            solve_static(mesh, self.load.clone(), &self.clamped, options, prior, edge)
         }
 
         fn solved(&self, options: LinearSolveOptions) -> StaticSolution {
@@ -860,6 +878,341 @@ mod tests {
                 "Factor",
                 &format!("{requested} bytes"),
             ],
+        );
+    }
+
+    #[test]
+    fn an_indefinite_pivot_or_curvature_names_where_it_was_found() {
+        let coords = [[0.0; 3], [0.5, 0.25, 0.0]];
+        let not_pd =
+            |site| solve_failure_error(SolveFailure::NotPositiveDefinite { site }, &coords);
+        assert_reports(
+            &not_pd(NpdSite::Pivot { dof: 5 }),
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            &["node 1", "axis z", "(0.500000, 0.250000, 0.000000) m"],
+        );
+        assert_reports(
+            &not_pd(NpdSite::Curvature { iteration: 7 }),
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            &["iteration 7"],
+        );
+    }
+
+    // ── the engine edge: progress and cancel ─────────────────────────────────
+
+    type Update = (&'static str, u32, f64);
+
+    /// Records every update, and sets `cancel` on the first one `trigger`
+    /// accepts.
+    struct RecordingSink {
+        updates: Mutex<Vec<Update>>,
+        cancel: CancellationHandle,
+        trigger: fn(&Update) -> bool,
+    }
+
+    impl RecordingSink {
+        fn new(trigger: fn(&Update) -> bool) -> Arc<Self> {
+            Arc::new(Self {
+                updates: Mutex::new(Vec::new()),
+                cancel: CancellationHandle::new(),
+                trigger,
+            })
+        }
+
+        /// An edge that reports here and that this sink can cancel.
+        fn edge(self: &Arc<Self>) -> SolveEdge {
+            let sink: Arc<dyn SolverProgressSink> = self.clone();
+            SolveEdge::new(
+                Some(sink),
+                Some(self.cancel.clone()),
+                SolvePolicy::default(),
+            )
+        }
+
+        fn updates(&self) -> Vec<Update> {
+            self.updates.lock().unwrap().clone()
+        }
+    }
+
+    impl SolverProgressSink for RecordingSink {
+        fn on_iteration(&self, update: &SolverProgressUpdate) {
+            let update = (update.solver_kind, update.iter, update.residual);
+            if (self.trigger)(&update) {
+                self.cancel.cancel();
+            }
+            self.updates.lock().unwrap().push(update);
+        }
+    }
+
+    fn assert_cancelled(outcome: Result<StaticSolution, StaticSolveStop>) {
+        match outcome {
+            Err(StaticSolveStop::Cancelled) => {}
+            Err(StaticSolveStop::Failed(error)) => panic!("expected a cancel, got {error:?}"),
+            Ok(solution) => panic!("expected a cancel, got {:?}", solution.report),
+        }
+    }
+
+    #[test]
+    fn a_direct_solve_reports_one_update_per_phase() {
+        let sink = RecordingSink::new(|_| false);
+        Bar::new()
+            .solve(options(LinearSolverChoice::Auto), &sink.edge())
+            .expect("the bar solves");
+        // Analyse, Factor, Substitute, Verify.
+        assert_eq!(sink.updates(), [("direct", 0, 1.0); 4]);
+    }
+
+    #[test]
+    fn an_iterative_solve_reports_its_phases_and_strided_iterations() {
+        let sink = RecordingSink::new(|_| false);
+        let solution = Bar::new()
+            .solve(options(LinearSolverChoice::Iterative), &sink.edge())
+            .expect("the bar solves");
+        let iterations = solution.report.iterations.expect("PCG counts iterations");
+        assert!(
+            iterations > PROGRESS_STRIDE,
+            "premise: {iterations} iterations"
+        );
+
+        let updates = sink.updates();
+        let [iterate, reported @ .., verify] = updates.as_slice() else {
+            panic!("expected two phase entries, got {updates:?}");
+        };
+        // Iterate, then Verify.
+        assert_eq!([iterate, verify], [&("jacobi-pcg", 0, 1.0); 2]);
+        let expected: Vec<u32> = (1..=iterations)
+            .filter(|&iter| iter == 1 || iter % PROGRESS_STRIDE == 0)
+            .collect();
+        let iters: Vec<u32> = reported.iter().map(|&(_, iter, _)| iter).collect();
+        assert_eq!(iters, expected);
+        for (kind, iter, residual) in reported {
+            assert_eq!(*kind, "jacobi-pcg");
+            assert!(residual.is_finite() && *residual > 0.0, "iteration {iter}");
+        }
+        assert!(reported[reported.len() - 1].2 < reported[0].2);
+    }
+
+    #[test]
+    fn a_cancel_set_before_the_call_stops_the_assembly() {
+        let probe = FaultProbe::new();
+        let _installed = probe.install();
+        let sink = RecordingSink::new(|_| false);
+        sink.cancel.cancel();
+        assert_cancelled(Bar::new().solve(options(LinearSolverChoice::Auto), &sink.edge()));
+        assert_eq!(sink.updates(), [], "no phase of the solve is entered");
+        assert_eq!(probe.symbolic_calls(), 0);
+    }
+
+    #[test]
+    fn a_cancel_raised_by_an_update_stops_the_solve_at_that_update() {
+        let first_iteration = RecordingSink::new(|&(_, iter, _)| iter >= 1);
+        assert_cancelled(Bar::new().solve(
+            options(LinearSolverChoice::Iterative),
+            &first_iteration.edge(),
+        ));
+        assert_eq!(
+            first_iteration.updates().len(),
+            2,
+            "Iterate, then iteration 1"
+        );
+
+        let analyse = RecordingSink::new(|&(kind, iter, _)| (kind, iter) == ("direct", 0));
+        assert_cancelled(Bar::new().solve(options(LinearSolverChoice::Auto), &analyse.edge()));
+        assert_eq!(analyse.updates().len(), 1, "Analyse only");
+    }
+
+    #[test]
+    fn a_cancel_only_edge_reports_nothing_and_still_cancels() {
+        let sink = RecordingSink::new(|_| false);
+        let reporter: Arc<dyn SolverProgressSink> = sink.clone();
+        let _context = install_solve_dispatch_context(
+            Some(reporter),
+            Some(sink.cancel.clone()),
+            SolvePolicy::default(),
+        );
+        let edge = SolveEdge::cancel_only_from_dispatch_context();
+        let bar = Bar::new();
+        bar.solve(options(LinearSolverChoice::Auto), &edge)
+            .expect("the bar solves");
+        assert_eq!(sink.updates(), []);
+
+        sink.cancel.cancel();
+        assert!(edge.is_cancelled());
+        assert_cancelled(bar.solve(options(LinearSolverChoice::Auto), &edge));
+    }
+
+    #[test]
+    fn the_dispatch_edge_reads_the_installed_sink_cancel_and_policy() {
+        let sink = RecordingSink::new(|_| false);
+        let reporter: Arc<dyn SolverProgressSink> = sink.clone();
+        let _context = install_solve_dispatch_context(
+            Some(reporter),
+            Some(sink.cancel.clone()),
+            SolvePolicy {
+                direct_ceiling: 1,
+                ..SolvePolicy::default()
+            },
+        );
+        let edge = SolveEdge::from_dispatch_context();
+        let error = Bar::new().failed(options(LinearSolverChoice::Direct), &edge);
+        assert_eq!(error.code, Some(DiagnosticCode::FeaDirectFactorTooLarge));
+        assert_eq!(sink.updates(), [("direct", 0, 1.0)], "Analyse only");
+    }
+
+    // ── warm state ───────────────────────────────────────────────────────────
+
+    fn donated_u(solution: &StaticSolution) -> &[f64] {
+        &solution
+            .donation
+            .state
+            .downcast_ref::<CgWarmState>()
+            .expect("the donation is a CgWarmState")
+            .u
+    }
+
+    #[test]
+    fn a_non_deterministic_iterative_solve_starts_from_a_better_prior() {
+        let bar = Bar::new();
+        let iterative = options(LinearSolverChoice::Iterative);
+        let detached = SolveEdge::detached();
+        let cold = bar.solved(iterative);
+        assert!(!cold.warm_started);
+        assert_eq!(donated_u(&cold), cold.u.as_slice());
+        assert_eq!(
+            cold.donation.cost_per_byte,
+            Some(1.0 / (N_DOFS * size_of::<f64>()) as f64)
+        );
+
+        let warm = bar
+            .solve_from(iterative, Some(&cold.donation.state), &detached)
+            .expect("the bar solves");
+        assert!(warm.warm_started);
+        assert!(warm.report.iterations < cold.report.iterations);
+        assert_eq!(donated_u(&warm), warm.u.as_slice());
+    }
+
+    #[test]
+    fn a_deterministic_or_direct_solve_ignores_the_prior() {
+        let bar = Bar::new();
+        let prior = bar.solved(options(LinearSolverChoice::Iterative)).donation;
+        let deterministic = LinearSolveOptions {
+            deterministic: true,
+            ..options(LinearSolverChoice::Iterative)
+        };
+        for options in [deterministic, options(LinearSolverChoice::Auto)] {
+            let cold = bar.solved(options);
+            let solution = bar
+                .solve_from(options, Some(&prior.state), &SolveEdge::detached())
+                .expect("the bar solves");
+            assert!(!solution.warm_started, "{options:?}");
+            assert_eq!(
+                solution.u, cold.u,
+                "{options:?}: the prior changed the answer"
+            );
+            assert_eq!(donated_u(&solution), solution.u.as_slice());
+        }
+    }
+
+    #[test]
+    fn a_prior_of_another_type_or_size_starts_cold() {
+        let bar = Bar::new();
+        let iterative = options(LinearSolverChoice::Iterative);
+        let cold = bar.solved(iterative);
+        for prior in [
+            OpaqueState::new(42_i32, size_of::<i32>()),
+            CgWarmState::from_displacement(vec![1e-6; N_DOFS - 3]).into_opaque_state(),
+        ] {
+            let solution = bar
+                .solve_from(iterative, Some(&prior), &SolveEdge::detached())
+                .expect("the bar solves");
+            assert!(!solution.warm_started);
+            assert_eq!(solution.report.iterations, cold.report.iterations);
+        }
+    }
+
+    #[test]
+    fn the_thread_count_never_changes_a_bit() {
+        let bar = Bar::new();
+        for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Iterative] {
+            let u = |threads| {
+                let solution = bar.solved(LinearSolveOptions {
+                    threads: Some(threads),
+                    ..options(choice)
+                });
+                solution.u.iter().map(|u| u.to_bits()).collect::<Vec<_>>()
+            };
+            assert_eq!(u(1), u(4), "{choice:?}");
+        }
+    }
+
+    // ── warm_start_beneficial unit tests (task #4869) ─────────────────────────
+    //
+    // Fixture: 2×2 SPD matrix K = [[4,1],[1,3]], f = [1,2].
+    //   det(K) = 11; exact solution u* = [1/11, 7/11].
+    //
+    // The cold seeded-residual is r_cold = f (‖f‖² = 5).
+    // The warm seeded-residual is r_warm = f − K·u_warm (‖r‖² computed per case).
+    // warm_start_beneficial returns true iff ‖r_warm‖² < ‖f‖².
+
+    /// Build the 2×2 SPD fixture K = [[4,1],[1,3]] as a faer SparseRowMat.
+    fn fixture_k_2x2() -> faer::sparse::SparseRowMat<usize, f64> {
+        use faer::sparse::{SparseRowMat, Triplet};
+        let triplets = vec![
+            Triplet::new(0usize, 0usize, 4.0f64),
+            Triplet::new(0, 1, 1.0),
+            Triplet::new(1, 0, 1.0),
+            Triplet::new(1, 1, 3.0),
+        ];
+        SparseRowMat::try_new_from_triplets(2, 2, &triplets)
+            .expect("2x2 fixture within declared dims")
+    }
+
+    /// (a) u_warm = u* (exact solution) → residual ≈ 0 ≪ ‖f‖ → true.
+    #[test]
+    fn warm_start_beneficial_exact_solution_returns_true() {
+        let k = fixture_k_2x2();
+        let f = [1.0f64, 2.0];
+        // u* = [1/11, 7/11] solves K·u = f exactly.
+        let u_star = [1.0 / 11.0, 7.0 / 11.0];
+        assert!(
+            warm_start_beneficial(&k, &f, &u_star),
+            "exact solution warm-start must be beneficial (residual ≈ 0 < ‖f‖)"
+        );
+    }
+
+    /// (b) u_warm = 3·u* → K·3u*=3f → residual=−2f, ‖r‖=2‖f‖ > ‖f‖ → false.
+    #[test]
+    fn warm_start_beneficial_bad_guess_returns_false() {
+        let k = fixture_k_2x2();
+        let f = [1.0f64, 2.0];
+        let u_bad = [3.0 / 11.0, 21.0 / 11.0]; // 3 * u*
+        assert!(
+            !warm_start_beneficial(&k, &f, &u_bad),
+            "3×u* warm-start must NOT be beneficial (‖K·3u*−f‖=2‖f‖ > ‖f‖)"
+        );
+    }
+
+    /// (c) u_warm = [0,0] → residual = f = ‖f‖ (tie) → false (ties go cold).
+    #[test]
+    fn warm_start_beneficial_zero_guess_is_tie_returns_false() {
+        let k = fixture_k_2x2();
+        let f = [1.0f64, 2.0];
+        let u_zero = [0.0f64, 0.0];
+        assert!(
+            !warm_start_beneficial(&k, &f, &u_zero),
+            "zero warm-start is a tie (‖r‖=‖f‖, NOT strictly less) → cold (false)"
+        );
+    }
+
+    /// (d) u_warm length 3 ≠ f length 2 → DOF mismatch → false.
+    #[test]
+    fn warm_start_beneficial_dof_mismatch_returns_false() {
+        let k = fixture_k_2x2();
+        let f = [1.0f64, 2.0];
+        let u_wrong_len = [0.1f64, 0.2, 0.3]; // length 3 ≠ 2
+        assert!(
+            !warm_start_beneficial(&k, &f, &u_wrong_len),
+            "DOF-count mismatch must return false (stale warm-state)"
         );
     }
 }
