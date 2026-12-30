@@ -8,15 +8,15 @@
 //! displacement magnitude/tolerance is asserted here (that belongs to the FEA
 //! validation suite, PRD task 12). This substrate test proves a *realized*
 //! hex/wedge `VolumeMesh` (not a `SweptMesh3d`) can be assembled and solved,
-//! generalizing the tet-only `element_stiffness` -> `assemble_global_stiffness`
+//! generalizing the tet-only `element_stiffness` -> `assemble_stiffness`
 //! -> `apply_dirichlet_row_elimination` -> `solve_cg` pipeline exercised
 //! elsewhere in this suite (e.g. `aposteriori_validation.rs`).
 
 use faer::sparse::SparseRowMat;
 use reify_ir::{VolumeConnectivity, VolumeMesh};
 use reify_solver_elastic::{
-    AssemblyMode, CgSolverOptions, DirichletBc, IsotropicElastic, SolverMode,
-    apply_dirichlet_row_elimination, apply_point_load, assemble_volume_mesh_stiffness, solve_cg,
+    CgSolverOptions, DirichletBc, IsotropicElastic, SolverMode, apply_dirichlet_row_elimination,
+    apply_point_load, assemble_volume_mesh_stiffness, solve_cg,
 };
 
 /// Steel-like dimensionless material: E = 1, ν = 0.3 (matches the crate-wide
@@ -124,8 +124,7 @@ fn hex_volume_mesh_assembles_and_solves_via_assemble_volume_mesh_stiffness() {
     // symmetric, nonzero global K (per-element DOF = 24 for a single hex
     // element covering all 8 nodes, so 3N == 24 pins that stride too).
     let (mut k, returned_n_nodes) =
-        assemble_volume_mesh_stiffness(&vm, &mat, AssemblyMode::Deterministic)
-            .expect("hex VolumeMesh must assemble");
+        assemble_volume_mesh_stiffness(&vm, &mat).expect("hex VolumeMesh must assemble");
     assert_eq!(returned_n_nodes, n_nodes);
 
     let dim = 3 * n_nodes;
@@ -176,8 +175,7 @@ fn wedge_volume_mesh_assembles_and_solves_via_assemble_volume_mesh_stiffness() {
     // symmetric, nonzero global K (per-element DOF = 18 for a single wedge
     // element covering all 6 nodes, so 3N == 18 pins that stride too).
     let (mut k, returned_n_nodes) =
-        assemble_volume_mesh_stiffness(&vm, &mat, AssemblyMode::Deterministic)
-            .expect("wedge VolumeMesh must assemble");
+        assemble_volume_mesh_stiffness(&vm, &mat).expect("wedge VolumeMesh must assemble");
     assert_eq!(returned_n_nodes, n_nodes);
 
     let dim = 3 * n_nodes;

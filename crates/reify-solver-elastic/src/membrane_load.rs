@@ -21,7 +21,7 @@
 //!
 //! Bars and flat CST membranes both expose three translational DOF per node with
 //! the same `3·node + axis` DOF layout, so they scatter through the unchanged
-//! [`crate::assemble_global_stiffness`] into **one** global SPD system — the
+//! [`crate::assemble_stiffness`] into **one** global SPD system — the
 //! "pavilion under load" is one combined solve. External loads are applied with
 //! [`crate::apply_point_load`]; each fixed node expands to three homogeneous
 //! Dirichlet BCs applied via [`crate::apply_dirichlet_row_elimination`]; the
@@ -51,9 +51,12 @@
 //! `K_g`, and per-patch heterogeneous fabrics are out of scope (PRD §10 future
 //! work).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use crate::assembly::bar::MIN_BAR_LENGTH;
 use crate::assembly::{
-    AssemblyElement, AssemblyMode, BarSection, ElementStiffness, assemble_global_stiffness,
+    AssemblyElement, BarSection, ElementStiffness, assemble_stiffness, never_cancel,
 };
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_load};
 use crate::constitutive::IsotropicElastic;
@@ -411,7 +414,7 @@ pub fn membrane_load_analysis(
 /// Builds the global tangent stiffness from each active patch's
 /// [`membrane_tangent_stiffness`] and each active bar's [`bar_tangent_stiffness`]
 /// (both `K_t = K_e + K_g`, scattered through the unchanged
-/// [`assemble_global_stiffness`] into ONE system), applies the per-node external
+/// [`assemble_stiffness`] into ONE system), applies the per-node external
 /// loads, pins every `fixed_nodes` support in all three axes via homogeneous
 /// Dirichlet BCs, and solves the reduced system with CG. Returns the per-node
 /// displacement field. The tension-only active set calls it once per pass with
@@ -483,7 +486,7 @@ fn solve_active_pass(
     // ACTIVE bar or patch carries zero incident stiffness this pass — a singular /
     // rigid-body tangent mode. This is the case a mid-solve active-set drop creates
     // (a node connected at problem setup, so it clears the up-front guard, but
-    // disconnected here). Catch it before `assemble_global_stiffness` / `solve_cg`,
+    // disconnected here). Catch it before `assemble_stiffness` / `solve_cg`,
     // whose Jacobi preconditioner asserts on the missing diagonal and would panic.
     for node in 0..n_nodes {
         if !connected[node] && !is_fixed[node] {
@@ -520,7 +523,8 @@ fn solve_active_pass(
         })
         .collect();
 
-    let mut k_global = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // External nodal loads.
     let mut f = vec![0.0_f64; 3 * n_nodes];
