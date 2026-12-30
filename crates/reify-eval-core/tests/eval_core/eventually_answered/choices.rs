@@ -119,6 +119,8 @@ struct Script {
     made: Vec<Choice>,
     /// How many times a turn came for ready work.
     rounds: u64,
+    /// The rounds that found none, counted from 1.
+    found_nothing_ready: BTreeSet<u64>,
     most_rounds: Bound,
 }
 
@@ -178,6 +180,7 @@ impl Choices {
             met_two_ranks: false,
             made: Vec::new(),
             rounds: 0,
+            found_nothing_ready: BTreeSet::new(),
             most_rounds,
         })))
     }
@@ -200,6 +203,11 @@ impl Choices {
     /// The rounds taken so far.
     pub fn rounds(&self) -> u64 {
         self.script().rounds
+    }
+
+    /// Whether the round numbered `round`, from 1, found nothing ready.
+    pub fn found_nothing_ready(&self, round: u64) -> bool {
+        self.script().found_nothing_ready.contains(&round)
     }
 
     /// Whether entries of two ranks were ready at one time.
@@ -239,7 +247,10 @@ impl Schedule for Choices {
     }
 
     fn nothing_ready(&mut self) {
-        self.script().round();
+        let mut script = self.script();
+        script.round();
+        let round = script.rounds;
+        script.found_nothing_ready.insert(round);
     }
 }
 
@@ -405,6 +416,8 @@ mod tests {
         let mut choices = own_order(9);
         assert_eq!(choices.take(&[high, high, low]), 0);
         choices.nothing_ready();
+        let found_none = [1, 2].map(|round| choices.found_nothing_ready(round));
+        assert_eq!(found_none, [false, true]);
         let made = choices.made();
         assert_eq!((made.len(), made[0].options), (1, 2));
         assert_eq!((departures(&made), choices.rounds()), (0, 2));

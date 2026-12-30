@@ -1,9 +1,11 @@
 //! The families of the walks, each a design of a few nodes under root scope
 //! R. Each says what it is there to reach. Those here hold cells and calls
 //! on an empty store; rings.rs holds those with rings of waits, sections.rs
-//! those whose nodes run sections, solves.rs those with solves, and
-//! stored.rs those on a store that holds results.
+//! those whose nodes run sections, solves.rs those with solves, stored.rs
+//! those on a store that holds results, and edited.rs those whose snapshot
+//! is edited under a live request.
 
+pub mod edited;
 pub mod rings;
 pub mod sections;
 pub mod solves;

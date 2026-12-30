@@ -113,17 +113,19 @@ fn death_told_of(got: &Got) -> Option<(&str, &str)> {
 }
 
 /// Holds that a fresh core built without a schedule, on an empty store,
-/// asked for the asked path at `at` alone gives what `family` states. The
-/// path is first asked of a core on the walk's schedule in its own order,
+/// asked for the asked path at `at` alone on a snapshot made of the inputs
+/// of `family`, not by an edit, gives what `family` states. The path is
+/// first asked of a core on the walk's schedule in its own order,
 /// which is bounded, so that a request that never rests fails and does not
 /// hang.
 pub fn hold_asked_alone(family: &Family, at: usize) -> Result<(), Broken> {
-    let (ran, ()) = run(family, Plan::OWN_ORDER, Bounds::OWN_ORDER, |drive| {
+    let afresh = family.made_afresh();
+    let (ran, ()) = run(&afresh, Plan::OWN_ORDER, Bounds::OWN_ORDER, |drive| {
         drive.ask(&[at], Allowance::Unlimited)?;
         drive.rest()
     })?;
     let answer = asked_of_a_fresh_core(family, at);
-    is_due(family, at, &answer).map_err(|breach| Broken {
+    is_due(&family.asked[at], &answer).map_err(|breach| Broken {
         made: ran.made,
         breach,
     })

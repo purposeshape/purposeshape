@@ -13,6 +13,8 @@ pub const TOLD_CYCLE_AFTER_A_WAIT: &str =
     "orders with a request told \"cycle\" once a section was waited for";
 pub const TOLD_PENDING: &str = "orders told a path is pending";
 pub const MET_TWO_RANKS: &str = "orders with work of two priorities ready at once";
+pub const WAITED_FOR_A_CONFIRMATION: &str =
+    "orders with a request that waited for what its snapshot inherited to be confirmed";
 pub const DELIVERED_OUT_OF_TURN: &str =
     "orders with a section delivered ahead of one started before it";
 pub const ENDED_BY_TIME: &str = "runs whose request a time budget ended";
@@ -34,6 +36,7 @@ pub struct Reached {
     told_cycle_after_a_wait: u64,
     told_pending: u64,
     met_two_ranks: u64,
+    waited_for_a_confirmation: u64,
     delivered_out_of_turn: u64,
     ended_by_time: u64,
     ended_by_paths: u64,
@@ -54,6 +57,7 @@ impl Reached {
         self.told_cycle_after_a_wait += u64::from(ran.told.cycle_after_a_wait);
         self.told_pending += u64::from(ran.told.pending);
         self.met_two_ranks += u64::from(ran.met_two_ranks);
+        self.waited_for_a_confirmation += u64::from(ran.waited_for_a_confirmation);
         self.delivered_out_of_turn += u64::from(ran.delivered_out_of_turn());
     }
 
@@ -74,7 +78,7 @@ impl Reached {
         self.distinct += distinct;
     }
 
-    fn counts(&self) -> [(&'static str, u64); 15] {
+    fn counts(&self) -> [(&'static str, u64); 16] {
         [
             ("orders", self.orders),
             ("distinct", self.distinct),
@@ -85,6 +89,7 @@ impl Reached {
             (TOLD_CYCLE_AFTER_A_WAIT, self.told_cycle_after_a_wait),
             (TOLD_PENDING, self.told_pending),
             (MET_TWO_RANKS, self.met_two_ranks),
+            (WAITED_FOR_A_CONFIRMATION, self.waited_for_a_confirmation),
             (DELIVERED_OUT_OF_TURN, self.delivered_out_of_turn),
             (ENDED_BY_TIME, self.ended_by_time),
             (ENDED_BY_PATHS, self.ended_by_paths),

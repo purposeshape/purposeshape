@@ -238,6 +238,42 @@ impl<const N: usize> Kind for Sectioned<N> {
     }
 }
 
+/// Gives the hundreds of the i64 at "of" from a section on resource 0, so
+/// that an edit can change what it reads and leave what it answers as it
+/// was; absent and a failure there it answers without one.
+pub struct Hundreds;
+
+impl Hundreds {
+    pub fn of(of: Binding) -> Declaration {
+        Declaration::new(Self::ID)
+            .bind("of", of)
+            .bind("ledger", toy::input(LEDGER))
+    }
+}
+
+impl Kind for Hundreds {
+    type Out = i64;
+    const ID: KindId = KindId("test.hundreds");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let value = match toy::read_int(cx, "of").await {
+            Ok(Some(value)) => value,
+            without_one => return toy::produced_int(without_one),
+        };
+        let hundreds = in_a_held_section::<0>(cx, move || value / 100).await;
+        toy::produced_int(Ok(Some(hundreds)))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
 /// Reads the i64 at "of" and then the bool at "panics", and answers the
 /// first where the second does not hold. Where it holds, runs a section on
 /// resource 1 that panics, which leaves its node without an answer for a

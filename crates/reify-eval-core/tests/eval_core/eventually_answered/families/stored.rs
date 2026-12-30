@@ -10,7 +10,7 @@ use crate::toy::{self, Got, sibling};
 
 /// `family`, walked on the store of a core that was asked for the members
 /// of R named `asked` where each input of `otherwise` was as it says.
-fn after(
+pub fn after(
     family: Family,
     otherwise: impl IntoIterator<Item = (InputKey, Input)>,
     asked: &[&str],

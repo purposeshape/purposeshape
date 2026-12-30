@@ -57,15 +57,19 @@ pub fn walk_orders(
     })
 }
 
-/// Asks for the paths of `case` as its entry says and comes to rest; then
-/// asks for every one of them once more.
+/// Asks for the paths of `case` as its entry says, leaves the snapshot
+/// edited from as it says once the first request is opened, and comes to
+/// rest; then asks for every one of them once more.
 fn host(drive: &mut Drive, case: &Case) -> Result<(), Breach> {
-    for places in case.requests() {
+    for (opened, places) in case.requests().enumerate() {
         drive.ask(places, Allowance::Unlimited)?;
+        if opened == 0 {
+            drive.leave_the_source(case.source)?;
+        }
         match case.entry {
             Entry::Together | Entry::Apart => {}
             Entry::InTurn => drive.rest()?,
-            Entry::AtTheNextTurn => drive.turn()?,
+            Entry::AtTheNextTurn | Entry::OneLast => drive.turn()?,
         }
     }
     drive.rest()?;
@@ -92,9 +96,12 @@ fn walk_case(
     Ok(())
 }
 
-/// Holds each asked path of `family` to what the family states there,
-/// asked for alone.
+/// Holds each asked path of `family`, and each asked before its edit, to
+/// what the family states there, asked for alone.
 pub fn hold_each_asked_alone(family: &Family) -> Result<(), Box<Failed>> {
+    if let Some(before) = family.before_the_edit() {
+        hold_each_asked_alone(&before)?;
+    }
     family.places().into_iter().try_for_each(|at| {
         hold_asked_alone(family, at).map_err(|broken| {
             Box::new(Failed {
@@ -113,10 +120,10 @@ pub fn walk(family: &Family, extent: Extent) -> Result<Reached, Box<Failed>> {
     let mut reached = Reached::default();
     for case in family.cases() {
         walk_case(family, &case, extent, &mut reached).map_err(|broken| {
-            let asked = family.shown(&case.order);
+            let asked = case.shown(family);
             Box::new(Failed {
                 family: family.name,
-                asked: format!("{asked}, {}; at rest, each once more", case.entry),
+                asked: format!("{asked}; at rest, each once more"),
                 broken,
             })
         })?;

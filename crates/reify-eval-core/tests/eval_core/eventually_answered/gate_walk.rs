@@ -11,6 +11,7 @@ use super::family::{Family, Sections};
 use super::reached::{
     DELIVERED_OUT_OF_TURN, ENDED_AT_WORK, ENDED_BY_PATHS, ENDED_BY_TIME, ENDED_IN_A_SECTION,
     MET_TWO_RANKS, NOT_ENDED, Reached, TOLD_CYCLE, TOLD_CYCLE_AFTER_A_WAIT, TOLD_PENDING,
+    WAITED_FOR_A_CONFIRMATION,
 };
 use super::walk::{Failed, walk};
 use crate::toy::Got;
@@ -19,7 +20,8 @@ use crate::toy::Got;
 /// only where a path is due that, and "pending" only where a failure
 /// outside the inputs leaves a path so; a ring stands while a section is
 /// waited for only where it has both; it meets work of two priorities only
-/// where it asks at two; and it has sections to deliver out of turn only
+/// where it asks at two; a request waits for a confirmation only where an
+/// edit made its snapshot; and it has sections to deliver out of turn only
 /// where its nodes run two at a time.
 fn not_there_to_reach(family: &Family) -> Vec<&'static str> {
     let has_a_ring = family.some_due(|due| *due == Got::Failed(Failure::Cycle));
@@ -30,6 +32,7 @@ fn not_there_to_reach(family: &Family) -> Vec<&'static str> {
         (has_a_ring && has_a_section, TOLD_CYCLE_AFTER_A_WAIT),
         (has_a_pending, TOLD_PENDING),
         (!family.urgent.is_empty(), MET_TWO_RANKS),
+        (family.edited_from.is_some(), WAITED_FOR_A_CONFIRMATION),
         (
             family.sections == Sections::TwoAtOnce,
             DELIVERED_OUT_OF_TURN,

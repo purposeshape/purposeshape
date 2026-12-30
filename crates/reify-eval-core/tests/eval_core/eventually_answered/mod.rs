@@ -30,7 +30,8 @@
 //! family's paths; ended.rs walks a request that its budget ends, alone and
 //! beside one that is not ended; reached.rs counts what a walk reached;
 //! gate_walk.rs says what a walk of each family must reach, and gate.rs
-//! holds the tests.
+//! holds the tests, gate_edited.rs those of the families whose snapshot is
+//! edited under a live request.
 
 mod allowance;
 mod choices;
@@ -39,6 +40,7 @@ mod ended;
 mod families;
 mod family;
 mod gate;
+mod gate_edited;
 mod gate_walk;
 mod held_sections;
 mod judge;

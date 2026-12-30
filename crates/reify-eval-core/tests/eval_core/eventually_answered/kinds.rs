@@ -5,7 +5,7 @@ use reify_eval_core::{
     Binding, Builder, Cx, Declaration, Hash128, Kind, KindId, Outcome, Produced, Ref,
 };
 
-use super::held_sections::{PanicsInItsSection, Sectioned};
+use super::held_sections::{Hundreds, PanicsInItsSection, Sectioned};
 use crate::toy::{self, Choose, Contented, Pair};
 
 /// Reads the i64 at "first" and ignores what it reads, a failure too; then
@@ -51,6 +51,7 @@ pub fn with_the_walks_kinds() -> Builder {
         .and_then(|builder| builder.kind::<Onward>())
         .and_then(|builder| builder.kind::<Sectioned<0>>())
         .and_then(|builder| builder.kind::<Sectioned<1>>())
+        .and_then(|builder| builder.kind::<Hundreds>())
         .and_then(|builder| builder.kind::<PanicsInItsSection>())
         .expect("kind ids are distinct")
 }

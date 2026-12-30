@@ -1,16 +1,18 @@
-//! One run: a fresh core on the walk's schedule, asked and driven to rest
+//! One run: a fresh core on the walk's schedule, its snapshot made of the
+//! family's inputs, or edited from one asked before it, and driven to rest
 //! as a host drives it, within bounds, so that a run that would never rest
-//! fails instead. Whatever the core tells is held to what may be told
-//! there as it is heard, and at each rest to what the family states.
+//! fails instead. Whatever the core tells is held to what may be told there
+//! as it is heard, and at each rest to what the family states.
 
 use std::any::Any;
+use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use reify_eval_core::{Builder, Core, Counters, Snapshot, Turn};
+use reify_eval_core::{Builder, Core, Counters, Request, Snapshot, Turn};
 
 use super::allowance::Allowance;
 use super::choices::{Among, Bound, Choice, Choices, Plan};
-use super::family::{Family, Sections};
+use super::family::{Family, Sections, Source};
 use super::held_sections::HeldSections;
 use super::judge::Breach;
 use super::kinds::with_the_walks_kinds;
@@ -62,6 +64,8 @@ pub struct Ran {
     pub waits: u64,
     /// Whether work of two priorities was ready at one time.
     pub met_two_ranks: bool,
+    /// Whether a request waited for a confirmation (`Drive::waited_for_a_confirmation`).
+    pub waited_for_a_confirmation: bool,
     pub told: Told,
 }
 
@@ -88,16 +92,31 @@ pub struct Drive<'a> {
     choices: Choices,
     held: Option<HeldSections>,
     core: Core,
+    /// The snapshot asked on: the family's own, once it is made.
     snapshot: Snapshot,
-    transcript: Transcript<'a>,
+    /// What the snapshot was edited from, where an edit made it.
+    edited_from: Option<LiveSource>,
+    transcript: Transcript,
+    /// The round that came next as each request without a budget, on a
+    /// snapshot an edit made, was left waiting for an answer with no section
+    /// in flight.
+    left_waiting_before: Vec<u64>,
     /// The sections in flight, as the core last said.
     running: usize,
     waits: u64,
     most_waits: Bound,
 }
 
+/// The snapshot a run's own was edited from, while the host holds it, and
+/// the request it asked there, until the host ends it.
+struct LiveSource {
+    snapshot: Option<Snapshot>,
+    request: Option<Request>,
+    asked: Asked,
+}
+
 /// A core built by `builder` for `family`, with its held sections and its
-/// one snapshot.
+/// snapshot, made of its inputs.
 pub fn core_for(family: &Family, builder: Builder) -> (Option<HeldSections>, Core, Snapshot) {
     let mut core = builder.build();
     let held = match family.sections {
@@ -123,37 +142,110 @@ fn on_the_earlier_store(family: &Family, builder: Builder) -> Builder {
 }
 
 impl<'a> Drive<'a> {
-    fn new(family: &'a Family, choices: Choices, most_waits: Bound) -> Self {
+    /// A core with the snapshot of `family`; where an edit makes that one,
+    /// it is asked for what is asked before the edit, and comes to rest,
+    /// first.
+    fn on_the_snapshot_of(
+        family: &'a Family,
+        choices: Choices,
+        most_waits: Bound,
+    ) -> Result<Self, Breach> {
+        let before = family.before_the_edit();
         let builder = with_the_walks_kinds().schedule(choices.clone());
         let builder = on_the_earlier_store(family, builder);
-        let (held, core, snapshot) = core_for(family, builder);
-        Self {
+        let (held, core, snapshot) = core_for(before.as_ref().unwrap_or(family), builder);
+        let mut drive = Self {
             family,
             choices,
             held,
             core,
             snapshot,
-            transcript: Transcript::new(family),
+            edited_from: None,
+            transcript: Transcript::default(),
+            left_waiting_before: Vec::new(),
             running: 0,
             waits: 0,
             most_waits,
+        };
+        if let Some(before) = before {
+            drive.edit(&before)?;
         }
+        Ok(drive)
+    }
+
+    /// Asks for every path of `before`, whose snapshot this is so far, comes
+    /// to rest, and makes the family's snapshot by its edit, the request
+    /// left live.
+    fn edit(&mut self, before: &Family) -> Result<(), Breach> {
+        let (request, asked) = self.open(before, &before.places(), Allowance::Unlimited)?;
+        self.rest()?;
+        let edited = toy::edited(&self.snapshot, self.family.the_edit());
+        self.edited_from = Some(LiveSource {
+            snapshot: Some(mem::replace(&mut self.snapshot, edited)),
+            request: Some(request),
+            asked,
+        });
+        Ok(())
+    }
+
+    /// Does with the snapshot edited from, if any, and its request what
+    /// `source` says.
+    pub fn leave_the_source(&mut self, source: Source) -> Result<(), Breach> {
+        let Some(from) = &mut self.edited_from else {
+            return Ok(());
+        };
+        if source.lets_the_snapshot_go() {
+            from.snapshot = None;
+        }
+        if source.ends_the_request()
+            && let Some(request) = from.request.take()
+        {
+            self.transcript.ended_by_the_host(from.asked);
+            self.core.end(request);
+        }
+        self.hear()
     }
 
     /// Opens a request for the asked paths at `places`, which may spend
     /// `allowance`.
     pub fn ask(&mut self, places: &[usize], allowance: Allowance) -> Result<Asked, Breach> {
-        let demand = self.family.demand(places);
+        let (_, asked) = self.open(self.family, places, allowance)?;
+        Ok(asked)
+    }
+
+    /// Opens a request as `ask` does, for the paths `of` is asked for.
+    fn open(
+        &mut self,
+        of: &Family,
+        places: &[usize],
+        allowance: Allowance,
+    ) -> Result<(Request, Asked), Breach> {
+        let demand = of.demand(places);
         let request = self
             .core
             .evaluate(&self.snapshot, demand, allowance.budget());
-        let on = (request, self.snapshot.id());
-        let opened_at = self.progress();
-        let asked = self
-            .transcript
-            .opened(on, places, allowance.ending(), opened_at);
+        let on = (request.id(), self.snapshot.id());
+        let (due, at) = (of.due_at(places), self.progress());
+        let asked = self.transcript.opened(on, due, allowance.ending(), at);
         self.hear()?;
-        Ok(asked)
+        let waits_alone = self.running == 0 && self.transcript.is_owed(asked);
+        let unlimited = allowance == Allowance::Unlimited;
+        if self.edited_from.is_some() && waits_alone && unlimited {
+            self.left_waiting_before.push(at.rounds + 1);
+        }
+        Ok((request, asked))
+    }
+
+    /// Whether a request that waited for an answer waited for the
+    /// confirmation of what its snapshot inherited (contract 4.4): the round
+    /// after it was opened found nothing ready, though no section ran. A
+    /// request that waits for anything else to be worked out has made that
+    /// ready, but for one that comes for a node ring-breaking started again
+    /// and left on a ring as nothing demanded waited on it any more. That
+    /// one waits so on any snapshot, so only an edited one is counted.
+    fn waited_for_a_confirmation(&self) -> bool {
+        let mut rounds = self.left_waiting_before.iter();
+        rounds.any(|round| self.choices.found_nothing_ready(*round))
     }
 
     /// Takes one turn, which comes to rest only where no section runs.
@@ -241,21 +333,23 @@ pub fn run<T>(
 ) -> Result<(Ran, T), Broken> {
     let choices = Choices::new(plan, family.offered, bounds.rounds);
     let hosted = || {
-        let mut drive = Drive::new(family, choices.clone(), bounds.waits);
+        let mut drive = Drive::on_the_snapshot_of(family, choices.clone(), bounds.waits)?;
         let given = host(&mut drive)?;
         choices.assert_followed_to_the_end();
-        Ok((drive.waits, drive.transcript.told(), given))
+        let waited = drive.waited_for_a_confirmation();
+        Ok((drive.waits, waited, drive.transcript.told(), given))
     };
     let ended = catch_unwind(AssertUnwindSafe(hosted));
     let ended = ended.unwrap_or_else(|payload| Err(Breach::Stopped(panic_message(&*payload))));
     let made = choices.made();
     match ended {
-        Ok((waits, told, given)) => {
+        Ok((waits, waited_for_a_confirmation, told, given)) => {
             let ran = Ran {
                 made,
                 rounds: choices.rounds(),
                 waits,
                 met_two_ranks: choices.met_two_ranks(),
+                waited_for_a_confirmation,
                 told,
             };
             Ok((ran, given))
