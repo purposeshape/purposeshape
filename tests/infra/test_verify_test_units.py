@@ -7,9 +7,9 @@ plans/verify-result-cache-prd-a8-recorded-runs.md, A8.4).
 
 Every client here is the stand-in of units_client_stand_in.py.
 
-- TestOpenUnits to TestClose drive reify_verify.testunits in process, over a
-  temporary repo root and pass files written by hand as the naming and
-  describe steps write them;
+- TestOpenUnits to TestCleanUp drive reify_verify.testunits, and the cleanup
+  that makes its close call, in process, over a temporary repo root and pass
+  files written by hand as the naming and describe steps write them;
 - TestWholeRuns to TestQueries run verify.py in executor_harness's shared clone
   on its stub farm. Every repo script a step runs is a stub; the naming,
   describe and build stubs exec PASS_STEPS, which writes the pass files those
@@ -72,8 +72,10 @@ from scope_record_harness import discard_clone, the_clone  # noqa: E402
 from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, Call, StandIn, build_answer  # noqa: E402
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
 
-from reify_verify import atomicfile, nextest, programs, testunits  # noqa: E402
+from reify_verify import atomicfile, execute, nextest, programs, testunits  # noqa: E402
+from reify_verify.detectrecord import Recorder  # noqa: E402
 from reify_verify.gatepaths import GUI_CRATE_GUARD  # noqa: E402
+from reify_verify.journal import Journal  # noqa: E402
 from reify_verify.nextest import ConfigOrigin, NextestConfig  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
@@ -86,6 +88,8 @@ from reify_verify.plan import (  # noqa: E402
     pass_body,
 )
 from reify_verify.programs import PassFiles, PassName, Program  # noqa: E402
+from reify_verify.sweep import BackgroundVerdict  # noqa: E402
+from reify_verify.testcounts import TestTally  # noqa: E402
 
 FILES = PassFiles(PassName.DEBUG)
 # A pass over a workspace of two packages that share the test name `common`, less gamma, which it does not cover.
@@ -104,6 +108,19 @@ STEP_ENV = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": "/plan/loader", "REIF
 def printable(text: str) -> str:
     """`text` as verify prints it: a byte Python could not decode from the environment as its escape."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+@contextlib.contextmanager
+def stderr_to(fd: int):
+    """In the block, fd 2 is `fd`."""
+    sys.stderr.flush()
+    saved = os.dup(2)
+    os.dup2(fd, 2)
+    try:
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
 
 
 def run_step(**fields) -> Step:
@@ -163,14 +180,8 @@ class InProcess(unittest.TestCase):
         that holds them once it ends."""
         printed: list[str] = []
         with tempfile.TemporaryFile() as captured:
-            sys.stderr.flush()
-            saved = os.dup(2)
-            os.dup2(captured.fileno(), 2)
-            try:
+            with stderr_to(captured.fileno()):
                 yield printed
-            finally:
-                os.dup2(saved, 2)
-                os.close(saved)
             captured.seek(0)
             printed.extend(captured.read().decode("utf-8").splitlines())
         self.assertEqual(len(printed), count, printed)
@@ -636,6 +647,67 @@ class TestClose(InProcess):
         (self.root / self.REPORT).mkdir()
         with self.lines(1, self.REPORT):
             session.close()
+
+
+class TestCleanUp(InProcess):
+    """(10) The run's records and its temporary files do not depend on how its close call goes."""
+
+    FINISHES = ("verdict", "detect", "journal", "tally", "config")
+
+    def ended(self) -> tuple[execute.RunState, dict[str, int]]:
+        """A run's state in an open session, its records and temporary files stood in for; and, by FINISHES name,
+        how many close calls the client had got when the cleanup finished each."""
+        closes_before: dict[str, int] = {}
+
+        def finishes(name: str) -> Callable[..., None]:
+            return lambda *_: closes_before.update({name: len(self.stand_in.calls("close"))})
+
+        state = execute.RunState()
+        state.units = self.opened()
+        state.verdict = mock.Mock(spec=BackgroundVerdict, **{"record.side_effect": finishes("verdict")})
+        state.detect = mock.Mock(spec=Recorder, **{"record.side_effect": finishes("detect")})
+        state.journal = mock.Mock(spec=Journal, **{"finalize.side_effect": finishes("journal")})
+        state.tally = mock.Mock(spec=TestTally, **{"close.side_effect": finishes("tally")})
+        state.config = mock.Mock(spec=NextestConfig, **{"discard.side_effect": finishes("config")})
+        return state, closes_before
+
+    def test_a_run_that_ended_by_itself_closes_before_its_records(self):
+        """What the session replayed is known only once close has ended (leaf β3 records it)."""
+        state, closes_before = self.ended()
+        with self.lines(1, "test-units.txt"):
+            state.clean_up(100, "")
+        self.assertEqual(closes_before, dict.fromkeys(self.FINISHES, 1))
+        state.journal.finalize.assert_called_once_with(100, "")
+
+    def test_a_signalled_run_closes_after_its_records(self):
+        """close may take minutes, and whoever sent the signal may send KILL seconds later."""
+        state, closes_before = self.ended()
+        with self.lines(1, "test-units.txt"):
+            state.clean_up(143, "TERM")
+        self.assertEqual(closes_before, dict.fromkeys(self.FINISHES, 0))
+        state.journal.finalize.assert_called_once_with(143, "TERM")
+        self.assertEqual(len(self.stand_in.calls("close")), 1)
+
+    def test_nothing_the_close_raises_skips_a_record_or_leaves_a_file(self):
+        """Its line on fd 2 raises once nobody reads that any more: the dispatcher died, or ssh dropped."""
+        for status, signal_name in ((1, ""), (143, "TERM")):
+            with self.subTest(status=status):
+                self.stand_in = StandIn(self.root.parent / f"units-{status}")
+                state, closes_before = self.ended()
+                reader, writer = os.pipe()
+                os.close(reader)
+                self.addCleanup(os.close, writer)
+                with contextlib.suppress(BrokenPipeError), stderr_to(writer):
+                    state.clean_up(status, signal_name)
+                self.assertEqual(set(closes_before), set(self.FINISHES))
+                self.assertEqual(len(self.stand_in.calls("close")), 1)
+
+    def test_a_record_that_raises_does_not_skip_a_signalled_runs_close(self):
+        state, _ = self.ended()
+        state.journal.finalize.side_effect = OSError(errno.ENOSPC, "full")
+        with self.lines(1, "test-units.txt"), self.assertRaisesRegex(OSError, "full"):
+            state.clean_up(143, "TERM")
+        self.assertEqual(len(self.stand_in.calls("close")), 1)
 
 
 # What a naming, describe or build stub execs in a whole run: it writes the pass files the real script writes, over
