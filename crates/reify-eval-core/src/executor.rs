@@ -1399,9 +1399,13 @@ impl Executor {
     /// bounded budget, and nothing for a node no demanded path waits on,
     /// such as the cheap part of a walk's entry (contract 4.4): a path
     /// resolved for it counts against no request, and is charged when it is
-    /// resolved again for a demanded path. Finding the requests walks every
-    /// node waiting on `key`, so under a bounded budget a chain of n
-    /// waiting bodies costs on the order of n² steps.
+    /// resolved again for a demanded path. A call answered again as that
+    /// entry is such a part too, where it runs on past the declaration of
+    /// the only child wanted: it stops at anything costly, and is charged to
+    /// nobody (contract 10; Leo's ruling of 2026-12-29 on esc-10575-6).
+    /// Finding the requests walks every node waiting on `key`, so under a
+    /// bounded budget a chain of n waiting bodies costs on the order of n²
+    /// steps.
     fn charge_resolution(&mut self, key: NodeKey) -> bool {
         if !self.requests.any_bounded_on(key.state.snapshot) || !self.waits.is_demanded(key) {
             return true;

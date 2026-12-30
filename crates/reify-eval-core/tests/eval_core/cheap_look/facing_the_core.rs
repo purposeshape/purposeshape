@@ -1197,11 +1197,13 @@ fn a_call_a_confirmation_runs_past_its_child_is_charged_to_no_request() {
 }
 
 /// Scenario 17 (the PRD's section 10; the cheap-look report's case B), a
-/// guard on a call that the core answers again, the known limit of the
-/// PRD's section 9 (the checklist's point 3): its counts were the same
-/// under every rule the report tried, and they must not grow. The session
-/// is `scenario_17`'s. Every answer is a fresh
-/// core's. Every count is as main's walk gave it, measured on this tree
+/// guard on a call that the core answers again as the node whose turn it
+/// is. It runs past its child's declaration to its end, where a fresh core
+/// drops it: a known limit of contract 10, which stands, the call being a
+/// cheap part like any other (Leo's ruling of 2026-12-29 on esc-10575-6,
+/// question 1). Its counts were the same under every rule the report tried,
+/// and they must not grow. The session is `scenario_17`'s. Every answer is a
+/// fresh core's. Every count is as main's walk gave it, measured on this tree
 /// with the source as it stood before the rule (task #11515), except the
 /// index entries touched at step 6, which fall from main's 7 to 6 (Leo's
 /// ruling of 2026-12-25). The cause is the re-check of decision D4:
