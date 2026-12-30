@@ -57,7 +57,6 @@ SANDBOX_KNOBS = ("REIFY_AFFECTED_CRATES_OVERRIDE", "REIFY_COPY_LIST_PREFLIGHT_IN
 DECLARED_DATA = frozenset(
     {
         "scripts/occt-touching-crates.txt",
-        "scripts/release-sensitive-crates.txt",
         ".config/nextest.toml",
     }
 )

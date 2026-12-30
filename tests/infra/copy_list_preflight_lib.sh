@@ -116,12 +116,10 @@ _REIFY_COPY_LIST_PREFLIGHT_LIB_SH_SOURCED=1
 _REIFY_VERIFY_SANDBOX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # The residual data files: read by a bash lib or generator the planner runs
-# (occt-scope-lib.sh, release-scope-lib.sh, gen-nextest-config.sh), so
-# neither --print-gates, which declares only the planner's direct inputs, nor
-# a source closure reaches them.
+# (occt-scope-lib.sh, gen-nextest-config.sh), so neither --print-gates, which
+# declares only the planner's direct inputs, nor a source closure reaches them.
 _REIFY_VERIFY_SANDBOX_DATA_FILES=(
     scripts/occt-touching-crates.txt
-    scripts/release-sensitive-crates.txt
     .config/nextest.toml
 )
 

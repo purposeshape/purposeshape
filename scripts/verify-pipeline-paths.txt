@@ -19,7 +19,6 @@
 # Rationale for each entry:
 #   - scripts/occt-touching-crates.txt: read by occt-scope-lib.sh to determine
 #     the OCCT-touching crate set; changes shift the plan shape.
-#   - scripts/release-sensitive-crates.txt: read by release-scope-lib.sh; same.
 #   - scripts/verify-pipeline-infra-tests.txt: read by the planner's infra
 #     selection (scripts/reify_verify/selection.py::select_infra); changes
 #     shift which infra tests are pulled in.
@@ -75,7 +74,6 @@
 # planner fork and does not fail closed.
 #
 scripts/occt-touching-crates.txt
-scripts/release-sensitive-crates.txt
 scripts/verify-pipeline-infra-tests.txt
 scripts/gen-nextest-config.sh
 scripts/verify-ledger.py
