@@ -115,7 +115,7 @@ fn canonical_shape(records: &[GeometryOpRecord], handle: GeometryHandleId) -> St
         } => format!(
             "linear_pattern({}, {direction:?}, {count}, {})",
             parent(target),
-            si(spacing)
+            spacing.metres()
         ),
         GeometryOp::CircularPattern {
             target,
@@ -126,18 +126,10 @@ fn canonical_shape(records: &[GeometryOpRecord], handle: GeometryHandleId) -> St
         } => format!(
             "circular_pattern({}, {axis_origin:?}, {axis_dir:?}, {count}, {})",
             parent(target),
-            si(angle)
+            angle.radians()
         ),
         other => panic!("canonical_shape does not cover {other:?}; extend it"),
     }
-}
-
-/// A numeric op argument by its SI value. Both regimes compile the same
-/// module, so an argument's dimension cannot differ between them.
-fn si(value: &Value) -> f64 {
-    value
-        .as_f64()
-        .unwrap_or_else(|| panic!("non-numeric op argument {value:?}"))
 }
 
 /// What one regime served for one realization after a build.

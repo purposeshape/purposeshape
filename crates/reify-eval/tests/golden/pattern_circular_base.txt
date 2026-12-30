@@ -14,52 +14,8 @@ Ok(
             1.0,
         ],
         count: 4,
-        angle: Scalar {
-            si_value: 1.5707963267948966,
-            dimension: DimensionVector(
-                [
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 1,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                    Rational {
-                        num: 0,
-                        den: 1,
-                    },
-                ],
-            ),
-        },
+        angle: Angle(
+            1.5707963267948966,
+        ),
     },
 )

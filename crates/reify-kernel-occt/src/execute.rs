@@ -14,10 +14,9 @@ use crate::ffi;
 use crate::ffi_fault::FfiFault;
 use crate::history;
 use crate::op_args::{
-    extract_f64, extract_length_f64, validate_all_positive_finite, validate_axis,
-    validate_extrude_distance, validate_finite, validate_non_negative_finite,
-    validate_non_zero_finite, validate_pipe_start_tangent, validate_plane_normal,
-    validate_positive_finite,
+    validate_all_positive_finite, validate_axis, validate_extrude_distance, validate_finite,
+    validate_non_negative_finite, validate_non_zero_finite, validate_pipe_start_tangent,
+    validate_plane_normal, validate_positive_finite,
 };
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 use crate::types::Transform3;
@@ -417,7 +416,7 @@ pub(crate) fn execute(
             spacing,
         } => {
             let shape = store.get(*target)?;
-            let sp = extract_length_f64(spacing, op, "spacing")?;
+            let sp = spacing.metres();
             if *count == 0 {
                 return Err(GeometryError::OperationFailed(
                     "linear pattern count must be >= 1".into(),
@@ -443,8 +442,7 @@ pub(crate) fn execute(
             angle,
         } => {
             let shape = store.get(*target)?;
-            // not length-semantic: ANGLE, not LENGTH — PRD 3's surface, not this one.
-            let total_angle = extract_f64(angle)?;
+            let total_angle = angle.radians();
             if *count == 0 {
                 return Err(GeometryError::OperationFailed(
                     "circular pattern count must be >= 1".into(),
@@ -933,8 +931,8 @@ pub(crate) fn execute(
             spacing2,
         } => {
             let shape = store.get(*target)?;
-            let sp1 = extract_length_f64(spacing1, op, "spacing1")?;
-            let sp2 = extract_length_f64(spacing2, op, "spacing2")?;
+            let sp1 = spacing1.metres();
+            let sp2 = spacing2.metres();
             // NaN/Inf directions would cause undefined OCCT behaviour.
             validate_finite(direction1, "linear_pattern_2d direction1")?;
             validate_finite(direction2, "linear_pattern_2d direction2")?;

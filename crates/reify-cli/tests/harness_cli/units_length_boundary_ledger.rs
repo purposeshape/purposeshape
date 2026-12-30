@@ -1,7 +1,7 @@
 //! The BINDING between PRD `docs/prds/v0_6/units-length-gate-completion.md` §6 and the
 //! tests that discharge it.
 //!
-//! §6 is a 21-row table (rows `1`..`20` plus `9b`) spread across eleven files in six
+//! §6 is a 21-row table (rows `1`..`20` plus `9b`) spread across eleven files in four
 //! crates plus the GUI. "The §6 suite exists and is green" is therefore a claim about a
 //! set, and no single test file can see that set. Without this ledger the claim lives in
 //! prose: renaming `stubbing_out_one_shipped_gate_makes_the_guard_fire` in another crate,
@@ -22,10 +22,9 @@
 //! even in one crate — row 1 (`reify eval`'s exit code at the process boundary, plus the
 //! `DiagnosticCode` clause, which is not observable there), row 5 (the value form's
 //! rejection, plus the point form's no-regression half), row 7 (the `.ri`-expressible
-//! form, plus the `Scalar{DIMENSIONLESS}` form, which is not expressible from `.ri`),
-//! row 13 (naming the op kind, AND naming the field), and rows 14/19/20. Binding only
-//! one half of those rows would leave the other half un-bound, which is the exact failure
-//! this file exists to prevent.
+//! form, plus the `Scalar{DIMENSIONLESS}` form, which is not expressible from `.ri`), and
+//! rows 19/20. Binding only one half of those rows would leave the other half un-bound,
+//! which is the exact failure this file exists to prevent.
 
 use std::path::{Path, PathBuf};
 
@@ -57,7 +56,7 @@ const BOUNDARY_GATE: &str = "crates/reify-cli/tests/harness_cli/units_length_bou
 const CLOSURE_GUARD: &str =
     "crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs";
 const GEOMETRY_OPS: &str = "crates/reify-eval/src/geometry_ops/tests.rs";
-const OCCT_KERNEL: &str = "crates/reify-kernel-occt/tests/harness_occt_kernel/length_tripwire.rs";
+const OP_QUANTITY_FIELDS: &str = "crates/reify-ir/tests/geometry_op_quantity_fields.rs";
 const GUI_ENGINE: &str = "gui/src-tauri/src/tests/engine_tests.rs";
 
 /// Every row of §6, bound. Populated from the map re-measured against this tree, not from
@@ -211,33 +210,23 @@ const SECTION_6_ROWS: &[BoundaryRow] = &[
     },
     BoundaryRow {
         row: "13",
-        scenario: "debug-build kernel receives a bare length for a gated field — the \
-                   assertion fires naming op kind AND field name",
-        // Only the OCCT kernel still carries the tripwire. The Fidget kernel's only
-        // length fields, Box's and Sphere's, are typed `Length`, so it has no bare
-        // length left to detect and no tripwire tests to bind.
-        discharged_by: &[
-            Discharge {
-                file: OCCT_KERNEL,
-                test_fn: "occt_armed_bare_length_panics_naming_the_op_kind",
-            },
-            Discharge {
-                file: OCCT_KERNEL,
-                test_fn: "occt_armed_bare_length_panics_naming_the_field",
-            },
-        ],
+        scenario: "a bare length for a gated field, debug build — it cannot be written: \
+                   the field is typed, and the test names the op kind AND field of any \
+                   that is not",
+        // Every gated op field is a `Length` or an `Angle`, so no kernel can receive a
+        // bare number for one and there is no runtime report left to bind.
+        discharged_by: &[Discharge {
+            file: OP_QUANTITY_FIELDS,
+            test_fn: "value_fields_in_geometry_op_within_baseline",
+        }],
     },
     BoundaryRow {
         row: "14",
-        scenario: "release-build same injection — the kernel reports naming op kind and \
-                   field, behaviour otherwise unchanged",
-        // It is `#[cfg(not(debug_assertions))]`, so it does not EXECUTE in a debug run —
-        // only under the merge gate's `--profile both`. The binding below is a
-        // source-text check and so holds in either profile, which is what keeps this row
-        // bound in the run where its test cannot appear.
+        scenario: "a bare length for a gated field, release build — it cannot be written \
+                   either: the field types do not depend on the profile",
         discharged_by: &[Discharge {
-            file: OCCT_KERNEL,
-            test_fn: "occt_release_armed_bare_length_reports_without_panicking",
+            file: OP_QUANTITY_FIELDS,
+            test_fn: "value_fields_in_geometry_op_within_baseline",
         }],
     },
     BoundaryRow {
@@ -503,9 +492,9 @@ fn every_cited_file_resolves() {
 /// otherwise silent: the suite it lived in stays green with one fewer test, and every
 /// prose citation of it goes stale without any gate noticing. Here it reds.
 ///
-/// Definition alone is not enough, and the gap is not hypothetical: rows 13 and 14 cite
-/// `fn`s in the OCCT kernel's `tests/harness_occt_kernel/length_tripwire.rs`, a test file
-/// that holds helper `fn`s beside its tests. Dropping a `#[test]` there, or adding an
+/// Definition alone is not enough, and the gap is not hypothetical: rows 13 and 14 cite a
+/// `fn` in reify-ir's `tests/geometry_op_quantity_fields.rs`, a test file that holds
+/// helper `fn`s beside its tests. Dropping a `#[test]` there, or adding an
 /// `#[ignore = "blocked on #NNNN"]`, un-covers the row at zero cost while leaving the
 /// identifier exactly where the ledger expects it. Both are rejected, and reported
 /// distinctly, because the fix differs.

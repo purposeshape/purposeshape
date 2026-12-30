@@ -1,7 +1,7 @@
 //! Helpers shared by two or more `harness_occt_kernel` members. A leaf: it imports no
 //! member.
 
-use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
@@ -122,48 +122,4 @@ pub(crate) fn parse_bbox_field(s: &str, field: &str) -> f64 {
         .trim()
         .parse::<f64>()
         .unwrap_or_else(|e| panic!("failed to parse {field} in bbox JSON: {s:?}: {e}"))
-}
-
-/// Positive precondition backing `occt_non_length_fields_stay_ungated`:
-/// asserts that `op`'s deliberately-ungated numeric field — only
-/// `CircularPattern.angle` is left — is a bare, undimensioned
-/// `Value::Real`/`Value::Int` — never a `Value::Scalar` of any dimension.
-///
-/// `occt_non_length_fields_stay_ungated` proves a field stayed on the
-/// context-free `extract_f64` by observing that no LENGTH-tripwire WARN
-/// names it, which is informative only because a bare `Value::Real`/
-/// `Int` is the one shape `reify_ir::check_length_field` can never wave
-/// through: its early return is gated on `Value::Scalar { dimension,
-/// .. } if dimension == LENGTH`, not on the `Scalar` variant alone, so
-/// an ANGLE-dimensioned fixture would still warn on a rewire to
-/// `extract_length_f64` *today* — ANGLE is not LENGTH. Keeping the
-/// fixture bare is what preserves that reach even if the predicate is
-/// later loosened to wave through any dimensioned `Scalar`, not just
-/// `LENGTH`. This guard reads the value out of the SAME `op` the
-/// control executes, so there is no second copy to drift out of sync.
-/// See `docs/notes/angle-literal-migration-ledger.md` §1.2.1.
-///
-/// Panics naming `{op.kind_name()}.angle` if the field is dimensioned, or
-/// naming the op kind if it carries no deliberately-ungated field at all — an
-/// unrecognised variant must fail loudly rather than silently check nothing.
-pub(crate) fn assert_ungated_fields_are_bare(op: &GeometryOp) {
-    let angle = match op {
-        GeometryOp::CircularPattern { angle, .. } => angle,
-        other => panic!(
-            "{} carries no deliberately-ungated field — teach \
-             assert_ungated_fields_are_bare this variant or stop \
-             calling it on this op kind",
-            other.kind_name()
-        ),
-    };
-    assert!(
-        matches!(angle, Value::Real(_) | Value::Int(_)),
-        "{}.angle is {angle:?}, not a bare Value::Real/Int — a \
-         bare value is the one shape check_length_field can never \
-         wave through, so only it stays reachable if \
-         check_length_field's Scalar+LENGTH predicate is ever \
-         loosened to accept other dimensioned Scalars; retyping \
-         this fixture gives that reach up for nothing",
-        op.kind_name(),
-    );
 }

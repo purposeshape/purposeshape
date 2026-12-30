@@ -1,80 +1,10 @@
 //! Per-op argument decode and validation shared by `OcctKernel::execute` and
 //! the `*_with_history` primitives.
 
-use reify_ir::{GeometryError, GeometryOp, QueryError, Value};
+use reify_ir::{GeometryError, QueryError};
 
 use crate::ffi::ffi::Point3;
 use crate::floor_constants::{RUST_ANGLE_ABS_MIN, RUST_AXIS_MAG_SQ_MIN};
-
-/// Extract an f64 from a Value (Int, Real, or Scalar → SI value).
-///
-/// Length-semantic fields go through [`extract_length_f64`] instead. This
-/// context-free form serves only the ONE deliberately ungated OCCT field,
-/// `CircularPattern.angle` (ANGLE, PRD 3's surface), explained by a comment at
-/// its call site in `execute.rs`.
-pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
-    v.as_f64()
-        .ok_or_else(|| GeometryError::OperationFailed("expected numeric value".into()))
-}
-
-/// Length-semantic numeric extraction + the C4 kernel LENGTH tripwire.
-///
-/// Identical accept/reject disposition and `Ok` payload to [`extract_f64`];
-/// the only differences are (a) a `tracing::warn!` naming op kind and field
-/// when a non-LENGTH value arrives, (b) the opt-in debug assertion, and (c) an
-/// `Err` string that names op kind and field instead of the bare
-/// `"expected numeric value"`.
-///
-/// **A tripwire, not a gate** (PRD D5 / ratified decision 4): a violation is
-/// *reported* and execution proceeds exactly as before. A fired tripwire means
-/// a hole in the eval-layer gate
-/// (`reify_eval::geometry_ops::args::named::required_length_value`), not a
-/// kernel bug. Canonical rationale, plus the C2 corollary about `GeometryOp`
-/// construction routes, lives with the shared classifier in
-/// `crates/reify-ir/src/kernel_validation.rs`. Contract:
-/// `docs/prds/v0_6/units-length-gate-completion.md` C4/D5, boundary rows 13-14.
-///
-/// It is the SECOND, INDEPENDENT detection layer: the first is the closure
-/// guard, which has landed (leaf ι, #5752:
-/// `crates/reify-eval/tests/harness_geometry/units_length_closure_guard.rs`).
-/// The closure guard reasons about
-/// where a value came from; this observes what actually arrived at the kernel
-/// boundary. Neither subsumes the other, so this one keeps working if the
-/// first is bypassed or has a hole.
-///
-/// `OcctKernel::execute` has 4 `Value` extraction sites, all in the pattern
-/// family: the 3 LENGTH-semantic ones (`LinearPattern.spacing` and
-/// `LinearPattern2D.spacing1`/`spacing2`) come here, while
-/// `CircularPattern.angle` (ANGLE — PRD 3's surface) stays on the context-free
-/// [`extract_f64`]. Every other family's quantity field is typed `Length` or
-/// `Angle`, or is a plain `f64`, so nothing is extracted from it.
-///
-/// The warn is emitted HERE rather than from `reify-ir` because the house
-/// pattern for a kernel diagnostic is a `tracing::warn!` whose `target:` names
-/// the emitting crate (`reify_kernel_gmsh::repair`,
-/// `reify_kernel_manifold::kernel`), and because it keeps `reify-ir` — a
-/// dependency of 13+ crates — free of a `tracing` edge. The message string
-/// still comes from the single `kernel_validation.rs` formatter, so the two
-/// kernels cannot drift.
-pub(crate) fn extract_length_f64(
-    v: &Value,
-    op: &GeometryOp,
-    field: &'static str,
-) -> Result<f64, GeometryError> {
-    let op_kind = op.kind_name();
-    if let Some(msg) = reify_ir::check_length_field(op_kind, field, v) {
-        tracing::warn!(
-            target: "reify_kernel_occt::length_tripwire",
-            reason = "non_length_field",
-            op_kind = op_kind,
-            field = field,
-            "{msg}"
-        );
-    }
-    v.as_f64().ok_or_else(|| {
-        GeometryError::OperationFailed(reify_ir::non_numeric_kernel_field_message(op_kind, field))
-    })
-}
 
 /// Validate that `value` is a finite, strictly positive number.
 ///
@@ -280,7 +210,6 @@ pub(crate) fn validate_pipe_start_tangent(t: Point3) -> Result<(), GeometryError
 mod tests {
     use super::*;
     use crate::ffi;
-    use reify_ir::GeometryHandleId;
 
     // --- validate_pipe_start_tangent helper unit tests ---
 
@@ -412,97 +341,6 @@ mod tests {
                     "expected OperationFailed for NaN tangent ({coords:?}), got {:?}",
                     other
                 ),
-            }
-        }
-    }
-
-    // ── C4 kernel LENGTH tripwire (task #5751) ───────────────────────────────
-    //
-    // Boundary rows 13/14 of `docs/prds/v0_6/units-length-gate-completion.md`
-    // through the real OCCT path. The tripwire is a DETECTOR, never a gate.
-
-    /// An op whose length field is still a `Value`, as the context
-    /// `extract_length_f64` names in its message.
-    fn linear_pattern_spaced(spacing: Value) -> GeometryOp {
-        GeometryOp::LinearPattern {
-            target: GeometryHandleId(1),
-            direction: [1.0, 0.0, 0.0],
-            count: 2,
-            spacing,
-        }
-    }
-
-    /// A bare length is attributable: the diagnostic names op kind and field.
-    ///
-    /// Calling `extract_length_f64` directly means no OCCT execution happens
-    /// at all, so the assertion cannot be perturbed by a downstream OCCT
-    /// failure.
-    #[test]
-    fn occt_extract_length_f64_bare_value_names_op_kind_and_field() {
-        reify_test_support::prime_tracing_callsite_cache();
-
-        let op = linear_pattern_spaced(Value::Real(1.0));
-        let (subscriber, capture) = reify_test_support::warn_capturing_subscriber();
-        let got = tracing::subscriber::with_default(subscriber, || {
-            extract_length_f64(&Value::Real(1.0), &op, "spacing")
-        });
-
-        capture.assert_count(1);
-        let msg = &capture.messages()[0];
-        assert!(msg.contains("LinearPattern"), "{msg}");
-        assert!(msg.contains("spacing"), "{msg}");
-        capture.assert_any_event_field_contains("op_kind", "LinearPattern");
-        capture.assert_any_event_field_contains("field", "spacing");
-
-        // Detector, not gate: the extraction still succeeds with the same
-        // payload `extract_f64` would have produced.
-        assert_eq!(got.expect("a bare Real still extracts"), 1.0);
-    }
-
-    /// **C4 accept/reject parity (step-9A).**
-    ///
-    /// For every `Value` shape, `extract_length_f64` and `extract_f64` agree on
-    /// the accept/reject DISPOSITION, and where both accept, on the `f64`
-    /// payload bit-for-bit.
-    ///
-    /// Error STRINGS are deliberately excluded from the parity claim: C4 itself
-    /// requires the length-field error to change from the bare
-    /// `"expected numeric value"` to one naming op kind and field. An error
-    /// message is not accept/reject behaviour — the same inputs are still
-    /// `Err`, only the string improves — so this asserts the upgrade instead.
-    #[test]
-    fn occt_length_tripwire_never_changes_accept_reject() {
-        let op = linear_pattern_spaced(Value::Real(2.0));
-        let cases = vec![
-            Value::Int(2),
-            Value::Real(2.0),
-            Value::length(2.0),
-            Value::Scalar {
-                si_value: 2.0,
-                dimension: reify_core::DimensionVector::MASS,
-            },
-            Value::String("x".into()),
-            Value::Undef,
-        ];
-        for v in cases {
-            let gated = extract_length_f64(&v, &op, "spacing");
-            let plain = extract_f64(&v);
-            assert_eq!(
-                gated.is_ok(),
-                plain.is_ok(),
-                "disposition diverged for {v:?}"
-            );
-            match (gated, plain) {
-                (Ok(a), Ok(b)) => assert_eq!(a.to_bits(), b.to_bits(), "payload diverged for {v:?}"),
-                (Err(GeometryError::OperationFailed(s)), Err(_)) => {
-                    assert!(s.contains("LinearPattern"), "{v:?}: {s}");
-                    assert!(s.contains("spacing"), "{v:?}: {s}");
-                    assert!(
-                        !s.contains("expected numeric value"),
-                        "{v:?}: still the bare legacy string: {s}"
-                    );
-                }
-                (g, p) => panic!("unexpected pairing for {v:?}: {g:?} vs {p:?}"),
             }
         }
     }

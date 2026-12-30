@@ -384,8 +384,8 @@ GUI, PRDs 3/5).
 | 10 | closure guard over all 64 builtins × arity 0..=14 | ι | green; every reached numeric position is rejected or allowlisted-with-justification |
 | 11 | guard anti-vacuity: shrink the allowlist by one entry | ι | the guard **fails** (seeded self-test) |
 | 12 | guard anti-vacuity: stub out one shipped gate | ι | the guard **fails** naming that position |
-| 13 | debug-build kernel receives a bare length for a gated field (test-only injection) | θ | assertion fires naming op kind **and** field name |
-| 14 | release-build same injection | θ | kernel diagnostic names op kind and field; behaviour otherwise unchanged |
+| 13 | a bare length for a gated op field, debug build | θ | it cannot be written: the field is typed `Length`/`Angle`, and the test names the op kind **and** field of any `Value` field (re-bound by kernel-interface θ₃ #8982, which typed the last field and retired the kernel tripwire) |
+| 14 | a bare length for a gated op field, release build | θ | it cannot be written either: the field types do not depend on the profile (re-bound by kernel-interface θ₃ #8982 to row 13's test) |
 | 15 | add a new `SweepKind` variant | κ | `cargo check` fails at the sweep family's exhaustive match (re-bound by selector-resolution-factoring S13-κ #9297, which deleted the registry-completeness test) |
 | 16 | GUI: type `20` into a dimensioned param cell | μ | rejected at input time with a message naming the expected dimension; `20mm` accepted |
 | 17 | GUI: type `3in` into a LENGTH cell | μ | accepted (`in` is in the DSL registry; the GUI table lacked it) |

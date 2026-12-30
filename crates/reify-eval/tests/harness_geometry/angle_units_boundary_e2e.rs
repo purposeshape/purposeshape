@@ -504,7 +504,7 @@ const PRODUCERS: [(&str, &str, AngleExtractor); 7] = [
         "circular_pattern/4",
         "    let g = circular_pattern(box(10mm, 10mm, 10mm), axis_z(point3(0mm, 0mm, 0mm)), 4, {ANGLE})",
         |op| match op {
-            GeometryOp::CircularPattern { angle, .. } => angle.as_f64(),
+            GeometryOp::CircularPattern { angle, .. } => Some(angle.radians()),
             _ => None,
         },
     ),
