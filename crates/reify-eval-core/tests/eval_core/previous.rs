@@ -1189,15 +1189,19 @@ fn the_pointer_kept_for_previous_keeps_no_result_alive() {
     core.drain();
 }
 
-/// How far a `Reshape`'s side may move from the side it kept before it
-/// makes a new box.
+/// How far the side a `Reshape` reads may be from the side last time's box
+/// was made at for that box to be returned again.
 const RESHAPE_TOLERANCE: u64 = 1;
 
 /// A toy shape that starts from what was there last time: reads the i64 at
-/// "side", asks `previous`, and keeps its side. Given last time's box and,
-/// kept beside it, a side within `RESHAPE_TOLERANCE` of this one, it
-/// returns that box again, the same result (contract 5.6); otherwise it
-/// makes a box of this side on the toy kernel in a section. It is not
+/// "side", asks `previous`, then asks for its section on the toy kernel,
+/// given a box or not, so what it asks never depends on what it was given
+/// (contract O2). In the section, last time's box is given back, the same
+/// result (contract 5.6), where it was made at a side within
+/// `RESHAPE_TOLERANCE` of this one; otherwise a box of this side is made.
+/// It keeps a side only when it makes a box, so the side beside a box
+/// returned again stays the one it was made at (contract 5.7), and a chain
+/// of small edits carries it no further than the tolerance. It is not
 /// hashed by value, and claims its result deterministic only where
 /// `previous` gave nothing. Absent or a failure at "side" is its answer.
 struct Reshape;
@@ -1214,28 +1218,34 @@ impl Kind for Reshape {
             Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let given = cx.previous::<BoxShape, i64>();
-        cx.keep(side, warm::KEPT_I64_BYTES);
         let warm = given.is_some();
-        if let Some(Previous {
-            outcome: Outcome::Value(last),
-            state: Some(kept),
-        }) = given
-            && side.abs_diff(*kept) <= RESHAPE_TOLERANCE
-        {
-            return Produced::NotDeterministic(Outcome::Value(last));
+        let close = match given {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                state: Some(made_at),
+            }) if side.abs_diff(*made_at) <= RESHAPE_TOLERANCE => Some(last),
+            _ => None,
+        };
+        if close.is_none() {
+            cx.keep(side, warm::KEPT_I64_BYTES);
         }
-        let (handle, built_on) = cx
-            .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
+        let shape = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| match close {
+                Some(last) => Outcome::Value(last),
+                None => {
+                    let (handle, built_on) = kernel.make_box(side, section);
+                    Outcome::of(BoxShape {
+                        handle,
+                        volume: side * side * side,
+                        built_on,
+                    })
+                }
+            })
             .await;
-        let made = Outcome::of(BoxShape {
-            handle,
-            volume: side * side * side,
-            built_on,
-        });
         if warm {
-            Produced::NotDeterministic(made)
+            Produced::NotDeterministic(shape)
         } else {
-            Produced::Deterministic(made)
+            Produced::Deterministic(shape)
         }
     }
 
@@ -1268,7 +1278,8 @@ fn reshaped(side: i64) -> Vec<(InputKey, Input)> {
 /// returned again keeps its content, so its readers' lookups find what
 /// they found before. S2 inherits from S1 where S1's request is left live
 /// (contract 4.4), and starts empty, finding its readers in the store,
-/// where it was ended first.
+/// where it was ended first. f asks for its section on S2 too (contract
+/// O2), so where S2 inherits it, 4.4 drops its body there once.
 #[test]
 fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
     for s1_live in [true, false] {
@@ -1297,10 +1308,17 @@ fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
             Got::Int(8),
             "r's answer is unchanged (S1's request live: {s1_live})"
         );
+        let dropped = work.set_aside_of(Reshape::ID);
         assert_eq!(
-            work.runs_of(Reshape::ID),
-            1,
-            "f's body runs once (S1's request live: {s1_live})"
+            (work.runs_of(Reshape::ID) - dropped, dropped),
+            (1, u64::from(s1_live)),
+            "f's body runs to its end once; where S2 inherits it, it is first dropped at its \
+             section, until r waits on it (S1's request live: {s1_live})"
+        );
+        assert_eq!(
+            work.sections, 1,
+            "f asks for its section given its last box, as it does cold (S1's request live: \
+             {s1_live})"
         );
         assert_eq!(
             work.runs_of(toy::Measure::ID) + work.runs_of(toy::Cell::ID),
@@ -1318,6 +1336,25 @@ fn returning_the_previous_result_keeps_its_content_and_spares_its_readers() {
             core.end(first);
         }
     }
+}
+
+/// Contract 5.6 (ruled on Q-C12): along a chain of edits each within the
+/// tolerance, a box returned again stays within it of the box a cold run
+/// makes, since its distance is taken from the side it was made at. Sides
+/// 2, 3, 4: the box of side 2 answers at 3, and a new one at 4.
+#[test]
+fn a_box_returned_again_stays_within_tolerance_of_a_cold_one_along_a_chain_of_edits() {
+    let watch = Watch::default();
+    let mut core = toy::ungated(builder(), &watch);
+    let m = toy::member("m");
+    let mut snapshot = core.snapshot(reshaped(2));
+    let mut told = Vec::new();
+    for side in [2_i64, 3, 4] {
+        snapshot = toy::edited(&snapshot, [toy::named("side", side)]);
+        told.push(toy::got(ran(&mut core, &snapshot, &m)));
+    }
+    assert_eq!(told, [8, 8, 64].map(Got::Int));
+    assert_eq!(watch.sides_in_order(), [2, 4]);
 }
 
 /// How far the target of an `Again` may move from the target it kept
