@@ -273,12 +273,13 @@ mod tests {
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
     use super::{
         ELASTIC_STATIC_HONORED_SET, ElasticOptions, ShellExtractOptions, ShellRouteParams,
-        declared_cg_solver_options,
+        declared_cg_solver_options, declared_linear_solver,
     };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
     use crate::compute_targets::shell_solve::ShellForce;
     use reify_solver_elastic::CgSolverOptions;
+    use reify_solver_elastic::linear_solve::LinearSolverChoice;
 
     const INPUT: &str = "ElasticOptions";
 
@@ -392,6 +393,7 @@ mod tests {
             "max_dofs",
             "max_iter",
             "cg_tolerance",
+            "linear_solver",
         ] {
             assert_eq!(
                 ElasticOptions::decode(&without_field(defaults(), key)).map(|_| ()),
@@ -479,6 +481,55 @@ mod tests {
         assert_wrong_shape_at(
             ShellRouteParams::decode(&defaults_with("shell_force", Value::Real(1.0))),
             "shell_force",
+        );
+    }
+
+    // ── (d2) linear_solver is a closed set, Auto unless spelled ─────────────
+
+    #[test]
+    fn every_linear_solver_spelling_decodes_to_its_choice() {
+        let decode = |options: &Value| {
+            ElasticOptions::decode(options).map(|decoded| decoded.linear_solver)
+        };
+        assert_eq!(decode(&defaults()), Ok(LinearSolverChoice::Auto));
+        for (name, choice) in [
+            ("Auto", LinearSolverChoice::Auto),
+            ("Direct", LinearSolverChoice::Direct),
+            ("Iterative", LinearSolverChoice::Iterative),
+        ] {
+            let spelled = defaults_with("linear_solver", Value::enum_unit("LinearSolver", name));
+            assert_eq!(decode(&spelled), Ok(choice), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_linear_solver_is_an_unknown_variant_naming_the_three_spellings() {
+        let err = ElasticOptions::decode(&defaults_with(
+            "linear_solver",
+            Value::enum_unit("LinearSolver", "Cg"),
+        ))
+        .expect_err("Cg is not a LinearSolver");
+        assert_eq!(
+            err,
+            at(
+                "linear_solver",
+                DecodeFailure::UnknownVariant {
+                    got: "Cg".into(),
+                    supported: &["Auto", "Direct", "Iterative"],
+                }
+            )
+        );
+        assert_wrong_shape_at(
+            ElasticOptions::decode(&defaults_with("linear_solver", Value::Real(1.0))),
+            "linear_solver",
+        );
+    }
+
+    #[test]
+    fn the_declared_linear_solver_is_that_of_the_ctor_built_default_instance() {
+        assert_eq!(
+            Ok(declared_linear_solver()),
+            ElasticOptions::decode(&defaults()).map(|decoded| decoded.linear_solver)
         );
     }
 

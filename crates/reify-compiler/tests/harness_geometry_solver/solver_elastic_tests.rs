@@ -162,6 +162,36 @@ fn shell_force_enum_has_off_auto_on_variants_in_canonical_order() {
     );
 }
 
+// ─── LinearSolver enum ───────────────────────────────────────────────────────
+
+/// `LinearSolver` picks the engine that solves the assembled system:
+/// the policy's choice, a sparse factorisation, or preconditioned CG. The
+/// order `[Auto, Direct, Iterative]` puts the default first and is pinned for
+/// the same reason as `ShellForce`'s. PRD reference:
+/// docs/prds/v0_6/elastic-static-solver-performance.md (C6).
+#[test]
+fn linear_solver_enum_has_auto_direct_iterative_variants_in_canonical_order() {
+    let module = load_stdlib_module();
+
+    let enum_def = module
+        .enum_defs
+        .iter()
+        .find(|e| e.name == "LinearSolver")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected `enum LinearSolver` in std/solver/elastic, got enum_defs: {:?}",
+                module.enum_defs.iter().map(|e| &e.name).collect::<Vec<_>>()
+            )
+        });
+
+    assert_eq!(
+        enum_def.variants,
+        vec!["Auto".into(), "Direct".into(), "Iterative".into()],
+        "LinearSolver variants should be [Auto, Direct, Iterative] in canonical order, got: {:?}",
+        enum_def.variants
+    );
+}
+
 // ─── step-1 (a-posteriori): BudgetReason enum ────────────────────────────────
 
 /// `BudgetReason` is the C-style (unit-variant) enum naming the reasons an
@@ -332,7 +362,7 @@ fn qoi_descriptor_enum_is_an_empty_stub() {
 // ─── step-5: ElasticOptions param shape ──────────────────────────────────────
 
 /// `ElasticOptions` is the FEA solver-input knob structure. It must declare
-/// exactly twelve params with the canonical names and types:
+/// exactly eighteen params with the canonical names and types:
 ///
 ///   - `element_order          : ElementOrder`   (selects P1 / P2 elements)
 ///   - `mesh_size              : Option<Length>`  (none = solver derives from tolerance)
@@ -350,8 +380,15 @@ fn qoi_descriptor_enum_is_an_empty_stub() {
 ///     default false; PRD hex-wedge-meshing.md task #9)
 ///   - `require_hex_wedge      : Bool`            (upgrade tet fall-back to hard error;
 ///     default false; PRD hex-wedge-meshing.md task #9)
-///   - `deterministic          : Bool`            (force single-threaded + fixed-order
-///     reductions for bit-stable cross-machine results; default false; PRD task #18)
+///   - `deterministic          : Bool`            (the same answer whatever path led to it;
+///     default false; PRD task #18)
+///   - `target_accuracy        : Real`            (relative energy-norm target)
+///   - `max_refinement_iterations : Int`          (refinement-loop cap)
+///   - `max_dofs               : Int`             (DOF budget cap)
+///   - `target_quantity_of_interest : Option<QoIDescriptor>`  (DWR hook; none default)
+///   - `adaptive               : Bool`            (a-posteriori refinement opt-in)
+///   - `linear_solver          : LinearSolver`    (which engine solves the assembled
+///     system; default Auto)
 ///
 /// `mesh_size`, `threads`, and `shell_voxel_size` are encoded as `Option<T> = none`
 /// rather than PRD-style sentinels (e.g., `auto`, `num_cpus::get()`) because the
@@ -366,8 +403,8 @@ fn elastic_options_struct_has_correct_param_shape() {
 
     assert_eq!(
         params.len(),
-        17,
-        "ElasticOptions should have exactly 17 param cells, got: {:?}",
+        18,
+        "ElasticOptions should have exactly 18 param cells, got: {:?}",
         names
     );
 
@@ -408,6 +445,7 @@ fn elastic_options_struct_has_correct_param_shape() {
         ),
         // task 2997: a-posteriori adaptive-refinement opt-in gate (default false).
         ("adaptive", Type::Bool),
+        ("linear_solver", Type::Enum("LinearSolver".to_string())),
     ];
 
     for (member, expected_ty) in expected {
@@ -680,6 +718,22 @@ fn elastic_options_shell_param_defaults_match_spec() {
             "shell_force default should be Literal(Value::Enum {{ ShellForce, Auto }}), got: {:?}",
             other
         ),
+    }
+}
+
+/// `linear_solver` defaults to `LinearSolver.Auto`: the engine's tier policy
+/// picks the solver unless the design names one.
+#[test]
+fn elastic_options_linear_solver_defaults_to_auto() {
+    let default = get_let_expr_in_template(find_structure("ElasticOptions"), "linear_solver");
+    match &default.kind {
+        CompiledExprKind::Literal(Value::Enum {
+            type_name, variant, ..
+        }) => assert_eq!(
+            (type_name.as_str(), variant.as_str()),
+            ("LinearSolver", "Auto")
+        ),
+        other => panic!("linear_solver default should be LinearSolver.Auto, got: {other:?}"),
     }
 }
 
