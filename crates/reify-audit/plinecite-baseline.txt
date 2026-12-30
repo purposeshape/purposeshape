@@ -343,7 +343,6 @@ crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: 
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: expr.rs:973
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: expr.rs:997
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs :: expr.rs:~724
-crates/reify-compiler/tests/harness_langcore_specialization_scope/specialization_scope_lowering_tests.rs :: decl.rs:343
 crates/reify-compiler/tests/harness_langcore_specialization_scope/specialization_scope_validation_tests.rs :: sub_decl_specialization_tests.rs:14
 crates/reify-compiler/tests/harness_mechanics/buckling_stdlib_compile.rs :: fea_multi_case.ri:243
 crates/reify-compiler/tests/harness_mechanics/buckling_stdlib_compile.rs :: modal_options_validation_tests.rs:1692
@@ -1456,18 +1455,6 @@ tests/infra/test_sandbox_cache_writability_seam.sh :: roles.py:643
 tests/infra/test_sandbox_cache_writability_seam.sh :: scripts/assert-crate-dag.sh:31
 tests/infra/test_sandbox_cache_writability_seam.sh :: shared/task_metadata.py:70
 tests/infra/test_sandbox_cache_writability_seam.sh :: workflow.py:10358
-tests/infra/test_seed_warm_lane.sh :: git-rerere-guard.sh:175
-tests/infra/test_seed_warm_lane.sh :: git-rerere-guard.sh:182
-tests/infra/test_seed_warm_lane.sh :: git-rerere-guard.sh:197
-tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:1133
-tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:597
-tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:663
-tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:949
-tests/infra/test_seed_warm_lane.sh :: scripts/warm-lane-gc.sh:559
-tests/infra/test_seed_warm_lane.sh :: scripts/warm-lane-gc.sh:648
-tests/infra/test_seed_warm_lane.sh :: seed-warm-lane.sh:663
-tests/infra/test_seed_warm_lane.sh :: test_warm_lane_pool.sh:398
-tests/infra/test_seed_warm_lane.sh :: tests/infra/test_flock_detached_fork_guard.sh:762
 tests/infra/test_slot_holder_handshake_lib.sh :: tests/infra/test_verify_pipeline_guard.sh:81
 tests/infra/test_slot_timeout_marker.sh :: tests/infra/test_run_all_clock_marker_sanitize.sh:38
 tests/infra/test_slot_timeout_marker.sh :: tests/infra/test_test_run_semaphore.sh:61

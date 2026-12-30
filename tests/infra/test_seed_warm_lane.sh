@@ -263,7 +263,7 @@ test_register_finalizer _assert_no_bare_tmp_run_helper_lanes
 # invocation unlinking its own dir the instant its direct child exits (the
 # pre-#5633 behaviour): scripts/seed-warm-lane.sh's trash rm is a DETACHED
 # GRANDCHILD (`{ rm -rf "$RESEED_TRASH" ...; } 9<&- &`,
-# scripts/seed-warm-lane.sh:1133, and the orphan sweep at :792) that is
+# and its twin in the orphaned-trash sweep) that is
 # forked before seed exits but resolves `rm` through PATH at an arbitrary
 # LATER instant. An eager per-invocation unlink races that lookup; deferring
 # every stub dir's reclaim to this file's existing EXIT trap closes the race
@@ -534,7 +534,7 @@ REAL_SLEEP_RM_STUB_EOF
     # Deliberately NOT `rm -rf "$real_stub_dir"` here (task #5633; a pre-#5633
     # eager unlink lived on this line). WHY: scripts/seed-warm-lane.sh's trash
     # rm is a DETACHED GRANDCHILD (`{ rm -rf "$RESEED_TRASH" ...; } 9<&- &`,
-    # scripts/seed-warm-lane.sh:1133, and the orphan sweep at :792) that is
+    # and its twin in the orphaned-trash sweep) that is
     # forked before seed exits but does its PATH lookup at an arbitrary LATER
     # instant. Unlinking real_stub_dir the moment the DIRECT child (`bash
     # "$SCRIPT"` above) exits races that lookup — when the unlink won, the
@@ -3976,7 +3976,7 @@ assert "S3a: STDERR carries a [warn] line about the unresolved delta-touch base"
 
 # S3b: REGRESSION PIN — the warn is purely ADDITIVE. Exit code, stdout and the
 # bulk stamp itself are all unchanged (the D5 contract Block D's D1 and
-# test_warm_lane_pool.sh:398 both depend on).
+# the B6 in-flight-independence arm of test_warm_lane_pool.sh both depend on).
 assert "S3b: no-base seed still exits 0 (warn is additive, not a new failure)" \
     test "$RC" -eq 0
 assert "S3b: STDOUT is still exactly <lane>/target" \
@@ -3991,7 +3991,7 @@ assert "S3b: tracked source still carries the 2020-01-01 bulk stamp ($EPOCH_2020
 # just above the REAL_STUB_DIR assignment in that function) must outlive the
 # invocation, not just the DIRECT `bash "$SCRIPT"` child. scripts/seed-warm-lane.sh's
 # trash rm is a DETACHED GRANDCHILD — `{ rm -rf "$RESEED_TRASH" ...; } 9<&- &`
-# (scripts/seed-warm-lane.sh:1133, and the orphan sweep at :792) — forked
+# (and its twin in the orphaned-trash sweep) — forked
 # before seed exits but resolving `rm` through PATH at an arbitrary LATER
 # instant. If run_helper_real unlinks its stub dir the moment the direct
 # child exits, that grandchild's PATH lookup can miss the no-op
@@ -4012,7 +4012,7 @@ assert "S3b: tracked source still carries the 2020-01-01 bulk stamp ($EPOCH_2020
 echo ""
 echo "--- Block T: run_helper_real stub-dir lifetime guard (task #5633) ---"
 
-# Fixture: direct copy of I14's recipe (L1199-1221) — a base with a real
+# Fixture: direct copy of I14's recipe — a base with a real
 # artifact + its build-config stamp, and a lane with a NON-EMPTY target so seed
 # takes the rename-to-trash path and REIFY_TEST_PIN_RESEED_TRASH has
 # something to pin.
@@ -4117,7 +4117,7 @@ assert "T3: _calls_file_has_trash_rm discriminates -- times out on a calls file 
 # WITHIN its own already-running bash process (a plain `{ ... } 9<&- &`),
 # which can inherit a warm command-hash-table entry for `rm` from an earlier
 # real invocation in that SAME process (e.g. the foreground build-dir
-# invalidation rm, scripts/seed-warm-lane.sh:949) -- whereas this control's
+# rm in _invalidate_nonrelocatable_build_dirs) -- whereas this control's
 # grandchild is a fresh `bash -c`, which always does a cold PATH search.
 # Both are genuine PATH-resolution hazards this control's shape can trigger;
 # the warm-hash variant is instead exercised incidentally by the real seed
@@ -4147,7 +4147,7 @@ T4_RM_STUB_EOF
     pid_file="$_LANE_ROOT/.t4-${mode}-child-pid"
     done_marker="$_LANE_ROOT/.t4-${mode}-done-marker"
 
-    # Detached grandchild, same shape as scripts/seed-warm-lane.sh:1133:
+    # Detached grandchild, same shape as seed's `rm -rf "$RESEED_TRASH"` job:
     # forked NOW, inside this synchronous subshell (before the subshell
     # itself returns), but blocks on the GO marker so its PATH lookup
     # provably happens AFTER this function's teardown decision below.
@@ -4633,8 +4633,8 @@ assert "U4d: the resolved base really delta-touched the changed source off the 2
 # just a hardcoded FD 9 or FD 8 -- is closed generically via
 # `_close_inherited_fds` (task #6219 amendment; see its doc-comment in
 # scripts/seed-warm-lane.sh, next to the log helpers). A caller that captures
-# the script's stdout through a PIPE rather than a file — scripts/warm-lane-gc.sh:648-649's
-# `2>&1 | while IFS= read -r line; do warn "  [seed] $line"; done` is the live
+# the script's stdout through a PIPE rather than a file — _reseed_lane in
+# scripts/warm-lane-gc.sh, whose `2>&1 | while IFS= read -r line; do warn "  [seed] $line"; done` is the live
 # example — therefore blocks until that detached rm ALSO exits, defeating the
 # whole point of detaching a possibly-large-tree rm from the acquire path.
 #
@@ -4652,11 +4652,11 @@ assert "U4d: the resolved base really delta-touched the changed source off the 2
 # guard: tests/infra/README.md "Self-referential fd-probe guard".
 #
 # The whole invocation deliberately mirrors the real blocking caller,
-# scripts/warm-lane-gc.sh:648-649 — `bash "$SCRIPT" ... 2>&1 | consumer` — so
+# _reseed_lane in scripts/warm-lane-gc.sh — `bash "$SCRIPT" ... 2>&1 | consumer` — so
 # BOTH fd 1 and fd 2 are the SAME pipe in one run, covering both descriptors.
 # Neither run_helper nor run_helper_real fits: both capture stdout via a real
-# FILE precisely to dodge this hang (see the NOTE at run_helper_real,
-# :456-467), so this block invokes the script directly through its own
+# FILE precisely to dodge this hang (see the NOTE in
+# run_helper_real), so this block invokes the script directly through its own
 # bespoke pipe-connected stub dir instead.
 #
 # TIMING: pre-fix, the detached child still inherits the pipe, so THIS
@@ -4686,10 +4686,10 @@ assert "U4d: the resolved base really delta-touched the changed source off the 2
 #         rm — the FD-8 analogue of V4's role for the pipe.
 #
 # V9-V13 EXTEND this block with a SECOND caller descriptor: warm-lane-gc.sh's
-# own EXCLUSIVE lane-lock FD (8, ${lane}.lock — scripts/warm-lane-gc.sh:559-
-# 565 the FD-8 acquire, :645-649 the seed subshell + pipe, :716 the later
-# release). See scripts/seed-warm-lane.sh's `_close_inherited_fds`
-# doc-comment (next to the log helpers) and its LANE-LOCK RELEASE CONTRACT
+# own EXCLUSIVE lane-lock FD (8, ${lane}.lock — in scripts/warm-lane-gc.sh,
+# _with_entry_gate's lane_lock_acquire and later lane_lock_release, with
+# _reseed_lane's seed subshell + pipe run between them). See
+# scripts/seed-warm-lane.sh's `_close_inherited_fds` doc-comment (next to the log helpers) and its LANE-LOCK RELEASE CONTRACT
 # block for the full flock-is-attached-to-the-OPEN-FILE-DESCRIPTION argument
 # for why a detached child inheriting a dup of FD 8 keeps gc's exclusive
 # lane lock held for its entire orphaned rm -rf, even after gc's own
@@ -4726,11 +4726,11 @@ assert "U4d: the resolved base really delta-touched the changed source off the 2
 echo ""
 echo "--- Block V: detached trash-rm holds no caller FD (task #6219) ---"
 
-# Fixture: direct copy of the I14/Block T recipe (:3627-3643) — a base with a
+# Fixture: direct copy of the I14/Block T recipe — a base with a
 # real artifact + its build-config stamp (RUSTFLAGS="" to match it), and a
 # lane with a NON-EMPTY target so seed takes the rename-to-trash path. No
 # .fingerprint/ dir anywhere in the base, so inv.13's delta-touch-base guard
-# takes its vacuous skip (scripts/seed-warm-lane.sh:597-606) and neither
+# (_assert_delta_touch_base_substantiated) takes its vacuous skip and neither
 # --base-commit nor REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT is needed — same
 # discipline as Block T's own fixture. One lane fixture serves both
 # invocations below (the async default and the SYNC control arm): after the
@@ -4746,12 +4746,12 @@ V_LANE="$(make_isolated_lane V-lane)"
 mkdir -p "$V_LANE/target"
 echo "stale" > "$V_LANE/target/stale.a"
 
-# Bespoke PATH stub dir (mirrors Block T's t4-*-stub pattern, :3739-3771):
+# Bespoke PATH stub dir (mirrors Block T's t4-*-stub pattern in _t4_control):
 # minted under $_LANE_ROOT so the suite's single EXIT trap reclaims it, with
 # no new _TMPDIRS registration.
 V_STUB="$(mktemp -d "$_LANE_ROOT/V-stub-XXXXXX")"
 
-# cp: the reflink-OK body from run_helper_real (:396-410), trimmed to just
+# cp: the reflink-OK body from run_helper_real's cp stub, trimmed to just
 # the physical copy -- this block does not need the FD9-squatter arm.
 cat > "$V_STUB/cp" << 'V_CP_STUB_EOF'
 #!/usr/bin/env bash
@@ -4775,7 +4775,7 @@ chmod +x "$V_STUB/cp"
 # vacuous-skip fixture never consults REIFY_TEST_GIT_DIFF_FILES/HEAD.
 cp "$STUB_DIR/git" "$V_STUB/git"
 
-# rm: the fd-probing shim. Built on the existing PIN-stub shape (:420-431) --
+# rm: the fd-probing shim. Built on run_helper_real's PIN rm-stub shape --
 # same */.reseed-trash/* glob, same exec /bin/rm passthrough for every other
 # rm call (build-dir invalidation etc.) -- with the no-op arm extended to
 # record its own fd 1/fd 2 targets before exiting. See the block header above
@@ -4834,7 +4834,7 @@ V_TRASH_GLOB="*/.reseed-trash/$(basename "$V_LANE").*"
 # predicate: true once <fdlog> carries a line whose path (tab-separated
 # field 1) matches <glob>, other than a line whose path is EXACTLY
 # [exclude-exact-path] if given. Mirrors _calls_file_has_trash_rm's
-# line-match shape (:560-569). The optional exclusion exists only for the
+# line-match shape. The optional exclusion exists only for the
 # V9-V13 arm below (task #6219 FD-8 arm): one seed invocation there fires
 # BOTH detach sites into a SHARED fdlog, and the reseed-trash rename entry's
 # PID suffix is unknown ahead of time and not safely distinguishable from
@@ -5081,7 +5081,7 @@ assert "V4 (non-vacuity, pipe really wired): under REIFY_WARM_LANE_RESEED_TRASH_
 assert "V16 (non-vacuity, caller stdin really wired): under REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 the (now-foreground) reseed-trash rm's fd 0 IS the caller's stdin file, proving this harness genuinely wires a non-/dev/null stdin" \
     _v_fd_target_is "$V_FDLOG_SYNC" "$V_TRASH_GLOB_SYNC" 0 "$V_STDIN_REAL"
 
-# ── V5-V7: the orphan-sweep arm (:1083) ─────────────────────────────────────
+# ── V5-V7: the orphan-sweep arm ─────────────────────────────────────────────
 # Reuses Q4e's orphan-trash plant recipe — a FRESH lane with a
 # non-empty target/ (a precondition: the orphan sweep lives inside the same
 # `if [ -d "$LANE_TARGET" ] && [ -n "$(ls -A ...)" ]` block as the
@@ -5209,9 +5209,9 @@ _v8_assert_no_offenders() {
 # test_flock_detached_fork_guard.sh / test_no_new_wallclock_upper_bounds.sh /
 # test_reify_audit_ptodo.sh): the offending shape is assembled from shell
 # variables into a mktemp'd file, NEVER written as a literal line in this
-# file — tests/infra/test_flock_detached_fork_guard.sh:762-763 asserts this
-# very file scans clean under its own detached-fork/FD-9 scanner, and a
-# literal offending line here would put that at risk.
+# file — the repo-wide scan in test_flock_detached_fork_guard.sh (its
+# Cycle 8) asserts this very file scans clean under its own
+# detached-fork/FD-9 scanner, and a literal offending line here would put that at risk.
 V8_FIXTURE_DIR="$(mktemp -d "$_LANE_ROOT/V8-fixture-XXXXXX")"
 V8_OFFENDER="$V8_FIXTURE_DIR/offender.sh"
 V8_CLEAN="$V8_FIXTURE_DIR/redirected-twin.sh"
@@ -5546,7 +5546,7 @@ assert "V18-sensitivity: the pre-amendment spelling still closed fd 7, so the tw
 # ─────────────────────────────────────────────────────────────────────────────
 # Block R: lane isolation guards (task 5590) — every lane created in this file
 # must be nested under a private per-run parent, never bare /tmp, because
-# scripts/seed-warm-lane.sh:663 computes RESEED_TRASH_DIR as
+# scripts/seed-warm-lane.sh computes RESEED_TRASH_DIR as
 # dirname(LANE_DIR)/.reseed-trash: a bare-/tmp lane makes that the
 # machine-shared /tmp/.reseed-trash, shared across every concurrent agent/test
 # run on the host. R0 pins the contract of the `make_isolated_lane <prefix>`
@@ -5721,7 +5721,7 @@ mkdir -p "$R2_LANE/target"
 echo "stale artifact" > "$R2_LANE/target/stale.a"
 
 # Redirect the detector at this lane's own sibling trash dir — exactly what
-# seed-warm-lane.sh:663 will independently compute as dirname(LANE_DIR)/.reseed-trash.
+# seed's RESEED_TRASH_DIR assignment will independently compute as dirname(LANE_DIR)/.reseed-trash.
 # Save the pre-redirect value rather than re-typing the literal default at
 # restore time below (task 5590 amend): if the canonical default near the top
 # of the file is ever changed, restoring a hardcoded literal here would
@@ -5880,12 +5880,12 @@ mv "$R9_KEEP" "$R9_HITS_FILE"
 # `rev-parse HEAD`. So `--is-inside-work-tree` in CALLS_FILE is a precise "the
 # guard ran" probe that no existing seed call can forge. Deliberately NOT
 # `git config`: under this suite's stub `git` the guard bails at
-# git-rerere-guard.sh:197 (`cd: abc1234`) and never reaches a config call.
+# git-rerere-guard.sh's COMMON_DIR resolution (`cd: abc1234`) and never reaches a config call.
 #
 # BUT THE PROBE IS DISPATCH-INDEPENDENT — do NOT re-derive it as an `arm` probe.
 # That misreading is what left W1-W8 coarser than they read, and it is worth
-# spelling out: `--is-inside-work-tree` is emitted at git-rerere-guard.sh:182,
-# BEFORE the subcommand dispatch at :951-953, so it fires identically for `arm`
+# spelling out: `--is-inside-work-tree` is emitted by git-rerere-guard.sh's
+# work-tree check, BEFORE its subcommand dispatch, so it fires identically for `arm`
 # and for `check`, and identically whatever target was passed. On its own it
 # proves only "some guard-shaped call happened somewhere". Two asserts close the
 # two halves it cannot reach:
@@ -5923,7 +5923,7 @@ assert "W1: --fresh-checkout invokes git-rerere-guard.sh (--is-inside-work-tree 
 # `"$LANE_DIR"` argument leaves every one of W1-W8 green.
 #
 # MEASURED shape: the guard resolves TARGET from its first positional
-# (git-rerere-guard.sh:175) and its first call is `git -C "$TARGET" rev-parse
+# (its `TARGET=` default) and its first call is `git -C "$TARGET" rev-parse
 # --is-inside-work-tree`, so the recorded line is literally
 #     git -C <LANE_DIR> rev-parse --is-inside-work-tree
 # Match the FIELD after `-C`, not a substring of the line: a substring grep for
@@ -6038,7 +6038,7 @@ unset REIFY_WARM_LANE_RERERE_ARM
 #
 # The half of the coverage gap CALLS_FILE structurally CANNOT reach: the guard's
 # only observable git calls (`--is-inside-work-tree`, `--git-common-dir`) both
-# precede its subcommand dispatch (:951-953), so no CALLS_FILE assert can tell
+# precede its subcommand dispatch, so no CALLS_FILE assert can tell
 # `arm` from `check`. That distinction is the whole point of the block — a
 # `check` would REPORT the drift while leaving all ~253 lanes ARMED.
 #
@@ -6074,7 +6074,7 @@ cat > "$W10_DIR/git-rerere-guard.sh" <<'W10_SHIM'
 echo "$*" >> "$(dirname "${BASH_SOURCE[0]}")/guard-argv"
 exit 0
 W10_SHIM
-# EXECUTABLE matters: :1666 gates on `-x`, so a non-executable shim silently
+# EXECUTABLE matters: seed's rerere arm gates on `-x`, so a non-executable shim silently
 # takes the warn branch and every assert below would pass vacuously against a
 # never-created file. Asserted, not merely chmod-ed.
 chmod +x "$W10_DIR/git-rerere-guard.sh"
