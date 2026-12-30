@@ -332,9 +332,9 @@ enum BindingState {
 ///
 /// The definition is anchored to the start of a line (after indentation), so a mention of
 /// the name in a doc comment, a citation or a call site does not satisfy the binding. The
-/// attributes are the contiguous run of attribute and comment lines directly above it —
-/// the shape every cited site uses, `#[cfg(debug_assertions)] / #[test] /
-/// #[should_panic(expected = "Box")]` included.
+/// attributes are the contiguous run of attribute and comment lines directly above it, in
+/// any order: a `#[cfg(..)]` or `#[should_panic(..)]` line beside `#[test]` does not hide
+/// it.
 fn binding_state(source: &str, test_fn: &str) -> BindingState {
     let opener = format!("fn {test_fn}(");
     let lines: Vec<&str> = source.lines().collect();
