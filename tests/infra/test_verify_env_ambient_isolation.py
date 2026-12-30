@@ -11,11 +11,12 @@ by design. Deploy 65b8412206 flipped both knobs to "1" and broke two infra
 self-suites in one night — each caught only at L2 after a multi-hour debugger
 loop, because both suites were GREEN standalone (a bare invocation never sets
 the ambient) and only RED in-pipeline. Task 4961 guarded test_run_all.sh; task
-4965 fixed the resulting shell-quoting bug in test_occt_flock_gate.sh. This
-file is the general drift-guard: it extracts the FULL verify_env export set
-directly from dark-factory-orchestrator.yaml — the single source the
-orchestrator itself injects from, so there is no second manifest to drift out
-of sync — and re-runs a knob-sensitive suite once under that exact ambient.
+4965 fixed the resulting shell-quoting bug in test_occt_flock_gate.sh, whose
+affected assertions now live in test_verify_timeout_knobs.sh. This file is the
+general drift-guard: it extracts the FULL verify_env export set directly from
+dark-factory-orchestrator.yaml — the single source the orchestrator itself
+injects from, so there is no second manifest to drift out of sync — and re-runs
+a knob-sensitive suite once under that exact ambient.
 
 PORTED FROM BASH (task 7430). This was a 436-line test_*.sh; it is now the
 first port under docs/notes/infra-test-bash-to-python-migration-policy.md,
@@ -63,19 +64,20 @@ from orchestrator_verify_env import (  # noqa: E402
     verify_env_exports,
 )
 
-NESTED_SUITE = SCRIPT_DIR / "test_occt_flock_gate.sh"
+# The suite whose captured plans the verify_env ambient can move
+# (REIFY_GATE_EXCLUDE_HEAVY, REIFY_RELEASE_DELTA_SKIP).
+NESTED_SUITE = SCRIPT_DIR / "test_verify_timeout_knobs.sh"
 NESTED_SUITE_NAME = NESTED_SUITE.name
 
-# Generous by design: the nested suite has measured 16-246s on this host, and
-# the whole of run_all.sh runs under a 30m outer envelope. 900s never
-# discriminates against a slow-but-alive run, yet still fires far enough inside
-# that envelope for the outcome to be attributed to this suite rather than
-# surfacing as "run_all was interrupted". A BROKEN-INFRA BACKSTOP, not a timing
-# assertion: every assertion below is on an exit CODE, never on a magnitude.
+# Generous by design: 900s never discriminates against a slow-but-alive run, yet
+# still fires far enough inside run_all.sh's own outer wall for the outcome to be
+# attributed to this suite rather than surfacing as "run_all was interrupted". A
+# BROKEN-INFRA BACKSTOP, not a timing assertion: every assertion below is on an
+# exit CODE, never on a magnitude.
 NESTED_BACKSTOP_SECS = 900
-# SIGTERM-to-SIGKILL grace, matching the house convention (`timeout
-# --kill-after=60` in verify.sh and test_occt_flock_gate.sh). Only ever reached
-# by a child that already failed to answer SIGTERM.
+# SIGTERM-to-SIGKILL grace, matching the walls the verify planner renders
+# (`timeout --kill-after=60`). Only ever reached by a child that already failed
+# to answer SIGTERM.
 NESTED_KILL_GRACE_SECS = 60
 
 # Appended to a wedged run's output when even the post-SIGKILL drain had to be
@@ -290,11 +292,12 @@ def quote_child_output(text):
 
     dark-factory's wedge classifier is anchored `^[ \\t]*@@REIFY_SLOT_TIMEOUT@@`,
     so indentation alone does NOT defeat it — only a non-whitespace prefix does.
-    test_occt_flock_gate.sh reaches a real REIFY_OCCT_LOCK_WAIT deadline and
-    emits a column-0 sentinel of exactly that shape; echoed raw, a wedge
-    sentinel from the CHILD would be attributed to THIS run. Same prefix, and
-    the same reason, as test_helpers.sh's _assert_emit_desc (task 6353), whose
-    prefix test_test_helpers.sh 6353-a/6353-b pin.
+    Any nested child may emit a column-0 sentinel of exactly that shape
+    (test_occt_flock_gate.sh does, by driving a real REIFY_OCCT_LOCK_WAIT
+    deadline); echoed raw, a wedge sentinel from the CHILD would be attributed
+    to THIS run. Same prefix, and the same reason, as test_helpers.sh's
+    _assert_emit_desc (task 6353), whose prefix test_test_helpers.sh
+    6353-a/6353-b pin.
     """
     return "\n".join(f"  | {line}" for line in text.splitlines())
 
@@ -571,7 +574,7 @@ class TestVerdictMapping(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# End-to-end: the REAL test_occt_flock_gate.sh under the REAL production
+# End-to-end: the REAL test_verify_timeout_knobs.sh under the REAL production
 # ambient, exactly once.
 #
 # Mirrors test_run_all_ambient_isolation.sh (task 4961)'s run-the-real-suite-
@@ -580,8 +583,8 @@ class TestVerdictMapping(unittest.TestCase):
 # Non-vacuity: post-4965 the nested suite exits 0 under BOTH the default env
 # and this ambient, so its exit code alone cannot prove the ambient applied.
 # run_under_ambient's preflight refuses to start the child at all unless the
-# hostile knob is present, so "occt exits 0 under a PROVABLY hostile ambient"
-# is the real, non-vacuous claim.
+# hostile knob is present, so "the nested suite exits 0 under a PROVABLY hostile
+# ambient" is the real, non-vacuous claim.
 # ---------------------------------------------------------------------------
 
 class TestNestedSuiteUnderRealAmbient(unittest.TestCase):
