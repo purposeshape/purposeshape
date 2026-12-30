@@ -690,6 +690,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate requests A and B together → A's budget is exhausted at the frontier → A's one error is reported; B goes on
 - **What went wrong in the draft reviewed:** Today's engine reports one error per frontier node (34) and a partial tree; the reviewed draft misquoted the count. The core question is what the new core reports.
 - **What the contract requires:** One request-level budget error; no per-path failures stored; a second request with a sufficient budget succeeds with the same body-run counts as a cold one minus store hits; a concurrent second live request's shared work is not stopped.
+- **Note for the leaf:** request B's demand is not given above. Leaf τ's test has it demand the sum of the T at d = 4 on the root's leftmost descent, which A needs too, and not root/sum: at d = 20 that is some 8 million paths, more than a gate test can hold. Request A is as written. The later request with an ample budget asks for the sum at the first level A did not finish, and runs one fold where a cold core runs one for each level.
 
 ### `solver_budget_exhaustion_is_stored_and_request_budget_exhaustion_is_not`
 
