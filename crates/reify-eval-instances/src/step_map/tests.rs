@@ -275,6 +275,7 @@ fn a_typed_step_maps_to_the_core_steps_its_kinds_declare() {
     assert_eq!(core_steps(&[PathStep::Summary]), Ok(vec![summary()]));
     assert_eq!(core_steps(&[PathStep::Arguments]), Ok(vec![arguments()]));
     assert_eq!(core_steps(&[PathStep::AsValue]), Ok(vec![as_value()]));
+    assert_eq!(typed(&as_value()), [PathStep::AsValue]);
     assert_ne!(as_value(), member(&name("as_value")));
 
     let vents = name("vents");
@@ -777,6 +778,7 @@ fn the_geometry_children_are_fixed_children_and_a_call_is_keyed_by_its_chain() {
     assert_eq!(core_steps(&[PathStep::Display]), Ok(vec![display()]));
     assert_eq!(core_steps(&[PathStep::ExportSet]), Ok(vec![export_set()]));
     assert_eq!(core_steps(&[PathStep::Call(c.clone())]), Ok(vec![call(&c)]));
+    assert_eq!(typed(&call(&c)), [PathStep::Call(c.clone())]);
     let fixed = [
         brep(),
         mesh(),

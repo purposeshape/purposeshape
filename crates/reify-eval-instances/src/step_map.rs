@@ -174,6 +174,12 @@ fn open_chain_of(step: &Step) -> Option<CallChain> {
     chain_in(OPEN, step)
 }
 
+/// The call chain `step` is the child answering the call of, `/call[chain]`;
+/// none for a step of another space.
+fn call_chain_of(step: &Step) -> Option<CallChain> {
+    chain_in(CALL, step)
+}
+
 /// The call chain of `step`, a step of `space` keyed by its chain; none
 /// for a step of another space.
 fn chain_in(space: Space, step: &Step) -> Option<CallChain> {
@@ -813,12 +819,14 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 }
 
 /// The typed steps of `step`, one of the steps a problem or a summary
-/// holds below its instance: a member, a constraint, a guard cell, a count
-/// cell, an element, an unknown with no name of its own, a placement cell,
-/// a connector sub, a made or an opened instance, the planning node, a
-/// purpose instance, the verdict on arguments, or a braces member,
-/// constraint, guard cell or connector sub, which is two.
-/// Panics on any other, which neither holds.
+/// holds below its instance, or one of the steps of a place a gap or a
+/// failure starts at: a member, a constraint, a guard cell, a count cell,
+/// an element, an unknown with no name of its own, a placement cell, a
+/// connector sub, a made or an opened instance, the child answering a
+/// built-in call, the planning node, a purpose instance, the verdict on
+/// arguments, an instance read as a value, or a braces member, constraint,
+/// guard cell or connector sub, which is two.
+/// Panics on a step no arm names.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
         vec![PathStep::Member(name)]
@@ -848,6 +856,8 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Made(chain)]
     } else if let Some(chain) = open_chain_of(step) {
         vec![PathStep::Open(Some(chain))]
+    } else if let Some(chain) = call_chain_of(step) {
+        vec![PathStep::Call(chain)]
     } else if *step == open() {
         vec![PathStep::Open(None)]
     } else if *step == solves() {
@@ -856,8 +866,10 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Purpose(k)]
     } else if *step == arguments() {
         vec![PathStep::Arguments]
+    } else if *step == as_value() {
+        vec![PathStep::AsValue]
     } else {
-        panic!("neither a problem nor a summary holds a step of {step:?}'s space")
+        panic!("no typed step is given for {step:?}")
     }
 }
 
