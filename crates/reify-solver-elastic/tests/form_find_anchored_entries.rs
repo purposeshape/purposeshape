@@ -691,3 +691,16 @@ fn the_anisotropic_entry_finds_the_same_tube_form() {
         );
     }
 }
+
+// This tube has two equilibrium forms: the stable one, with its waist at radius
+// 0.8218, and an unstable neck at 0.1782. Seeded beside the neck, the membrane
+// must leave it and settle on the stable form.
+#[test]
+fn a_tube_seeded_beside_its_unstable_neck_settles_on_the_stable_form() {
+    let form = solve_membrane(&cylinder_tube(8, 2, 1.0, 0.18)).expect("the tube has a stable form");
+    let waist = waist_radius(&form);
+    assert!(
+        waist > 0.5,
+        "waist radius {waist}: expected the stable form's 0.8218, not the neck's 0.1782",
+    );
+}
