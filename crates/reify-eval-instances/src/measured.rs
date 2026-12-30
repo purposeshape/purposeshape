@@ -397,4 +397,16 @@ mod tests {
         assert_eq!(difference(Value::Undef, Value::Int(1)), Value::Undef);
         assert_eq!(difference(Value::Int(1), Value::Undef), Value::Undef);
     }
+
+    /// An `==` of two enum values is a comparison too, and neither side's
+    /// type can be inferred from the value.
+    #[test]
+    fn a_difference_of_enum_values_is_undefined() {
+        let compared = comparison(
+            Comparing::Eq,
+            Value::enum_unit("Mode", "A"),
+            Value::enum_unit("Mode", "B"),
+        );
+        assert_eq!(compared.difference(), Value::Undef);
+    }
 }

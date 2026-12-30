@@ -92,6 +92,18 @@ mod tests {
         }
     }
 
+    /// A parameter's enum type is its definition (C-I10), so its module moves
+    /// the hash although both types display as `Enum(Grade)` (C-I6).
+    #[test]
+    fn the_module_of_an_enum_parameter_moves_identity_and_hash() {
+        let taking = |module: &str| {
+            let grade = DefRef::new(ModulePath::single(module), "Grade");
+            fn_ref("a", "f", vec![Type::Enum(grade)])
+        };
+        assert_ne!(taking("nmod"), taking("main"));
+        assert_ne!(taking("nmod").content_hash(), taking("main").content_hash());
+    }
+
     #[test]
     fn name_and_display_are_the_bare_name() {
         let r = fn_ref("a.b", "f", vec![Type::Int]);
