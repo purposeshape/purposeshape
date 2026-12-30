@@ -3,8 +3,9 @@
 //! `form_find_anchored_surfaces_aniso` — driven from the crate root only: the
 //! analytic FD-identity goldens and the force-density echo, the empty-free-set
 //! and singular-reduced-stiffness verdicts, the isolated-free-node rejections,
-//! the iteration-cap verdict, the surface entry's line-only equivalence and the
-//! anisotropic entry's isotropic equivalence. The input contract these entries share is
+//! the iteration-cap verdict, the finely meshed tubes that settle inside that
+//! cap, the surface entry's line-only equivalence and the anisotropic entry's
+//! isotropic equivalence. The input contract these entries share is
 //! `tests/force_density_input.rs`. Moved from `form_find.rs`'s unit tests by
 //! #9275; the stencil and principal-stress tests stay there.
 
@@ -12,7 +13,9 @@ use reify_solver_elastic::{
     AnisoFormFindError, AnisotropicSurfaceStress, FormFindError, MemberKind, form_find_anchored,
     form_find_anchored_surfaces, form_find_anchored_surfaces_aniso,
 };
-use reify_test_support::tensegrity_fixtures::{TENT_ANCHORS, TENT_NODE_COORDS, TENT_TRIS};
+use reify_test_support::tensegrity_fixtures::{
+    TENT_ANCHORS, TENT_NODE_COORDS, TENT_TRIS, catenoid_tube,
+};
 
 /// A membrane test case: `(nodes, surface triangles, anchor indices)`.
 /// Aliased to keep the surface-test helper signatures readable (and to
@@ -582,4 +585,109 @@ fn an_anchored_membrane_just_below_the_collapse_stress_converges() {
     )
     .expect("σ = 0.99 settles within the cap");
     assert!(solve.converged);
+}
+
+// ── Finely meshed tubes (task 13222) ─────────────────────────────────────────
+
+/// A membrane tube between two anchored unit rings `spacing` apart, `around`
+/// nodes per ring and `bands` bands of triangles, its free rings seeded as a
+/// cylinder of radius `free_radius`. Nodes are ring-major, bottom ring first.
+fn cylinder_tube(around: usize, bands: usize, spacing: f64, free_radius: f64) -> MembraneCase {
+    let topology = catenoid_tube(around, bands, 0.0);
+    let nodes = (0..topology.nodes.len())
+        .map(|id| {
+            let ring = id / around;
+            let radius = if ring == 0 || ring == bands {
+                1.0
+            } else {
+                free_radius
+            };
+            let azimuth = 2.0 * std::f64::consts::PI * (id % around) as f64 / around as f64;
+            [
+                radius * azimuth.cos(),
+                radius * azimuth.sin(),
+                spacing * ring as f64 / bands as f64,
+            ]
+        })
+        .collect();
+    (nodes, topology.surfaces, topology.anchors)
+}
+
+/// The isotropic form of a member-free membrane at `σ = 1`.
+fn solve_membrane(
+    (nodes, surfaces, anchors): &MembraneCase,
+) -> Result<Vec<[f64; 3]>, FormFindError> {
+    let sigmas = vec![1.0; surfaces.len()];
+    form_find_anchored_surfaces(nodes, &[], &[], &[], surfaces, &sigmas, anchors)
+        .map(|solve| solve.nodes)
+}
+
+/// The smallest distance of a node from the tube's axis.
+fn waist_radius(nodes: &[[f64; 3]]) -> f64 {
+    nodes
+        .iter()
+        .map(|p| p[0].hypot(p[1]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The waist radius of the stable catenoid between unit rings `spacing` apart:
+/// the larger root `c` of `c·cosh(spacing/(2c)) = 1`. The left side is below 1
+/// at 0.6 and above 1 at 1, for both spacings used here.
+fn stable_catenoid_waist(spacing: f64) -> f64 {
+    let (mut low, mut high) = (0.6_f64, 1.0_f64);
+    for _ in 0..60 {
+        let c = 0.5 * (low + high);
+        if c * (spacing / (2.0 * c)).cosh() < 1.0 {
+            low = c;
+        } else {
+            high = c;
+        }
+    }
+    0.5 * (low + high)
+}
+
+// A stable tube reaches equilibrium however fine its mesh or thin its bands,
+// and the form is the catenoid's. 3 % covers what the coarse meshes themselves
+// cost: the measured waist errors are 1.7 %, 0.9 % and 0.6 %, in row order.
+#[test]
+fn a_finely_meshed_tube_reaches_equilibrium() {
+    for (around, bands, spacing) in [(12, 12, 1.0), (16, 16, 1.0), (5, 5, 0.3)] {
+        let case = format!("{around}x{bands} tube between unit rings {spacing} apart");
+        let form = solve_membrane(&cylinder_tube(around, bands, spacing, 1.0))
+            .unwrap_or_else(|err| panic!("{case}: expected an equilibrium form, got {err:?}"));
+        let (waist, catenoid) = (waist_radius(&form), stable_catenoid_waist(spacing));
+        assert!(
+            (waist - catenoid).abs() < 0.03 * catenoid,
+            "{case}: waist radius {waist}, expected the catenoid's {catenoid}",
+        );
+    }
+}
+
+// Equal warp and weft stresses are the isotropic membrane, so both entries must
+// settle on one form. Both stop at a relative residual of 1e-11, and the tube's
+// slowest mode answers a force with about 0.002 of the row's stiffness, so each
+// form is good to about 1e-8.
+#[test]
+fn the_anisotropic_entry_finds_the_same_tube_form() {
+    let case = cylinder_tube(12, 12, 1.0, 1.0);
+    let iso = solve_membrane(&case).expect("the isotropic tube must settle");
+    let (nodes, surfaces, anchors) = &case;
+    let prestress = vec![
+        AnisotropicSurfaceStress {
+            warp_dir: [0.0, 0.0, 1.0],
+            sigma_warp: 1.0,
+            sigma_weft: 1.0,
+        };
+        surfaces.len()
+    ];
+    let aniso =
+        form_find_anchored_surfaces_aniso(nodes, &[], &[], &[], surfaces, &prestress, anchors)
+            .expect("the anisotropic tube must settle");
+    for (i, (a, b)) in aniso.nodes.iter().zip(iso.iter()).enumerate() {
+        let err = max_coord_err(*a, *b);
+        assert!(
+            err < 1e-6,
+            "node[{i}] aniso={a:?} iso={b:?} max_coord_err={err:e}",
+        );
+    }
 }
