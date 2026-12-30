@@ -28,7 +28,7 @@ pub(crate) struct MeasureKind;
 impl Kind for MeasureKind {
     type Out = Measured;
     const ID: KindId = kind_ids::MEASURE;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<Measured> {
         let shape =

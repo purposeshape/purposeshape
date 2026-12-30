@@ -1,0 +1,16 @@
+structure def LeafB {
+    param b : Solid = box(1mm, 1mm, 1mm)
+    pub let body = box(2mm, 2mm, 2mm)
+}
+structure def MidPl {
+    sub leaf : LeafB at transform3(orient_identity(), vec3(10mm, 0mm, 0mm))
+}
+structure def Top {
+    sub m : MidPl
+    let v = self.m
+    let c = MidPl()
+    let direct = self.m.leaf.body
+    let through = v.leaf.body
+    let made = c.leaf.body
+    let through_b = v.leaf.b
+}

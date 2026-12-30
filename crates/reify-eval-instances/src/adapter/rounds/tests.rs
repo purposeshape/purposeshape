@@ -622,6 +622,33 @@ fn a_placed_read_asks_its_member_and_its_placement_in_one_round() {
     );
 }
 
+/// A geometry read through a sub below an opened value asks its member and
+/// the sub's placement, both in the opened instance, in one round too.
+#[test]
+fn a_placed_read_below_an_opened_value_asks_both_in_one_round() {
+    let definitions = compiled(
+        "structure def LeafB { pub let body = box(2mm, 2mm, 2mm) }\n\
+         structure def MidPl { \
+         sub leaf : LeafB at transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }\n\
+         structure def Top { sub m : MidPl  let v = self.m  let through = v.leaf.body }\n",
+    );
+    let leaf = PathName::new("leaf").expect("an identifier");
+    let opened = own(&["v"]).step(step_map::open());
+    let (_, needs) = driven(member_unit(&definitions, "Top", "through"), |_| {
+        Answered::Value(Value::Undef, None)
+    });
+    assert_eq!(
+        needs,
+        [vec![
+            opened
+                .clone()
+                .step(member_step("leaf"))
+                .step(member_step("body")),
+            opened.step(step_map::at(&leaf)),
+        ]]
+    );
+}
+
 /// A read through a sub that is no geometry reads no placement, so it
 /// does not re-run when the sub moves.
 #[test]

@@ -7,8 +7,7 @@
 //! a reference read by a `CrossSubGeometryRef`, or by a `ValueRef` typed
 //! geometry (`reify_eval_source::is_geometry_type`: a shape, a selector, or
 //! a list, set, keyed value or option of them), as a value, whose steps
-//! pass through a sub, a member's step
-//! followed by a member's or a braces step, before any open or as-value
+//! pass through a sub: a member's step followed by a member's or a braces
 //! step. Each such read asks, beside its member, the placement cell of
 //! every sub on its way, `<holder>/at[name]` below the reference's own
 //! root, in the same round (rule A), so a placement costs no round, and a
@@ -16,6 +15,21 @@
 //! not re-run when the sub moves. A sub's placement cell is declared only
 //! for a sub written with `at` (`crate::at_cells`), so one written with
 //! none reads absent and leaves the description as it is.
+//!
+//! A sub below an opened value is on the way as any other is: with
+//! `let v = self.m`, `v.leaf.body` asks `v/open/at[leaf]`, since that `at`
+//! is written inside the value. `m`'s own `at` is no part of the value, so
+//! the read is in the value's own frame. A member followed by an open step
+//! (`v`) is a cell holding a value and no sub, so it asks none. A sub
+//! before an open step is asked too; which frame a value's own geometry
+//! fields have, read through a placed sub, is open in #12728.
+//!
+//! A value met in mid-expression has one member read, at `/open[chain]`,
+//! in the value's own frame. No read on through a sub below it answers a
+//! body yet, so nothing is placed there. `Mid().leaf.body` is a compile
+//! error. Inside a function body, `m.leaf.body` of a parameter `m` compiles
+//! and answers undefined, with no report, until #13205 lands. A change that
+//! makes such a read answer must also place it by that sub's `at`.
 //!
 //! The value read is placed by each placement there is, the outermost
 //! sub's outermost, with no normalisation ([`composed`]), every shape it
@@ -65,23 +79,23 @@ pub(crate) fn placements(unit: &Unit, walked: Walked) -> HashMap<ValueCellId, Ve
 }
 
 /// The placement ref of each sub a value read `reference` passes through,
-/// outermost first; none for any other read.
+/// below an opened value too, outermost first; none for any other read.
 fn through_subs(reference: &Reference, walked: Walked) -> Vec<Ref> {
     if reference.read != ReferenceRead::Value {
         return Vec::new();
     }
     let steps = &reference.steps;
-    let mut placements = Vec::new();
-    for (at, step) in steps.iter().enumerate() {
-        match (step, steps.get(at + 1)) {
-            (PathStep::Open(_) | PathStep::AsValue, _) => break,
-            (PathStep::Member(sub), Some(PathStep::Member(_) | PathStep::Braces)) => {
-                placements.push(walked(&reference.root, &steps[..at]).step(step_map::at(sub)));
-            }
-            _ => {}
-        }
-    }
-    placements
+    steps
+        .windows(2)
+        .enumerate()
+        .filter_map(|(at, pair)| match pair {
+            [
+                PathStep::Member(sub),
+                PathStep::Member(_) | PathStep::Braces,
+            ] => Some(walked(&reference.root, &steps[..at]).step(step_map::at(sub))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `member`, a geometry value read through subs placed by `placements`,
@@ -136,14 +150,27 @@ mod tests {
                           sub c : Pair at transform3(orient_identity(), vec3(0mm, 30mm, 0mm))  \
                           let ucb = self.c.b.body }\n";
 
+    /// `Opens`, given after [`SOURCE`], whose `Peg` it reads: bodies and a
+    /// length read below the opened value of a `let` naming a sub of its
+    /// own, one sub down (`vb`), two (`omb`), and in a value held by that
+    /// value (`ovb`).
+    const OPENED: &str = "structure def Mid { \
+                          sub b : Peg at transform3(orient_identity(), vec3(50mm, 0mm, 0mm)) }\n\
+                          structure def Outer { \
+                          sub m : Mid at transform3(orient_identity(), vec3(0mm, 30mm, 0mm))  \
+                          pub let val = self.m }\n\
+                          structure def Opens { sub s : Mid  sub r : Outer  \
+                          let v = self.s  let o = self.r  let vb = v.b.body  \
+                          let omb = o.m.b.body  let ovb = o.val.b.body  let vw = v.b.w }\n";
+
     fn at(sub: &str) -> reify_eval_core::Step {
         step_map::at(&PathName::new(sub).expect("an identifier"))
     }
 
     /// The placement refs of each placed read of the unit of
-    /// `definition.member`, in no particular order of reads.
-    fn placed_in(definition: &str, member: &str) -> Vec<Vec<Ref>> {
-        let definitions = compiled(SOURCE);
+    /// `definition.member` in `source`, in no particular order of reads.
+    fn placed_in(source: &str, definition: &str, member: &str) -> Vec<Vec<Ref>> {
+        let definitions = compiled(source);
         placements(member_unit(&definitions, definition, member), walked)
             .into_values()
             .collect()
@@ -156,9 +183,9 @@ mod tests {
     #[test]
     fn a_geometry_read_through_a_sub_asks_that_sub_s_placement() {
         let own_at = |sub| vec![vec![Ref::binding(INSTANCE).step(at(sub))]];
-        assert_eq!(placed_in("Pair", "ub"), own_at("b"));
-        assert_eq!(placed_in("Pair", "ua"), own_at("a"));
-        assert_eq!(placed_in("Pair", "up"), own_at("b"));
+        assert_eq!(placed_in(SOURCE, "Pair", "ub"), own_at("b"));
+        assert_eq!(placed_in(SOURCE, "Pair", "ua"), own_at("a"));
+        assert_eq!(placed_in(SOURCE, "Pair", "up"), own_at("b"));
     }
 
     /// A read typed a list or an option of shapes through a sub is a placed
@@ -166,15 +193,15 @@ mod tests {
     #[test]
     fn a_list_or_an_option_of_shapes_read_through_a_sub_asks_that_sub_s_placement() {
         let own_at = |sub| vec![vec![Ref::binding(INSTANCE).step(at(sub))]];
-        assert_eq!(placed_in("Pair", "ups"), own_at("b"));
-        assert_eq!(placed_in("Pair", "uo"), own_at("b"));
+        assert_eq!(placed_in(SOURCE, "Pair", "ups"), own_at("b"));
+        assert_eq!(placed_in(SOURCE, "Pair", "uo"), own_at("b"));
     }
 
     /// A read through a sub that is no geometry is no placed read, so it
     /// asks no placement.
     #[test]
     fn a_read_through_a_sub_that_is_no_geometry_asks_no_placement() {
-        assert_eq!(placed_in("Pair", "uw"), Vec::<Vec<Ref>>::new());
+        assert_eq!(placed_in(SOURCE, "Pair", "uw"), Vec::<Vec<Ref>>::new());
     }
 
     /// A read two subs down asks the placement of each, outermost first:
@@ -183,12 +210,39 @@ mod tests {
     fn a_read_two_subs_down_asks_each_placement_outermost_first() {
         let instance = Ref::binding(INSTANCE);
         assert_eq!(
-            placed_in("Quad", "ucb"),
+            placed_in(SOURCE, "Quad", "ucb"),
             [vec![
                 instance.clone().step(at("c")),
                 instance.step(member_step("c")).step(at("b")),
             ]]
         );
+    }
+
+    /// A geometry read through a sub below an opened value asks that sub's
+    /// placement in the opened instance, each sub's after the open step,
+    /// outermost first. The member opened is a value and no sub, so it asks
+    /// none, also where it is itself a member of an opened value.
+    #[test]
+    fn a_geometry_read_below_an_opened_value_asks_each_sub_s_placement_there() {
+        let source = format!("{SOURCE}{OPENED}");
+        let opened =
+            |holder: Ref, name: &str| holder.step(member_step(name)).step(step_map::open());
+        let instance = Ref::binding(INSTANCE);
+        let v = opened(instance.clone(), "v");
+        let o = opened(instance, "o");
+        assert_eq!(placed_in(&source, "Opens", "vb"), [vec![v.step(at("b"))]]);
+        assert_eq!(
+            placed_in(&source, "Opens", "omb"),
+            [vec![
+                o.clone().step(at("m")),
+                o.clone().step(member_step("m")).step(at("b")),
+            ]]
+        );
+        assert_eq!(
+            placed_in(&source, "Opens", "ovb"),
+            [vec![opened(o, "val").step(at("b"))]]
+        );
+        assert_eq!(placed_in(&source, "Opens", "vw"), Vec::<Vec<Ref>>::new());
     }
 
     fn transform(x: f64) -> Value {

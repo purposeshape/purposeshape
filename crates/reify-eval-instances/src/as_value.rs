@@ -44,11 +44,8 @@
 //!
 //! A shape given by path is carried likewise, in the frame of the instance
 //! whose parameter it is, unplaced by the `at` of any sub on the path. A
-//! read through the opened value does not place it by that `at` either, so
-//! where a sub on the path is written with one the two reads of the shape
-//! differ: `self.m.leaf.b` is placed and `v.leaf.b`, with `let v = self.m`,
-//! is not. That is so of every body of a sub below an opened value, given
-//! by path or not, until #13200 lands.
+//! read places it by each sub's `at` on its way, at the sub and through the
+//! opened value alike ([`crate::placed_read`]).
 //!
 //! What is left is a parameter whose node answers no cell's result. None of
 //! this crate's rows evaluates a parameter so: a `param` is a cell or a

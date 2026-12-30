@@ -352,6 +352,35 @@ fn a_shape_and_a_structure_value_by_path_read_the_same_through_a_let() {
     );
 }
 
+/// A shape given by path to a leaf written with `at` is placed by that `at`
+/// at the sub and through the value alike. What the leaf's parameter holds
+/// is asked for, not written here: until #13204 lands, a shape given by path
+/// is not re-expressed by the inverse of that `at`, as one given by name is
+/// (Q22, docs/prds/geometry-on-the-core.md 5.5).
+#[test]
+fn a_shape_by_path_to_a_placed_leaf_is_placed_the_same_through_a_let() {
+    let written = "structure def LeafB { param b : Solid = box(1mm, 1mm, 1mm) }\n\
+                   structure def MidPl { \
+                   sub leaf : LeafB at transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }\n\
+                   structure def Top { sub m : MidPl { leaf.b = box(5mm, 5mm, 5mm) }  \
+                   let v = self.m  let direct = self.m.leaf.b  let through = v.leaf.b }";
+    let paths = [
+        "Top.direct",
+        "Top.through",
+        "Top.v/open/at[leaf]",
+        "Top.v/open.leaf.b",
+    ];
+    let [direct, through, at, Value::Geometry(leaf_b)] = &values(written, &[], &paths)[..] else {
+        panic!("one value per path, the leaf's own a shape");
+    };
+    assert_eq!(through, direct);
+    let placed = GeometryDescription::placed(at.clone(), leaf_b.clone());
+    assert_eq!(
+        *through,
+        Value::Geometry(placed.expect("a placement is a transform"))
+    );
+}
+
 /// `Top`, whose `g` is `g`, its sub `m` a `MidP` given `given`, `n` one given
 /// nothing, and how many members the set of the two has.
 fn beside_one_given_nothing(g: &str, given: &str) -> String {

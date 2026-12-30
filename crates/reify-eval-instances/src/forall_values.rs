@@ -185,7 +185,7 @@ fn item(value: &Value) -> CellResult {
 impl Kind for ForallValuesKind {
     type Out = BlockValues;
     const ID: KindId = kind_ids::FORALL_VALUES;
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
 
     async fn run(cx: &Cx) -> Produced<BlockValues> {
         if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
