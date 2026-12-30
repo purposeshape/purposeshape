@@ -599,6 +599,42 @@ fn a_line_on_an_instance_as_a_value_reads_its_parameters_alone() {
     );
 }
 
+/// What one instance is handed by path is in the value of that instance alone.
+/// `m` is handed nothing, so whether its `leaf` is there is no part of its
+/// value: `u`, which bounds the `x` that decides that, stays free of the line
+/// on the value, violated whatever `u` is. So it does where another instance
+/// of the definition is handed `leaf.t`, beside `m` or in another definition.
+#[test]
+fn what_one_instance_is_handed_does_not_bear_on_the_value_of_another() {
+    let handed = "sub h : Mid { leaf.t = 2mm  constraint x >= 7mm  minimize x }";
+    let far = format!("structure def Far {{ {handed} }}");
+    for (definitions, beside) in [("", ""), ("", handed), (&far, "sub far : Far")] {
+        for (line, constraint) in [
+            (
+                "sub other : LeafD { constraint q_of(self.m) <= 6mm }",
+                "Top.other/braces/constraint[0]",
+            ),
+            ("constraint q_of(self.m) <= 6mm", "Top/constraint[1]"),
+        ] {
+            assert_answers(
+                &format!(
+                    "structure def Mid {{ param q : Length = 9mm  pub let x : Length = auto  sub \
+                     leaf : LeafD where x > 5mm }}\n\
+                     fn q_of(m : Mid) -> Length {{ m.q }}\n{definitions}\n\
+                     structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+                     sub m : Mid {{ constraint x <= self.u  maximize x }}  {beside}  {line} }}"
+                ),
+                &[("Top.u", TRIED), ("Top.m.x", TRIED)],
+                &[
+                    ("Top.u", millimetres(8.0)),
+                    ("Top.m.x", millimetres(8.0)),
+                    (constraint, violated()),
+                ],
+            );
+        }
+    }
+}
+
 /// A read in a sub's braces that comes back to that sub through its writer is
 /// a read of its own: `self.other.w` in the braces of `other` is its `w`. So
 /// it bears on the sub's unknown as the bare name does, and is not given to the

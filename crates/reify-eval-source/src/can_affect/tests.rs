@@ -490,7 +490,9 @@ fn a_braces_read_that_comes_back_to_its_own_instance_is_of_that_instance() {
 /// The value of an instance also carries what it is handed by path, as the
 /// parameter at the end of the path answers it. So what is handed can affect
 /// the value, and so can what decides whether a sub on the path is there, here
-/// an unknown of the instance that `v` bounds (#13156).
+/// an unknown of the instance that `v` bounds. Neither bears on the value of
+/// `plain`, another instance of the definition, which is handed nothing
+/// (#13156).
 #[test]
 fn a_value_is_affected_by_what_the_instance_is_handed_by_path() {
     let output = accepted(
@@ -501,10 +503,17 @@ fn a_value_is_affected_by_what_the_instance_is_handed_by_path() {
          structure def Top { param u : Length = auto   param v : Length = auto   \
          constraint u >= 1mm   constraint v >= 1mm   \
          sub mid : Mid { leaf.t = u   constraint x >= self.v }   \
-         sub f : Leaf { constraint p_of(self.mid) <= 20mm } }\n",
+         sub f : Leaf { constraint p_of(self.mid) <= 20mm }   \
+         sub plain : Mid { constraint x >= self.v }   \
+         sub g : Leaf { constraint p_of(self.plain) <= 20mm } }\n",
     );
     let top = affects(&output, "Top");
     for source in ["u", "v"] {
+        assert_eq!(
+            below(reach(top, &member(source)), &[step("g")]),
+            None,
+            "`{source}`"
+        );
         let reached = inputs_at(reach(top, &member(source)), &[step("f")]);
         assert_eq!(reached.writer, [writer_value("mid", None)], "`{source}`");
         assert_eq!(reached.braces_constraints, [0], "`{source}`");
