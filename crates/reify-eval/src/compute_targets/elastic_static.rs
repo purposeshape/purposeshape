@@ -1521,7 +1521,7 @@ fn adaptive_refinement(
             Some(problem) => {
                 run_localized_lane(problem, &budget, inputs, bcs, iso, route_diagnostics)
             }
-            None => run_uniform_lane(inputs, bcs, iso, &budget),
+            None => run_uniform_lane(inputs, bcs, iso, &budget, route_diagnostics),
         };
         let AdaptiveLaneOutcome {
             status,
@@ -1674,15 +1674,17 @@ fn localized_lane_seed(
 /// coded Error, and rules out declining the lane with a Warning over a
 /// default `Converged` estimate.
 ///
-/// Its Info diagnostic makes the cost visible: `refine` uniformly doubles all
-/// three grid axes per iteration (~8x DOF growth), so an `adaptive: true`
-/// request can reach a mesh far larger than the single-shot solve with no
-/// other caller-visible signal.
+/// Whether it succeeds or fails, `route_diagnostics` gains one strategy Info
+/// per mesh it solved. Its own Info diagnostic makes the cost visible:
+/// `refine` uniformly doubles all three grid axes per iteration (~8x DOF
+/// growth), so an `adaptive: true` request can reach a mesh far larger than
+/// the single-shot solve.
 fn run_uniform_lane(
     inputs: &DecodedElasticInputs<'_>,
     bcs: &CantileverBcs,
     iso: &IsotropicElastic,
     budget: &RefinementBudget,
+    route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<AdaptiveLaneOutcome, CantileverSolveError> {
     let uniform_lane_solves_the_seed_geometry = inputs.realized_handle.is_none();
     // A realized seed's override indexes that seed's nodes, which name
@@ -1703,7 +1705,9 @@ fn run_uniform_lane(
         node_override,
         inputs.solve,
     );
-    let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA)?;
+    let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA);
+    route_diagnostics.append(&mut problem.iterates.strategy_infos);
+    let status = status?;
     let (nx, ny, nz) = problem.grid;
     let iterates = problem.iterates;
     let diagnostic = Diagnostic::info(format!(
@@ -1732,9 +1736,10 @@ fn run_uniform_lane(
 /// true` request never regresses from "an answer with uniform-fallback
 /// a-posteriori fields" to Failed.
 ///
-/// Its post-loop Info diagnostic reports the pre/post element counts, as a
-/// CONCENTRATION of elements is the observable signature of mark-driven
-/// local refinement, something the uniform fallback structurally cannot
+/// Whether it succeeds, falls back or fails, `route_diagnostics` gains one
+/// strategy Info per mesh it solved. Its post-loop Info diagnostic reports the
+/// pre/post element counts, as a CONCENTRATION of elements is the observable
+/// signature of mark-driven local refinement, something the uniform fallback structurally cannot
 /// report since it never remeshes. It also records the cost inherited from
 /// the reify-solver-elastic primitive: each refine is a FULL remesh from
 /// surface, not an incremental subdivision. It is phrased on `refine_count`,
@@ -1754,7 +1759,9 @@ fn run_localized_lane(
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<AdaptiveLaneOutcome, CantileverSolveError> {
     let n_elements_before = problem.element_count();
-    match run_adaptive_refinement(&mut problem, budget, DORFLER_THETA) {
+    let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA);
+    route_diagnostics.append(&mut problem.iterates.strategy_infos);
+    match status {
         Ok(status) => {
             let n_elements_after = problem.element_count();
             let iterates = problem.iterates;
@@ -1796,7 +1803,7 @@ fn run_localized_lane(
                  at runtime ({e}); falling back to uniform \
                  (non-mark-consuming) refinement"
             )));
-            run_uniform_lane(inputs, bcs, iso, budget)
+            run_uniform_lane(inputs, bcs, iso, budget, route_diagnostics)
         }
     }
 }
@@ -3663,6 +3670,8 @@ struct IterateRecord {
     /// The latest SUCCESSFUL solve; neither a failed solve nor a failed
     /// refine clears it.
     last_iterate: Option<EstimatedSolve>,
+    /// One strategy Info per successful solve, in solve order.
+    strategy_infos: Vec<Diagnostic>,
 }
 
 impl IterateRecord {
@@ -3675,6 +3684,7 @@ impl IterateRecord {
     ) -> AdaptiveEstimate {
         let zz = zz_indicator(&solve, material);
         let n_dofs = 3 * solve.coords.len();
+        self.strategy_infos.push(strategy_info(&solve.report));
         self.last_global_indicator = zz.global_relative_energy_error;
         self.last_n_dofs = n_dofs;
         self.last_iterate = Some(EstimatedSolve {
