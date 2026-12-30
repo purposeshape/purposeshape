@@ -4,7 +4,10 @@
 //! tree-sitter grammar / ts_parser lowering for the new variant is deferred to a
 //! future task. This mirrors the pattern in `member_span_tests.rs`.
 
-use reify_ast::{Expr, ExprKind, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MemberDecl, SubDecl, find_named_member_span, walk_specialization_scope_members};
+use reify_ast::{
+    ColonBody, Expr, ExprKind, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MemberDecl, SubDecl,
+    SubForm, find_named_member_span, walk_specialization_scope_members,
+};
 use reify_core::{ContentHash, SourceSpan};
 
 fn dummy_span() -> SourceSpan {
@@ -22,29 +25,29 @@ fn dummy_ident_expr(name: &str) -> Expr {
     }
 }
 
+/// `sub <name> : <structure_name>`, with the braces `body` when given.
+fn colon_sub(name: &str, structure_name: &str, body: Option<ColonBody>) -> SubDecl {
+    SubDecl {
+        name: name.to_string(),
+        form: SubForm::Colon {
+            structure_name: structure_name.to_string(),
+            type_args: vec![],
+            body,
+        },
+        where_clause: None,
+        is_aux: false,
+        is_priv: false,
+        pose_expr: None,
+        relate_relations: vec![],
+        span: dummy_span(),
+        content_hash: dummy_hash(),
+    }
+}
+
 fn arm(patterns: Vec<&str>, sub_name: &str, structure_name: &str) -> MatchArmDeclArmDecl {
     MatchArmDeclArmDecl {
         patterns: patterns.into_iter().map(|s| s.to_string()).collect(),
-        member: Box::new(MemberDecl::Sub(SubDecl {
-            name: sub_name.to_string(),
-            structure_name: structure_name.to_string(),
-            type_args: vec![],
-            args: vec![],
-            is_collection: false,
-            where_clause: None,
-            body: None,
-            spec_param_overrides: vec![],
-            keyed_members: vec![],
-            is_aux: false,
-            is_priv: false,
-            pose_expr: None,
-            index_binder: None,
-            index_domain: None,
-            relate_relations: vec![],
-            derivation: None,
-            span: dummy_span(),
-            content_hash: dummy_hash(),
-        })),
+        member: Box::new(MemberDecl::Sub(colon_sub(sub_name, structure_name, None))),
         span: dummy_span(),
     }
 }
@@ -75,12 +78,12 @@ fn match_arm_decl_group_carries_discriminant_arms_and_per_arm_member() {
     let MemberDecl::Sub(ref sub0) = *g.arms[0].member else {
         panic!("arm[0].member should be Sub");
     };
-    assert_eq!(sub0.structure_name, "HexHead");
+    assert_eq!(sub0.form.structure_name(), Some("HexHead"));
 
     let MemberDecl::Sub(ref sub1) = *g.arms[1].member else {
         panic!("arm[1].member should be Sub");
     };
-    assert_eq!(sub1.structure_name, "SocketHead");
+    assert_eq!(sub1.form.structure_name(), Some("SocketHead"));
 }
 
 #[test]
@@ -174,30 +177,18 @@ fn walk_specialization_scope_members_visits_match_arm_decl_group_arms() {
     // Tests that walk_specialization_scope_members traverses into MatchArmDeclGroup arms.
     // RED until walk_members_depth is taught about the new variant (step-8).
     let group = two_arm_head_group();
-    let sub = SubDecl {
-        name: "container".to_string(),
-        structure_name: "Container".to_string(),
-        type_args: vec![],
-        args: vec![],
-        is_collection: false,
-        where_clause: None,
-        body: Some(vec![MemberDecl::MatchArmDeclGroup(group)]),
-        spec_param_overrides: vec![],
-        keyed_members: vec![],
-        is_aux: false,
-        is_priv: false,
-        pose_expr: None,
-        index_binder: None,
-        index_domain: None,
-        relate_relations: vec![],
-        derivation: None,
-        span: dummy_span(),
-        content_hash: dummy_hash(),
+    let body = ColonBody::Members {
+        members: vec![MemberDecl::MatchArmDeclGroup(group)],
+        overrides: vec![],
     };
+    let sub = colon_sub("container", "Container", Some(body));
     let mut visited: Vec<String> = Vec::new();
     walk_specialization_scope_members(&sub, &mut |member| match member {
         MemberDecl::MatchArmDeclGroup(_) => visited.push("group".to_string()),
-        MemberDecl::Sub(s) => visited.push(format!("sub:{}", s.structure_name)),
+        MemberDecl::Sub(s) => visited.push(format!(
+            "sub:{}",
+            s.form.structure_name().expect("an arm's sub names one")
+        )),
         _ => {}
     });
     assert!(

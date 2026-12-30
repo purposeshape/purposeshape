@@ -1,25 +1,24 @@
 //! Tests for the specialization-scope foundation (spec §8.7, task 2368).
 //!
 //! Covers:
-//!   * AST regression: parsed bare `sub` forms have `body: None` (the new
-//!     `body: Option<Vec<MemberDecl>>` field defaults to `None` for the
-//!     forms the grammar currently supports).
+//!   * AST regression: a parsed bare `sub` form has no braces.
 //!   * `walk_specialization_scope_members` walker visits every member of a
-//!     `SubDecl` body, recursing into nested specialization scopes and into
+//!     specialization body, recursing into nested specialization scopes and into
 //!     `GuardedGroup.{members,else_members}` branches.
 //!   * Walker is depth-bounded — a pathologically deep AST does not stack
 //!     overflow.
 //!
-//! Walker tests use hand-constructed AST nodes: the grammar update for
-//! `sub name : Type { body }` is intentionally NOT in this task's scope, so
-//! the parser path can never produce `body: Some(_)` yet. Downstream tasks
-//! (2369: diagnostic emission; 2370: comprehensive forbidden/permitted
-//! coverage) build on this AST contract.
+//! Walker tests use hand-constructed AST nodes.
 
-use reify_ast::{ConstraintDecl, Declaration, Expr, ExprKind, GuardedGroupDecl, LetDecl, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParamDecl, SubDecl, SubParamOverride, walk_specialization_scope_members};
+use reify_ast::{
+    ColonBody, ConstraintDecl, Declaration, Expr, ExprKind, GuardedGroupDecl, LetDecl,
+    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParamDecl, SubDecl, SubForm, SubParamOverride,
+    walk_specialization_scope_members,
+};
 use reify_core::{ContentHash, ModulePath, SourceSpan};
+use reify_test_support::specialization_fixtures::{keyed_entries, specialization_body};
 
-// ── (a) AST regression: parsed sub forms have body == None ───────────────
+// ── (a) AST regression: a parsed bare form has no braces ─────────────────
 
 /// Helper: parse source and return the first structure's members.
 fn parse_first_structure_members(source: &str) -> Vec<MemberDecl> {
@@ -47,8 +46,8 @@ fn instantiation_form_has_no_body() {
     let members = parse_first_structure_members(source);
     let sub = first_sub(&members);
     assert!(
-        sub.body.is_none(),
-        "bare instantiation `sub a = Foo()` should have body == None"
+        matches!(sub.form, SubForm::Instantiation { .. }),
+        "bare instantiation `sub a = Foo()` should have no braces, got {sub:?}"
     );
 }
 
@@ -58,8 +57,8 @@ fn collection_form_has_no_body() {
     let members = parse_first_structure_members(source);
     let sub = first_sub(&members);
     assert!(
-        sub.body.is_none(),
-        "collection form `sub a : List<Foo>` should have body == None"
+        matches!(sub.form, SubForm::Collection { .. }),
+        "collection form `sub a : List<Foo>` should have no braces, got {sub:?}"
     );
 }
 
@@ -90,21 +89,19 @@ fn make_param(name: &str) -> MemberDecl {
 fn make_sub_with_body(name: &str, body: Option<Vec<MemberDecl>>) -> SubDecl {
     SubDecl {
         name: name.to_string(),
-        structure_name: "Foo".to_string(),
-        type_args: Vec::new(),
-        args: Vec::new(),
-        is_collection: false,
+        form: SubForm::Colon {
+            structure_name: "Foo".to_string(),
+            type_args: Vec::new(),
+            body: body.map(|members| ColonBody::Members {
+                members,
+                overrides: Vec::new(),
+            }),
+        },
         where_clause: None,
-        body,
-        spec_param_overrides: Vec::new(),
-        keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: Vec::new(),
-        derivation: None,
         span: dummy_span(),
         content_hash: dummy_hash(),
     }
@@ -200,7 +197,7 @@ fn tag_of(member: &MemberDecl) -> Tag {
 
 #[test]
 fn walker_recurses_into_nested_specialization_scope() {
-    // Outer SubDecl{body: Some([ Sub{body: Some([Param])} ])}
+    // sub outer : Foo { sub inner : Foo { param p } }
     // The walker must visit the outer's `Sub` member first, then descend
     // and visit the inner body's `Param`.
     let inner = MemberDecl::Sub(make_sub_with_body("inner", Some(vec![make_param("p")])));
@@ -217,9 +214,9 @@ fn walker_recurses_into_nested_specialization_scope() {
 }
 
 #[test]
-fn walker_does_not_recurse_when_nested_sub_body_is_none() {
-    // Nested SubDecl with body == None is just a bare instantiation, not
-    // a specialization scope — the walker must NOT recurse into it.
+fn walker_does_not_recurse_when_nested_sub_has_no_braces() {
+    // A nested sub written with no braces opens no specialization scope —
+    // the walker must NOT recurse into it.
     let inner = MemberDecl::Sub(make_sub_with_body("inner", None));
     let outer = make_sub_with_body("outer", Some(vec![inner]));
 
@@ -246,8 +243,8 @@ fn make_guarded_group(members: Vec<MemberDecl>, else_members: Vec<MemberDecl>) -
 // ── (e) walker depth-bounded ─────────────────────────────────────────────
 
 /// Build a chain of nested specialization scopes `depth` levels deep.
-/// Each level is a `SubDecl{body: Some([Sub{body: Some([…])}])}`, with a
-/// single `Param` at the innermost level.
+/// Each level is `sub … : Foo { sub … : Foo { … } }`, with a single `Param`
+/// at the innermost level.
 fn build_nested_sub_chain(depth: usize) -> SubDecl {
     let mut current = make_sub_with_body("leaf", Some(vec![make_param("inner")]));
     for i in 0..depth {
@@ -291,7 +288,7 @@ fn walker_visits_every_member_of_a_chain_at_max_depth() {
 
 #[test]
 fn walker_recurses_into_guarded_group_branches() {
-    // SubDecl{body: Some([ GuardedGroup{ then=[Param("a")], else=[Constraint] } ])}
+    // sub … : Foo { where … { param a } else { constraint } }
     // The walker must visit the GuardedGroup itself first, then recurse
     // into the `then` branch (Param), then the `else` branch (Constraint).
     let group = make_guarded_group(vec![make_param("a")], vec![make_constraint()]);
@@ -329,7 +326,7 @@ fn braces_assignment_guard_is_kept() {
     );
     let sub = first_sub(&members);
 
-    let overrides = &sub.spec_param_overrides;
+    let (_, overrides) = specialization_body(sub);
     assert_eq!(
         overrides
             .iter()
@@ -390,10 +387,11 @@ fn hops_with_text<'a>(
 fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
     const SRC: &str = "structure S { sub m : Mid { leaf.t = auto } }";
     let sub = parse_clean_first_sub(SRC);
-    assert_eq!(sub.spec_param_overrides.len(), 1);
+    let (_, overrides) = specialization_body(&sub);
+    assert_eq!(overrides.len(), 1);
     let SubParamOverride {
         name: path, value, ..
-    } = &sub.spec_param_overrides[0];
+    } = &overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("leaf", "leaf"), ("t", "t")]
@@ -417,12 +415,13 @@ fn a_path_assignment_keeps_its_guard() {
     }
 }";
     let sub = parse_clean_first_sub(SRC);
-    assert_eq!(sub.spec_param_overrides.len(), 1);
+    let (_, overrides) = specialization_body(&sub);
+    assert_eq!(overrides.len(), 1);
     let SubParamOverride {
         name: path,
         value,
         guard,
-    } = &sub.spec_param_overrides[0];
+    } = &overrides[0];
     assert_eq!(
         hops_with_text(path, SRC),
         vec![("mid", "mid"), ("leaf", "leaf"), ("w", "w")]
@@ -442,8 +441,9 @@ fn a_path_assignment_keeps_its_guard() {
 fn a_keyed_entry_assignment_named_by_a_path_lowers_its_hops() {
     const SRC: &str = "structure S { sub vs : Keyed<V> { \"k\" => { leaf.t = auto } } }";
     let sub = parse_clean_first_sub(SRC);
-    assert_eq!(sub.keyed_members.len(), 1);
-    let entry = &sub.keyed_members[0];
+    let entries = keyed_entries(&sub);
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
     assert_eq!(entry.param_overrides.len(), 1);
     let SubParamOverride {
         name: path, value, ..
@@ -464,8 +464,9 @@ fn a_keyed_entry_assignment_named_by_a_path_lowers_its_hops() {
 fn a_one_name_braces_assignment_lowers_to_a_one_hop_path() {
     const SRC: &str = "structure S { sub m : Mid { t = 6mm } }";
     let sub = parse_clean_first_sub(SRC);
-    assert_eq!(sub.spec_param_overrides.len(), 1);
-    let path = &sub.spec_param_overrides[0].name;
+    let (_, overrides) = specialization_body(&sub);
+    assert_eq!(overrides.len(), 1);
+    let path = &overrides[0].name;
     assert_eq!(path.hops().len(), 1);
     assert_eq!(path.as_name().map(|n| n.name.as_str()), Some("t"));
     assert_eq!(hops_with_text(path, SRC), vec![("t", "t")]);

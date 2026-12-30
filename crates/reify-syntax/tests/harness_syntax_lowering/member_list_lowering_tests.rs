@@ -8,6 +8,7 @@
 
 use reify_ast::{Declaration, ExprKind, MemberDecl, ParseError, ParsedModule, UnitExpr};
 use reify_core::ModulePath;
+use reify_test_support::specialization_fixtures::{keyed_entries, specialization_body};
 
 const WHERE_PRAGMA: &str =
     include_str!("../../../../tests/prd-gate/fixtures/slc_where_pragma_dropped.ri");
@@ -245,13 +246,9 @@ fn slc_spec_body_pragma_and_annotation_are_rejected_and_the_override_kept() {
     assert_starts_at(annotation, offset_of(SPEC_BODY_PRAGMA, "@deprecated"));
 
     let motor = sub(&structure(&module, "S").members, "motor");
-    assert_eq!(
-        motor.spec_param_overrides.len(),
-        1,
-        "{:?}",
-        motor.spec_param_overrides
-    );
-    let shaft = &motor.spec_param_overrides[0];
+    let (_, overrides) = specialization_body(motor);
+    assert_eq!(overrides.len(), 1, "{overrides:?}");
+    let shaft = &overrides[0];
     assert_eq!(shaft.name.to_string(), "shaft_diameter");
     assert_is_mm(&shaft.value, 8.0);
 }
@@ -279,7 +276,7 @@ fn keyed_entry_body_rejects_a_pragma_and_keeps_its_override() {
     assert_starts_at(error, offset_of(source, "#frob"));
 
     let vents = sub(&structure(&module, "S").members, "vents");
-    let intake = &vents.keyed_members[0];
+    let intake = &keyed_entries(vents)[0];
     assert_eq!(intake.key, "intake");
     assert_eq!(
         intake.param_overrides.len(),

@@ -6,6 +6,7 @@
 //! beside an escape must not change what the escape means.
 
 use reify_ast::*;
+use reify_test_support::specialization_fixtures::keyed_entries;
 
 /// Helper: parse source and return the first structure's members and errors.
 fn parse_members(source: &str) -> (Vec<MemberDecl>, Vec<ParseError>) {
@@ -280,9 +281,9 @@ fn keyed_member_keys_decode_escapes() {
     let source = KEYED_SOURCE.replace("<esc>", r#"\"x\n"#);
     let (members, errors) = parse_members(&source);
     assert!(errors.is_empty(), "unexpected parse errors: {errors:?}");
-    let sub = first_sub(&members);
-    assert_eq!(sub.keyed_members.len(), 1, "got {:?}", sub.keyed_members);
-    assert_eq!(sub.keyed_members[0].key, "a\"x\nb");
+    let entries = keyed_entries(first_sub(&members));
+    assert_eq!(entries.len(), 1, "got {entries:?}");
+    assert_eq!(entries[0].key, "a\"x\nb");
 }
 
 /// A pragma's string value decodes its escapes like any other string literal.
@@ -351,7 +352,7 @@ fn an_invalid_escape_at_each_site_is_a_located_error() {
     let (members, errors) = parse_members(&source);
     assert_located(&source, &errors);
     assert_eq!(
-        first_sub(&members).keyed_members.len(),
+        keyed_entries(first_sub(&members)).len(),
         1,
         "`{source}`: the keyed entry must survive"
     );

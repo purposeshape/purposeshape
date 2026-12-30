@@ -4,7 +4,7 @@
 //!
 //! **Encoding contract pinned here.** μ carries the qualified path as a
 //! DOT-JOINED string in the EXISTING `String` name slots — `TypeExprKind::Named
-//! { name }`, `SubDecl::structure_name`, `ExprKind::FunctionCall { name }` — and
+//! { name }`, `SubForm`'s `structure_name`, `ExprKind::FunctionCall { name }` — and
 //! introduces NO new `TypeExprKind` / `ExprKind` variant.  `.` is not a legal
 //! identifier character, so `name.contains('.')` is an unambiguous discriminator
 //! for the resolution-phase fixup (task ν, PRD §3.3 NS-Q1/Q3).  This mirrors
@@ -148,27 +148,27 @@ fn bare_type_still_lowers_to_plain_named() {
 #[test]
 fn sub_instantiation_lowers_dot_joined_structure_name() {
     let sub = first_sub("structure def S { sub p = pp.Pulley() }");
-    assert_eq!(sub.structure_name, "pp.Pulley");
-    assert!(!sub.is_collection);
+    assert_eq!(sub.form.structure_name(), Some("pp.Pulley"));
+    assert!(matches!(sub.form, SubForm::Instantiation { .. }));
 }
 
 /// Specialization arm: `sub h : pp.Pulley` → `structure_name == "pp.Pulley"`.
 #[test]
 fn sub_specialization_lowers_dot_joined_structure_name() {
     let sub = first_sub("structure def S { sub h : pp.Pulley }");
-    assert_eq!(sub.structure_name, "pp.Pulley");
-    assert!(!sub.is_collection);
+    assert_eq!(sub.form.structure_name(), Some("pp.Pulley"));
+    assert!(matches!(sub.form, SubForm::Colon { .. }));
 }
 
 /// Collection arm: `sub i : List<pp.Pulley>` → `structure_name == "pp.Pulley"`
-/// with `is_collection == true` (the `List` keyword is still consumed as the
+/// as `SubForm::Collection` (the `List` keyword is still consumed as the
 /// collection marker, not as the structure name).
 #[test]
 fn sub_collection_lowers_dot_joined_structure_name() {
     let sub = first_sub("structure def S { sub i : List<pp.Pulley> }");
-    assert_eq!(sub.structure_name, "pp.Pulley");
+    assert_eq!(sub.form.structure_name(), Some("pp.Pulley"));
     assert!(
-        sub.is_collection,
+        matches!(sub.form, SubForm::Collection { .. }),
         "`List<...>` must still lower to the collection form"
     );
 }
@@ -177,7 +177,7 @@ fn sub_collection_lowers_dot_joined_structure_name() {
 #[test]
 fn sub_structure_name_whitespace_is_normalised() {
     let sub = first_sub("structure def S { sub k = pp . Pulley() }");
-    assert_eq!(sub.structure_name, "pp.Pulley");
+    assert_eq!(sub.form.structure_name(), Some("pp.Pulley"));
 }
 
 /// Specialization arm with a type-argument tail: `sub h : pp.Pulley<T>`.
@@ -201,15 +201,15 @@ fn sub_structure_name_whitespace_is_normalised() {
 #[test]
 fn sub_specialization_with_type_args_lowers_dot_joined_structure_name() {
     let sub = first_sub("structure def S { sub h : pp.Pulley<T> }");
-    assert_eq!(sub.structure_name, "pp.Pulley");
-    assert!(!sub.is_collection);
+    assert_eq!(sub.form.structure_name(), Some("pp.Pulley"));
+    assert!(matches!(sub.form, SubForm::Colon { .. }));
+    let type_args = sub.form.type_args();
     assert_eq!(
-        sub.type_args.len(),
+        type_args.len(),
         1,
-        "the arm's own type_args slot must still bind; got {:?}",
-        sub.type_args
+        "the arm's own type_args slot must still bind; got {type_args:?}"
     );
-    let (arg, arg_args) = as_named(&sub.type_args[0]);
+    let (arg, arg_args) = as_named(&type_args[0]);
     assert_eq!(arg, "T");
     assert!(arg_args.is_empty());
 }
@@ -218,8 +218,7 @@ fn sub_specialization_with_type_args_lowers_dot_joined_structure_name() {
 #[test]
 fn bare_sub_structure_name_unchanged() {
     let sub = first_sub("structure def S { sub j = Plain() }");
-    assert_eq!(sub.structure_name, "Plain");
-    assert!(!sub.structure_name.contains('.'));
+    assert_eq!(sub.form.structure_name(), Some("Plain"));
 }
 
 // ── Expression position — the qualified CALL form ───────────────────────────
