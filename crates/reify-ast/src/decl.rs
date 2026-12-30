@@ -419,8 +419,8 @@ pub struct KeyedSubMemberEntry {
     /// each with its own `where` guard. E.g. `"intake" => { area = 5mm }`
     /// holds one override named `area`.
     ///
-    /// Mirrors `SubDecl.spec_param_overrides`: assignments are not members, so
-    /// they live here rather than in `overrides`. The name is a parameter's
+    /// Mirrors [`ColonBody::Members`]: assignments are not members, so they
+    /// live here rather than in `overrides`. The name is a parameter's
     /// name, or a path through subs (`leaf.t = auto`). Empty when the entry's
     /// braces hold no assignment. The old compile's lowering ignores the
     /// guard, so there the assignment applies unconditionally.
@@ -438,60 +438,17 @@ impl KeyedSubMemberEntry {
     }
 }
 
-/// `sub mount_hole = Hole(diameter: 6mm)` or `sub part = Box<Bolt>()`
-///
-/// A sub carries its spec §8.7 specialization overrides in one of two mutually
-/// exclusive shapes: `body: Some(members)` (`sub motor : T { … }`), or one
-/// `keyed_members[].overrides` list per key. `body: None` therefore does NOT
-/// mean "no specialization scope" — it is also the keyed form.
+/// A sub-component: what every `sub` declares, and in `form` what depends on
+/// which of the four ways it is written.
 ///
 /// [`walk_specialization_scope_members`] is the single discriminator for "does
-/// this sub open a specialization scope?", and the traversal contract for both
-/// shapes. Do not re-derive it from a field test: `body.is_some()` is false by
-/// construction for the keyed form, which is exactly how a keyed sub stayed
-/// invisible to the compiler's §8.7 check until task 6958.
+/// this sub open a specialization scope?" (spec §8.7), and the traversal
+/// contract for the forms that do.
 #[derive(Debug, Clone)]
 pub struct SubDecl {
     pub name: String,
-    pub structure_name: String,
-    pub type_args: Vec<TypeExpr>,
-    pub args: Vec<(String, Expr)>,
-    pub is_collection: bool,
+    pub form: SubForm,
     pub where_clause: Option<WhereClause>,
-    /// Members of the NON-KEYED specialization body, when this `sub` opens
-    /// one. `None` for the keyed form (see `keyed_members`) as well as for the
-    /// bare instantiation, collection, and bare-colon-no-body forms — so
-    /// `is_none()` does not mean "opens no specialization scope".
-    ///
-    /// `param_assignment` nodes are not members: they lower into
-    /// `spec_param_overrides` instead.
-    pub body: Option<Vec<MemberDecl>>,
-    /// The `param = value` assignments in the specialization body
-    /// (`specialization_body` grammar rule), in source order, each with its
-    /// own `where` guard. E.g. `sub b : Bearing { bore = auto }` holds one
-    /// override named `bore`.
-    ///
-    /// Named `spec_param_overrides` to tie it to the `specialization_body`
-    /// grammar term and disambiguate from the unrelated runtime
-    /// `Engine::param_overrides`. Mirrors `args` (named constructor
-    /// arguments) but for the colon-form body. Every value, `auto` or not, is
-    /// kept, so the AST is a complete representation of the source. Empty for
-    /// bare instantiation, the paren-arg form, or any sub whose body holds no
-    /// assignment. The name is a parameter's name, or a path through subs
-    /// (`leaf.t = auto`). `t = 6mm where thick` gives a `Some` guard,
-    /// `t = 6mm` gives `None`. The old compile's lowering ignores the guard,
-    /// so there the assignment applies unconditionally.
-    pub spec_param_overrides: Vec<SubParamOverride>,
-    /// Keyed sub-member entries when this `sub` uses a keyed block
-    /// `{ "k" => { overrides } }` (PRD §2.2).
-    ///
-    /// Empty when the sub is NOT a keyed block (instantiation, collection,
-    /// bare-colon-no-body, or specialization-body forms). Non-empty only when
-    /// the `body` field child in the CST was a `keyed_member_block`.
-    ///
-    /// `body` is `None` when `keyed_members` is non-empty (the two
-    /// discriminators are mutually exclusive by construction in `lower_sub`).
-    pub keyed_members: Vec<KeyedSubMemberEntry>,
     /// Whether this sub-component is marked `aux` (PRD §2.1: auxiliary placement).
     /// `aux sub` declares a sub-component used for internal geometry only,
     /// not surfaced in the public component interface.
@@ -501,46 +458,9 @@ pub struct SubDecl {
     pub is_priv: bool,
     /// Optional placement pose expression from the `at <expr>` clause (PRD §2.2).
     /// `None` when no `at` clause is present; `Some(expr)` when the sub-component
-    /// carries an explicit placement frame or transform.
-    ///
-    /// `pose_expr.is_some()` on a collection-form `SubDecl`
-    /// (`is_collection == true`) is grammatically accepted but semantically
-    /// invalid; the compiler must reject it with a diagnostic (PRD §10).
+    /// carries an explicit placement frame or transform. Every form's grammar
+    /// admits one; [`SubForm`] says which forms a compiler rejects it on.
     pub pose_expr: Option<Expr>,
-    /// Binder of the indexer clause — the `i` in `sub idlers[i in 0..4] = …`
-    /// (indexed-sub-instantiation.md §3.1, task α). The CST field is named
-    /// `binder`; the `index_` prefix here ties it to `index_domain` and
-    /// disambiguates from the unrelated `where_clause` and quantifier binders
-    /// elsewhere in the AST.
-    ///
-    /// `Some(_)` only for the indexed instantiation form; `None` for the bare
-    /// instantiation, collection, and specialization arms. Paired with
-    /// `index_domain`: both are `Some` or both are `None`. The grammar makes the
-    /// clause one indivisible `optional(seq(…))` (PRD §9.1 Q1 is decided at α
-    /// as: no binder-omission form), but the type does not encode the pairing,
-    /// so it is enforced at the single producer: `ts_parser::lower_sub` lowers
-    /// the two halves JOINTLY and, if the domain expression fails to lower,
-    /// drops BOTH halves and emits a diagnostic rather than emitting a
-    /// half-populated pair. A consumer may therefore rely on the pairing (β's
-    /// domain typing does), and any new producer must uphold it.
-    ///
-    /// A `SpannedIdent` rather than a bare `String` because the span must cover
-    /// the binder token ALONE for an unused-binder (`W_UNUSED`-conventions)
-    /// diagnostic to underline exactly it.
-    ///
-    /// A populated pair always travels with an interim `#5482` diagnostic —
-    /// rationale at the `TODO(#5482)` site in `ts_parser::lower_sub`.
-    pub index_binder: Option<SpannedIdent>,
-    /// Domain expression of the indexer clause — the `0..4` in
-    /// `sub idlers[i in 0..4] = …` (indexed-sub-instantiation.md §3.1, task α).
-    /// The CST field is named `domain`.
-    ///
-    /// `Some(_)` only for the indexed instantiation form; see `index_binder`
-    /// for the pairing invariant. It is stored **syntactically only**: any
-    /// `$._expression`, not checked here to be a range. An indexed sub keeps
-    /// `is_collection == false`, so it cannot reach the collection-sub compile
-    /// path with no count cell and no element template.
-    pub index_domain: Option<Expr>,
     /// Inline relate-block relations from the trailing `at … where { }` form
     /// (geometric-relations v0_6, design §4/§5; task δ 4384). Empty unless the
     /// sub carries an inline `where { … }` relate-block after its `at <pose>`
@@ -548,82 +468,154 @@ pub struct SubDecl {
     /// would (`MemberDecl::Relate`); both homes enforce `Type::Relation`
     /// identically (`E_RELATE_EXPECTS_RELATION`).
     pub relate_relations: Vec<Expr>,
-    /// The derivation clause of a DERIVED sub — `sub b = mirror of a across
-    /// <plane> { … }` / `sub b = image of a under <transform> { … }`
-    /// (assembly-derivation-toolbox.md, leaf A-alpha, task #6615).
-    ///
-    /// `Some(_)` only for the derived arm; `None` for the bare instantiation,
-    /// collection and specialization arms.
-    ///
-    /// # Discriminator invariant
-    ///
-    /// When `derivation.is_some()`, every specialization-scope field is empty:
-    /// `structure_name.is_empty()`, `body.is_none()`,
-    /// `spec_param_overrides.is_empty()`, `keyed_members.is_empty()`,
-    /// `args.is_empty()`, `type_args.is_empty()`, `is_collection == false`.
-    ///
-    /// This is enforced at the single producer (`ts_parser::lower_sub`) rather
-    /// than encoded in the type, and it is load-bearing rather than tidy:
-    /// existing compiler consumers read `structure_name` / `args` /
-    /// `is_collection` as SPECIALIZATION-SCOPE signals, so a derived sub that
-    /// left any of them populated would be silently mistaken for one of their
-    /// own. Any new producer must uphold it; it is pinned by
-    /// `derived_sub_leaves_every_specialization_scope_field_empty` in
-    /// reify-syntax's `harness_syntax::derived_sub_arm_parser_tests`.
-    ///
-    /// Note that `pose_expr` is deliberately NOT part of that invariant: an
-    /// explicit `at` on a derived sub parses and lowers here, and is rejected
-    /// one layer down as `E_DERIVED_SUB_EXPLICIT_AT` (T8) — a compile-scope
-    /// diagnostic, per the D3-adversary ownership ruling.
-    pub derivation: Option<Box<SubDerivation>>,
     pub span: SourceSpan,
     pub content_hash: ContentHash,
 }
 
-impl SubDecl {
-    /// The structure each instance of this sub is: a keyed sub's element
-    /// structure from `type_args[0]` (its `structure_name` is the `Keyed`
-    /// wrapper), otherwise `structure_name`; the AST twin of the compiler's
-    /// `SubComponentDecl::element_structure_name`. A `List<T>` sub already
-    /// holds `T` in `structure_name`.
-    pub fn element_structure_name(&self) -> &str {
-        match (
-            self.keyed_members.is_empty(),
-            self.type_args.first().map(|t| &t.kind),
-        ) {
-            (false, Some(TypeExprKind::Named { name, .. })) => name,
-            _ => &self.structure_name,
+/// The four ways a sub is written, each holding only what that way can say.
+#[derive(Debug, Clone)]
+pub enum SubForm {
+    /// `sub mount_hole = Hole(diameter: 6mm)`, `sub part = Box<Bolt>()`, and
+    /// indexed, `sub idlers[i in 0..4] = Idler(…)`.
+    Instantiation {
+        structure_name: String,
+        type_args: Vec<TypeExpr>,
+        /// The named constructor arguments, in source order.
+        args: Vec<(String, Expr)>,
+        index: Option<IndexClause>,
+    },
+    /// `sub bolts : List<Bolt>`, `structure_name` being the element's,
+    /// `Bolt`. The grammar admits an `at` here, and the compilers reject it
+    /// (PRD §10: per-element placement is out of scope).
+    Collection { structure_name: String },
+    /// `sub motor : Motor`, with or without braces. For a keyed collection
+    /// `structure_name` is the wrapper `Keyed` itself; ask
+    /// [`SubForm::element_structure_name`] for what each instance is.
+    Colon {
+        structure_name: String,
+        type_args: Vec<TypeExpr>,
+        /// `None` for a sub written with no braces, which `{}` is not.
+        body: Option<ColonBody>,
+    },
+    /// `sub b = mirror of a across <plane> { … }` or `sub b = image of a
+    /// under <transform> { … }`: it names a prototype sub, and no structure.
+    /// An explicit `at` parses here; rejecting it is #6616's.
+    Derived(Box<SubDerivation>),
+}
+
+/// The indexer clause of an indexed instantiation: the `[i in 0..4]` of
+/// `sub idlers[i in 0..4] = …` (indexed-sub-instantiation.md §3.1). The parser
+/// reports each one as not supported yet, at its `TODO(#5482)`.
+#[derive(Debug, Clone)]
+pub struct IndexClause {
+    /// The `i`. Spanned, so that a diagnostic about an unused binder can
+    /// underline the binder token alone.
+    pub binder: SpannedIdent,
+    /// The `0..4`: any expression, not checked here to be a range.
+    pub domain: Expr,
+}
+
+/// What the braces of a colon-form sub hold. Either shape is spec §8.7
+/// specialization scope: one, or one per key.
+#[derive(Debug, Clone)]
+pub enum ColonBody {
+    /// `{ bore = auto  let k = 1 }`: its members, and its `param = value`
+    /// assignments, which are not members; each list in source order. An
+    /// assignment's name is a parameter's, or a path through subs (`leaf.t =
+    /// auto`), and its value is kept whether `auto` or not. The old compile's
+    /// lowering ignores an assignment's guard, so there it applies
+    /// unconditionally.
+    Members {
+        members: Vec<MemberDecl>,
+        overrides: Vec<SubParamOverride>,
+    },
+    /// `{ "intake" => { … }  "exhaust" => { … } }` (PRD §2.2), entry by entry.
+    Keyed(Vec<KeyedSubMemberEntry>),
+}
+
+impl SubForm {
+    /// The structure name as written: a collection's element, a keyed sub's
+    /// `Keyed`. `None` for a derived sub, which names none.
+    pub fn structure_name(&self) -> Option<&str> {
+        match self {
+            Self::Instantiation { structure_name, .. }
+            | Self::Collection { structure_name }
+            | Self::Colon { structure_name, .. } => Some(structure_name),
+            Self::Derived(_) => None,
         }
     }
 
-    /// Each braces assignment as `(name, value, guard)`, in source order.
-    pub fn guarded_spec_param_overrides(
-        &self,
-    ) -> impl Iterator<Item = (&AssignmentPath, &Expr, Option<&WhereClause>)> {
-        self.spec_param_overrides
-            .iter()
-            .map(SubParamOverride::as_parts)
+    /// The type arguments as written after [`SubForm::structure_name`]; empty
+    /// for a collection and a derived sub, which write none there.
+    pub fn type_args(&self) -> &[TypeExpr] {
+        match self {
+            Self::Instantiation { type_args, .. } | Self::Colon { type_args, .. } => type_args,
+            Self::Collection { .. } | Self::Derived(_) => &[],
+        }
     }
 
-    /// Every name this sub's braces assign: the specialization body's, then
-    /// each keyed entry's, then the derived body's overrides, then its
-    /// resets; each list in source order.
+    /// The structure each instance of this sub is: a keyed sub's first type
+    /// argument, otherwise [`SubForm::structure_name`]. The AST twin of the
+    /// compiler's `SubComponentDecl::element_structure_name`.
+    pub fn element_structure_name(&self) -> Option<&str> {
+        self.element().map(|(name, _)| name)
+    }
+
+    /// The type arguments [`SubForm::element_structure_name`] is given.
+    pub fn element_type_args(&self) -> &[TypeExpr] {
+        self.element().map_or(&[], |(_, type_args)| type_args)
+    }
+
+    /// The structure each instance of this sub is, with its type arguments. A
+    /// keyed sub whose first type argument is no name falls back to its own
+    /// name, with none.
+    fn element(&self) -> Option<(&str, &[TypeExpr])> {
+        let name = self.structure_name()?;
+        let Self::Colon {
+            structure_name: _,
+            type_args,
+            body: Some(ColonBody::Keyed(_)),
+        } = self
+        else {
+            return Some((name, self.type_args()));
+        };
+        match type_args.first().map(|argument| &argument.kind) {
+            Some(TypeExprKind::Named { name, type_args }) => Some((name, type_args)),
+            _ => Some((name, &[])),
+        }
+    }
+}
+
+impl SubDecl {
+    /// Every name this sub's braces assign: a specialization body's, each
+    /// keyed entry's, or a derived body's overrides and then its resets; each
+    /// list in source order.
     pub fn assignment_names(&self) -> impl Iterator<Item = &AssignmentPath> {
-        let derivation = self.derivation.as_deref();
-        self.spec_param_overrides
+        let (overrides, entries, resets): (
+            &[SubParamOverride],
+            &[KeyedSubMemberEntry],
+            &[AssignmentPath],
+        ) = match &self.form {
+            SubForm::Colon {
+                body: Some(ColonBody::Members { overrides, .. }),
+                ..
+            } => (overrides, &[], &[]),
+            SubForm::Colon {
+                body: Some(ColonBody::Keyed(entries)),
+                ..
+            } => (&[], entries, &[]),
+            SubForm::Derived(derivation) => {
+                (&derivation.param_overrides, &[], &derivation.param_resets)
+            }
+            SubForm::Instantiation { .. }
+            | SubForm::Collection { .. }
+            | SubForm::Colon { body: None, .. } => (&[], &[], &[]),
+        };
+        overrides
             .iter()
-            .map(|o| &o.name)
-            .chain(
-                self.keyed_members
-                    .iter()
-                    .flat_map(|entry| entry.param_overrides.iter().map(|o| &o.name)),
-            )
-            .chain(
-                derivation
-                    .into_iter()
-                    .flat_map(|d| d.param_overrides.iter().map(|o| &o.name)),
-            )
-            .chain(derivation.into_iter().flat_map(|d| d.param_resets.iter()))
+            .chain(entries.iter().flat_map(|entry| &entry.param_overrides))
+            .map(|assignment| &assignment.name)
+            .chain(resets)
     }
 }
 
@@ -647,8 +639,8 @@ pub struct SubDerivation {
     /// Param overrides from the derived body: `z = 55mm`, `w = auto(free)`,
     /// `z = 55mm where hinged`.
     ///
-    /// Shares `SubDecl::spec_param_overrides`' lowering path and shape — both
-    /// route through `lower_binding_value`, so an `auto` override in a derived
+    /// Shares a specialization body's lowering path and shape — both route
+    /// through `lower_binding_value`, so an `auto` override in a derived
     /// body resolves identically to one in a specialization body. See
     /// [`SubParamOverride`].
     ///
@@ -707,7 +699,7 @@ pub enum SubDerivationKind {
 /// `w = auto(free)`, `z = 55mm where hinged`.
 ///
 /// The one shape all three sub arms share: a specialization body
-/// ([`SubDecl::spec_param_overrides`]), a keyed entry
+/// ([`ColonBody::Members`]), a keyed entry
 /// ([`KeyedSubMemberEntry::param_overrides`]) and a derived body
 /// ([`SubDerivation::param_overrides`]). The guard travels with its override,
 /// so an override can never be read with another override's guard, and a
@@ -921,18 +913,15 @@ pub fn find_param_default_expr<'a>(members: &'a [MemberDecl], name: &str) -> Opt
 
 /// The member lists a `sub` declaration's specialization overrides live in.
 ///
-/// A sub carries its overrides in exactly one of two shapes, and this is the
+/// A colon-form sub's braces carry them in one of two shapes, and this is the
 /// single place in the workspace that knows both:
-///   * `body: Some(members)` — the non-keyed specialization body
+///   * [`ColonBody::Members`] — the non-keyed specialization body
 ///     `sub p : Foo { … }`.
-///   * `keyed_members[].overrides` — one specialization body per key,
-///     `sub p : Foo { "a" => { … }  "b" => { … } }`.
+///   * [`ColonBody::Keyed`] — one specialization body per key,
+///     `sub p : Foo { "a" => { … }  "b" => { … } }`, in declaration order.
 ///
-/// The two are mutually exclusive by construction in `lower_sub` (stated on
-/// `SubDecl.keyed_members`), so this yields the body, OR each keyed entry's
-/// overrides in declaration order, never both. A bare instantiation,
-/// collection, or bare-colon-no-body sub yields nothing at all — it opens no
-/// specialization scope.
+/// A sub of any other form, or one written with no braces, yields nothing at
+/// all — it opens no specialization scope.
 ///
 /// Both shapes are lowered by the SAME `lower_specialization_body_members`, and
 /// a keyed entry's `overrides` CST field is literally a `specialization_body`
@@ -940,27 +929,42 @@ pub fn find_param_default_expr<'a>(members: &'a [MemberDecl], name: &str) -> Opt
 /// answers both with ONE cell, `MemberRecursionSet::sub_overrides`: a per-shape
 /// flag could express a body-yes/keyed-no set, which would mean nothing.
 fn sub_override_bodies(sub: &SubDecl) -> impl Iterator<Item = &[MemberDecl]> {
-    sub.body
-        .as_deref()
+    let (members, entries): (Option<&[MemberDecl]>, &[KeyedSubMemberEntry]) = match &sub.form {
+        SubForm::Colon {
+            body: Some(ColonBody::Members { members, .. }),
+            ..
+        } => (Some(members), &[]),
+        SubForm::Colon {
+            body: Some(ColonBody::Keyed(entries)),
+            ..
+        } => (None, entries),
+        SubForm::Instantiation { .. }
+        | SubForm::Collection { .. }
+        | SubForm::Colon { body: None, .. }
+        | SubForm::Derived(_) => (None, &[]),
+    };
+    members
         .into_iter()
-        .chain(sub.keyed_members.iter().map(|e| e.overrides.as_slice()))
+        .chain(entries.iter().map(|entry| entry.overrides.as_slice()))
 }
 
 /// Visit every member of a specialization-scope body (spec §8.7).
 ///
-/// One scope per override list the sub carries — its non-keyed `body`, or each
-/// `keyed_members[]` entry — with `visitor` invoked on every member of each.
+/// One scope per override list the sub carries — its [`ColonBody::Members`], or
+/// each [`ColonBody::Keyed`] entry — with `visitor` invoked on every member of
+/// each.
 /// Why both shapes are one and the same thing under §8.7 is stated ONCE, on
 /// `sub_override_bodies` (module-private, so not linkable from here), which
 /// owns the union so no caller re-derives it.
 ///
-/// The walker is a no-op only when the sub carries NEITHER shape — a bare
-/// instantiation, a collection, or a bare-colon-no-body sub. Those open no
-/// specialization scope, which makes this function the single discriminator for
-/// "is this a scope root?"; its callers need not re-test the fields.
+/// The walker is a no-op only when the sub carries NEITHER shape — an
+/// instantiation, a collection, a bare-colon-no-body sub or a derived sub.
+/// Those open no specialization scope, which makes this function the single
+/// discriminator for "is this a scope root?"; its callers need not re-test the
+/// form.
 ///
 /// Each scope is walked from depth 0, so a keyed sub's per-entry scopes are
-/// bounded exactly as a body scope is.
+/// bounded exactly as a specialization body is.
 ///
 /// The traversal itself is `walk_members` driven by
 /// `MemberRecursionSet::SPECIALIZATION_SCOPE`, so this walker recurses into:
@@ -1082,7 +1086,7 @@ enum ChildScopeKind {
 /// caller's visitor chooses — but it is listed here so one table carries the
 /// whole picture.
 ///
-/// | const | used by | sub overrides (`body` or keyed) | derived body | `PortDecl.members` | sketch body | early exit |
+/// | const | used by | sub overrides (`ColonBody`, either shape) | derived body | `PortDecl.members` | sketch body | early exit |
 /// |---|---|---|---|---|---|---|
 /// | `SPECIALIZATION_SCOPE` | [`walk_specialization_scope_members`] | yes | no | no | no | no — `B = Infallible` pins it |
 /// | `NAMED_MEMBER_LOOKUP` | [`find_named_member_span_depth`] | no | no | yes | no | yes — first match wins |
@@ -1090,11 +1094,10 @@ enum ChildScopeKind {
 /// | `ALL_MEMBER_BODIES` | [`walk_all_member_bodies`] | yes | no | yes | yes | no — `B = Infallible` pins it |
 /// | `EVERY_CHILD_SCOPE` | [`MemberDecl::child_scopes`] | yes | yes | yes | yes | not a walk — the caller iterates |
 ///
-/// The derived-body column is `no` for every walker: each of them used to reach
-/// a sub's members through `SubDecl.body`, which is `None` on a derived sub, so
-/// none of them has ever seen a derived body. Whether any should is task
-/// #6616's decision (see [`SubDerivation::members`]); it is one flipped cell
-/// here when it is made.
+/// The derived-body column is `no` for every walker: a derived body is no
+/// specialization scope, and none of them has ever seen one. Whether any should
+/// is task #6616's decision (see [`SubDerivation::members`]); it is one flipped
+/// cell here when it is made.
 ///
 /// The sketch-body column is `no` for every lookup/scope set because
 /// sketch-local names are invisible outside the block (PRD
@@ -1184,8 +1187,8 @@ impl MemberRecursionSet {
 
 impl MemberDecl {
     /// Every member list this member opens as a child scope, in source order:
-    /// a sub's specialization overrides (body, or each keyed entry) and its
-    /// derived body; a port's or a sketch's body; a guarded group's `where`
+    /// a sub's specialization body, each of its keyed entries, or its derived
+    /// body; a port's or a sketch's body; a guarded group's `where`
     /// branch, then its `else` branch; each match arm's member as a one-member
     /// list, in arm order. A member that opens no scope yields nothing.
     ///
@@ -1209,7 +1212,18 @@ impl MemberDecl {
         let no_arms: &[MatchArmDeclArmDecl] = &[];
         let (slots, sub, arms): ([Slot<'_>; 2], Option<&SubDecl>, &[MatchArmDeclArmDecl]) =
             match self {
-                MemberDecl::Sub(s) => ([None, None], Some(s), no_arms),
+                MemberDecl::Sub(s) => {
+                    let derived_body = match &s.form {
+                        SubForm::Derived(derivation) => {
+                            Some((ChildScopeKind::DerivedBody, derivation.members.as_slice()))
+                        }
+                        // Their scopes are `sub_override_bodies`, below.
+                        SubForm::Instantiation { .. }
+                        | SubForm::Collection { .. }
+                        | SubForm::Colon { .. } => None,
+                    };
+                    ([derived_body, None], Some(s), no_arms)
+                }
                 MemberDecl::Port(p) => (
                     [Some((ChildScopeKind::PortBody, p.members.as_slice())), None],
                     None,
@@ -1259,15 +1273,10 @@ impl MemberDecl {
                 | MemberDecl::Relate(_)
                 | MemberDecl::PurposeApplication(_) => ([None, None], None, no_arms),
             };
-        let sub_scopes = sub.into_iter().flat_map(|s| {
-            sub_override_bodies(s)
-                .map(|overrides| (ChildScopeKind::SubOverrides, overrides))
-                .chain(
-                    s.derivation
-                        .iter()
-                        .map(|d| (ChildScopeKind::DerivedBody, d.members.as_slice())),
-                )
-        });
+        let sub_scopes = sub
+            .into_iter()
+            .flat_map(sub_override_bodies)
+            .map(|overrides| (ChildScopeKind::SubOverrides, overrides));
         let arm_scopes = arms
             .iter()
             .map(|arm| (ChildScopeKind::MatchArm, std::slice::from_ref(&*arm.member)));
@@ -3571,7 +3580,7 @@ mod member_recursion_set_tests {
 #[cfg(test)]
 mod member_walker_contract_tests {
     use super::member_test_fixtures::*;
-    use super::{MemberDecl, MemberRecursionSet, walk_members};
+    use super::{MemberDecl, MemberRecursionSet, SubForm, walk_members};
     use std::ops::ControlFlow;
 
     // ── (a) declarative recursion-set pin ─────────────────────────────────
@@ -3694,7 +3703,9 @@ mod member_walker_contract_tests {
             MemberDecl::Let(_) => DescendKind::Never,
             MemberDecl::Constraint(_) => DescendKind::Never,
             MemberDecl::ConstraintInst(_) => DescendKind::Never,
-            MemberDecl::Sub(s) if s.derivation.is_some() => DescendKind::IfDerivedBody,
+            MemberDecl::Sub(s) if matches!(s.form, SubForm::Derived(_)) => {
+                DescendKind::IfDerivedBody
+            }
             MemberDecl::Sub(_) => DescendKind::IfSubOverrides,
             MemberDecl::Minimize(_) => DescendKind::Never,
             MemberDecl::Maximize(_) => DescendKind::Never,

@@ -15,13 +15,12 @@ use reify_ast::{
     ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
     FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl, ForallConstraintBody,
     ForallConstraintDecl, GuardedGroupDecl, IndexClause, KeyedSubMemberEntry, LambdaParam, LetDecl,
-    MatchArm,
-    MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl,
+    MatchArm, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl,
     MemberScope, MetaBlockDecl, MinimizeDecl, ModuleDecl, OccurrenceDef, ParamDecl, PortDecl,
     PortRef, PurposeApplicationDecl, PurposeDef, QuantifierKind, RelateDecl, ScopeOrigin,
     SketchDecl, StringPart, StructureDef, SubDecl, SubDerivation, SubDerivationKind,
-    SubDisposition, SubDispositionKind, SubForm, SubParamOverride, TraitDecl, TypeExpr, TypeExprKind,
-    UnitExpr, WhereClause,
+    SubDisposition, SubDispositionKind, SubForm, SubParamOverride, TraitDecl, TypeExpr,
+    TypeExprKind, UnitExpr, WhereClause,
 };
 use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
 
@@ -630,11 +629,7 @@ fn child_scopes_yields_each_scope_a_member_opens() {
         ("Sketch body", sketch(vec![param("a")]), names(&[&["a"]])),
         (
             "Sub with a specialization body",
-            MemberDecl::Sub(sub_with_body(
-                "s",
-                Vec::new(),
-                vec![param("a"), param("b")],
-            )),
+            MemberDecl::Sub(sub_with_body("s", Vec::new(), vec![param("a"), param("b")])),
             names(&[&["a", "b"]]),
         ),
         (
