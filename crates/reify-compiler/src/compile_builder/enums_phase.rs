@@ -262,8 +262,10 @@ pub(crate) fn bind_prelude_enum_defs(tier_env: &ModuleEnv<'_>) -> Vec<EnumDef> {
 
 /// Run phase-6: `ctx.resolution_enums` becomes every enum name bound by
 /// [`crate::name_env`] — module-local enums first, then the prelude winners —
-/// so each type-directed `.find(|e| e.name == n)` consumer binds the NS-P1
-/// winner. The bound names [`name_env::bind_visible`](crate::name_env::bind_visible) does not offer (a direct
+/// one definition per name, the NS-P1 winner. An enum's type names its
+/// definition, so a type-directed read finds it here only when it is that
+/// winner, and otherwise in the module that declares it
+/// (`CompilationScope::enum_definition`). The bound names [`name_env::bind_visible`](crate::name_env::bind_visible) does not offer (a direct
 /// import's non-pub enums) are hidden from name-directed lookups: the table
 /// carries them as its hide set. The table is the env's own
 /// ([`ModuleEnv::resolution_enums`]), so a scope over the module's env resolves

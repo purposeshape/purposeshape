@@ -83,13 +83,13 @@ fn resolve_variant_head<'a>(
             .find(|v| v.name == variant_name)
             .map(|v| VariantHead::Declared(e, v))
     };
-    let annotated_name = match expected_type {
-        Some(Type::Enum(def)) => Some(&def.name),
-        Some(Type::Applied { name, .. }) => Some(name),
+    let annotated_enum = match expected_type {
+        Some(Type::Enum(def)) => enum_defs
+            .nameable()
+            .find(|e| e.name == def.name && e.module == def.module),
+        Some(Type::Applied { name, .. }) => enum_defs.nameable().find(|e| &e.name == name),
         _ => None,
     };
-    let annotated_enum =
-        annotated_name.and_then(|name| enum_defs.nameable().find(|e| &e.name == name));
     match annotated_enum {
         Some(e) => declared_variant(e).unwrap_or(VariantHead::NotInAnnotatedEnum(e)),
         None => enum_defs

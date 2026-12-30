@@ -111,6 +111,25 @@ impl<'a> EnumTable<'a> {
         }
     }
 
+    /// The enum `def` names, when this table holds it; an enum of another module
+    /// with that bare name is not it.
+    pub(crate) fn definition(&self, def: &DefRef) -> Option<&reify_ir::EnumDef> {
+        self.all_including_hidden()
+            .iter()
+            .find(|e| e.name == def.name && e.module == def.module)
+    }
+
+    /// The name a diagnostic here gives the enum `def`: bare, or with its module
+    /// where that bare name means another enum here (PRD
+    /// cross-module-lexical-scoping C-I6).
+    pub(crate) fn diagnostic_name(&self, def: &DefRef) -> String {
+        let bound = self
+            .nameable()
+            .find(|e| e.name == def.name)
+            .map_or_else(|| def.clone(), |e| e.def_ref());
+        DefRef::pair_names(def, &bound).0
+    }
+
     /// The same table with `names` no longer hidden. A new value: `self` is unchanged.
     pub(crate) fn revealing(&self, names: &HashSet<String>) -> EnumTable<'a> {
         EnumTable {

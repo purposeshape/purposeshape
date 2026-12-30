@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use reify_core::{DimensionVector, Type, ValueCellId};
-use reify_ir::{CompiledFunction, Value};
+use reify_core::{DefRef, DimensionVector, Type, ValueCellId};
+use reify_ir::{CompiledFunction, EnumDef, Value};
 
 use crate::source_unit::{ExprMode, SourceUnitRecorder};
 use crate::source_unit_tables::LOCAL_REFERENCE_ENTITY;
@@ -349,7 +349,9 @@ pub struct CompilationScope<'u> {
     /// of one of its own definitions reads this scope's tables instead.
     /// [`NoModules`](module_env_view::NoModules) for a scope compiled outside a
     /// program.
-    // G-allow: the consumers are the type-directed lookups of #11339 and #11485 (C-I11)
+    ///
+    /// [`Self::enum_definition`] reads it for enums; #11485 adds the lookups of
+    /// structures and traits.
     pub provider: &'u dyn ModuleProvider,
     /// Module-local ctor-view names whose template this scope cannot use
     /// (task #5494, PRD stdlib-namespace D-8).
@@ -549,6 +551,35 @@ impl<'u> CompilationScope<'u> {
         let mut scope: CompilationScope<'v> = self.clone();
         scope.module = &tables.0;
         scope
+    }
+
+    /// The enum `def` names (C-I11), wherever its module sits in the program:
+    /// this scope's own table holds the enums its module declares and imports,
+    /// and the provider holds every other module. `None` when neither has it.
+    pub(crate) fn enum_definition(&self, def: &DefRef) -> Option<&'u EnumDef> {
+        let (module, provider) = (self.module, self.provider);
+        module.enum_table().definition(def).or_else(|| {
+            let declaring = provider.compiled_module(&def.module)?;
+            declaring.enum_defs.iter().find(|e| e.name == def.name)
+        })
+    }
+
+    /// The enum a `match` on a value of type `ty` dispatches on, with the name
+    /// a diagnostic about it prints; `None` when `ty` is no enum's type or its
+    /// enum is not found. A generic enum's type carries no module yet, so it is
+    /// found by bare name.
+    pub(crate) fn match_enum(&self, ty: &Type) -> Option<(&'u EnumDef, String)> {
+        let module = self.module;
+        let enums = module.enum_table();
+        match ty {
+            Type::Enum(def) => Some((self.enum_definition(def)?, enums.diagnostic_name(def))),
+            Type::Applied { name, .. } => enums
+                .all_including_hidden()
+                .iter()
+                .find(|e| e.name == *name)
+                .map(|e| (e, name.clone())),
+            _ => None,
+        }
     }
 
     /// The unit being compiled, in the source-unit mode.

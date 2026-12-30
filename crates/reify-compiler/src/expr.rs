@@ -4745,35 +4745,18 @@ fn compile_expr_guarded_with_expected_inner(
             // For Type::Applied{name,args} (generic enums, δ #4032), build a subst map by
             // zipping EnumDef.type_params ↔ args so binder types are substituted correctly.
             // For Type::Enum (non-generic, ε), the subst map is empty (identity substitution).
-            let (resolved_enum, binder_subst): (
-                Option<&reify_ir::EnumDef>,
-                std::collections::HashMap<String, Type>,
-            ) = match &compiled_discriminant.result_type {
-                Type::Enum(def) => (
-                    enum_defs
-                        .all_including_hidden()
+            let match_enum = scope.match_enum(&compiled_discriminant.result_type);
+            let resolved_enum = match_enum.as_ref().map(|(enum_def, _)| *enum_def);
+            let binder_subst: std::collections::HashMap<String, Type> =
+                match (&compiled_discriminant.result_type, resolved_enum) {
+                    (Type::Applied { args, .. }, Some(enum_def)) => enum_def
+                        .type_params
                         .iter()
-                        .find(|e| e.name == def.name),
-                    std::collections::HashMap::new(),
-                ),
-                Type::Applied { name, args } => {
-                    let enum_def = enum_defs
-                        .all_including_hidden()
-                        .iter()
-                        .find(|e| e.name == *name);
-                    let subst = enum_def
-                        .map(|e| {
-                            e.type_params
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .zip(args.iter().cloned())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    (enum_def, subst)
-                }
-                _ => (None, std::collections::HashMap::new()),
-            };
+                        .map(|p| p.name.clone())
+                        .zip(args.iter().cloned())
+                        .collect(),
+                    _ => std::collections::HashMap::new(),
+                };
 
             // Lowers a simple (non-binding) pattern to IR.  Shared by the
             // has_bind and non-bind branches below to avoid duplicating the
@@ -4955,20 +4938,9 @@ fn compile_expr_guarded_with_expected_inner(
 
             // Exhaustiveness check: if discriminant is a known enum type,
             // verify all variants are covered by arm patterns or a wildcard.
-            // δ #4032: also handle Type::Applied{name,..} (generic enums) by
-            // resolving the enum_def from the Applied name — tag-only exhaustiveness
-            // is independent of type args, so the existing logic applies unchanged.
-            let exhaustiveness_enum_name: Option<&str> = match &compiled_discriminant.result_type {
-                Type::Enum(def) => Some(def.name.as_str()),
-                Type::Applied { name, .. } => Some(name.as_str()),
-                _ => None,
-            };
-            if let Some(enum_name) = exhaustiveness_enum_name
-                && let Some(enum_def) = enum_defs
-                    .all_including_hidden()
-                    .iter()
-                    .find(|e| e.name == enum_name)
-            {
+            // A generic enum's type args do not matter here: exhaustiveness reads
+            // variant tags only (δ #4032).
+            if let Some((enum_def, enum_name)) = match_enum {
                 let has_wildcard = compiled_arms
                     .iter()
                     .any(|arm| arm.patterns.iter().any(|p| matches!(p, reify_ir::CompiledPattern::Wildcard)));

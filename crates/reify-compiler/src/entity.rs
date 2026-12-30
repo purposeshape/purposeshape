@@ -4138,19 +4138,15 @@ fn compile_match_arm_decl_group(
     // guard that is unconditionally false, with no diagnostic emitted. We only
     // emit (we do not return), so that downstream compilation can continue and
     // surface follow-on issues in one pass.
-    let known_enum_variants: Option<&[reify_ir::EnumVariantDef]> = enum_defs
-        .all_including_hidden()
-        .iter()
-        .find(|e| e.name == enum_type_name)
-        .map(|e| e.variants.as_slice());
-    if let Some(variants) = known_enum_variants {
+    if let Some((enum_def, enum_name)) = scope.match_enum(&discriminant_ref.result_type) {
+        let variants = &enum_def.variants;
         for arm in &m.arms {
             for pat in &arm.patterns {
                 if !variants.iter().any(|v| v.name == *pat) {
                     diagnostics.push(
                         Diagnostic::error(format!(
                             "match-arm pattern '{}' is not a variant of enum '{}'",
-                            pat, enum_type_name
+                            pat, enum_name
                         ))
                         .with_label(DiagnosticLabel::new(arm.span, "unknown enum variant")),
                     );
@@ -4177,7 +4173,7 @@ fn compile_match_arm_decl_group(
             diagnostics.push(
                 Diagnostic::error(format!(
                     "non-exhaustive match on '{}': missing variant(s) {}",
-                    enum_type_name,
+                    enum_name,
                     missing
                         .iter()
                         .map(|v| format!("'{v}'"))
@@ -4436,8 +4432,9 @@ fn compile_match_arm_decl_group(
 }
 
 /// The enum a decl-form `match` dispatches on: the discriminant cell, the base
-/// enum's name, and the cell's own declared type (a bare `Type::Enum`, or a
-/// `Type::Applied` that keeps a generic enum's type args).
+/// enum's bare name, which its values carry, and the cell's own declared type
+/// (a bare `Type::Enum`, or a `Type::Applied` that keeps a generic enum's type
+/// args).
 struct MatchArmDiscriminant {
     cell_id: ValueCellId,
     enum_name: String,
@@ -4451,9 +4448,8 @@ struct MatchArmDiscriminant {
 /// Enum identity comes from [`base_enum_name`], the crate's single bare-vs-applied
 /// enum oracle (type_compat.rs): an annotated generic-enum param (`Type::Applied`)
 /// is accepted, a generic STRUCTURE's `Type::Applied` — spelled the same way — is
-/// not.  Task #6020 plans one discriminant-to-`EnumDef` resolver,
-/// `match_discriminant_enum` in expr.rs, shared with the expression-form match;
-/// this helper should route through it once it lands.
+/// not.  The definition itself, which the arms are checked against, comes from
+/// [`CompilationScope::match_enum`], shared with the expression-form match.
 fn resolve_match_arm_discriminant(
     discriminant: &reify_ast::Expr,
     scope: &CompilationScope,
