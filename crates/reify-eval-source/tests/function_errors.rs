@@ -2,6 +2,8 @@
 //! the existing compile alone compiles that text, seen through the second
 //! output's one entry, `compile_entry`.
 
+use std::ops::Range;
+
 use reify_core::{Diagnostic, Severity};
 use reify_eval_source::compile_entry;
 
@@ -259,4 +261,210 @@ fn an_error_of_the_modules_own_text_is_not_taken_for_one_in_another_modules_defa
             "the default `{body}` compiles: {found:#?}"
         );
     }
+}
+
+/// Where `text`, which `source` holds once, lies in it.
+fn place(source: &str, text: &str) -> Range<usize> {
+    let mut found = source.match_indices(text);
+    let (start, _) = found
+        .next()
+        .unwrap_or_else(|| panic!("`{text}` is in\n{source}"));
+    assert!(found.next().is_none(), "`{text}` is there once:\n{source}");
+    start..start + text.len()
+}
+
+/// Asserts that the place of `held` in its source lies within the place of
+/// `covering` in the other source, each given as `(source, text)`. A case
+/// about a place that either of two files may hold tests nothing otherwise.
+fn assert_covers(covering: (&str, &str), held: (&str, &str)) {
+    let outer = place(covering.0, covering.1);
+    let inner = place(held.0, held.1);
+    assert!(
+        outer.start <= inner.start && inner.end <= outer.end,
+        "{outer:?} holds {inner:?}: `{}` covers `{}`",
+        covering.1,
+        held.1
+    );
+}
+
+/// A function of two lines the existing compile takes, which stands in
+/// `main.ri` where its text covers the place of an error in `lib.ri`.
+const DOUBLED: &str = "fn doubled(x : Length) -> Length {\n    \
+                           let twice = x * 2;\n    \
+                           twice\n\
+                       }\n";
+
+/// A library whose trait gives a `let` that reads a later one. The existing
+/// compile refuses it in a structure given it, at `inner * 2`, and the second
+/// output, which compiles a member once every member's type is known, does
+/// not. `space` stands before the `let`.
+fn padded_trait(space: &str) -> String {
+    format!(
+        "module lib\n\n\
+         pub trait Padded {{\n    \
+             {space}let outer = inner * 2\n    \
+             let inner = 2mm\n\
+         }}\n"
+    )
+}
+
+/// Reproduces defect `review:13205:342ee9871efd`: the error raised in the
+/// trait's `let`, at an offset of the library's file, was taken for one of
+/// the function that covers that offset of this file, and a program that
+/// compiles was refused.
+#[test]
+fn an_error_in_another_files_text_is_not_taken_for_one_in_a_function_at_its_offset() {
+    let reads_a_later_let = padded_trait("");
+    let constrains_a_later_let = "module lib\n\n\
+                                  pub trait Padded {\n    \
+                                      constraint later > 1mm\n\
+                                  }\n"
+    .to_owned();
+    for (lib, refused, member) in [
+        (reads_a_later_let, "inner * 2", "let y = doubled(2mm)"),
+        (
+            constrains_a_later_let,
+            "later > 1mm",
+            "let later = doubled(2mm)",
+        ),
+    ] {
+        let main = format!(
+            "module main\nimport lib\n\n{DOUBLED}\nstructure def Top : Padded {{ {member} }}\n"
+        );
+        assert_covers((&main, DOUBLED), (&lib, refused));
+        let found = errors(&main, &[("lib.ri", &lib)]);
+        assert!(found.is_empty(), "`{refused}` compiles: {found:#?}");
+    }
+}
+
+/// An `undef` the text of an own function writes is no sign that the function
+/// was refused, whichever way its compile is paired with that text.
+#[test]
+fn an_undef_an_own_function_writes_does_not_make_another_files_error_its_own() {
+    let lib = padded_trait(&" ".repeat(200));
+    let pad = " ".repeat(2000);
+    for (form, covering, rest) in [
+        (
+            "a top-level function",
+            format!("fn half(x : Length) -> Length {{ if true then x * 2 else undef{pad} }}"),
+            "",
+        ),
+        (
+            "an overload beside one that writes it",
+            format!("fn half(x : Length) -> Length {{ x * 2{pad} }}"),
+            "fn half(x : Angle) -> Length { if true then 2mm else undef }\n",
+        ),
+        (
+            "an own trait's default given to two structures",
+            format!("trait Own {{ fn dd(self) -> Length {{ if true then 2mm else undef{pad} }} }}"),
+            "structure def One : Own {}\nstructure def Two : Own {}\n",
+        ),
+        (
+            "a structure's own `fn`",
+            format!(
+                "structure def One : Own {{ \
+                 fn dd(self) -> Length {{ if true then 2mm else undef{pad} }} }}"
+            ),
+            "trait Own { fn dd(self) -> Length }\n",
+        ),
+    ] {
+        let main =
+            format!("module main\nimport lib\n{covering}\n{rest}structure def Top : Padded {{}}\n");
+        let function = &covering[covering.find("fn ").expect("a `fn`")..];
+        let function = function.strip_suffix(" }").unwrap_or(function);
+        assert_covers((&main, function), (&lib, "inner * 2"));
+        let found = errors(&main, &[("lib.ri", &lib)]);
+        assert!(found.is_empty(), "in {form}: {found:#?}");
+    }
+}
+
+/// The default's error is reported at the structure given it, and not a
+/// second time as an error of the function that covers its offset.
+#[test]
+fn an_error_in_another_modules_default_is_not_also_one_of_a_function_at_its_offset() {
+    let lib = "module lib\n\npub trait D { fn dd(self) -> Length { self.leaf.t } }\n";
+    let main = format!(
+        "module main\nimport lib\n\n{DOUBLED}\
+         structure def L {{ param t : Length = 3mm }}\n\
+         structure def Top : D {{ sub leaf : L  let y = doubled(2mm) }}\n"
+    );
+    assert_covers((&main, DOUBLED), (lib, "self.leaf.t"));
+    let error = only_error(&main, &[("lib.ri", lib)]);
+    let at = marked(&main, &error);
+    assert!(at.starts_with("structure def Top"), "it marks `{at}`");
+}
+
+/// A function the existing compile refused is reported where another file's
+/// text covers the offset of the refused part too.
+#[test]
+fn a_refused_function_is_reported_where_another_files_text_covers_its_offset() {
+    let wide = format!("let wide = if true then 2mm{} else 1mm", " ".repeat(2000));
+    let lib = format!("module lib\npub trait Wide {{ {wide} }}\n");
+    for (form, read, rest) in [
+        (
+            "a top-level function",
+            "m.leaf.t",
+            "fn deep(m : M) -> Length { m.leaf.t }\n",
+        ),
+        (
+            "an overload after one that writes an `undef`",
+            "m.leaf.t",
+            "fn deep(m : L) -> Length { undef }\n\
+             fn deep(m : M) -> Length { m.leaf.t }\n",
+        ),
+        (
+            "a structure's own `fn`",
+            "self.leaf.t",
+            "trait D { fn dd(self) -> Length }\n\
+             structure def One : D { sub leaf : L  fn dd(self) -> Length { self.leaf.t } }\n",
+        ),
+        (
+            "the `fn` of a structure nested in a purpose",
+            "self.leaf.t",
+            "trait D { fn dd(self) -> Length }\n\
+             purpose thin(s : Top) {\n    \
+                 structure def In : D { sub leaf : L  fn dd(self) -> Length { self.leaf.t } }\n\
+             }\n",
+        ),
+        (
+            "an own trait's default",
+            "self.leaf.t",
+            "trait D { fn dd(self) -> Length { self.leaf.t } }\n\
+             structure def One : D { sub leaf : L }\n",
+        ),
+    ] {
+        let main = format!("module main\nimport lib\n{PARTS}structure def Top : Wide {{}}\n{rest}");
+        assert_covers((&lib, &wide), (&main, read));
+        let error = only_error(&main, &[("lib.ri", &lib)]);
+        assert_eq!(marked(&main, &error), read, "in {form}");
+    }
+}
+
+/// One function's refusal is no sign that another was refused.
+#[test]
+fn a_refused_function_does_not_make_another_files_error_one_of_its_neighbour() {
+    let lib = padded_trait("");
+    let main = format!(
+        "module main\nimport lib\n\n{DOUBLED}{PARTS}\
+         fn deep(m : M) -> Length {{ m.leaf.t }}\n\
+         structure def Top : Padded {{ let y = doubled(2mm) }}\n"
+    );
+    assert_covers((&main, DOUBLED), (&lib, "inner * 2"));
+    let error = only_error(&main, &[("lib.ri", &lib)]);
+    assert_eq!(marked(&main, &error), "m.leaf.t");
+}
+
+/// A sum of two dimensions leaves no `undef` in the function's compile. No
+/// other file's text reaches its offset, so the place alone tells whose error
+/// it is.
+#[test]
+fn a_refusal_that_leaves_no_undef_is_reported_where_no_other_files_text_lies() {
+    let lib = "module lib\npub trait Short { let s = 1mm }\n";
+    let main = "module main\n\
+                import lib\n\
+                structure def Top : Short {}\n\
+                fn sum() -> Length { 1mm + 1kg }\n";
+    assert!(place(main, "1mm + 1kg").start > lib.len());
+    let error = only_error(main, &[("lib.ri", lib)]);
+    assert_eq!(marked(main, &error), "1mm + 1kg");
 }
