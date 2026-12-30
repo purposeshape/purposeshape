@@ -32,7 +32,7 @@ source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # release_declared_set() is the single source of truth for the declared
 # release-sensitive crate set, so T17-AMB's non-vacuity guard cannot drift from
-# scripts/release-sensitive-crates.txt through a second grep over that file.
+# what the crates declare.
 [ -f "$REPO_ROOT/scripts/release-scope-lib.sh" ] || { echo "ERROR: release-scope-lib.sh not found at $REPO_ROOT/scripts/release-scope-lib.sh"; exit 1; }
 source "$REPO_ROOT/scripts/release-scope-lib.sh"
 

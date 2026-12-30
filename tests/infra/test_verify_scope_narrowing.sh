@@ -296,7 +296,7 @@ assert "MG-B6b: RUN_RUST=1, RUN_GUI=1, RUN_OCCT_GATE=1 (forced full scope, not e
 #
 # The override is now `reify-doc reify-constraints` and reify-constraints is
 # DELIBERATELY a crate that IS release-sensitive today
-# (scripts/release-sensitive-crates.txt): its ` -p reify-constraints` on the
+# (its Cargo.toml declares release_sensitive): its ` -p reify-constraints` on the
 # release pass is expected, permitted, and no longer confusable with a narrowing
 # leak. That retires the old SENTINEL REQUIREMENT outright rather than
 # re-parameterising it.
@@ -374,8 +374,8 @@ assert "MG-B5: release-sensitivity pass present with -p reify- (permitted axis: 
 #
 # The last assertion is the load-bearing one: plan_is_narrowing_axis_line
 # (tests/infra/plan_capture_lib.sh) encodes a MODEL of verify.sh's three
-# $AFFECTED_ALL_FLAGS sites, and a model can go stale. reify-doc is on neither
-# declared list (occt-touching-crates.txt, release-sensitive-crates.txt) and on
+# $AFFECTED_ALL_FLAGS sites, and a model can go stale. reify-doc is in neither
+# declared set (occt-touching-crates.txt, the release_sensitive crates) and on
 # no fixed axis, so under an active override it can ONLY reach the plan via
 # narrowing. Finding it OFF the axis therefore means verify.sh grew a narrowing
 # site the classifier does not recognise — which would silently turn MG-B5's

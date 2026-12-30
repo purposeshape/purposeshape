@@ -1166,8 +1166,8 @@ fn gradient_of_field_with_non_numeric_lambda() {
 /// `as_f64()`, giving `Value::Undef`. That release-only assertion was
 /// deliberately NOT retained here or elsewhere: re-adding any
 /// `#[cfg(not(debug_assertions))]` (or runtime `cfg!(not(debug_assertions))`)
-/// site to this crate would put `reify-expr` back on
-/// `scripts/release-sensitive-crates.txt`, undoing this task's goal (PRD
+/// site to this crate would oblige `reify-expr` to declare `release_sensitive`
+/// in its `Cargo.toml` again, undoing this task's goal (PRD
 /// merge-gate-compile-cost.md §3 W3 task A4).
 ///
 /// So, post re-expression, the release-mode path through that specific

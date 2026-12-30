@@ -6,7 +6,7 @@
 #
 # WHY THIS GUARD EXISTS
 # ----------------------
-# reify-audit is absent from scripts/release-sensitive-crates.txt, so the
+# reify-audit does not declare release_sensitive in its Cargo.toml, so the
 # merge-gate release pass (verify.sh --profile both) never rebuilds
 # target/release/reify-audit. Without a caller-side guard, both the predone
 # wrapper and the /audit skill silently serve a stale detector that may predate
@@ -160,13 +160,13 @@
 #   on the project behind a 30s stall per flip.  The reinstall runs out of band
 #   instead: hooks/reference-transaction launches scripts/reify-audit-reinstall.sh
 #   whenever main advances (§11.1.6).
-# - Adding reify-audit to scripts/release-sensitive-crates.txt.  Wrong
-#   mechanism: that file declares which crates have tests whose behaviour
-#   differs between debug and release, so the merge-gate RELEASE pass runs
+# - Declaring release_sensitive in reify-audit's Cargo.toml.  Wrong
+#   mechanism: that key says the crate has tests whose behaviour differs
+#   between debug and release, so the merge-gate RELEASE pass runs
 #   them.  It never invokes `cargo install` and never touches ~/.cargo/bin.
 #   Worse, tests/infra/test_release_scoped_scope.sh asserts SET EQUALITY
-#   between that list and a grep-derived set, so an unjustified entry reds the
-#   gate.  The post-landing install path is the hook-launched installer
+#   between the declaring crates and a grep-derived set, so an unjustified key
+#   reds the gate.  The post-landing install path is the hook-launched installer
 #   above, not this library.
 
 # Source guard — prevent double-sourcing.
