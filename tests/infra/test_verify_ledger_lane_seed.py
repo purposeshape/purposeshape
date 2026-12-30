@@ -4,7 +4,7 @@ test_verify_ledger_lane_seed.py — the lane seed stamp and the agent cargo star
 
 SeedStampTests EXECUTES the real scripts/seed-warm-lane.sh `<base> <lane>
 --fresh-checkout` on a tempdir fixture (the run_helper_real recipe of
-test_seed_warm_lane.sh: a `cp` stub that physically copies, a `git` stub with
+seed_warm_lane_harness_lib.sh: a `cp` stub that physically copies, a `git` stub with
 an empty diff and a fixed rev-parse, a hand-written build-config stamp) and
 reads the <lane>.seed-stamp.json it leaves beside the lane dir. Its failed-clone case
 also runs warm-lane-gc.sh's skip gate (scripts/lib_lane_seed.sh) on that lane.

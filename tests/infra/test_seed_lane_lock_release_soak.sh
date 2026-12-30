@@ -138,8 +138,8 @@ _wait_for_reader_lock() {
 # _wait_until <deadline-seconds> <predicate-cmd...>
 # Generic bounded causal poll (technique R): runs "$@" every 0.05s until it
 # exits 0 or the deadline elapses. Same tick cadence and deadline arithmetic as
-# _wait_for_reader_lock above; mirrors test_seed_warm_lane.sh's helper of the
-# same name. Deliberately NOT an elapsed-time assertion -- it only ever waits
+# _wait_for_reader_lock above; mirrors seed_warm_lane_harness_lib.sh's helper of
+# the same name. Deliberately NOT an elapsed-time assertion -- it only ever waits
 # LONGER on a slow box, and the pass/fail signal is the predicate.
 _wait_until() {
     local deadline_s="$1"
@@ -452,7 +452,7 @@ while [ "$_i" -lt "$SOAK_ITERS" ]; do
     # property rather than dependent on its absence: what the soak measures is
     # then identical whether that property holds or regresses, so a future
     # change in either direction cannot silently move the instrument. Same
-    # capture discipline as test_seed_warm_lane.sh's run_helper_real.
+    # capture discipline as seed_warm_lane_harness_lib.sh's run_helper_real.
     : > "$SOAK_OUT_FILE"
     : > "$SOAK_ERR_FILE"
     _rc=0

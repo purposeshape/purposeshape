@@ -134,12 +134,13 @@ scripts/seed-warm-lane.sh            tests/infra/test_warm_lane_pool.sh
 # intra-run-serial classification of test_reify_audit_ptodo.sh silently
 # rests on.
 scripts/seed-warm-lane.sh            tests/infra/test_target_per_lane_independence.sh
-# Task 6889: the SUT's OWN suite. Measured gap — tests/infra/test_seed_warm_lane.sh
-# had no row anywhere in this map, so editing scripts/seed-warm-lane.sh selected
-# the two rows above but never the 5500-line suite that actually exercises the
-# script end to end (its stdout contract, its mode gating, its post-conditions).
+# Task 6889: the SUT's OWN suites, which exercise the script end to end (its
+# stdout contract, its mode gating, its post-conditions). A glob, so that a
+# suite added later is selected too (task 8719). It covers the canon-stamp suite
+# as well, which therefore has no row of its own for this artifact: the emitter
+# dedupes by glob string, so a second row would run that suite twice.
 # Same one-artifact-multiple-rows pattern already used for this artifact above.
-scripts/seed-warm-lane.sh            tests/infra/test_seed_warm_lane.sh
+scripts/seed-warm-lane.sh            tests/infra/test_seed_warm_lane*.sh
 # Task 8719: the harness every bash seed suite sources, and its own suite.
 tests/infra/seed_warm_lane_harness_lib.sh  tests/infra/test_seed_warm_lane*.sh
 tests/infra/test_seed_warm_lane_harness_lib.py  tests/infra/test_seed_warm_lane_harness_lib.sh
@@ -219,8 +220,8 @@ scripts/cargo_depinfo.py  tests/infra/test_drop_canon_invocation_files.sh
 # Their suites write synthetic dep-info records through one shared fixture writer.
 tests/infra/cargo_depinfo_fixture.py  tests/infra/test_seed_depinfo_relocation.sh
 tests/infra/cargo_depinfo_fixture.py  tests/infra/test_evict_dirty_target_units.sh
-# Task 10230: the seed honours the canonical-build-path stamp of a cloned base target.
-scripts/seed-warm-lane.sh    tests/infra/test_seed_warm_lane_canon_stamp.sh
+# Task 10230: the seed honours the canonical-build-path stamp of a cloned base
+# target. scripts/seed-warm-lane.sh selects the suite through its glob row above.
 tests/infra/test_seed_warm_lane_canon_stamp.py    tests/infra/test_seed_warm_lane_canon_stamp.sh
 # It asserts relocate-depinfo-paths.py's own summary line, positively for an
 # adapted target and negatively for a kept one, so a wording change reds here.
@@ -251,10 +252,10 @@ tests/infra/refresh_warm_base_harness.py  tests/infra/test_drop_canon_invocation
 scripts/seed-warm-lane.sh  tests/infra/test_drop_canon_invocation_files.sh
 tests/infra/seed_warm_lane_harness.py  tests/infra/test_drop_canon_invocation_files.sh
 # The real dropper runs after every clone of the suites that seed through the
-# real seed or a copy of it (the copies stage it beside themselves).
-scripts/drop-canon-invocation-files.py  tests/infra/test_seed_warm_lane.sh
+# real seed or a copy of it (the copies stage it beside themselves). The glob
+# covers the canon-stamp suite too.
+scripts/drop-canon-invocation-files.py  tests/infra/test_seed_warm_lane*.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_seed_depinfo_relocation.sh
-scripts/drop-canon-invocation-files.py  tests/infra/test_seed_warm_lane_canon_stamp.sh
 # The real seed, and so the real dropper after its clone, also runs in place
 # inside these suites. test_warm_lane_pool.sh runs the real refresh too, so its
 # row sits with the refresh siblings below. test_git_rerere_guard.sh only reads
@@ -1151,7 +1152,7 @@ scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_sizing_lifecycle.sh
 # held-assertion that seed, thin and gc now take through it, so each of their
 # suites, the fork guard whose Cycle 3 scans `cat lib seed`, and every suite
 # whose fixture copies the lib beside a seed copy, gets a row too.
-scripts/lib_lane_lock.sh    tests/infra/test_seed_warm_lane.sh
+scripts/lib_lane_lock.sh    tests/infra/test_seed_warm_lane*.sh
 scripts/lib_lane_lock.sh    tests/infra/test_thin_warm_lane.sh
 scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_gc.sh
 scripts/lib_lane_lock.sh    tests/infra/test_flock_detached_fork_guard.sh
