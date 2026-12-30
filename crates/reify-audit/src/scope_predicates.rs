@@ -1,3 +1,479 @@
+//! The paths each ratchet reads, parsed from `scope-predicates.toml`, the one
+//! home reify-audit shares with the verify pipeline's selection. That file's
+//! header gives the grammar. A detector keeps its own named predicate and
+//! asks this module for the rule. The module imports nothing from the crate,
+//! so any detector can read it without forming a cycle.
+
+use serde::Deserialize;
+use std::fmt;
+use std::sync::LazyLock;
+
+/// The shared file, named in every refusal.
+const FILE: &str = "crates/reify-audit/scope-predicates.toml";
+const EMBEDDED: &str = include_str!("../scope-predicates.toml");
+
+/// The embedded file's predicates, parsed once.
+///
+/// # Panics
+/// When the embedded file breaks an invariant.
+pub(crate) fn predicates() -> &'static ScopePredicates {
+    static PREDICATES: LazyLock<ScopePredicates> =
+        LazyLock::new(|| ScopePredicates::parse(EMBEDDED).unwrap_or_else(|e| panic!("{e}")));
+    &PREDICATES
+}
+
+// -- the file as written ----------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopeFile {
+    ptodo: PtodoTable,
+    test_path: TestPathTable,
+    pdiag: PdiagTable,
+    pdoccover: PdoccoverTable,
+    pdrop: PdropTable,
+    stdlib_census: PathScopeTable,
+    declaration_scope: PathScopeTable,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PtodoTable {
+    swept_extensions: Vec<SweptExtension>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SweptExtension {
+    extension: String,
+    language: SweptLang,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestPathTable {
+    contains: Vec<String>,
+    ends_with: Vec<String>,
+    examples_inside: Vec<String>,
+    examples_outside: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdiagTable {
+    baseline: String,
+    swept: PathScopeTable,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdoccoverTable {
+    census: Vec<String>,
+    baseline: String,
+    chunks: PathScopeTable,
+    oracle: Vec<PathScopeTable>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdropTable {
+    baseline: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathScopeTable {
+    roots: Vec<String>,
+    extensions: Vec<String>,
+    #[serde(default)]
+    exclude_prefixes: Vec<String>,
+    #[serde(default)]
+    exclude_test_paths: bool,
+    examples_inside: Vec<String>,
+    examples_outside: Vec<String>,
+}
+
+// -- the predicates ---------------------------------------------------------
+
+/// The language a file PTODO sweeps is scanned as: which line-comment syntax
+/// it has and whether the `.rs`-only lanes apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SweptLang {
+    /// `//` comments plus the Rust-only lanes: stub macros, `#[ignore]`, δ-A,
+    /// δ-B and G-allow.
+    Rust,
+    /// `//` line comments, no Rust-only lane.
+    SlashComment,
+    /// `#` line comments.
+    HashComment,
+}
+
+impl SweptLang {
+    /// The language of `path`, or `None` when PTODO does not sweep it.
+    pub(crate) fn of_path(path: &str) -> Option<SweptLang> {
+        predicates().ptodo.language_of(path)
+    }
+
+    pub(crate) fn is_rust(self) -> bool {
+        self == SweptLang::Rust
+    }
+
+    /// Whether the language writes line comments as `//`.
+    pub(crate) fn has_slash_line_comments(self) -> bool {
+        matches!(self, SweptLang::Rust | SweptLang::SlashComment)
+    }
+}
+
+/// Every predicate the file declares. Built only by
+/// [`ScopePredicates::parse`], so one that exists meets every invariant.
+#[derive(Debug)]
+pub(crate) struct ScopePredicates {
+    pub(crate) ptodo: PtodoScope,
+    pub(crate) test_path: TestPathRule,
+    pub(crate) pdiag_swept: PathScope,
+    pub(crate) pdoccover_chunks: PathScope,
+    pub(crate) pdoccover_oracle: Vec<PathScope>,
+    pub(crate) stdlib_census: PathScope,
+    pub(crate) declaration_scope: PathScope,
+}
+
+impl ScopePredicates {
+    pub(crate) fn parse(text: &str) -> Result<ScopePredicates, ScopePredicatesError> {
+        let file: ScopeFile =
+            toml::from_str(text).map_err(|e| ScopePredicatesError::from_toml(text, &e))?;
+        check_file_path("pdiag.baseline", &file.pdiag.baseline)?;
+        check_file_path("pdoccover.baseline", &file.pdoccover.baseline)?;
+        check_file_path("pdrop.baseline", &file.pdrop.baseline)?;
+        check_not_empty("pdoccover", "census", &file.pdoccover.census)?;
+        for path in &file.pdoccover.census {
+            check_file_path("pdoccover.census", path)?;
+        }
+        check_not_empty("pdoccover", "oracle", &file.pdoccover.oracle)?;
+
+        let test_path = TestPathRule::from_table(file.test_path)?;
+        let scope = |table, name: &str| PathScope::from_table(table, name, &test_path);
+        Ok(ScopePredicates {
+            ptodo: PtodoScope::from_table(file.ptodo)?,
+            pdiag_swept: scope(file.pdiag.swept, "pdiag.swept")?,
+            pdoccover_chunks: scope(file.pdoccover.chunks, "pdoccover.chunks")?,
+            pdoccover_oracle: file
+                .pdoccover
+                .oracle
+                .into_iter()
+                .enumerate()
+                .map(|(n, table)| scope(table, &format!("pdoccover.oracle[{n}]")))
+                .collect::<Result<_, _>>()?,
+            stdlib_census: scope(file.stdlib_census, "stdlib_census")?,
+            declaration_scope: scope(file.declaration_scope, "declaration_scope")?,
+            test_path,
+        })
+    }
+}
+
+/// The extensions PTODO sweeps, each with its language.
+#[derive(Debug)]
+pub(crate) struct PtodoScope(Vec<SweptExtension>);
+
+impl PtodoScope {
+    fn from_table(table: PtodoTable) -> Result<Self, ScopePredicatesError> {
+        let rows = table.swept_extensions;
+        check_not_empty("ptodo", "swept_extensions", &rows)?;
+        for (n, SweptExtension { extension, .. }) in rows.iter().enumerate() {
+            check_extension("ptodo", extension)?;
+            if *extension != extension.to_lowercase() {
+                return Err(ScopePredicatesError::ExtensionNotLowerCase(
+                    extension.clone(),
+                ));
+            }
+            if rows[..n].iter().any(|row| row.extension == *extension) {
+                return Err(ScopePredicatesError::ExtensionListedTwice(
+                    extension.clone(),
+                ));
+            }
+        }
+        Ok(PtodoScope(rows))
+    }
+
+    /// The language of `path` by its case-insensitive extension, or `None`
+    /// when no row declares it.
+    pub(crate) fn language_of(&self, path: &str) -> Option<SweptLang> {
+        let path = path.to_lowercase();
+        self.0
+            .iter()
+            .find(|row| path.ends_with(&row.extension))
+            .map(|row| row.language)
+    }
+}
+
+/// The `[test_path]` rule.
+#[derive(Debug, Clone)]
+pub(crate) struct TestPathRule {
+    contains: Vec<String>,
+    ends_with: Vec<String>,
+}
+
+impl TestPathRule {
+    fn from_table(table: TestPathTable) -> Result<Self, ScopePredicatesError> {
+        const TABLE: &str = "test_path";
+        check_not_empty(TABLE, "contains", &table.contains)?;
+        check_not_empty(TABLE, "ends_with", &table.ends_with)?;
+        let rule = TestPathRule {
+            contains: table.contains,
+            ends_with: table.ends_with,
+        };
+        check_examples(
+            TABLE,
+            &table.examples_inside,
+            &table.examples_outside,
+            |path| rule.holds(path),
+        )?;
+        Ok(rule)
+    }
+
+    /// Whether the repo-root-relative `path` is a test path.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        let path = format!("/{path}");
+        self.contains.iter().any(|part| path.contains(part))
+            || self.ends_with.iter().any(|end| path.ends_with(end))
+    }
+}
+
+/// One path scope.
+#[derive(Debug)]
+pub(crate) struct PathScope {
+    roots: Vec<String>,
+    extensions: Vec<String>,
+    exclude_prefixes: Vec<String>,
+    /// The rule for the paths outside this scope, when it excludes test paths.
+    excluded_test_path: Option<TestPathRule>,
+}
+
+impl PathScope {
+    fn from_table(
+        table: PathScopeTable,
+        name: &str,
+        test_path: &TestPathRule,
+    ) -> Result<Self, ScopePredicatesError> {
+        check_not_empty(name, "roots", &table.roots)?;
+        check_not_empty(name, "extensions", &table.extensions)?;
+        for root in &table.roots {
+            check_root(name, root)?;
+        }
+        for extension in &table.extensions {
+            check_extension(name, extension)?;
+        }
+        let scope = PathScope {
+            roots: table.roots,
+            extensions: table.extensions,
+            exclude_prefixes: table.exclude_prefixes,
+            excluded_test_path: table.exclude_test_paths.then(|| test_path.clone()),
+        };
+        check_examples(
+            name,
+            &table.examples_inside,
+            &table.examples_outside,
+            |path| scope.contains(path),
+        )?;
+        Ok(scope)
+    }
+
+    /// Whether the repo-root-relative `path` is in the scope.
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.extensions.iter().any(|end| path.ends_with(end))
+            && self.roots.iter().any(|root| is_under(root, path))
+            && !self.exclude_prefixes.iter().any(|p| path.starts_with(p))
+            && !self
+                .excluded_test_path
+                .as_ref()
+                .is_some_and(|rule| rule.holds(path))
+    }
+}
+
+/// Whether `path` lies below the directory `root` names, segment by segment.
+fn is_under(root: &str, path: &str) -> bool {
+    let mut rest = path;
+    root.split_terminator('/')
+        .all(|segment| match rest.split_once('/') {
+            Some((head, tail)) if segment == "*" || segment == head => {
+                rest = tail;
+                true
+            }
+            _ => false,
+        })
+}
+
+// -- the invariants ---------------------------------------------------------
+
+fn check_not_empty<T>(
+    table: &str,
+    key: &'static str,
+    list: &[T],
+) -> Result<(), ScopePredicatesError> {
+    if list.is_empty() {
+        return Err(ScopePredicatesError::EmptyList {
+            table: table.to_string(),
+            key,
+        });
+    }
+    Ok(())
+}
+
+/// A root is a repo-relative directory prefix whose `*` segments are whole.
+fn check_root(table: &str, root: &str) -> Result<(), ScopePredicatesError> {
+    let partial_star = root.split('/').any(|s| s.contains('*') && s != "*");
+    if !root.ends_with('/') || root.starts_with('/') || partial_star {
+        return Err(ScopePredicatesError::Root {
+            table: table.to_string(),
+            root: root.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// An extension holds one `.`, at its start, so none is a suffix of another.
+fn check_extension(table: &str, extension: &str) -> Result<(), ScopePredicatesError> {
+    match extension.strip_prefix('.') {
+        Some(name) if !name.is_empty() && !name.contains(['.', '/']) => Ok(()),
+        _ => Err(ScopePredicatesError::Extension {
+            table: table.to_string(),
+            extension: extension.to_string(),
+        }),
+    }
+}
+
+/// A ledger or census path names one repo-relative file.
+fn check_file_path(key: &'static str, path: &str) -> Result<(), ScopePredicatesError> {
+    if path.is_empty() || path.starts_with('/') || path.ends_with('/') || path.contains('*') {
+        return Err(ScopePredicatesError::FilePath {
+            key,
+            path: path.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn check_examples(
+    table: &str,
+    inside: &[String],
+    outside: &[String],
+    holds: impl Fn(&str) -> bool,
+) -> Result<(), ScopePredicatesError> {
+    check_not_empty(table, "examples_inside", inside)?;
+    check_not_empty(table, "examples_outside", outside)?;
+    if let Some(path) = inside.iter().find(|path| !holds(path)) {
+        return Err(ScopePredicatesError::ExampleOutside {
+            table: table.to_string(),
+            path: path.clone(),
+        });
+    }
+    if let Some(path) = outside.iter().find(|path| holds(path)) {
+        return Err(ScopePredicatesError::ExampleInside {
+            table: table.to_string(),
+            path: path.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Why the file is unusable: one variant per invariant, each carrying the
+/// offending value.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ScopePredicatesError {
+    /// Not TOML, or not this schema (a missing, mistyped or unknown key).
+    Toml {
+        line: Option<usize>,
+        message: String,
+    },
+    EmptyList {
+        table: String,
+        key: &'static str,
+    },
+    Root {
+        table: String,
+        root: String,
+    },
+    Extension {
+        table: String,
+        extension: String,
+    },
+    ExtensionNotLowerCase(String),
+    ExtensionListedTwice(String),
+    FilePath {
+        key: &'static str,
+        path: String,
+    },
+    /// An `examples_inside` path the table does not hold.
+    ExampleOutside {
+        table: String,
+        path: String,
+    },
+    /// An `examples_outside` path the table holds.
+    ExampleInside {
+        table: String,
+        path: String,
+    },
+}
+
+impl ScopePredicatesError {
+    fn from_toml(text: &str, error: &toml::de::Error) -> Self {
+        let line = error
+            .span()
+            .map(|span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+        ScopePredicatesError::Toml {
+            line,
+            message: error.message().trim().to_string(),
+        }
+    }
+}
+
+impl fmt::Display for ScopePredicatesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use ScopePredicatesError::*;
+        write!(f, "{FILE}: ")?;
+        match self {
+            Toml {
+                line: Some(line),
+                message,
+            } => write!(f, "line {line} does not fit the schema: {message}"),
+            Toml {
+                line: None,
+                message,
+            } => write!(f, "does not fit the schema: {message}"),
+            EmptyList { table, key } => write!(f, "[{table}] {key} is empty"),
+            Root { table, root } => write!(
+                f,
+                "[{table}] root `{root}` is not a repo-relative directory ending in `/` \
+                 whose every `*` is a whole segment"
+            ),
+            Extension { table, extension } => write!(
+                f,
+                "[{table}] extension `{extension}` is not one `.` and a name without `.` or `/`"
+            ),
+            ExtensionNotLowerCase(extension) => write!(
+                f,
+                "[ptodo] extension `{extension}` is not lower-case; it is matched in lower case"
+            ),
+            ExtensionListedTwice(extension) => {
+                write!(f, "[ptodo] extension `{extension}` is listed twice")
+            }
+            FilePath { key, path } => {
+                write!(f, "{key} `{path}` does not name one repo-relative file")
+            }
+            ExampleOutside { table, path } => write!(
+                f,
+                "[{table}] does not hold `{path}`, which its examples_inside lists"
+            ),
+            ExampleInside { table, path } => {
+                write!(
+                    f,
+                    "[{table}] holds `{path}`, which its examples_outside lists"
+                )
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

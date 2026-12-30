@@ -746,7 +746,7 @@ const SCOPE_EXCLUDE_PREFIXES: &[&str] = &[
 /// The manifest grammar leans on it: [`parse_baseline`] rejects a row this
 /// predicate refuses (no live scan could ever clear it), and the census
 /// sweeps exactly the paths it admits.
-fn is_swept_path(path: &str) -> bool {
+pub(crate) fn is_swept_path(path: &str) -> bool {
     if !path.ends_with(".rs") {
         return false;
     }
@@ -777,7 +777,7 @@ fn is_swept_path(path: &str) -> bool {
 const SEVERITY_POLICY_DOC: &str = "docs/notes/diagnostic-severity-policy.md";
 
 /// The baseline manifest, repo-root-relative.
-const BASELINE_PATH: &str = "crates/reify-audit/pdiag-baseline.txt";
+pub(crate) const BASELINE_PATH: &str = "crates/reify-audit/pdiag-baseline.txt";
 
 /// The SINGLE canonical regenerator every Medium advisory names — hand-editing
 /// the manifest is how a ratchet quietly stops ratcheting.
