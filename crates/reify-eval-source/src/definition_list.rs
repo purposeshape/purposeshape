@@ -215,7 +215,7 @@ pub(crate) fn lower_module<'p, 'm>(
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<LoweredDefinition>, SourceRefusal> {
-    diagnostics.extend(whole_module_rejections(module));
+    diagnostics.extend(whole_module_rejections(module, modules));
     first_declarations(module, diagnostics)
         .into_iter()
         .map(|declared| {
@@ -266,10 +266,14 @@ pub(crate) fn lower_module<'p, 'm>(
 /// `auto` it writes where evaluation may skip or repeat it, each `auto(free)`
 /// it writes for a value, each objective of `cost_robustness_tradeoff` it
 /// writes, each derived sub it writes, which no table lowers, and each error
-/// the existing compile raised in a function's text. A repeat is dropped
-/// among this module's own only: a span names no file, so an error of another
+/// the existing compile raised in the text of a function the module writes or
+/// of a trait's default it gives to a structure. A repeat is dropped among
+/// this module's own only: a span names no file, so an error of another
 /// module may have the same one.
-fn whole_module_rejections(module: &ModuleContext<'_>) -> Vec<Diagnostic> {
+fn whole_module_rejections<'p, 'm>(
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+) -> Vec<Diagnostic> {
     let declarations = &module.parsed().declarations;
     let mut found = auto_placement::rejections(declarations);
     found.extend(free_auto_value::rejections(declarations));
@@ -277,6 +281,7 @@ fn whole_module_rejections(module: &ModuleContext<'_>) -> Vec<Diagnostic> {
     found.extend(derived_sub_refusals(module.parsed()));
     found.extend(purpose_body::trait_rejections(declarations));
     report_unrepeated(&mut found, function_errors::raised(module));
+    found.extend(function_errors::raised_in_given_defaults(module, modules));
     found
 }
 

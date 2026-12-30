@@ -91,6 +91,15 @@ fn an_error_anywhere_in_a_functions_text_is_reported_once() {
              }\n",
         ),
         (
+            "the `fn` of a structure nested in a purpose",
+            "self.leaf.t",
+            "trait D { fn dd(self) -> Length }\n\
+             structure def Top { let x = In().(D::dd)() }\n\
+             purpose thin(s : Top) {\n    \
+                 structure def In : D { sub leaf : L  fn dd(self) -> Length { self.leaf.t } }\n\
+             }\n",
+        ),
+        (
             "a trait's default given to two structures",
             "self.leaf.t",
             "trait D { fn dd(self) -> Length { self.leaf.t } }\n\
@@ -166,34 +175,45 @@ fn an_error_in_another_modules_default_is_reported_at_the_structure_given_it() {
     }
 }
 
-/// Each refused part of a default, though all are reported at one place.
 #[test]
-fn every_error_in_another_modules_default_is_reported_for_each_structure_given_it() {
+fn an_error_in_another_modules_default_marks_a_structure_nested_in_a_purpose() {
     let lib = "module lib\n\
-               pub trait D { fn dd(self) -> Length { self.leaf.t + self.leaf.u } }\n";
+               pub trait D { fn dd(self) -> Length { self.leaf.t } }\n";
     let main = "module main\n\
                 import lib\n\
-                structure def L { param t : Length = 3mm  param u : Length = 4mm }\n\
+                structure def L { param t : Length = 3mm }\n\
+                purpose thin(s : L) { structure def In : D { sub leaf : L } }\n";
+    let error = only_error(main, &[("lib.ri", lib)]);
+    assert_eq!(
+        marked(main, &error),
+        "structure def In : D { sub leaf : L }"
+    );
+}
+
+/// Which structure's compile raised an error is not known, though its message
+/// may name one, so each distinct error is reported once, at every structure.
+#[test]
+fn each_error_in_another_modules_default_is_reported_once_for_all_structures_given_it() {
+    let lib = "module lib\n\
+               pub fn doubled(x : Length) -> Length { x * 2 }\n\
+               pub trait D { fn dd(self) -> Length { self.leaf.t + doubled(self) } }\n";
+    let main = "module main\n\
+                import lib\n\
+                structure def L { param t : Length = 3mm }\n\
                 structure def One : D { sub leaf : L }\n\
                 structure def Two : D { sub leaf : L }\n";
     let found = errors(main, &[("lib.ri", lib)]);
-    let reported: Vec<(bool, &str)> = found
-        .iter()
-        .map(|error| {
-            let at = marked(main, error);
-            (error.message.ends_with(".t"), &at[..at.find(" :").unwrap()])
-        })
-        .collect();
-    assert_eq!(
-        reported,
-        [
-            (true, "structure def One"),
-            (false, "structure def One"),
-            (true, "structure def Two"),
-            (false, "structure def Two"),
-        ],
-        "{found:#?}"
-    );
+    let wanted = [": .t", "doubled(One)", "doubled(Two)"];
+    assert_eq!(found.len(), wanted.len(), "{found:#?}");
+    for (error, raised) in found.iter().zip(wanted) {
+        assert!(error.message.contains(raised), "`{raised}` in {error:#?}");
+        let places: Vec<&str> = error
+            .labels
+            .iter()
+            .map(|label| &main[label.span.start as usize..][..17])
+            .collect();
+        assert_eq!(places, ["structure def One", "structure def Two"]);
+    }
 }
 
 /// Two defaults of one trait may share a name. The refused one is told by its
