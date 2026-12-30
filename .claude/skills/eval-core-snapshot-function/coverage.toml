@@ -32,7 +32,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '3f7fa7543aed35d332c7b7c029fb2f567e67e6e4'
+blob = '9b969ad242f3823bc2a884b7be802953779de405'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -148,7 +148,7 @@ at its rank, `next_ready` places again each whose rank changed, once
 rank and then by arrival; `next_step` ends each request out of time
 (`end_out_of_time`) and drops the bodies that leaves unawaited before each step
 of a turn; and `wait` takes a wake before it delivers a section or blocks
-(`deliver_finished`, `await_report`), where `run` and `drain` leave it'''
+(`deliver_finished`, `await_report`), where `run` and `drain` leave it; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -708,14 +708,14 @@ and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/ready.rs'
-blob = '0b41d77a15211662929f53956629ab7d61b78019'
+blob = '0181e53521f1c1b0c22b6dfdc50b905d011ddc70'
 what = '''
 since #10575 `ReadyQueue` itself: work taken by rank, then by arrival, an item
 moved to another rank keeping its arrivals (`place`);
 `impl Fingerprinted for ReadyQueue`: what it describes of itself and what it
 leaves out by name, judged by the soundness test and
 `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
-fingerprint")'''
+fingerprint"); since the schedule hook of gate #10948 (2026-12-30) `pop` takes the entry a schedule chooses where the core was built with one (`Builder::schedule`), which no walk of this check does, and the first entry as before where it was not; the schedule is a setting, which `impl Fingerprinted for ReadyQueue` leaves out by name'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/record.rs'

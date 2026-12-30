@@ -12,7 +12,7 @@ use std::thread;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Erased, Event, Hash128, Input,
-    InputKey, Kind, KindId, Outcome, Path, Priority, Produced, Request, Snapshot, Turn,
+    InputKey, Kind, KindId, Outcome, Path, Priority, Produced, Request, Schedule, Snapshot, Turn,
 };
 
 use crate::logged::{self, Logged, Runs};
@@ -32,7 +32,16 @@ fn low() -> Priority {
 /// shapes of sides 1, 2 and 3, and of the root scope R, whose members a
 /// and b are shapes of sides 1 and 2 and whose member v measures its b.
 fn shapes(watch: &Watch) -> (Core, Snapshot) {
-    let builder = toy::with_toys().kind::<Scope>().expect("distinct kinds");
+    shapes_on(shape_kinds(), watch)
+}
+
+/// What a core of `shapes` is built with.
+fn shape_kinds() -> Builder {
+    toy::with_toys().kind::<Scope>().expect("distinct kinds")
+}
+
+/// `shapes`, its core built with `builder`.
+fn shapes_on(builder: Builder, watch: &Watch) -> (Core, Snapshot) {
     let mut core = toy::ungated(builder, watch);
     let mut inputs = vec![
         toy::named("one", 1_i64),
@@ -765,4 +774,40 @@ fn a_request_ended_after_one_on_a_newer_snapshot_starts_no_further_bodies_and_wo
     core.trim();
     core.drain();
     assert_eq!(watch.live_boxes(), 0, "the kernel holds nothing");
+}
+
+/// A schedule that takes the entry at one end of the work ready, each time.
+#[derive(Clone, Copy)]
+enum Taking {
+    First,
+    Last,
+}
+
+impl Schedule for Taking {
+    fn take(&mut self, ready: &[Priority]) -> usize {
+        match self {
+            Taking::First => 0,
+            Taking::Last => ready.len() - 1,
+        }
+    }
+}
+
+/// With a schedule that takes the first entry the core starts c, which the
+/// higher priority needs, before a, as a core built without one does; with
+/// one that takes the last it starts a first. Each tells the same answers.
+#[test]
+fn a_schedule_given_to_the_core_chooses_which_ready_work_starts_first_and_changes_no_answer() {
+    for (taking, sides) in [(Taking::First, [3, 1]), (Taking::Last, [1, 3])] {
+        let watch = Watch::default();
+        let (mut core, snapshot) = shapes_on(shape_kinds().schedule(taking), &watch);
+
+        let small = ask(&mut core, &snapshot, roots(low(), &["a"]));
+        let large = ask(&mut core, &snapshot, roots(HIGH, &["c"]));
+        core.run();
+
+        assert_eq!(watch.sides_in_order(), sides);
+        let events = core.take_events();
+        assert_told(&events, &small, &[("a", 1)]);
+        assert_told(&events, &large, &[("c", 27)]);
+    }
 }

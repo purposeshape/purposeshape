@@ -65,6 +65,7 @@ use crate::resolve::{
 };
 use crate::resource::Resources;
 use crate::rested_on::{Read, RestedOn};
+use crate::schedule::Schedule;
 use crate::serve;
 use crate::serve::section::{Delivery, InFlight};
 use crate::serve::view_read::{Opener, Opens};
@@ -213,6 +214,7 @@ impl Executor {
         mut store: Store,
         debug_mode: bool,
         sampling: Sampling,
+        schedule: Option<Box<dyn Schedule>>,
     ) -> Self {
         let core = CoreId::fresh();
         store.recount();
@@ -239,7 +241,7 @@ impl Executor {
             dropped_sections: DroppedSections::default(),
             readings: BTreeMap::new(),
             intermediates: Intermediates::default(),
-            ready: ReadyQueue::default(),
+            ready: ReadyQueue::taken_by(schedule),
             requests: Requests::new(core),
             counters,
             events: Vec::new(),
@@ -466,7 +468,8 @@ impl Executor {
     }
 
     /// Takes the entry of the ready queue whose turn it is: of the highest
-    /// rank, the first to arrive. The entries the walks work on are ranked
+    /// rank, the first to arrive, unless the core was built with a schedule
+    /// (`Builder::schedule`). The entries the walks work on are ranked
     /// first (`rank_turns`), and each node whose rank changed since is
     /// placed again, which no counter counts.
     fn next_ready(&mut self) -> Option<NodeKey> {
