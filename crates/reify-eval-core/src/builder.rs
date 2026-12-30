@@ -7,6 +7,7 @@ use crate::host::Core;
 use crate::kind::Kind;
 use crate::kinds::{DuplicateKind, Kinds};
 use crate::rerun::Sampling;
+use crate::schedule::Schedule;
 use crate::store::Store;
 
 #[derive(Default)]
@@ -16,6 +17,8 @@ pub struct Builder {
     debug_mode: bool,
     /// One in how many runs each debug-mode re-run samples.
     sampling: Sampling,
+    /// What chooses the ready work each turn takes next, if a test gave it.
+    schedule: Option<Box<dyn Schedule>>,
 }
 
 impl Builder {
@@ -106,8 +109,28 @@ impl Builder {
         self
     }
 
+    /// Builds the core to take its ready work in the order `schedule`
+    /// chooses, for a test that walks the orders work can be taken in
+    /// (contract 10). It decides which ready node a turn steps next and
+    /// nothing else: a turn still steps until nothing is ready, and a
+    /// finished section is still delivered only by `Core::wait`, `run` or
+    /// `drain`. Such a core does not keep what `Core::evaluate` promises of
+    /// the order work starts in. Unset, nothing is asked, and the core
+    /// takes what is needed at the highest rank first and, at one rank,
+    /// what arrived first.
+    pub fn schedule(mut self, schedule: impl Schedule) -> Self {
+        self.schedule = Some(Box::new(schedule));
+        self
+    }
+
     pub fn build(self) -> Core {
-        let executor = Executor::new(self.kinds, self.store, self.debug_mode, self.sampling);
-        Core::new(executor)
+        let Builder {
+            kinds,
+            store,
+            debug_mode,
+            sampling,
+            schedule,
+        } = self;
+        Core::new(Executor::new(kinds, store, debug_mode, sampling, schedule))
     }
 }
