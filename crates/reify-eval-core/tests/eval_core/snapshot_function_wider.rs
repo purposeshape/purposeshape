@@ -420,7 +420,6 @@ fn a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
 fn a_call_declaring_its_child_walked_as_a_chain() {
     a_call_declaring_its_child_as_a_chain()
         .one_longer()
-        .runs_judged_one_move_shorter()
         .walked();
 }
 

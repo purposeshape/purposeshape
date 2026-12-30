@@ -7,8 +7,8 @@
 //! stored for the end.
 
 use reify_eval_core::{
-    Answer, Budget, Core, Cx, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome,
-    Path, Previous, Produced, Ref, Request, RequestError, Snapshot, Turn,
+    Answer, Budget, Builder, Core, Cx, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, Path, Previous, Produced, Ref, Request, RequestError, Snapshot, Turn,
 };
 
 use crate::logged::{Logging, Runs, start_log};
@@ -545,6 +545,195 @@ fn a_request_is_not_charged_for_paths_only_another_live_request_needs() {
     let events = core.take_events();
     assert_answered(&events, &narrow, &total, 5);
     assert_answered(&events, &wide, &root_sum(), 16);
+}
+
+/// Root scope R with c0 = a + one and c1 = c0 + one to c5 = c4 + one,
+/// a = 1, beside the root cell "total" over the input b, which nothing in
+/// R reads.
+fn chain_of_six() -> Vec<(InputKey, Input)> {
+    let names = ["c0", "c1", "c2", "c3", "c4", "c5"];
+    let mut members = vec![("c0", toy::cell(&["a", "one"]))];
+    members.extend(names.windows(2).map(|pair| {
+        let next = toy::cell_over([toy::sibling(&[pair[0]]), toy::input("one")]);
+        (pair[1], next)
+    }));
+    let mut inputs = vec![
+        toy::named("a", 1_i64),
+        toy::named("one", 1_i64),
+        toy::named("b", 3_i64),
+        toy::root("total", toy::cell(&["b"])),
+    ];
+    inputs.extend(toy::root_scope("R", toy::members(members)));
+    inputs
+}
+
+fn c5() -> Path {
+    toy::below("R", &["c5"])
+}
+
+/// A request within a budget, run to idle: what it was told, and how many
+/// paths were resolved from its opening on.
+struct Within {
+    request: Request,
+    events: Vec<Event>,
+    resolved: u64,
+}
+
+impl Within {
+    fn is_answered(&self) -> bool {
+        toy::endings(&self.events, self.request.id()).is_empty()
+    }
+}
+
+/// `at` asked on a snapshot of `inputs` and answered, and then, that
+/// request still live, on the snapshot edited by `change` within `budget`.
+fn after_an_edit(
+    builder: Builder,
+    inputs: &[(InputKey, Input)],
+    change: &[(InputKey, Input)],
+    at: &Path,
+    budget: Budget,
+) -> Within {
+    let mut core = toy::ungated(builder, &Watch::default());
+    let first = core.snapshot(inputs.to_vec());
+    let _live = core.evaluate(&first, toy::demand([at]), Budget::unlimited());
+    core.run();
+    core.take_events();
+    let edited = toy::edited(&first, change.to_vec());
+    let before = core.counters().paths_resolved();
+    let request = core.evaluate(&edited, toy::demand([at]), budget);
+    core.run();
+    Within {
+        events: core.take_events(),
+        resolved: core.counters().paths_resolved() - before,
+        request,
+    }
+}
+
+/// How many paths a fresh core resolves answering `at` on a snapshot of
+/// `inputs`: the least budget within which it answers.
+fn needed_afresh(builder: fn() -> Builder, inputs: &[(InputKey, Input)], at: &Path) -> u64 {
+    let ask = |budget| {
+        let mut core = toy::ungated(builder(), &Watch::default());
+        let snapshot = core.snapshot(inputs.to_vec());
+        let request = core.evaluate(&snapshot, toy::demand([at]), budget);
+        core.run();
+        let ended = toy::endings(&core.take_events(), request.id());
+        (ended.is_empty(), core.counters().paths_resolved())
+    };
+    let (answered, needed) = ask(Budget::unlimited());
+    assert!(answered && ask(Budget::paths(needed)).0);
+    assert!(!ask(Budget::paths(needed - 1)).0);
+    needed
+}
+
+/// After an edit, on the tree with root/sum answered at d = 3 and its
+/// request left live. Work a demanded path waits on is charged through that
+/// wait; a path the confirmation works out while no demanded path waits on
+/// it, a cheap part, is charged to nobody (contract 7.6, Leo's ruling of
+/// 2026-12-15; that it holds of these models too he ruled on 2026-12-29,
+/// esc-10575-6, question 2). So at d = 10 a budget of 5 ends the request
+/// once 67 paths are resolved, where a fresh core resolves 5; and at d = 6 a
+/// budget of 1 answers it, 429 resolved.
+#[test]
+fn a_paths_budget_after_an_edit_of_the_tree_counts_no_cheap_part() {
+    let grown_to = |d: i64, budget| {
+        let change = [toy::named("d", d)];
+        let builder = t_model::with_t_kinds();
+        after_an_edit(
+            builder,
+            &tree(3),
+            &change,
+            &root_sum(),
+            Budget::paths(budget),
+        )
+    };
+    let ended = grown_to(10, 5);
+    assert_ended_by_budget(&ended.events, &ended.request, 5);
+    assert_eq!(ended.resolved, 67);
+
+    let answered = grown_to(6, 1);
+    assert_answered(&answered.events, &answered.request, &root_sum(), 64);
+    assert_eq!(answered.resolved, 429);
+}
+
+/// The same over a chain, c5 answered and a edited: c0 to c4 are worked out
+/// as cheap parts, and c5 alone while the request waits for it.
+#[test]
+fn a_paths_budget_after_an_edit_of_a_chain_counts_only_its_demanded_end() {
+    let edited = |budget| {
+        let change = [toy::named("a", 10_i64)];
+        let budget = Budget::paths(budget);
+        after_an_edit(toy::with_scope(), &chain_of_six(), &change, &c5(), budget)
+    };
+    let answered = edited(1);
+    assert_answered(&answered.events, &answered.request, &c5(), 16);
+    assert_eq!(answered.resolved, 6);
+    let ended = edited(0);
+    assert_ended_by_budget(&ended.events, &ended.request, 0);
+}
+
+/// "A budget that covers the most the demand can need never ends the
+/// request" (contract 7.6): after an edit too, where the confirmation does
+/// work a fresh evaluation would not, a request needs no more than a fresh
+/// core does.
+#[test]
+fn a_budget_that_covers_a_fresh_evaluation_never_ends_a_request_after_an_edit() {
+    let r = toy::below("R", &["r"]);
+    let shape = || crate::cheap_look::branch_over_a_shape(3);
+    let shapes: fn() -> Builder = toy::with_every_kind;
+    let leaving = crate::cheap_look::leaving_the_shape();
+    let staying = vec![toy::named("side", 3_i64)];
+    let models = [
+        (
+            "chain",
+            toy::with_scope as fn() -> Builder,
+            (chain_of_six(), vec![toy::named("a", 10_i64)], c5()),
+            (1, 7),
+        ),
+        (
+            "tree",
+            t_model::with_t_kinds,
+            (tree(3), vec![toy::named("d", 6_i64)], root_sum()),
+            (1, 444),
+        ),
+        ("branch left", shapes, (shape(), leaving, r.clone()), (2, 5)),
+        ("branch kept", shapes, (shape(), staying, r), (6, 9)),
+    ];
+    for (name, builder, (inputs, change, at), pinned) in models {
+        let answers = |budget: &u64| {
+            let budget = Budget::paths(*budget);
+            after_an_edit(builder(), &inputs, &change, &at, budget).is_answered()
+        };
+        let afresh = needed_afresh(builder, &toy::with_changed(&inputs, &change), &at);
+        let after = (0..=afresh).find(answers);
+        assert_eq!(after.map(|least| (least, afresh)), Some(pinned), "{name}");
+        assert!(answers(&afresh), "{name}: the budget that covers it");
+    }
+}
+
+/// c5 and the root cell are asked for on the edit of a, which "total" does
+/// not read. A second request is opened before the core takes a turn, for
+/// "total" alone, within no paths: the confirmation finds it as it was, and
+/// none of the work done for c5 is charged to it.
+#[test]
+fn a_request_beside_a_confirmation_is_charged_for_no_work_its_answers_do_not_read() {
+    let total = toy::at("total");
+    let both = [&c5(), &total];
+    let mut core = toy::with_scope().build();
+    let first = core.snapshot(chain_of_six());
+    let (_live, _) = toy::evaluate_within(&mut core, &first, &both, Budget::unlimited());
+    let edited = toy::edited(&first, [toy::named("a", 10_i64)]);
+    let resolved = core.counters().paths_resolved();
+    let wide = core.evaluate(&edited, toy::demand(both), Budget::unlimited());
+    let narrow = core.evaluate(&edited, toy::demand([&total]), Budget::paths(0));
+    assert_eq!(core.turn(), Turn::Idle);
+
+    let events = core.take_events();
+    assert_answered(&events, &narrow, &total, 3);
+    assert_answered(&events, &wide, &total, 3);
+    assert_answered(&events, &wide, &c5(), 16);
+    assert_eq!(core.counters().paths_resolved() - resolved, 6);
 }
 
 /// Root scope R whose cells a = b + one and b = a + one wait on each other.

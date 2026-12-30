@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use reify_eval_core::{Answer, Event, Failure, KindId, Outcome, Previous, Produced, ReadAnswers};
 use reify_eval_core::{Budget, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind};
-use reify_eval_core::{Ref, Request, Step, Turn};
+use reify_eval_core::{Path, Ref, Request, RequestError, Step, Turn};
 
 use super::{picking, r, run_through};
 use crate::adverse_designs::bench::{self, Design, Kinds, at, refs};
@@ -1090,23 +1090,25 @@ struct CaseB {
     at_step_6: (u64, u64, u64),
 }
 
-/// Scenario 17 (the PRD's section 10; the cheap-look report's case B), a
-/// guard on a call that the core answers again, the known limit of the
-/// PRD's section 9 (the checklist's point 3): its counts were the same
-/// under every rule the report tried, and they must not grow. The session: open [m's child] on snapshot 1;
-/// open it on snapshot 2 (on := false); run; open it on snapshot 3 (u :=
-/// 1); open it on snapshot 4 (on := true); run. Every answer is a fresh
-/// core's. Every count is as main's walk gave it, measured on this tree
-/// with the source as it stood before the rule (task #11515), except the
-/// index entries touched at step 6, which fall from main's 7 to 6 (Leo's
-/// ruling of 2026-12-25). The cause is the re-check of decision D4:
-/// `Walk::decide` (src/confirm.rs) re-checks an ordinary dirty entry
-/// outright and no longer looks at its kept readers first; only a child
-/// its parent's run declared keeps main's test. The call's one run on its
-/// walk's turn declares the child the request demands, which comes for it:
-/// neither counter counts anything, and nothing is set aside.
-#[test]
-fn a_call_the_core_answers_again_costs_no_more_than_before_the_rule() {
+/// The session of scenario 17, with the last request's budget: open [m's
+/// child] on snapshot 1; open it on snapshot 2 (on := false); run; open it
+/// on snapshot 3 (u := 1); open it on snapshot 4 (on := true) under
+/// `last`; run.
+struct Scenario17 {
+    core: Core,
+    child: [Path; 1],
+    /// The inputs of each snapshot, whose request is at the same place.
+    settings: Vec<Vec<(InputKey, Input)>>,
+    requests: Vec<Request>,
+    events: Vec<Event>,
+    whole: Work,
+    at_step_3: (u64, u64, u64),
+    at_step_6: (u64, u64, u64),
+    /// The call's results filed before the last run.
+    filed_before_step_6: u64,
+}
+
+fn scenario_17(last: Budget) -> Scenario17 {
     start_log();
     let mut core = toy::ungated(toy::with_every_kind_as::<Logging>(), &Watch::default());
     let inputs = a_call_declaring_its_child();
@@ -1124,8 +1126,8 @@ fn a_call_the_core_answers_again_costs_no_more_than_before_the_rule() {
         let set = settings.last().expect("snapshot 1 is set");
         settings.push(toy::with_changed(set, edit));
     }
-    let open = |core: &mut Core, snapshot: &reify_eval_core::Snapshot| {
-        core.evaluate(snapshot, toy::demand(&child), Budget::unlimited())
+    let open = |core: &mut Core, snapshot: &reify_eval_core::Snapshot, budget| {
+        core.evaluate(snapshot, toy::demand(&child), budget)
     };
     let counted = [toy::Call::ID];
     let run = |core: &mut Core| {
@@ -1136,18 +1138,91 @@ fn a_call_the_core_answers_again_costs_no_more_than_before_the_rule() {
     };
     let before = Work::of(&core, &counted);
     let mut requests = vec![
-        open(&mut core, &snapshots[0]),
-        open(&mut core, &snapshots[1]),
+        open(&mut core, &snapshots[0], Budget::unlimited()),
+        open(&mut core, &snapshots[1], Budget::unlimited()),
     ];
     let at_step_3 = run(&mut core);
     let mut events = core.take_events();
     requests.extend([
-        open(&mut core, &snapshots[2]),
-        open(&mut core, &snapshots[3]),
+        open(&mut core, &snapshots[2], Budget::unlimited()),
+        open(&mut core, &snapshots[3], last),
     ]);
+    let filed_before_step_6 = toy::Filed::in_store(&core).of(toy::Call::ID);
     let at_step_6 = run(&mut core);
     events.extend(core.take_events());
     let whole = Work::of(&core, &counted).since(&before);
+    Scenario17 {
+        core,
+        child,
+        settings,
+        requests,
+        events,
+        whole,
+        at_step_3,
+        at_step_6,
+        filed_before_step_6,
+    }
+}
+
+/// The last request of scenario 17's session, for the child alone, and its
+/// paths budget (contract 7.6; Leo's ruling of 2026-12-29, esc-10575-6,
+/// question 1: "(A) it stands"). The confirmation answers the call again as
+/// the node whose turn it is, a cheap part: it runs on past its child's
+/// declaration to its end, and files a result nobody demanded, where a
+/// fresh core drops it. Its path is charged to no request, so of the two
+/// paths resolved the child's alone is, and a budget of 1 answers where a
+/// fresh core needs 3.
+#[test]
+fn a_call_a_confirmation_runs_past_its_child_is_charged_to_no_request() {
+    let within = |budget| {
+        let mut session = scenario_17(Budget::paths(budget));
+        let last = session.requests.last().expect("four requests are opened");
+        let ended = toy::endings(&session.events, last.id());
+        let filed = toy::Filed::in_store(&session.core).of(toy::Call::ID);
+        let filed = (session.filed_before_step_6, filed);
+        let requests = session.requests.drain(..);
+        requests.for_each(|request| session.core.end(request));
+        session.core.drain();
+        (ended, session.at_step_6.0, filed)
+    };
+    assert_eq!(within(1), (Vec::new(), 2, (1, 2)));
+    let budget = RequestError::PathsBudgetExhausted { budget: 0 };
+    assert_eq!(within(0).0, [budget]);
+
+    let mut inputs = a_call_declaring_its_child();
+    inputs.push(toy::named("u", 1_i64));
+    let child = toy::below("top", &["m"]).child(toy::call_step(&[1], None));
+    let afresh = toy::fresh_resolved(toy::with_every_kind(), inputs, &[child]);
+    assert_eq!(afresh, 3);
+}
+
+/// Scenario 17 (the PRD's section 10; the cheap-look report's case B), a
+/// guard on a call that the core answers again, the known limit of the
+/// PRD's section 9 (the checklist's point 3): its counts were the same
+/// under every rule the report tried, and they must not grow. The session
+/// is `scenario_17`'s. Every answer is a fresh
+/// core's. Every count is as main's walk gave it, measured on this tree
+/// with the source as it stood before the rule (task #11515), except the
+/// index entries touched at step 6, which fall from main's 7 to 6 (Leo's
+/// ruling of 2026-12-25). The cause is the re-check of decision D4:
+/// `Walk::decide` (src/confirm.rs) re-checks an ordinary dirty entry
+/// outright and no longer looks at its kept readers first; only a child
+/// its parent's run declared keeps main's test. The call's one run on its
+/// walk's turn declares the child the request demands, which comes for it:
+/// neither counter counts anything, and nothing is set aside.
+#[test]
+fn a_call_the_core_answers_again_costs_no_more_than_before_the_rule() {
+    let Scenario17 {
+        mut core,
+        child,
+        settings,
+        requests,
+        events,
+        whole,
+        at_step_3,
+        at_step_6,
+        filed_before_step_6: _,
+    } = scenario_17(Budget::unlimited());
     super::cheap_parts(&whole, 0, 0, 0, "scenario 17");
     let calls = Runs::logged().of(toy::Call::ID);
     let measured = CaseB {
