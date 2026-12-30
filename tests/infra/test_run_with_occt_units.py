@@ -87,13 +87,13 @@ class RunnerCase(unittest.TestCase):
             env.update(group)
         return {name: value for name, value in env.items() if name not in without}
 
-    def test_argv(self, status=0):
+    def child_argv(self, status=0):
         return [sys.executable, "-IB", str(self.child), str(self.seen), str(status), *ARGS]
 
     def run_runner(self, env, *, status=0, runner=RUNNER):
         self.seen.unlink(missing_ok=True)
         proc = subprocess.run(
-            [str(runner), *self.test_argv(status)], env=env, cwd=self.scratch, stdin=subprocess.DEVNULL,
+            [str(runner), *self.child_argv(status)], env=env, cwd=self.scratch, stdin=subprocess.DEVNULL,
             capture_output=True, text=True,
         )
         lines = self.seen.read_text(encoding="utf-8").splitlines() if self.seen.exists() else []
@@ -122,7 +122,7 @@ class TestPrefix(RunnerCase):
             self.one_run_call().argv,
             (
                 "run", "--class", "rust", "--unit", "reify-core::units@debug$grid::snaps", "--attempt", "1",
-                "--policy", POLICY, "--limit", "1200", "--", *self.test_argv(),
+                "--policy", POLICY, "--limit", "1200", "--", *self.child_argv(),
             ),
         )
 

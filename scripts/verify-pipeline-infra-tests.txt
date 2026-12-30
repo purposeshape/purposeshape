@@ -868,8 +868,12 @@ scripts/lib_native_ld_path.sh           tests/infra/test_verify_ld_library_path_
 scripts/lib_native_ld_path.sh           tests/infra/test_run_gui_scripts.sh
 scripts/lib_native_ld_path.sh           tests/infra/test_canon_interactive.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_path_scope.sh
-# The cargo runner's only behavioural guard is that member's Section H.
+# The cargo runner's loader path is that member's Section H. Task 12929: how it starts a test under the
+# test-unit cache is test_run_with_occt_units.sh's, over the stand-in client; the member's own .py selects it.
 .cargo/run-with-occt.sh                 tests/infra/test_verify_ld_library_path_scope.sh
+.cargo/run-with-occt.sh                 tests/infra/test_run_with_occt_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_with_occt_units.sh
+tests/infra/test_run_with_occt_units.py    tests/infra/test_run_with_occt_units.sh
 
 # Task 5888: the host-global systemd unit ExecStart pinning guard. The suite's
 # Part B EXTRACTS install_build_services() out of scripts/setup-dev.sh and runs
