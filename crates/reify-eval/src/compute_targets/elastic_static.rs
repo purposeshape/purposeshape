@@ -1221,18 +1221,14 @@ fn unsolved_outcome(
     error: CantileverSolveError,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> EarlyOutcome {
-    let mut diagnostics = std::mem::take(route_diagnostics);
+    let preceding = std::mem::take(route_diagnostics);
     Box::new(match error {
         CantileverSolveError::Solve(StaticSolveStop::Cancelled) => ComputeOutcome::Cancelled,
         CantileverSolveError::Solve(StaticSolveStop::Failed(error)) => {
-            diagnostics.push(error);
-            ComputeOutcome::Failed {
-                diagnostics,
-                structured_detail: Vec::new(),
-            }
+            failed_after(preceding, error, Vec::new())
         }
         CantileverSolveError::DegenerateMesh(tet) => {
-            fea_failure_outcome(FeaFailure::SingularStiffness(tet), diagnostics)
+            fea_failure_outcome(FeaFailure::SingularStiffness(tet), preceding)
         }
     })
 }
@@ -3038,13 +3034,26 @@ fn cantilever_tip_load(
 /// The `Failed` outcome for a solve that failed: the route's accrued
 /// `preceding` diagnostics, then `failure`'s coded Error, plus its structured
 /// detail (the element to highlight, for a degenerate mesh).
-fn fea_failure_outcome(failure: FeaFailure, mut preceding: Vec<Diagnostic>) -> ComputeOutcome {
-    preceding.push(fea_diagnostic_to_core(&failure, None));
-    ComputeOutcome::Failed {
-        diagnostics: preceding,
-        structured_detail: fea_structured_detail(&failure)
+fn fea_failure_outcome(failure: FeaFailure, preceding: Vec<Diagnostic>) -> ComputeOutcome {
+    failed_after(
+        preceding,
+        fea_diagnostic_to_core(&failure, None),
+        fea_structured_detail(&failure)
             .map(|d| vec![StructuredComputeDetail::Fea(d)])
             .unwrap_or_default(),
+    )
+}
+
+/// The `Failed` outcome carrying `preceding`, then `error`.
+fn failed_after(
+    mut preceding: Vec<Diagnostic>,
+    error: Diagnostic,
+    structured_detail: Vec<StructuredComputeDetail>,
+) -> ComputeOutcome {
+    preceding.push(error);
+    ComputeOutcome::Failed {
+        diagnostics: preceding,
+        structured_detail,
     }
 }
 
