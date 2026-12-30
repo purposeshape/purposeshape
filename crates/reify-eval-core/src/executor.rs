@@ -479,10 +479,9 @@ impl Executor {
 
     /// Ranks the entry each walk that is not paused works on: at the
     /// highest priority at which a live request still waits for an
-    /// inherited answer of its snapshot (Leo's ruling R4, 2026-12-14). The
-    /// one place that does: a turn is ranked as the next ready node is
-    /// taken, so no way an entry becomes the turn, or stops being it, need
-    /// say so.
+    /// inherited answer of its snapshot (contract 10). The one place that
+    /// does: a turn is ranked as the next ready node is taken, so no way an
+    /// entry becomes the turn, or stops being it, need say so.
     fn rank_turns(&mut self) {
         let requests = &self.requests;
         let turns = if requests.any_raised_for_inherited() {
@@ -1402,10 +1401,9 @@ impl Executor {
     /// resolved again for a demanded path. A call answered again as that
     /// entry is such a part too, where it runs on past the declaration of
     /// the only child wanted: it stops at anything costly, and is charged to
-    /// nobody (contract 10; Leo's ruling of 2026-12-29 on esc-10575-6).
-    /// Finding the requests walks every node waiting on `key`, so under a
-    /// bounded budget a chain of n waiting bodies costs on the order of n²
-    /// steps.
+    /// nobody (contract 10). Finding the requests walks every node waiting
+    /// on `key`, so under a bounded budget a chain of n waiting bodies costs
+    /// on the order of n² steps.
     fn charge_resolution(&mut self, key: NodeKey) -> bool {
         if !self.requests.any_bounded_on(key.state.snapshot) || !self.waits.is_demanded(key) {
             return true;

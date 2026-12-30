@@ -17,7 +17,7 @@ join before following in `follow` only one owed a poll with no section running''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '56235cc3764943456c591722904c0f96148febff'
+blob = '3f7fa7543aed35d332c7b7c029fb2f567e67e6e4'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run; since #11941 a standing run owed a poll with no
