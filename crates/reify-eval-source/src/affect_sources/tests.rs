@@ -65,9 +65,9 @@ fn order_of(items: impl IntoIterator<Item = usize>) -> IndexSet<Counted> {
 /// In a chain of M unknowns every place is affected by all M, so its table
 /// lists M sources M times. That is 16 times as many items at M = 32 as at
 /// M = 8, and the steps may grow no faster than the items listed: a scan of
-/// the order for each item would grow them 64 times. The bound of 24 leaves
-/// room for a hash table to compare a few items more at one size than at
-/// another.
+/// the order for each item grows them about 45 times at these sizes. The
+/// bound of 24 leaves room for a hash table to compare a few items more at
+/// one size than at another.
 #[test]
 fn listing_every_place_of_a_chain_costs_what_it_lists() {
     let [small, middle, large] = [8, 16, 32].map(|unknowns| {

@@ -1233,16 +1233,31 @@ impl<'d> AffectClosures<'_, 'd> {
 
     /// `form`'s own sources, in its table's order: [`own_sources`], built
     /// once.
+    ///
+    /// # Panics
+    ///
+    /// If `form` is not one the pass settles.
     pub(crate) fn own_sources_of(&self, form: Form<'d>) -> &SourceOrder {
-        self.own_sources
-            .get(&form.key())
-            .expect("every form the pass settles has its own sources listed")
+        self.own_sources.get(&form.key()).unwrap_or_else(|| {
+            panic!(
+                "the pass holds no own sources for `{:?}`: every form it settles has them listed",
+                form.key()
+            )
+        })
     }
 
+    /// `form`'s unknowns.
+    ///
+    /// # Panics
+    ///
+    /// If `form` is not one the pass settles.
     pub(crate) fn unknowns_of(&self, form: Form<'d>) -> &Sources {
-        self.unknowns
-            .get(&form.key())
-            .expect("every form the pass settles has its unknowns listed")
+        self.unknowns.get(&form.key()).unwrap_or_else(|| {
+            panic!(
+                "the pass holds no unknowns for `{:?}`: every form it settles has them listed",
+                form.key()
+            )
+        })
     }
 
     /// The source sets of `form`'s links, in its terms: its own constraints
