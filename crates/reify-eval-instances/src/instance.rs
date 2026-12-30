@@ -577,7 +577,7 @@ impl Written<'_> {
             },
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
-            handed: handed_cells::declared(self.arguments),
+            handed: handed_cells::declared(self.arguments, member_kinds.kernel().member_children()),
             own,
             braces,
         }

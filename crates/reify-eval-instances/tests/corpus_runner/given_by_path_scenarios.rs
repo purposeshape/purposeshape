@@ -627,13 +627,15 @@ fn a_placement_with_no_value_above_a_solve_reaches_it_by_path_as_by_name() {
             &moved_by("self.m.x"),
             &[("Top.m.x", cycle()), ("Top/at[m]", cycle())],
         );
+        // `x` is left undecided, so its own constraint is undetermined of
+        // the class of an undecided unknown.
         assert_below(
             &moved_by("self.q"),
             &[
                 ("Top.m.x", HostAnswer::Value(Value::Undef)),
                 (
                     "Top.m/constraint[0]",
-                    HostAnswer::Verdict(VerdictAnswer::Undetermined(Class::Partial)),
+                    HostAnswer::Verdict(VerdictAnswer::Undetermined(Class::Other)),
                 ),
             ],
         );

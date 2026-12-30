@@ -198,6 +198,7 @@ mod tests {
     use crate::handed_cells;
     use crate::made_arguments::MadeArgument;
     use crate::member_evaluation::Evaluation;
+    use crate::member_kinds::MemberKinds;
     use crate::problem::Problem;
     use crate::step_map;
     use crate::subject_bindings::SubjectNames;
@@ -312,7 +313,8 @@ mod tests {
             (GivenArguments::Written(&mid), "leaf.t"),
         ] {
             let path = handed_path(path);
-            let cells = handed_cells::declared(Some(given));
+            let kernel = MemberKinds::built().kernel().member_children();
+            let cells = handed_cells::declared(Some(given), kernel);
             let step = step_map::handed(&path);
             let steps: Vec<_> = handed_cells::steps(&cells).collect();
             assert_eq!(steps, std::slice::from_ref(&step));

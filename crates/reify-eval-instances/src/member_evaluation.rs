@@ -263,6 +263,21 @@ impl Evaluation {
         }
     }
 
+    /// Where the value of a member evaluated as a cell is comes from; none
+    /// for any other member.
+    pub(crate) fn source(&self) -> Option<&CellSource> {
+        match self {
+            Evaluation::Supplied { source, .. }
+            | Evaluation::Cell(source)
+            | Evaluation::Geometry { source, .. } => Some(source),
+            Evaluation::Kind { .. }
+            | Evaluation::Collection(_)
+            | Evaluation::Port(_)
+            | Evaluation::Unknown
+            | Evaluation::Failure(_) => None,
+        }
+    }
+
     /// The child evaluated so, declared at `place`.
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
         match self {
@@ -642,10 +657,19 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
 /// only case it answers so, which its instance's value relies on to leave
 /// such an argument out ([`crate::as_value`]).
 ///
+/// A shape written below a placement is evaluated as the parameter is too, by
+/// the geometry member kind, whose kernel children are of the kinds `kernel`
+/// names, and re-expressed by the placements down to the instance given
+/// `arguments` alone.
+///
 /// # Panics
 ///
 /// If nothing is handed by `path`.
-pub(crate) fn handed_evaluation(path: &HandedPath, arguments: GivenArguments<'_>) -> Evaluation {
+pub(crate) fn handed_evaluation(
+    path: &HandedPath,
+    arguments: GivenArguments<'_>,
+    kernel: KernelChildren,
+) -> Evaluation {
     const HANDED: &str = "an instance declares a cell only for a path something is handed by";
     let arguments = match arguments {
         GivenArguments::Made(made) => {
@@ -655,12 +679,21 @@ pub(crate) fn handed_evaluation(path: &HandedPath, arguments: GivenArguments<'_>
         GivenArguments::Written(arguments) => arguments,
     };
     let written = arguments.for_handed(path).expect(HANDED);
-    given_evaluation(
+    let evaluated = given_evaluation(
         written,
         arguments,
         || arguments.claim_site(path),
         vec![GuardedDefault::Nothing],
-    )
+    );
+    let placements = arguments.placements_for_handed(path);
+    match evaluated {
+        Evaluation::Cell(source) if !placements.is_empty() => Evaluation::Geometry {
+            source,
+            kernel,
+            placements,
+        },
+        evaluated => evaluated,
+    }
 }
 
 /// How a cell given `written`, chosen among `arguments`, is evaluated:

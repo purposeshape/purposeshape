@@ -18,6 +18,15 @@
 //! outer solve the value reads (contract section 6, "A view inside a
 //! view").
 //!
+//! A shape is answered in this instance's own frame (geometry-on-the-core
+//! 5.5, Q22; introduced by #13204): re-expressed, as the parameter's is
+//! ([`crate::handed_down`]), by the placements on its way down to this
+//! instance, and by no other. So a read of the cell takes in the placements
+//! further out, which an outer trial may decide, as a read of a shape given
+//! by name does; and it never waits on the `at` of a sub below, which this
+//! instance's own unknowns may decide. The parameter it goes on to is
+//! re-expressed by those too.
+//!
 //! The cell is undefined as given no value ([`Cause::NoValueGiven`]) exactly
 //! where its argument is under a braces guard that is false: an argument
 //! with no value is undefined of its own cause. So its instance read as a
@@ -44,6 +53,7 @@ use reify_eval_source::HandedPath;
 
 use crate::declarations::{CellSource, HandedOn, UnitPlace};
 use crate::given_arguments::GivenArguments;
+use crate::kernel_slot::KernelChildren;
 use crate::member_evaluation::{Evaluation, handed_evaluation};
 use crate::step_map;
 
@@ -55,9 +65,13 @@ pub(crate) struct DeclaredHandedValue {
 }
 
 /// The cell of each value handed by path through an instance given
-/// `arguments`, one per path, in the order its problem lists them; none for
-/// an instance given nothing.
-pub(crate) fn declared(arguments: Option<GivenArguments<'_>>) -> Vec<DeclaredHandedValue> {
+/// `arguments`, one per path, in the order its problem lists them, the
+/// kernel children of a shape's of the kinds `kernel` names; none for an
+/// instance given nothing.
+pub(crate) fn declared(
+    arguments: Option<GivenArguments<'_>>,
+    kernel: KernelChildren,
+) -> Vec<DeclaredHandedValue> {
     let Some(arguments) = arguments else {
         return Vec::new();
     };
@@ -65,7 +79,7 @@ pub(crate) fn declared(arguments: Option<GivenArguments<'_>>) -> Vec<DeclaredHan
         .handed_paths()
         .into_iter()
         .map(|path| DeclaredHandedValue {
-            evaluated_by: handed_evaluation(&path, arguments),
+            evaluated_by: handed_evaluation(&path, arguments, kernel),
             path,
         })
         .collect()
@@ -77,8 +91,8 @@ pub(crate) fn handed_on(values: &[DeclaredHandedValue]) -> impl Iterator<Item = 
     values.iter().map(|value| HandedOn {
         path: value.path.clone(),
         guarded: matches!(
-            value.evaluated_by,
-            Evaluation::Cell(CellSource::GuardedBraces { .. })
+            value.evaluated_by.source(),
+            Some(CellSource::GuardedBraces { .. })
         ),
     })
 }
@@ -109,6 +123,7 @@ mod tests {
     use crate::given_arguments::GivenArguments;
     use crate::handed_placements::HandedPlacement;
     use crate::member_evaluation::Evaluation;
+    use crate::member_kinds::MemberKinds;
     use crate::test_support::{compiled, declared_with, written_by};
     use crate::written_arguments::{WrittenArguments, WrittenFor};
 
@@ -136,7 +151,8 @@ mod tests {
     /// The cell of each value handed by path through an instance given
     /// `arguments`.
     fn values(arguments: &WrittenArguments) -> Vec<DeclaredHandedValue> {
-        declared(Some(GivenArguments::Written(arguments)))
+        let kernel = MemberKinds::built().kernel().member_children();
+        declared(Some(GivenArguments::Written(arguments)), kernel)
     }
 
     /// Each path whose value has a cell, with how it is evaluated, for an
@@ -247,7 +263,8 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(values(&arguments), vec![]);
-        assert_eq!(declared(None), vec![], "a root is given nothing written");
+        let kernel = MemberKinds::built().kernel().member_children();
+        assert_eq!(declared(None, kernel), vec![], "a root is given nothing");
     }
 
     /// `TopS` hands `MidS`, which writes its leaf with `at`, a shape, one
