@@ -290,11 +290,7 @@ fn solver_budget_exhaustion_is_stored_and_request_budget_exhaustion_is_not() {
     let filed = |core: &Core| Filed::in_store(core).of(LimitedSolve::ID);
     let answer = |core: &mut Core, snapshot: &Snapshot, at: &Path| {
         let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
-        let mut turn = core.turn();
-        while turn != Turn::Idle {
-            keeper.open();
-            turn = core.wait();
-        }
+        toy::run_through_gate(core, &keeper);
         let events = core.take_events();
         (toy::got(toy::the_answer(&events, &request, at)), request)
     };

@@ -1825,6 +1825,17 @@ pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKe
     )
 }
 
+/// Runs `core` to rest, letting each section it starts through the gate
+/// `keeper` keeps, one for each `wait`, so that no `wait` is left blocked on
+/// a section the gate holds.
+pub fn run_through_gate(core: &mut Core, keeper: &GateKeeper) {
+    let mut turn = core.turn();
+    while turn != Turn::Idle {
+        keeper.open();
+        turn = core.wait();
+    }
+}
+
 /// As `gated`, and each section is held again after its progress note.
 pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
     gated_after_progress_in(builder, watch, &World::default())

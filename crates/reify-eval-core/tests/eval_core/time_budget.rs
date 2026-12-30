@@ -104,11 +104,7 @@ impl Host {
     /// Lets each section through the gate as it comes, until the core
     /// rests; what was told.
     fn run_through(&mut self) -> Vec<Event> {
-        let mut turn = self.core.turn();
-        while turn != Turn::Idle {
-            self.keeper.open();
-            turn = self.core.wait();
-        }
+        toy::run_through_gate(&mut self.core, &self.keeper);
         self.core.take_events()
     }
 }

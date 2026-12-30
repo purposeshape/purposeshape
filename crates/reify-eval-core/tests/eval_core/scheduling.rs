@@ -258,16 +258,6 @@ fn gated_model(watch: &Watch) -> (Core, GateKeeper, Snapshot) {
     (core, keeper, snapshot)
 }
 
-/// Runs `core` to rest, each section it starts let through the gate as it
-/// is waited for.
-fn run_through(core: &mut Core, keeper: &GateKeeper) {
-    let mut turn = core.turn();
-    while turn != Turn::Idle {
-        keeper.open();
-        turn = core.wait();
-    }
-}
-
 /// The kinds of the bodies first polled since `before`, in that order.
 fn started_since(before: &Runs) -> Vec<KindId> {
     let since = Runs::logged().since(before);
@@ -277,8 +267,9 @@ fn started_since(before: &Runs) -> Vec<KindId> {
 /// The first snapshot answered and w left live on it, and an edit of it
 /// that changes side and b. lx was asked first and its request ended, so
 /// nothing keeps it for the edit, and its place comes before e's in the
-/// order of arrival. On the edit, x is worked out for lx at the lowest
-/// priority and its section is held, while the confirmation's turn has come
+/// order of arrival. The edit is asked first for a demand that takes in w,
+/// all it inherits, and then for lx at the lowest priority. x is worked out
+/// for lx and its section is held, while the confirmation's turn has come
 /// to e, which reads x and which no demanded path waits on yet: so e's work
 /// and lx's body are both made ready by x's answer.
 ///
@@ -291,19 +282,37 @@ struct WaitingOnX {
     edited: Snapshot,
     /// w on the first snapshot.
     _kept: Request,
-    w: Request,
+    /// The first request on the edit.
+    inheriting: Request,
     lx: Request,
 }
 
-fn waiting_on_x(watch: &Watch, priority_of_w: Priority) -> WaitingOnX {
+impl WaitingOnX {
+    /// Lets x's section through and runs the core to rest; the kinds of the
+    /// bodies started, in order.
+    fn started_once_x_is_answered(&mut self) -> Vec<KindId> {
+        let before = Runs::logged();
+        self.keeper.open();
+        assert_eq!(self.core.wait(), Turn::Idle);
+        started_since(&before)
+    }
+}
+
+/// e, then lx, then w once the confirmation comes to it.
+const CONFIRMING_FIRST: [KindId; 3] = [Cell::ID, Pair::ID, Cell::ID];
+
+/// lx, then e, then w: the order of arrival.
+const IN_ORDER_OF_ARRIVAL: [KindId; 3] = [Pair::ID, Cell::ID, Cell::ID];
+
+fn waiting_on_x(watch: &Watch, demand: Demand) -> WaitingOnX {
     let (mut core, keeper, first) = gated_model(watch);
     let early = ask(&mut core, &first, member(low(), "lx"));
-    run_through(&mut core, &keeper);
+    toy::run_through_gate(&mut core, &keeper);
     core.end(early);
     let kept = ask(&mut core, &first, member(low(), "w"));
-    run_through(&mut core, &keeper);
+    toy::run_through_gate(&mut core, &keeper);
     let edited = toy::edited(&first, [toy::named("side", 2_i64), toy::named("b", 20_i64)]);
-    let w = ask(&mut core, &edited, member(priority_of_w, "w"));
+    let inheriting = ask(&mut core, &edited, demand);
     let lx = ask(&mut core, &edited, member(low(), "lx"));
     core.take_events();
     assert_eq!(core.turn(), Turn::SectionsRunning(1), "x's section is held");
@@ -312,7 +321,7 @@ fn waiting_on_x(watch: &Watch, priority_of_w: Priority) -> WaitingOnX {
         core,
         edited,
         _kept: kept,
-        w,
+        inheriting,
         lx,
     }
 }
@@ -328,20 +337,61 @@ fn assert_told_int(events: &[Event], request: &Request, name: &str, value: i64) 
 #[test]
 fn confirmation_work_runs_at_the_highest_priority_still_waiting_for_an_inherited_answer() {
     let watch = Watch::default();
-    let mut waiting = waiting_on_x(&watch, HIGH);
-    let core = &mut waiting.core;
+    let mut waiting = waiting_on_x(&watch, member(HIGH, "w"));
 
-    let before = Runs::logged();
-    waiting.keeper.open();
-    assert_eq!(core.wait(), Turn::Idle);
+    assert_eq!(waiting.started_once_x_is_answered(), CONFIRMING_FIRST);
+    let events = waiting.core.take_events();
+    assert_told_int(&events, &waiting.inheriting, "w", 22);
+    assert_told_int(&events, &waiting.lx, "lx", 2);
+}
 
-    assert_eq!(
-        started_since(&before),
-        [Cell::ID, Pair::ID, Cell::ID],
-        "e, then lx, then w once the confirmation comes to it"
-    );
-    let events = core.take_events();
-    assert_told_int(&events, &waiting.w, "w", 22);
+/// A second request raises the confirmation of w, which the first waits for
+/// at the lowest priority, for as long as it is live.
+#[test]
+fn confirmation_work_falls_back_as_the_request_that_raised_it_ends() {
+    for (ended, order) in [(false, CONFIRMING_FIRST), (true, IN_ORDER_OF_ARRIVAL)] {
+        let watch = Watch::default();
+        let mut waiting = waiting_on_x(&watch, member(low(), "w"));
+        let raising = ask(&mut waiting.core, &waiting.edited, member(HIGH, "w"));
+        if ended {
+            waiting.core.end(raising);
+        }
+
+        assert_eq!(waiting.started_once_x_is_answered(), order, "{ended}");
+        let events = waiting.core.take_events();
+        assert_told_int(&events, &waiting.inheriting, "w", 22);
+        assert_told_int(&events, &waiting.lx, "lx", 2);
+    }
+}
+
+/// x is inherited and wanted at the high priority, and its answer, which
+/// makes e's work ready, is the last at that priority to be waited for.
+#[test]
+fn confirmation_work_falls_back_as_the_inherited_answer_that_raised_it_is_told() {
+    let watch = Watch::default();
+    let x = toy::below("R", &["x"]);
+    let demand = member(low(), "w").with(HIGH, [x.clone()]);
+    let mut waiting = waiting_on_x(&watch, demand);
+
+    assert_eq!(waiting.started_once_x_is_answered(), IN_ORDER_OF_ARRIVAL);
+    let events = waiting.core.take_events();
+    let told = vec![(x, 2), (toy::below("R", &["w"]), 22)];
+    assert_told_at(&events, &waiting.inheriting, told);
+    assert_told_int(&events, &waiting.lx, "lx", 2);
+}
+
+/// w is still inherited and not confirmed as its request demands it again
+/// at another priority.
+#[test]
+fn confirmation_work_is_raised_as_the_demand_that_waits_for_it_is_replaced_at_a_higher_priority() {
+    let watch = Watch::default();
+    let mut waiting = waiting_on_x(&watch, member(low(), "w"));
+    let raised = member(HIGH, "w");
+    waiting.core.replace_demand(&waiting.inheriting, raised);
+
+    assert_eq!(waiting.started_once_x_is_answered(), CONFIRMING_FIRST);
+    let events = waiting.core.take_events();
+    assert_told_int(&events, &waiting.inheriting, "w", 22);
     assert_told_int(&events, &waiting.lx, "lx", 2);
 }
 
@@ -351,7 +401,7 @@ fn confirmation_work_runs_at_the_highest_priority_still_waiting_for_an_inherited
 #[test]
 fn confirmation_work_runs_at_the_lowest_priority_once_no_request_waits_for_an_inherited_answer() {
     let watch = Watch::default();
-    let mut waiting = waiting_on_x(&watch, low());
+    let mut waiting = waiting_on_x(&watch, member(low(), "w"));
     let core = &mut waiting.core;
     let far = ask(core, &waiting.edited, member(HIGH, "far"));
     assert_eq!(core.turn(), Turn::SectionsRunning(2));
@@ -360,14 +410,10 @@ fn confirmation_work_runs_at_the_lowest_priority_once_no_request_waits_for_an_in
     waiting.keeper.open();
     assert_eq!(core.wait(), Turn::SectionsRunning(1), "far's is held yet");
 
-    assert_eq!(
-        started_since(&before),
-        [Pair::ID, Cell::ID, Cell::ID],
-        "lx, then e, then w"
-    );
-    run_through(core, &waiting.keeper);
+    assert_eq!(started_since(&before), IN_ORDER_OF_ARRIVAL);
+    toy::run_through_gate(core, &waiting.keeper);
     let events = core.take_events();
-    assert_told_int(&events, &waiting.w, "w", 22);
+    assert_told_int(&events, &waiting.inheriting, "w", 22);
     assert_told_int(&events, &waiting.lx, "lx", 2);
     assert_told_int(&events, &far, "far", 10);
 }
@@ -645,7 +691,7 @@ fn cold_reads_between_nodes_of_one_kind_do_not_deadlock_and_identical_runs_are_s
         demanded.extend(both.then(|| (second.clone(), 400)));
         let demand = toy::demand(demanded.iter().map(|(at, _)| at));
         let request = ask(&mut core, &snapshot, demand);
-        run_through(&mut core, &keeper);
+        toy::run_through_gate(&mut core, &keeper);
         assert_told_at(&core.take_events(), &request, demanded);
         assert_eq!(runs(&core), [2, 1, 1], "one run for each node");
     }
@@ -658,7 +704,7 @@ fn cold_reads_between_nodes_of_one_kind_do_not_deadlock_and_identical_runs_are_s
     let newer = ask(&mut core, &edited, toy::demand([&first]));
     assert_eq!(core.turn(), Turn::SectionsRunning(1), "it joins the run");
     core.end(older);
-    run_through(&mut core, &keeper);
+    toy::run_through_gate(&mut core, &keeper);
     assert_told_at(&core.take_events(), &newer, vec![(first, 400)]);
     assert_eq!(watch.sides_in_order(), [0], "the shape's section ran once");
 }
@@ -705,7 +751,7 @@ fn a_request_ended_after_one_on_a_newer_snapshot_starts_no_further_bodies_and_wo
     let started = runs(&core);
     assert_eq!(started, [1, 1, 0, 1], "q and v wait for p, z not started");
 
-    run_through(&mut core, &keeper);
+    toy::run_through_gate(&mut core, &keeper);
     assert_eq!(runs(&core), started, "no further body");
     assert!(!watch.saw_cancelled());
     assert_eq!(watch.sides_in_order(), [2], "p's section ran once");
