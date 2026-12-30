@@ -1803,3 +1803,13 @@ tests/infra/scope_record_harness.py       tests/infra/test_verify_audit_scope.sh
 tests/infra/tree_under_test.py            tests/infra/test_verify_audit_scope.sh
 tests/infra/verify_ledger_env.py          tests/infra/test_verify_audit_scope.sh
 tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_audit_scope.sh
+# Task 9314: auditscope.py is a package module, so it takes the glob rows as every one above. The scope file
+# it reads decides what each of the five ratchets sweeps, so an edit there runs them all.
+scripts/reify_verify/auditscope.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/auditscope.py    tests/infra/test_verify_policy.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_verify_audit_scope.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_ptodo.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdiag.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdoccover.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pdrop.sh
+crates/reify-audit/scope-predicates.toml    tests/infra/test_reify_audit_pvac.sh
