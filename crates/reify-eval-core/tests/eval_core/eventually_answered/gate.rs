@@ -217,7 +217,6 @@ fn stored_cells_that_read_each_other_on_either_side_of_a_flag_answer_no_cycle_in
 }
 
 #[test]
-#[ignore = "blocked on #13236 — the core panics where a lookup checking a stored solve is made to miss and a ring in the view it checked in is answered at one rest"]
 fn a_stored_solve_checked_beside_a_ring_answers_cycle_in_every_order() {
     walked(
         &a_checked_solve_beside_a_ring_in_its_check(),
