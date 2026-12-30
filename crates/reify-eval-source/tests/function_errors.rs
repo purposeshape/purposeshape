@@ -118,3 +118,24 @@ fn an_error_in_an_imported_function_is_reported_once() {
     let error = only_error(main, &[("lib.ri", lib)]);
     assert_eq!(marked(lib, &error), "m.leaf.t");
 }
+
+/// A span names no file, so two files that differ in nothing but their name
+/// raise errors that differ in nothing at all.
+#[test]
+fn the_same_error_at_the_same_offset_of_two_files_is_two_errors() {
+    let library = |module: &str| {
+        format!(
+            "module {module}\n\
+             structure def L {{ param t : Length = 3mm }}\n\
+             structure def M {{ sub leaf : L }}\n\
+             fn deep(m : M) -> Length {{ m.leaf.t }}\n"
+        )
+    };
+    let main = "module main\nimport a\nimport b\n";
+    let found = errors(main, &[("a.ri", &library("a")), ("b.ri", &library("b"))]);
+    assert_eq!(
+        found.len(),
+        2,
+        "one error of each file is wanted: {found:#?}"
+    );
+}

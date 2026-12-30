@@ -13,7 +13,9 @@ use reify_compiler::{
     UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts,
     seed_prelude_units,
 };
-use reify_core::{DefinitionName, ModuleName, ModulePath, PathName, SourceSpan};
+use reify_core::{
+    DefinitionName, Diagnostic, ModuleName, ModulePath, PathName, Severity, SourceSpan,
+};
 use reify_ir::{CompiledFunction, EnumDef};
 
 use crate::precision::{self, PrecisionLength};
@@ -294,6 +296,19 @@ impl<'m> ModuleContext<'m> {
 
     pub(crate) fn path(&self) -> &'m ModulePath {
         &self.parsed.path
+    }
+
+    /// The errors the existing compile raised compiling this module itself,
+    /// each with the place its first label marks; one with no label is left
+    /// out. A copy of an import's error carries the prelude span and is left
+    /// out too: the import's own lowering reports the original.
+    pub(crate) fn own_errors(&self) -> impl Iterator<Item = (SourceSpan, &'m Diagnostic)> {
+        self.compiled
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .filter_map(|error| Some((error.labels.first()?.span, error)))
+            .filter(|(at, _)| !at.is_prelude())
     }
 
     /// The qualified name of a definition this module declares.
