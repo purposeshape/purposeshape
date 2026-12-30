@@ -334,8 +334,9 @@ impl<'m> ModuleContext<'m> {
             .map(|(template, assoc_fn)| self.instance_function_of(template, assoc_fn))
     }
 
-    /// Each instance associated function of a definition this module
-    /// declares, with its compile.
+    /// Each associated function the existing compile gave a definition this
+    /// module declares, with its compile for that definition. One with no
+    /// `self` is among them, though no call runs that compile of it.
     pub(crate) fn instance_functions(
         &self,
     ) -> impl Iterator<Item = (InstanceFunction<'m>, &'m CompiledFunction)> {

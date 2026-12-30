@@ -116,15 +116,21 @@ fn own_fn<'m>(
 
 /// The errors raised in the text of the trait's defaults that `module` gives
 /// to its structures and another of `modules` writes, each once, at the
-/// structures given the default.
+/// structures given the default. A default with no `self` is left out: no
+/// call runs its compile for a structure, and the compile a call does run is
+/// the trait's module's, whose own lowering reports its errors.
 pub(crate) fn raised_in_given_defaults<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
 ) -> Vec<Diagnostic> {
+    if module.own_errors().next().is_none() {
+        return Vec::new();
+    }
     let mut refusals: Vec<RefusedDefault<'p, 'm>> = Vec::new();
     for (instance, function) in module.instance_functions() {
         let Some(default) = given_default(module, &instance, function, modules)
             .filter(|default| !std::ptr::eq(default.written_in, module))
+            .filter(|default| default.has_self)
             .filter(|default| was_refused([function], [default.text]))
         else {
             continue;
@@ -223,6 +229,8 @@ fn as_fn(member: &MemberDecl) -> Option<&FnDef> {
 /// A trait's default that a structure of a module was given.
 struct GivenDefault<'p, 'm> {
     text: &'m FnDef,
+    /// Whether it takes a `self`, so a call runs its compile for a structure.
+    has_self: bool,
     /// The trait's name.
     declared_by: &'m str,
     /// The module whose text writes the trait.
@@ -246,6 +254,7 @@ fn given_default<'p, 'm>(
         {
             Some(GivenDefault {
                 text: fn_def,
+                has_self: sig.has_self,
                 declared_by,
                 written_in,
             })

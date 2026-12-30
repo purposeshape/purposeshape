@@ -236,6 +236,36 @@ fn an_error_in_one_of_another_modules_overloaded_defaults_is_reported() {
     assert!(at.starts_with("structure def Top"), "it marks `{at}`");
 }
 
+/// A default with no `self` is compiled in its trait's module, which is the
+/// compile a call of it runs, and again for each structure of another module
+/// that conforms, which no call runs. So its errors are its own module's.
+#[test]
+fn an_error_in_another_modules_default_with_no_self_is_reported_once_at_its_own_text() {
+    let lib = "module lib\n\
+               pub structure def L { param t : Length = 3mm }\n\
+               pub structure def M { sub leaf : L }\n\
+               pub trait D { fn dd(m : M) -> Length { m.leaf.t } }\n";
+    let main = "module main\n\
+                import lib\n\
+                structure def Top : D { sub m : M  let x = D::dd(self.m) }\n";
+    let error = only_error(main, &[("lib.ri", lib)]);
+    assert_eq!(marked(lib, &error), "m.leaf.t");
+}
+
+/// The compile for each structure knows no unit the source declares, and the
+/// trait's module's compile does, so a call of the default answers.
+#[test]
+fn another_modules_default_with_no_self_may_name_a_unit_its_module_declares() {
+    let lib = "module lib\n\
+               pub unit thou : Length = 0.0254mm\n\
+               pub trait D { fn dd(k : Length) -> Length { k + 3thou } }\n";
+    let main = "module main\n\
+                import lib\n\
+                structure def Top : D { let x = D::dd(1mm) }\n";
+    let found = errors(main, &[("lib.ri", lib)]);
+    assert!(found.is_empty(), "the default compiles: {found:#?}");
+}
+
 /// The existing compile alone refuses the line that applies `thin`, at an
 /// offset that lies within the default's text in the library's file.
 #[test]
