@@ -815,3 +815,145 @@ fn a_subs_own_unknown_is_decided_beside_a_member_of_a_structure_value() {
         );
     }
 }
+
+/// A sub with an unknown of its own, whose braces hold a constraint that
+/// counts for no unknown of it: the sub's solve still reads what that
+/// constraint reads of the writer before its first trial (decision D6). So a
+/// solve of the writer that reads the sub's answer reads it too, and nests in
+/// the outer solve whose trials decide it.
+const BOUNDED: &str = "structure def S2 { param t : Length = 1mm  param w : Length = auto  \
+                       constraint w <= t  maximize w }\n";
+
+/// Asserts `Top.u`, and `Top.m.x` and `Top.m.other.w`, each `x`, where `Top`,
+/// written with `lines`, gives its unknown `u` to a `Mid` as `p`, and `Mid` is
+/// written with `mid`.
+fn assert_nested(mid: &str, lines: &str, u: HostAnswer, x: f64, w: (&str, f64)) {
+    assert_answers(
+        &format!(
+            "{BOUNDED}structure def Mid {{ param p : Length = 1mm  param x : Length = auto  \
+             {mid} }}\n\
+             structure def Top {{ param u : Length = auto  {lines}  sub m : Mid {{ p = self.u }} \
+             }}"
+        ),
+        &[("Top.u", TRIED), ("Top.m.x", TRIED), (w.0, TRIED)],
+        &[
+            ("Top.u", u),
+            ("Top.m.x", millimetres(x)),
+            (w.0, millimetres(w.1)),
+        ],
+    );
+}
+
+/// The unknown of `Mid` is given to the sub, whose braces read what `Top`
+/// gives `Mid`: by its name or through a sibling's member, on a sub or on a
+/// keyed entry, and beside a constraint that does count for the sub's unknown.
+/// `Top` reads the inner answer in a constraint or in an objective.
+#[test]
+fn an_inner_solve_nests_in_the_trials_its_subs_braces_read() {
+    let other = "Top.m.other.w";
+    let bounded = "constraint x <= 7mm  maximize x  ";
+    let by_name = "sub other : S2 { t = self.x  constraint self.p <= 8mm }";
+    for (sub, w) in [
+        (by_name, other),
+        (
+            "sub leaf : LeafD { t = self.p }  \
+             sub other : S2 { t = self.x  constraint self.leaf.t <= 8mm }",
+            other,
+        ),
+        (
+            "sub xs : Keyed<S2> { \"k\" => { t = self.x  constraint self.p <= 8mm } }",
+            "Top.m.xs[\"k\"].w",
+        ),
+        (
+            "sub other : S2 { t = self.x  constraint self.p <= 8mm  constraint w <= self.p }",
+            other,
+        ),
+    ] {
+        for (lines, u) in [
+            ("constraint self.m.x <= self.u  minimize u", 7.0),
+            (
+                "constraint u <= 8mm  constraint self.m.x <= self.u  maximize u",
+                8.0,
+            ),
+            ("constraint u <= 8mm  maximize u * self.m.x", 8.0),
+        ] {
+            assert_nested(
+                &format!("{bounded}{sub}"),
+                lines,
+                millimetres(u),
+                7.0,
+                (w, 7.0),
+            );
+        }
+    }
+    assert_nested(
+        &format!("{bounded}{by_name}"),
+        "constraint self.m.other.w <= self.u  maximize u",
+        millimetres(8.0),
+        7.0,
+        (other, 7.0),
+    );
+}
+
+/// The same where nothing decides the outer unknown: it stays undefined, and
+/// the inner ones do not depend on it.
+#[test]
+fn an_inner_solve_is_decided_beside_an_undecided_unknown_its_subs_braces_read() {
+    for lines in ["", "constraint u >= 20mm"] {
+        assert_nested(
+            "constraint x <= 7mm  maximize x  \
+             sub other : S2 { t = self.x  constraint self.p <= 8mm }",
+            lines,
+            HostAnswer::Value(Value::Undef),
+            7.0,
+            ("Top.m.other.w", 7.0),
+        );
+    }
+}
+
+/// The mirror: the sub is given what `Top` gives `Mid`, and its braces read
+/// the unknown of `Mid`, which only that constraint, violated whatever is
+/// tried, and an objective bear on.
+#[test]
+fn an_outer_solve_is_decided_beside_an_inner_unknown_its_subs_braces_read() {
+    assert_answers(
+        &format!(
+            "{BOUNDED}structure def Mid {{ param p : Length = 1mm  param x : Length = auto  \
+             constraint x >= 20mm  maximize x  \
+             sub other : S2 {{ t = self.p  constraint self.x <= 8mm }} }}\n\
+             structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+             sub m : Mid {{ p = self.u }} }}"
+        ),
+        &[
+            ("Top.u", TRIED),
+            ("Top.m.x", TRIED),
+            ("Top.m.other.w", TRIED),
+        ],
+        &[
+            ("Top.u", millimetres(8.0)),
+            ("Top.m.other.w", millimetres(8.0)),
+        ],
+    );
+}
+
+/// What a sub's braces read is given to the writer's solve only for the sub's
+/// own solve's sake: a sub with no unknown has none, and a constraint that
+/// counts for the sub's unknown is compared by itself. So a `p` given from the
+/// answer of `x` is no cycle there.
+#[test]
+fn a_braces_read_no_solve_an_unknown_rests_on_is_given_makes_no_cycle() {
+    for sub in [
+        "sub other : LeafW { t = self.x  constraint self.p <= 8mm }",
+        "sub other : LeafA { t = self.x  constraint w <= self.p }",
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Mid {{ param p : Length = 1mm  param x : Length = auto  \
+                 constraint x <= 7mm  maximize x  {sub} }}\n\
+                 structure def Top {{ sub m : Mid {{ p = self.m.x }} }}"
+            ),
+            &[("Top.m.x", TRIED), ("Top.m.other.w", TRIED)],
+            &[("Top.m.x", millimetres(7.0))],
+        );
+    }
+}
