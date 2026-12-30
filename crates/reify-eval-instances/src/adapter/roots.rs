@@ -6,11 +6,16 @@
 //! evaluates that argument at the instance the argument's braces are
 //! written on and its own default at its own instance, in one node, so it
 //! binds the argument's two places under names of their own
-//! ([`ARGUMENT_INSTANCE`], [`ARGUMENT_WRITER`]).
+//! ([`ARGUMENT_INSTANCE`], [`ARGUMENT_WRITER`]). [`Roots::of_argument`] says
+//! which of the two a node's argument is read through, for its guard, its
+//! unit, its writer's unknown and the placements it is re-expressed by
+//! ([`crate::handed_down`]) alike.
 
-use reify_eval_core::Ref;
+use reify_eval_core::{Cx, Produced, Ref};
 
-use crate::declarations::{ARGUMENT_INSTANCE, ARGUMENT_WRITER, INSTANCE, WRITER};
+use crate::cell_result::CellResult;
+use crate::core_seam;
+use crate::declarations::{ARGUMENT_HANDED, ARGUMENT_INSTANCE, ARGUMENT_WRITER, INSTANCE, WRITER};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Roots {
@@ -31,6 +36,17 @@ impl Roots {
         instance: ARGUMENT_INSTANCE,
         writer: ARGUMENT_WRITER,
     };
+
+    /// What the argument the node is given is read through: the argument's
+    /// own places where the node binds them, for a guarded one handed down
+    /// by path, else the node's own.
+    pub(crate) async fn of_argument(cx: &Cx) -> Result<Roots, Produced<CellResult>> {
+        let handed = core_seam::optional::<(), _>(cx, &Ref::binding(ARGUMENT_HANDED)).await?;
+        Ok(match handed {
+            Some(_) => Roots::HANDED_ARGUMENT,
+            None => Roots::OWN,
+        })
+    }
 
     /// `at`, a ref the adapter roots at [`INSTANCE`] or [`WRITER`], read
     /// through these names instead; any other ref unchanged.

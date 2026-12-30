@@ -30,6 +30,7 @@ use reify_eval_core::{Cx, KindId, Outcome, Produced, Ref};
 use reify_expr::transform_inverse::inverse_transform;
 use reify_ir::Value;
 
+use crate::adapter::roots::Roots;
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
@@ -101,12 +102,14 @@ fn handed_value(produced: &Produced<CellResult>) -> Option<Value> {
 
 /// Whether the member evaluated the argument its writer gave it: always,
 /// unless it is given one under a braces guard, whose cell its body has
-/// read already, and that guard does not hold.
+/// read already, and that guard does not hold. The guard of one handed down
+/// by path is a cell of the instance its line's braces are written on.
 async fn argument_taken(cx: &Cx) -> Result<bool, Produced<CellResult>> {
     let Some(k) = core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await? else {
         return Ok(true);
     };
-    let at = Ref::binding(INSTANCE).step(step_map::braces_guard(*k));
+    let roots = Roots::of_argument(cx).await?;
+    let at = roots.rebased(Ref::binding(INSTANCE).step(step_map::braces_guard(*k)));
     Ok(matches!(
         guards::reading(&at, *k, guards::read(cx, &at).await),
         GuardReading::Holds
