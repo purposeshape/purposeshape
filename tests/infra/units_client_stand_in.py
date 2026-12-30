@@ -18,7 +18,8 @@ canned per call name, before or between calls:
   replays() it exits 0 without starting the test, and after refuses_to_run(status) it exits `status` without
   starting it;
 - close prints one line per `run` call.
-- answers(call, ...) replaces any call's behaviour: its stdout, stderr and status, or a hang until killed.
+- answers(call, ...) replaces any call's behaviour: its stdout, stderr and status, or a hang until killed. A
+  "\\udcff" in either text (os.fsdecode's form of a byte that is no UTF-8) leaves the client as that raw byte.
 
 Stdlib only; the client is a Python script run by this interpreter with -I -B.
 """
@@ -86,13 +87,16 @@ log = os.open(path(CALLS_FILE), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
 os.write(log, line.encode("utf-8"))
 os.close(log)
 
+def say(fd, text):
+    os.write(fd, text.encode("utf-8", "surrogateescape"))
+
+
 canned = read(f"{call}.json", {})
-sys.stderr.write(canned.get("stderr", ""))
-sys.stderr.flush()
+say(2, canned.get("stderr", ""))
 if canned.get("hang"):
     time.sleep(3600)
 if canned.get("stdout") is not None:
-    sys.stdout.write(canned["stdout"])
+    say(1, canned["stdout"])
     sys.exit(canned["status"])
 if canned.get("status") or canned.get("replay"):
     sys.exit(canned["status"])

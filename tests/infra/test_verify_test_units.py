@@ -91,6 +91,9 @@ UNCOVERED = ("gamma",)
 CALL_SECS, CLOSE_SECS = "REIFY_TEST_UNITS_CALL_SECS", "REIFY_TEST_UNITS_CLOSE_SECS"
 # Long enough for a stand-in to start on a loaded host; only a client that hangs ever waits it out.
 SHORT = "3"
+# A byte that is no UTF-8, as Python reads it from a file name or a variable: it cannot be written back as strict
+# UTF-8. A line verify prints shows it as RAW_SHOWN.
+RAW, RAW_SHOWN = os.fsdecode(b"\xff"), r"\xff"
 HAND_OVER = ("REIFY_TEST_UNITS_PASS", "REIFY_TEST_UNITS_LIMIT_SECS", "REIFY_TEST_UNITS_POLICY")
 STEP_ENV = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": "/plan/loader", "REIFY_AMBIENT_LD_LIBRARY_PATH": "/ambient"}
 
@@ -211,6 +214,13 @@ class TestOpenUnits(InProcess):
                     )
                 self.assert_does_nothing(found)
 
+    def test_a_client_path_that_is_no_utf_8_is_named_all_the_same(self):
+        """The line quotes the variable (review:12929:fb113b5510b0)."""
+        client = f"{self.root.parent}/{RAW}/client"
+        with self.lines(1, client.encode("utf-8", "backslashreplace").decode("utf-8")):
+            found = testunits.open_units(self.env(**{CLIENT_VARIABLE: client}), self.root, contextlib.nullcontext())
+        self.assert_does_nothing(found)
+
     def test_the_module_names_the_variables_the_session_sets(self):
         self.assertEqual(testunits.SESSION_ENV, SESSION_VARIABLES)
 
@@ -276,6 +286,8 @@ class TestBeginFailsOpen(InProcess):
         cases = (
             ("exit 1", {"status": 1, "stderr": "no journal\n"}, ("1", "no journal")),
             ("a hang", {"hang": True}, (f"{SHORT} s",)),
+            ("exit 1 naming no UTF-8 (review:12929:fb113b5510b0)",
+             {"status": 1, "stderr": f"no journal at /x/{RAW}\n"}, (f"/x/{RAW_SHOWN}",)),
         )
         for label, canned, parts in cases:
             with self.subTest(label):
@@ -317,6 +329,8 @@ class TestOpenCall(InProcess):
         ("exit 1", {"status": 1, "stderr": "gone\n"}, "gone"),
         ("a hang", {"hang": True}, f"{SHORT} s"),
         ("no JSON", {"stdout": "what"}, "JSON"),
+        ("exit 1 naming no UTF-8 (review:12929:fb113b5510b0)",
+         {"status": 1, "stderr": f"no journal at /x/{RAW}\n"}, f"/x/{RAW_SHOWN}"),
     )
 
     def narrowed(self, *binary_ids, tests=("t",)) -> testunits.TestUnits:
@@ -386,7 +400,7 @@ class TestOpenCall(InProcess):
         self.assertEqual(self.read(FILES.run_args), "")
 
     def test_a_failed_or_late_open_builds_what_was_left_out(self):
-        for (label, canned, part), status in zip(self.BAD_OPENS, (0, 101, 0), strict=True):
+        for (label, canned, part), status in zip(self.BAD_OPENS, (0, 101, 0, 101), strict=True):
             with self.subTest(label, rebuild=status):
                 self.rebuilds, self.rebuild_status = 0, status
                 session = self.narrowed("alpha::only")
@@ -514,6 +528,8 @@ class TestClose(InProcess):
         cases = (
             ("exit 1", {"status": 1, "stderr": "a fault\nanother\n", "stdout": "alpha@debug$t: run\n"}, "a fault"),
             ("a hang", {"hang": True}, f"{SHORT} s"),
+            ("exit 1 naming no UTF-8 (review:12929:fb113b5510b0)",
+             {"status": 1, "stderr": f"a fault at /x/{RAW}\n", "stdout": f"alpha@debug${RAW}: run\n"}, f"/x/{RAW_SHOWN}"),
         )
         for label, canned, part in cases:
             with self.subTest(label):
@@ -524,6 +540,20 @@ class TestClose(InProcess):
         self.stand_in.client.unlink()
         with self.lines(1, "close"):
             session.close()
+
+    def test_a_report_that_is_no_utf_8_is_kept(self):
+        """A report names the paths its tests read, and a path may hold any byte (review:12929:fb113b5510b0)."""
+        self.stand_in.answers("close", stdout=f"alpha@debug$t: run not_held, no longer answers: tracked x/{RAW}\n")
+        with self.lines(1, self.REPORT):
+            self.opened().close()
+        self.assertEqual(
+            self.read(self.REPORT), f"alpha@debug$t: run not_held, no longer answers: tracked x/{RAW_SHOWN}\n"
+        )
+
+    def test_a_session_directory_that_is_no_utf_8_is_named_all_the_same(self):
+        self.stand_in = StandIn(self.root.parent / f"units-{RAW}")
+        with self.lines(1, self.REPORT, f"units-{RAW_SHOWN}/session/report.json"):
+            self.opened().close()
 
     def test_a_report_it_cannot_write_prints_one_line(self):
         session = self.opened()
@@ -856,6 +886,17 @@ class TestFailOpenInAWholeRun(WholeRuns):
         self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
         self.assertEqual((seen.call_names, seen.built("debug")), (["begin", "open", "close"], [self.ALL]))
         self.assertIn(f"begin (debug) took longer than {SHORT} s", self.units_lines(seen)[0])
+
+    def test_text_that_is_no_utf_8_from_a_failing_begin_and_from_close_ends_nothing(self):
+        """review:12929:fb113b5510b0"""
+
+        def can(stand_in: StandIn) -> None:
+            stand_in.answers("begin", status=1, stderr=f"no journal at /x/{RAW}\n")
+            stand_in.answers("close", stdout=f"alpha@debug${RAW}: run no_recording\n")
+
+        seen = self.ran(stubbed("no UTF-8", *DEBUG_TEST, **OFFLINE, setup=session(can)))
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual((seen.call_names, seen.built("debug")), (["begin", "open", "close"], [self.ALL]))
 
     def test_a_program_left_out_is_not_built_and_the_run_may_be_empty(self):
         seen = self.ran(stubbed("one left out", *DEBUG_TEST, **OFFLINE, setup=session(self.leaves_one_out)))
