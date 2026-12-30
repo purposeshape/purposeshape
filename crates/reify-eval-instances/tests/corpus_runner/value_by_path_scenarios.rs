@@ -354,9 +354,9 @@ fn a_shape_and_a_structure_value_by_path_read_the_same_through_a_let() {
 
 /// A shape given by path to a leaf written with `at` is placed by that `at`
 /// at the sub and through the value alike. What the leaf's parameter holds
-/// is asked for, not written here: a shape given by path is not yet
-/// re-expressed by the inverse of that `at`, as one given by name is (Q22,
-/// docs/prds/geometry-on-the-core.md 5.5).
+/// is asked for, not written here: until #13204 lands, a shape given by path
+/// is not re-expressed by the inverse of that `at`, as one given by name is
+/// (Q22, docs/prds/geometry-on-the-core.md 5.5).
 #[test]
 fn a_shape_by_path_to_a_placed_leaf_is_placed_the_same_through_a_let() {
     let written = "structure def LeafB { param b : Solid = box(1mm, 1mm, 1mm) }\n\
