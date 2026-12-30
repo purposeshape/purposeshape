@@ -6,6 +6,8 @@
 //! for it (as ruled, esc-10573-3, R4); every other request goes on.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held, Input,
@@ -1100,12 +1102,29 @@ impl Release<EdgeKernel> for Solid {
     fn release(self, _kernel: &mut EdgeKernel) {}
 }
 
-/// A resource whose solids each carry the edges 0, 1 and 2: rotated by
-/// one more place on each build in its non-deterministic mode, as a
-/// mesher's output order may differ from run to run, and never rotated in
-/// its deterministic one.
+/// By how many places the edge kernel turns the edges of the solids it
+/// builds in its non-deterministic mode. It stands for what differs from
+/// run to run of such a kernel, as the order its threads finish in: the
+/// test sets it, and no section writes it, so no build changes a later
+/// one's answer (contract O16).
+#[derive(Clone, Default)]
+struct Rotation(Arc<AtomicU32>);
+
+impl Rotation {
+    fn set(&self, places: u32) {
+        self.0.store(places, Ordering::SeqCst);
+    }
+
+    fn places(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A resource whose solids each carry the edges 0, 1 and 2: turned by
+/// `rotation` in its non-deterministic mode, as a mesher's output order may
+/// differ from run to run, and never turned in its deterministic one.
 struct EdgeKernel {
-    builds: u32,
+    rotation: Rotation,
 }
 
 /// What an edge solid kind answers: the solid, held in the edge kernel.
@@ -1130,8 +1149,11 @@ impl<const DETERMINISTIC: bool> Kind for EdgeSolid<DETERMINISTIC> {
         let _ = toy::read_int(cx, "side").await;
         let solid = cx
             .exclusive(|kernel: &mut EdgeKernel, section| {
-                kernel.builds += 1;
-                let turn = if DETERMINISTIC { 0 } else { kernel.builds };
+                let turn = if DETERMINISTIC {
+                    0
+                } else {
+                    kernel.rotation.places()
+                };
                 section.hold(Solid((0..3).map(|edge| (edge + turn) % 3).collect()))
             })
             .await;
@@ -1197,8 +1219,8 @@ impl Kind for FirstEdge {
 }
 
 /// A core with the two edge solid kinds, `Pass` and `FirstEdge`, and the
-/// edge kernel.
-fn edge_core() -> Core {
+/// edge kernel, which turns edges by `rotation`.
+fn edge_core(rotation: &Rotation) -> Core {
     let mut core = toy::with_scope()
         .kind::<EdgeSolid<true>>()
         .and_then(|builder| builder.kind::<EdgeSolid<false>>())
@@ -1206,9 +1228,10 @@ fn edge_core() -> Core {
         .and_then(|builder| builder.kind::<FirstEdge>())
         .expect("distinct kinds")
         .build();
-    core.add_resource(|| {
+    let rotation = rotation.clone();
+    core.add_resource(move || {
         (
-            EdgeKernel { builds: 0 },
+            EdgeKernel { rotation },
             OutsideEngine::new("test.edge_kernel", "1"),
         )
     });
@@ -1236,19 +1259,23 @@ fn first_edge_of(k_kind: KindId, side: &str) -> toy::Members {
 /// `k_kind`. The first request answers e on a snapshot then dropped; then
 /// a request whose store budget makes k leave the store opens and ends, on
 /// a snapshot after an unrelated edit; then e is answered there again. The
-/// test holds the inputs, so the root scope's value, which is theirs, is
-/// kept.
+/// edge kernel turns edges by one place before the first request and by two
+/// before the last. The test holds the inputs, so the root scope's value,
+/// which is theirs, is kept.
 fn named_edges(k_kind: KindId) -> ([i64; 2], u64) {
-    let mut core = edge_core();
+    let rotation = Rotation::default();
+    let mut core = edge_core(&rotation);
     let mut inputs = vec![toy::named("side", 1_i64), toy::named("unrelated", 1_i64)];
     inputs.extend(toy::root_scope("root", first_edge_of(k_kind, "side")));
     let e = [toy::member("e")];
+    rotation.set(1);
     let [first] = filed_and_let_go(&mut core, inputs.clone(), &e)[..] else {
         panic!("one edge named");
     };
     trim_by(&mut core, 1);
     let runs = core.counters().body_runs(FirstEdge::ID);
     let edited = toy::with_changed(&inputs, &[toy::named("unrelated", 2_i64)]);
+    rotation.set(2);
     let [again] = filed_and_let_go(&mut core, edited, &e)[..] else {
         panic!("one edge named");
     };
@@ -1288,14 +1315,16 @@ fn an_edge_solid_answers_the_same_whatever_was_built_before_it() {
             first_edge_of(EdgeSolid::<false>::ID, side),
         ));
     }
+    let rotation = Rotation::default();
+    rotation.set(1);
     let edge = |answer: Answer<Erased>| answer.downcast::<i64>();
-    let mut session = OnePerRequest::new(edge_core(), [inputs.clone()]);
+    let mut session = OnePerRequest::new(edge_core(&rotation), [inputs.clone()]);
     let answered = ["p", "q"].map(|root| {
         let at = At::new(0, toy::below(root, &["e"]));
         let seen = edge(session.ask(&at).expect("an answer"));
         Answered { at, seen }
     });
-    let mut fresh = OnePerRequest::new(edge_core(), [inputs]);
+    let mut fresh = OnePerRequest::new(edge_core(&rotation), [inputs]);
     let found = order_check(&answered, |at| fresh.ask(at).map(edge));
     assert_eq!(found, Ok(2));
 }
