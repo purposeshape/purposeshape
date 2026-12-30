@@ -314,8 +314,8 @@ fn check_cg_cap_fixture(source: &str) -> reify_eval::CheckResult {
     engine.check(&compiled)
 }
 
-/// The cantilever needs about 718 CG iterations; `ElasticOptions(max_iter:
-/// 50)` must fail the solve with one E_FEA_CG_CAP_EXHAUSTED Error, leave the
+/// The cantilever needs about 718 CG iterations; `max_iter: 50` on the
+/// iterative tier must fail the solve with one E_FEA_CG_CAP_EXHAUSTED Error, leave the
 /// result cell without an ElasticResult and the stress constraint undecided.
 #[test]
 fn an_exhausted_cg_cap_fails_the_solve_and_leaves_its_constraint_undecided() {
@@ -360,11 +360,18 @@ fn an_exhausted_cg_cap_fails_the_solve_and_leaves_its_constraint_undecided() {
     }
 }
 
-/// The same cantilever under `ElasticOptions(max_iter: 5000)` converges
-/// within the cap, spending more iterations than the exhausted fixture's 50.
+/// The same cantilever under `max_iter: 5000` converges within the cap on the
+/// iterative tier, spending more iterations than the exhausted fixture's 50.
+/// The fixture names no tier, so the test adds it.
 #[test]
 fn a_sufficient_cg_cap_converges_within_it() {
-    let check = check_cg_cap_fixture(include_str!("fixtures/fea_cg_cap_sufficient.ri"));
+    const OPTIONS: &str = "ElasticOptions(max_iter: 5000)\n";
+    let fixture = include_str!("fixtures/fea_cg_cap_sufficient.ri");
+    assert_eq!(fixture.matches(OPTIONS).count(), 1, "one options call");
+    let check = check_cg_cap_fixture(&fixture.replace(
+        OPTIONS,
+        "ElasticOptions(max_iter: 5000, linear_solver: LinearSolver.Iterative)\n",
+    ));
 
     let errors: Vec<_> = check
         .diagnostics

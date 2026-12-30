@@ -466,7 +466,10 @@ fn heterogeneous_field_solve_fails_on_an_exhausted_cg_cap() {
     );
     let options = reify_test_support::stdlib_defaults::with_fields(
         make_elastic_options(),
-        &[("max_iter", Value::Int(5))],
+        &[
+            ("max_iter", Value::Int(5)),
+            ("linear_solver", Value::enum_unit("LinearSolver", "Iterative")),
+        ],
     );
     let value_inputs = [
         material,

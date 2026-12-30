@@ -1704,7 +1704,7 @@ structure Gamma1PointLoad {
 
     let result = solve_elastic_static(
         material, length, width, height, [tip_load], [mount],
-        ElasticOptions(deterministic: true)
+        ElasticOptions(deterministic: true, linear_solver: LinearSolver.Iterative)
     )
     let body = box(length, width, height)
 }
@@ -1858,9 +1858,15 @@ fn gamma1_force_dimensioned_point_load_solves_and_its_bare_respelling_is_refused
 
 #[test]
 fn gamma2_dimensioned_b1_fixture_solves_and_its_bare_respelling_is_refused() {
-    let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
-        "../../../tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri"
-    ));
+    // The anti-vacuity check below counts CG iterations, so the test asks for
+    // the iterative tier; the PRD fixture names none.
+    const OPTIONS: &str = "ElasticOptions()";
+    let fixture =
+        include_str!("../../../tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri");
+    assert_eq!(fixture.matches(OPTIONS).count(), 1, "one options call");
+    let compiled = bootstrap_parse_and_compile_with_stdlib(
+        &fixture.replace(OPTIONS, "ElasticOptions(linear_solver: LinearSolver.Iterative)"),
+    );
     let structure = "DcrSolverLoadDroppedDimensioned";
 
     let mut engine = make_simple_engine();
@@ -1918,9 +1924,11 @@ fn cantilever_cg_outcome(options: &str) -> (Value, i64) {
 
 #[test]
 fn a_looser_cg_tolerance_converges_in_fewer_iterations() {
-    let (default_converged, default_iterations) = cantilever_cg_outcome("ElasticOptions()");
-    let (loose_converged, loose_iterations) =
-        cantilever_cg_outcome("ElasticOptions(cg_tolerance: 0.01)");
+    let (default_converged, default_iterations) =
+        cantilever_cg_outcome("ElasticOptions(linear_solver: LinearSolver.Iterative)");
+    let (loose_converged, loose_iterations) = cantilever_cg_outcome(
+        "ElasticOptions(cg_tolerance: 0.01, linear_solver: LinearSolver.Iterative)",
+    );
 
     assert_eq!(default_converged, Value::Bool(true));
     assert_eq!(loose_converged, Value::Bool(true));

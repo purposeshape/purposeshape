@@ -78,6 +78,23 @@ enum ElementOrder { P1, P2 }
 // "shell_force off/auto/on tri-state").
 enum ShellForce { Off, Auto, On }
 
+// ── LinearSolver enum ────────────────────────────────────────────────────────
+
+// `LinearSolver` picks what solves the assembled linear system of a solid
+// (tetrahedral) elastic_static solve. Variant semantics:
+//   Auto      — the engine decides from the predicted size of the sparse
+//               Cholesky factor: Direct when it fits the engine's budget
+//               (2 GiB), else the iterative tier. The default.
+//   Direct    — sparse Cholesky factorisation, up to the engine's ceiling
+//               (8 GiB); a larger factor fails with E_FEA_DIRECT_FACTOR_TOO_LARGE.
+//   Iterative — preconditioned conjugate gradients (Jacobi-preconditioned
+//               until #8376 adds an algebraic-multigrid preconditioner).
+// Budget and ceiling are engine configuration; no `.ri` knob sets them.
+// Variant order [Auto, Direct, Iterative] is canonical, pinned like
+// ShellForce's.
+// PRD reference: docs/prds/v0_6/elastic-static-solver-performance.md (C4, C6).
+enum LinearSolver { Auto, Direct, Iterative }
+
 // ── BudgetReason enum ────────────────────────────────────────────────────────
 
 // `BudgetReason` names why an a-posteriori adaptive refinement loop stopped
@@ -316,6 +333,19 @@ enum QoIDescriptor {}
 //                            the only value it can take today; DWR lands in
 //                            v0.5+. See the `QoIDescriptor` enum doc above and
 //                            PRD §"DWR future-proofing".
+//   linear_solver          — what solves the assembled system on the solid
+//                            route. `Auto` (default) picks Direct iff the
+//                            predicted Cholesky factor fits the engine's
+//                            2 GiB budget, else the iterative tier. `Direct`
+//                            requests the factorisation up to the engine's
+//                            8 GiB ceiling and fails beyond it. `Iterative`
+//                            requests preconditioned CG. The result carries an
+//                            info diagnostic naming the solver used and why.
+//                            The shell route always runs conjugate gradients.
+//                            A part no support holds is reported before the
+//                            solve; a mechanism inside a held part (two blocks
+//                            meeting at one edge, say) is not detected there.
+//                            See the `LinearSolver` enum doc.
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
     param mesh_size : Option<Length> = none
@@ -354,9 +384,13 @@ structure def ElasticOptions {
     // budget knobs) because structure-literal defaults are materialized into
     // every `ElasticOptions()` instance at eval time, so the budget knobs are
     // always present and cannot distinguish an opt-in from a default.
-    // Declared LAST so positional constructors of the pre-existing params are
+    // Declared after them so positional constructors of the older params are
     // preserved (e.g. examples/fea_shell_too_thick_annotated.ri).
     param adaptive : Bool = false
+
+    // Which engine solves the assembled system (semantics above). Appended
+    // after `adaptive` for the same positional-constructor reason.
+    param linear_solver : LinearSolver = LinearSolver.Auto
 
     // A non-positive `max_iter` would let the solver exit before doing any
     // work; declaring the lower bound at the structure-def level makes the

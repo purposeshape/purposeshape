@@ -19,6 +19,7 @@
 use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
 use reify_ir::{StructureInstanceData, Value};
 use reify_solver_elastic::CgSolverOptions;
+use reify_solver_elastic::linear_solve::LinearSolverChoice;
 
 use super::honored_set::declared_default_value;
 use super::{
@@ -54,6 +55,7 @@ pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetD
         "target_accuracy",
         "max_refinement_iterations",
         "max_dofs",
+        "linear_solver",
     ],
     ignored: &[
         IgnoredParam { param: "mesh_size", owner: 7074 },
@@ -73,6 +75,16 @@ const SHELL_FORCES: [(&str, ShellForce); 3] = [
 ];
 
 const SHELL_FORCE_NAMES: [&str; SHELL_FORCES.len()] = spellings_of(&SHELL_FORCES);
+
+/// The `.ri` spelling of each [`LinearSolverChoice`]: the one statement of
+/// that fact.
+const LINEAR_SOLVERS: [(&str, LinearSolverChoice); 3] = [
+    ("Auto", LinearSolverChoice::Auto),
+    ("Direct", LinearSolverChoice::Direct),
+    ("Iterative", LinearSolverChoice::Iterative),
+];
+
+const LINEAR_SOLVER_NAMES: [&str; LINEAR_SOLVERS.len()] = spellings_of(&LINEAR_SOLVERS);
 
 /// The two params that pick the shell or tet route.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,6 +207,20 @@ pub(crate) fn declared_cg_solver_options() -> CgSolverOptions {
     })
 }
 
+/// The tier the stdlib's own `ElasticOptions()` asks for: what a solve runs
+/// on when its overload declares no options to ask for another.
+///
+/// # Panics
+/// As [`declared_cg_solver_options`].
+pub(crate) fn declared_linear_solver() -> LinearSolverChoice {
+    let declared = declared_default_value(STRUCTURE);
+    ElasticOptions::decode(&declared)
+        .unwrap_or_else(|err| {
+            panic!("INV: the stdlib's ElasticOptions() linear_solver does not decode: {err}")
+        })
+        .linear_solver
+}
+
 /// The `ElasticOptions` params `solver::elastic_static` reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ElasticOptions {
@@ -202,6 +228,7 @@ pub(crate) struct ElasticOptions {
     pub(crate) execution: ExecutionParams,
     pub(crate) adaptive: AdaptiveParams,
     pub(crate) cg: CgSolverOptions,
+    pub(crate) linear_solver: LinearSolverChoice,
 }
 
 impl DecodeStdlibInput for ElasticOptions {
@@ -213,6 +240,13 @@ impl DecodeStdlibInput for ElasticOptions {
             execution: ExecutionParams::decode_fields(data)?,
             adaptive: AdaptiveParams::decode_fields(data)?,
             cg: CgSolverOptions::decode_fields(data)?,
+            linear_solver: required_enum(
+                data,
+                STRUCTURE,
+                "linear_solver",
+                &LINEAR_SOLVERS,
+                &LINEAR_SOLVER_NAMES,
+            )?,
         })
     }
 }

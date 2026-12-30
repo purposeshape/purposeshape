@@ -2553,6 +2553,7 @@ let inv = stress_invariants(stress)
 ```
 enum ElementOrder { P1, P2 }          // linear (4-node) or quadratic (10-node) tetrahedra
 enum ShellForce { Off, Auto, On }     // shell routing: never / classify by shell_threshold / always
+enum LinearSolver { Auto, Direct, Iterative }   // engine's choice / sparse Cholesky / preconditioned CG
 enum BudgetReason { TargetMissed, MaxIterations, MaxDofs, Stalled }
 enum ConvergenceStatus {
     Converged { final_indicator: Real },    // final global relative energy-norm error
@@ -2587,6 +2588,7 @@ structure def ElasticOptions {
     param max_dofs : Int = 5000000
     param target_quantity_of_interest : Option<QoIDescriptor> = none
     param adaptive : Bool = false
+    param linear_solver : LinearSolver = LinearSolver.Auto
 
     constraint max_iter > 0
     constraint cg_tolerance > 0
