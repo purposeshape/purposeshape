@@ -127,3 +127,47 @@ pub use substitution::Substitution;
 pub use view::{View, Viewed};
 pub use wake::WakeHandle;
 pub use wanted::Wanted;
+
+/// Whether the scratch break `name` is switched on, by the environment
+/// variable T4_BREAK.
+pub(crate) fn scratch(name: &str) -> bool {
+    static ON: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| std::env::var("T4_BREAK").ok()).as_deref() == Some(name)
+}
+
+/// `scratch`, where the break is about to act otherwise than the core does.
+/// Counts it, writing the count to the file the environment variable
+/// T4_ACTED names, if any, each time it is a power of two.
+pub(crate) fn scratch_acts(name: &str) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static ACTED: AtomicU64 = AtomicU64::new(0);
+    if !scratch(name) {
+        return false;
+    }
+    let acted = ACTED.fetch_add(1, Ordering::Relaxed) + 1;
+    if acted.is_power_of_two()
+        && let Some(file) = std::env::var_os("T4_ACTED")
+    {
+        std::fs::write(file, format!("{name} acted at least {acted} times\n"))
+            .expect("the file T4_ACTED names can be written");
+    }
+    true
+}
+
+/// Counts how often a run comes to a place, printed at each power of two.
+pub(crate) fn scratch_reached(name: &str) {
+    static REACHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let reached = REACHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if reached.is_power_of_two() {
+        eprintln!("REACH {name} {reached}");
+    }
+}
+
+/// `scratch_reached`, of a second place.
+pub(crate) fn scratch_reached_closed(name: &str) {
+    static REACHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let reached = REACHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if reached.is_power_of_two() {
+        eprintln!("REACH {name} {reached}");
+    }
+}

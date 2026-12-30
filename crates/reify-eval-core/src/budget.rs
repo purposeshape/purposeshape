@@ -145,8 +145,10 @@ impl Allowance {
     /// Notes that the request, owed an answer until now, is owed none.
     pub fn stop(&mut self) {
         if let Some(stopwatch) = &mut self.stopwatch {
-            stopwatch.spent = stopwatch.elapsed();
-            stopwatch.started = None;
+            if !crate::scratch("never-stops") {
+                stopwatch.spent = stopwatch.elapsed();
+                stopwatch.started = None;
+            }
         }
     }
 

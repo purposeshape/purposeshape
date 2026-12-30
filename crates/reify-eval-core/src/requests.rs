@@ -203,7 +203,9 @@ impl Requests {
             }
             false => {
                 allowance.stop();
-                self.timed.remove(&request);
+                if !crate::scratch("never-stops") {
+                    self.timed.remove(&request);
+                }
             }
         }
     }

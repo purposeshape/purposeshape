@@ -71,7 +71,9 @@ impl<T: Copy + Ord> ReadyQueue<T> {
         }
         for arrival in &standing.arrivals {
             self.places.remove(&(Reverse(standing.rank), *arrival));
-            self.places.insert((Reverse(rank), *arrival), item);
+            if !crate::scratch("f7") {
+                self.places.insert((Reverse(rank), *arrival), item);
+            }
         }
         standing.rank = rank;
     }

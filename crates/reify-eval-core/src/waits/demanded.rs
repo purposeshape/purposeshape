@@ -261,7 +261,12 @@ impl Demanded {
         for key in keys {
             self.bookkeeping.count(1);
             if self.marked[mark.at()].remove(&key) && !self.is_root(key) {
-                cut.push(key);
+                // The levels of `ranks` note what moves; the answer to
+                // `is_demanded` does not.
+                let demand = mark == Mark::Wanted && self.noted.is_none();
+                if !(demand && crate::scratch_acts("w4")) {
+                    cut.push(key);
+                }
             }
         }
         self.repair(awaits, cut)
@@ -335,6 +340,9 @@ impl Demanded {
     /// nodes cut together never hang from one another on the way. Hands
     /// back the orphans left, which have stopped being demanded.
     fn repair(&mut self, awaits: &Awaits, cut: Vec<NodeKey>) -> Loosened {
+        if crate::scratch("w5") {
+            return self.repair_by_counting(awaits, cut);
+        }
         let mut hanging: Vec<NodeKey> = cut.into_iter().filter(|key| self.unhang(*key)).collect();
         let mut orphans = Vec::new();
         while let Some(node) = hanging.pop() {
@@ -364,6 +372,48 @@ impl Demanded {
             noted.extend(&orphans);
         }
         Loosened(orphans)
+    }
+
+    /// The scratch break w5: `repair` where a node stops being demanded only
+    /// once no demanded waiter of its is left, so a ring keeps itself so.
+    fn repair_by_counting(&mut self, awaits: &Awaits, cut: Vec<NodeKey>) -> Loosened {
+        let (mut hanging, mut orphans) = (cut, Vec::new());
+        while let Some(node) = hanging.pop() {
+            if !self.is_demanded(node) || self.is_root(node) {
+                continue;
+            }
+            let waiters = self.supporters.get(&node);
+            if let Some(waiter) = waiters.and_then(|waiters| waiters.first().copied()) {
+                self.support.insert(node, Support::Waiter(waiter));
+                if self.hangs_from_itself(node) {
+                    crate::scratch_acts("w5");
+                }
+                continue;
+            }
+            self.unhang(node);
+            orphans.push(node);
+            for awaited in awaits.get(&node).into_iter().flatten() {
+                self.unsupport(*awaited, node);
+                if self.support.get(awaited) == Some(&Support::Waiter(node)) {
+                    hanging.push(*awaited);
+                }
+            }
+        }
+        if let Some(noted) = &mut self.noted {
+            noted.extend(&orphans);
+        }
+        Loosened(orphans)
+    }
+
+    fn hangs_from_itself(&self, node: NodeKey) -> bool {
+        let (mut at, mut passed) = (node, BTreeSet::new());
+        while let Some(Support::Waiter(waiter)) = self.support.get(&at) {
+            at = *waiter;
+            if at == node || !passed.insert(at) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Makes `key` demanded, hanging from `support`, unless it already is;
