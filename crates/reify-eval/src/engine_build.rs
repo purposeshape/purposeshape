@@ -4756,14 +4756,14 @@ impl Engine {
         // Task 4050 test seam: an injected `test_registry_override` takes
         // precedence over the link-time inventory in test / `test-instrumentation`
         // builds (see the `build_snapshot` mirror for the full rationale).
-        // Production builds always use `collect_registry()`.
+        // Production builds always use `collect_held_registry()`.
         #[cfg(any(test, feature = "test-instrumentation"))]
         let registry_owned = self
             .test_registry_override
             .clone()
-            .unwrap_or_else(crate::kernel_registry::collect_registry);
+            .unwrap_or_else(|| crate::kernel_registry::collect_held_registry(&self.geometry_kernels));
         #[cfg(not(any(test, feature = "test-instrumentation")))]
-        let registry_owned = crate::kernel_registry::collect_registry();
+        let registry_owned = crate::kernel_registry::collect_held_registry(&self.geometry_kernels);
         let registry_borrowed: BTreeMap<String, &CapabilityDescriptor> =
             registry_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
 
