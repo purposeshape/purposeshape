@@ -4,10 +4,10 @@
 `check` reads cargo metadata, git's index and each package's Cargo.toml, and
 reports every tracked integration-test file that is not a cargo test target,
 every explicit test target whose file is not tracked, and every explicit
-[[test]] entry off the layout's shape. It also reports every crate on which the
-consolidatable-crate set, harness_layout_consolidatable_crates in
-tests/infra/harness-layout-lib.sh, and the packages with `autotests = false`
-disagree. And it reports every stale selector: a binary() atom in a nextest
+[[test]] entry off the layout's shape. It also reports every crate whose
+declaration of harness_consolidatable under [package.metadata.reify-scope]
+differs from whether it has `autotests = false`, an omitted key counting as
+false. And it reports every stale selector: a binary() atom in a nextest
 filter (.config/nextest.toml, REIFY_HEAVY_NEXTEST_FILTER) that names no cargo
 target of the packages it is conjoined with, and a `binary(<id>)` or
 `--test <id>` in any other tracked line of scripts/, tests/infra/ or
@@ -68,8 +68,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
 import rust_lexed_source  # noqa: E402  (after sys.path manipulation)
 from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
+from reify_path_attribution import (  # noqa: E402  (after sys.path manipulation)
+    ScopeClass,
+    ScopeDeclarationError,
+    declared_scope_classes,
+)
 from reify_verify import bashcall, programs  # noqa: E402  (after sys.path manipulation)
-from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
+from reify_verify.bashcall import BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
 
 CAP_CODE_LINES = 12000
 WARN_PCT = 90
@@ -82,8 +87,6 @@ DEP_INFO_CHECK_INPUTS = tuple(sorted(
     Path(file).resolve().relative_to(DEFAULT_ROOT).as_posix()
     for file in (__file__, rust_lexed_source.__file__, rust_lexed_source.LEXER_LIB)
 ))
-CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
-CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
 NEXTEST_CONFIG = ".config/nextest.toml"
 HEAVY_FILTER = BashExport("scripts/heavy-test-filter-lib.sh", "REIFY_HEAVY_NEXTEST_FILTER")
 FREE_TEXT_DIRS = ("scripts/", "tests/infra/")
@@ -103,7 +106,6 @@ class Reason(enum.Enum):
     STANDALONE_ADDED = "standalone-added"
     CANNOT_DERIVE_DIFF = "cannot-derive-diff"
     METADATA_UNAVAILABLE = "metadata-unavailable"
-    CRATE_SET_DISAGREES = "crate-set-disagrees"
     DEP_INFO_MISSING = "dep-info-missing"
     DEP_INFO_MISSING_FILE = "dep-info-missing-file"
     DEP_INFO_STALE = "dep-info-stale"
@@ -130,8 +132,8 @@ HINTS = {
     Reason.TEST_ENTRY_SHAPE: (
         "in an autotests = false crate every [[test]] entry has an explicit path, "
         "tests/<stem>.rs or tests/harness_<topic>/main.rs, and a name equal to the stem (the "
-        "directory name for main.rs); a package.metadata.reify-scope.harness_consolidatable key, "
-        "when present, equals (autotests == false)"
+        "directory name for main.rs). scope-disagrees: an autotests = false crate, and no other, "
+        "has the line `harness_consolidatable = true` under [package.metadata.reify-scope]"
     ),
     Reason.STANDALONE_ADDED: (
         "fold the test into a harness unit, tests/harness_<topic>/main.rs, as `mod <stem>;`; a "
@@ -144,10 +146,6 @@ HINTS = {
     ),
     Reason.METADATA_UNAVAILABLE: (
         "an input the engine reads could not be read, so nothing was checked: fix the named input"
-    ),
-    Reason.CRATE_SET_DISAGREES: (
-        "harness_layout_consolidatable_crates (_HL_CRATES in tests/infra/harness-layout-lib.sh) names "
-        "exactly the packages with autotests = false: change both in the same diff"
     ),
     Reason.DEP_INFO_MISSING: f"no complete dep-info names this unit's main.rs as its root: {REBUILD}",
     Reason.DEP_INFO_MISSING_FILE: (
@@ -183,13 +181,6 @@ class Shape(enum.Enum):
     NAME_MISMATCH = "name-mismatch"
     UNIT_NOT_HARNESS = "unit-not-harness"
     SCOPE_DISAGREES = "scope-disagrees"
-
-
-class Membership(enum.Enum):
-    """Which side of the crate-set agreement a crate is missing from (the `detail=` value)."""
-
-    EXPLICIT_NOT_LISTED = "explicit-not-listed"
-    LISTED_NOT_EXPLICIT = "listed-not-explicit"
 
 
 @dataclass(frozen=True)
@@ -372,14 +363,6 @@ def read_manifests(root: Path, packages: tuple[Package, ...]) -> dict[Package, d
     return {package: read_toml(root, package.manifest_path) for package in packages}
 
 
-def read_consolidatable(root: Path) -> frozenset[str]:
-    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it, one per line."""
-    try:
-        return frozenset(bashcall.run(CRATE_SET, (), root, os.environ).lines)
-    except BashCallError as error:
-        raise InputError(CRATE_SET.lib, str(error)) from error
-
-
 def is_explicit(manifest: dict) -> bool:
     """True when the package lists its test targets itself (`autotests = false`)."""
     return manifest.get("package", {}).get("autotests", True) is False
@@ -476,15 +459,18 @@ def _toml_text(value) -> str:
 
 
 def _scope_violation(package: Package, manifest: dict) -> Violation | None:
-    scope = manifest.get("package", {}).get("metadata", {}).get("reify-scope", {})
-    if "harness_consolidatable" not in scope:
-        return None
-    consolidatable = scope["harness_consolidatable"]
-    if consolidatable is is_explicit(manifest):
+    """The crate, when what it declares of harness_consolidatable is not whether it has autotests = false."""
+    try:
+        classes = declared_scope_classes(package.name, manifest.get("package", {}).get("metadata"))
+    except ScopeDeclarationError as error:
+        raise InputError(package.manifest_path, str(error)) from error
+    consolidatable = ScopeClass.HARNESS_CONSOLIDATABLE in classes
+    explicit = is_explicit(manifest)
+    if consolidatable is explicit:
         return None
     detail = (
         ("detail", Shape.SCOPE_DISAGREES.value),
-        ("autotests", _toml_text(not is_explicit(manifest))),
+        ("autotests", _toml_text(not explicit)),
         ("harness_consolidatable", _toml_text(consolidatable)),
     )
     return Violation(package.name, ABSENT, package.manifest_path, Reason.TEST_ENTRY_SHAPE, detail)
@@ -512,19 +498,6 @@ def entry_shape_violations(manifests: dict[Package, dict]) -> tuple[Violation, .
         if is_explicit(manifest):
             violations.extend(_entry_violation(package, entry) for entry in manifest.get("test", []))
     return tuple(violation for violation in violations if violation is not None)
-
-
-def crate_set_violations(
-    manifests: dict[Package, dict], consolidatable: frozenset[str]
-) -> tuple[Violation, ...]:
-    """Every crate the consolidatable set and the autotests = false packages do not agree on."""
-    explicit = frozenset(package.name for package, manifest in manifests.items() if is_explicit(manifest))
-    missing = [(crate, Membership.EXPLICIT_NOT_LISTED) for crate in explicit - consolidatable]
-    missing += [(crate, Membership.LISTED_NOT_EXPLICIT) for crate in consolidatable - explicit]
-    return tuple(
-        Violation(crate, ABSENT, CRATE_SET_LIB, Reason.CRATE_SET_DISAGREES, (("detail", membership.value),))
-        for crate, membership in sorted(missing, key=lambda pair: pair[0])
-    )
 
 
 @dataclass(frozen=True)
@@ -896,7 +869,6 @@ def check(root: Path) -> Report:
     packages = read_metadata(root).packages
     manifests = read_manifests(root, packages)
     tracked = tracked_files(root)
-    consolidatable = read_consolidatable(root)
     units = harness_units(packages)
     structured = structured_atoms(read_nextest_filters(root) + read_heavy_filter(root))
     text_atoms = read_text_atoms(root, tracked)
@@ -904,7 +876,6 @@ def check(root: Path) -> Report:
     return Report(
         registered_violations(packages, tracked, manifests)
         + entry_shape_violations(manifests)
-        + crate_set_violations(manifests, consolidatable)
         + stale_selector_violations(structured, packages, text_atoms, stems),
         units=len(units),
         counts=(

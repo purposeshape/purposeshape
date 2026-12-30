@@ -17,7 +17,8 @@ Rust-comment reader (reads_rust_comments): RUST_COMMENT_LEAVES, selected here,
 and RUST_COMMENT_STATIC_CHECKS, which build.py plans. Those two tuples are the
 one place a further Rust-comment reader is added.
 
-The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
+The consolidatable-crate set is the crates whose Cargo.toml declares
+harness_consolidatable, read through harness-layout-lib.sh.
 A test unit a branch grows in one of those crates, or a change to one's
 Cargo.toml, selects the harness-layout member.
 What feeds the ptodo, pdiag, pdoccover and pdrop ratchets is read from the file
