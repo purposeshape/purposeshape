@@ -261,6 +261,29 @@ pub fn collect_registry() -> BTreeMap<String, CapabilityDescriptor> {
         .collect()
 }
 
+/// The [`collect_registry`] rows of the kernels `held` names: the capability
+/// map the dispatcher must plan over, so that no plan names a kernel the
+/// engine lacks.
+///
+/// `held` is an engine's kernel map. Each key that is a registry name counts
+/// as itself. The key [`crate::Engine::DEFAULT_KERNEL_NAME`] counts as the
+/// kernel [`pick_lexmin_brep_kernel`] picks, because
+/// [`crate::Engine::with_registered_kernel`] files that kernel under it.
+pub(crate) fn collect_held_registry<V>(
+    held: &BTreeMap<String, V>,
+) -> BTreeMap<String, CapabilityDescriptor> {
+    let picked = held
+        .contains_key(crate::Engine::DEFAULT_KERNEL_NAME)
+        .then(pick_lexmin_brep_kernel)
+        .flatten()
+        .map(|reg| reg.name);
+    registry()
+        .iter()
+        .filter(|(name, _)| held.contains_key(*name) || picked == Some(name.as_str()))
+        .map(|(name, reg)| (name.clone(), (reg.descriptor)()))
+        .collect()
+}
+
 /// Emit a structured tracing event recording which kernel was selected and how
 /// many are registered.
 ///
