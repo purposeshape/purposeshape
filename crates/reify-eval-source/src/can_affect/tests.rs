@@ -191,16 +191,18 @@ fn a_count_reaches_every_element_whole() {
     assert_eq!(below(n, &[step("vents")]), Some(&Reached::Whole));
 }
 
-/// A forall block reads its collection whole (PRD 5.3): what any entry of it
-/// is given can affect the block's verdicts, though the block reads no entry
-/// by its key (#13156).
+/// A forall block reads each entry of its collection at the member it names,
+/// though it reads no entry by its key: what any entry is given for that
+/// member can affect the block's verdicts, and what one is given for another
+/// member cannot (#13156).
 #[test]
-fn a_forall_block_is_affected_by_what_any_entry_of_its_collection_is_given() {
+fn a_forall_block_is_affected_by_what_any_entry_is_given_for_the_member_it_reads() {
     let output = accepted(
-        "structure def Leaf { param t : Length = 1mm }\n\
+        "structure def Leaf { param t : Length = 1mm   param v : Length = 1mm }\n\
          structure def Asm { let x : Length = auto   let y : Length = auto   \
-         let z : Length = auto   sub xs : Keyed<Leaf> { \"a\" => { t = x } \"b\" => { t = y } }   \
-         forall e in self.xs: constraint e.t <= 20mm   constraint z >= 1mm }\n",
+         let z : Length = auto   sub xs : Keyed<Leaf> { \"a\" => { t = x   v = z } \
+         \"b\" => { t = y } }   forall e in self.xs: constraint e.t <= 20mm   \
+         constraint z >= 1mm }\n",
     );
     let asm = affects(&output, "Asm");
     assert_eq!(reach(asm, &member("x")).constraints, vec![0]);
@@ -364,9 +366,8 @@ fn a_braces_read_of_a_siblings_member_is_named_by_that_member() {
 }
 
 /// A keyed entry's member is named with its key, so what is given to
-/// another entry does not reach it. A read that ends at a collection, here
-/// a forall block's in the braces, is named by the collection, a member of
-/// the writer read whole: what any entry is given reaches it.
+/// another entry does not reach it. A forall block in the braces reads the
+/// collection, for which entries it has, and the member it names of each.
 #[test]
 fn a_braces_read_of_a_keyed_sibling_is_named_with_its_key() {
     let output = accepted(
@@ -388,16 +389,19 @@ fn a_braces_read_of_a_keyed_sibling_is_named_with_its_key() {
     let of_a = writer_below("xs", Some("a"), "t");
     assert_eq!(of_a.text(), "xs[\"a\"].t");
     assert_eq!(reads("f"), vec![of_a.clone()]);
-    assert_eq!(inputs_at(u, &[step("f")]).writer, [of_a]);
+    assert_eq!(inputs_at(u, &[step("f")]).writer, [of_a.clone()]);
     assert_eq!(reads("g"), [writer_below("xs", Some("b"), "t")]);
     assert_eq!(
         below(u, &[step("g")]),
         None,
         "`u` gives the entry `a` alone"
     );
-    assert_eq!(reads("h"), [writer("xs")]);
+    assert_eq!(
+        reads("h"),
+        [writer("xs"), of_a.clone(), writer_below("xs", Some("b"), "t")]
+    );
     let h = inputs_at(u, &[step("h")]);
-    assert_eq!(h.writer, [writer("xs")]);
+    assert_eq!(h.writer, [of_a]);
     assert_eq!(h.braces_constraints, [0]);
 }
 

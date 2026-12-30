@@ -15,7 +15,10 @@ const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
                            structure def LeafW { param t : Length = 1mm  param w : Length = 1mm }\n\
                            structure def Two { param t : Length = 1mm  param v : Length = 9mm }\n\
                            structure def LeafA { param t : Length = 1mm  param w : Length = auto \
-                           }\n";
+                           }\n\
+                           structure def Box { param p : Length = 1mm  sub leaf : LeafD { t = \
+                           self.p } }\n\
+                           fn t_of(leaf : LeafD) -> Length { leaf.t }\n";
 
 /// The lengths, in millimetres, every unknown is tried at unless a scenario
 /// says otherwise.
@@ -92,9 +95,9 @@ fn a_braces_constraint_on_a_siblings_member_holds_the_unknown_it_is_given() {
     }
 }
 
-/// A forall block reads its collection whole: it counts for the unknown any
-/// entry is given, in the braces of a sub and in the instance's own body
-/// alike.
+/// A forall block reads every entry of its collection at the member it names:
+/// it counts for the unknown any entry is given for that member, in the braces
+/// of a sub and in the instance's own body alike.
 #[test]
 fn a_forall_block_over_a_keyed_collection_holds_the_unknown_an_entry_is_given() {
     let block = "forall e in self.xs: constraint e.t <= 7mm";
@@ -335,4 +338,127 @@ fn a_braces_objective_under_a_guard_on_another_unknown_of_its_group_decides_both
             );
         }
     }
+}
+
+/// `body`, written in `Top` with the unknown `u` for `GIVEN`; and written in
+/// a `Mid` that `Top` gives `u` as `p`, with `p` for it. Each with the path of
+/// the instance that holds it. `u` is 6 mm unless a line of `body` says less.
+fn here_and_one_down(body: &str) -> [(String, &'static str); 2] {
+    let top = |written: &str| {
+        format!(
+            "structure def Top {{ param u : Length = auto  constraint u <= 6mm  maximize u  \
+             {written} }}"
+        )
+    };
+    [
+        (top(&body.replace("GIVEN", "self.u")), "Top"),
+        (
+            format!(
+                "structure def Mid {{ param p : Length = 1mm  {} }}\n{}",
+                body.replace("GIVEN", "self.p"),
+                top("sub m : Mid { p = self.u }")
+            ),
+            "Top.m",
+        ),
+    ]
+}
+
+/// A line in the braces of a sub with an unknown of its own reads another
+/// sub's instance, or a collection's entries, in whatever way: the sub's
+/// solve nests in the trials of the unknown they are given, and both are
+/// decided. A forall block reads each entry, at the member it names; a
+/// function is given the instance as a value, and so is what counts a
+/// collection.
+#[test]
+fn a_subs_own_solve_nests_in_the_trials_of_whatever_its_braces_read() {
+    let leaf = "sub leaf : LeafD { t = GIVEN }";
+    let xs = "sub xs : Keyed<LeafD> { \"a\" => { t = GIVEN } }";
+    for (read, line, w) in [
+        (
+            xs,
+            "forall e in self.xs: constraint w <= e.t  maximize w",
+            6.0,
+        ),
+        (
+            "sub xs : Keyed<LeafD> { \"a\" => { t = GIVEN }  \"b\" => { t = 7mm } }",
+            "forall e in self.xs: constraint w <= e.t  maximize w",
+            6.0,
+        ),
+        (
+            "sub xs : Keyed<Box> { \"a\" => { p = GIVEN } }",
+            "forall e in self.xs: constraint w <= e.leaf.t  maximize w",
+            6.0,
+        ),
+        (
+            "sub leaf : LeafD { t = GIVEN }  sub xs : Keyed<LeafD> { \"a\" => { t = 6mm } }",
+            "forall e in self.xs: constraint w <= e.t + self.leaf.t - 6mm  maximize w",
+            6.0,
+        ),
+        (
+            leaf,
+            "forall k in 1..3: constraint w <= self.leaf.t * k  maximize w",
+            6.0,
+        ),
+        (
+            xs,
+            "forall e in self.xs: constraint w <= t_of(e)  maximize w",
+            6.0,
+        ),
+        (leaf, "constraint w <= t_of(self.leaf)  maximize w", 6.0),
+        (
+            leaf,
+            "constraint w <= 7mm  maximize t_of(self.leaf) * w",
+            7.0,
+        ),
+        (xs, "constraint w <= t_of(self.xs[\"a\"])  maximize w", 6.0),
+        (xs, "constraint w <= self.xs.count * 7mm  maximize w", 7.0),
+        (xs, "constraint w <= 7mm  maximize self.xs.count * w", 7.0),
+    ] {
+        for (written, holder) in
+            here_and_one_down(&format!("{read}  sub other : LeafA {{ {line} }}"))
+        {
+            let other = format!("{holder}.other.w");
+            assert_answers(
+                &written,
+                &[("Top.u", TRIED), (&other, TRIED)],
+                &[("Top.u", millimetres(6.0)), (&other, millimetres(w))],
+            );
+        }
+    }
+}
+
+/// A forall block reads of each entry the member it names, and no other: what
+/// another member of an entry is given does not bear on the block. An unknown
+/// given there keeps its value beside a violated block, in a sub's braces and
+/// in the instance's own body; and a sub's solve does not wait on itself for
+/// one that depends on its own answer.
+#[test]
+fn a_forall_block_reads_each_entry_at_the_member_it_names() {
+    let block = "forall e in self.xs: constraint e.v <= 6mm";
+    for (written, block) in [
+        (
+            format!("sub other : LeafD {{ {block} }}"),
+            "Top.other/braces/constraint[0][\"a\"]",
+        ),
+        (block.to_owned(), "Top/constraint[1][\"a\"]"),
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+                 sub xs : Keyed<Two> {{ \"a\" => {{ t = self.u }} }}  {written} }}"
+            ),
+            &[("Top.u", TRIED)],
+            &[("Top.u", millimetres(8.0)), (block, violated())],
+        );
+    }
+    assert_answers(
+        "structure def Top { param u : Length = auto  constraint u <= 6mm  maximize u  sub xs : \
+         Keyed<LeafW> { \"a\" => { t = self.u  w = self.other.w } }  sub other : LeafA { forall e \
+         in self.xs: constraint w <= e.t  maximize w } }",
+        &[("Top.u", TRIED), ("Top.other.w", TRIED)],
+        &[
+            ("Top.u", millimetres(6.0)),
+            ("Top.other.w", millimetres(6.0)),
+        ],
+    );
 }
