@@ -7,6 +7,93 @@
 //! singular stiffness surfaces from the solve itself (PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C1).
 
+/// A part of the mesh whose nodes are linked by elements to each other and to
+/// no constrained node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnanchoredComponent {
+    /// The part's lowest node index.
+    pub node: usize,
+    pub node_count: usize,
+}
+
+/// The element-connected components of the mesh that contain no node of
+/// `constrained_nodes`, ordered by [`UnanchoredComponent::node`].
+///
+/// Two nodes are connected when some element names both. A node no element
+/// names belongs to no component and is not reported.
+///
+/// # Panics
+/// If an element or `constrained_nodes` names a node `>= n_nodes`.
+pub fn unanchored_components<C: AsRef<[usize]>>(
+    n_nodes: usize,
+    connectivity: &[C],
+    constrained_nodes: &[usize],
+) -> Vec<UnanchoredComponent> {
+    let mut components = NodeComponents::new(n_nodes);
+    let mut referenced = vec![false; n_nodes];
+    for (element, nodes) in connectivity.iter().enumerate() {
+        let nodes = nodes.as_ref();
+        for &node in nodes {
+            assert!(
+                node < n_nodes,
+                "unanchored_components: element {element} names node {node}, but the mesh has \
+                 {n_nodes} nodes"
+            );
+            referenced[node] = true;
+            components.join(nodes[0], node);
+        }
+    }
+
+    let mut anchored = vec![false; n_nodes];
+    for &node in constrained_nodes {
+        assert!(
+            node < n_nodes,
+            "unanchored_components: constrained node {node} is out of range: the mesh has \
+             {n_nodes} nodes"
+        );
+        anchored[components.lowest(node)] = true;
+    }
+
+    let mut node_counts = vec![0; n_nodes];
+    for node in (0..n_nodes).filter(|&node| referenced[node]) {
+        node_counts[components.lowest(node)] += 1;
+    }
+    (0..n_nodes)
+        .filter(|&node| node_counts[node] > 0 && !anchored[node])
+        .map(|node| UnanchoredComponent {
+            node,
+            node_count: node_counts[node],
+        })
+        .collect()
+}
+
+/// Disjoint sets of nodes, each represented by its lowest node.
+struct NodeComponents {
+    /// A node no greater than this one in the same set; itself at the root.
+    parent: Vec<usize>,
+}
+
+impl NodeComponents {
+    fn new(n_nodes: usize) -> Self {
+        Self {
+            parent: (0..n_nodes).collect(),
+        }
+    }
+
+    fn lowest(&mut self, mut node: usize) -> usize {
+        while self.parent[node] != node {
+            self.parent[node] = self.parent[self.parent[node]];
+            node = self.parent[node];
+        }
+        node
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.lowest(a), self.lowest(b));
+        self.parent[a.max(b)] = a.min(b);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
