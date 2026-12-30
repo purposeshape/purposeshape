@@ -1509,8 +1509,11 @@ JSON_CASES = (
 # Ground truth, not read from the policy: the roles that widen a narrower --profile to both (R436).
 PROFILE_FORCING_ROLES = {"merge"}
 NARROWER_PROFILES = {"debug", "release"}
-# The renders of the semaphore sentinels, in the order a test region holds them.
-SENTINEL_RENDERS = ("@@SEMAPHORE_ACQUIRE@@", "@@SEMAPHORE_RELEASE@@")
+# The renders of a test region's sentinels, in order: each pass's two test-unit cache calls (task 12929)
+# between the semaphore's own two.
+SENTINEL_RENDERS = (
+    r"(?:@@SEMAPHORE_ACQUIRE@@ (?:@@TEST_UNITS_BEGIN (\S+)@@ @@TEST_UNITS_OPEN \1@@ )*@@SEMAPHORE_RELEASE@@)?"
+)
 
 
 def fields_of(record) -> dict:
@@ -1573,7 +1576,7 @@ class TestJsonPlan(PlanCases):
         )
         self.assertEqual([step["index"] for step in steps], list(range(len(steps))))
         sentinels = [step["render"] for step in steps if step["kind"] == "sentinel"]
-        self.assertIn(sentinels, ([], list(SENTINEL_RENDERS)), f"{label}: a region's sentinels, in order")
+        self.assertRegex(" ".join(sentinels), f"^{SENTINEL_RENDERS}$", f"{label}: a region's sentinels, in order")
         for step in steps:
             self.assertIn("type", step["command"])
             self.assertEqual(step["scrub"], step["kind"] == "tool", step)

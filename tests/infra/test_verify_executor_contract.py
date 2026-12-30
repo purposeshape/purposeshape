@@ -1321,7 +1321,10 @@ class TestDebugBuildStep(unittest.TestCase):
         self.assertEqual(phases.count("debug_nextest_list"), 1, phases)
         build, listing, run = (phases.index(p) for p in ("debug_nextest_build", "debug_nextest_list", "debug_nextest"))
         self.assertLess(build, listing, phases)
-        self.assertEqual(phases[listing + 1 : run], ["bookkeeping"], "only the describe open sits between them")
+        self.assertEqual(
+            phases[listing + 1 : run], ["bookkeeping", "bookkeeping"],
+            "only the describe open and the open call sit between them",
+        )
         log = seen.stub_log.splitlines()
         debug_build = nextest_builds(log)[0]
         self.assertEqual(pass_of(debug_build), "debug", debug_build)
@@ -1560,7 +1563,7 @@ def _ids_expression(line: str) -> list[str]:
 
 class TestConfirmAndRetryRunTheWholePass(unittest.TestCase):
     """A confirm reruns its profile's whole pass, in order: naming, describe begin, build, listing, describe
-    open, run. A failed_only retry rebuilds the programs its first attempt built: only its listing and run
+    open, run, without the test-unit cache's two calls, which no render carries out. A failed_only retry rebuilds the programs its first attempt built: only its listing and run
     carry the ids, and it describes them as its first attempt did. On a role that does
     not fail fast, a pass whose build fails still starts its listing and run, which fail on the binaries
     metadata the failed build left absent, and the run's status is the build's (task 12926)."""

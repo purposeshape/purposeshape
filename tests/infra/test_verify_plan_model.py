@@ -50,6 +50,7 @@ sys.path.insert(0, str(INFRA_DIR))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from scope_record_harness import InClone, base_env, discard_clone  # noqa: E402
 from verify_plan_builders import (  # noqa: E402
+    DEBUG_FILES,
     GUI_CRATE,
     lint_inputs,
     nextest_build,
@@ -111,6 +112,8 @@ from reify_verify.plan import (  # noqa: E402
     SlotFdClosed,
     Step,
     StepKind,
+    TestUnitsBegin,
+    TestUnitsOpen,
     VitestRecorded,
     Workspace,
 )
@@ -1387,7 +1390,7 @@ COUNTED_ROWS = {
 
 
 # The commands whose step may defer its failure, as the plan states it (plan.DEFERRING_COMMANDS).
-DEFERRING_ROWS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
+DEFERRING_ROWS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin, TestUnitsOpen)
 ROLES_BY_FAIL_FAST = (Role.OFFLINE, Role.MERGE)
 
 
@@ -1409,6 +1412,8 @@ def command_samples():
         (StepKind.TOOL, Phase.PREFLIGHT, Script("scripts/x.sh")),
         (StepKind.BUILTIN, Phase.BOOKKEEPING, Marker("x")),
         (StepKind.SENTINEL, Phase.TEST_SLOT_ACQUIRE, SemaphoreAcquire()),
+        (StepKind.SENTINEL, Phase.BOOKKEEPING, TestUnitsBegin(DEBUG_FILES)),
+        (StepKind.SENTINEL, Phase.BOOKKEEPING, TestUnitsOpen(DEBUG_FILES)),
     )
 
 

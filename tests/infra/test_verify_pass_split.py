@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-test_verify_pass_split.py — a Rust test pass as its own steps: naming, describe begin, build, listing,
-describe open and run (task 12926, skip-unchanged-tests α1; the describe steps task 12928, β1; PRD
-docs/prds/v0_6/skip-unchanged-tests.md A8).
+test_verify_pass_split.py — a Rust test pass as its own steps: naming, describe begin, the begin call, build,
+listing, describe open, the open call and run (task 12926, skip-unchanged-tests α1; the describe steps task
+12928, β1; the two calls task 12929, β2; PRD docs/prds/v0_6/skip-unchanged-tests.md A8).
 
 Inside the held test slot every pass (debug, release, debug+gui) is:
 
@@ -10,16 +10,20 @@ Inside the held test slot every pass (debug, release, debug+gui) is:
    and left-out files;
 2. DESCRIBE BEGIN, a TOOL step: `scripts/describe-test-programs.py begin`
    writes the pass's A8.4 begin document from those programs;
-3. BUILD, a CARGO step: scripts/build-test-programs.py builds exactly those
+3. BEGIN CALL, a SENTINEL step: verify itself asks the test-unit cache which
+   of those programs to build;
+4. BUILD, a CARGO step: scripts/build-test-programs.py builds exactly those
    programs and writes nextest's binaries metadata and cargo metadata;
-4. for a role that checks harness dep-info, right after the debug build:
+5. for a role that checks harness dep-info, right after the debug build:
    `harness_layout.py check-dep-info --left-out <the debug left-out file>`;
-5. LIST, a CARGO step: `cargo nextest list` over the build's two files, into
+6. LIST, a CARGO step: `cargo nextest list` over the build's two files, into
    the pass's tests.json;
-6. DESCRIBE OPEN, a TOOL step: `scripts/describe-test-programs.py open` writes
+7. DESCRIBE OPEN, a TOOL step: `scripts/describe-test-programs.py open` writes
    the pass's open document from the begin document, the build and the listing;
-7. RUN, a CARGO step: `cargo nextest run` over the same two files, a Packages
-   pass's packages as package() terms of its one filter.
+8. OPEN CALL, a SENTINEL step: verify itself tells the cache what was built;
+9. RUN, a CARGO step: `cargo nextest run` over the same two files, a Packages
+   pass's packages as package() terms of its one filter, plus the words of the
+   pass's run-args file.
 
 The subject is the pass's records, their renders, phases, walls and failure
 handling, the region's order, the retry's narrowing and the dep-info check's
@@ -117,6 +121,11 @@ def reuse(name: str) -> str:
     return f"--binaries-metadata {files.binaries} --cargo-metadata {files.cargo_metadata}"
 
 
+def run_words(name: str) -> str:
+    """What a pass's run line ends with: the words its run-args file holds."""
+    return f"$(< {PassFiles(PassName(name)).run_args})"
+
+
 def resolved(role: Role, **overrides) -> testregion.TestRegion:
     region = testregion.resolve(region_inputs(role, **overrides))
     if not isinstance(region, testregion.TestRegion):
@@ -161,8 +170,21 @@ def describe_command(step: Step):
     return None
 
 
+def unit_call(step: Step):
+    """("begin call" | "open call", the record) a test-unit cache call's step holds; None for any other."""
+    for role, type_name in (("begin call", "TestUnitsBegin"), ("open call", "TestUnitsOpen")):
+        record_type = getattr(plan, type_name, None)
+        if record_type is not None and isinstance(step.command, record_type):
+            return role, step.command
+    return None
+
+
 def label(step: Step) -> tuple[str, ...]:
     """What a slot step is: (role, pass) for a pass's step, ("check",) for the dep-info check."""
+    called = unit_call(step)
+    if called is not None:
+        role, command = called
+        return (role, command.files.pass_name.value)
     named = naming_command(step)
     if named is not None:
         return ("name", named.files.pass_name.value)
@@ -184,8 +206,8 @@ def label(step: Step) -> tuple[str, ...]:
 def pass_labels(name: str, check: bool = False) -> list[tuple[str, ...]]:
     check_label = [("check",)] if check else []
     return [
-        ("name", name), ("begin", name), ("build", name), *check_label, ("list", name), ("open", name),
-        ("run", name),
+        ("name", name), ("begin", name), ("begin call", name), ("build", name), *check_label, ("list", name),
+        ("open", name), ("open call", name), ("run", name),
     ]
 
 
@@ -236,8 +258,8 @@ def nextest_list(**overrides):
 
 
 class TestRegionOrder(unittest.TestCase):
-    """(a) Inside the slot each pass is naming, describe begin, build, [the dep-info check], listing, describe
-    open, run; the gui pass last."""
+    """(a) Inside the slot each pass is naming, describe begin, the begin call, build, [the dep-info check],
+    listing, describe open, the open call, run; the gui pass last."""
 
     @classmethod
     def setUpClass(cls):
@@ -496,6 +518,69 @@ class TestDescribe(unittest.TestCase):
                 self.assertEqual((len(begins), len(opens)), (1, 1), proc.stdout)
 
 
+class TestUnitCalls(unittest.TestCase):
+    """(b3) The begin and open calls are SENTINEL steps in the bookkeeping phase that hold their pass's files
+    and nothing else; the text plan prints their annotations (task 12929)."""
+
+    CALLS = {
+        "begin call": ("@@TEST_UNITS_BEGIN {}@@", ("begin_document", "programs", "left_out")),
+        "open call": ("@@TEST_UNITS_OPEN {}@@", ("open_document", "run_args", "programs", "left_out")),
+    }
+
+    def test_each_pass_holds_both_calls(self):
+        steps = region_slot(merge_region())
+        for pass_name in PHASE_PREFIX:
+            files = PassFiles(PassName(pass_name))
+            guard_file = GUI_GUARD.manifest if pass_name == "debug+gui" else None
+            for role, (token, named) in self.CALLS.items():
+                with self.subTest(pass_name=pass_name, role=role):
+                    step = find(steps, (role, pass_name))
+                    self.assertEqual(render.render_step(step), token.format(pass_name))
+                    self.assertEqual(to_data(step.command), {"files": {"pass_name": pass_name}})
+                    self.assertEqual(
+                        (step.kind, step.phase, step.gate_path, step.guard_file, step.counted_by),
+                        (StepKind.SENTINEL, Phase.BOOKKEEPING, None, guard_file, None),
+                    )
+                    for field in named:
+                        self.assertIn(getattr(files, field), " ".join(step.annotation))
+
+    def test_an_annotation_is_comment_lines_that_spell_no_command(self):
+        """The text plan prints a SENTINEL step as its annotation, and members grep that text for commands."""
+        commands = ("cargo nextest", NAME_SCRIPT, BUILD_SCRIPT, DESCRIBE_SCRIPT)
+        for step in region_slot(merge_region()):
+            if unit_call(step) is not None:
+                self.assertTrue(step.annotation)
+                for line in step.annotation:
+                    self.assertTrue(line.startswith("# "), line)
+                    for command in commands:
+                        self.assertNotIn(Path(command).name, line)
+
+    def test_pass_build_finds_the_step_that_builds_a_passs_programs(self):
+        steps = testregion.steps(merge_region())
+        for pass_name in PHASE_PREFIX:
+            with self.subTest(pass_name=pass_name):
+                self.assertIs(
+                    plan.pass_build(steps, PassFiles(PassName(pass_name))), find(steps, ("build", pass_name))
+                )
+        with self.assertRaisesRegex(ValueError, "debug[+]gui"):
+            plan.pass_build(testregion.steps(task_region(reaches_gui=False)), PassFiles(PassName.DEBUG_GUI))
+
+    def test_pass_body_is_the_build_listing_or_run_a_command_holds(self):
+        run, built, listed_ = nextest_run(), nextest_build(), nextest_list()
+        recorded = ConfirmRecorded(run, "j.xml", "m.txt", "s.json", Profile.DEBUG)
+        for body, held in ((run, run), (built, built), (listed_, listed_), (recorded, run)):
+            for command in (SlotFdClosed(body), body):
+                with self.subTest(command=type(command).__name__, body=type(body).__name__):
+                    self.assertIs(plan.pass_body(command), held)
+        for held in (run, built, listed_):
+            self.assertIs(plan.pass_body(SlotFdClosed(GUI_GUARD.around(held))), held)
+        naming = find(region_slot(merge_region()), ("name", "debug+gui")).command
+        for command in (Script("scripts/x.sh"), naming, Cargo("check", Workspace(), (), "30m", ""),
+                        Guarded("-f", "a.sh", Script("a.sh")), plan.SemaphoreAcquire()):
+            with self.subTest(command=type(command).__name__):
+                self.assertIsNone(plan.pass_body(command))
+
+
 class TestBuild(unittest.TestCase):
     """(c) The build is a CARGO step in its pass's build phase, under the pass's build wall."""
 
@@ -552,7 +637,7 @@ class TestBuild(unittest.TestCase):
         for part in ("emit_steps", "config", "profile=debug"):
             self.assertIn(part, message)
 
-    def test_each_pass_kind_emits_naming_describe_begin_build_listing_describe_open_and_run_in_its_phases(self):
+    def test_each_pass_kind_emits_its_eight_steps_in_its_phases(self):
         runner = recording_runner(confirm=None, no_fail_fast=False)
         cases = (
             ("debug", debug_spec()),
@@ -570,7 +655,7 @@ class TestBuild(unittest.TestCase):
                 build_phase, list_phase, run_phase = pass_phases(pass_name)
                 self.assertEqual(
                     [step.phase for step in steps],
-                    [Phase.BOOKKEEPING, Phase.BOOKKEEPING, build_phase, list_phase, Phase.BOOKKEEPING, run_phase],
+                    [*[Phase.BOOKKEEPING] * 3, build_phase, list_phase, *[Phase.BOOKKEEPING] * 2, run_phase],
                 )
                 self.assertEqual([label(step) for step in steps], pass_labels(pass_name))
                 self.assertEqual(naming_command(steps[0]).files, PassFiles(PassName(pass_name)))
@@ -631,7 +716,10 @@ class TestRun(unittest.TestCase):
         steps = region_slot(region)
 
         def run(wall, pass_name, rest):
-            return f"timeout --kill-after=60 {wall} {PRIO}cargo nextest run {reuse(pass_name)}{rest} --config-file {config}"
+            return (
+                f"timeout --kill-after=60 {wall} {PRIO}cargo nextest run {reuse(pass_name)}{rest} "
+                f"--config-file {config} {run_words(pass_name)}"
+            )
 
         packages = "'(package(reify-cli) | package(reify-doc)) & (not (H))'"
         cases = (
@@ -656,8 +744,20 @@ class TestRun(unittest.TestCase):
             for step in region_slot(region):
                 if label(step)[0] in ("list", "run"):
                     with self.subTest(region=label_, step=label(step)):
-                        words = set(render.render_step(step).split())
-                        self.assertEqual(words & BUILD_WORDS, set())
+                        text = render.render_step(step)
+                        self.assertEqual(set(text.split()) & BUILD_WORDS, set())
+                        self.assertNotIn("--no-tests", text, "only the run-args file ever says so")
+
+    def test_only_the_run_reads_its_passs_run_args_file(self):
+        """The recorded run reads it inside the recorder's subshell, so the recorder sees that run's status."""
+        for region, pass_name in ((resolved(Role.OFFLINE), "debug"), (merge_region(), "debug"),
+                                  (merge_region(), "debug+gui")):
+            steps = region_slot(region)
+            readers = [label(step) for step in steps if run_words(pass_name) in render.render_step(step)]
+            with self.subTest(pass_name=pass_name):
+                self.assertEqual(readers, [("run", pass_name)])
+        recorded = render.render_step(find(region_slot(resolved(Role.OFFLINE)), ("run", "debug")))
+        self.assertIn(f" {run_words('debug')}; _confirm_rc=$?; ", recorded)
 
     def test_a_packages_pass_with_heavy_included_filters_by_its_packages_alone(self):
         step = find(region_slot(task_region(raw_env=base_env())), ("run", "debug"))
@@ -678,7 +778,7 @@ class TestRun(unittest.TestCase):
         for pass_flags, expected in cases:
             with self.subTest(expected=expected):
                 text = render.render_command(nextest_run(flags=pass_flags))
-                self.assertTrue(text.endswith(f"{expected} --config-file c.toml"), text)
+                self.assertTrue(text.endswith(f"{expected} --config-file c.toml {run_words('debug')}"), text)
                 self.assertEqual(text.count(" -E "), 1, text)
 
     def test_a_package_name_or_heavy_filter_holding_a_single_quote_beside_package_terms_is_refused(self):
@@ -703,12 +803,14 @@ class TestStepFacts(unittest.TestCase):
                     expected = CountedBy.NEXTEST_JUNIT if label(step)[0] == "run" else None
                     self.assertIs(step.counted_by, expected)
 
-    def test_a_no_fail_fast_runner_defers_the_build_listing_and_run(self):
+    def test_a_no_fail_fast_runner_defers_the_build_listing_open_call_and_run(self):
+        """The open call builds again when a program was left out after all, so it defers as the build does."""
         for label_, region, defers in (("offline", resolved(Role.OFFLINE), True), ("merge", merge_region(), False)):
             self.assertIs(region.runner.no_fail_fast, defers, f"premise: {label_}")
             for step in region_slot(region):
                 with self.subTest(region=label_, step=label(step)):
-                    self.assertIs(step.defers_failure, defers and label(step)[0] in ("build", "list", "run"))
+                    deferring = ("build", "list", "open call", "run")
+                    self.assertIs(step.defers_failure, defers and label(step)[0] in deferring)
 
     def test_the_recorder_wraps_the_run_alone(self):
         steps = region_slot(resolved(Role.OFFLINE))
@@ -726,10 +828,11 @@ class TestStepFacts(unittest.TestCase):
         retry = dataclasses.replace(first, retry_ids=("a::b", "c::d"))
         first_steps, retry_steps = nextest.emit_steps(first, runner), nextest.emit_steps(retry, runner)
         self.assertEqual([label(step) for step in retry_steps], pass_labels("debug"))
-        self.assertEqual(retry_steps[:3], first_steps[:3])
-        self.assertEqual(retry_steps[4], first_steps[4], "the describe open names files, never a selection")
-        for first_step, retry_step in ((first_steps[3], retry_steps[3]), (first_steps[5], retry_steps[5])):
-            with self.subTest(phase=retry_step.phase.value):
+        for first_step, retry_step in zip(first_steps, retry_steps, strict=True):
+            with self.subTest(step=label(retry_step)):
+                if label(retry_step)[0] not in ("list", "run"):
+                    self.assertEqual(retry_step, first_step)
+                    continue
                 self.assertNotEqual(retry_step, first_step)
                 self.assertIn("(test(=a::b) | test(=c::d))", render.render_step(retry_step))
 
