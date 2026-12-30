@@ -715,8 +715,8 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     );
 }
 
-/// What each written argument, and each writer name a braces constraint
-/// reads, reads of unknowns: the table's own, and one level below those of
+/// What each written argument, and each read of the writer a constraint or an
+/// objective of the braces makes, reads of unknowns: the table's own, and one level below those of
 /// the instance it reads, with the member it reads through where the read
 /// goes deeper (PRD 5.3 item 5, for the report of a loop).
 #[test]
@@ -730,7 +730,9 @@ fn each_written_argument_records_the_unknowns_it_reads() {
          sub a : Beam { len = u }   sub b : Beam { len = self.a.k }   \
          sub c : Beam { len = self.a.twice }   let w = self.a.k + u   \
          sub d : Beam { len = 3mm   constraint k <= self.w }   sub o : Outer   \
-         sub e : Beam { len = self.o.inner.x } }\n",
+         sub e : Beam { len = self.o.inner.x }   \
+         sub f : Beam { len = 3mm   minimize self.w * k }   \
+         sub g : Beam { len = 3mm   minimize self.a.k * k } }\n",
     );
     let affects = affects(&output, "Loop");
     let argument = |sub: &str| {
@@ -768,16 +770,22 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         vec![(vec![step("o")], Vec::new(), vec![name("inner")])],
         "the read goes deeper, through `o`'s `inner`"
     );
-    let w = argument_read(
-        affects,
-        &WrittenValue::Writer {
-            steps: vec![step("d")],
-            read: writer("w"),
-        },
-    )
-    .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
-    assert_eq!(w.own, sources(&["u"]));
-    assert_eq!(below(w), a_k);
+    let read = |sub: &str, read: WriterRead| {
+        let steps = vec![step(sub)];
+        argument_read(affects, &WrittenValue::Writer { steps, read })
+            .unwrap_or_else(|| panic!("what `{sub}`'s braces read is recorded: {affects:#?}"))
+    };
+    for sub in ["d", "f"] {
+        let w = read(sub, writer("w"));
+        assert_eq!(w.own, sources(&["u"]), "`{sub}`");
+        assert_eq!(below(w), a_k, "`{sub}`");
+    }
+    let sibling = read("g", writer_below("a", None, "k"));
+    assert!(
+        sibling.own.is_empty(),
+        "`u` reaches `a`'s `k` through its solve alone"
+    );
+    assert_eq!(below(sibling), a_k);
 }
 
 /// A recursive definition settles: the fixpoint ends and records its
