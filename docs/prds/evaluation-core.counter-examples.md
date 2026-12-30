@@ -450,7 +450,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/leaf} with depth limit 64 → edit the depth setting to 100; evaluate → edit it to 3; evaluate demand {root/leaf} → evaluate the `call`
 - **What went wrong in the draft reviewed:** The core checked limits but no read recorded the setting, so changing it reached no path; a body's children were not counted.
 - **What the contract requires:** limit 64: root/leaf answers 'blocked by' the depth failure at depth 65. Limit 100: root/leaf = 1. Limit 3: every path deeper than 3 that is read answers too deep, and root/leaf answers 'blocked by' that failure, not 1. The `call` gets a children-per-node failure at the first child over the limit.
-- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-08), which says what of it is ratified.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf ζ: Joining a run in flight
 
@@ -462,6 +462,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** A body discovered one unpredicted read per run and was re-run after each NotReady, so a first evaluation of a fold was quadratic; no growth test measured a first evaluation.
 - **What the contract requires:** total's body runs once; reads O(n); element bodies run at most once each, once in all when the elements are identical.
 - **Note for the leaf:** the clause about identical elements costing one element body needs runs in flight to be joined, which is why the test sits here. That the fold's own body runs once is asserted from leaf β (G4).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `inner_solve_independent_of_the_outer_trial_runs_once`
 
@@ -470,6 +471,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {root/z, root/a/y, root/a/x/len} together; read the per-kind body-run counters
 - **What went wrong in the draft reviewed:** The claim rule was not closed under coupling, so ordinary models produced solves nested inside each other's trials rather than 'one after the other'.
 - **What the contract requires:** len = 25, y = 35, z = 25. x's solve, a's solve and root's solve each run once, though root's solve makes six trials; answers equal a fresh evaluation in every demand order.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf ο: Determinism and the nonce
 
@@ -480,6 +482,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** core 1: evaluate demand {F}: M1 under key K, F1 filed under M1's content → `selected_store` on core 1 keeps F1 and not M1 → core 2, built on that store: evaluate demand {F}: M is made again as M2, with a new nonce → F is looked up
 - **What went wrong in the draft reviewed:** Content of a key-as-content result was the key alone, so a remade non-deterministic mesh had the same content and a persisted FEA matched it.
 - **What the contract requires:** Core 2 finds no stored result for F under M2's content, and F's body runs; F1 is never returned for M2. With M deterministic, core 2 would make M again with the same content and find F1.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `debug_mode_catches_a_false_determinism_claim`
 
@@ -488,6 +491,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** with the debug mode on and set to re-run every body that claimed determinism: evaluate demand {F} → a fresh core with the debug mode off: evaluate demand {F}
 - **What went wrong in the draft reviewed:** The debug mode only followed chains and never re-ran bodies.
 - **What the contract requires:** With the debug mode on, its re-run of D returns another number and the false claim is reported; with it off, nothing is reported and the answers are those of the first run.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `answers_downstream_of_a_nondeterministic_result_equal_a_fresh_evaluation_seeded_with_it`
 
@@ -496,6 +500,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1 (choice = 0): evaluate {v, the collection} → S2 = S1.edit(choice := 1); evaluate {v, the collection} → for each snapshot, compare v and the element count with those of a fresh core evaluating it on a store holding that snapshot's N result, built as section 5.5's check 2 builds it
 - **What went wrong in the draft reviewed:** G0 said history never changes an answer and section 10 said order never does; a tolerant result feeding exact kinds makes discrete downstream answers (a verdict, a count, structure) differ exactly between histories, so G0 as written could not hold or be tested.
 - **What the contract requires:** For each snapshot: v and the element count equal, exactly, those of the fresh core handed the same N result; each N result is within its tolerance. The two snapshots legitimately give different downstream answers (v false and 7 elements; v true and 6 elements).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf π: What was there last time
 
@@ -506,6 +511,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate roots Left and Right (equal declarations) → edit Left's declaration so that its w differs → read Right's body
 - **What went wrong in the draft reviewed:** Every root was named by the content of its declaration, so equal definitions or equal constructions had one path and any place-based job (preview, selection, previous) moved both.
 - **What the contract requires:** Before the edit, Right's evaluation after Left's runs zero bodies. After root Left's declaration changes, Right's answer is unchanged and its index entries untouched; previous() at Right's paths is Right's own.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `identical_lookups_in_flight_run_the_body_once`
 
@@ -514,6 +520,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {a/solve, b/solve} together; read core.counters()
 - **What went wrong in the draft reviewed:** 'At most one evaluation per key' could not prevent duplicates, because a key with recorded reads is known only when the run ends.
 - **What the contract requires:** The solve body runs once; a and b answer the same result; G0 holds with that one non-deterministic result.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_made`
 
@@ -522,6 +529,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** drag: ticks S1..Sk, each current.edit(t := tick value); p is demanded and runs in each → flip g; p runs and calls previous()
 - **What went wrong in the draft reviewed:** 'Last' was undefined across snapshots, and previous() reported changes in reads the new run would not make.
 - **What the contract requires:** Tick k's previous() is tick k-1's final result (or the most recent final at that path); after the flip, A's body does not run, and previous() reports as changed only reads the new run makes; answers under a view never become 'last'.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `previous_found_at_body_declared_child_after_argument_change`
 
@@ -530,6 +538,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** L = 1.00: root/result declares N; N runs cold and returns final result R1 → edit L to 1.01 → root/result runs again and declares N again → N's body calls cx.previous()
 - **What went wrong in the draft reviewed:** The first draft kept warm state by path but named computations by the content of their declaration, so every argument change moved the computation to a fresh path with no history.
 - **What the contract requires:** previous() returns R1 (the result for L = 1.00) with its reads; the body can ask which reads changed (L). The new result is marked not deterministic (5.7). Reverting to 1.00 m is a store hit and runs no body.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `kept_state_reaches_next_run_at_same_path_after_input_change`
 
@@ -538,6 +547,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** L = 1000: N runs cold and keeps its state with cx.keep → edit L to 1010 → N misses the store and runs → N's body calls previous()
 - **What went wrong in the draft reviewed:** Warm state was kept by path while the computations that use it were roots named by content, which change path exactly when inputs change.
 - **What the contract requires:** previous() yields the 1000 result and its kept state; the new result carries a nonce if not hashed by value; the state kept beside the returned result is this run's.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `returning_the_previous_result_keeps_its_content_and_spares_its_readers`
 
@@ -546,6 +556,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1: evaluate demand {R} → S2 = S1.edit(F's input, within F's tolerance); evaluate; read core.counters()
 - **What went wrong in the draft reviewed:** Returning the previous result gave no early cutoff for an opaque kind, because its content was the key it was filed under.
 - **What the contract requires:** S2: F's body runs once; the reader's body runs 0 times; the reader's answer is unchanged; F's answer is non-deterministic.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `warm_started_hashable_result_with_unchanged_value_keeps_content`
 
@@ -554,6 +565,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S0: solve returns {u: 5mm} → S1 = edit of an input read through the view; warm solve returns {u: 5mm} again → count body runs of readers of u
 - **What went wrong in the draft reviewed:** 5.7 gave every result of a body that used previous a nonce, against 5.2 and 5.6's 'keeps its content'.
 - **What the contract requires:** Readers of u: 0 body runs in S1; the solve's result is marked not deterministic.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `warm_start_never_changes_whether_a_solve_succeeds`
 
@@ -562,6 +574,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** core 1: instance A, cold: demand x → core 2: A with its bounds narrowed to [0, 4]: demand x, so that A's previous lies near 2; then the original bounds: demand x, which core 2 has no result for, so the solve runs from previous → core 3: the same with bounds [6, 10], previous near 8 → core 4: identical instance B with no previous: demand x → compare the outcome variant (value or failure) across all four
 - **What went wrong in the draft reviewed:** Warm state by path chose the start; the strictness verdict and value depended on it; the result, a failure included, was stored by content and served to every identical instance.
 - **What the contract requires:** For a conforming toy solver: all four runs answer the same outcome variant (here failure 'not uniquely determined'); where the class is success, values may differ only within tolerance. The class rule is an obligation on the kind, tested per kind by solving cold and warm (PRD section 13.2, point 17); the core does not check it.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `warm_started_trials_file_an_alternative_rested_on_set_beside_the_cold_one`
 
@@ -570,6 +583,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1: evaluate demand {solve} (cold, no previous) → S2 = S1.edit(c3's source); evaluate {solve} (warm, previous = run 1) → S3 = S2.edit(revert c3); evaluate {solve} → an identical solve instance with no previous is demanded in S2
 - **What went wrong in the draft reviewed:** B2 required the same requests in the same order given the same answers and the store was a decision tree over ordered reads; warm-started trials read in a different order, so one prefix needed two 'next read' entries: an orphaned branch, or a solve that was never reused.
 - **What the contract requires:** S2: the solve body runs once and its result is filed beside R1 without displacing it. S3: no solve body run. Every answer equals a fresh evaluation handed the same non-deterministic result. When two alternatives apply, the lookup tries them oldest first and any that applies is acceptable (contract 6, "Alternatives").
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf ρ: Ownership, trimming and release
 
@@ -580,6 +594,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {selection} → force K out of the store (small memory budget) → evaluate demand {selection} again, in a new snapshot after an unrelated edit
 - **What went wrong in the draft reviewed:** A value could hold a reference to a stored result, and using the referenced result through it was not a recorded read.
 - **What the contract requires:** Non-deterministic K: after trim and remake the selection re-runs and names an edge of the new K. Deterministic K: the selection is found and is correct.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `a_nondeterministic_answer_is_pinned_for_every_reader_in_its_snapshot`
 
@@ -588,6 +603,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {shape, verdict} with store trimming forced between the two reads, in normal mode and in debug mode
 - **What went wrong in the draft reviewed:** The draft said the index was never needed for correctness; without it a non-deterministic result could be trimmed and recomputed between two reads in one snapshot.
 - **What the contract requires:** Shape and verdict both read R; debug mode agrees with the index; no R'.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `remade_nondeterministic_result_gets_new_content_and_downstream_reruns`
 
@@ -596,6 +612,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {I} → drop the snapshot holding F; trim → evaluate demand {I} again
 - **What went wrong in the draft reviewed:** The content of a not-exact opaque result was the key it was first stored under, so a remade one took the old content; an exact opaque kind between it and its reader got its old key back.
 - **What the contract requires:** I is recomputed from D' (body runs: F 1, D 1, I 1 after the trim); G0's fresh run handed F' gives the same I.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `results_reached_only_from_trials_are_trimmed_first_and_released`
 
@@ -604,6 +621,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {t, volume} with a small store memory budget; read release calls and live shape count → demand the volume at the solved t
 - **What went wrong in the draft reviewed:** Every result computed in a trial was stored, with no trim priority for trial-only results.
 - **What the contract requires:** Live shapes stay within the store budget; release calls equal shapes dropped; no dropped shape is one a live index points at; the shape at the solved t is found or rebuilt with equal content.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `trimmed_shapes_released_once_and_slider_session_stays_bounded`
 
@@ -612,6 +630,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** 300 preview snapshots, each producing 3 new shapes → old preview snapshots stop being live → the store trims for space under its memory budget → drain; count the shapes the toy kernel holds and the release calls → end the current request, drop the current snapshot, trim, drain → in a new snapshot with the same inputs, demand the fillet
 - **What went wrong in the draft reviewed:** A key-as-content result could be dropped only with its readers, and no rule released a shape at all; reload was the only collector and reload no longer happens.
 - **What the contract requires:** After every tick and a drain, the shapes the toy kernel holds are exactly those the store, the running bodies and the test still hold, and the store stays within its memory budget; every dropped shape is released exactly once; a shape shared by many identical instances is released once. After the last trim, with no snapshot live, the kernel holds only what the store still holds; the re-demand remakes box, cut and fillet with the same contents as before, since they are deterministic.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `every_shape_produced_for_a_dropped_body_is_released`
 
@@ -620,6 +639,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** ticks 1..k, each a new snapshot whose request starts a toy `shape` body that enters an exclusive section → each tick arrives while the previous section runs; the previous request is ended and its body dropped → variant: the section has returned, the body holds the shape and is waiting on another read when it is dropped → drain; count live shapes against stored shape results
 - **What went wrong in the draft reviewed:** release was called only for stored results; a section's output for a dropped body leaked.
 - **What the contract requires:** After any number of dropped ticks and a drain, live shapes = shapes referenced by stored results; every shape is released exactly once, including one a body held across a later wait when it was dropped (PRD section 13.2, point 23).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `trimming_a_nonce_result_leaves_its_dependents_reclaimable`
 
@@ -628,6 +648,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** evaluate demand {G} → end the request and drop every snapshot that indexes them → trim; drain → demand G again
 - **What went wrong in the draft reviewed:** The cost of the cascade was not stated; the trimming order ignored it.
 - **What the contract requires:** G is recomputed from M' (M, F and G each run once more). After the trim and the drain the toy kernel holds nothing: F's result, whose key holds M's content, was trimmed with M (PRD section 13.2, point 16) and released.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf σ: Freshness and progress
 
@@ -639,6 +660,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Signature mismatch.
 - **What the contract requires:** A section can see cancellation of its body, report progress and emit a partial without waiting.
 - **Note for the leaf:** `cancelled` and `progress` are already in leaf α's signal. This leaf adds `emit`.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `reader_of_an_emitted_partial_is_recomputed_when_the_input_becomes_final`
 
@@ -647,6 +669,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S: evaluate demand {verdict}; P publishes 350; peak and verdict are computed from it → P returns 420 → S2 = S.edit(an unrelated input); evaluate demand {verdict} → an identical instance of P, peak and verdict is demanded in S2
 - **What went wrong in the draft reviewed:** A partial and the final result had the same content (the key), so peak computed from the partial was filed under P's key and served as final in every later snapshot and to identical instances; and nothing re-checked a reader in the same snapshot when its input went from intermediate to final.
 - **What the contract requires:** While P is partial: peak = 350 intermediate; verdict true intermediate; nothing stored. After P is final: peak = 420 final and verdict false final, in S, in S2 and in the identical instance (PRD section 13.2, point 12).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `intermediate_answer_becomes_final_in_its_snapshot_and_descendants`
 
@@ -656,6 +679,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Unclear which result is 'previous', which snapshots re-check readers of an intermediate, and a blanket 'keeps that answer'.
 - **What the contract requires:** R is intermediate in S0 and S1 until X is final, then final in both, equal to a fresh evaluation; previous() never returns an intermediate result.
 - **The text does not yet settle this** (partly). See the PRD's list of open points.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `a_transient_failure_does_not_survive_into_a_later_snapshot`
 
@@ -664,6 +688,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S: evaluate demand {C}; F's run hits a transient failure → S2 = S.edit(unrelated input); evaluate demand {C} → an identical instance of C is demanded in S2
 - **What went wrong in the draft reviewed:** 'Nothing is stored' for cancelled, out of memory and budget, but nothing said what a reader of such an answer gets; a reader that returned 'blocked' was a completed run, indexed and inherited by later snapshots.
 - **What the contract requires:** S2 and the identical instance: C = the verdict on F's real result; 'blocked' is never found. In S: C's body is dropped, nothing is stored or kept for it, and the host is told the error for C (PRD section 13.2, point 13).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `progress_reaches_watcher_and_never_changes_result_or_key`
 
@@ -672,6 +697,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** body runs an iterative loop → every stride it reports {iter, residual} → on core 1 the host takes the events → body finishes
 - **What went wrong in the draft reviewed:** The only in-run output was emit(partial: Out), which would make each tick a distinct intermediate result; the thread-local sink was forbidden.
 - **What the contract requires:** Core 1's host receives the node's progress events; the result and its content are identical in both cores; store lookups and index entries touched are equal in both. Progress goes to every live request whose demand needs the path (PRD section 13.2, point 14).
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf τ: Scheduling and budgets
 
@@ -682,6 +708,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** cold store: evaluate demand {root/area} → fresh core, cold store: evaluate the two identical scopes together; count body runs → fresh core: S1 = snapshot; hold the barrier; evaluate {area} on S1; one `turn()` → S2 = S1.edit(an input area does not read); evaluate {area} on S2: its lookup finds S1's run in progress and waits for it → end S1's request; release the barrier; run until idle
 - **What went wrong in the draft reviewed:** 'Two lookups that miss at the same point do not both run; the second waits' matched any two nodes of one kind at the recipe hash, with no exception when the run waits on the lookup.
 - **What the contract requires:** area = 400, no 'cycle'; identical scopes: one body run per node; the run S2 waits on is not dropped when S1's request ends, and S2's area = 400.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `budget_exhaustion_is_one_request_error_and_stores_nothing`
 
@@ -691,6 +718,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** Today's engine reports one error per frontier node (34) and a partial tree; the reviewed draft misquoted the count. The core question is what the new core reports.
 - **What the contract requires:** One request-level budget error; no per-path failures stored; a second request with a sufficient budget succeeds with the same body-run counts as a cold one minus store hits; a concurrent second live request's shared work is not stopped.
 - **Note for the leaf:** request B's demand is not given above. Leaf τ's test has it demand the sum of the T at d = 4 on the root's leftmost descent, which A needs too, and not root/sum: at d = 20 that is some 8 million paths, more than a gate test can hold. Request A is as written. The later request with an ample budget asks for the sum at the first level A did not finish, and runs one fold where a cold core runs one for each level.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ### `solver_budget_exhaustion_is_stored_and_request_budget_exhaustion_is_not`
 
@@ -699,6 +727,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** instance A with previous (warm): demand solve → identical instance B, cold: demand solve → a request with a tiny time budget: demand solve; then a request with ample budget
 - **What went wrong in the draft reviewed:** The draft did not distinguish a solver's own iteration budget (a function of problem and start) from the request budget, and let a warm start decide the former.
 - **What the contract requires:** A and B give the same outcome variant; a solver's own budget exhaustion (from derived starts) is stored and found by identical instances; the request-budget run stores nothing and the ample-budget request answers the real result.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Leaf υ: What an answer read, and what read it
 
@@ -710,6 +739,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **What went wrong in the draft reviewed:** cx.child was the only way to declare and it waited per child.
 - **What the contract requires:** All three children are started before the parent's single wait completes; the parent body waits once; the chain records them in the order given.
 - **Moved here from leaf θ when the tasks were filed (2026-11-25).** The last clause can be seen only through `core.reads`, which leaf υ adds. Leaf θ writes the part before it, under a name of its own.
+- **Ruled example:** this entry's test has a row in `docs/evaluation-core-ruled-examples.md` (Leo's sitting of 2026-12-30), which says what of it is ratified.
 
 ## Findings with no test in this crate
 
