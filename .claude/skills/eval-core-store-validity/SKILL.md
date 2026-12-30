@@ -53,7 +53,7 @@ The engine-bump walk (`gate_walk.rs::walked_across_an_engine_bump`, since #12077
 
 How far each walks is an `Extent` in `gate_walk.rs`. The gate (`Extent::GATE`) walks N = 2 and the wider walk (`Extent::WIDER`) N = 3, each walking the store walk and the inheriting walk. Every core keeps every record of what a view-opener's trials rested on: the setting that limited them, `Builder::rested_on_alternatives`, which the store walk was walked at each value of, was removed by #11997 (Leo's ruling of 2026-12-17 on esc-11997-3, "Remove the setting"). What a family holds that a stored result can be of (`Holds`, in `family.rs`) sets which counts each walk must reach.
 
-One sequence of host calls is one schedule: `Executor::turn` runs every ready body in arrival order. The check does not vary schedules.
+One sequence of host calls is one schedule: `Executor::turn` runs every ready body by rank and then in arrival order (since #10575). No session here gives a priority, so every demand has the lowest, and the order is arrival's. The check does not vary schedules.
 
 ## Families and what each is for
 

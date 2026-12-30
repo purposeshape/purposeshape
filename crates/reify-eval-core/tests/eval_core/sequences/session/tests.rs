@@ -1,9 +1,9 @@
 use reify_eval_core::{
     Budget, Builder, Core, Cx, Demand, Kind, KindId, Outcome, OutsideEngine, OutsideFailure,
-    Produced, Ref, Store,
+    Produced, Ref, Step, Store,
 };
 
-use super::super::case::{Case, HostEvent, Then};
+use super::super::case::{Case, HostEvent, Opening, Then};
 use super::super::design::*;
 use super::super::expected::Invalid;
 use super::super::faulty_logs::{FaultyProbe, TrialsReversed, faulty_design};
@@ -12,6 +12,7 @@ use super::super::reach::{Reach, Shape};
 use super::super::seen::Seen;
 use super::super::under_probe::{p, three_views};
 use super::super::under_r::{counts, evaluate_solve, len_k, warm_solve_meeting_no_view_opener};
+use super::super::warm_draws::warm_step;
 use super::{check, core_with_probe, toy_core};
 use crate::toy;
 
@@ -306,6 +307,89 @@ fn evaluate(paths: Vec<ModelPath>, budget: Option<u64>) -> HostEvent {
         budget,
         then: Then::End,
     }
+}
+
+/// Two requests opened together on `design`, r/b in both demands, at two
+/// priorities: the first asks for r/a too, and the second within `budget`
+/// paths.
+fn together_for_b(second_on: usize, budget: Option<u64>) -> HostEvent {
+    HostEvent::Together {
+        first: Opening {
+            on: 0,
+            paths: vec![(r(&["b"]), 0), (r(&["a"]), 0)],
+            budget: None,
+        },
+        second: Opening {
+            on: second_on,
+            paths: vec![(r(&["b"]), 2)],
+            budget,
+        },
+        then: Then::End,
+    }
+}
+
+fn reach_of(events: Vec<HostEvent>) -> Reach {
+    let case = Case {
+        inputs: design(),
+        events,
+    };
+    check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"))
+}
+
+#[test]
+fn two_requests_opened_together_are_each_checked_and_their_shapes_counted() {
+    let on_one = reach_of(vec![together_for_b(0, None)]);
+    assert_eq!(on_one.checked_on(0), 3, "a and b to one, b to the other");
+    for (shape, count) in [
+        (Shape::TogetherSharedPath, 1),
+        (Shape::TogetherAtTwoPriorities, 1),
+        (Shape::TogetherOnAnEdit, 0),
+        (Shape::OneOfTwoEndedByBudget, 0),
+    ] {
+        assert_eq!(on_one.count(shape), count, "{shape:?}: {on_one:?}");
+    }
+
+    let on_an_edit = reach_of(vec![edit_x(0, 5), together_for_b(1, None)]);
+    assert!(on_an_edit.checked_on(1) > 0, "{on_an_edit:?}");
+    for (shape, count) in [
+        (Shape::TogetherOnAnEdit, 1),
+        (Shape::Inherited, 1),
+        (Shape::TogetherSharedPath, 0),
+    ] {
+        assert_eq!(on_an_edit.count(shape), count, "{shape:?}: {on_an_edit:?}");
+    }
+}
+
+/// b alone needs three paths: r, r/b and r/a. r is worked out as the first
+/// request is opened, and r/a for that request's own demand of it, before
+/// b reads it. So the second request, for b, is charged for r/b alone: it
+/// is answered within one path, below the least a fresh core needs, which
+/// is no mismatch, and is ended within none, the first being answered.
+#[test]
+fn a_request_beside_another_may_be_answered_below_what_its_demand_needs_alone() {
+    let within = reach_of(vec![together_for_b(0, Some(1))]);
+    assert_eq!(within.count(Shape::AnsweredWithinBudget), 1, "{within:?}");
+    assert_eq!(within.count(Shape::OneOfTwoEndedByBudget), 0, "{within:?}");
+
+    let below = reach_of(vec![together_for_b(0, Some(0))]);
+    assert_eq!(below.count(Shape::EndedByBudget), 1, "{below:?}");
+    assert_eq!(below.count(Shape::OneOfTwoEndedByBudget), 1, "{below:?}");
+}
+
+/// A request left live and given no turn waits while a second is opened
+/// and ended.
+#[test]
+fn a_request_ended_while_another_waits_is_counted() {
+    let drive = |then| HostEvent::Drive {
+        on: 0,
+        paths: vec![r(&["b"])],
+        turns: 0,
+        then,
+    };
+    let reach = reach_of(vec![drive(Then::Leave), drive(Then::End)]);
+    assert_eq!(reach.count(Shape::EndedWhileAnotherWaits), 1, "{reach:?}");
+    let alone = reach_of(vec![drive(Then::End)]);
+    assert_eq!(alone.count(Shape::EndedWhileAnotherWaits), 0, "{alone:?}");
 }
 
 #[test]
@@ -1519,6 +1603,49 @@ fn g0_case_from_seed_215() {
         ],
     };
     if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
+}
+
+/// G0 at seed 955 of REIFY_EVAL_CORE_SEQUENCES=1000, shrunk. A warm node of
+/// tolerance 1 at target 0, on an edit of it at target 1 and tolerance 0,
+/// each wanted by one of two requests live at once. Both runs start before
+/// either answers, so each is given nothing and answers cold, 0 and 1. A
+/// core asked for the same two answers one after the other starts the
+/// second from the first, and may answer 1 at target 0. That is check 2's
+/// core, whose own order of asking is no part of G0 (contract 11), so it is
+/// handed what the two runs answered, though each claims to be
+/// deterministic.
+#[test]
+fn g0_case_from_seed_955() {
+    let (node, reader) = (warm_step("node"), warm_step("reader"));
+    let opening = |on, at: &Step| Opening::at_the_lowest(on, &[path("r0", [at.clone()])], None);
+    let of_one = members([(node.clone(), decl(ToyKind::Warm, [("target", input("i4"))]))]);
+    let case = Case {
+        inputs: inputs([
+            (root("r0"), declaration(scope("s7"))),
+            (named("i2"), int(0)),
+            (named("i4"), int(1)),
+            (
+                named("s7"),
+                members([
+                    (node.clone(), warm(input("i2"), 1)),
+                    (reader.clone(), cell([declarer([node.clone()])])),
+                ]),
+            ),
+        ]),
+        events: vec![
+            HostEvent::Edit {
+                from: 0,
+                changes: vec![(named("s7"), Some(of_one))],
+            },
+            HostEvent::Together {
+                first: opening(0, &reader),
+                second: opening(1, &node),
+                then: Then::End,
+            },
+        ],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(reach.count(Shape::HandedColdWarmResult), 2, "{reach:?}");
 }
 
 /// Probe E1 of esc-11251-7 through the whole session: the len/k pattern

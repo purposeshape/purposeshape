@@ -91,7 +91,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d811f810ae46db12d9fe316d0592460500160d4'
+blob = '3f7fa7543aed35d332c7b7c029fb2f567e67e6e4'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -112,7 +112,9 @@ waits whole, its nodes set aside), the level of a ring answered "cycle" given as
 before; since #11941 `follow`'s join before following, only past a filed or
 asked request, so a lookup under a view that reaches a record still defers or
 misses as before, and a join gives no answer a level, and `close` passes on the
-`Cause` its view closes for, which only a counter reads'''
+`Cause` its view closes for, which only a counter reads; since #10575 ready work is
+taken by rank (`queue`, `next_ready`, `rank_turns`), which gives no answer a
+level'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
@@ -210,7 +212,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '7bcaf1a76dfe0fa3d6f03e47cd2b3c08888befec'
+blob = '9ffb8a581e223da56ddcfdc3d30fffc8f128ddc3'
 what = '''
 `holds`, `part_as`, the toy kinds, and since #12207 `CallSite::reading_beside`
 and `toy::BESIDE`; since #11593 `Part::Absent` and `Part::Unassigned`,
@@ -220,7 +222,9 @@ since #12077 the toy kernel's make, which returns the kernel with the outside
 engine `toy.kernel` at version 1; since #11515 the counts of bodies set aside
 per kind and of cheap parts (`Work::set_aside`, `run_twice`, `nobody_came_for`),
 which no trial reads; since #11941 `two_shapes_of_one_side`, which no trial
-reads'''
+reads; since #10575 `endings`, the errors that ended a request, and
+`run_through_gate`, which runs a gated core to rest, neither of which it
+uses'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/constant.rs'

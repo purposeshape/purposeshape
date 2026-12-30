@@ -7,7 +7,7 @@ use std::collections::btree_map::Entry;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
@@ -22,6 +22,7 @@ use crate::mailbox::SectionJob;
 use crate::past_core::WaitingPastCore;
 use crate::reach::{ResourceMark, ResourceReach};
 use crate::section::SectionParts;
+use crate::wake::WakeHandle;
 
 struct ResourceThread {
     jobs: Sender<Job>,
@@ -57,6 +58,9 @@ pub(crate) struct Resources {
     reports_in: Sender<Report>,
     reports: Receiver<Report>,
     pending_releases: Arc<AtomicUsize>,
+    /// Whether a wake is owed to the host's next `wait`, shared with every
+    /// handle given out.
+    wake_owed: Arc<AtomicBool>,
     serial: u64,
 }
 
@@ -71,6 +75,7 @@ impl Resources {
             reports_in,
             reports,
             pending_releases: Arc::default(),
+            wake_owed: Arc::default(),
             serial: 0,
         }
     }
@@ -176,6 +181,15 @@ impl Resources {
     /// A report already sent, if there is one.
     pub fn try_receive(&self) -> Option<Report> {
         self.reports.try_recv().ok()
+    }
+
+    pub fn wake_handle(&self) -> WakeHandle {
+        WakeHandle::new(Arc::clone(&self.wake_owed), self.reports_in.clone())
+    }
+
+    /// Takes the wake owed, if one is; whether one was.
+    pub fn take_wake(&self) -> bool {
+        self.wake_owed.swap(false, Ordering::SeqCst)
     }
 
     pub fn acknowledge_release(&self) {
@@ -331,8 +345,9 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 /// The resources the core has, by type, those dead, with how each died,
-/// and the outside engine each states. A resource's reach is fixed when it
-/// is added, and what its thread
+/// the outside engine each states, and whether a wake is owed: the report
+/// sent with a wake only ends a block, so it says nothing the flag does
+/// not. A resource's reach is fixed when it is added, and what its thread
 /// has made, released, finished or sent as a section's partial or note is
 /// its own progress. A turn takes the reports in without blocking, so two
 /// cores with one fingerprint differ there only as one core differs from
@@ -347,8 +362,10 @@ impl Fingerprinted for Resources {
             reports_in: _,
             reports: _,
             pending_releases: _,
+            wake_owed,
             serial: _,
         } = self;
+        canon.flag(wake_owed.load(Ordering::SeqCst));
         canon.sequence(threads.keys(), |canon, resource| {
             canon.type_id(*resource);
             Ok(())

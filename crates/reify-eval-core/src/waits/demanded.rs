@@ -8,6 +8,11 @@
 //! The entry a walk is working on is no root: a demanded path waits on it
 //! only where one does on any other node (contract 4.4).
 //!
+//! `ranks` keeps one more of these for each priority above the lowest that
+//! a root is at, over the same waits, whose roots are the roots at that
+//! priority or higher: in it, a node is demanded where work of that
+//! priority or higher waits on it.
+//!
 //! How it is kept. Each demanded node records one support: being a root,
 //! or one demanded waiter it hangs from. A support is only ever a node
 //! already demanded, so the supports form a forest rooted at the roots,
@@ -30,7 +35,7 @@
 //! again, with everything below it. So the cost is in proportion to the
 //! part of the relation below what was cut, never to the whole relation.
 //! Waits or marks that end together are cut as one (`Waits::forget_all`,
-//! `Waits::unmark`), so a part that many of them stood over is orphaned and
+//! `Waits::want`), so a part that many of them stood over is orphaned and
 //! hung again once, not once for each. Each node's demanded waiters are
 //! kept (`supporters`), so an orphan finds another support in one lookup.
 //! A count of demanded nodes on each snapshot is kept as supports come and
@@ -41,6 +46,7 @@
 //! (`Counters::bookkeeping_steps`), and so is each mark set or taken off.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 
 use crate::counters::Bookkeeping;
 use crate::fingerprint::{Canon, Described, Fingerprinted};
@@ -51,10 +57,9 @@ use crate::snapshot::SnapshotId;
 /// holds them.
 pub(super) type Awaits = BTreeMap<NodeKey, BTreeSet<NodeKey>>;
 
-/// Why a node is a root of demand. A node is a root while any mark is on
-/// it.
+/// Why a node is a root. A node is a root while any mark is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Mark {
+pub(super) enum Mark {
     /// A live request wants it.
     Wanted,
     /// Ring-breaking started it again. By O2 it waits again on what it
@@ -74,12 +79,15 @@ pub(crate) enum Mark {
     /// next ring-breaking, which answers the ring, with nothing dropped
     /// between.
     Restarted,
+    /// The entry a walk works on. It is a root of rank and never of demand
+    /// (contract 4.4): only the levels of `ranks` ever put it on a node.
+    Turn,
 }
 
 impl Mark {
-    const ALL: [Mark; 2] = [Mark::Wanted, Mark::Restarted];
+    pub const ALL: [Mark; 3] = [Mark::Wanted, Mark::Restarted, Mark::Turn];
 
-    fn at(self) -> usize {
+    pub fn at(self) -> usize {
         self as usize
     }
 }
@@ -105,6 +113,11 @@ impl Loosened {
     /// `key` alone.
     pub(super) fn of(key: NodeKey) -> Self {
         Loosened(vec![key])
+    }
+
+    /// Whether the change loosened nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// These nodes and those `other` holds.
@@ -135,7 +148,7 @@ enum Support {
 /// The demanded nodes, kept as a forest of supports.
 pub(super) struct Demanded {
     /// The nodes each kind of mark is on, by `Mark::at`.
-    marked: [BTreeSet<NodeKey>; 2],
+    marked: [BTreeSet<NodeKey>; Mark::ALL.len()],
     /// Each demanded node, with what it hangs from. A node hangs from
     /// being a root exactly while a mark is on it.
     support: BTreeMap<NodeKey, Support>,
@@ -145,6 +158,10 @@ pub(super) struct Demanded {
     /// How many demanded nodes are on each snapshot; a snapshot none is on
     /// has no entry.
     on_snapshot: BTreeMap<SnapshotId, usize>,
+    /// Where they are asked for (`noting`): the nodes that became demanded
+    /// or stopped being so since they were last taken. A node may be among
+    /// them and be as it was.
+    noted: Option<Vec<NodeKey>>,
     bookkeeping: Bookkeeping,
 }
 
@@ -156,8 +173,25 @@ impl Demanded {
             support: BTreeMap::new(),
             supporters: BTreeMap::new(),
             on_snapshot: BTreeMap::new(),
+            noted: None,
             bookkeeping,
         }
+    }
+
+    /// `new`, noting each node that becomes demanded or stops being so
+    /// (`take_noted`).
+    pub fn noting(bookkeeping: Bookkeeping) -> Self {
+        Demanded {
+            noted: Some(Vec::new()),
+            ..Self::new(bookkeeping)
+        }
+    }
+
+    /// The nodes that became demanded or stopped being so since this was
+    /// last asked; none unless they are noted. Each was counted as a step
+    /// as it did, so taking them counts none.
+    pub fn take_noted(&mut self) -> Vec<NodeKey> {
+        self.noted.as_mut().map(mem::take).unwrap_or_default()
     }
 
     pub fn is_demanded(&self, key: NodeKey) -> bool {
@@ -326,6 +360,9 @@ impl Demanded {
             }
         }
         orphans.retain(|orphan| !self.is_demanded(*orphan));
+        if let Some(noted) = &mut self.noted {
+            noted.extend(&orphans);
+        }
         Loosened(orphans)
     }
 
@@ -337,6 +374,9 @@ impl Demanded {
         }
         self.bookkeeping.count(1);
         self.support.insert(key, support);
+        if let Some(noted) = &mut self.noted {
+            noted.push(key);
+        }
         *self.on_snapshot.entry(key.state.snapshot).or_default() += 1;
         true
     }
@@ -364,8 +404,10 @@ impl Demanded {
 /// request sets follow from those, but a node ring-breaking
 /// started again is marked only here; and which node hangs from which,
 /// which history decides, decides how many bookkeeping steps a later cut
-/// takes. The count on each snapshot follows from the supports, and the
-/// tally only measures.
+/// takes. The count on each snapshot follows from the supports. The nodes
+/// noted only tell the core which ready work to place again by its rank,
+/// which it does before it takes any, counting no step. The tally only
+/// measures.
 impl Fingerprinted for Demanded {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Demanded {
@@ -373,6 +415,7 @@ impl Fingerprinted for Demanded {
             support,
             supporters,
             on_snapshot: _,
+            noted: _,
             bookkeeping: _,
         } = self;
         canon.item(marked.as_slice())?;

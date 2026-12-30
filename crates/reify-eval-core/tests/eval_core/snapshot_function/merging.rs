@@ -22,7 +22,7 @@ use super::family::SnapshotNo;
 use super::gate_walk::{FIRST, GateWalk, demands, open};
 use super::judge::Check;
 use super::meaning::Meaning;
-use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, in_words};
+use super::moves::{Allowed, Alphabet, Ends, LOWEST, Move, On, RequestNo, Step, in_words};
 use super::reached::Reached;
 use super::runs::Oracle;
 use super::session::{Kinds, Session};
@@ -522,7 +522,7 @@ fn narrowed() -> Vec<Walk> {
     let alphabet = Alphabet {
         demands: demands(&family, &["[x]", "[x, y]"]),
         edits: Vec::new(),
-        budgets: vec![Some(2)],
+        budgets: vec![Allowed::Paths(2)],
         ends: Ends::Oldest,
         most_live: 2,
         ..budgets.alphabet
@@ -530,7 +530,8 @@ fn narrowed() -> Vec<Walk> {
     let first_with_two = Move::Open {
         on: On::Held(FIRST),
         demand: x,
-        budget: Some(2),
+        priority: LOWEST,
+        budget: Allowed::Paths(2),
     };
     let budgets = Walk {
         family,
@@ -569,7 +570,7 @@ fn narrowed() -> Vec<Walk> {
 /// The most moves after its setup the soundness check holds each gate
 /// walk to, by the name of the function that builds it (`gate::WALKS`,
 /// `gate_runs::WALKS`).
-const LONGEST: [(&str, usize); 42] = [
+const LONGEST: [(&str, usize); 43] = [
     ("two_cells_one_reading_the_other_as_a_chain", 2),
     ("two_cells_one_reading_the_other_four_snapshots_deep", 2),
     ("two_cells_one_reading_the_other_as_requests", 2),
@@ -594,6 +595,7 @@ const LONGEST: [(&str, usize); 42] = [
     ("a_measure_over_a_shape_drained", 2),
     ("a_measure_over_a_shape_as_requests", 2),
     ("a_measure_over_a_shape_joined", 2),
+    ("a_measure_over_a_shape_scheduled", 2),
     (
         "a_call_past_a_children_setting_and_its_reader_as_a_chain",
         2,

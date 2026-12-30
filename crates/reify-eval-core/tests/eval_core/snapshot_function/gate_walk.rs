@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::family::{Asks, DemandId, Family, Rule, SnapshotNo};
-use super::moves::{Move, On, RequestNo, Step, in_words};
+use super::moves::{Allowed, LOWEST, Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
 use super::sessions::{Merging, Walk, walk_judging_runs};
 
@@ -320,7 +320,8 @@ pub(crate) fn open(on: On, demand: DemandId) -> Move {
     Move::Open {
         on,
         demand,
-        budget: None,
+        priority: LOWEST,
+        budget: Allowed::Unbounded,
     }
 }
 

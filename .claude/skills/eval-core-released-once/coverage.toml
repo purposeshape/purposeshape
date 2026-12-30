@@ -13,9 +13,10 @@ count before the send); `ThingsMade`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
-blob = '78eb8f1bdb89aae5f43acf277001e27d923a22fe'
+blob = '6366aa7f5fbb2414b15ff1998cad1d1db8bea3bb'
 what = '''
-`Resources::add` and `start` (the thread and the count a section's things go
+since #10575 `wake_handle` and `take_wake`, whose handle holds a sender of
+reports and a flag and nothing the kernel made; `Resources::add` and `start` (the thread and the count a section's things go
 home to), `mark_dead`, `pending_releases`, `acknowledge_release`; `serve` (a
 section, a release, a stop; a dead resource drops both unrun and still reports;
 the thread serves past its core until all it made is released); `Drop for
@@ -23,6 +24,13 @@ Resources` (stop, wait, untaken reports, `join_unless_held`); since #12077
 `add` waits for the make, which `serve` runs first and whose outside engine
 (none where it panicked) it sends back before serving any job, and keeps that
 engine'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/wake.rs'
+blob = 'f180f3a141bb80be3676fdd3483b08576a2b7642'
+what = '''
+`WakeHandle` (#10575), which outlives its core: it holds a sender of reports and a
+flag, so nothing a section made and no thread waits on it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/reach.rs'
@@ -39,9 +47,10 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/job.rs'
-blob = 'a0ed5552e0a1b972d488c5297a609205cf40a242'
+blob = '8ccaf62eed3d53fd7dc73234f9a9a5398f79beee'
 what = '''
-`Job`, `Report`'''
+`Job`, `Report`; since #10575 `Report::Woken`, which carries nothing and only ends
+a blocked receive'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/serve/section.rs'
@@ -51,7 +60,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d811f810ae46db12d9fe316d0592460500160d4'
+blob = '3f7fa7543aed35d332c7b7c029fb2f567e67e6e4'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -80,7 +89,10 @@ walk's entry can be dropped by `drop_unawaited_work`, releasing what it holds as
 any drop does; and `withdraw` remembers, where a request's end is the
 `Cause`, the key the withdrawn body's running section was asked at
 (`dropped_sections`), under a view `close` closes too, which lets no holder
-go'''
+go; since #10575 `wait` delivers nothing where a wake is owed, what a
+section made staying with its report until the next delivery, and
+`end_out_of_time` ends a request by `end_exhausted`, whose drop releases what
+it holds as any drop does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
@@ -149,27 +161,28 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '7349f3023d2b8dffd242e4ab2b1d38f33f041809'
+blob = '47d67987ad785db8280722c4949f8ba782e9a764'
 what = '''
 that `Request` has no `Drop`, and that the mutators of `Requests`, which since
 #11524 put the roots of demand on and off in `Waits` (`Mark::Wanted`) and hand
-back what that loosened, let no holder go themselves'''
+back what that loosened, let no holder go themselves; since #10575 a request ended for its time budget
+goes by `end_id`, as one out of paths does'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
-blob = '24cbc8526584c3b49bbbffdd490fca5ad99c64c5'
+blob = 'cda00a3cbc344935ff075374d0e522ca1a053be1'
 what = '''
 since #11524: `Waits::is_demanded`, which decides which nodes
 `drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
-as they let a holder go'''
+as they let a holder go; since #10575 the ranks beside it only order ready work'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits/demanded.rs'
-blob = '805f98a5e0a392afb3a32dc380c68a510046197f'
+blob = '6f9c5418eec9c03e851be9847971a262c2d9e748'
 what = '''
 since #11524: `Waits::is_demanded`, which decides which nodes
 `drop_unawaited_work` and `drop_loose_work` of `executor.rs` withdraw, as far
-as they let a holder go'''
+as they let a holder go; since #10575 the ranks beside it only order ready work'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/past_core.rs'
@@ -190,14 +203,16 @@ the resources' own state under the record's one lock, and the "let go" a
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/toy.rs'
-blob = '7bcaf1a76dfe0fa3d6f03e47cd2b3c08888befec'
+blob = '9ffb8a581e223da56ddcfdc3d30fffc8f128ddc3'
 what = '''
 the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 (`gated_in`, `gated_after_progress_in`, `pass_gate`),
 `ungated_holding_releases_in`, `ToyKernel::die` and `Dies`; since #12077 the
 kernel's make returns it with the outside engine `toy.kernel` at version 1;
 since #11941 `two_shapes_of_one_side`, a design of the snapshot-function walk
-moved here, which no walk of this check uses'''
+moved here, which no walk of this check uses; since #10575 `endings`, the errors
+that ended a request, and `run_through_gate`, which opens the gate once for each
+`wait` until a gated core rests, neither of which it uses'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/logged.rs'
@@ -231,11 +246,12 @@ and `pending`, which read the record for the walk's account,
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/driver.rs'
-blob = 'bb27fafbd9d8e29d0a53f4ee4f096f4d7fcf7424'
+blob = '084097bd61775fc466f63828a85967aa8d449fa2'
 what = '''
 `Driver::record` and `let_go_and_drop`: the snapshot-function walk's reading of
 the record, and its closing sequence, in which the host lets go of everything
-and drops the core'''
+and drops the core; since #10575 the driver's clock, its ticks and a wake, which
+hold nothing of the kernel's'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/released.rs'
@@ -248,9 +264,23 @@ cores, built and dropped in that world before the session goes on'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '4a888c1cd9b2ec084c5794b46d508b413485d997'
+blob = '09f7ee323be7e004e60c1127a47b9e7bb50761be'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence;
 since #11251 `accepted_trial_census`, which builds a fresh core in the
-session's world and drops it before the session goes on'''
+session's world and drops it before the session goes on; since #10575 a
+`Together` event runs the core to rest and is judged and drained as an `Evaluate`
+is; and `Session::fresh_check`, which has check 2's core built in the session's
+world'''
+
+[[file]]
+path = 'crates/reify-eval-core/tests/eval_core/sequences/fresh_checks.rs'
+blob = 'fb4c72ad66a5e7f8820934cb45372f0c540b0963'
+what = '''
+moved out of `sequences/session.rs` by #10575: `FreshCheck::handed`, what the
+fresh core of check 2, in the session's world, holds of the session core's boxes
+(the results not claimed deterministic, a shape's among them; the warm kinds'
+cold results it may be handed too hold no box) and that the order check's, in a
+world of its own, is handed none; and `FreshCheck::ask`, which drains and drops
+that core before the session's closing sequence'''

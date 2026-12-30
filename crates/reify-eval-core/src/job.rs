@@ -43,6 +43,9 @@ pub(crate) enum Report {
         product: Result<Product, SectionFault>,
     },
     Released,
+    /// A `WakeHandle` was used. It says no more than that whoever waits for
+    /// a report is to look whether a wake is owed.
+    Woken,
 }
 
 /// Why a section gave no product.

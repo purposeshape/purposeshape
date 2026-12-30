@@ -16,6 +16,7 @@ use crate::read::Read;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
+use crate::wake::WakeHandle;
 
 pub struct Core {
     executor: Executor,
@@ -34,21 +35,60 @@ impl Core {
     }
 
     /// Opens a request on `snapshot` for the answers at the paths `demand`
-    /// names, which may spend `budget` (contract 7.6). Each path the core
-    /// resolves is charged to every live request whose demand needs it. A
-    /// request that needs more paths than its budget allows is ended, told
-    /// as one `Event::Ended` with `RequestError::PathsBudgetExhausted`, and
-    /// the work no other live request waits on is dropped. A store budget
-    /// (`Budget::with_store_memory`) bounds the whole store while the
-    /// request is live, whichever request filed what: when the request
-    /// opens and after each result is filed, the store trims what nothing
-    /// live holds (`trim`), results reached only from trials first (contract
-    /// 5.5) and then, as the store chooses, those least recently reached,
-    /// until it fits. Where trimming all it may would not be enough, the
-    /// request is ended and nothing is trimmed for it, the tightest budget
-    /// first, then in the order the requests were opened, told as one
-    /// `Event::Ended` with `RequestError::StoreBudgetExhausted`, as a paths
-    /// budget ends one.
+    /// names, which may spend `budget` (contract 7.6). A paths budget counts
+    /// the paths the core starts to work out while the request waits for
+    /// them, whether a body runs for the path or its result is in the
+    /// store; each is charged to every live request then waiting for it. A
+    /// path already answered in the snapshot costs nothing. So whether a
+    /// budget ends a request depends on what the core already holds, and on
+    /// what other requests have caused. The path that would be one more
+    /// than the budget allows ends the request instead, told as one
+    /// `Event::Ended` with `RequestError::PathsBudgetExhausted`, and the
+    /// work no other live request waits on is dropped.
+    ///
+    /// A time budget (`Budget::with_time`) is a stopwatch on the clock the
+    /// host gives with it. It runs only while the request is owed an
+    /// answer: a request told every path it demands, final or pending,
+    /// spends nothing, and replacing its demand does not start the time
+    /// again. The time it waits for the confirmation of what its snapshot
+    /// inherited (below) counts. Once that is more than its limit, the
+    /// request is ended as a paths budget ends one, with
+    /// `RequestError::TimeBudgetExhausted`. The core has no timer of its
+    /// own: it reads the clock between the steps of its work, so a request
+    /// can run over by the length of a section that cannot be interrupted,
+    /// and a host blocked in `wait` learns of the end once a section is
+    /// delivered or the wake handle is used.
+    ///
+    /// A store budget (`Budget::with_store_memory`) bounds the whole store
+    /// while the request is live, whichever request filed what: when the
+    /// request opens and after each result is filed, the store trims what
+    /// nothing live holds (`trim`), results reached only from trials first
+    /// (contract 5.5) and then, as the store chooses, those least recently
+    /// reached, until it fits. Where trimming all it may would not be
+    /// enough, the request is ended and nothing is trimmed for it, the
+    /// tightest budget first, then in the order the requests were opened,
+    /// told as one `Event::Ended` with
+    /// `RequestError::StoreBudgetExhausted`, as a paths budget ends one.
+    ///
+    /// Each path is demanded at a priority (`Demand::at`). Among work ready
+    /// at the same time, what a path of a higher priority needs starts
+    /// first, whichever request demands it and whatever else waits on it;
+    /// at one priority, work starts in the order it became ready. That is
+    /// all a priority promises: it changes no answer, except through a
+    /// result that is not deterministic (contract 11, G0), and it stops no
+    /// work that runs already, so a section handed to its resource is
+    /// served there in its turn. It starts no work that would not be started
+    /// without it, unless a request is ended, by the host or by a budget, or
+    /// its demand is replaced, with work left to do: the priorities then
+    /// decide which of that work had started.
+    /// The work that confirms what an edited snapshot inherited (below) runs
+    /// at the highest priority at which a live request still waits for an
+    /// inherited answer there. Two things a priority does not do there
+    /// (contract 10): it does not order the inherited entries, which are
+    /// confirmed one at a time in the order of contract 4.4; and it does not
+    /// start the next of them ahead of work that is ready, so an inherited
+    /// answer that a high priority waits for can wait behind ready work of
+    /// a low one.
     ///
     /// A request keeps its demand, and what its answers read, until the
     /// host or its budget ends it or its demand is replaced
@@ -74,7 +114,8 @@ impl Core {
     /// Replaces what `request` demands with `demand` (contract 2.4). A path
     /// newly demanded is answered as `evaluate` answers one: told at once
     /// where the snapshot has answered it, otherwise once it is answered,
-    /// and kept from then on. A path still demanded is not told again. A
+    /// and kept from then on. A path still demanded is not told again; what
+    /// it still needs is worked out at the priority it has now. A
     /// path no longer demanded is told nothing more and leaves what the
     /// request keeps, so a snapshot edited afterwards does not inherit it
     /// through this request (contract 4.4); the work no live request still
@@ -125,21 +166,33 @@ impl Core {
         self.executor.take_events()
     }
 
-    /// Runs every body that is ready until none is. Never blocks. If then no
-    /// section is running either, every ring of waits is answered "cycle"
-    /// (contract 7.7) and what that makes ready is run, until no body is
-    /// ready and no ring is left.
+    /// Runs every body that is ready until none is, one that a demand of a
+    /// higher priority needs before the others (`evaluate`). Never blocks.
+    /// If then no section is running either, every ring of waits is answered
+    /// "cycle" (contract 7.7) and what that makes ready is run, until no
+    /// body is ready and no ring is left.
     pub fn turn(&mut self) -> Turn {
         self.executor.turn()
     }
 
-    /// Blocks until one running section is delivered to its body, then
-    /// takes a turn.
+    /// Blocks until one running section is delivered to its body or a wake
+    /// is taken (`wake_handle`), then takes a turn. A wake no `wait` has
+    /// taken makes this one return without blocking, with no section
+    /// delivered; several wakes before one `wait` are one. With no section
+    /// running there is nothing to block for.
     pub fn wait(&mut self) -> Turn {
         self.executor.wait()
     }
 
-    /// Turns and waits until no section is running.
+    /// A handle that makes a `wait` return, for another thread to use while
+    /// the host is blocked in one, so that the host can deliver an edit: it
+    /// opens a request on the edited snapshot and ends the older one.
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.executor.wake_handle()
+    }
+
+    /// Turns and waits until no section is running. A wake does not cut it
+    /// short, and stays owed to the next `wait`; so in `drain`.
     pub fn run(&mut self) {
         self.executor.run();
     }

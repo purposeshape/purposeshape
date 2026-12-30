@@ -92,11 +92,13 @@ impl Starts {
         Start::Warm
     }
 
-    /// `event`, where it is an Evaluate, demanding also each warm-started
-    /// solve drawn so far.
+    /// `event`, where it is an Evaluate or a Together, demanding also each
+    /// warm-started solve drawn so far.
     pub fn demanding(&self, event: HostEvent) -> HostEvent {
         match event {
-            HostEvent::Evaluate { .. } => demanding_also(event, &self.warm),
+            HostEvent::Evaluate { .. } | HostEvent::Together { .. } => {
+                demanding_also(event, &self.warm)
+            }
             other => other,
         }
     }
@@ -190,8 +192,9 @@ mod tests {
     /// step "solve", where every solve that may be warm-started sits, and
     /// every warm-started solve cold.
     fn without_warm_solves(case: &Case, events: usize) -> Case {
+        let kept = |path: &ModelPath| path.steps.last() != Some(&step("solve"));
         let unwarmed = |mut paths: Vec<ModelPath>| {
-            paths.retain(|path| path.steps.last() != Some(&step("solve")));
+            paths.retain(kept);
             paths
         };
         let events = case.events[..events]
@@ -212,6 +215,15 @@ mod tests {
                     on,
                     paths: unwarmed(paths),
                     budget,
+                    then,
+                },
+                HostEvent::Together {
+                    first,
+                    second,
+                    then,
+                } => HostEvent::Together {
+                    first: first.keeping(kept),
+                    second: second.keeping(kept),
                     then,
                 },
                 HostEvent::Drive {

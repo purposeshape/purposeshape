@@ -84,18 +84,27 @@ impl WarmDraws {
         vec![(node, warm(target, tolerance)), (reader, read)]
     }
 
-    /// `event`, where it is an Evaluate, a Drive or a Replace, demanding
-    /// also each warm node and reader drawn so far that it does not
-    /// already demand.
+    /// `event`, where it opens a request or is a Replace, demanding also
+    /// each warm node and reader drawn so far that it does not already
+    /// demand (`demanding_also`).
     pub fn demanding(&self, event: HostEvent) -> HostEvent {
         demanding_also(event, &self.demand)
     }
 }
 
 /// `event`, where it is an Evaluate, a Drive or a Replace, demanding also
-/// each of `more` that it does not already demand, in order.
+/// each of `more` that it does not already demand, in order; where it is a
+/// Together, so each of its two requests, at the lowest priority.
 pub fn demanding_also(mut event: HostEvent, more: &[ModelPath]) -> HostEvent {
     let paths = match &mut event {
+        HostEvent::Together { first, second, .. } => {
+            for opening in [first, second] {
+                let demanded = opening.demanded();
+                let more = more.iter().filter(|path| !demanded.contains(*path));
+                opening.paths.extend(more.map(|path| (path.clone(), 0)));
+            }
+            return event;
+        }
         HostEvent::Evaluate { paths, .. }
         | HostEvent::Drive { paths, .. }
         | HostEvent::Replace { paths, .. } => paths,
@@ -127,9 +136,14 @@ mod tests {
         }
     }
 
+    /// Whether `path` is that of a warm node or a reader, or below one.
+    fn is_warm_path(path: &ModelPath) -> bool {
+        path.steps.iter().any(is_warm_step)
+    }
+
     /// `paths` without the paths of warm nodes and readers.
     fn without_warm_paths(mut paths: Vec<ModelPath>) -> Vec<ModelPath> {
-        paths.retain(|path| !path.steps.iter().any(is_warm_step));
+        paths.retain(|path| !is_warm_path(path));
         paths
     }
 
@@ -154,6 +168,15 @@ mod tests {
                 on,
                 paths: without_warm_paths(paths),
                 budget,
+                then,
+            },
+            HostEvent::Together {
+                first,
+                second,
+                then,
+            } => HostEvent::Together {
+                first: first.keeping(|path| !is_warm_path(path)),
+                second: second.keeping(|path| !is_warm_path(path)),
                 then,
             },
             HostEvent::Drive {

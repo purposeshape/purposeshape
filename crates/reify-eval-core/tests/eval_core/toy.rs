@@ -14,8 +14,9 @@ use std::thread::{self, ThreadId};
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
-    OutsideEngine, OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach,
-    Root, Section, Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
+    OutsideEngine, OutsideFailure, Path, Produced, Ref, Release, Request, RequestError, RequestId,
+    ResourceReach, Root, Section, Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value,
+    Wanted,
 };
 
 use crate::held_record::{Locked, Reading, Record, Thing, Witnessed};
@@ -1824,6 +1825,17 @@ pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKe
     )
 }
 
+/// Runs `core` to rest, letting each section it starts through the gate
+/// `keeper` keeps, one for each `wait`, so that no `wait` is left blocked on
+/// a section the gate holds.
+pub fn run_through_gate(core: &mut Core, keeper: &GateKeeper) {
+    let mut turn = core.turn();
+    while turn != Turn::Idle {
+        keeper.open();
+        turn = core.wait();
+    }
+}
+
 /// As `gated`, and each section is held again after its progress note.
 pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
     gated_after_progress_in(builder, watch, &World::default())
@@ -2327,6 +2339,19 @@ pub fn answers_to(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<
     paths
         .iter()
         .map(|path| answer_at(&events, &request, path))
+        .collect()
+}
+
+/// The errors among `events` that ended `request`.
+pub fn endings(events: &[Event], request: RequestId) -> Vec<RequestError> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Ended {
+                request: to, error, ..
+            } if *to == request => Some(error.clone()),
+            _ => None,
+        })
         .collect()
 }
 

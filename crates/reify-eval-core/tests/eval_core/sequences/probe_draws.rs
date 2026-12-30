@@ -439,8 +439,8 @@ mod tests {
                 "seed {seed}: no probe root"
             );
             let demands = |event: &HostEvent| {
-                matches!(event, HostEvent::Evaluate { paths, budget: None, .. }
-                    if paths.contains(&outer_probe()))
+                let mut unbudgeted = event.evaluated().into_iter().filter(|o| o.budget.is_none());
+                unbudgeted.any(|opening| opening.demanded().contains(&outer_probe()))
             };
             demanding += usize::from(case.events.iter().any(demands));
             let mut after_drawn = case.events[GATE_EVENTS..].iter();
@@ -522,9 +522,10 @@ mod tests {
             Key::Root(name) => !is_probe_root(name),
             Key::Limit(_) => true,
         };
+        let is_outside = |path: &ModelPath| !is_probe_root(&path.root);
         let outside = |paths: &[ModelPath]| -> Vec<ModelPath> {
-            let outside = |path: &&ModelPath| !is_probe_root(&path.root);
-            paths.iter().filter(outside).cloned().collect()
+            let kept = paths.iter().filter(|path| is_outside(path));
+            kept.cloned().collect()
         };
         let inputs = case
             .inputs
@@ -553,6 +554,15 @@ mod tests {
                     on: *on,
                     paths: outside(paths),
                     budget: *budget,
+                    then: *then,
+                },
+                HostEvent::Together {
+                    first,
+                    second,
+                    then,
+                } => HostEvent::Together {
+                    first: first.keeping(is_outside),
+                    second: second.keeping(is_outside),
                     then: *then,
                 },
                 HostEvent::Drive {

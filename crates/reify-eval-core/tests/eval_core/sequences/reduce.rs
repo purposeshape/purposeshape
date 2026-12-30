@@ -3,11 +3,12 @@
 //! candidate still names only snapshots made before each event, and each
 //! Replace in it names a request an event before it opened.
 
-use super::case::{Case, HostEvent, Then};
+use super::case::{Case, HostEvent, Opening, Then};
 use super::design::{Bind, Decl, ModelPath, ModelRef, Part, ToyKind, Val, decl};
 
 /// The cases one step smaller than `case`, largest reductions first: an
-/// event dropped, with each Replace naming it, a demanded or replacing
+/// event dropped, with each Replace naming it, a Together made smaller
+/// (`smaller_together`), a demanded or replacing
 /// path dropped or shortened, a Drive made an
 /// Evaluate, a request ended rather than left, an Evaluate's budget
 /// dropped, an edit's change dropped, an initial input dropped, then one
@@ -16,6 +17,7 @@ pub fn candidates(case: &Case) -> Vec<Case> {
     let mut all: Vec<_> = (0..case.events.len())
         .map(|at| without_event(case, at))
         .collect();
+    all.extend(each_event(case, smaller_together));
     all.extend(each_event(case, |event| {
         let Some(paths) = demanded(event) else {
             return Vec::new();
@@ -133,8 +135,74 @@ pub fn candidates(case: &Case) -> Vec<Case> {
     all
 }
 
+/// The events one step smaller than `event`, where it is a Together: either
+/// of its requests left out, so that the other is an Evaluate's; then, in
+/// either, a demanded path dropped, one shortened, the budget dropped, a
+/// path demanded at the lowest priority; and both requests ended rather
+/// than left.
+fn smaller_together(event: &HostEvent) -> Vec<HostEvent> {
+    let HostEvent::Together {
+        first,
+        second,
+        then,
+    } = event
+    else {
+        return Vec::new();
+    };
+    let alone = |opening: &Opening| HostEvent::Evaluate {
+        on: opening.on,
+        paths: opening.demanded(),
+        budget: opening.budget,
+        then: *then,
+    };
+    let together = |first: &Opening, second: &Opening, then| HostEvent::Together {
+        first: first.clone(),
+        second: second.clone(),
+        then,
+    };
+    let mut all = vec![alone(first), alone(second)];
+    let firsts = smaller_openings(first).into_iter();
+    all.extend(firsts.map(|smaller| together(&smaller, second, *then)));
+    let seconds = smaller_openings(second).into_iter();
+    all.extend(seconds.map(|smaller| together(first, &smaller, *then)));
+    if *then == Then::Leave {
+        all.push(together(first, second, Then::End));
+    }
+    all
+}
+
+/// `opening` with a path fewer, a path shorter, no budget, or a path at the
+/// lowest priority.
+fn smaller_openings(opening: &Opening) -> Vec<Opening> {
+    let with = |change: &dyn Fn(&mut Opening)| {
+        let mut smaller = opening.clone();
+        change(&mut smaller);
+        smaller
+    };
+    let paths = || opening.paths.iter().enumerate();
+    let mut all = Vec::new();
+    if opening.paths.len() > 1 {
+        all.extend(paths().map(|(at, _)| {
+            with(&|smaller| {
+                smaller.paths.remove(at);
+            })
+        }));
+    }
+    all.extend(paths().filter_map(|(at, (path, _))| {
+        let (parent, _) = path.parent()?;
+        Some(with(&|smaller| smaller.paths[at].0 = parent.clone()))
+    }));
+    if opening.budget.is_some() {
+        all.push(with(&|smaller| smaller.budget = None));
+    }
+    let raised = paths().filter(|(_, (_, priority))| *priority > 0);
+    all.extend(raised.map(|(at, _)| with(&|smaller| smaller.paths[at].1 = 0)));
+    all
+}
+
 /// A measure each candidate of a case strictly lowers: a count of its
-/// events, paths, steps, inputs, changes, budgets and bindings, a Drive
+/// events, paths, steps, inputs, changes, budgets, raised priorities and
+/// bindings, a Together above the two Evaluates it holds, a Drive
 /// above an Evaluate, a request left above one ended, any other kind above
 /// a cell, and an int by its distance from zero.
 pub fn size(case: &Case) -> u64 {
@@ -162,6 +230,18 @@ fn event_size(event: &HostEvent) -> u64 {
             then,
             ..
         } => 2 + u64::from(budget.is_some()) + request(paths, then),
+        HostEvent::Together {
+            first,
+            second,
+            then,
+        } => {
+            let opening = |opening: &Opening| {
+                let raised = opening.paths.iter().filter(|(_, priority)| *priority > 0);
+                let budget = u64::from(opening.budget.is_some());
+                2 + budget + paths_size(&opening.demanded()) + raised.count() as u64
+            };
+            1 + opening(first) + opening(second) + u64::from(*then == Then::Leave)
+        }
         HostEvent::Drive { paths, then, .. } => 3 + request(paths, then),
         HostEvent::Replace { paths, .. } => 1 + paths_size(paths),
         HostEvent::Trim => 1,
@@ -230,14 +310,17 @@ fn without_event(case: &Case, at: usize) -> Case {
             .count();
         for event in &mut events[at + 1..] {
             let named = match event {
-                HostEvent::Edit { from, .. } => from,
-                HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } => on,
+                HostEvent::Edit { from, .. } => vec![from],
+                HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } => vec![on],
+                HostEvent::Together { first, second, .. } => vec![&mut first.on, &mut second.on],
                 HostEvent::Replace { .. } | HostEvent::Trim | HostEvent::Fault { .. } => continue,
             };
-            if *named == made {
-                *named = from;
-            } else if *named > made {
-                *named -= 1;
+            for named in named {
+                if *named == made {
+                    *named = from;
+                } else if *named > made {
+                    *named -= 1;
+                }
             }
         }
     }
@@ -282,12 +365,17 @@ fn each_event(case: &Case, smaller: impl Fn(&HostEvent) -> Vec<HostEvent>) -> Ve
     all
 }
 
+/// The paths `event` demands, where it is of one demand: a Together is
+/// made smaller apart (`smaller_together`).
 fn demanded(event: &HostEvent) -> Option<&Vec<ModelPath>> {
     match event {
         HostEvent::Evaluate { paths, .. }
         | HostEvent::Drive { paths, .. }
         | HostEvent::Replace { paths, .. } => Some(paths),
-        HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => None,
+        HostEvent::Edit { .. }
+        | HostEvent::Together { .. }
+        | HostEvent::Trim
+        | HostEvent::Fault { .. } => None,
     }
 }
 
@@ -310,8 +398,11 @@ fn with_paths(event: &HostEvent, paths: Vec<ModelPath>) -> HostEvent {
             then: *then,
         },
         HostEvent::Replace { of, .. } => HostEvent::Replace { of: *of, paths },
-        HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => {
-            unreachable!("only a request demands paths")
+        HostEvent::Edit { .. }
+        | HostEvent::Together { .. }
+        | HostEvent::Trim
+        | HostEvent::Fault { .. } => {
+            unreachable!("only an event of one demand has its paths replaced")
         }
     }
 }
@@ -423,7 +514,7 @@ fn smaller_decls(of: &Decl) -> Vec<Decl> {
 }
 
 mod tests {
-    use super::super::case::{Case, HostEvent, Then};
+    use super::super::case::{Case, HostEvent, Opening, Then};
     use super::super::design::{
         Inputs, ModelPath, Part, ToyKind, inputs, int, named, path, problem,
     };
@@ -491,6 +582,55 @@ mod tests {
             inputs: Inputs::new(),
             events,
         }
+    }
+
+    /// A request for c at priority 2 and d within 3 paths, opened together
+    /// with one for e, on snapshots `on` and `beside`.
+    fn together(on: usize, beside: usize) -> HostEvent {
+        HostEvent::Together {
+            first: Opening {
+                on,
+                paths: vec![(path("c", []), 2), (path("d", []), 0)],
+                budget: Some(3),
+            },
+            second: Opening::at_the_lowest(beside, &[path("e", [])], None),
+            then: Then::Leave,
+        }
+    }
+
+    #[test]
+    fn a_together_shrinks_to_either_of_its_requests_alone_and_each_step_is_smaller() {
+        let case = of_events(vec![together(0, 0), replace(0, &["c"])]);
+        let all = candidates(&case);
+        let first_alone = HostEvent::Evaluate {
+            on: 0,
+            paths: vec![path("c", []), path("d", [])],
+            budget: Some(3),
+            then: Then::Leave,
+        };
+        for alone in [first_alone, left(0, &["e"])] {
+            assert!(all.contains(&of_events(vec![alone, replace(0, &["c"])])));
+        }
+        for smaller in &all {
+            assert!(size(smaller) < size(&case), "{smaller:?}");
+        }
+        let to_the_bottom = shrink(case, candidates, size, |case| {
+            matches!(case.events.as_slice(), [HostEvent::Together { .. }, ..])
+        });
+        let alone = |name| Opening::at_the_lowest(0, &[path(name, [])], None);
+        let bare = HostEvent::Together {
+            first: alone("d"),
+            second: alone("e"),
+            then: Then::End,
+        };
+        assert_eq!(to_the_bottom, of_events(vec![bare]));
+    }
+
+    #[test]
+    fn dropping_an_edit_moves_both_requests_of_a_together_onto_the_snapshot_it_came_from() {
+        let case = of_events(vec![edit_x(0), edit_x(1), together(1, 2)]);
+        let without_first = of_events(vec![edit_x(0), together(0, 1)]);
+        assert_eq!(without_event(&case, 0), without_first);
     }
 
     #[test]
@@ -853,19 +993,17 @@ mod tests {
         false
     }
 
-    /// Whether an Evaluate demands a path below a guard on its snapshot.
+    /// Whether an Evaluate or a request of a Together demands a path below
+    /// a guard on its snapshot.
     fn evaluates_below_a_guard(case: &Case) -> bool {
         let snapshots = case.snapshots();
-        case.events.iter().any(|event| match event {
-            HostEvent::Evaluate { on, paths, .. } => {
-                let mut reference = Reference::new(snapshots[*on].clone());
-                paths.iter().any(|path| below_a_guard(&mut reference, path))
-            }
-            HostEvent::Edit { .. }
-            | HostEvent::Drive { .. }
-            | HostEvent::Replace { .. }
-            | HostEvent::Trim
-            | HostEvent::Fault { .. } => false,
+        let mut evaluated = case.events.iter().flat_map(HostEvent::evaluated);
+        evaluated.any(|opening| {
+            let mut reference = Reference::new(snapshots[opening.on].clone());
+            let demanded = opening.demanded();
+            demanded
+                .iter()
+                .any(|path| below_a_guard(&mut reference, path))
         })
     }
 

@@ -110,7 +110,7 @@ mod tests {
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
     use crate::snapshot_function::family::{Asks, Family, SnapshotNo};
-    use crate::snapshot_function::moves::{Move, On, Step};
+    use crate::snapshot_function::moves::{Allowed, LOWEST, Move, On, Step};
     use crate::toy::{self, Cell, Scope};
 
     /// The family's initial inputs, with a set to `a`.
@@ -162,7 +162,8 @@ mod tests {
         let y = Move::Open {
             on: On::Held(SnapshotNo(0)),
             demand: family.demand_labelled("[y]"),
-            budget: None,
+            priority: LOWEST,
+            budget: Allowed::Unbounded,
         };
         driver.play(Step::Move(y));
         driver.play(Step::Move(Move::Run));

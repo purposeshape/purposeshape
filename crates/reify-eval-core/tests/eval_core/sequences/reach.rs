@@ -88,6 +88,23 @@ shapes! {
     EndedByBudget,
     /// A request given a budget, answered at every path it demanded.
     AnsweredWithinBudget,
+    /// A warm kind's result claimed deterministic, handed to check 2's core
+    /// because requests on two snapshots waited at once.
+    HandedColdWarmResult,
+    /// Two requests opened together on one snapshot, a path in both their
+    /// demands (leaf τ).
+    TogetherSharedPath,
+    /// Two requests opened together, on a snapshot and on an edit of it.
+    TogetherOnAnEdit,
+    /// Two requests opened together whose demands name paths at two
+    /// priorities or more.
+    TogetherAtTwoPriorities,
+    /// Of two requests opened together on one snapshot, one ended by its
+    /// paths budget and the other answered.
+    OneOfTwoEndedByBudget,
+    /// A request the host ended while another live one still waited for an
+    /// answer.
+    EndedWhileAnotherWaits,
     /// An answer the order check compared.
     OrderComparison,
     /// A solve's value: the first candidate whose constraints all held.

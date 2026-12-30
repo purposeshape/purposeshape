@@ -3,7 +3,7 @@
 //! and every event names the snapshot it acts on by its index, so an edit
 //! or an evaluation can start from any earlier snapshot. A replacement of
 //! a request's demand names the request by the index of the event that
-//! opened it.
+//! opened it, the first of two an event opened together.
 
 use super::design::{Inputs, Key, ModelPath, Val};
 
@@ -29,6 +29,14 @@ pub enum HostEvent {
         budget: Option<u64>,
         then: Then,
     },
+    /// Two requests, `first` opened and then `second` before the core takes
+    /// a turn, then run until the core is idle.
+    Together {
+        first: Opening,
+        second: Opening,
+        /// What becomes of both.
+        then: Then,
+    },
     /// A request for `paths` on snapshot `on`, given `turns` turns.
     Drive {
         on: usize,
@@ -36,9 +44,10 @@ pub enum HostEvent {
         turns: u8,
         then: Then,
     },
-    /// The request the Evaluate or the Drive at event `of` opened has its
-    /// demand replaced by `paths`, and the core runs until it is idle;
-    /// nothing happens if that request has ended.
+    /// The request the Evaluate or the Drive at event `of` opened, or the
+    /// first of a Together there, has its demand replaced by `paths`, and
+    /// the core runs until it is idle; nothing happens if that request has
+    /// ended.
     Replace { of: usize, paths: Vec<ModelPath> },
     /// The host trims the store (`Core::trim`), then drains the core.
     Trim,
@@ -47,6 +56,58 @@ pub enum HostEvent {
     /// ran out of memory"); the core takes no turn. No other core is ever
     /// armed.
     Fault { runs: u8 },
+}
+
+/// A request as it is opened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opening {
+    pub on: usize,
+    /// The paths it demands, each at its priority, 0 the lowest.
+    pub paths: Vec<(ModelPath, u32)>,
+    /// The paths it may have resolved; none for no bound.
+    pub budget: Option<u64>,
+}
+
+impl Opening {
+    /// A request for `paths` on snapshot `on`, each at the lowest priority,
+    /// within `budget`.
+    pub fn at_the_lowest(on: usize, paths: &[ModelPath], budget: Option<u64>) -> Self {
+        Self {
+            on,
+            paths: paths.iter().map(|path| (path.clone(), 0)).collect(),
+            budget,
+        }
+    }
+
+    /// The paths it demands.
+    pub fn demanded(&self) -> Vec<ModelPath> {
+        self.paths.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// The same request, demanding only the paths `keep` holds for.
+    pub fn keeping(&self, keep: impl Fn(&ModelPath) -> bool) -> Self {
+        let mut kept = self.clone();
+        kept.paths.retain(|(path, _)| keep(path));
+        kept
+    }
+}
+
+impl HostEvent {
+    /// The requests the event opens and runs until the core is idle, in
+    /// order: an Evaluate's, or a Together's two.
+    pub fn evaluated(&self) -> Vec<Opening> {
+        match self {
+            HostEvent::Evaluate {
+                on, paths, budget, ..
+            } => vec![Opening::at_the_lowest(*on, paths, *budget)],
+            HostEvent::Together { first, second, .. } => vec![first.clone(), second.clone()],
+            HostEvent::Edit { .. }
+            | HostEvent::Drive { .. }
+            | HostEvent::Replace { .. }
+            | HostEvent::Trim
+            | HostEvent::Fault { .. } => Vec::new(),
+        }
+    }
 }
 
 impl Case {
@@ -70,6 +131,8 @@ impl Case {
             match event {
                 HostEvent::Edit { from, .. } if *from < made => made += 1,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } if *on < made => {}
+                HostEvent::Together { first, second, .. }
+                    if first.on < made && second.on < made => {}
                 HostEvent::Replace { .. } | HostEvent::Trim | HostEvent::Fault { .. } => {}
                 _ => return false,
             }
@@ -77,10 +140,11 @@ impl Case {
         true
     }
 
-    /// Whether every Replace names an Evaluate or a Drive before it.
+    /// Whether every Replace names an Evaluate, a Together or a Drive
+    /// before it.
     pub fn names_opened_requests(&self) -> bool {
         let opens = |event: &HostEvent| {
-            matches!(event, HostEvent::Evaluate { .. } | HostEvent::Drive { .. })
+            matches!(event, HostEvent::Drive { .. }) || !event.evaluated().is_empty()
         };
         self.events
             .iter()
@@ -135,6 +199,15 @@ impl Case {
                     budget: *budget,
                     then: *then,
                 },
+                HostEvent::Together {
+                    first,
+                    second,
+                    then,
+                } => HostEvent::Together {
+                    first: first.keeping(|path| !drop_path(path)),
+                    second: second.keeping(|path| !drop_path(path)),
+                    then: *then,
+                },
                 HostEvent::Drive {
                     on,
                     paths,
@@ -160,10 +233,14 @@ impl Case {
     /// Every path an event demands.
     pub fn demanded(&self) -> impl Iterator<Item = &ModelPath> {
         self.events.iter().flat_map(|event| match event {
-            HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => [].iter(),
+            HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => Vec::new(),
             HostEvent::Evaluate { paths, .. }
             | HostEvent::Drive { paths, .. }
-            | HostEvent::Replace { paths, .. } => paths.iter(),
+            | HostEvent::Replace { paths, .. } => paths.iter().collect(),
+            HostEvent::Together { first, second, .. } => {
+                let both = first.paths.iter().chain(&second.paths);
+                both.map(|(path, _)| path).collect()
+            }
         })
     }
 }
@@ -189,7 +266,7 @@ pub enum Then {
 
 mod tests {
     use super::super::design::{Inputs, int, named, path};
-    use super::{Case, HostEvent, Then};
+    use super::{Case, HostEvent, Opening, Then};
 
     fn case(events: Vec<HostEvent>) -> Case {
         Case {
@@ -219,6 +296,17 @@ mod tests {
             on,
             paths: vec![path("c", [])],
             turns: 0,
+            then: Then::Leave,
+        }
+    }
+
+    /// A request for c on snapshot `first` and one for e on `second`,
+    /// opened together.
+    fn together(first: usize, second: usize) -> HostEvent {
+        let opening = |on, name| Opening::at_the_lowest(on, &[path(name, [])], None);
+        HostEvent::Together {
+            first: opening(first, "c"),
+            second: opening(second, "e"),
             then: Then::Leave,
         }
     }
@@ -285,6 +373,19 @@ mod tests {
         assert!(!case(vec![replace(0)]).names_opened_requests());
         assert!(!case(vec![edit(0, Some(1)), replace(0)]).names_opened_requests());
         assert!(!case(vec![evaluate(0), replace(0), replace(1)]).names_opened_requests());
+    }
+
+    #[test]
+    fn each_of_two_requests_opened_together_names_its_snapshot_and_demands_its_paths() {
+        assert!(case(vec![edit(0, None), together(0, 1)]).names_made_snapshots());
+        assert!(!case(vec![together(0, 1), edit(0, None)]).names_made_snapshots());
+        assert!(!case(vec![together(1, 0), edit(0, None)]).names_made_snapshots());
+
+        let replaced = case(vec![together(0, 0), replace(0)]);
+        assert!(replaced.names_opened_requests());
+        let demanded: Vec<_> = replaced.demanded().cloned().collect();
+        assert_eq!(demanded, [path("c", []), path("e", []), path("d", [])]);
+        assert!(!case(vec![edit(0, None), together(0, 0), replace(0)]).names_opened_requests());
     }
 
     #[test]

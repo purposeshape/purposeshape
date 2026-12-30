@@ -48,6 +48,7 @@ use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
+use crate::priority::Priority;
 use crate::produced::Claim;
 use crate::progress;
 use crate::reach::ResourceReach;
@@ -72,7 +73,8 @@ use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::{self, Task};
 use crate::trim;
-use crate::waits::{Mark, Waits};
+use crate::waits::Waits;
+use crate::wake::WakeHandle;
 use crate::wanted::Wanted;
 use openers::Openers;
 
@@ -279,8 +281,8 @@ impl Executor {
         let request = self.requests.open(snapshot.id(), budget);
         let demanded = self.node_keys(state, demand);
         let mut newly = Vec::new();
-        for key in &demanded {
-            if self.requests.demand(request.id(), *key) {
+        for (key, priority) in &demanded {
+            if self.requests.demand(request.id(), *key, *priority) {
                 newly.push(key.path);
             }
         }
@@ -302,20 +304,20 @@ impl Executor {
             }
         }
         self.keep_store_within_budgets();
-        for key in demanded {
+        for (key, _) in demanded {
             self.demand(request.id(), key);
         }
         request
     }
 
-    /// The node at each path `demand` names, in `state`.
-    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<NodeKey> {
+    /// The node at each path `demand` names, in `state`, with its priority.
+    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<(NodeKey, Priority)> {
         let paths = &mut self.paths;
         demand
             .into_paths()
-            .map(|path| NodeKey {
-                state,
-                path: paths.intern(&path),
+            .map(|(path, priority)| {
+                let path = paths.intern(&path);
+                (NodeKey { state, path }, priority)
             })
             .collect()
     }
@@ -436,10 +438,8 @@ impl Executor {
             self.take_in(report);
         }
         loop {
-            self.drop_unawaited_bodies();
-            while let Some(key) = self.ready.pop() {
+            while let Some(key) = self.next_step() {
                 self.advance(key);
-                self.drop_unawaited_bodies();
             }
             if self.walk_on() {
                 continue;
@@ -456,17 +456,68 @@ impl Executor {
         Turn::Idle
     }
 
-    /// The work of [`Core::wait`](crate::Core::wait).
-    pub fn wait(&mut self) -> Turn {
-        self.deliver_one();
-        self.turn()
+    /// The next ready node to step, once each request whose time budget has
+    /// run out is ended, and the bodies nobody waits for are dropped; none
+    /// where nothing is ready, and a walk is to be taken on.
+    fn next_step(&mut self) -> Option<NodeKey> {
+        self.end_out_of_time();
+        self.drop_unawaited_bodies();
+        self.next_ready()
     }
 
-    /// The work of [`Core::run`](crate::Core::run).
+    /// Takes the entry of the ready queue whose turn it is: of the highest
+    /// rank, the first to arrive. The entries the walks work on are ranked
+    /// first (`rank_turns`), and each node whose rank changed since is
+    /// placed again, which no counter counts.
+    fn next_ready(&mut self) -> Option<NodeKey> {
+        self.rank_turns();
+        for key in self.waits.take_moved() {
+            self.ready.place(key, self.waits.rank(key));
+        }
+        self.ready.pop()
+    }
+
+    /// Ranks the entry each walk that is not paused works on: at the
+    /// highest priority at which a live request still waits for an
+    /// inherited answer of its snapshot (contract 10). The one place that
+    /// does: a turn is ranked as the next ready node is taken, so no way an
+    /// entry becomes the turn, or stops being it, need say so.
+    fn rank_turns(&mut self) {
+        let requests = &self.requests;
+        let turns = if requests.any_raised_for_inherited() {
+            let current = self.confirming.current(requests);
+            current
+                .map(|key| (key, requests.priority_for_inherited(key.state.snapshot)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        self.waits.set_turns(turns);
+    }
+
+    /// The work of [`Core::wait`](crate::Core::wait). It asks whether a wake
+    /// is owed before it delivers a section and before it blocks, so that a
+    /// host that wakes and then waits is told the same whatever a section's
+    /// thread has done by then.
+    pub fn wait(&mut self) -> Turn {
+        loop {
+            let woken = self.resources.take_wake();
+            if woken || self.deliver_finished() || !self.await_report() {
+                return self.turn();
+            }
+        }
+    }
+
+    /// The work of [`Core::wake_handle`](crate::Core::wake_handle).
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.resources.wake_handle()
+    }
+
+    /// The work of [`Core::run`](crate::Core::run). Like `drain`, it leaves
+    /// a wake owed to the next `wait`.
     pub fn run(&mut self) {
-        let mut turn = self.turn();
-        while turn != Turn::Idle {
-            turn = self.wait();
+        while self.turn() != Turn::Idle {
+            self.deliver_one();
         }
     }
 
@@ -684,12 +735,14 @@ impl Executor {
             let answer = Answer::Final(entry.outcome.clone());
             return self.tell(request, key, answer);
         }
-        self.requests.want(request, key, &mut self.waits);
+        let unconfirmed = self.confirming.is_unconfirmed(key, &self.indexes);
+        self.requests
+            .want(request, key, unconfirmed, &mut self.waits);
         if let Some(shown) = self.intermediates.of(key) {
             let answer = Answer::Intermediate(shown.clone());
             self.tell(request, key, answer);
         }
-        if !self.confirming.is_unconfirmed(key, &self.indexes) {
+        if !unconfirmed {
             self.ensure(key);
         }
     }
@@ -708,16 +761,16 @@ impl Executor {
 
     /// Brings the roots of demand the executor sets up to date, before the
     /// wait relation is asked which work is awaited: of the nodes
-    /// ring-breaking started again (`Mark::Restarted`), only those still
-    /// in progress stay roots. What that loosens joins `loose`. The entry a
-    /// walk is working on is no root: a demanded path waits on it only as
-    /// on any other node (contract 4.4), and a drop spares its cheap part
-    /// instead (`spared_turns`).
+    /// ring-breaking started again (`Waits::set_restarted`), only those
+    /// still in progress stay roots. What that loosens joins `loose`. The
+    /// entry a walk is working on is no root: a demanded path waits on it
+    /// only as on any other node (contract 4.4), and a drop spares its
+    /// cheap part instead (`spared_turns`).
     fn sync_roots(&mut self) {
         self.check_wanted_marks();
-        let restarted = self.waits.marked(Mark::Restarted);
+        let restarted = self.waits.restarted();
         let ended: Vec<_> = restarted.filter(|key| !self.in_progress(*key)).collect();
-        let loosened = self.waits.unmark(Mark::Restarted, ended);
+        let loosened = self.waits.unmark_restarted(ended);
         self.hand_in(loosened);
     }
 
@@ -782,34 +835,33 @@ impl Executor {
         self.loose.remove(&key);
     }
 
-    /// With debug assertions on, checks that the nodes `Mark::Wanted` is on
-    /// in the wait relation are the nodes some live request wants: the
-    /// roots `drop_loose_work` and `prune` read, and the wanted nodes among
-    /// those `ring_search_roots` gives `cycle::rings_at_rest`, are then the
-    /// same. Each `Requests` mutator that makes a node wanted by a first
-    /// request, or by none any more, puts or takes the mark; one that
-    /// skipped it would make the two disagree. It moves no counter.
+    /// With debug assertions on, checks that the wanted roots of the wait
+    /// relation are the nodes some live request wants, each at the highest
+    /// priority one wants it at: the roots `drop_loose_work` and `prune`
+    /// read, and the wanted nodes among those `ring_search_roots` gives
+    /// `cycle::rings_at_rest`, are then the same. Each `Requests` mutator
+    /// that changes how the live requests want a node tells the wait
+    /// relation (`Waits::want`); one that skipped it would make the two
+    /// disagree. It moves no counter.
     ///
     /// # Panics
     ///
-    /// With debug assertions on only, where the two sets differ, naming
-    /// both.
+    /// With debug assertions on only, where the two differ, naming both.
     fn check_wanted_marks(&self) {
         debug_assert!(
             self.wanted_marks_agree(),
             "the wanted roots of the wait relation are not the nodes live requests want: \
              marked {marked:?}, wanted {wanted:?}",
-            marked = self.waits.marked_uncounted(Mark::Wanted),
-            wanted = self.requests.wanted().collect::<BTreeSet<_>>(),
+            marked = self.waits.wanted_uncounted().collect::<Vec<_>>(),
+            wanted = self.requests.wanted_at().collect::<Vec<_>>(),
         );
     }
 
-    /// Whether the nodes `Mark::Wanted` is on in the wait relation are,
-    /// in key order, the nodes some live request wants. It reads only views
-    /// no counter counts, for `check_wanted_marks`.
+    /// Whether the wanted roots of the wait relation are, in key order, the
+    /// nodes some live request wants, at the same priorities. It reads only
+    /// views no counter counts, for `check_wanted_marks`.
     fn wanted_marks_agree(&self) -> bool {
-        let marked = self.waits.marked_uncounted(Mark::Wanted);
-        marked.iter().copied().eq(self.requests.wanted())
+        self.waits.wanted_uncounted().eq(self.requests.wanted_at())
     }
 
     /// With debug assertions on, checks what the withdrawal rests on, once
@@ -1335,28 +1387,34 @@ impl Executor {
         }
     }
 
-    /// Charges the resolution of `key` to every live request that needs it:
-    /// each that wants a node waiting on `key`, directly or through other
-    /// waits. Each whose budget allows no more is ended instead, by the
-    /// route `end` takes; whether `key` is still needed. Nothing is charged
-    /// while no live request on the snapshot has a bounded budget, and
-    /// nothing for a node no demanded path waits on, such as the cheap part
-    /// of a walk's entry (contract 4.4): a path resolved for it counts
-    /// against no request, and is charged when it is resolved again for a
-    /// demanded path. Finding the requests walks every node waiting on
-    /// `key`, so under a bounded budget a chain of n waiting bodies costs
+    /// Charges the resolution of `key`, about to start, to every live
+    /// request waiting for it now: each that wants a node waiting on `key`,
+    /// directly or through other waits. One that comes to want `key` later
+    /// is charged nothing for it (contract 7.6). A request whose budget
+    /// allows no more is ended instead, by the route `end` takes. Whether
+    /// `key` is still needed.
+    ///
+    /// Nothing is charged while no live request on the snapshot has a
+    /// bounded budget, and nothing for a node no demanded path waits on,
+    /// such as the cheap part of a walk's entry (contract 4.4): a path
+    /// resolved for it counts against no request, and is charged when it is
+    /// resolved again for a demanded path. A call answered again as that
+    /// entry is such a part too, where it runs on past the declaration of
+    /// the only child wanted: it stops at anything costly, and is charged to
+    /// nobody (contract 10). Finding the requests walks every node waiting
+    /// on `key`, so under a bounded budget a chain of n waiting bodies costs
     /// on the order of n² steps.
     fn charge_resolution(&mut self, key: NodeKey) -> bool {
         if !self.requests.any_bounded_on(key.state.snapshot) || !self.waits.is_demanded(key) {
             return true;
         }
-        let needing: BTreeSet<RequestId> = self
+        let waiting: BTreeSet<RequestId> = self
             .waits
             .reach_waiters(key)
             .iter()
             .flat_map(|node| self.requests.wanting(node))
             .collect();
-        let exhausted = self.requests.charge(&needing);
+        let exhausted = self.requests.charge(&waiting);
         if exhausted.is_empty() {
             return true;
         }
@@ -1369,6 +1427,21 @@ impl Executor {
         });
         self.end_exhausted(ended);
         !self.unwanted(key)
+    }
+
+    /// Ends each request that has been owed an answer for longer than its
+    /// time budget allows. The core has no timer: this one place asks,
+    /// before each step of a turn (`next_step`).
+    fn end_out_of_time(&mut self) {
+        let out_of_time = self.requests.out_of_time();
+        if out_of_time.is_empty() {
+            return;
+        }
+        let ended = out_of_time.into_iter().map(|(request, snapshot, budget)| {
+            let error = RequestError::TimeBudgetExhausted { budget };
+            (request, snapshot, error)
+        });
+        self.end_exhausted(ended);
     }
 
     /// Ends each request of `ended`, whose budget ran out as its error
@@ -1799,7 +1872,7 @@ impl Executor {
             (None, None) => self.confirming.queue(key),
         };
         if owed {
-            self.ready.push(key);
+            self.ready.push(key, self.waits.rank(key));
         }
     }
 
@@ -1813,7 +1886,7 @@ impl Executor {
     /// them: their marks go first. `cause` says whether a request's end
     /// made the drop (`withdraw`).
     fn drop_unawaited_work(&mut self, cause: Cause) {
-        let loosened = self.waits.set_marks(Mark::Restarted, []);
+        let loosened = self.waits.set_restarted([]);
         self.hand_in(loosened);
         self.drop_loose_work(cause);
     }
@@ -1950,7 +2023,7 @@ impl Executor {
     /// takes its next. Every ring is judged before any is acted on, so what
     /// becomes of each does not depend on how the rings' paths are named;
     /// each node judged is a bookkeeping step. Each lookup made to miss is
-    /// marked a root (`Mark::Restarted`), in place of those the last
+    /// marked a root (`Waits::set_restarted`), in place of those the last
     /// ring-breaking started, before any of them starts again: such a node
     /// counts as waited on by a demanded path while it is in progress
     /// (4.1), so the body it starts is no cheap part, in whatever order the
@@ -1984,9 +2057,7 @@ impl Executor {
                 Ring::Answered(nodes) => answered.push(nodes),
             }
         }
-        let loosened = self
-            .waits
-            .set_marks(Mark::Restarted, restarted.iter().copied());
+        let loosened = self.waits.set_restarted(restarted.iter().copied());
         self.hand_in(loosened);
         for key in restarted {
             if self.lookups.contains_key(&key) {
@@ -2964,17 +3035,34 @@ impl Executor {
     /// Delivers the earliest finished section, blocking until one has
     /// finished; `false` if no section is running.
     fn deliver_one(&mut self) -> bool {
+        loop {
+            if self.deliver_finished() {
+                return true;
+            }
+            if !self.await_report() {
+                return false;
+            }
+        }
+    }
+
+    /// Delivers the earliest section reported finished; `false` if none is.
+    fn deliver_finished(&mut self) -> bool {
+        let Some(delivery) = self.in_flight.deliver(&mut self.resources) else {
+            return false;
+        };
+        self.hand_over(delivery);
+        true
+    }
+
+    /// Takes in the next report, blocking until there is one; `false`, with
+    /// nothing done, if no section is running.
+    fn await_report(&mut self) -> bool {
         if self.in_flight.running() == 0 {
             return false;
         }
-        loop {
-            if let Some(delivery) = self.in_flight.deliver(&mut self.resources) {
-                self.hand_over(delivery);
-                return true;
-            }
-            let report = self.resources.receive();
-            self.take_in(report);
-        }
+        let report = self.resources.receive();
+        self.take_in(report);
+        true
     }
 
     /// Gives a finished section's product to the re-run waiting on it, if
@@ -3042,6 +3130,7 @@ impl Executor {
             }
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
             Report::Released => self.resources.acknowledge_release(),
+            Report::Woken => {}
         }
     }
 }

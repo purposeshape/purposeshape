@@ -154,6 +154,7 @@ fn the_gate_runs_every_feature() {
         trim: true,
         slow: true,
         faults: true,
+        together: true,
     };
     assert_eq!(Features::every(), every);
     assert!(!Features::structure().cycles);
@@ -226,6 +227,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         trim: false,
         slow: false,
         faults: false,
+        together: false,
     };
     let every = Features::every();
     let some_off = [
@@ -575,11 +577,11 @@ fn without_solve(case: &Case) -> Case {
         }
         other => other.clone(),
     };
+    let is_outside =
+        |path: &ModelPath| !is_instances_root(&path.root) && !path.steps.iter().any(is_group_step);
     let outside = |paths: &[ModelPath]| -> Vec<ModelPath> {
-        let outside = |path: &&ModelPath| {
-            !is_instances_root(&path.root) && !path.steps.iter().any(is_group_step)
-        };
-        paths.iter().filter(outside).cloned().collect()
+        let kept = paths.iter().filter(|path| is_outside(path));
+        kept.cloned().collect()
     };
     let inputs = case
         .inputs
@@ -608,6 +610,15 @@ fn without_solve(case: &Case) -> Case {
                 on: *on,
                 paths: outside(paths),
                 budget: *budget,
+                then: *then,
+            },
+            HostEvent::Together {
+                first,
+                second,
+                then,
+            } => HostEvent::Together {
+                first: first.keeping(is_outside),
+                second: second.keeping(is_outside),
                 then: *then,
             },
             HostEvent::Drive {
@@ -669,7 +680,9 @@ fn same_members(a: &Option<Decl>, b: &Option<Decl>) -> bool {
 /// The route the sibling-instance census needs, core-free: a solve
 /// demanded by an unbudgeted Evaluate at a sibling instance of one an
 /// earlier unbudgeted Evaluate demanded, the instances binding the same
-/// members but declared otherwise. The route is there by construction,
+/// members but declared otherwise; an Evaluate made one of a Together
+/// counts, and the request opened with it, which demands no instance, does
+/// not. The route is there by construction,
 /// so every gate case reaches it but one with fewer than two
 /// unbudgeted Evaluates, or one whose depth setting of 1 cuts an
 /// instance's solve, two steps below its root, where it answers "too
@@ -683,20 +696,16 @@ fn the_gate_cases_demand_the_solves_of_sibling_instances_declared_otherwise_in_e
         let snapshots = case.snapshots();
         let mut earlier: Vec<(ModelPath, Option<Decl>)> = Vec::new();
         let (mut reached, mut unbudgeted, mut too_deep) = (false, 0, false);
-        for event in &case.events {
-            let HostEvent::Evaluate {
-                on,
-                paths,
-                budget: None,
-                ..
-            } = event
-            else {
+        for opening in case.events.iter().flat_map(HostEvent::evaluated) {
+            let paths = opening.demanded();
+            let demands_an_instance = paths.iter().any(|path| is_instances_root(&path.root));
+            if opening.budget.is_some() || !demands_an_instance {
                 continue;
-            };
+            }
             unbudgeted += 1;
-            let mut reference = Reference::new(snapshots[*on].clone());
+            let mut reference = Reference::new(snapshots[opening.on].clone());
             let mut solves = Vec::new();
-            for path in paths {
+            for path in &paths {
                 let answer = reference.answer(path).expect("the case is valid");
                 too_deep |= is_instances_root(&path.root)
                     && matches!(answer.outcome, Expect::Failure(Failure::TooDeep { .. }));
@@ -844,16 +853,10 @@ fn with_limits_off_no_case_holds_a_limit_key_or_answers_a_limit_failure() {
     }
 }
 
-/// The budget of each Evaluate of `case`.
+/// The budget of each request an Evaluate or a Together of `case` opens.
 fn budgets(case: &Case) -> impl Iterator<Item = Option<u64>> {
-    case.events.iter().filter_map(|event| match event {
-        HostEvent::Evaluate { budget, .. } => Some(*budget),
-        HostEvent::Edit { .. }
-        | HostEvent::Drive { .. }
-        | HostEvent::Replace { .. }
-        | HostEvent::Trim
-        | HostEvent::Fault { .. } => None,
-    })
+    let evaluated = case.events.iter().flat_map(HostEvent::evaluated);
+    evaluated.map(|opening| opening.budget)
 }
 
 #[test]
@@ -921,8 +924,10 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
                     latest += 1;
                     made_from.push(Some(*from));
                 }
-                HostEvent::Evaluate { on, .. } => {
-                    evaluations_off_latest += usize::from(*on != latest)
+                HostEvent::Evaluate { .. } | HostEvent::Together { .. } => {
+                    let evaluated = event.evaluated().into_iter();
+                    let off_latest = evaluated.filter(|opening| opening.on != latest);
+                    evaluations_off_latest += off_latest.count();
                 }
                 HostEvent::Drive {
                     turns: 0,

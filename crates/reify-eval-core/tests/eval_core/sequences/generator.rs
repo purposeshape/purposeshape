@@ -90,7 +90,12 @@
 //! kernel to fail the next slow runs outside the inputs (leaf σ), so that
 //! a run, or a re-check of what that request inherits, meets the failure.
 //! Its draws come from a stream of their own, so with it on every other
-//! event is drawn as with it off.
+//! event is drawn as with it off. With together on, a drawn Evaluate at
+//! times becomes a Together (`together_draws`, leaf τ): its request opened
+//! beside a second one, on its snapshot or on the one that was edited from,
+//! with a demand, a priority a path and at times a paths budget of its own,
+//! before the core takes a turn. Its draws come from a stream of their own,
+//! so with it on every other event is drawn as with it off.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -116,6 +121,7 @@ use super::rng::XorShift64Star;
 use super::slow_draws::{SlowDraws, is_slow_step};
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
 use super::three_level_draws::ThreeLevelDraws;
+use super::together_draws::TogetherDraws;
 use super::warm_draws::{WarmDraws, is_warm_step};
 use super::warm_solve_draws::Starts;
 
@@ -250,6 +256,9 @@ pub struct Features {
     /// request on an edited snapshot, the session core's kernel armed to
     /// fail the next slow runs outside the inputs (leaf σ).
     pub faults: bool,
+    /// At times, a drawn Evaluate's request opened beside a second one
+    /// (`together_draws`, leaf τ).
+    pub together: bool,
 }
 
 impl Features {
@@ -281,6 +290,7 @@ impl Features {
             trim: false,
             slow: false,
             faults: false,
+            together: false,
         }
     }
 
@@ -309,6 +319,7 @@ impl Features {
             trim: true,
             slow: true,
             faults: true,
+            together: true,
             ..Self::structure()
         }
     }
@@ -357,6 +368,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         warm: WarmDraws::new(seed),
         slow: SlowDraws::new(seed),
         starts: Starts::new(seed, features.solve && features.warm_solve),
+        together: TogetherDraws::new(seed, features.budgets),
     };
     let inputs = generator.design();
     let events = generator.events(&inputs, events);
@@ -489,6 +501,7 @@ struct Generator {
     slow: SlowDraws,
     /// The warm-solve feature's draws, from a stream of their own.
     starts: Starts,
+    together: TogetherDraws,
 }
 
 impl Generator {
@@ -1073,7 +1086,7 @@ impl Generator {
                 },
             };
             let drive = matches!(event, HostEvent::Drive { .. });
-            self.push(&mut snapshots, &mut events, event);
+            self.push_drawn(&mut snapshots, &mut events, event);
             drawn += 1;
             let trim = self.features.trim && self.trims.below(TRIM_ONE_IN) == 0;
             if trim && !drive {
@@ -1120,15 +1133,37 @@ impl Generator {
         }
     }
 
-    /// Pushes `event`, with the warm feature on demanding every warm node
-    /// and reader drawn so far if it demands anything, with the slow
-    /// feature on demanding what the slow draws demand, demanding every
-    /// warm-started solve drawn so far if it is an Evaluate, and the
-    /// snapshot it makes if it is an Edit. With faults on, the first
+    /// Pushes the drawn event `event` as `push` does, with together on at
+    /// times made one of two requests opened together. The chains after the
+    /// drawn events are pushed as drawn: each is a sequence of requests one
+    /// after another. A Fault comes before the pair as it would come before
+    /// the Evaluate alone.
+    fn push_drawn(
+        &mut self,
+        snapshots: &mut Vec<Inputs>,
+        events: &mut Vec<HostEvent>,
+        event: HostEvent,
+    ) {
+        self.maybe_fault_before(events, &event);
+        let event = match self.features.together {
+            true => self.together.paired(event, events, &self.paths),
+            false => event,
+        };
+        self.push_demanding(snapshots, events, event);
+    }
+
+    /// Pushes `event` (`push_demanding`). With faults on, the first
     /// request drawn on an edited snapshot at times comes just after a
     /// Fault.
     fn push(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
-        if let HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } = event {
+        self.maybe_fault_before(events, &event);
+        self.push_demanding(snapshots, events, event);
+    }
+
+    /// With faults on, at times pushes a Fault, where `event`, not yet made
+    /// one of a pair, opens the first request drawn on an edited snapshot.
+    fn maybe_fault_before(&mut self, events: &mut Vec<HostEvent>, event: &HostEvent) {
+        if let HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } = *event {
             let first = self.requested.insert(on);
             let edited = on > 0;
             if first
@@ -1140,6 +1175,19 @@ impl Generator {
                 events.push(fault);
             }
         }
+    }
+
+    /// Pushes `event`, with the warm feature on demanding every warm node
+    /// and reader drawn so far if it demands anything, with the slow
+    /// feature on demanding what the slow draws demand, demanding every
+    /// warm-started solve drawn so far if it opens a request run until the
+    /// core is idle, and the snapshot it makes if it is an Edit.
+    fn push_demanding(
+        &mut self,
+        snapshots: &mut Vec<Inputs>,
+        events: &mut Vec<HostEvent>,
+        event: HostEvent,
+    ) {
         let event = match self.features.warm {
             true => self.warm.demanding(event),
             false => event,

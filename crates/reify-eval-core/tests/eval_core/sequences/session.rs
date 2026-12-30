@@ -4,7 +4,8 @@
 //! idle holds one answer per demanded path unless the core ended it by its
 //! paths budget, which it may do only when the demand needs more paths
 //! resolved than the budget allows, and must do then for the first request
-//! on a snapshot, and a fresh core asked for the same paths in another
+//! on a snapshot, no other live beside it there, and a fresh core asked for
+//! the same paths in another
 //! order answers the same (the order check). The core runs in the debug
 //! mode, and a final answer it re-derives otherwise from its snapshot's
 //! index fails the run (check 3), as does a claim of determinism its re-run
@@ -30,23 +31,22 @@ use std::thread::ThreadId;
 
 use reify_eval_core::{
     Answer, Budget, ClaimFailure, Core, Demand, Erased, Event, Failure, Kind, KindId, Link,
-    Outcome, Path, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space, Step,
-    StepKey, Store,
+    Outcome, Path, Priority, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space,
+    Step, StepKey, Store,
 };
-use reify_eval_kind_checks::{
-    Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
-};
+use reify_eval_kind_checks::{Answered, At};
 
 use super::accepted_trial::{self, Checked};
 use super::answer_reads;
-use super::case::{Case, HostEvent, Then};
-use super::charge::charged;
+use super::case::{Case, HostEvent, Opening, Then};
+use super::charge::{Charged, charged};
 use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, Start, ToyKind, Val, to_core};
 use super::dropped_shapes;
 use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::filed_nowhere::{unstored_solves_worked_out_into, worked_out_from_answers_in_no_store};
 use super::flag_shapes;
+use super::fresh_checks::{Carried, FreshCheck};
 use super::inherited_shapes::{self, Side, changed_keys, places_reached};
 use super::kernel_census;
 use super::limit_shapes;
@@ -246,45 +246,6 @@ pub fn core_with_probe<P: Kind<Out = Log>>(
 /// transient faults.
 pub type MakeCore = dyn Fn(Store, &toy::World, &toy::Faults) -> Core;
 
-/// Which check asked a fresh core. Each is asked for the session's
-/// answers a store can carry (`Carried`).
-#[derive(Clone, Copy)]
-enum FreshCheck {
-    /// Check 2: handed the session core's results not claimed
-    /// deterministic, asked in the session's order.
-    Selection,
-    /// The order check: handed the session core's results of the warm
-    /// kinds, whatever they claim, asked latest first.
-    Order,
-}
-
-impl FreshCheck {
-    /// The shape counting an answer this check left out.
-    fn left_out(self) -> Shape {
-        match self {
-            FreshCheck::Selection => Shape::FreshCheckLeftOutFiledNowhere,
-            FreshCheck::Order => Shape::OrderCheckLeftOutFiledNowhere,
-        }
-    }
-}
-
-/// The session's first answers, split by what a store can carry. An answer
-/// worked out from an answer no store holds
-/// (`filed_nowhere::worked_out_from_an_answer_in_no_store`) is carried to
-/// no other core, so a fresh core works it out itself (contract 6, "When
-/// nothing is filed"; contract 11, as Leo's ruling of 2026-12-17 on
-/// esc-11997-3 states it): check 2 and the order check leave it out,
-/// whatever it claims.
-struct Carried {
-    /// The answers a fresh core is asked for, in the session's order.
-    compared: Vec<Answered<At, Seen>>,
-    /// The answers left out.
-    left_out: Vec<At>,
-    /// How many of `compared` are at a warm-started solve: its run is
-    /// filed.
-    warm_solves: u64,
-}
-
 /// Runs `case` on a core `make_core` builds on an empty store in a world
 /// of its own, checking after every host event; then check 2 and the
 /// order check, each on a core `make_core` builds on the store that check
@@ -331,6 +292,9 @@ struct Opened {
     budget: Option<u64>,
     /// Whether it was the first request opened on its core snapshot.
     first_on_snapshot: bool,
+    /// Whether another request was live on its core snapshot at any time
+    /// while it was.
+    shared: bool,
     /// How many solve bodies, cold or warm-started, the core had started
     /// when a request was first opened on its core snapshot.
     solve_runs_at_first_open: u64,
@@ -459,6 +423,10 @@ struct Session<'m> {
     finals_taken: Vec<(SnapshotId, Path, u64)>,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
+    /// Whether the core ever took a turn while live requests on two core
+    /// snapshots waited for an answer: runs at one path on both may then
+    /// have started before either answered.
+    two_snapshots_at_once: bool,
     /// Where the core's toy kernel keeps its boxes.
     world: toy::World,
     /// The switch of the core's toy kernel for transient faults.
@@ -501,6 +469,7 @@ impl<'m> Session<'m> {
             told_count: 0,
             finals_taken: Vec::new(),
             turned_at: None,
+            two_snapshots_at_once: false,
             world,
             faults,
             reach: Reach::default(),
@@ -529,26 +498,33 @@ impl<'m> Session<'m> {
                 budget,
                 then,
             } => {
-                let request = self.open(at, *on, paths, false, *budget);
-                self.core.run();
-                self.turned_at = Some(at);
+                let opening = Opening::at_the_lowest(*on, paths, *budget);
+                let request = self.open(at, &opening, false);
+                self.run(at);
                 self.close(request, *then);
                 self.take_events(at)?;
-                self.complete(at, Some(request))?;
+                self.complete(at, &[request])?;
                 let opened = &self.requests[&request];
                 if opened.told_solve && self.solve_runs() == opened.solve_runs_at_first_open {
                     self.reach.reached(Shape::SolveFoundInStore);
                 }
                 self.within_budget(at, request)
             }
+            HostEvent::Together {
+                first,
+                second,
+                then,
+            } => self.together(at, [first, second], *then),
             HostEvent::Drive {
                 on,
                 paths,
                 turns,
                 then,
             } => {
-                let request = self.open(at, *on, paths, *then == Then::Leave, None);
+                let opening = Opening::at_the_lowest(*on, paths, None);
+                let request = self.open(at, &opening, *then == Then::Leave);
                 for _ in 0..*turns {
+                    self.note_turn();
                     self.core.turn();
                     self.turned_at = Some(at);
                 }
@@ -556,7 +532,11 @@ impl<'m> Session<'m> {
                     self.reach.reached(Shape::DriveZeroEnded);
                 }
                 self.close(request, *then);
-                self.take_events(at)
+                self.take_events(at)?;
+                if *then == Then::End && !self.waited_on().is_empty() {
+                    self.reach.reached(Shape::EndedWhileAnotherWaits);
+                }
+                Ok(())
             }
             HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
             HostEvent::Trim => self.trim(at),
@@ -565,6 +545,78 @@ impl<'m> Session<'m> {
                 Ok(())
             }
         }
+    }
+
+    /// Opens a request for each of `both` before the core takes a turn, runs
+    /// the core until it is idle, and judges each as an Evaluate's is.
+    fn together(&mut self, at: usize, both: [&Opening; 2], then: Then) -> Result<(), Mismatch> {
+        let requests = both.map(|opening| self.open(at, opening, false));
+        self.run(at);
+        for request in requests {
+            self.close(request, then);
+        }
+        self.take_events(at)?;
+        self.complete(at, &requests)?;
+        for request in requests {
+            self.within_budget(at, request)?;
+        }
+        self.together_census(both, requests);
+        Ok(())
+    }
+
+    /// Counts the shapes of `both`, two requests opened together, now
+    /// answered or ended by their budgets.
+    fn together_census(&mut self, both: [&Opening; 2], requests: [RequestId; 2]) {
+        let [first, second] = both;
+        let id = |on: usize| self.snapshots[on].id();
+        let on_one = id(first.on) == id(second.on);
+        let mut reached = Vec::new();
+        if on_one {
+            let demanded = first.demanded();
+            if second.demanded().iter().any(|path| demanded.contains(path)) {
+                reached.push(Shape::TogetherSharedPath);
+            }
+        } else if self.edited_from[second.on] == Some(first.on) {
+            reached.push(Shape::TogetherOnAnEdit);
+        }
+        let paths = first.paths.iter().chain(&second.paths);
+        let priorities: BTreeSet<u32> = paths.map(|(_, priority)| *priority).collect();
+        if priorities.len() > 1 {
+            reached.push(Shape::TogetherAtTwoPriorities);
+        }
+        let ended = requests.map(|request| self.requests[&request].ended_by_budget);
+        if on_one && ended[0] != ended[1] {
+            reached.push(Shape::OneOfTwoEndedByBudget);
+        }
+        for shape in reached {
+            self.reach.reached(shape);
+        }
+    }
+
+    /// The core snapshot of each live request that still waits for an
+    /// answer, final or pending, at a path it demands.
+    fn waited_on(&self) -> BTreeSet<SnapshotId> {
+        let live = self.requests.values().filter(|opened| {
+            let ended = opened.ended_by_budget;
+            opened.handle.is_some() && !ended
+        });
+        let waiting = live.filter(|opened| opened.told.len() < opened.demanded.len());
+        waiting
+            .map(|opened| self.snapshots[opened.snapshot].id())
+            .collect()
+    }
+
+    /// Runs the core until it is idle, at event `at`.
+    fn run(&mut self, at: usize) {
+        self.note_turn();
+        self.core.run();
+        self.turned_at = Some(at);
+    }
+
+    /// Notes, as the core is about to take a turn, whether requests on two
+    /// snapshots wait.
+    fn note_turn(&mut self) {
+        self.two_snapshots_at_once |= self.waited_on().len() > 1;
     }
 
     /// Trims the store and drains the core (contract 5.5); counts a trim
@@ -586,7 +638,10 @@ impl<'m> Session<'m> {
     fn released_once(&mut self, at: usize, event: &HostEvent) -> Result<(), Mismatch> {
         let ran = matches!(
             event,
-            HostEvent::Evaluate { .. } | HostEvent::Replace { .. } | HostEvent::Trim
+            HostEvent::Evaluate { .. }
+                | HostEvent::Together { .. }
+                | HostEvent::Replace { .. }
+                | HostEvent::Trim
         );
         let at_rest = ran && self.turned_at == Some(at);
         if at_rest {
@@ -659,10 +714,9 @@ impl<'m> Session<'m> {
         self.core
             .replace_demand(handle, Demand::of(demanded.keys().cloned()));
         let gained = opened.replace_demand(demanded);
-        self.core.run();
-        self.turned_at = Some(at);
+        self.run(at);
         self.take_events(at)?;
-        self.complete(at, None)?;
+        self.complete(at, &[])?;
         let told = &self.requests[&request].told;
         if gained.iter().any(|path| told.contains(path)) {
             self.reach.reached(Shape::ReplacedDemandGainedPath);
@@ -702,9 +756,10 @@ impl<'m> Session<'m> {
     /// After the last event: runs what is left, checks it and what each
     /// told answer read, and ends every live request.
     fn finish(&mut self, at: usize) -> Result<(), Mismatch> {
+        self.note_turn();
         self.core.run();
         self.take_events(at)?;
-        self.complete(at, None)?;
+        self.complete(at, &[])?;
         self.reads_check()?;
         let live: Vec<_> = self.requests.keys().copied().collect();
         for request in live {
@@ -744,25 +799,10 @@ impl<'m> Session<'m> {
 
     /// A fresh core asked for every answered path a store can carry
     /// (`carried`, the one split both checks are given) gives the same
-    /// answers. Check 2 builds it on the session core's selection of the
-    /// results not claimed deterministic (PRD 5.5 check 2) and asks in the
-    /// session's order, so its answers are those of an evaluation handed the
-    /// results the session's run gave. The order check asks latest first, on
-    /// a core handed only the session's results of the kinds that start from
-    /// what was there last time, warm nodes' and warm-started solves',
-    /// claimed deterministic or not: such a result depends on what was there
-    /// before it, so a core asked in another order would make others by
-    /// design (contract 5.7), even where the session's run was given nothing
-    /// and ran cold, the first at its path, which a core asked latest first
-    /// would start from a later answer. It is handed no other result, and no
-    /// shape, which would hold a box in a kernel world its own never issued.
-    /// Both leave out, and count, each answer worked out from an answer no
-    /// store holds, whatever it claims: a warm-started solve's first answer,
-    /// made with nothing there last time, claims determinism, yet a core
-    /// asked latest first, holding no record of it, starts it from a later
-    /// answer. Check 2 also counts each answer it leaves out at which check
-    /// 1 compared nothing (`Reach::compared_by_no_check`), which the gate
-    /// holds at zero.
+    /// answers (`fresh_checks`). `make_core` builds the core of `check`, in
+    /// `world`. The answers it leaves out are counted; check 2 also counts
+    /// each of those at which check 1 compared nothing
+    /// (`Reach::compared_by_no_check`), which the gate holds at zero.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
@@ -770,42 +810,18 @@ impl<'m> Session<'m> {
         make_core: &MakeCore,
         world: &toy::World,
     ) -> Result<(), Mismatch> {
-        let (mut seeded_shapes, mut seeded_solves, mut seeded_warm) = (0_u64, 0_u64, 0_u64);
-        let core = match check {
-            FreshCheck::Selection => {
-                let selected = self.core.selected_store(|result| {
-                    let kept = !result.deterministic();
-                    seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
-                    seeded_solves += u64::from(kept && result.kind() == toy::Solve::ID);
-                    seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
-                    kept
-                });
-                make_core(selected, world, &toy::Faults::default())
-            }
-            FreshCheck::Order => {
-                let warm_results = self.core.selected_store(|result| {
-                    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
-                });
-                make_core(warm_results, world, &toy::Faults::default())
-            }
-        };
-        let mut fresh = OnePerRequest::new(core, self.models.iter().map(to_core));
-        let ask = |at: &At| fresh.ask(at).map(Seen::of_answer);
-        let found = match check {
-            FreshCheck::Selection => fresh_check(&carried.compared, Order::AsAnswered, ask),
-            FreshCheck::Order => order_check(&carried.compared, ask),
-        };
-        let compared = found.map_err(|mismatches| {
-            let first = mismatches.into_iter().next();
-            self.fresh_mismatch(check, first.expect("a failed check found a mismatch"))
-        })?;
-        fresh.finish();
+        let handed = check.handed(&self.core, self.two_snapshots_at_once);
+        let core = make_core(handed.store, world, &toy::Faults::default());
+        let snapshots = self.models.iter().map(to_core);
+        let compared = check.ask(core, snapshots, carried, |path| self.model_path(path))?;
         let compared = u64::try_from(compared).expect("a count fits u64");
         let left_out = u64::try_from(carried.left_out.len()).expect("a count fits u64");
         self.reach.reached_times(check.left_out(), left_out);
         match check {
             FreshCheck::Order => self.reach.reached_times(Shape::OrderComparison, compared),
             FreshCheck::Selection => {
+                self.reach
+                    .reached_times(Shape::HandedColdWarmResult, handed.cold_warm);
                 let compared_by_check_1 = &self.compared_by_check_1;
                 let uncompared = carried
                     .left_out
@@ -814,16 +830,16 @@ impl<'m> Session<'m> {
                     .count();
                 let uncompared = u64::try_from(uncompared).expect("a count fits u64");
                 self.reach.compared_by_no_check_times(uncompared);
-                if seeded_shapes > 0 {
+                if handed.shapes > 0 {
                     let downstream = self.downstream_of_nondeterministic_shapes(&carried.compared);
                     self.reach
                         .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
                 }
-                if seeded_solves > 0 {
+                if handed.solves > 0 {
                     self.reach
                         .reached_times(Shape::SeededNondeterministicSolve, compared);
                 }
-                if seeded_warm > 0 {
+                if handed.warm > 0 {
                     self.reach.reached_times(Shape::SeededWarm, compared);
                 }
             }
@@ -890,57 +906,6 @@ impl<'m> Session<'m> {
         u64::try_from(downstream.count()).expect("a count fits u64")
     }
 
-    /// `mismatch`, found by `check`, at the model path the session
-    /// demanded.
-    fn fresh_mismatch(
-        &self,
-        check: FreshCheck,
-        mismatch: FreshMismatch<At, Seen, Option<RequestError>>,
-    ) -> Mismatch {
-        match mismatch {
-            FreshMismatch::Differs {
-                at: At { snapshot, path },
-                session,
-                fresh,
-            } => {
-                let (path, session, fresh) =
-                    (self.model_path(&path), Box::new(session), Box::new(fresh));
-                match check {
-                    FreshCheck::Selection => Mismatch::Fresh {
-                        snapshot,
-                        path,
-                        session,
-                        fresh,
-                    },
-                    FreshCheck::Order => Mismatch::Order {
-                        snapshot,
-                        path,
-                        session,
-                        fresh,
-                    },
-                }
-            }
-            FreshMismatch::Unanswered {
-                at: At { snapshot, path },
-                why: ended,
-            } => {
-                let path = self.model_path(&path);
-                match check {
-                    FreshCheck::Selection => Mismatch::FreshUnanswered {
-                        snapshot,
-                        path,
-                        ended,
-                    },
-                    FreshCheck::Order => Mismatch::OrderUnanswered {
-                        snapshot,
-                        path,
-                        ended,
-                    },
-                }
-            }
-        }
-    }
-
     /// The model path a request demanded as `path`.
     fn model_path(&self, path: &Path) -> ModelPath {
         self.demanded
@@ -964,17 +929,19 @@ impl<'m> Session<'m> {
             .unwrap_or_else(|| panic!("event {at} names snapshot {index}, which is not made yet"))
     }
 
-    fn open(
-        &mut self,
-        at: usize,
-        on: usize,
-        paths: &[ModelPath],
-        left_live: bool,
-        budget: Option<u64>,
-    ) -> RequestId {
-        let paths = &self.demanding_unstored_solves(on, paths);
+    /// Opens the request `opening` says, at event `at`; it demands each
+    /// solve `demanding_unstored_solves` adds at the lowest priority.
+    fn open(&mut self, at: usize, opening: &Opening, left_live: bool) -> RequestId {
+        let Opening { on, budget, .. } = *opening;
+        let paths = &self.demanding_unstored_solves(on, &opening.demanded());
         let demanded = self.demand_of(paths);
+        let ranked = opening.paths.iter();
+        let demand = ranked.fold(
+            Demand::of(demanded.keys().cloned()),
+            |demand, (path, priority)| demand.with(Priority::new(*priority), [path.to_core()]),
+        );
         let snapshot = self.snapshot(at, on).clone();
+        let shared = self.share(snapshot.id());
         let solve_runs = self.solve_runs();
         let first_on_snapshot = !self.opened_on.contains_key(&snapshot.id());
         let solve_runs_at_first_open = *self.opened_on.entry(snapshot.id()).or_insert(solve_runs);
@@ -988,11 +955,8 @@ impl<'m> Session<'m> {
             }
             self.dropped_census(inheriting, on, paths);
         }
-        let handle = self.core.evaluate(
-            &snapshot,
-            Demand::of(demanded.keys().cloned()),
-            budget.map_or_else(Budget::unlimited, Budget::paths),
-        );
+        let budgeted = budget.map_or_else(Budget::unlimited, Budget::paths);
+        let handle = self.core.evaluate(&snapshot, demand, budgeted);
         let id = handle.id();
         let opened = Opened {
             handle: Some(handle),
@@ -1001,6 +965,7 @@ impl<'m> Session<'m> {
             left_live,
             budget,
             first_on_snapshot,
+            shared,
             solve_runs_at_first_open,
             ended_by_budget: false,
             told_solve: false,
@@ -1013,6 +978,19 @@ impl<'m> Session<'m> {
         };
         self.requests.insert(id, opened);
         id
+    }
+
+    /// Notes that a request opened on the core snapshot `on` is live beside
+    /// each live one there; whether there is one.
+    fn share(&mut self, on: SnapshotId) -> bool {
+        let mut shared = false;
+        for opened in self.requests.values_mut() {
+            if opened.handle.is_some() && self.snapshots[opened.snapshot].id() == on {
+                opened.shared = true;
+                shared = true;
+            }
+        }
+        shared
     }
 
     /// What the first request on snapshot `on`, demanding `paths`,
@@ -1370,10 +1348,12 @@ impl<'m> Session<'m> {
         }
     }
 
-    /// Checks what the budget of `request`, an Evaluate run until the core
-    /// is idle, did: the core ends a request only when its demand needs
+    /// Checks what the budget of `request`, an Evaluate's or one of a
+    /// Together's, run until the core is idle, did: the core ends a request
+    /// only when its demand needs
     /// more paths resolved than its budget allows, and, for the first
-    /// request on its snapshot, whose resolutions no other request shares,
+    /// request on its snapshot, no other live there while it is, whose
+    /// resolutions no other request shares,
     /// always then, unless it inherited: what the snapshot it was edited
     /// from keeps is confirmed, not resolved again (contract 4.4), so it
     /// shares resolutions as a later request does. What the demand needs
@@ -1401,25 +1381,23 @@ impl<'m> Session<'m> {
                 invalid,
             })?;
         }
-        let count = |count: usize| u64::try_from(count).expect("a count fits u64");
         let in_trials = fresh.resolved_for_trials();
         let demanded: Vec<ModelPath> = opened.demanded.values().cloned().collect();
-        let charged = charged(&fresh, &demanded);
-        let needed = count(charged.most + in_trials);
-        let least = count(charged.least.saturating_sub(in_trials));
-        let shares_nothing = opened.first_on_snapshot && opened.inheriting.is_none();
-        let allowed = match (shares_nothing, ended) {
-            (_, true) => budget < needed,
-            (true, false) => budget >= least,
-            (false, false) => true,
+        let Charged { least, most } = charged(&fresh, &demanded);
+        let charged = Charged {
+            least: least.saturating_sub(in_trials),
+            most: most + in_trials,
         };
-        if !allowed {
+        let shares_nothing =
+            opened.first_on_snapshot && opened.inheriting.is_none() && !opened.shared;
+        if !charged.allows(budget, ended, shares_nothing) {
+            let count = |count: usize| u64::try_from(count).expect("a count fits u64");
             return Err(Mismatch::Budget {
                 event: at,
                 snapshot,
                 budget,
-                needed,
-                least,
+                needed: count(charged.most),
+                least: count(charged.least),
                 ended,
             });
         }
@@ -1863,12 +1841,12 @@ impl<'m> Session<'m> {
         self.references[snapshot].get_or_insert_with(|| Reference::new(model.clone()))
     }
 
-    /// Every live request, and `this` request unless the core ended it by
+    /// Every live request, and each of `these` unless the core ended it by
     /// its budget, holds an answer at each path it demanded: the core is
     /// idle, so none is still coming.
-    fn complete(&self, at: usize, this: Option<RequestId>) -> Result<(), Mismatch> {
+    fn complete(&self, at: usize, these: &[RequestId]) -> Result<(), Mismatch> {
         let owed = self.requests.iter().filter(|(id, opened)| {
-            !opened.ended_by_budget && (opened.handle.is_some() || Some(**id) == this)
+            !opened.ended_by_budget && (opened.handle.is_some() || these.contains(id))
         });
         for (_, opened) in owed {
             let missing = opened

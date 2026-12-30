@@ -96,11 +96,12 @@ and debug re-derivation read (since #12077)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/resource.rs'
-blob = '78eb8f1bdb89aae5f43acf277001e27d923a22fe'
+blob = '6366aa7f5fbb2414b15ff1998cad1d1db8bea3bb'
 what = '''
 `Resources::add`, which waits for the make and keeps the outside engine it
 states (none where it panicked), and `Resources::engines`, the engines each
-core's lookups and records are judged against (since #12077)'''
+core's lookups and records are judged against (since #12077); since #10575 the wake a host may owe the next `wait`, which no
+lookup reads'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
@@ -340,12 +341,13 @@ through `Kept`'s and `Inherited`'s methods)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '7349f3023d2b8dffd242e4ab2b1d38f33f041809'
+blob = '47d67987ad785db8280722c4949f8ba782e9a764'
 what = '''
 what is kept: a request's demand, as `evaluate` sets it and
 `Requests::replace_demand` replaces it; since #11524 its mutators also put the
 `Mark::Wanted` root on and off in the wait relation, which decides which work
-is withdrawn and never what is kept'''
+is withdrawn and never what is kept; since #10575 with each demanded path's priority, which orders
+work and decides neither'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/snapshot.rs'
@@ -355,7 +357,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d811f810ae46db12d9fe316d0592460500160d4'
+blob = '3f7fa7543aed35d332c7b7c029fb2f567e67e6e4'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -416,7 +418,10 @@ where a request is filed or a run in flight made one, a run standing there that
 is owed a poll with no section running, before it follows that request (`join`,
 shared with `join_or_miss`), which changes which work runs, never what is filed
 or found; `unwanted` asks `is_turn`; and the `Cause` of a drop, which only feeds
-a counter'''
+a counter; and since #10575 ready work is taken by rank (`queue`,
+`next_ready`, `rank_turns`), a request can end for its time budget
+(`end_out_of_time`) and a `wait` can take a wake: which work runs and when,
+never what is kept, filed or found'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor/openers.rs'
@@ -434,13 +439,14 @@ resource of a section's type states the engine the other core's did (since
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'fbc1110a2588bd779b7a6808fcb171269fd73640'
+blob = '1f35c8c415b4924ef4b3e2109efc3deaf6967634'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a
 thing inside a resource is handed only where a resource reaches it, since
 #10571; the core enforces it where a section reads a held thing through its
 `Held`, in `reach.rs`, which this record does not cover, since #11548),
-`Core::replace_demand`; `Core::add_resource` and `add_resource_in` (since
+`Core::replace_demand`; since #10575 `evaluate` takes a priority a path and a time
+budget, which no session here gives; `Core::add_resource` and `add_resource_in` (since
 #12077: the make returns the resource with the outside engine it states, and
 the call returns once the make has)'''

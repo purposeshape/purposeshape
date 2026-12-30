@@ -39,7 +39,8 @@ use crate::snapshot_function::gate::{
     a_cell_past_a_children_setting_as_a_chain, a_cell_past_a_depth_setting_as_a_chain,
     a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain,
     a_measure_over_a_shape_as_a_chain, a_measure_over_a_shape_asked_after_its_shape,
-    a_measure_over_a_shape_drained, a_member_reading_through_its_scope_s_binding_as_a_chain,
+    a_measure_over_a_shape_drained, a_measure_over_a_shape_scheduled,
+    a_member_reading_through_its_scope_s_binding_as_a_chain,
     a_picker_beside_a_held_shape_after_a_held_edit, a_picker_leaving_a_costly_arm_as_a_chain,
     a_picker_leaving_an_arm_over_a_shape_as_a_chain,
     a_picker_leaving_an_arm_three_reads_over_a_shape_as_a_chain,
@@ -62,7 +63,7 @@ use crate::snapshot_function::gate_runs::{
     two_shapes_of_one_side_with_budgets,
 };
 use crate::snapshot_function::merging;
-use crate::snapshot_function::moves::Ends;
+use crate::snapshot_function::moves::{Allowed, Ends};
 
 const X: &str = "[x]";
 const Y: &str = "[y]";
@@ -133,7 +134,13 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_x_and_y() {
 /// The budgets the budgets walk offers a request, in the order its alphabet
 /// offers them, which is the order of the parts `GateWalk::opening` gives
 /// for one demand: one test below for each part that opens [x].
-const BUDGETS: [Option<u64>; 5] = [None, Some(0), Some(1), Some(2), Some(3)];
+const BUDGETS: [Allowed; 5] = [
+    Allowed::Unbounded,
+    Allowed::Paths(0),
+    Allowed::Paths(1),
+    Allowed::Paths(2),
+    Allowed::Paths(3),
+];
 
 /// Walks the part of the budgets walk one move longer whose first move
 /// opens [x] with `budget`. The five parts walked in one test were over the
@@ -145,7 +152,7 @@ const BUDGETS: [Option<u64>; 5] = [None, Some(0), Some(1), Some(2), Some(3)];
 /// Unless the walk's alphabet offers exactly `BUDGETS`, in that order, and
 /// `opening` gives one part for each: so a budget added to the alphabet
 /// fails each of these tests rather than going unwalked.
-fn two_cells_apart_walked_with_budgets_opening_x_with(budget: Option<u64>) {
+fn two_cells_apart_walked_with_budgets_opening_x_with(budget: Allowed) {
     let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
@@ -167,31 +174,31 @@ fn two_cells_apart_walked_with_budgets_opening_x_with(budget: Option<u64>) {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x_with_no_budget() {
-    two_cells_apart_walked_with_budgets_opening_x_with(None);
+    two_cells_apart_walked_with_budgets_opening_x_with(Allowed::Unbounded);
 }
 
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x_with_a_budget_of_0() {
-    two_cells_apart_walked_with_budgets_opening_x_with(Some(0));
+    two_cells_apart_walked_with_budgets_opening_x_with(Allowed::Paths(0));
 }
 
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x_with_a_budget_of_1() {
-    two_cells_apart_walked_with_budgets_opening_x_with(Some(1));
+    two_cells_apart_walked_with_budgets_opening_x_with(Allowed::Paths(1));
 }
 
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x_with_a_budget_of_2() {
-    two_cells_apart_walked_with_budgets_opening_x_with(Some(2));
+    two_cells_apart_walked_with_budgets_opening_x_with(Allowed::Paths(2));
 }
 
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x_with_a_budget_of_3() {
-    two_cells_apart_walked_with_budgets_opening_x_with(Some(3));
+    two_cells_apart_walked_with_budgets_opening_x_with(Allowed::Paths(3));
 }
 
 #[test]
@@ -361,6 +368,20 @@ fn a_measure_over_a_shape_walked_drained() {
     a_measure_over_a_shape_drained().one_longer().walked();
 }
 
+/// Its runs are judged as far as the gate walk's. At five moves after the
+/// setup a time budget can end the request whose run made the box before
+/// the lookup of a request on an edit reaches that run, and the box is made
+/// again: the second known limit of contract 10, pinned and counted in
+/// `snapshot_function::started_again`.
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_measure_over_a_shape_walked_scheduled() {
+    a_measure_over_a_shape_scheduled()
+        .one_longer()
+        .runs_judged_one_move_shorter()
+        .walked();
+}
+
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_member_reading_through_its_scope_s_binding_walked_as_a_chain() {
@@ -399,7 +420,6 @@ fn a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
 fn a_call_declaring_its_child_walked_as_a_chain() {
     a_call_declaring_its_child_as_a_chain()
         .one_longer()
-        .runs_judged_one_move_shorter()
         .walked();
 }
 

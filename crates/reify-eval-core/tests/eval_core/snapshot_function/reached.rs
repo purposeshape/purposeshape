@@ -7,12 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use reify_eval_core::{Failure, Path};
+use reify_eval_core::{Failure, Path, RequestError};
 
 use super::driver::{Driver, Index, Opened, Played, Told};
 use super::family::{Rule, SnapshotNo};
 use super::meaning::Meaning;
-use super::moves::{Move, On, RequestNo, Step};
+use super::moves::{Allowed, Move, On, RequestNo, Step};
 use crate::probe::Log;
 use crate::sequences::design::ModelPath;
 use crate::sequences::seen::Seen;
@@ -71,6 +71,16 @@ pub enum Count {
     /// from one that has no index then, so that it inherits nothing.
     EditedFromNoIndex,
     BudgetEndBesideLiveRequest,
+    /// A request opened at a priority above that of another live one.
+    OpenedAboveAnother,
+    /// A request its time budget ended while another was live.
+    TimeEndBesideLiveRequest,
+    /// Turns that left a request with a time budget live, more ticks than
+    /// its limit having passed in all, those while it was owed nothing
+    /// among them, but not of those while it was owed an answer.
+    LiveThoughTheClockPassedItsLimit,
+    /// A `Wait` that returned for a wake with a section still running.
+    WokenWithASectionRunning,
     /// A request its budget ended in its own `Open`.
     BudgetEndInsideEvaluate,
     /// A request opened demanding a path another live request on its
@@ -181,7 +191,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 55] = [
+    pub const ALL: [Count; 59] = [
         Count::Sessions,
         Count::StatesMerged,
         Count::Moves,
@@ -202,6 +212,10 @@ impl Count {
         Count::EditedFromNoIndex,
         Count::BudgetEndBesideLiveRequest,
         Count::BudgetEndInsideEvaluate,
+        Count::OpenedAboveAnother,
+        Count::TimeEndBesideLiveRequest,
+        Count::LiveThoughTheClockPassedItsLimit,
+        Count::WokenWithASectionRunning,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::RunInFlightJoined,
@@ -269,6 +283,15 @@ impl fmt::Display for Count {
             Count::EditedFromNoIndex => "a first request on an edit of a snapshot with no index",
             Count::BudgetEndBesideLiveRequest => "a budget end beside a live request",
             Count::BudgetEndInsideEvaluate => "a budget end inside evaluate",
+            Count::OpenedAboveAnother => {
+                "a request opened at a priority above another live request's"
+            }
+            Count::TimeEndBesideLiveRequest => "a time budget's end beside a live request",
+            Count::LiveThoughTheClockPassedItsLimit => {
+                "a request with a time budget left live, the clock past its limit while it was \
+                 owed nothing"
+            }
+            Count::WokenWithASectionRunning => "a wait a wake returned, a section still running",
             Count::OnePathSecondBeforeFirstAnswered => {
                 "one path, two requests, the second opened before the first was answered"
             }
@@ -567,6 +590,9 @@ pub struct Census {
     ends_waiting: Vec<BTreeSet<RequestNo>>,
     /// Each request told "cycle", and where, by its snapshot.
     cycles_told: BTreeMap<SnapshotNo, Vec<(RequestNo, ModelPath)>>,
+    /// The ticks that passed while each request with a time budget was
+    /// live and owed nothing.
+    idle_ticks: BTreeMap<RequestNo, u32>,
     join_evidence: JoinEvidence,
 }
 
@@ -659,7 +685,13 @@ impl Census {
         counting.joined_a_run_in_flight();
         if let (Step::Move(Move::Open { on, .. }), Some(opened)) = (played.step, played.opened) {
             counting.opened(on, opened);
+            counting.opened_above(opened.request);
         }
+        counting.clock_passed();
+        let woken = played.woken.is_some_and(|running| running > 0);
+        counting
+            .reached
+            .add_if(Count::WokenWithASectionRunning, woken);
         for (at, told) in played.told.iter().enumerate() {
             match told {
                 Told::Answered {
@@ -673,7 +705,7 @@ impl Census {
                     let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
                     counting.reached.add_if(Count::ReadsCompared, compared);
                 }
-                Told::Ended { request, .. } => counting.ended_by_core(at, *request),
+                Told::Ended { request, error } => counting.ended_by_core(at, *request, error),
                 Told::Shown { .. } => counting.reached.add_if(Count::IntermediateTold, true),
             }
         }
@@ -746,6 +778,37 @@ impl Counting<'_, '_> {
                 self.census.inherited.remove(&opened.on);
             }
             None => self.opened_beside(opened),
+        }
+    }
+
+    /// Counts `request`, just opened, at a priority above another live
+    /// one's.
+    fn opened_above(&mut self, request: RequestNo) {
+        let priority = self.driver.request(request).priority;
+        let mut others = self.played.live.iter();
+        let above = others.any(|live| live.request != request && live.priority < priority);
+        self.reached.add_if(Count::OpenedAboveAnother, above);
+    }
+
+    /// Follows the ticks that pass while a request with a time budget is
+    /// owed nothing, and counts each such request a turn leaves live past
+    /// its limit by them.
+    fn clock_passed(&mut self) {
+        let (played, family) = (self.played, self.driver.family());
+        for live in &played.live {
+            let Allowed::Ticks(limit) = live.budget else {
+                continue;
+            };
+            let idle = self.census.idle_ticks.entry(live.request).or_default();
+            if played.step == Step::Move(Move::Tick) && !live.is_owed(family) {
+                *idle += 1;
+            }
+            let left_live = !played.ended_before(played.told.len(), live.request);
+            let passed = live.waited <= limit && live.waited + *idle > limit;
+            self.reached.add_if(
+                Count::LiveThoughTheClockPassedItsLimit,
+                played.step.turns() && left_live && passed,
+            );
         }
     }
 
@@ -972,9 +1035,9 @@ impl Counting<'_, '_> {
         told.push((request, path.clone()));
     }
 
-    /// Counts the core's end of `request`, the `at`th thing the step
-    /// showed.
-    fn ended_by_core(&mut self, at: usize, request: RequestNo) {
+    /// Counts the core's end of `request` with `error`, the `at`th thing
+    /// the step showed.
+    fn ended_by_core(&mut self, at: usize, request: RequestNo, error: &RequestError) {
         let played = self.played;
         let others = played.live.iter().filter(|live| live.request != request);
         let beside = others
@@ -983,10 +1046,11 @@ impl Counting<'_, '_> {
         let opened_here = played
             .opened
             .is_some_and(|opened| opened.request == request);
-        self.reached
-            .add_if(Count::BudgetEndBesideLiveRequest, beside);
-        self.reached
-            .add_if(Count::BudgetEndInsideEvaluate, opened_here);
+        let by_time = matches!(error, RequestError::TimeBudgetExhausted { .. });
+        let reached = &mut *self.reached;
+        reached.add_if(Count::BudgetEndBesideLiveRequest, beside && !by_time);
+        reached.add_if(Count::TimeEndBesideLiveRequest, beside && by_time);
+        reached.add_if(Count::BudgetEndInsideEvaluate, opened_here);
         if !self.driver.answered_in_full(request) {
             self.census.ended_unanswered.insert(request);
         }

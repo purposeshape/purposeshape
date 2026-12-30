@@ -7,29 +7,38 @@
 //! released or forgotten, each wait `awaits` and `waiters` give, and each
 //! node a walk visits and each wait it follows.
 //!
-//! It also owns the roots of demand, as marks (`Mark`), and keeps up to
-//! date which nodes a demanded path waits on (`demanded`): the reach from
-//! the roots along the waits, asked with a lookup (`is_demanded`,
-//! `awaits_work_on`). Each change that can end a node's demand hands back
-//! the nodes it loosened (`Loosened`).
+//! It also owns the roots of demand, each with its priority: the nodes
+//! live requests want (`want`), and those ring-breaking started again
+//! (`set_restarted`). It keeps up to date which nodes a demanded path
+//! waits on (`demanded`), the reach from the roots along the waits, asked
+//! with a lookup (`is_demanded`, `awaits_work_on`); and at what rank each
+//! is waited on (`ranks`), the highest priority of a root that reaches it
+//! (`rank`), where the entries walks work on are roots too (`set_turns`).
+//! Each change that can end a node's demand hands back the nodes it
+//! loosened (`Loosened`).
 
 mod demanded;
+mod ranks;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counters::Bookkeeping;
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
+use crate::priority::Priority;
 use crate::snapshot::SnapshotId;
 
-use demanded::{Awaits, Demanded};
-pub(crate) use demanded::{Loosened, Mark};
+pub(crate) use demanded::Loosened;
+use demanded::{Awaits, Demanded, Mark};
+use ranks::Ranks;
 
 pub(crate) struct Waits {
     awaits: Awaits,
     awaited_by: BTreeMap<NodeKey, BTreeSet<NodeKey>>,
     /// Which nodes a demanded path waits on, kept with the waits.
     demanded: Demanded,
+    /// At what rank a demanded path waits on each, kept with them too.
+    ranks: Ranks,
     bookkeeping: Bookkeeping,
 }
 
@@ -41,6 +50,7 @@ impl Waits {
             awaits: BTreeMap::new(),
             awaited_by: BTreeMap::new(),
             demanded: Demanded::new(bookkeeping.clone()),
+            ranks: Ranks::new(bookkeeping.clone()),
             bookkeeping,
         }
     }
@@ -52,6 +62,7 @@ impl Waits {
         self.bookkeeping.count(1);
         self.awaits.entry(waiter).or_default().insert(awaited);
         self.awaited_by.entry(awaited).or_default().insert(waiter);
+        self.ranks.added(&self.awaits, waiter, awaited);
         self.demanded.added(&self.awaits, waiter, awaited)
     }
 
@@ -72,8 +83,15 @@ impl Waits {
             }
         }
         let ended = waiters.into_iter().map(|waiter| (waiter, awaited));
-        let loosened = self.demanded.ended(&self.awaits, ended);
-        (freed, loosened)
+        (freed, self.ended(ended.collect()))
+    }
+
+    /// Notes that each wait in `ended`, by its waiter and the node it
+    /// awaited, has been taken out of the waits, as one cut; what that
+    /// loosened.
+    fn ended(&mut self, ended: Vec<(NodeKey, NodeKey)>) -> Loosened {
+        self.ranks.ended(&self.awaits, &ended);
+        self.demanded.ended(&self.awaits, ended)
     }
 
     /// The nodes `waiter` awaits.
@@ -157,38 +175,79 @@ impl Waits {
                 ended.push((waiter, key));
             }
         }
-        self.demanded.ended(&self.awaits, ended)
+        self.ended(ended)
     }
 
-    /// Puts `mark` on each of `keys`, which are roots of demand while it is
-    /// on them.
-    pub fn mark(&mut self, mark: Mark, keys: impl IntoIterator<Item = NodeKey>) {
-        self.demanded.mark(&self.awaits, mark, keys);
+    /// Notes how the live requests want each node of `wanted` now: at the
+    /// priority given, the highest any of them wants it at, or not at all
+    /// where none is given. A wanted node is a root of demand, and of rank
+    /// at its priority. The nodes no longer wanted are cut as one; what
+    /// that loosened is handed back.
+    pub fn want(&mut self, wanted: BTreeMap<NodeKey, Option<Priority>>) -> Loosened {
+        let ranked = wanted
+            .iter()
+            .map(|(key, priority)| (*key, priority.unwrap_or_default()));
+        self.ranks.set(&self.awaits, Mark::Wanted, ranked);
+        let (wanted, unwanted): (Vec<_>, Vec<_>) = wanted
+            .into_iter()
+            .partition(|(_, priority)| priority.is_some());
+        let marked = self.demanded.marked(Mark::Wanted);
+        let newly: Vec<_> = nodes(wanted).filter(|key| !marked.contains(key)).collect();
+        self.demanded.mark(&self.awaits, Mark::Wanted, newly);
+        self.demanded
+            .unmark(&self.awaits, Mark::Wanted, nodes(unwanted))
     }
 
-    /// Takes `mark` off each of `keys`, as one cut, handing back what that
-    /// loosened.
-    pub fn unmark(&mut self, mark: Mark, keys: impl IntoIterator<Item = NodeKey>) -> Loosened {
-        self.demanded.unmark(&self.awaits, mark, keys)
+    /// Makes `keys` the nodes ring-breaking started again, in place of
+    /// those it was, each a root at the rank it has now; what that loosened.
+    pub fn set_restarted(&mut self, keys: impl IntoIterator<Item = NodeKey>) -> Loosened {
+        let keys: BTreeSet<NodeKey> = keys.into_iter().collect();
+        let ranked = keys.iter().map(|key| (*key, self.rank(*key))).collect();
+        self.ranks.replace(&self.awaits, Mark::Restarted, ranked);
+        self.demanded.set_marks(&self.awaits, Mark::Restarted, keys)
     }
 
-    /// Makes `keys` the nodes `mark` is on, in place of those it was on,
-    /// handing back what that loosened.
-    pub fn set_marks(&mut self, mark: Mark, keys: impl IntoIterator<Item = NodeKey>) -> Loosened {
-        self.demanded.set_marks(&self.awaits, mark, keys)
+    /// Notes that each of `keys` counts no longer as started again by
+    /// ring-breaking, as one cut; what that loosened.
+    pub fn unmark_restarted(&mut self, keys: impl IntoIterator<Item = NodeKey>) -> Loosened {
+        let keys: BTreeSet<NodeKey> = keys.into_iter().collect();
+        let ranked = keys.iter().map(|key| (*key, Priority::default()));
+        self.ranks.set(&self.awaits, Mark::Restarted, ranked);
+        self.demanded.unmark(&self.awaits, Mark::Restarted, keys)
     }
 
-    /// The nodes `mark` is on, each a bookkeeping step.
-    pub fn marked(&self, mark: Mark) -> impl Iterator<Item = NodeKey> + '_ {
+    /// The nodes ring-breaking started again, each a bookkeeping step.
+    pub fn restarted(&self) -> impl Iterator<Item = NodeKey> + '_ {
         let bookkeeping = &self.bookkeeping;
-        let marked = self.demanded.marked(mark).iter().copied();
-        marked.inspect(move |_| bookkeeping.count(1))
+        let restarted = self.demanded.marked(Mark::Restarted).iter().copied();
+        restarted.inspect(move |_| bookkeeping.count(1))
     }
 
-    /// The nodes `mark` is on, uncounted: for a check made only with debug
-    /// assertions on, which moves no counter.
-    pub fn marked_uncounted(&self, mark: Mark) -> &BTreeSet<NodeKey> {
-        self.demanded.marked(mark)
+    /// The nodes live requests want, each with the highest priority it is
+    /// wanted at, uncounted: for a check made only with debug assertions
+    /// on, which moves no counter.
+    pub fn wanted_uncounted(&self) -> impl Iterator<Item = (NodeKey, Priority)> + '_ {
+        let wanted = self.demanded.marked(Mark::Wanted).iter();
+        wanted.map(|key| (*key, self.ranks.root_priority(Mark::Wanted, *key)))
+    }
+
+    /// Makes `turns` the entries the walks work on, each a root of rank at
+    /// the priority given. None is a root of demand by it.
+    pub fn set_turns(&mut self, turns: BTreeMap<NodeKey, Priority>) {
+        self.ranks.replace(&self.awaits, Mark::Turn, turns);
+    }
+
+    /// The rank of `key`: the highest priority of a root that reaches it
+    /// along the waits, or the lowest where none does. A lookup for each
+    /// priority above the lowest that a root is at.
+    pub fn rank(&self, key: NodeKey) -> Priority {
+        self.ranks.rank(key)
+    }
+
+    /// The nodes whose rank has changed since this was last asked, and
+    /// maybe others.
+    pub fn take_moved(&mut self) -> Vec<NodeKey> {
+        self.ranks.take_moved()
     }
 
     /// Whether a demanded path waits on `key`: a mark is on it, or a node
@@ -202,6 +261,13 @@ impl Waits {
     pub fn awaits_work_on(&self, snapshot: SnapshotId) -> bool {
         self.demanded.is_on(snapshot)
     }
+}
+
+/// The nodes of `wanted`, without their priorities.
+fn nodes(
+    wanted: impl IntoIterator<Item = (NodeKey, Option<Priority>)>,
+) -> impl Iterator<Item = NodeKey> {
+    wanted.into_iter().map(|(key, _)| key)
 }
 
 /// `from`, then every node reachable from it through `next`, each once,
@@ -229,25 +295,28 @@ fn walk<'a, I: Iterator<Item = NodeKey>>(
 }
 
 /// The waits, seen from the waiters: who awaits each node follows. With
-/// them, which nodes a demanded path waits on and why (`Demanded`). The
-/// tally only measures.
+/// them, which nodes a demanded path waits on and why (`Demanded`), and at
+/// what rank (`Ranks`). The tally only measures.
 impl Fingerprinted for Waits {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Waits {
             awaits,
             awaited_by: _,
             demanded,
+            ranks,
             bookkeeping: _,
         } = self;
         canon.item(awaits)?;
-        canon.item(demanded)
+        canon.item(demanded)?;
+        canon.item(ranks)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    //! The kept answer against a plain walk from the marked roots, over
-    //! random waits and marks, with rings of every size among the waits.
+    //! The kept answers, which nodes are demanded and at what rank,
+    //! against a plain walk from the roots, over random waits and roots,
+    //! with rings of every size among the waits.
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
@@ -257,10 +326,12 @@ mod tests {
     use crate::index::{NodeKey, StateId};
     use crate::path::{Path, Root};
     use crate::path_table::PathTable;
+    use crate::priority::Priority;
     use crate::snapshot::{Snapshot, SnapshotId};
-    use crate::waits::{Loosened, Mark, Waits};
+    use crate::waits::{Loosened, Waits};
 
-    const MARKS: [Mark; 2] = [Mark::Wanted, Mark::Restarted];
+    /// The priorities the roots are given, the lowest first.
+    const PRIORITIES: [Priority; 3] = [Priority::new(0), Priority::new(3), Priority::new(8)];
 
     /// `count` nodes, taken in turn from two snapshots, and the two.
     fn nodes(count: usize) -> (Vec<NodeKey>, [SnapshotId; 2]) {
@@ -288,8 +359,8 @@ mod tests {
             usize::try_from(self.0 % bound as u64).expect("below a usize")
         }
 
-        fn mark(&mut self) -> Mark {
-            MARKS[self.below(MARKS.len())]
+        fn priority(&mut self) -> Priority {
+            PRIORITIES[self.below(PRIORITIES.len())]
         }
 
         /// Each of `keys` with even odds.
@@ -301,11 +372,15 @@ mod tests {
         }
     }
 
-    /// The waits and the root marks as the test made them.
+    /// The waits and the roots as the test made them, each root with its
+    /// priority: a restarted one's is the rank it had as it was marked.
     #[derive(Default)]
     struct Made {
         awaits: BTreeMap<NodeKey, BTreeSet<NodeKey>>,
-        marked: BTreeMap<Mark, BTreeSet<NodeKey>>,
+        wanted: BTreeMap<NodeKey, Priority>,
+        restarted: BTreeMap<NodeKey, Priority>,
+        /// Roots of rank alone.
+        turns: BTreeMap<NodeKey, Priority>,
     }
 
     impl Made {
@@ -320,20 +395,45 @@ mod tests {
             freed
         }
 
-        fn marked(&mut self, mark: Mark) -> &mut BTreeSet<NodeKey> {
-            self.marked.entry(mark).or_default()
+        /// Wants each node of `wanted` at its priority, or no longer where
+        /// it has none.
+        fn want(&mut self, wanted: &BTreeMap<NodeKey, Option<Priority>>) {
+            for (key, priority) in wanted {
+                match priority {
+                    Some(priority) => self.wanted.insert(*key, *priority),
+                    None => self.wanted.remove(key),
+                };
+            }
+        }
+
+        /// The rank of each of `keys`: the highest priority of a root that
+        /// reaches it, or the lowest where none does.
+        fn ranks(&self, keys: &[NodeKey]) -> BTreeMap<NodeKey, Priority> {
+            let mut ranks: BTreeMap<_, _> =
+                keys.iter().map(|key| (*key, Priority::default())).collect();
+            for priority in PRIORITIES {
+                let roots = [&self.wanted, &self.restarted, &self.turns];
+                let at_least = |(_, at): &(&NodeKey, &Priority)| **at >= priority;
+                let roots = roots.into_iter().flatten().filter(at_least);
+                for key in reach_from(roots.map(|(key, _)| *key), &self.awaits) {
+                    ranks.insert(key, priority);
+                }
+            }
+            ranks
         }
     }
 
-    /// Every node marked as a root of any kind, and every node reached
-    /// from one along the waits as the test made them: walked here, apart
-    /// from the code under test.
-    fn reach_from_roots(made: &Made) -> BTreeSet<NodeKey> {
+    /// `roots`, and every node reached from one along `awaits`, the waits
+    /// as the test made them: walked here, apart from the code under test.
+    fn reach_from(
+        roots: impl Iterator<Item = NodeKey>,
+        awaits: &BTreeMap<NodeKey, BTreeSet<NodeKey>>,
+    ) -> BTreeSet<NodeKey> {
         let mut reached = BTreeSet::new();
-        let mut unvisited: Vec<NodeKey> = made.marked.values().flatten().copied().collect();
+        let mut unvisited: Vec<NodeKey> = roots.collect();
         while let Some(node) = unvisited.pop() {
             if reached.insert(node) {
-                unvisited.extend(made.awaits.get(&node).into_iter().flatten());
+                unvisited.extend(awaits.get(&node).into_iter().flatten());
             }
         }
         reached
@@ -343,16 +443,20 @@ mod tests {
         loosened.into_iter().collect()
     }
 
-    /// After every change to the waits or the root marks, the nodes the
-    /// relation says are demanded are those reached from the roots by
-    /// walking; each node that stopped being demanded at the change is
-    /// among those the change handed back; and the relation says a
-    /// demanded node is on a snapshot exactly where one reached is. The
-    /// changes include several waiters forgotten together, several marks
-    /// taken off together, and the marks of a kind set whole.
+    /// After every change to the waits or the roots, the nodes the relation
+    /// says are demanded are those reached from the roots by walking, and
+    /// the rank it gives each node is the highest priority of a root that
+    /// reaches it; each node that stopped being demanded at the change is
+    /// among those the change handed back, and each whose rank changed is
+    /// among those that moved; and the relation says a demanded node is on
+    /// a snapshot exactly where one reached is. The changes include several
+    /// waiters forgotten together, several roots wanted, wanted at another
+    /// priority and no longer wanted together, and the nodes restarted, and
+    /// those that are roots of rank alone, set whole.
     #[test]
-    fn the_kept_answer_is_the_reach_from_the_roots_whatever_rings_the_waits_hold() {
+    fn the_kept_answers_follow_from_the_roots_whatever_rings_the_waits_hold() {
         let (mut most_demanded, mut most_lost) = (0, 0);
+        let (mut most_raised, mut most_lowered) = (0, 0);
         let mut seen_on = BTreeSet::new();
         for seed in 1..=60_u64 {
             let size = 2 + usize::try_from(seed % 11).expect("small");
@@ -363,12 +467,13 @@ mod tests {
             for step in 0..3000 {
                 let at = format!("seed {seed}, step {step}");
                 let (a, b) = (keys[choices.below(size)], keys[choices.below(size)]);
+                let ranks = made.ranks(&keys);
                 let before: BTreeSet<NodeKey> = keys
                     .iter()
                     .copied()
                     .filter(|key| waits.is_demanded(*key))
                     .collect();
-                let handed = match choices.below(16) {
+                let handed = match choices.below(17) {
                     0..=4 => {
                         made.awaits.entry(a).or_default().insert(b);
                         handed(waits.add(a, b))
@@ -391,39 +496,44 @@ mod tests {
                         }
                         handed(waits.forget_all(together))
                     }
-                    9 | 10 => {
-                        let mark = choices.mark();
-                        made.marked(mark).insert(a);
-                        waits.mark(mark, [a]);
-                        BTreeSet::new()
-                    }
-                    11 => {
-                        let (mark, together) = (choices.mark(), choices.some(&keys));
-                        made.marked(mark).extend(&together);
-                        waits.mark(mark, together);
-                        BTreeSet::new()
-                    }
-                    12 => {
-                        let mark = choices.mark();
-                        made.marked(mark).remove(&a);
-                        handed(waits.unmark(mark, [a]))
+                    9..=12 => {
+                        let wanted = match choices.below(4) {
+                            0 | 1 => BTreeMap::from([(a, Some(choices.priority()))]),
+                            2 => BTreeMap::from([(a, None)]),
+                            _ => {
+                                let together = choices.some(&keys);
+                                let mut some = || {
+                                    let wanted = choices.below(3) > 0;
+                                    wanted.then(|| choices.priority())
+                                };
+                                together.into_iter().map(|key| (key, some())).collect()
+                            }
+                        };
+                        made.want(&wanted);
+                        handed(waits.want(wanted))
                     }
                     13 => {
-                        let (mark, together) = (choices.mark(), choices.some(&keys));
-                        for key in &together {
-                            made.marked(mark).remove(key);
-                        }
-                        handed(waits.unmark(mark, together))
+                        let whole = choices.some(&keys);
+                        made.restarted = whole.iter().map(|key| (*key, ranks[key])).collect();
+                        handed(waits.set_restarted(whole))
                     }
                     14 => {
-                        let (mark, whole) = (choices.mark(), choices.some(&keys));
-                        *made.marked(mark) = whole.iter().copied().collect();
-                        handed(waits.set_marks(mark, whole))
+                        let together = choices.some(&keys);
+                        for key in &together {
+                            made.restarted.remove(key);
+                        }
+                        handed(waits.unmark_restarted(together))
+                    }
+                    15 => {
+                        made.restarted.clear();
+                        handed(waits.set_restarted([]))
                     }
                     _ => {
-                        let mark = choices.mark();
-                        made.marked(mark).clear();
-                        handed(waits.set_marks(mark, []))
+                        let some = choices.some(&keys);
+                        let turns = some.into_iter().map(|key| (key, choices.priority()));
+                        made.turns = turns.collect();
+                        waits.set_turns(made.turns.clone());
+                        BTreeSet::new()
                     }
                 };
                 for key in &keys {
@@ -431,7 +541,8 @@ mod tests {
                     let made_awaits = made.awaits.get(key).cloned().unwrap_or_default();
                     assert_eq!(awaits, made_awaits, "{at}: the waits of {key:?}");
                 }
-                let reached = reach_from_roots(&made);
+                let roots = made.wanted.keys().chain(made.restarted.keys());
+                let reached = reach_from(roots.copied(), &made.awaits);
                 let demanded: BTreeSet<NodeKey> = keys
                     .iter()
                     .copied()
@@ -457,6 +568,25 @@ mod tests {
                 }
                 most_demanded = most_demanded.max(demanded.len());
                 most_lost = most_lost.max(lost.len());
+                let ranks_now = made.ranks(&keys);
+                let kept: BTreeMap<NodeKey, Priority> =
+                    keys.iter().map(|key| (*key, waits.rank(*key))).collect();
+                assert_eq!(
+                    kept, ranks_now,
+                    "{at}: a rank is the highest priority of a root that reaches the node"
+                );
+                let moved: BTreeSet<NodeKey> = waits.take_moved().into_iter().collect();
+                let changed = |by: fn(&Priority, &Priority) -> bool| {
+                    let changed = keys.iter().filter(|key| by(&ranks_now[key], &ranks[key]));
+                    changed.copied().collect::<BTreeSet<NodeKey>>()
+                };
+                let (raised, lowered) = (changed(Priority::gt), changed(Priority::lt));
+                assert!(
+                    raised.is_subset(&moved) && lowered.is_subset(&moved),
+                    "{at}: raised {raised:?}, lowered {lowered:?}, told to have moved {moved:?}"
+                );
+                most_raised = most_raised.max(raised.len());
+                most_lowered = most_lowered.max(lowered.len());
             }
         }
         assert!(
@@ -464,25 +594,31 @@ mod tests {
             "the changes were too tame: at most {most_demanded} demanded, {most_lost} lost at \
              once, a snapshot's answer seen {seen_on:?}"
         );
+        assert!(
+            most_raised >= 5 && most_lowered >= 5,
+            "the changes were too tame: at most {most_raised} ranks raised at once, \
+             {most_lowered} lowered"
+        );
     }
 
     /// A way of ending what `n` waiters stand on, all at once.
     type Cut = fn(&mut Waits, Vec<NodeKey>) -> Loosened;
 
     /// The bookkeeping steps `cut` takes on a shape of size `n`: `n`
-    /// waiters, each wanted, all awaiting one shared node, with a chain of
-    /// `n` nodes below that node. The shared node hangs from the waiter
-    /// `cut` takes first, and each orphan finds the next one first, so
-    /// cutting the waiters one at a time would orphan and hang again the
-    /// shared node and its chain once for each waiter.
-    fn steps_to_cut(n: usize, cut: Cut) -> u64 {
+    /// waiters, each wanted at `priority`, all awaiting one shared node,
+    /// with a chain of `n` nodes below that node. The shared node hangs from
+    /// the waiter `cut` takes first, and each orphan finds the next one
+    /// first, so cutting the waiters one at a time would orphan and hang
+    /// again the shared node and its chain once for each waiter.
+    fn steps_to_cut(n: usize, priority: Priority, cut: Cut) -> u64 {
         let (keys, _) = nodes(2 * n + 1);
         let mut waiters = keys[..n].to_vec();
         waiters.sort();
         let (shared, chain) = (keys[n], &keys[n + 1..]);
         let counters = Counters::default();
         let mut waits = Waits::new(counters.bookkeeping());
-        waits.mark(Mark::Wanted, waiters.iter().copied());
+        let wanted = waiters.iter().map(|waiter| (*waiter, Some(priority)));
+        let _ = waits.want(wanted.collect());
         for waiter in &waiters {
             let _ = waits.add(*waiter, shared);
         }
@@ -500,30 +636,34 @@ mod tests {
         counters.bookkeeping_steps() - before
     }
 
-    /// Waits or marks that end together are cut as one: the part below
-    /// them is orphaned once, not once for each, so ending `n` of them over
-    /// a part of `n` nodes takes steps in proportion to `n`. With sizes ten
-    /// times apart, a cost `a·n + b` grows at most tenfold; cut one at a
-    /// time it would grow about a hundredfold.
+    /// Waits or roots that end together are cut as one, at every rank: the
+    /// part below them is orphaned once, not once for each, so ending `n` of
+    /// them over a part of `n` nodes takes steps in proportion to `n`. With
+    /// sizes ten times apart, a cost `a·n + b` grows at most tenfold; cut
+    /// one at a time it would grow about a hundredfold.
     #[test]
     fn what_ends_together_orphans_the_part_below_it_once() {
         fn forgotten(waits: &mut Waits, waiters: Vec<NodeKey>) -> Loosened {
             waits.forget_all(waiters)
         }
-        fn unmarked(waits: &mut Waits, waiters: Vec<NodeKey>) -> Loosened {
-            waits.unmark(Mark::Wanted, waiters)
+        fn unwanted(waits: &mut Waits, waiters: Vec<NodeKey>) -> Loosened {
+            waits.want(waiters.into_iter().map(|waiter| (waiter, None)).collect())
         }
         let ends: [(&str, Cut); 2] = [
             ("waits forgotten together", forgotten),
-            ("marks taken off together", unmarked),
+            ("roots no longer wanted together", unwanted),
         ];
-        for (what, cut) in ends {
-            let (small, large) = (steps_to_cut(10, cut), steps_to_cut(100, cut));
-            assert!(
-                large <= 10 * small,
-                "{what}: {small} steps at 10, {large} at 100; at most {} if linear",
-                10 * small
-            );
+        for priority in PRIORITIES {
+            for (what, cut) in ends {
+                let steps = |n| steps_to_cut(n, priority, cut);
+                let (small, large) = (steps(10), steps(100));
+                assert!(
+                    large <= 10 * small,
+                    "{what} at {priority:?}: {small} steps at 10, {large} at 100; at most {} if \
+                     linear",
+                    10 * small
+                );
+            }
         }
     }
 }
