@@ -14195,6 +14195,119 @@ mod tests {
         );
     }
 
+    /// The whole number before `unit` in a strategy Info.
+    fn figure_before(info: &str, unit: &str) -> u64 {
+        info.split_once(unit)
+            .and_then(|(before, _)| before.rsplit(' ').next())
+            .and_then(|figure| figure.parse().ok())
+            .unwrap_or_else(|| panic!("no `<n>{unit}` in `{info}`"))
+    }
+
+    /// One strategy per solved mesh, in solve order: the seed solve, then the
+    /// uniform lane's solve of the seed grid and of its one refinement.
+    #[test]
+    fn the_uniform_adaptive_lane_reports_one_strategy_per_solved_mesh() {
+        let (_, diagnostics) = run_adaptive_trampoline_on(
+            [1.0, 0.1, 0.1],
+            &[],
+            adaptive_options_with_iterations(1),
+        );
+        let n_dofs: Vec<u64> = strategy_infos(&diagnostics)
+            .iter()
+            .map(|info| figure_before(info, " DOFs"))
+            .collect();
+        let [seed, lane_seed, refined] = n_dofs.as_slice() else {
+            panic!("expected 3 solved meshes, got {n_dofs:?} in {diagnostics:#?}");
+        };
+        assert_eq!(seed, lane_seed);
+        assert!(lane_seed < refined, "{n_dofs:?}");
+        assert!(
+            diagnostics
+                .last()
+                .is_some_and(|d| d.message.contains("adaptive refinement finished")),
+            "the lane's summary follows its solves: {diagnostics:#?}"
+        );
+    }
+
+    /// A lane whose refined solve fails still reports the meshes it solved.
+    #[test]
+    fn a_failed_adaptive_lane_keeps_the_strategies_of_the_meshes_it_solved() {
+        const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let iterations = |refinements| {
+            let options = adaptive_options_with_cap(refinements, None);
+            result_iterations(&run_adaptive_trampoline_on(DIMS, &[], options).0)
+        };
+        let cap = cap_between_seed_and_refined(iterations(0), iterations(1));
+        let outcome =
+            run_adaptive_trampoline_outcome_on(DIMS, &[], adaptive_options_with_cap(1, Some(cap)));
+        let diagnostics = assert_cg_cap_exhausted(&outcome, cap);
+        assert_eq!(strategy_infos(diagnostics).len(), 2, "{diagnostics:#?}");
+    }
+
+    /// A direct solve over the engine's ceiling on the realized lane's
+    /// remeshed body fails the solve: like an exhausted cap, a stop of the
+    /// linear solve is not a lane failure to fall back from. The ceiling is
+    /// derived in-test, between the seed's predicted factor and the remeshed
+    /// one's.
+    #[test]
+    fn a_factor_over_the_ceiling_on_the_realized_lane_fails_instead_of_falling_back() {
+        use reify_solver_elastic::linear_solve::SolvePolicy;
+
+        if !reify_solver_elastic::GMSH_AVAILABLE {
+            eprintln!("skipping: libgmsh not available in this build");
+            return;
+        }
+        const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let vm = make_box_tet_volume_mesh(DIMS, [6, 1, 1]);
+        let run = |refinements| {
+            run_adaptive_trampoline_outcome_on(
+                DIMS,
+                &[vm_read_handle(vm.clone())],
+                reify_test_support::stdlib_defaults::with_fields(
+                    adaptive_options_with_iterations(refinements),
+                    &[("linear_solver", Value::enum_unit("LinearSolver", "Direct"))],
+                ),
+            )
+        };
+        let last_factor_bytes = |outcome: ComputeOutcome| {
+            let ComputeOutcome::Completed { diagnostics, .. } = &outcome else {
+                panic!("expected a Completed solve, got {outcome:?}");
+            };
+            let infos = strategy_infos(diagnostics);
+            figure_before(infos.last().expect("a solved mesh"), " bytes")
+        };
+        let (seed, remeshed) = (last_factor_bytes(run(0)), last_factor_bytes(run(1)));
+        assert!(
+            remeshed > seed,
+            "fixture: the remeshed factor must outgrow the seed's, got {remeshed} vs {seed}"
+        );
+
+        let _context = crate::solver_progress::install_solve_dispatch_context(
+            None,
+            None,
+            SolvePolicy {
+                direct_ceiling: (seed + remeshed) / 2,
+                ..SolvePolicy::default()
+            },
+        );
+        let outcome = run(1);
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("a factor over the ceiling must fail the solve, got {outcome:?}");
+        };
+        let codes: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.severity == reify_core::Severity::Error)
+            .map(|d| d.code)
+            .collect();
+        assert_eq!(codes, [Some(DiagnosticCode::FeaDirectFactorTooLarge)]);
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.message.contains("falling back to uniform")),
+            "{diagnostics:#?}"
+        );
+    }
+
     /// The shell route honours the CG cap: exhausting it fails the solve, and
     /// the declared default still solves the shell-routed thin flexure.
     #[test]

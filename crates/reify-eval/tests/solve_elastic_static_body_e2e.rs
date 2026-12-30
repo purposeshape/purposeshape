@@ -249,6 +249,16 @@ fn multi_case_case<'a>(
         })
 }
 
+/// How many solved meshes `build` reports a linear-solve strategy for.
+#[cfg(has_gmsh)]
+fn strategy_info_count(build: &reify_eval::BuildResult) -> usize {
+    build
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(reify_core::DiagnosticCode::FeaLinearSolveStrategy))
+        .count()
+}
+
 /// Install the MULTI-CASE fixtures' compute trampolines + VolumeMesh demand.
 ///
 /// Manual registration, NOT `register_compute_fns` — see the module doc's
@@ -413,6 +423,12 @@ fn body_solve_runs_on_realized_volume_mesh() {
     assert!(
         errors.is_empty(),
         "expected no Error diagnostics from the body-arg build, got: {errors:?}"
+    );
+    assert_eq!(
+        strategy_info_count(&build_result),
+        1,
+        "one solved mesh, one strategy: {:#?}",
+        build_result.diagnostics
     );
 
     // ── (1) provenance: body realized as a tet VolumeMesh on gmsh ─────────────
@@ -2376,6 +2392,14 @@ fn body_adaptive_solve_runs_the_gmsh_realized_localized_lane() {
          work at all; a count above 1 would mean the fixture's budget is no longer \
          what this test assumes. (diagnostic: {})",
         localized.message
+    );
+    // The seed solve, then the lane's solve of the seed mesh and of each
+    // remesh.
+    assert_eq!(
+        strategy_info_count(&build_result),
+        1 + (report.refines + 1),
+        "one strategy per solved mesh: {:#?}",
+        build_result.diagnostics
     );
 
     // ── (4) a real global relative energy error ───────────────────────────────
