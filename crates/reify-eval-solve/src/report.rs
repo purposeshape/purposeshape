@@ -45,7 +45,7 @@ pub(crate) struct ReportKind;
 impl Kind for ReportKind {
     type Out = SolveReport;
     const ID: KindId = kind_ids::REPORT;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<SolveReport> {
         let solve = Ref::binding(SOLVE);

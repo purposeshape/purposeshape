@@ -415,11 +415,13 @@ impl Names {
 }
 
 /// The inputs `reached` names of an instance below, typed: each parameter,
-/// then each path handed into it.
+/// then each path handed into it, then what its braces read of the problem's
+/// instance.
 fn below_inputs(reached: &InputsReached) -> Vec<Input> {
     let parameters = reached.inputs.iter().cloned().map(Input::Parameter);
     let handed = reached.handed.iter().cloned().map(Input::Handed);
-    parameters.chain(handed).collect()
+    let writer = reached.writer.iter().cloned().map(Input::Writer);
+    parameters.chain(handed).chain(writer).collect()
 }
 
 /// The core steps of an instance below that the second output names by

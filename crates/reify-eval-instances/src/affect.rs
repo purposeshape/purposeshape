@@ -39,7 +39,8 @@ pub struct ProblemRelation {
     /// Each input the instance is given: each parameter its declarer wrote
     /// an argument for or it was made with, in written order, or a handed
     /// line ends at; then each path handed into it that continues below it;
-    /// then each name of its braces' writer that the braces read.
+    /// then what a constraint or an objective of its braces reads of their
+    /// writer.
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
@@ -210,12 +211,27 @@ pub enum Reached {
     /// Through whether it exists, or in a way the source does not show:
     /// every constraint inside it counts.
     Whole,
-    /// Through these of its inputs, each a parameter it is given an
-    /// argument for ([`Input::Parameter`]) or a path handed into it
-    /// ([`Input::Handed`]), never a writer's name: parameters first, then
-    /// handed paths. A reader follows them through that instance's own
-    /// problem, which lists each as an input.
+    /// Through these of its inputs: each parameter it is given an argument
+    /// for ([`Input::Parameter`]), then each path handed into it
+    /// ([`Input::Handed`]), then what its braces read of the problem's
+    /// instance, which wrote them ([`Input::Writer`]). A reader follows them
+    /// through that instance's own problem, which lists each as an input.
     Inputs(Vec<Input>),
+}
+
+impl Reached {
+    /// Whether the instance is reached through what it is given: whole, a
+    /// parameter or a path handed into it. One reached only through what its
+    /// braces read of their writer is not: such a read leads to the lines of
+    /// the braces that make it, and no deeper into the instance.
+    pub(crate) fn through_what_it_is_given(&self) -> bool {
+        match self {
+            Reached::Whole => true,
+            Reached::Inputs(inputs) => inputs
+                .iter()
+                .any(|input| !matches!(input, Input::Writer(_))),
+        }
+    }
 }
 
 /// One objective of the problem.

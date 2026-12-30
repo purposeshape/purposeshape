@@ -27,7 +27,7 @@ use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 use reify_eval_source::WriterRead;
 
-use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
+use crate::affect::{BelowReach, Input, InputAffects, ProblemRelation, Reach};
 use crate::cause::Class;
 use crate::cause_follow::{self, FollowerSeam, Following};
 use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
@@ -136,16 +136,25 @@ impl OwnProblem {
 
     /// The inputs given to the group of `unknowns` (decision D6;
     /// specification Part 5 point 11, per group): each input of the
-    /// relation that reaches a constraint, or an instance below, that an
-    /// unknown of the group reaches, or that affects a term of an objective
+    /// relation that reaches a constraint an unknown of the group reaches, or
+    /// an instance below that both reach through what it is given, or that
+    /// affects a term of an objective
     /// an unknown of the group affects too, the problem's own or one its
-    /// instance writes in the braces of an instance below; and each name of
-    /// the braces' writer
-    /// that a braces constraint counting for no unknown of the problem
-    /// reads, since whether an unknown reaches that name through the
+    /// instance writes in the braces of an instance below; and what a braces
+    /// constraint counting for no unknown of the problem reads of the
+    /// braces' writer, since whether an unknown reaches that through the
     /// writer's cells is the writer's, which the problem cannot tell, and
     /// where the source cannot tell, it counts (specification 1,
     /// "Counts"); in the relation's order.
+    ///
+    /// An instance below that an input or the group reaches only through
+    /// what its braces read of this one is not common to them: that read
+    /// leads to the lines of the braces that make it, which are compared one
+    /// by one, by the constraint or the term, and no deeper
+    /// ([`crate::affect::Reached::through_what_it_is_given`]). Taking the
+    /// instance as common would give the solve a value nothing of it reads,
+    /// so a value that depends on the group's own answer would make a cycle
+    /// of nothing (#13156).
     ///
     /// A value handed on by path that reaches an instance below is given
     /// only where something can read it: a constraint or an objective term
@@ -160,9 +169,12 @@ impl OwnProblem {
             .filter_map(|unknown| self.0.relation.of_unknown(unknown))
             .collect();
         let shares = |given: &InputAffects| {
-            let read_there = |steps: &Vec<PathStep>| match given.input {
-                Input::Handed(_) => given.read_inside.contains(steps),
-                Input::Parameter(_) | Input::Writer(_) => true,
+            let read_there = |below: &BelowReach| {
+                below.reached.through_what_it_is_given()
+                    && match given.input {
+                        Input::Handed(_) => given.read_inside.contains(&below.steps),
+                        Input::Parameter(_) | Input::Writer(_) => true,
+                    }
             };
             self.shares_a_term(&given.input, unknowns)
                 || reaches.iter().any(|group| {
@@ -172,11 +184,11 @@ impl OwnProblem {
                         .iter()
                         .any(|constraint| group.constraints.contains(constraint))
                         || given.reach.below.iter().any(|below| {
-                            read_there(&below.steps)
-                                && group
-                                    .below
-                                    .iter()
-                                    .any(|reached| reached.steps == below.steps)
+                            read_there(below)
+                                && group.below.iter().any(|reached| {
+                                    reached.steps == below.steps
+                                        && reached.reached.through_what_it_is_given()
+                                })
                         })
                 })
         };

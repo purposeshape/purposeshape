@@ -489,7 +489,8 @@ impl<'d> AffectClosures<'_, 'd> {
     /// at `key`, and of `owner` as the writer of its braces, in `owner`'s
     /// terms: a read of the writer is what affects what it reads
     /// ([`Self::writer_sources`]), and an input of `target`, a parameter or a
-    /// handed path, what affects what is given for it. An unknown of `target` is followed through the solve that decides it,
+    /// handed path, what affects what is given for it. An
+    /// unknown of `target` is followed through the solve that decides it,
     /// in the pass that follows solves: to its group's inputs, and to what
     /// the braces written at `key` give that solve. The sources of
     /// `target`'s own are its own, and are dropped.
