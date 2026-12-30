@@ -21,6 +21,8 @@ thin wrapper tests/infra/test_verify_test_units.sh.
 """
 
 import contextlib
+import errno
+import itertools
 import json
 import os
 import shlex
@@ -30,9 +32,10 @@ import tempfile
 import time
 import tomllib
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
@@ -69,7 +72,7 @@ from scope_record_harness import discard_clone, the_clone  # noqa: E402
 from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, Call, StandIn, build_answer  # noqa: E402
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
 
-from reify_verify import nextest, programs, testunits  # noqa: E402
+from reify_verify import atomicfile, nextest, programs, testunits  # noqa: E402
 from reify_verify.gatepaths import GUI_CRATE_GUARD  # noqa: E402
 from reify_verify.nextest import ConfigOrigin, NextestConfig  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
@@ -132,11 +135,15 @@ class InProcess(unittest.TestCase):
         self.rebuilds = 0
         self.rebuild_status = 0
         (self.root / FILES.directory).mkdir(parents=True)
+        self.name_pass()
+        self.named_files = self.pass_files()
+
+    def name_pass(self) -> None:
+        """Write what the pass's naming and describe begin steps write."""
         self.write(FILES.programs, "".join(f"{name}\n" for name in NAMED))
         self.write(FILES.left_out, "".join(f"{name}\n" for name in UNCOVERED))
         self.write(FILES.run_args, "")
         self.write(FILES.begin_document, document(NAMED))
-        self.named_files = self.pass_files()
 
     def write(self, relative: str, text: str) -> None:
         (self.root / relative).write_text(text, encoding="utf-8")
@@ -152,21 +159,37 @@ class InProcess(unittest.TestCase):
 
     @contextlib.contextmanager
     def lines(self, count: int, *parts: str):
-        """The block prints exactly `count` lines on fd 2, the first holding every one of `parts`."""
+        """The block prints exactly `count` lines on fd 2, the first holding every one of `parts`; yields a list
+        that holds them once it ends."""
+        printed: list[str] = []
         with tempfile.TemporaryFile() as captured:
             sys.stderr.flush()
             saved = os.dup(2)
             os.dup2(captured.fileno(), 2)
             try:
-                yield
+                yield printed
             finally:
                 os.dup2(saved, 2)
                 os.close(saved)
             captured.seek(0)
-            printed = captured.read().decode("utf-8").splitlines()
+            printed.extend(captured.read().decode("utf-8").splitlines())
         self.assertEqual(len(printed), count, printed)
         for part in parts:
             self.assertIn(part, printed[0])
+
+    @contextlib.contextmanager
+    def disk_full(self, at: Callable[[int, Path], bool]):
+        """In the block, the whole-file write fails as on a full disk whenever `at` picks it, by its number from 1
+        and its path; the others write. A read-only directory would fail every one, and none under root."""
+        write_text, numbers = atomicfile.write_text, itertools.count(1)
+
+        def full(path: Path, text: str) -> None:
+            if at(next(numbers), path):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+            write_text(path, text)
+
+        with mock.patch.object(atomicfile, "write_text", full):
+            yield
 
     def opened(self, **extra) -> testunits.TestUnits:
         found = testunits.open_units(self.env(**extra), self.root, contextlib.nullcontext())
@@ -319,6 +342,29 @@ class TestBeginFailsOpen(InProcess):
                 self.stand_in.answers("begin", stdout=stdout)
                 self.assert_builds_everything(part)
 
+    def test_files_it_cannot_write_leave_the_whole_pass_to_be_built(self):
+        """review:12929:fb113b5510b0 — whichever of the two writes fails, the build's targets are the whole pass, so
+        open has nothing to ask about."""
+        self.stand_in.leaves_out({"alpha::only@debug": ["t"]})
+        for number in (1, 2):
+            with self.subTest(write=number):
+                self.name_pass()
+                session = self.opened()
+                with self.disk_full(lambda n, _: n == number):
+                    with self.lines(1, "begin", "debug", os.strerror(errno.ENOSPC), "every program is built"):
+                        self.begin(session)
+                self.assertEqual(self.read(FILES.programs), self.named_files[0])
+                with self.lines(0):
+                    self.assertEqual(self.open(session), 0)
+                self.assertEqual((self.rebuilds, self.read(FILES.run_args)), (0, ""))
+
+    def test_a_programs_file_it_cannot_read_is_one_line(self):
+        """review:12929:fb113b5510b0"""
+        (self.root / FILES.programs).unlink()
+        (self.root / FILES.programs).mkdir()
+        with self.lines(1, "begin", "debug", FILES.programs, "every program is built"):
+            self.begin(self.opened())
+
     def test_no_begin_document_makes_no_call(self):
         """describe begin wrote none, and has said why."""
         (self.root / FILES.begin_document).unlink()
@@ -389,10 +435,7 @@ class TestOpenCall(InProcess):
                     self.assertEqual(self.open(session), 0)
                 self.assertEqual((self.read(FILES.run_args).strip(), self.rebuilds), (words, 0))
                 self.assertEqual(self.pass_files(), narrowed, "what open vouched for stays left out")
-                # What the next run's naming step writes.
-                self.write(FILES.programs, self.named_files[0])
-                self.write(FILES.left_out, self.named_files[1])
-                self.write(FILES.run_args, "")
+                self.name_pass()
 
     def assert_built_after_all(self, open_call, *parts: str) -> None:
         """The rebuild runs once, its status is the step's, and the pass is as its naming left it."""
@@ -417,6 +460,34 @@ class TestOpenCall(InProcess):
         built = units("alpha", "alpha::common", "beta", "beta::common")
         self.stand_in.answers("open", stdout=build_answer(built, {"alpha::only@debug": ["t"]}))
         self.assert_built_after_all(lambda: self.open(session), "alpha::bin/tool@debug")
+
+    def test_a_run_args_file_it_cannot_write_builds_what_was_left_out(self):
+        """review:12929:fb113b5510b0 — open vouched, but the run could not be told that it may be empty."""
+        session = self.narrowed("alpha::only")
+        with self.disk_full(lambda _, path: path.name == Path(FILES.run_args).name):
+            self.assert_built_after_all(lambda: self.open(session), os.strerror(errno.ENOSPC))
+
+    def assert_fails_the_step(self, open_call, *parts: str) -> None:
+        """No rebuild over files that are not the whole pass's; the step's one line is a failing step's."""
+        with self.lines(1, "open", "debug", *parts) as printed:
+            self.assertEqual(open_call(), 1)
+        self.assertTrue(printed[0].startswith("verify.sh: FAILED (exit 1): "), printed[0])
+        self.assertEqual(self.rebuilds, 0)
+
+    def test_files_it_cannot_put_back_fail_the_step(self):
+        """review:12929:fb113b5510b0 — the run would go without tests nobody vouched for."""
+        for number in (1, 2):
+            with self.subTest(write=number):
+                self.name_pass()
+                session = self.narrowed("alpha::only")
+                self.stand_in.answers("open", status=1, stderr="gone\n")
+                with self.disk_full(lambda n, _: n == number):
+                    self.assert_fails_the_step(lambda: self.open(session), "gone", os.strerror(errno.ENOSPC))
+
+    def test_a_stale_listing_it_cannot_remove_fails_the_step(self):
+        session = self.narrowed("alpha::only")
+        (self.root / FILES.tests).mkdir()
+        self.assert_fails_the_step(lambda: session.open(TestUnitsOpen(FILES), STEP_ENV, self.rebuild), FILES.tests)
 
     def test_no_open_document_builds_what_was_left_out(self):
         session = self.narrowed("alpha::only")
