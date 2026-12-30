@@ -117,7 +117,6 @@ pub(crate) fn relation_of(
         sources: &names.unknowns,
         unknowns: &unknowns,
         objectives: &objectives,
-        table,
         own,
         braced,
     });
@@ -170,7 +169,7 @@ pub(crate) fn links_of(
     let listed = |link: GuardedLink, guards: &[GuardAt]| {
         let sources: Option<Vec<Source>> = guards
             .iter()
-            .map(|guard| groups::recorded_sources(table, own, braced, guard))
+            .map(|guard| groups::recorded_sources(own, braced, guard))
             .collect::<Option<Vec<Vec<Source>>>>()
             .map(|each| each.into_iter().flatten().collect());
         LinkGuards {
