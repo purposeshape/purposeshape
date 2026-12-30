@@ -468,3 +468,57 @@ fn a_refusal_that_leaves_no_undef_is_reported_where_no_other_files_text_lies() {
     let error = only_error(main, &[("lib.ri", lib)]);
     assert_eq!(marked(main, &error), "1mm + 1kg");
 }
+
+/// An imported constraint definition's predicates are compiled in the module
+/// that applies it, so what a program's errors are must not turn on whether
+/// an unrelated function covers their offsets.
+#[test]
+fn where_a_function_stands_does_not_change_the_errors_of_an_applied_constraint() {
+    const Z: &str = "structure def Z { param t : Length = 2mm }\n";
+    for (name, applied) in [
+        (
+            "later",
+            "structure def Top { constraint Thin(w: 2mm)\n let later = 1mm }\n",
+        ),
+        (
+            "lim",
+            "structure def Top { constraint Thin(w: 2mm)\n let later = 1mm }\n",
+        ),
+        (
+            "later",
+            "purpose thin(s : Z) {\n    \
+                 structure def In { constraint Thin(w: 2mm)\n let later = 1mm }\n\
+             }\n",
+        ),
+        (
+            "lim",
+            "structure def Top {\n    \
+                 sub zs : List<Z>\n    \
+                 constraint zs.count == 2\n    \
+                 forall z in zs : constraint Thin(w: z.t)\n\
+             }\n",
+        ),
+    ] {
+        let lib =
+            format!("module lib\npub constraint def Thin {{ param w : Length\n w > {name} }}\n");
+        let predicate = format!("w > {name}");
+        let above = format!("module main\nimport lib\n{DOUBLED}{Z}{applied}");
+        let below = format!("module main\nimport lib\n{Z}{applied}{DOUBLED}");
+        assert_covers((&above, DOUBLED), (&lib, &predicate));
+        assert!(place(&below, DOUBLED).start > lib.len(), "{below}");
+        let [with_it_above, with_it_below] = [&above, &below].map(|main| {
+            errors(main, &[("lib.ri", &lib)])
+                .into_iter()
+                .map(|error| (error.code, error.message))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            with_it_above, with_it_below,
+            "of a predicate that reads `{name}`, applied in\n{applied}"
+        );
+        // Nothing declares `lim`, and the structures declare `later`.
+        if name == "later" {
+            assert!(with_it_below.is_empty(), "{with_it_below:#?}");
+        }
+    }
+}
