@@ -22,11 +22,14 @@
 //! Expected GREEN on write against shipped β/3778+δ/3780+v0.3 warm-start code.
 //! A RED outcome signals a regression in the owning crate; escalate, don't patch.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::{
-    AnisotropicMaterial, AssemblyElement, AssemblyMode, CgResult, CgSolverOptions, ConstantField,
-    DirichletBc, DiscreteCellField, IsotropicElastic, MaterialField, SolverMode,
-    apply_dirichlet_row_elimination, apply_point_load, assemble_global_stiffness,
-    element_stiffness_p1_with_field, element_stress_p1, solve_cg_warm,
+    AnisotropicMaterial, AssemblyElement, CgResult, CgSolverOptions, ConstantField, DirichletBc,
+    DiscreteCellField, IsotropicElastic, MaterialField, SolverMode,
+    apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness,
+    element_stiffness_p1_with_field, element_stress_p1, never_cancel, solve_cg_warm,
 };
 
 // ─── Identity material frame ──────────────────────────────────────────────────
@@ -195,7 +198,8 @@ fn assemble_and_solve<F: MaterialField>(
         })
         .collect();
 
-    let mut k = assemble_global_stiffness(n_nodes, &assembly_elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(n_nodes, &assembly_elements, NonZeroUsize::MIN, &mut never_cancel);
     let mut f = f_load.to_vec();
     apply_dirichlet_row_elimination(&mut k, &mut f, bcs);
 

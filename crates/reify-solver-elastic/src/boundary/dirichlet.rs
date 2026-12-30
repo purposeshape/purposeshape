@@ -277,10 +277,13 @@ pub fn apply_dirichlet_row_elimination(
 mod tests {
     use super::{DirichletBc, apply_dirichlet_row_elimination};
 
+    use std::num::NonZeroUsize;
+    use std::ops::ControlFlow;
+
     use faer::sparse::SparseRowMat;
 
     use crate::assembly::tet::element_stiffness_p1;
-    use crate::assembly::{AssemblyElement, AssemblyMode, assemble_global_stiffness};
+    use crate::assembly::{AssemblyElement, assemble_stiffness, never_cancel};
     use crate::constitutive::IsotropicElastic;
 
     /// Steel-like dimensionless material reused across boundary tests.
@@ -316,7 +319,9 @@ mod tests {
             connectivity: &connectivity,
             k_e: &k_e,
         };
-        assemble_global_stiffness(4, &[element], AssemblyMode::Deterministic)
+        let ControlFlow::Continue(k) =
+            assemble_stiffness(4, &[element], NonZeroUsize::MIN, &mut never_cancel);
+        k
     }
 
     /// Assemble K for a two-element shared-face mesh (15 × 15).
@@ -343,7 +348,9 @@ mod tests {
                 k_e: &k_e,
             },
         ];
-        assemble_global_stiffness(5, &elements, AssemblyMode::Deterministic)
+        let ControlFlow::Continue(k) =
+            assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);
+        k
     }
 
     // -----------------------------------------------------------------------

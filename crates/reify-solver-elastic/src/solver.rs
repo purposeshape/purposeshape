@@ -1169,6 +1169,9 @@ where
 #[cfg(test)]
 mod tests {
     #![allow(clippy::needless_range_loop)] // index-parallel loops in test asserts
+    use std::num::NonZeroUsize;
+    use std::ops::ControlFlow;
+
     use super::{
         CgIterationControl, CgSolverOptions, SolverMode, build_initial_u_r, norm2_squared,
         pairwise_tree_sum_fn, solve_cg, solve_cg_warm, solve_cg_with_progress, spmv_seq,
@@ -1562,11 +1565,10 @@ mod tests {
     /// pin on nodes 0 and 1 (DOFs 0..6), returning (K_spd, f) where f has
     /// a single non-zero entry on a free DOF.
     ///
-    /// Same fixture as `assembly/global.rs::parallel_mode_tolerance_equivalent_to_deterministic_on_shared_dof_mesh`.
     /// n_nodes = 13, connectivity [0,1,2,3], [0,4,5,6], [0,7,8,9], [0,10,11,12].
     fn fan_mesh_k_spd_and_f() -> (faer::sparse::SparseRowMat<usize, f64>, Vec<f64>) {
         use crate::assembly::tet::element_stiffness_p1;
-        use crate::assembly::{AssemblyElement, AssemblyMode, assemble_global_stiffness};
+        use crate::assembly::{AssemblyElement, assemble_stiffness, never_cancel};
         use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination};
 
         let mat = dimensionless_steel_like();
@@ -1586,7 +1588,8 @@ mod tests {
             })
             .collect();
 
-        let mut k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let ControlFlow::Continue(mut k) =
+            assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
         // Pin DOFs 0..6 (nodes 0 and 1) to zero displacement. This removes
         // the rigid-body modes from the central node and one outer node,

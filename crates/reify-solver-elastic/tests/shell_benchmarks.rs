@@ -7,7 +7,7 @@
 //! # Scope: mostly smoke tests, with a few reference-anchored bands
 //!
 //! This file exercises the end-to-end shell assembly pipeline
-//! (`shell_element_stiffness` → `assemble_global_stiffness` →
+//! (`shell_element_stiffness` → `assemble_stiffness` →
 //! `apply_dirichlet_row_elimination` → dense-LU solve) on four canonical
 //! shell-formulation geometries: the pinched cylinder, Scordelis-Lo roof,
 //! hemisphere-with-point-loads, and twisted cantilever beam.
@@ -75,9 +75,12 @@
 //! `docs/prds/v0_4/structural-analysis-shells.md`, task #21
 //! ("Validation & polish").
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, DirichletBc, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_global_stiffness, shell_element_stiffness,
+    AssemblyElement, DirichletBc, ElementStiffness, IsotropicElastic,
+    apply_dirichlet_row_elimination, assemble_stiffness, never_cancel, shell_element_stiffness,
     shell_element_stiffness_degenerate, shell_element_stiffness_degenerate_ans,
     shell_element_stiffness_degenerate_ans_bubble, shell_element_stiffness_mitc3_plus,
 };
@@ -118,7 +121,8 @@ fn solve_shell_system(
     let ndof = 6 * n_nodes;
 
     // Assemble global stiffness matrix (pure-shell: D = 6 DOFs/node).
-    let mut k = assemble_global_stiffness(n_nodes, elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(n_nodes, elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // Build load vector by accumulating point loads.
     let mut f = vec![0.0_f64; ndof];
@@ -303,7 +307,7 @@ fn normalize3(v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Build the `AssemblyElement` handle slice for `assemble_global_stiffness`.
+/// Build the `AssemblyElement` handle slice for `assemble_stiffness`.
 ///
 /// `AssemblyElement<'a>` borrows both `connectivity` and `stiffness` — so
 /// both must outlive the returned vec. This helper is intentionally kept

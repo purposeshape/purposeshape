@@ -33,10 +33,13 @@
 //! in `eigensolve.rs` on the dense-fallback boundary at `effective_max_dim ≥
 //! n` (i.e. `n ≤ 64`).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::{
-    assemble_global_stiffness, element_stiffness, geometric_element_stiffness_tet_p1,
-    solve_eigen_shift_invert, AssemblyElement, AssemblyMode, EigenSolverOptions, ElementOrder,
+    assemble_stiffness, element_stiffness, geometric_element_stiffness_tet_p1, never_cancel,
+    solve_eigen_shift_invert, AssemblyElement, EigenSolverOptions, ElementOrder,
     ElementStiffness, InitialStress3, IsotropicElastic,
 };
 
@@ -153,7 +156,7 @@ const TET_DECOMPOSITION: [[usize; 4]; 6] = [
 
 /// Build the connectivity of every tetrahedron in the column mesh, in
 /// `(elem_id → [node_id; 4])` order. The handedness of each tet is checked
-/// at K_g-assembly time via the `assemble_global_stiffness` det-J path —
+/// at K_g-assembly time via the `assemble_stiffness` det-J path —
 /// here we simply emit the canonical 6-tet decomposition of each brick.
 fn build_tet_mesh(grid: &ColumnGrid) -> Vec<[usize; 4]> {
     let mut tets = Vec::with_capacity(grid.nx * grid.ny * grid.nz * 6);
@@ -265,7 +268,8 @@ where
             k_e,
         })
         .collect();
-    let full = assemble_global_stiffness(n_nodes, &assembly_elems, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(full) =
+        assemble_stiffness(n_nodes, &assembly_elems, NonZeroUsize::MIN, &mut never_cancel);
 
     // Walk full's CSR storage and emit free-DOF triplets.
     let sym = full.symbolic();
