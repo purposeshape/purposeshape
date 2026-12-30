@@ -179,6 +179,30 @@ fn a_made_instance_whose_argument_had_no_value_starts_at_its_parameter() {
     );
 }
 
+// Reproduces followup:13244:ce6c14d3017fbd9b.
+/// A structural query's list and the test whether a member is constrained
+/// are nodes of the instance they ask, which no typed step names: a gap at
+/// one, of a sub of undetermined presence, starts at the sub. Alike read in
+/// the owner's body and in the braces of a sibling.
+#[test]
+fn a_gap_at_a_query_or_a_constrained_test_of_a_sub_starts_at_the_sub() {
+    for test in [
+        "self.leaf.children.count > 0",
+        "self.leaf.members.count > 0",
+        "self.leaf.descendants.count > 0",
+        "constrained(self.leaf.t)",
+    ] {
+        let source = format!(
+            "structure def Leaf {{ param t : Length = 1mm }}\nstructure def A {{ param on : Bool  \
+             sub leaf : Leaf where on  constraint {test}  sub other : Leaf {{ constraint {test} \
+             }} }}\n"
+        );
+        for at in ["A/constraint[0]", "A.other/braces/constraint[0]"] {
+            assert_starts(&starts(&source, "A", at), &[vec![member("leaf")]]);
+        }
+    }
+}
+
 #[test]
 fn a_verdict_that_is_not_undetermined_has_no_gap() {
     let satisfied = "structure def B { param load : Force = 10N  param t : Length = 5mm  let \

@@ -211,6 +211,90 @@ fn a_line_that_reads_an_absent_sibling_as_a_value_is_left_out_of_the_solve() {
     }
 }
 
+/// The program of a root `Asm` with the sub `leaf`, declared by `leaf`, and
+/// an unknown `w` held by `line` and by 7 mm: `Asm`'s own where `own`, else
+/// that of a second sub, `other`, in whose braces the lines are written.
+/// With the paths of `w` and of `line`'s constraint.
+fn asm_reading_its_leaf(leaf: &str, line: &str, own: bool) -> (String, [&'static str; 2]) {
+    const DEFINITIONS: &str = "structure def Pin { param d : Length = 1mm }\n\
+         structure def Leaf { param t : Length = 1mm   constraint t >= 1mm   sub pin : Pin }\n\
+         structure def Switched { param t : Length = 1mm   param on : Bool   constraint t >= \
+         1mm where on }\n\
+         structure def Other { param w : Length = auto }\n";
+    let lines = format!("{line}   constraint w <= 7mm   maximize w");
+    let (written, at) = if own {
+        let own = format!("param w : Length = auto   {lines}");
+        (own, ["Asm.w", "Asm/constraint[0]"])
+    } else {
+        let braces = format!("sub other : Other {{ {lines} }}");
+        (braces, ["Asm.other.w", "Asm.other/braces/constraint[0]"])
+    };
+    (
+        format!("{DEFINITIONS}structure def Asm {{ {leaf}   {written} }}\n"),
+        at,
+    )
+}
+
+// Reproduces followup:13244:ce6c14d3017fbd9b.
+/// A line that asks a structural query of a sub, or whether a member of it
+/// is constrained, where the sub is absent or of undetermined presence. No
+/// value of `w` can change whether `leaf` is there, so the solve leaves the
+/// line out and the other bound decides, alike in the braces of a sibling
+/// and in the owner's own body. With `leaf` present, the line holds `w`.
+#[test]
+fn a_line_that_queries_a_sub_that_may_be_absent_is_left_out_of_the_solve() {
+    let undetermined = |class| HostAnswer::Verdict(VerdictAnswer::Undetermined(class));
+    let presence = |class| failed(AnswerFailure::PresenceUndetermined(class));
+    let of_count = [undetermined(Class::Other), undetermined(Class::Partial)];
+    let guarded_by_count = [presence(Class::Other), presence(Class::Partial)];
+    let guarded_by_constrained = [HostAnswer::Absent, presence(Class::Partial)];
+    for (line, [absent, of_undetermined_presence]) in [
+        (
+            "constraint w <= self.leaf.children.count * 6mm",
+            of_count.clone(),
+        ),
+        (
+            "constraint w <= self.leaf.members.count * 6mm",
+            of_count.clone(),
+        ),
+        (
+            "constraint w <= self.leaf.descendants.count * 6mm",
+            of_count,
+        ),
+        (
+            "constraint w <= 6mm where self.leaf.children.count > 0",
+            guarded_by_count,
+        ),
+        (
+            "constraint w <= 6mm where constrained(self.leaf.t)",
+            guarded_by_constrained,
+        ),
+    ] {
+        for (on, w, answer) in [
+            (" = false", 7.0, absent),
+            ("", 7.0, of_undetermined_presence),
+            (" = true", 6.0, satisfied()),
+        ] {
+            for own in [false, true] {
+                // Shown where the assertion below fails: which source it is of.
+                println!("{line}, on{on}, own = {own}");
+                let leaf = format!("param on : Bool{on}   sub leaf : Leaf where on");
+                let (source, [unknown, constraint]) = asm_reading_its_leaf(&leaf, line, own);
+                assert_in_both_orders(
+                    &source,
+                    "Asm",
+                    &solve_kinds(),
+                    Some(&candidates(&[(unknown, &[5.0, 6.0, 7.0, 8.0].map(mm))])),
+                    &[
+                        (unknown, HostAnswer::Value(mm(w))),
+                        (constraint, answer.clone()),
+                    ],
+                );
+            }
+        }
+    }
+}
+
 /// A kind of the kernel slot whose every call fails, as a call fails where
 /// the kernel cannot compute it.
 struct FailingCall;
