@@ -5,11 +5,11 @@
 
 use std::path::Path;
 
-use reify_core::{DefinitionName, PathName, Severity};
+use reify_core::{DefinitionName, PathKey, PathName, Severity};
 
 use crate::handed_in::HandedIn;
 use crate::member_table::MemberTable;
-use crate::table_affects::{GapPlace, HandedPath, Source, TableAffects};
+use crate::table_affects::{GapPlace, HandedPath, Source, TableAffects, WriterRead};
 use crate::{SourceOutput, compile_entry};
 
 /// `source` compiled, with no error.
@@ -37,6 +37,17 @@ pub(crate) fn handed_path(text: &str) -> HandedPath {
     let mut names: Vec<PathName> = text.split('.').map(name).collect();
     let parameter = names.pop().expect("a path names its parameter");
     HandedPath::new(names, parameter).expect("a handed path passes through a sub")
+}
+
+/// What braces read of their writer as its own member `member`.
+pub(crate) fn writer(member: &str) -> WriterRead {
+    WriterRead::own(name(member))
+}
+
+/// What braces read of their writer as the member `member` of its sub `sub`,
+/// of the entry `entry` where it names one.
+pub(crate) fn writer_below(sub: &str, entry: Option<&str>, member: &str) -> WriterRead {
+    WriterRead::below(vec![(name(sub), entry.map(PathKey::new))], name(member))
 }
 
 /// The member table of `definition`.

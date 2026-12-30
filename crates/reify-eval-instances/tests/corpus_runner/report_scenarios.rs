@@ -527,10 +527,11 @@ fn text_set(texts: &[&str]) -> BTreeSet<String> {
 }
 
 /// Asserts that `answer`, the report at `at`, reports the loop of a ring
-/// of two solves, `a`'s and `b`'s: it names those two solves, `reads` as
-/// the reads that close the loop as written, and the two places, `a.k`
-/// and `b.k`, at which an `auto` would decide the loop in one place.
-fn assert_reports_ring_of_two(at: &str, answer: &HostAnswer, reads: &[&str]) {
+/// of two solves, `a`'s and `b`'s, each of its own `unknown`: it names those
+/// two solves, `reads` as the reads that close the loop as written, and the
+/// two places, `unknown` of `a` and of `b`, at which an `auto` would decide
+/// the loop in one place.
+fn assert_reports_ring_of_two(at: &str, answer: &HostAnswer, unknown: &str, reads: &[&str]) {
     let report = for_loop(answer)
         .unwrap_or_else(|| panic!("{at}'s report node reports a loop, not {answer:?}"));
     assert_eq!(
@@ -549,7 +550,7 @@ fn assert_reports_ring_of_two(at: &str, answer: &HostAnswer, reads: &[&str]) {
     );
     assert_eq!(
         place_set(&report.auto_at),
-        named_places(&[&["a", "k"], &["b", "k"]]),
+        named_places(&[&["a", unknown], &["b", unknown]]),
         "{at}: {report:?}"
     );
 }
@@ -567,7 +568,7 @@ fn scenario_k3() {
     let unknowns = ["Asm.a.k", "Asm.b.k"];
     let reports = entry_asked(id, "Asm", &unknowns, Host::report);
     for (at, answer) in unknowns.iter().zip(&reports) {
-        assert_reports_ring_of_two(at, answer, &["len = self.b.k", "len = self.a.k"]);
+        assert_reports_ring_of_two(at, answer, "k", &["len = self.b.k", "len = self.a.k"]);
     }
     assert_eq!(reports[0], reports[1], "one loop, one report");
     for (at, answer) in unknowns.iter().zip(entry_answers(id, "Asm", &unknowns)) {
@@ -611,7 +612,7 @@ fn assert_ring_of_two_is_reported(model: &str, root: &str, reads: &[&str]) {
         Host::report,
     );
     for (at, answer) in unknowns.iter().zip(&reports) {
-        assert_reports_ring_of_two(at, answer, reads);
+        assert_reports_ring_of_two(at, answer, "k", reads);
     }
     assert_eq!(reports[0], reports[1], "one loop, one report");
 }
@@ -719,113 +720,73 @@ fn a_report_off_a_ring_answers_no_loop() {
     );
 }
 
-/// A model whose solves meet a ring, read for its source: the entry `id`
-/// at `root`, its `unknowns`, each read that could close a loop by its
-/// text and the cell it gives, the instance owning each unknown, the
-/// reads among them whose cells answer "cycle" (`cycling`, as measured)
-/// and, for each unknown, the places of its group's unknowns (`groups`:
-/// the `auto`s its report names).
-struct RingModel {
-    id: &'static str,
-    root: &'static str,
-    unknowns: &'static [&'static str],
-    reads: &'static [(&'static str, &'static str)],
-    owners: &'static [&'static str],
-    cycling: &'static [&'static str],
-    groups: &'static [&'static [&'static [&'static str]]],
-}
-
 /// A report whose solve meets its ring otherwise than through a read of
 /// what it is given still answers a report, never "cycle" (PRD 8: the
 /// report reads its solve plainly, off the ring), naming only reads whose
 /// cells answer "cycle": on
 /// `braces/guard-of-argument-reading-receivers-solve-left-open`'s source
 /// (a disputed entry, read for its source only), `a`'s solve meets the
-/// ring through the guard of the argument it is given; on
-/// `braces/braces-constraint-reads-sibling-solved-value`'s `Pair`, two
-/// braces constraints read each other's writer names, and each solve meets
-/// the ring under a trial. In both models every solve answers "cycle",
-/// each report names exactly its own solve and its group's `auto`s, and no
-/// candidate read's cell answers "cycle", so no report names a closing
-/// read (PRD 5.8, "As built (η)").
+/// ring through the guard of the argument it is given. The solve of each of
+/// `a`'s unknowns answers "cycle", and its report names that solve and its
+/// group's `auto`s, and no closing read, since the argument's cell answers
+/// no "cycle" (PRD 5.8, "As built (η)").
 #[test]
 fn a_report_whose_solve_reaches_a_ring_only_through_a_guard_names_what_it_finds() {
-    let models = [
-        RingModel {
-            id: "braces/guard-of-argument-reading-receivers-solve-left-open",
-            root: "Asm",
-            unknowns: &["Asm.a.t", "Asm.a.w"],
-            reads: &[("t = 6mm", "Asm.a.t")],
-            owners: &["a"],
-            cycling: &[],
-            groups: &[&[&["a", "t"], &["a", "w"]], &[&["a", "t"], &["a", "w"]]],
-        },
-        RingModel {
-            id: "braces/braces-constraint-reads-sibling-solved-value",
-            root: "Pair",
-            unknowns: &["Pair.a.shaft_d", "Pair.b.shaft_d"],
-            reads: &[("b", "Pair.b"), ("a", "Pair.a")],
-            owners: &["a", "b"],
-            cycling: &[],
-            groups: &[&[&["a", "shaft_d"]], &[&["b", "shaft_d"]]],
-        },
-    ];
-    for RingModel {
-        id,
-        root,
-        unknowns,
-        reads,
-        owners,
-        cycling,
-        groups,
-    } in models
-    {
-        assert_eq!(groups.len(), unknowns.len(), "{id}: one group per unknown");
-        let read_cells: Vec<&str> = reads.iter().map(|(_, cell)| *cell).collect();
-        let measured: BTreeSet<String> = reads
-            .iter()
-            .zip(entry_answers(id, root, &read_cells))
-            .filter(|(_, answer)| *answer == HostAnswer::Failed(AnswerFailure::Cycle))
-            .map(|((text, _), _)| (*text).to_string())
-            .collect();
-        let cycling: BTreeSet<String> = cycling.iter().map(|text| (*text).to_string()).collect();
+    let id = "braces/guard-of-argument-reading-receivers-solve-left-open";
+    let unknowns = ["Asm.a.t", "Asm.a.w"];
+    let cycle = HostAnswer::Failed(AnswerFailure::Cycle);
+    assert_ne!(
+        entry_answers(id, "Asm", &["Asm.a.t"]),
+        [cycle.clone()],
+        "the cell of the argument `t = 6mm` answers no cycle"
+    );
+    let solves = entry_asked(id, "Asm", &unknowns, Host::solve);
+    let reports = entry_asked(id, "Asm", &unknowns, Host::report);
+    for ((at, solve), answer) in unknowns.iter().zip(&solves).zip(&reports) {
+        assert_eq!(*solve, cycle, "{at}'s solve meets the ring");
+        let report = for_loop(answer).unwrap_or_else(|| {
+            panic!("{at}'s solve is on a ring, so its report reports a loop: {answer:?}")
+        });
         assert_eq!(
-            measured, cycling,
-            "{id}: the candidate reads whose cells answer cycle"
+            report.solves,
+            [[member("a")]],
+            "{at}'s report names exactly its own solve"
         );
-        let solves = entry_asked(id, root, unknowns, Host::solve);
-        let reports = entry_asked(id, root, unknowns, Host::report);
-        for ((((at, solve), answer), owner), group) in unknowns
-            .iter()
-            .zip(&solves)
-            .zip(&reports)
-            .zip(owners.iter().cycle())
-            .zip(groups.iter())
-        {
-            assert_eq!(
-                *solve,
-                HostAnswer::Failed(AnswerFailure::Cycle),
-                "{id}: {at}'s solve meets the ring"
-            );
-            let report = for_loop(answer).unwrap_or_else(|| {
-                panic!("{id}: {at}'s solve is on a ring, so its report reports a loop: {answer:?}")
-            });
-            assert_eq!(
-                report.solves,
-                vec![vec![member(owner)]],
-                "{id}: {at}'s report names exactly its own solve: {report:?}"
-            );
-            let closing: Option<BTreeSet<String>> = report.closing_reads.iter().cloned().collect();
-            assert_eq!(
-                closing,
-                Some(cycling.clone()),
-                "{id}: {at}'s report names exactly the reads whose cells answer cycle: {report:?}"
-            );
-            assert_eq!(
-                place_set(&report.auto_at),
-                named_places(group),
-                "{id}: {at}'s report names exactly its group's unknowns: {report:?}"
-            );
-        }
+        assert!(
+            report.closing_reads.is_empty(),
+            "{at}'s report names no closing read: {report:?}"
+        );
+        assert_eq!(
+            place_set(&report.auto_at),
+            named_places(&[&["a", "t"], &["a", "w"]]),
+            "{at}'s report names exactly its group's unknowns: {report:?}"
+        );
     }
+}
+
+/// Two braces constraints that read each other's solved values are a ring
+/// of two, reported as one: on
+/// `braces/braces-constraint-reads-sibling-solved-value`'s `Pair`, each
+/// solve reads the sibling's value before its first trial (PRD decision D6),
+/// so the reads that close the loop are those two, each named by its path
+/// (#13156).
+#[test]
+fn a_ring_closed_by_braces_constraints_names_the_siblings_values_they_read() {
+    let id = "braces/braces-constraint-reads-sibling-solved-value";
+    let unknowns = ["Pair.a.shaft_d", "Pair.b.shaft_d"];
+    for (at, solve) in unknowns
+        .iter()
+        .zip(entry_asked(id, "Pair", &unknowns, Host::solve))
+    {
+        assert_eq!(
+            solve,
+            HostAnswer::Failed(AnswerFailure::Cycle),
+            "{at}'s solve is on the ring"
+        );
+    }
+    let reports = entry_asked(id, "Pair", &unknowns, Host::report);
+    for (at, answer) in unknowns.iter().zip(&reports) {
+        assert_reports_ring_of_two(at, answer, "shaft_d", &["b.shaft_d", "a.shaft_d"]);
+    }
+    assert_eq!(reports[0], reports[1], "one loop, one report");
 }

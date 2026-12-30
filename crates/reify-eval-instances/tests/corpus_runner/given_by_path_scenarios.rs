@@ -411,7 +411,10 @@ fn a_claim_the_solve_that_decides_its_hop_reads_is_a_cycle() {
 /// on the path, in the instance's own body, or in the braces of a sub one
 /// level further down. Each is given to the inner
 /// solve, which nests in the trials of the writer's, as the same value given
-/// by name is: `u` is the most it may be, and `x` the most tried.
+/// by name is: `u` is the most it may be, and `x` the most tried. So is a
+/// value that objective reads through `self`, in the braces of another sub:
+/// a name of the instance that wrote them, a `let` over one, or a member of
+/// a sibling that is given it by name or by path (#13156).
 #[test]
 fn a_value_only_an_objective_reads_is_given_by_path_as_by_name() {
     const TWO: &str = "structure def LeafW { param t : Length = 1mm  param w : Length = 1mm }\n";
@@ -424,6 +427,39 @@ fn a_value_only_an_objective_reads_is_given_by_path_as_by_name() {
             "p",
         ),
         ("param p : Length = 1mm  maximize p * x", "p"),
+        (
+            "param p : Length = 1mm  sub other : LeafW { w = self.x  maximize self.p * w }",
+            "p",
+        ),
+        (
+            "param p : Length = 1mm  sub leaf : LeafD { t = self.p }  sub other : LeafW { w = \
+             self.x  maximize self.leaf.t * w }",
+            "p",
+        ),
+        (
+            "sub leaf : LeafD  sub other : LeafW { w = self.x  maximize self.leaf.t * w }",
+            "leaf.t",
+        ),
+        // The path replaces an argument the instance writes.
+        (
+            "sub leaf : LeafD { t = 3mm }  sub other : LeafW { w = self.x  maximize self.leaf.t \
+             * w }",
+            "leaf.t",
+        ),
+        (
+            "param p : Length = 1mm  let q = p + 0mm  sub other : LeafW { w = self.x  maximize \
+             self.q * w }",
+            "p",
+        ),
+        (
+            "param p : Length = 1mm  sub other : LeafD { maximize self.p * self.x }",
+            "p",
+        ),
+        (
+            "param p : Length = 1mm  sub others : Keyed<LeafW> { \"a\" => { w = self.x  maximize \
+             self.p * w } }",
+            "p",
+        ),
     ] {
         let definitions = format!(
             "{TWO}structure def Deep {{ param w : Length = 1mm  sub leaf : LeafW {{ w = self.w  \

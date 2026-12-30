@@ -4,10 +4,12 @@
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
 use crate::affects_test_support::{
-    accepted, affects, affects_handed, braces_affects, braces_affects_handed, name, table,
+    accepted, affects, affects_handed, braces_affects, braces_affects_handed, name, table, writer,
+    writer_below,
 };
 use crate::table_affects::{
-    ArgumentReads, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
+    ArgumentReads, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, WriterRead,
+    WrittenValue,
 };
 
 fn member(text: &str) -> Source {
@@ -254,13 +256,14 @@ fn a_braces_constraint_is_reached_from_the_writer_name_it_reads() {
     ));
     let braces = braces_affects(&output, "Top", "a");
     assert_eq!(
-        reach(braces, &Source::Writer(name("s"))).constraints,
+        reach(braces, &Source::Writer(writer("s"))).constraints,
         vec![0]
     );
     assert_eq!(reach(braces, &member("len")).constraints, vec![0]);
     let top = affects(&output, "Top");
     let s = inputs_at(reach(top, &member("s")), &[step("a")]);
     assert!(s.inputs.is_empty(), "`s` gives `a` no argument");
+    assert_eq!(s.writer, vec![writer("s")]);
     assert_eq!(s.braces_constraints, vec![0]);
     let g = inputs_at(reach(top, &member("g")), &[step("a")]);
     assert_eq!(input_names(g), vec!["len"]);
@@ -270,6 +273,115 @@ fn a_braces_constraint_is_reached_from_the_writer_name_it_reads() {
         vec![0],
         "the braces constraint reads `len`"
     );
+}
+
+/// The writer's reads the braces table `braces` lists, in its order.
+fn writer_reads(braces: &TableAffects) -> Vec<&WriterRead> {
+    braces
+        .sources
+        .iter()
+        .filter_map(|held| match &held.source {
+            Source::Writer(read) => Some(read),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Braces that read a member of another sub of their writer name it by its
+/// path, whichever of a constraint and an objective's term reads it: what
+/// can affect that member reaches the instance the braces are written for,
+/// and what can affect another member of the same sub does not (#13156).
+#[test]
+fn a_braces_read_of_a_siblings_member_is_named_by_that_member() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   param v : Length = 1mm }\n\
+         structure def Top { param u : Length = auto   param x : Length = auto   \
+         constraint u >= 1mm   constraint x >= 1mm   sub leaf : Leaf { t = u   v = x }   \
+         sub f : Leaf { constraint self.leaf.t <= 20mm }   \
+         sub g : Leaf { maximize self.leaf.v * self.u } }\n",
+    );
+    let top = affects(&output, "Top");
+    let (u, x) = (reach(top, &member("u")), reach(top, &member("x")));
+    let (leaf_t, leaf_v) = (
+        writer_below("leaf", None, "t"),
+        writer_below("leaf", None, "v"),
+    );
+
+    let f = braces_affects(&output, "Top", "f");
+    assert_eq!(writer_reads(f), vec![&leaf_t]);
+    assert_eq!(
+        reach(f, &Source::Writer(leaf_t.clone())).constraints,
+        vec![0]
+    );
+    assert_eq!(
+        *inputs_at(u, &[step("f")]),
+        InputsReached {
+            writer: vec![leaf_t],
+            braces_constraints: vec![0],
+            ..InputsReached::default()
+        }
+    );
+    assert_eq!(below(x, &[step("f")]), None, "`x` gives `leaf.v` alone");
+
+    let g = braces_affects(&output, "Top", "g");
+    assert_eq!(writer_reads(g), vec![&writer("u"), &leaf_v]);
+    let [objective] = g.objectives.as_slice() else {
+        panic!("`g`'s braces write one objective: {g:#?}");
+    };
+    let [term] = objective.terms.as_slice() else {
+        panic!("a product is one term: {objective:#?}");
+    };
+    assert_eq!(
+        term.sources,
+        [Source::Writer(writer("u")), Source::Writer(leaf_v.clone())]
+    );
+    for (unknown, read) in [(x, leaf_v), (u, writer("u"))] {
+        assert_eq!(
+            *inputs_at(unknown, &[step("g")]),
+            InputsReached {
+                writer: vec![read],
+                ..InputsReached::default()
+            }
+        );
+    }
+}
+
+/// A keyed entry's member is named with its key, so what is given to
+/// another entry does not reach it. A read that ends at a collection, here
+/// a forall block's in the braces, is named by the collection, a member of
+/// the writer read whole: what any entry is given reaches it.
+#[test]
+fn a_braces_read_of_a_keyed_sibling_is_named_with_its_key() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Top { param u : Length = auto   constraint u >= 1mm   \
+         sub xs : Keyed<Leaf> { \"a\" => { t = u } \"b\" => { t = 2mm } }   \
+         sub f : Leaf { constraint self.xs[\"a\"].t <= 20mm }   \
+         sub g : Leaf { constraint self.xs[\"b\"].t <= 20mm }   \
+         sub h : Leaf { forall e in self.xs: constraint e.t <= 20mm } }\n",
+    );
+    let u = reach(affects(&output, "Top"), &member("u"));
+    let reads = |sub: &str| {
+        let braces = braces_affects(&output, "Top", sub);
+        writer_reads(braces)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let of_a = writer_below("xs", Some("a"), "t");
+    assert_eq!(of_a.text(), "xs[\"a\"].t");
+    assert_eq!(reads("f"), [of_a.clone()]);
+    assert_eq!(inputs_at(u, &[step("f")]).writer, [of_a]);
+    assert_eq!(reads("g"), [writer_below("xs", Some("b"), "t")]);
+    assert_eq!(
+        below(u, &[step("g")]),
+        None,
+        "`u` gives the entry `a` alone"
+    );
+    assert_eq!(reads("h"), [writer("xs")]);
+    let h = inputs_at(u, &[step("h")]);
+    assert_eq!(h.writer, [writer("xs")]);
+    assert_eq!(h.braces_constraints, [0]);
 }
 
 /// A constructor `auto` that rule F anchors is a source of its own, reaching
@@ -581,7 +693,7 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     let braces = braces_affects(&output, "Asm", "b");
     assert_eq!(
         braces.guard(argument.index),
-        Some(&[Source::Writer(name("enabled"))][..]),
+        Some(&[Source::Writer(writer("enabled"))][..]),
         "{braces:#?}"
     );
 }
@@ -643,7 +755,7 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         affects,
         &WrittenValue::Writer {
             steps: vec![step("d")],
-            name: name("w"),
+            read: writer("w"),
         },
     )
     .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
