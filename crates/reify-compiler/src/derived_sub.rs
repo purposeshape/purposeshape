@@ -3,28 +3,34 @@
 
 use std::collections::HashSet;
 
-use reify_ast::{MemberDecl, SubDecl};
+use reify_ast::{ColonBody, MemberDecl, SubDecl, SubForm};
 
-/// The sub whose structure `sub` is an instance of: `sub` itself, or, for a
-/// derived sub, the one its chain of prototypes among `members`, the entity's
-/// own, starts from. `None` when that chain runs in a cycle or reaches a name
-/// that is not one instance: no sub of the entity, or a collection.
+/// The form that names the structure `sub` is an instance of: `sub`'s own, or,
+/// for a derived sub, that of the sub its chain of prototypes among `members`,
+/// the entity's own, starts from. `None` when that chain runs in a cycle or
+/// reaches a name that is not one instance: no sub of the entity, or a
+/// collection. It is never [`SubForm::Derived`].
 pub(crate) fn instantiated_sub<'a>(
     sub: &'a SubDecl,
     members: &'a [MemberDecl],
-) -> Option<&'a SubDecl> {
+) -> Option<&'a SubForm> {
     let mut followed = HashSet::new();
-    let mut current = sub;
-    while let Some(derivation) = &current.derivation {
+    let mut current = &sub.form;
+    while let SubForm::Derived(derivation) = current {
         let prototype = &derivation.prototype.name;
         if !followed.insert(prototype) {
             return None;
         }
         current = members.iter().find_map(|member| match member {
-            MemberDecl::Sub(s) if s.name == *prototype => Some(s),
+            MemberDecl::Sub(s) if s.name == *prototype => Some(&s.form),
             _ => None,
         })?;
-        if current.is_collection || !current.keyed_members.is_empty() {
+        if let SubForm::Collection { .. }
+        | SubForm::Colon {
+            body: Some(ColonBody::Keyed(_)),
+            ..
+        } = current
+        {
             return None;
         }
     }

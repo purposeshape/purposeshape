@@ -3,7 +3,7 @@
 //! [`derived_sub_refusals`] gives. #6616 stops the first of the two calls when
 //! it lowers the arm.
 
-use reify_ast::{Declaration, MemberDecl, ParsedModule, SubDerivationKind, walk_all_member_bodies};
+use reify_ast::{Declaration, MemberDecl, ParsedModule, SubDerivationKind, SubForm, walk_all_member_bodies};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
 /// One [`DiagnosticCode::DerivedSubNotCompiled`] error for each derived sub
@@ -27,7 +27,7 @@ fn refuse_in(members: &[MemberDecl], refusals: &mut Vec<Diagnostic>) {
         let MemberDecl::Sub(sub) = member else {
             return;
         };
-        let Some(derivation) = &sub.derivation else {
+        let SubForm::Derived(derivation) = &sub.form else {
             return;
         };
         let word = match derivation.kind {

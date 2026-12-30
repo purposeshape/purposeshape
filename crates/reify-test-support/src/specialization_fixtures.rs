@@ -14,7 +14,11 @@
 //! valid `LSP Position { line: 0, character: N }` without any out-of-bounds
 //! access.
 
-use reify_ast::{ConstraintDecl, Declaration, Expr, ExprKind, KeyedSubMemberEntry, LetDecl, MemberDecl, ParamDecl, PortDecl, StructureDef, SubDecl};
+use reify_ast::{
+    ColonBody, ConstraintDecl, Declaration, Expr, ExprKind, KeyedSubMemberEntry, LetDecl,
+    MemberDecl, ParamDecl, PortDecl, StructureDef, SubDecl, SubDerivation, SubForm,
+    SubParamOverride,
+};
 use reify_core::{ContentHash, ModulePath, SourceSpan};
 
 /// Dummy span for structure-level and default-use nodes: bytes 10–20.
@@ -100,58 +104,39 @@ pub fn make_port(name: &str, span: SourceSpan) -> MemberDecl {
     })
 }
 
-/// Build a bare (no-body) `MemberDecl::Sub` with the given `name` and `span`.
-///
-/// `structure_name` is `"Foo"`; `body` is `None`; `content_hash` is
-/// [`dummy_hash()`].
-pub fn make_sub_bare(name: &str, span: SourceSpan) -> MemberDecl {
+/// Build `sub <name> : Foo`, with the braces `body` when given; its
+/// `content_hash` is [`dummy_hash()`].
+fn make_colon_sub(name: &str, span: SourceSpan, body: Option<ColonBody>) -> MemberDecl {
     MemberDecl::Sub(SubDecl {
         name: name.to_string(),
-        structure_name: "Foo".to_string(),
-        type_args: Vec::new(),
-        args: Vec::new(),
-        is_collection: false,
+        form: SubForm::Colon {
+            structure_name: "Foo".to_string(),
+            type_args: Vec::new(),
+            body,
+        },
         where_clause: None,
-        body: None,
-        spec_param_overrides: Vec::new(),
-        keyed_members: Vec::new(),
         is_aux: false,
         is_priv: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: Vec::new(),
-        derivation: None,
         span,
         content_hash: dummy_hash(),
     })
 }
 
-/// Build a `MemberDecl::Sub` that opens a specialization scope with `body`.
-///
-/// `structure_name` is `"Foo"`; `body` is `Some(body)`; `content_hash` is
-/// [`dummy_hash()`].
+/// Build the `MemberDecl::Sub` of `sub <name> : Foo`, written with no braces.
+pub fn make_sub_bare(name: &str, span: SourceSpan) -> MemberDecl {
+    make_colon_sub(name, span, None)
+}
+
+/// Build the `MemberDecl::Sub` of `sub <name> : Foo { body }`, which opens a
+/// specialization scope.
 pub fn make_sub_with_body(name: &str, span: SourceSpan, body: Vec<MemberDecl>) -> MemberDecl {
-    MemberDecl::Sub(SubDecl {
-        name: name.to_string(),
-        structure_name: "Foo".to_string(),
-        type_args: Vec::new(),
-        args: Vec::new(),
-        is_collection: false,
-        where_clause: None,
-        body: Some(body),
-        spec_param_overrides: Vec::new(),
-        keyed_members: Vec::new(),
-        is_aux: false,
-        is_priv: false,
-        pose_expr: None,
-        index_binder: None,
-        index_domain: None,
-        relate_relations: Vec::new(),
-        derivation: None,
-        span,
-        content_hash: dummy_hash(),
-    })
+    let body = ColonBody::Members {
+        members: body,
+        overrides: Vec::new(),
+    };
+    make_colon_sub(name, span, Some(body))
 }
 
 /// Build a `MemberDecl::Let` with the given `name`.
@@ -219,15 +204,50 @@ pub fn parsed_module_with_structure_members(
     }
 }
 
+/// The members and the assignments of the specialization body `sub` is written
+/// with. Panics, dumping the offending AST, on a sub of any other form.
+pub fn specialization_body(sub: &SubDecl) -> (&[MemberDecl], &[SubParamOverride]) {
+    let SubForm::Colon {
+        body: Some(ColonBody::Members { members, overrides }),
+        ..
+    } = &sub.form
+    else {
+        panic!("expected a sub with a specialization body, got {sub:#?}");
+    };
+    (members, overrides)
+}
+
+/// The entries of the keyed block `sub` is written with. Panics, dumping the
+/// offending AST, on a sub of any other form.
+pub fn keyed_entries(sub: &SubDecl) -> &[KeyedSubMemberEntry] {
+    let SubForm::Colon {
+        body: Some(ColonBody::Keyed(entries)),
+        ..
+    } = &sub.form
+    else {
+        panic!("expected a sub with a keyed block, got {sub:#?}");
+    };
+    entries
+}
+
+/// What the derived sub `sub` is derived from and how. Panics, dumping the
+/// offending AST, on a sub of any other form.
+pub fn derivation(sub: &SubDecl) -> &SubDerivation {
+    let SubForm::Derived(derivation) = &sub.form else {
+        panic!("expected a derived sub, got {sub:#?}");
+    };
+    derivation
+}
+
 /// The keyed entries of the single `sub` member in `members`, asserting the
 /// keyed lowering on the way through.
 ///
 /// NON-VACUITY guard shared by every keyed-sub test: a member the parser
-/// hoisted into `SubDecl.body` — or up to the structure's top level — would be
-/// found by a pre-existing body-form path, so it would discriminate nothing.
-/// Panics, naming the broken invariant and dumping the offending AST, unless
-/// `members` holds exactly one `Sub`, lowered with `body: None` and at least
-/// one keyed entry.
+/// hoisted into `ColonBody::Members` — or up to the structure's top level —
+/// would be found by a pre-existing body-form path, so it would discriminate
+/// nothing. Panics, naming the broken invariant and dumping the offending AST,
+/// unless `members` holds exactly one `Sub`, lowered with `ColonBody::Keyed`
+/// and at least one keyed entry.
 pub fn single_keyed_sub_entries(members: &[MemberDecl]) -> &[KeyedSubMemberEntry] {
     let subs: Vec<_> = members
         .iter()
@@ -240,16 +260,12 @@ pub fn single_keyed_sub_entries(members: &[MemberDecl]) -> &[KeyedSubMemberEntry
         [sub] => *sub,
         other => panic!("fixture must contain exactly one top-level Sub, got {other:#?}"),
     };
+    let entries = keyed_entries(sub);
     assert!(
-        sub.body.is_none(),
-        "the keyed form must lower with `body: None`, got {:#?}",
-        sub.body
-    );
-    assert!(
-        !sub.keyed_members.is_empty(),
+        !entries.is_empty(),
         "fixture must lower to at least one keyed entry, got {sub:#?}"
     );
-    &sub.keyed_members
+    entries
 }
 
 /// A source stub long enough for all span offsets (up to [`sub_span()`]
@@ -337,11 +353,16 @@ mod tests {
         assert_eq!(s.name, "s");
         assert_eq!(s.span, sub_span());
         assert_eq!(s.content_hash, dummy_hash());
-        assert!(s.body.is_none());
-        assert_eq!(s.structure_name, "Foo");
-        assert!(s.type_args.is_empty());
-        assert!(s.args.is_empty());
-        assert!(!s.is_collection);
+        let SubForm::Colon {
+            structure_name,
+            type_args,
+            body: None,
+        } = &s.form
+        else {
+            panic!("expected a colon sub with no braces, got {:?}", s.form);
+        };
+        assert_eq!(structure_name, "Foo");
+        assert!(type_args.is_empty());
         assert!(s.where_clause.is_none());
     }
 
@@ -354,9 +375,9 @@ mod tests {
         };
         assert_eq!(s.name, "s");
         assert_eq!(s.span, sub_span());
-        let body = s.body.expect("body should be Some");
-        assert_eq!(body.len(), 1);
-        assert!(matches!(body[0], MemberDecl::Param(_)));
+        let (members, overrides) = specialization_body(&s);
+        assert!(matches!(members, [MemberDecl::Param(_)]));
+        assert!(overrides.is_empty());
     }
 
     #[test]
