@@ -150,9 +150,13 @@ impl OwnProblem {
     /// An instance below that an input or the group reaches only through
     /// what its braces read of this one is not common to them as such: that
     /// read leads to the lines of the braces that make it, which are compared
-    /// one by one, by the constraint or the term. Taking the instance as
-    /// common would give the solve a value nothing of it reads, so a value
-    /// that depends on the group's own answer would make a cycle of nothing.
+    /// one by one, by the constraint or the term. A trial of the group visits
+    /// the instance for them, but reads the answer of a solve of the
+    /// instance's own only where a line that counts rests on it, or a gap it
+    /// follows starts there (`trial_walk::inner_decision`). Taking the
+    /// instance as common would give the solve a value nothing of it reads,
+    /// so a value that depends on the group's own answer would make a cycle
+    /// of nothing.
     /// It is common where a solve of the instance's own is given the read:
     /// whoever reads that solve's answer rests on it, and a solve that did
     /// not take it in before its first trial would wait on the outer solve

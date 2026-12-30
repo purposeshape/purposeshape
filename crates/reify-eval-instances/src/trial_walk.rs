@@ -26,10 +26,9 @@
 //! `stop_at`, which alone decides whether the walk goes on: the walk never
 //! stops of itself at a read that fails. A read that gave nothing to read
 //! further (absent, failed, or of undetermined presence) is recorded and
-//! passed over. The decisions of the unknowns of
-//! the instances visited below the owner are read only when asked
-//! ([`inner_decisions`]), so a caller that does not ask runs no inner
-//! solve for them.
+//! passed over. The decision of an unknown of an instance visited below the
+//! owner is read only when asked for by name ([`inner_decision`]), so a
+//! caller runs no inner solve it does not ask about.
 //!
 //! The walk of a part ([`walk_part`]; γ₂, #11837) is the same walk, and
 //! what it visits is its one difference: by the relation (PRD 5.3), as
@@ -785,45 +784,70 @@ pub async fn walk_part(
     walked
 }
 
-/// The decision of each unknown of each instance `walked` visited below
-/// the owner, read through `trial` at `<instance>/solves/<unknown step>`,
-/// in the order the walk visited them and each problem lists them.
+/// The decision of the unknown that `place` names, read through `trial`,
+/// where it is an unknown of an instance `walked` visited below the owner. No
+/// other decision is read: a trial that read one its judgement does not use
+/// would rest on that unknown's solve, and could wait on it for nothing
+/// (#13156).
 // G-allow: a solve's body tells an inner "none found" from an inner "no value fits" through it (reify-eval-solve)
-pub async fn inner_decisions(trial: &Trial<'_>, walked: &Walked) -> Vec<InnerDecision> {
+pub async fn inner_decision(
+    trial: &Trial<'_>,
+    walked: &Walked,
+    place: &PlaceName,
+) -> Option<InnerDecision> {
+    let named = place.typed();
+    let (at, step) =
+        inner_unknowns(walked).find(|(at, step)| typed(&joined(at, [step])) == named)?;
+    Some(decision_of(trial, at, &step).await)
+}
+
+/// The decision of each unknown of each instance `walked` visited below the
+/// owner, read through `trial`, in the order of [`inner_unknowns`].
+#[cfg(test)]
+pub(crate) async fn inner_decisions(trial: &Trial<'_>, walked: &Walked) -> Vec<InnerDecision> {
     let mut decisions = Vec::new();
-    let below = walked.entered.iter().filter(|entered| !entered.at.is_empty());
-    for Entered { at, problem, .. } in below {
-        for unknown in &problem.get().unknowns {
-            let step = unknown.step();
-            let decision_at = joined(at, [&step_map::solves(), &step]);
-            let read = match trial
-                .read_failing::<Decision>(&before_trial::below_instance(&decision_at))
-                .await
-            {
-                (Read::Value(decision), _, _) => DecisionSeen::Decision((*decision).clone()),
-                (Read::Absent, _, _) => DecisionSeen::Absent,
-                (Read::PresenceUndetermined(class), _, _) => {
-                    DecisionSeen::PresenceUndetermined(class)
-                }
-                (Read::Failed, failure, _) => {
-                    match failure.as_ref().and_then(SolveFailure::own_of) {
-                        Some(SolvesOwn::Cycle) => DecisionSeen::Cycle,
-                        // The decision is read at `<at>/solves/<step>`:
-                        // `at` is the solving instance.
-                        Some(SolvesOwn::Solve(failure)) => {
-                            DecisionSeen::SolvesOwn(failure.below(&typed(at)))
-                        }
-                        None => DecisionSeen::Failed,
-                    }
-                }
-            };
-            decisions.push(InnerDecision {
-                unknown: UnknownName::below_owner(joined(at, [&step])),
-                read,
-            });
-        }
+    for (at, step) in inner_unknowns(walked) {
+        decisions.push(decision_of(trial, at, &step).await);
     }
     decisions
+}
+
+/// Each unknown of each instance `walked` visited below the owner: the
+/// instance, by steps below the owner, and the unknown's step below it, in
+/// the order the walk visited them and each problem lists them.
+fn inner_unknowns(walked: &Walked) -> impl Iterator<Item = (&[Step], Step)> {
+    walked
+        .entered
+        .iter()
+        .filter(|entered| !entered.at.is_empty())
+        .flat_map(|Entered { at, problem, .. }| {
+            let unknowns = problem.get().unknowns.iter();
+            unknowns.map(move |unknown| (at.as_slice(), unknown.step()))
+        })
+}
+
+/// The decision of the unknown at `step` below the instance at `at`, read
+/// through `trial` at `<at>/solves/<step>`.
+async fn decision_of(trial: &Trial<'_>, at: &[Step], step: &Step) -> InnerDecision {
+    let decision_at = joined(at, [&step_map::solves(), step]);
+    let read = match trial
+        .read_failing::<Decision>(&before_trial::below_instance(&decision_at))
+        .await
+    {
+        (Read::Value(decision), _, _) => DecisionSeen::Decision((*decision).clone()),
+        (Read::Absent, _, _) => DecisionSeen::Absent,
+        (Read::PresenceUndetermined(class), _, _) => DecisionSeen::PresenceUndetermined(class),
+        (Read::Failed, failure, _) => match failure.as_ref().and_then(SolveFailure::own_of) {
+            Some(SolvesOwn::Cycle) => DecisionSeen::Cycle,
+            // `at` is the solving instance.
+            Some(SolvesOwn::Solve(failure)) => DecisionSeen::SolvesOwn(failure.below(&typed(at))),
+            None => DecisionSeen::Failed,
+        },
+    };
+    InnerDecision {
+        unknown: UnknownName::below_owner(joined(at, [step])),
+        read,
+    }
 }
 
 /// The caller stopped the walk.

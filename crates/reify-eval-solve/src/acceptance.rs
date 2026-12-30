@@ -137,7 +137,6 @@ pub(crate) async fn judge(
     )
     .await;
     let mut judged = Judged::default();
-    let mut inner: Option<Vec<InnerDecision>> = None;
     let mut verdicts = Vec::new();
     for reading in walked.readings() {
         match reading {
@@ -154,9 +153,7 @@ pub(crate) async fn judge(
                     Seen::Violated => judged.turn_down(constraint),
                     Seen::Undetermined { .. } | Seen::PresenceUndetermined(_) => {
                         let gap = verdict.gap.as_ref();
-                        judged
-                            .undetermined(trial, &walked, &mut inner, constraint, gap)
-                            .await;
+                        judged.undetermined(trial, &walked, constraint, gap).await;
                     }
                     Seen::Failed(failed) => judged.failed_at(&walked, constraint, failed),
                 }
@@ -167,9 +164,7 @@ pub(crate) async fn judge(
                 Fate::Read | Fate::Absent => {}
                 Fate::PresenceUndetermined(_) => {
                     let gap = read.gap.as_ref();
-                    judged
-                        .undetermined(trial, &walked, &mut inner, None, gap)
-                        .await;
+                    judged.undetermined(trial, &walked, None, gap).await;
                 }
                 Fate::Failed(failed) => judged.failed_at(&walked, None, failed),
             },
@@ -224,27 +219,6 @@ fn digested(walked: &Walked, term: &TermSeen) -> TermReading<UnknownName> {
         read,
         read_directly_by: term.read_directly_by.clone(),
     }
-}
-
-/// The inner unknown a gap starts at, with its decision, where it starts
-/// at one; the inner decisions are read once, and only when a gap needs
-/// them.
-async fn inner_decision(
-    trial: &Trial<'_>,
-    walked: &Walked,
-    inner: &mut Option<Vec<InnerDecision>>,
-    start: &PlaceName,
-) -> Option<InnerDecision> {
-    if inner.is_none() {
-        *inner = Some(trial_walk::inner_decisions(trial, walked).await);
-    }
-    let typed = start.typed();
-    inner
-        .as_ref()
-        .expect("read above")
-        .iter()
-        .find(|decision| decision.unknown.typed() == typed)
-        .cloned()
 }
 
 /// What a trial's readings showed so far.
@@ -337,13 +311,12 @@ impl Judged {
     /// A reading of undetermined state or presence, a verdict of
     /// `constraint` or a structure read (none), whose gap is `gap`:
     /// turning the candidate down where it has none; otherwise judged at
-    /// each place its gap starts at, with the inner unknown there, read
-    /// from `inner` when first needed.
+    /// each place its gap starts at, with the inner unknown there, the one
+    /// inner decision read for it.
     async fn undetermined(
         &mut self,
         trial: &Trial<'_>,
         walked: &Walked,
-        inner: &mut Option<Vec<InnerDecision>>,
         constraint: Option<&VerdictSeen>,
         gap: Option<&Gap>,
     ) {
@@ -352,7 +325,7 @@ impl Judged {
             return;
         };
         for start in gap.starts() {
-            let decision = inner_decision(trial, walked, inner, start).await;
+            let decision = trial_walk::inner_decision(trial, walked, start).await;
             self.undetermined_at(walked, constraint, start, decision);
         }
     }
