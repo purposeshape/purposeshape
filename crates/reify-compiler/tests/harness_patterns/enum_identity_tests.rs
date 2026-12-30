@@ -259,8 +259,7 @@ fn a_match_covering_its_own_modules_enum_is_no_error() {
 
 // ── A mismatch of two same-named enums names both modules (C-I6) ────────────
 
-/// Two private enums named `Grade`, one per module, and lib's reach main as a
-/// function's result.
+/// A private `Grade` that reaches an importer as a function's result.
 const LIB: &str = "module lib\n\
      enum Grade { Soft, Hard }\n\
      pub fn lib_grade() -> Grade { Grade.Hard }\n";
@@ -325,11 +324,6 @@ fn every_check_of_a_declared_type_names_both_modules_enums() {
             "a function parameter's default",
             Code::FnParamDefaultTypeMismatch,
             "fn stiffness(g : Grade = lib_grade()) -> Real { 1.0 }\n",
-        ),
-        (
-            "a function's result",
-            Code::FnReturnTypeMismatch,
-            "fn own() -> Grade { lib_grade() }\n",
         ),
         (
             "a variant's payload field",

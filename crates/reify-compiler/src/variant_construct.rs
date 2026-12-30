@@ -397,15 +397,16 @@ pub(crate) fn compile_variant_construct(
                     enum_defs.all_including_hidden(),
                 )
             {
+                let (expected, actual) = Type::pair_names(&substituted, &value.result_type);
                 diagnostics.push(
                     Diagnostic::error(format!(
-                        "field '{}' of variant '{}' expects type {}, got {}",
-                        field_name, variant_name, substituted, value.result_type
+                        "field '{field_name}' of variant '{variant_name}' expects type \
+                         {expected}, got {actual}"
                     ))
                     .with_code(DiagnosticCode::VariantPayloadType)
                     .with_label(DiagnosticLabel::new(
                         span,
-                        format!("expected {}, got {}", substituted, value.result_type),
+                        format!("expected {expected}, got {actual}"),
                     )),
                 );
             }

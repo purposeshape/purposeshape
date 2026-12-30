@@ -5312,16 +5312,17 @@ fn emit_constraint_arg_type_mismatches(
         };
         if !constraint_arg_type_conforms(param_ty, &compiled_arg.result_type) {
             let arg_span = arg_spans.get(arg_name.as_str()).copied().unwrap_or(ci.span);
+            let (expected, actual) = Type::pair_names(param_ty, &compiled_arg.result_type);
             diagnostics.push(
                 Diagnostic::error(format!(
                     "type mismatch: argument '{}' for constraint '{}' \
-                     has type {} but parameter expects {}",
-                    arg_name, ci.name, compiled_arg.result_type, param_ty,
+                     has type {actual} but parameter expects {expected}",
+                    arg_name, ci.name,
                 ))
                 .with_code(DiagnosticCode::ConstraintArgTypeMismatch)
                 .with_label(DiagnosticLabel::new(
                     arg_span,
-                    format!("expected {}, got {}", param_ty, compiled_arg.result_type),
+                    format!("expected {expected}, got {actual}"),
                 )),
             );
             any_emitted = true;

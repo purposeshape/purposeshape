@@ -68,8 +68,8 @@ use crate::orientation_signatures::{
     orientation_typed_fn_result_type,
 };
 use crate::overload_resolution::{
-    OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
-    resolve_function_overload, try_default_padding,
+    OverloadResolution, format_fn_signature, no_matching_overload_message,
+    provided_prefix_admits_padding, resolve_function_overload, try_default_padding,
 };
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
@@ -2609,8 +2609,10 @@ fn compile_expr_guarded_with_expected_inner(
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     // Multiple user fns match — ambiguous call
-                    let candidate_sigs: Vec<String> =
-                        candidates.iter().map(|f| format_fn_signature(f)).collect();
+                    let candidate_sigs: Vec<String> = candidates
+                        .iter()
+                        .map(|f| format_fn_signature(f, Type::to_string))
+                        .collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
                     make_poison_literal(
                         diagnostics,
@@ -2693,10 +2695,6 @@ fn compile_expr_guarded_with_expected_inner(
                         return make_poison_literal(diagnostics, diagnostic);
                     }
                     // User functions with this name exist, but none match — error with candidates
-                    let candidate_sigs: Vec<String> = named_candidates
-                        .iter()
-                        .map(|f| format_fn_signature(f))
-                        .collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
                     //
                     // task 4581 / esc-4120-17: BT1↔BT6 code uniformity. When the
@@ -2712,15 +2710,10 @@ fn compile_expr_guarded_with_expected_inner(
                     // priority; this only fills in the previously-untagged else.
                     // Message and label stay byte-identical in both branches, so only
                     // the code distinguishes them.
-                    let base_diag = Diagnostic::error(format!(
-                        "no matching overload for {}({}), candidates: {}",
+                    let base_diag = Diagnostic::error(no_matching_overload_message(
                         name,
-                        arg_types
-                            .iter()
-                            .map(|t| format!("{}", t))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        candidate_sigs.join(", ")
+                        &arg_types,
+                        &named_candidates,
                     ))
                     .with_label(DiagnosticLabel::new(expr.span, "no matching overload"));
                     let diag = if coerce::is_selector_kind_mismatch_nomatch(
@@ -5977,8 +5970,10 @@ fn compile_expr_guarded_with_expected_inner(
                     build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
-                    let candidate_sigs: Vec<String> =
-                        candidates.iter().map(|f| format_fn_signature(f)).collect();
+                    let candidate_sigs: Vec<String> = candidates
+                        .iter()
+                        .map(|f| format_fn_signature(f, Type::to_string))
+                        .collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to suppress cascade.
                     make_poison_literal(
                         diagnostics,

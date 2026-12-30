@@ -1452,11 +1452,12 @@ pub(super) fn check_phase_check_members_against_requirements(
                 // Widening this arm to also check `available_defaults` would silently accept
                 // structures whose explicit members carry the wrong type, which is incorrect.
                 if !implicitly_converts_to(actual_type, expected_type) {
+                    let (expected, actual) = Type::pair_names(expected_type, actual_type);
                     diagnostics.push(match shadowed {
                         Some(shadowed) => obligation_error(shadowed),
                         None => Diagnostic::error(format!(
-                            "type mismatch for trait member '{}': expected {}, got {}",
-                            req.name, expected_type, actual_type
+                            "type mismatch for trait member '{}': expected {expected}, got {actual}",
+                            req.name
                         ))
                         .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                         .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
@@ -1486,11 +1487,12 @@ pub(super) fn check_phase_check_members_against_requirements(
                     }
                     Some(default_type) => {
                         // Same-kind default but wrong type → type mismatch.
+                        let (expected, available) = Type::pair_names(expected_type, default_type);
                         diagnostics.push(
                             Diagnostic::error(format!(
                                 "type mismatch for trait member '{}': \
-                                 requirement expects {}, available default has {}",
-                                req.name, expected_type, default_type
+                                 requirement expects {expected}, available default has {available}",
+                                req.name
                             ))
                             .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                             .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
@@ -1619,12 +1621,14 @@ pub(super) fn check_phase_check_members_against_requirements(
                 name,
                 shadowed,
             ),
-            (Some(conformer_type), None) => Diagnostic::error(format!(
-                "type mismatch for trait member '{}': expected {}, got {}",
-                name, trait_declared_type, conformer_type
-            ))
-            .with_code(DiagnosticCode::TypeMismatchForTraitMember)
-            .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
+            (Some(conformer_type), None) => {
+                let (expected, actual) = Type::pair_names(trait_declared_type, conformer_type);
+                Diagnostic::error(format!(
+                    "type mismatch for trait member '{name}': expected {expected}, got {actual}"
+                ))
+                .with_code(DiagnosticCode::TypeMismatchForTraitMember)
+                .with_label(DiagnosticLabel::new(structure.span, "type mismatch"))
+            }
         };
         diagnostics.push(diagnostic);
     }
@@ -1792,10 +1796,11 @@ pub(super) fn check_phase_inject_defaults(
                 if let Some(annotation_ty) = cell_type.as_ref().and_then(resolved_trait_type)
                     && !type_compatible(annotation_ty, &compiled_expr.result_type)
                 {
+                    let (expected, actual) =
+                        Type::pair_names(annotation_ty, &compiled_expr.result_type);
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "type mismatch for trait let '{}': annotation expects {}, expression evaluates to {}",
-                            name, annotation_ty, compiled_expr.result_type
+                            "type mismatch for trait let '{name}': annotation expects {expected}, expression evaluates to {actual}"
                         ))
                         .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                         .with_label(DiagnosticLabel::new(default.span, "type mismatch")),

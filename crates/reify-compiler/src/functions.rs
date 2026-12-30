@@ -411,10 +411,11 @@ pub(crate) fn compile_fn_param_defaults(
         if let (Some(default), Some(syntax_default)) = (compiled_default, &p.default)
             && !fn_param_default_compatible(param_ty, &default.result_type)
         {
+            let (declared, produced) = Type::pair_names(param_ty, &default.result_type);
             diagnostics.push(
                 Diagnostic::error(format!(
-                    "function '{}' param '{}' default type mismatch: declared param type `{}`, default expression produces `{}`",
-                    fn_def.name, p.name, param_ty, default.result_type
+                    "function '{}' param '{}' default type mismatch: declared param type `{declared}`, default expression produces `{produced}`",
+                    fn_def.name, p.name
                 ))
                 .with_code(DiagnosticCode::FnParamDefaultTypeMismatch)
                 .with_label(DiagnosticLabel::new(

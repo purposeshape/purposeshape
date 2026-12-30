@@ -104,6 +104,19 @@ fn a_pair_of_types_prints_qualified_only_when_the_bare_renderings_collide() {
     );
 }
 
+/// Two of the three collide, so all three print qualified, the third as well.
+#[test]
+fn a_message_naming_many_types_qualifies_all_of_them_when_two_collide() {
+    let main = enum_type("main", "Grade");
+    let lib = enum_type("lib", "Grade");
+    let other = enum_type("main", "Other");
+    let spell = Type::spelling_among(&[&main, &other, &lib]);
+    assert_eq!(spell(&main), "Enum(main::Grade)");
+    assert_eq!(spell(&other), "Enum(main::Other)");
+    let spell = Type::spelling_among(&[&main, &other, &main]);
+    assert_eq!(spell(&main), "Enum(Grade)");
+}
+
 #[test]
 fn a_content_hash_folds_an_enums_module_and_moves_no_other_type() {
     let nmod = enum_type("nmod", "Grade");

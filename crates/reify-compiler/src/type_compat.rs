@@ -297,8 +297,11 @@ pub fn type_compatible(param_ty: &Type, arg_ty: &Type) -> bool {
 /// the variant-payload check in `variant_construct.rs` and the ctor-conformance enum arm
 /// in `type_acceptance.rs`.
 ///
-/// Both sides must denote the same declared enum ([`base_enum_name`]). A type that
-/// denotes no enum makes the answer `false`; callers keep their own fallbacks for it.
+/// Two bare enum types are compatible exactly when they name one definition: two
+/// modules' same-named enums are not (PRD cross-module-lexical-scoping C-I10). A pair
+/// with a generic enum's `Type::Applied` on either side, which carries no module, must
+/// denote the same declared enum by name ([`base_enum_name`]). A type that denotes no
+/// enum makes the answer `false`; callers keep their own fallbacks for it.
 ///
 /// When both sides spell their generic arguments (`Type::Applied`), the arities must
 /// agree and every argument pair must be compatible. A pair is compatible when:
@@ -317,6 +320,9 @@ pub(crate) fn enum_types_compatible(
     supplied: &Type,
     enum_defs: &[EnumDef],
 ) -> bool {
+    if let (Type::Enum(declared), Type::Enum(supplied)) = (declared, supplied) {
+        return declared == supplied;
+    }
     let same_enum = match (
         base_enum_name(declared, enum_defs),
         base_enum_name(supplied, enum_defs),
@@ -362,9 +368,10 @@ fn enum_type_arg_compatible(declared: &Type, supplied: &Type, enum_defs: &[EnumD
 /// bare `Type::Enum(n)` and for a `Type::Applied { name: n, .. }` whose `n`
 /// names a declared enum in `enum_defs`; `None` otherwise.
 ///
-/// This is the identity primitive, "which declared enum is this type", across the
-/// bare and applied spellings. It answers identity, not compatibility: the
-/// compatibility oracle [`enum_types_compatible`], the ctor-conformance relation's
+/// This answers "which declared enum is this type", across the bare and applied
+/// spellings, by the one name both carry; two bare types are told apart by their
+/// definitions instead. It is not compatibility: the compatibility oracle
+/// [`enum_types_compatible`], the ctor-conformance relation's
 /// family dispatch in `type_acceptance.rs` and entity.rs's declaration-form match all
 /// route through it, so they cannot disagree about what counts as an applied enum.
 ///

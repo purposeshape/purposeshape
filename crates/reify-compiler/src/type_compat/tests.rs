@@ -502,6 +502,22 @@ fn enum_types_compatible_compares_spelled_args_and_tolerates_unknowns() {
             bare("Result"),
             true,
         ),
+        ("one definition, bare", bare("Hue"), bare("Hue"), true),
+        (
+            "same name, other module, bare",
+            bare("Hue"),
+            reify_test_support::enum_type_in("other", "Hue"),
+            false,
+        ),
+        (
+            "same name, other module, as a spelled argument",
+            applied("Tree", vec![bare("Hue")]),
+            applied(
+                "Tree",
+                vec![reify_test_support::enum_type_in("other", "Hue")],
+            ),
+            false,
+        ),
         (
             "other enum, bare",
             bare("Hue"),

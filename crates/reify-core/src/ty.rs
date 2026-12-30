@@ -963,14 +963,25 @@ impl Type {
         }
     }
 
-    /// `a` and `b` as one diagnostic names them: bare, or both qualified where
-    /// their bare renderings are equal although the types differ (PRD
-    /// cross-module-lexical-scoping C-I6).
+    /// `a` and `b` as one diagnostic names them ([`Self::spelling_among`]).
     pub fn pair_names(a: &Type, b: &Type) -> (String, String) {
-        if bare_names_collide(a, b) {
-            (a.qualified().to_string(), b.qualified().to_string())
+        let spell = Type::spelling_among(&[a, b]);
+        (spell(a), spell(b))
+    }
+
+    /// How a diagnostic that names every one of `types` spells each: bare, or
+    /// all of them qualified where two differ although their bare renderings
+    /// are equal (PRD cross-module-lexical-scoping C-I6).
+    pub fn spelling_among(types: &[&Type]) -> fn(&Type) -> String {
+        let collide = types.iter().enumerate().any(|(index, a)| {
+            types[..index]
+                .iter()
+                .any(|b| bare_names_collide::<Type>(a, b))
+        });
+        if collide {
+            |ty| ty.qualified().to_string()
         } else {
-            (a.to_string(), b.to_string())
+            |ty| ty.to_string()
         }
     }
 
