@@ -6,7 +6,7 @@
 //! and answers the result's id, so the same fixture serves an `OcctKernel`
 //! and a `GeometryKernel` trait object alike.
 
-use reify_ir::{GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryOp};
 use reify_test_support::quantities::metres;
 
 const PLATE_SIDE: f64 = 0.2;
@@ -50,10 +50,10 @@ pub(crate) fn hole_grid(run: &mut Run<'_>) -> GeometryOp {
         target: corner_hole(run),
         direction1: [1.0, 0.0, 0.0],
         count1: HOLES_PER_SIDE,
-        spacing1: Value::Real(HOLE_PITCH),
+        spacing1: metres(HOLE_PITCH),
         direction2: [0.0, 1.0, 0.0],
         count2: HOLES_PER_SIDE,
-        spacing2: Value::Real(HOLE_PITCH),
+        spacing2: metres(HOLE_PITCH),
     }
 }
 

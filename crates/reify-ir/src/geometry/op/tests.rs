@@ -553,7 +553,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
                 target: GeometryHandleId(1),
                 direction: [1.0, 0.0, 0.0],
                 count: 3,
-                spacing: Value::Real(0.01),
+                spacing: metres(0.01),
             },
         ),
         (
@@ -563,7 +563,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
                 axis_origin: [0.0, 0.0, 0.0],
                 axis_dir: [0.0, 0.0, 1.0],
                 count: 4,
-                angle: Value::Real(std::f64::consts::TAU),
+                angle: radians(std::f64::consts::TAU),
             },
         ),
         (
@@ -580,10 +580,10 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
                 target: GeometryHandleId(1),
                 direction1: [1.0, 0.0, 0.0],
                 count1: 2,
-                spacing1: Value::Real(0.01),
+                spacing1: metres(0.01),
                 direction2: [0.0, 1.0, 0.0],
                 count2: 2,
-                spacing2: Value::Real(0.01),
+                spacing2: metres(0.01),
             },
         ),
         (

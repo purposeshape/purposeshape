@@ -255,7 +255,7 @@ fn new_ops_export_step() {
             target: box_h.id,
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::Real(15.0),
+            spacing: metres(15.0),
         })
         .unwrap();
     let mut buf2 = Vec::new();

@@ -146,10 +146,10 @@ fn hole_grid(kernel: &mut OcctKernel, n: usize, pitch: f64) -> GeometryHandleId 
             target: first_hole,
             direction1: [1.0, 0.0, 0.0],
             count1: n,
-            spacing1: Value::Real(pitch),
+            spacing1: metres(pitch),
             direction2: [0.0, 1.0, 0.0],
             count2: n,
-            spacing2: Value::Real(pitch),
+            spacing2: metres(pitch),
         })
         .expect("hole grid pattern must succeed")
         .id

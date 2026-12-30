@@ -1078,7 +1078,7 @@ mod tests {
     //! the example was retargeted onto a variant that is still deferred.
     use super::*;
     use reify_ir::GeometryHandleId;
-    use reify_test_support::quantities::metres;
+    use reify_test_support::quantities::{metres, radians};
     use reify_test_support::kernel_doubles::AllErrorKernel;
 
     fn feature_id() -> FeatureId {
@@ -1256,7 +1256,7 @@ mod tests {
             target: fake_target(),
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::Real(0.01),
+            spacing: metres(0.01),
         });
     }
 
@@ -1267,7 +1267,7 @@ mod tests {
             axis_origin: [0.0, 0.0, 0.0],
             axis_dir: [0.0, 0.0, 1.0],
             count: 4,
-            angle: Value::Real(std::f64::consts::FRAC_PI_2),
+            angle: radians(std::f64::consts::FRAC_PI_2),
         });
     }
 

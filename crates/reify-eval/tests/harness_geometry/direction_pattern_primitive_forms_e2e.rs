@@ -13,7 +13,8 @@
 //! That is a workaround for a gap #6641 owns, not the contract.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_ir::{GeometryOp, Value};
+use reify_ir::GeometryOp;
+use reify_test_support::quantities::{metres, radians};
 use reify_test_support::{build_against_mock_kernel, bootstrap_compile_source, bootstrap_parse_and_compile};
 
 fn structure_source(call: &str) -> String {
@@ -158,7 +159,7 @@ fn linear_pattern_direction_form_emits_the_retired_scalar_op() {
     };
     assert_eq!(*direction, [1.0, 0.0, 0.0], "{call}: direction");
     assert_eq!(*count, 3, "{call}: count");
-    assert_eq!(*spacing, Value::length(0.005), "{call}: spacing");
+    assert_eq!(*spacing, metres(0.005), "{call}: spacing");
 }
 
 /// Retired `linear_pattern_2d(box(2mm, 2mm, 2mm), 1, 0, 0, 2, 5mm, 0, 1, 0, 2,
@@ -188,10 +189,10 @@ fn linear_pattern_2d_direction_form_emits_the_retired_scalar_op() {
     };
     assert_eq!(*direction1, [1.0, 0.0, 0.0], "{call}: direction1");
     assert_eq!(*count1, 2, "{call}: count1");
-    assert_eq!(*spacing1, Value::length(0.005), "{call}: spacing1");
+    assert_eq!(*spacing1, metres(0.005), "{call}: spacing1");
     assert_eq!(*direction2, [0.0, 1.0, 0.0], "{call}: direction2");
     assert_eq!(*count2, 2, "{call}: count2");
-    assert_eq!(*spacing2, Value::length(0.005), "{call}: spacing2");
+    assert_eq!(*spacing2, metres(0.005), "{call}: spacing2");
 }
 
 /// Retired `circular_pattern(translate(box(2mm, 2mm, 2mm), 10mm, 0mm, 0mm),
@@ -221,5 +222,5 @@ fn circular_pattern_axis_form_emits_the_retired_scalar_op() {
     assert_eq!(*axis_origin, [0.0, 0.0, 0.0], "{call}: axis_origin");
     assert_eq!(*axis_dir, [0.0, 0.0, 1.0], "{call}: axis_dir");
     assert_eq!(*count, 4, "{call}: count");
-    assert_eq!(*angle, Value::angle(std::f64::consts::TAU), "{call}: angle");
+    assert_eq!(*angle, radians(std::f64::consts::TAU), "{call}: angle");
 }

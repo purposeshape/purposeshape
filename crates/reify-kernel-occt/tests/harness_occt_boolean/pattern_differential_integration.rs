@@ -185,10 +185,10 @@ fn linear_pattern_2d_disjoint_3x3_volume_area_watertight() {
             target: b,
             direction1: [1.0, 0.0, 0.0],
             count1: 3,
-            spacing1: Value::Real(2.0),
+            spacing1: metres(2.0),
             direction2: [0.0, 1.0, 0.0],
             count2: 3,
-            spacing2: Value::Real(2.0),
+            spacing2: metres(2.0),
         })
         .expect("disjoint 3x3 linear_pattern_2d must succeed")
         .id;
@@ -228,10 +228,10 @@ fn linear_pattern_2d_overlapping_matches_chained_reference_single_component() {
             target: b,
             direction1: [1.0, 0.0, 0.0],
             count1: 3,
-            spacing1: Value::Real(0.5),
+            spacing1: metres(0.5),
             direction2: [0.0, 1.0, 0.0],
             count2: 3,
-            spacing2: Value::Real(0.5),
+            spacing2: metres(0.5),
         })
         .expect("overlapping 3x3 linear_pattern_2d must succeed")
         .id;
@@ -338,7 +338,7 @@ fn linear_pattern_1d_disjoint_volume_area_watertight() {
             target: b,
             direction: [1.0, 0.0, 0.0],
             count: 3,
-            spacing: Value::Real(2.0),
+            spacing: metres(2.0),
         })
         .expect("disjoint linear_pattern must succeed")
         .id;
@@ -373,7 +373,7 @@ fn linear_pattern_1d_overlapping_merges_single_component() {
             target: b,
             direction: [1.0, 0.0, 0.0],
             count: 2,
-            spacing: Value::Real(0.5),
+            spacing: metres(0.5),
         })
         .expect("overlapping linear_pattern must succeed")
         .id;

@@ -15,7 +15,7 @@
 
 #![cfg(feature = "test-fixtures")]
 
-use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{GeometryError, GeometryHandleId, GeometryOp};
 use reify_kernel_occt::{
     OcctKernel, OperandPreservation, ToleranceAndPcurveCensus, operand_preservation,
     with_operand_preservation,
@@ -181,7 +181,7 @@ fn cases() -> [Case; 8] {
                     target,
                     direction: [1.0, 0.0, 0.0],
                     count: 4,
-                    spacing: Value::Real(0.75 * CUBE_SIDE),
+                    spacing: metres(0.75 * CUBE_SIDE),
                 })
             },
         },

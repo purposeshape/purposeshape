@@ -106,10 +106,6 @@ const HOLE_COUNT: f64 = 9.0 + 4.0;
 /// these axis-aligned cuts are exact to far within 1e-6.
 const REL_TOL: f64 = 1e-6;
 
-fn v(x: f64) -> Value {
-    Value::Real(x)
-}
-
 fn volume_of(kernel: &mut OcctKernel, id: GeometryHandleId) -> f64 {
     let vol = kernel
         .query(&GeometryQuery::Volume(id))
@@ -157,10 +153,10 @@ fn hole_grid(kernel: &mut OcctKernel, base: f64, count: usize) -> GeometryHandle
             target: placed,
             direction1: [1.0, 0.0, 0.0],
             count1: count,
-            spacing1: v(GRID_SPACING),
+            spacing1: metres(GRID_SPACING),
             direction2: [0.0, 1.0, 0.0],
             count2: count,
-            spacing2: v(GRID_SPACING),
+            spacing2: metres(GRID_SPACING),
         })
         .expect("linear_pattern_2d should succeed")
         .id

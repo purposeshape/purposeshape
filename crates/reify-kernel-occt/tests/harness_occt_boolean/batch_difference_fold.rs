@@ -42,10 +42,6 @@ const ANALYTIC_REL_TOL: f64 = 1e-6;
 /// Relative tolerance between two OCCT constructions of the same solid.
 const PARITY_REL_TOL: f64 = 1e-9;
 
-fn v(x: f64) -> Value {
-    Value::Real(x)
-}
-
 fn within_rel(actual: f64, expected: f64, tol: f64) -> bool {
     (actual - expected).abs() <= tol * expected.abs()
 }
@@ -106,10 +102,10 @@ fn hole_grid(kernel: &mut OcctKernel, base: f64, count: usize) -> GeometryHandle
             target: first,
             direction1: [1.0, 0.0, 0.0],
             count1: count,
-            spacing1: v(GRID_SPACING),
+            spacing1: metres(GRID_SPACING),
             direction2: [0.0, 1.0, 0.0],
             count2: count,
-            spacing2: v(GRID_SPACING),
+            spacing2: metres(GRID_SPACING),
         },
     )
 }

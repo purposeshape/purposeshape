@@ -15,6 +15,7 @@
     };
     use reify_ir::{GeometryHandleId, ValueMap};
     use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
+    use reify_test_support::quantities::{metres, radians};
     use super::selector_eval::datum_projection::try_eval_feature_datum_projection;
     use super::selector_eval::live::try_eval_topology_selector;
     use super::selector_eval::resolve::try_eval_resolve_selector;
@@ -1972,11 +1973,7 @@
                 assert_eq!(target, GeometryHandleId(42));
                 assert_eq!(direction, [1.0, 0.0, 0.0]);
                 assert_eq!(count, 3);
-                // spacing should be a Scalar value, not Undef
-                assert!(
-                    !matches!(spacing, reify_ir::Value::Undef),
-                    "spacing should not be Undef when arg is present"
-                );
+                assert_eq!(spacing, metres(0.02));
             }
             other => panic!("expected Some(LinearPattern), got {:?}", other),
         }
@@ -4141,11 +4138,7 @@
                 assert_eq!(axis_origin, [0.0, 0.0, 0.0]);
                 assert_eq!(axis_dir, [0.0, 0.0, 1.0]);
                 assert_eq!(count, 4);
-                // angle should be a Scalar value (with ANGLE dimension), not Undef
-                assert!(
-                    !matches!(angle, reify_ir::Value::Undef),
-                    "angle should not be Undef when arg is present"
-                );
+                assert_eq!(angle, radians(std::f64::consts::FRAC_PI_2));
                 // The explicit-unit path must NOT emit a degree-conversion warning
                 let has_deg_warning = diagnostics.iter().any(|d| {
                     d.severity == reify_core::Severity::Warning
@@ -4301,12 +4294,7 @@
         );
         match result {
             Ok(reify_ir::GeometryOp::CircularPattern { angle, .. }) => {
-                let angle_f64 = angle.as_f64().expect("angle should be numeric");
-                assert!(
-                    (angle_f64 - std::f64::consts::PI).abs() < 1e-12,
-                    "explicit PI rad angle should pass through as PI, got {}",
-                    angle_f64
-                );
+                assert_eq!(angle, radians(std::f64::consts::PI));
                 // No degree-conversion warning should be emitted for explicit units
                 let has_deg_warning = diagnostics.iter().any(|d| {
                     d.severity == reify_core::Severity::Warning
@@ -4738,16 +4726,10 @@
                 assert_eq!(target, GeometryHandleId(42));
                 assert_eq!(direction1, [1.0, 0.0, 0.0]);
                 assert_eq!(count1, 3);
-                assert!(
-                    !matches!(spacing1, reify_ir::Value::Undef),
-                    "spacing1 should not be Undef"
-                );
+                assert_eq!(spacing1, metres(0.02));
                 assert_eq!(direction2, [0.0, 1.0, 0.0]);
                 assert_eq!(count2, 4);
-                assert!(
-                    !matches!(spacing2, reify_ir::Value::Undef),
-                    "spacing2 should not be Undef"
-                );
+                assert_eq!(spacing2, metres(0.03));
             }
             other => panic!("expected Some(LinearPattern2D), got {:?}", other),
         }
