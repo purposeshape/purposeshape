@@ -938,6 +938,87 @@ fn an_inner_solve_is_decided_beside_an_undecided_unknown_its_subs_braces_read() 
     }
 }
 
+/// A trial of the unknown of `Mid` reads the decision of a sub's unknown only
+/// where a gap starts at it. Here one constraint stays undetermined, for `load`
+/// is not given, and the solve of `x` visits the sub for an objective that reads
+/// no unknown of the sub, while the sub's solve is given what `Top` gives `Mid`,
+/// by a read of its braces or as an argument. Nothing the solve of `x` judges
+/// rests on that solve, so the two never wait on each other.
+#[test]
+fn an_inner_solve_waits_on_no_answer_that_its_undetermined_verdict_does_not_name() {
+    let other = "Top.m.other.w";
+    let read = "constraint self.m.x <= self.u  maximize u";
+    let used = "maximize u * self.m.x";
+    for (sub, lines, w) in [
+        (
+            "sub other : LeafA { constraint w <= self.p  maximize w  maximize self.x }",
+            read,
+            8.0,
+        ),
+        (
+            "sub other : LeafA { constraint w <= self.p  maximize w  maximize self.x }",
+            used,
+            8.0,
+        ),
+        (
+            "sub other : LeafA { constraint self.p <= 9mm  maximize w  maximize self.x }",
+            read,
+            9.0,
+        ),
+        (
+            "sub leaf : LeafD { t = self.p }  \
+             sub other : LeafA { constraint w <= self.leaf.t  maximize w  maximize self.x }",
+            read,
+            8.0,
+        ),
+        (
+            "sub xs : Keyed<LeafD> { \"a\" => { t = self.p } }  \
+             sub other : LeafA { forall e in self.xs: constraint w <= e.t  maximize w  \
+             maximize self.x }",
+            read,
+            8.0,
+        ),
+        ("sub other : S2 { t = self.p  maximize self.x }", read, 8.0),
+    ] {
+        assert_nested(
+            &format!(
+                "param load : Length  constraint x <= 7mm  maximize x  constraint x <= load  {sub}"
+            ),
+            &format!("constraint u <= 8mm  {lines}"),
+            millimetres(8.0),
+            7.0,
+            (other, w),
+        );
+    }
+}
+
+/// The same with no input missing: no value fits the unknown of `Mid`, and
+/// `Top` leaves its own undecided. The sub's unknown is decided beside them.
+#[test]
+fn a_subs_solve_is_decided_beside_an_outer_and_an_inner_unknown_that_are_not() {
+    for lines in ["", "constraint u >= 20mm"] {
+        assert_answers(
+            &format!(
+                "structure def Mid {{ param p : Length = 1mm  param x : Length = auto  \
+                 constraint x >= 20mm  \
+                 sub other : LeafA {{ constraint w <= self.p  maximize w  maximize self.x }} }}\n\
+                 structure def Top {{ param u : Length = auto  {lines}  \
+                 sub m : Mid {{ p = self.u }} }}"
+            ),
+            &[
+                ("Top.u", TRIED),
+                ("Top.m.x", TRIED),
+                ("Top.m.other.w", TRIED),
+            ],
+            &[
+                ("Top.u", HostAnswer::Value(Value::Undef)),
+                ("Top.m.x", HostAnswer::Value(Value::Undef)),
+                ("Top.m.other.w", millimetres(9.0)),
+            ],
+        );
+    }
+}
+
 /// The mirror: the sub is given what `Top` gives `Mid`, and its braces read
 /// the unknown of `Mid`, which only that constraint, violated whatever is
 /// tried, and an objective bear on.
