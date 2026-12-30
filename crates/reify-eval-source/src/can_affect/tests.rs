@@ -651,6 +651,33 @@ fn each_written_argument_records_the_unknowns_it_reads() {
     assert_eq!(below(w), a_k);
 }
 
+/// The unknowns an argument reads of an instance below are listed in that
+/// instance's table order, neither as read nor sorted.
+#[test]
+fn an_argument_lists_what_it_reads_below_in_that_instances_order() {
+    let output = accepted(
+        "structure def Wide { pub let z : Int = auto   pub let a : Int = auto   \
+         pub let m : Int = auto }\n\
+         structure def Part { param w : Int = 1 }\n\
+         structure def Asm { let b : Int = auto   sub x : Wide   \
+         sub p : Part { w = self.x.m + self.x.a + self.x.z } }\n",
+    );
+    let affects = affects(&output, "Asm");
+    let w = argument_read(
+        affects,
+        &WrittenValue::Argument {
+            steps: vec![step("p")],
+            parameter: name("w"),
+        },
+    )
+    .unwrap_or_else(|| panic!("`p.w` is recorded: {affects:#?}"));
+    let [read] = w.below.as_slice() else {
+        panic!("`p.w` reads one instance below: {:#?}", w.below);
+    };
+    assert_eq!(read.steps, vec![step("x")]);
+    assert_eq!(read.unknowns, sources(&["z", "a", "m"]));
+}
+
 /// A recursive definition settles: the fixpoint ends and records its
 /// summary. `n` decides whether `next` exists, so it reaches it whole.
 #[test]
