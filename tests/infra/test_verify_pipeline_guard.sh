@@ -1046,4 +1046,27 @@ DF_VERIFY_ROLE=bogus run_captured "" requires-full-gate docs/note.md
 assert "SCRUB: an ambient DF_VERIFY_ROLE=bogus leaves docs/note.md fast-path-safe (exit 1)" test "$_RC" -eq 1
 assert "SCRUB: ...and the planner did not fail" bash -c '[[ $1 != *"--print-gates failed"* ]]' _ "$_ERR"
 
+# ---------------------------------------------------------------------------
+# Pair G — every Cargo.toml is load-bearing (S18 υ #9313)
+# ---------------------------------------------------------------------------
+#
+# A manifest declares its crate's scope classes, which the plan reads, and its
+# dependencies. Driven through the decoy printer, so a positive here comes from
+# a static clause.
+
+echo ""
+echo "-- Pair G: every Cargo.toml --"
+
+for _manifest in Cargo.toml crates/reify-ir/Cargo.toml gui/src-tauri/Cargo.toml crates/zz-new/Cargo.toml; do
+    run_captured "$_DECOY_PRINTER" requires-full-gate "$_manifest"
+    assert "MANIFEST: $_manifest is load-bearing (exit 0)" test "$_RC" -eq 0
+    assert "MANIFEST: ...and stdout is exactly that path" test "$_OUT" = "$_manifest"
+    run_captured "$_DECOY_PRINTER" is-registered "$_manifest"
+    assert "MANIFEST: is-registered agrees on $_manifest (exit 0)" test "$_RC" -eq 0
+done
+for _not_manifest in crates/reify-ir/Cargo.toml.bak crates/reify-ir/src/lib.rs; do
+    assert_exit "MANIFEST: $_not_manifest is fast-path-safe (exit 1)" 1 \
+        env REIFY_VERIFY_PIPELINE_GUARD_PRINT_GATES="$_DECOY_PRINTER" bash "$GUARD_SH" requires-full-gate "$_not_manifest"
+done
+
 test_summary

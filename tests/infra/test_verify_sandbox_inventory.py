@@ -7,7 +7,8 @@ copy_list_preflight_lib.sh's copy_verify_sandbox, and the inventory it copies
 
 - TestInventory: the inventory is exactly the planner's declaration
   (`verify.py --print-gates`), the source closure of every bash script it
-  lists, and the residual data files those libs read; copy_verify_sandbox
+  lists, the residual data files those libs read, and every tracked
+  Cargo.toml, whose scope classes the plan reads; copy_verify_sandbox
   copies that set, reds naming any path its checkout lacks without copying
   anything (or, when a planner module is the missing path, reds because
   --print-gates cannot run), refuses an empty <dest>, and picks up a newly
@@ -60,6 +61,8 @@ DECLARED_DATA = frozenset(
         ".config/nextest.toml",
     }
 )
+
+ROOT_MANIFEST = "Cargo.toml"
 
 PRINT_GATES_ARGV = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py", "--print-gates")
 PRINT_GATES_FAILED = "copy_verify_sandbox: --print-gates failed"
@@ -164,6 +167,14 @@ def planner_modules(root):
     }
 
 
+def tracked_manifests():
+    """Every Cargo.toml git tracks in this checkout."""
+    proc = run(["git", "ls-files", "--", ROOT_MANIFEST, f"*/{ROOT_MANIFEST}"], cwd=REPO_ROOT)
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError(f"git ls-files listed no manifest\n{describe(proc)}")
+    return set(proc.stdout.splitlines())
+
+
 def unscoped_env():
     """sandbox_env() without any REIFY_* or DF_* variable."""
     return {
@@ -228,7 +239,7 @@ class TestInventory(SandboxTestCase):
         for script in sorted(rel for rel in declared if rel.endswith(".sh")):
             closures |= self.source_closure(script)
         self.assertTrue(closures - declared, "no source closure reached a lib --print-gates omits")
-        expected = declared | closures | DECLARED_DATA
+        expected = declared | closures | DECLARED_DATA | tracked_manifests()
 
         listed = set(self.repo_inventory)
         self.assertEqual(
@@ -272,7 +283,9 @@ class TestInventory(SandboxTestCase):
 
     def test_each_missing_inventory_path_reds_by_name_before_copying(self):
         unimportable = (planner_modules(REPO_ROOT) | IMPORTED_TREE_MODULES) - {PACKAGE_INIT}
-        for rel in self.repo_inventory:
+        # Every member manifest is read by one loop, so one stands for all of them.
+        members = sorted(tracked_manifests() - {ROOT_MANIFEST})
+        for rel in sorted({*self.repo_inventory, ROOT_MANIFEST, members[0]} - set(members[1:])):
             with self.subTest(path=rel):
                 root = self.synthetic_root(omit=rel)
                 dest = self.make_tmpdir() / "sandbox"
