@@ -354,8 +354,9 @@ impl Following {
     /// The following of the guard cell at `guard`, read undefined, of the
     /// verdict of undetermined presence at `verdict`: the cell's cause is
     /// followed as an undetermined verdict's is. A guard cell is no place a
-    /// relation lists, so it is no first hop and no start: the gap has no
-    /// first hop, and where nothing else is found it starts at the verdict.
+    /// relation lists, so it is no first hop, and the gap has none. It is a
+    /// start where it is itself the cause, a literal `undef` or an operation
+    /// with no value; where nothing is found the gap starts at the verdict.
     pub(crate) fn of_guard(verdict: Vec<Step>, guard: Vec<Step>, undefined: &Undefined) -> Self {
         let mut following = Self {
             verdict: verdict.clone(),

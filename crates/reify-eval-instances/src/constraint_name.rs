@@ -68,8 +68,10 @@ pub(crate) enum Located {
 impl PlaceName {
     /// The place the node at `steps` is of ([`step_map::place_of`]), below
     /// the owner when `located` is `Below` or `Unresolved`, below its writer
-    /// when `Outside`. So every name can be typed, and two nodes of one
-    /// instance that no typed step names are one place.
+    /// when `Outside`. So a start at a structural query's list or at a
+    /// `constrained` node is named by its holder, which can be typed, and
+    /// two such nodes of one holder are one place. A step no arm of
+    /// [`typed`](step_map::typed) names still panics when the name is typed.
     pub(crate) fn new(mut steps: Vec<Step>, located: Located) -> Self {
         steps.truncate(step_map::place_of(&steps).len());
         Self { steps, located }

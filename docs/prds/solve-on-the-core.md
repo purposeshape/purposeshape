@@ -209,7 +209,7 @@ The exact pass is settled by building it under the models, as Leo agreed for the
   - a read of nothing there starts at the first missing step (`xs[3]`, not `xs[3].w`);
   - a verdict that read a parameter back out of a value its cell made follows that cell's made list to the parameter;
   - a binding it cannot place is an unresolved start, never dropped and never a first hop;
-  - a start at a node no typed step names, a structural query's list or a `constrained` node, is named by the instance or collection that holds it (`step_map::place_of`, applied by `PlaceName::new`), so it can be typed and the relation lists it (#13246);
+  - a start at a node no typed step names, a structural query's list or a `constrained` node, is named by the instance or collection that holds it (`step_map::place_of`, applied by `PlaceName::new`), so it can be typed. The relation lists that holder where it is a sub, a collection or a list's element below the owner; a node of the owner itself is named by no steps, which no relation lists (#13246);
   - each place is followed once, and an undetermined verdict always ends with at least one start.
 
   It has two drivers. The walk of a part reads through the trial. `Host::gap` reads plain final answers (`OnCore::read_at`) and answers `GapAnswer { starts_at }`.
