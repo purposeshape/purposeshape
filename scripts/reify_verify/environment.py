@@ -12,7 +12,8 @@ os.environ:
   It carries no plan loader path: that is exported only at the phase
   boundary.
 - steps: planning plus the plan LD_LIBRARY_PATH, without BASH_ENV and ENV,
-  which a fresh non-interactive bash per step would otherwise read.
+  which a fresh non-interactive bash per step would otherwise read, and
+  without the variables only this verify may act on (STEP_DROPPED_ENV).
 
 The plan loader path comes from lib_native_ld_path.sh's cargo-target class;
 no loader directory is named here (PRD D9, D15).
@@ -31,7 +32,7 @@ from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 
-from reify_verify import attestation, bashcall, childproc, knobs
+from reify_verify import attestation, bashcall, childproc, knobs, testunits
 from reify_verify.bashcall import SourcedFile
 from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import ERROR, WARNING
@@ -52,8 +53,9 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 PROC = Path("/proc")
 UNKNOWN_BOOT = "-"
 # BASH_ENV and ENV would run a file in every step's shell; a step that inherited the leg's
-# DF_VERIFY_TEST_COUNTS (a nested verify) would overwrite its attestation.
-STEP_DROPPED_ENV = ("BASH_ENV", "ENV", attestation.TEST_COUNTS_ENV)
+# DF_VERIFY_TEST_COUNTS (a nested verify) would overwrite its attestation, and one that inherited
+# the test-unit cache's session would close it (testunits hands it to a pass's run step alone).
+STEP_DROPPED_ENV = ("BASH_ENV", "ENV", attestation.TEST_COUNTS_ENV, *testunits.SESSION_ENV)
 UNCONDITIONAL_EXPORTS = (
     ("RUSTC_WRAPPER", "sccache"),
     ("CARGO_INCREMENTAL", "0"),

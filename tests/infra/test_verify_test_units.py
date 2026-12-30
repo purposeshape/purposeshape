@@ -70,6 +70,7 @@ from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, Call, Stan
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
 
 from reify_verify import nextest, programs, testunits  # noqa: E402
+from reify_verify.gatepaths import GUI_CRATE_GUARD  # noqa: E402
 from reify_verify.nextest import ConfigOrigin, NextestConfig  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
@@ -756,7 +757,10 @@ class TestWholeRuns(WholeRuns):
                 self.assertEqual(set(pairs), set(WATCHED))
                 self.assertEqual((pairs[HAND_OVER[0]], pairs[HAND_OVER[2]]), (pass_of(line), policy))
         others = [(label, pairs) for label, pairs in self.set.env if label != "cargo"]
-        self.assertEqual([entry for entry in others if entry[1]], [])
+        self.assertEqual(
+            [(label, pairs[HAND_OVER[0]]) for label, pairs in others if pairs], [(GUI_CRATE_GUARD.setup.path, "debug+gui")],
+            "a guarded run step starts its crate's setup script too, and no other step sees the session",
+        )
         seen = {label for label, _ in others}
         for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT, "tests/infra/run_all.sh", "npm"):
             self.assertIn(script, seen, "premise: a step of each family recorded its environment")
@@ -831,7 +835,8 @@ class TestEveryWayOut(WholeRuns):
 
 
 class TestFailOpenInAWholeRun(WholeRuns):
-    """(6), (7) A call that fails costs time, never a test."""
+    """(6), (7) A call that fails costs time, never a test. The offline role's debug run is one pass; a task's adds
+    the gui-feature pass."""
 
     LEFT = "alpha::only"
     ALL = ",".join(NAMED)
@@ -845,7 +850,7 @@ class TestFailOpenInAWholeRun(WholeRuns):
 
     def test_a_begin_that_hangs_is_given_up_and_everything_is_built(self):
         seen = self.ran(stubbed(
-            "begin hangs", *DEBUG_TEST, **TASK,
+            "begin hangs", *DEBUG_TEST, **OFFLINE,
             setup=session(lambda stand_in: stand_in.answers("begin", hang=True), lambda _: {CALL_SECS: SHORT}),
         ))
         self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
@@ -853,14 +858,14 @@ class TestFailOpenInAWholeRun(WholeRuns):
         self.assertIn(f"begin (debug) took longer than {SHORT} s", self.units_lines(seen)[0])
 
     def test_a_program_left_out_is_not_built_and_the_run_may_be_empty(self):
-        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **TASK, setup=session(self.leaves_one_out)))
+        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **OFFLINE, setup=session(self.leaves_one_out)))
         self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
         self.assertEqual(seen.built("debug"), [",".join(name for name in NAMED if name != self.LEFT)])
         (run,) = [line for line in seen.log if line.startswith(NEXTEST_CALL)]
         self.assertTrue(run.endswith(" --no-tests=pass"), run)
 
     def test_an_open_that_fails_builds_the_whole_pass_again_before_its_run(self):
-        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **TASK, setup=session(self.open_fails)))
+        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **OFFLINE, setup=session(self.open_fails)))
         self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
         self.assertEqual(seen.of_pass("debug"), [*[kind for kind, _ in PASS_LINES[:-1]], "build", "run"])
         self.assertEqual(len(seen.built("debug")), 2)

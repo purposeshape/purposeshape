@@ -298,25 +298,25 @@ class TestUnits:
         Its output goes to files, not pipes, so a child it leaves behind cannot
         hold this read open; and however this is left, the call is over."""
         call = None
-        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            try:
+        try:
+            with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
                 with self._spawning:
                     call = subprocess.Popen(
                         [self._session[CLIENT_ENV], *words], env=dict(env), cwd=self._root,
                         stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                     )
                 call.wait(timeout=secs)
-            except OSError as error:
-                return f"cannot start: {error}"
-            except subprocess.TimeoutExpired:
-                return f"took longer than {secs} s"
-            finally:
-                if call is not None and call.poll() is None:
-                    call.kill()
-                    call.wait()
-            stdout.seek(0)
-            stderr.seek(0)
-            return CallResult.of(subprocess.CompletedProcess((), call.returncode, stdout.read(), stderr.read()))
+                stdout.seek(0)
+                stderr.seek(0)
+                return CallResult.of(subprocess.CompletedProcess((), call.returncode, stdout.read(), stderr.read()))
+        except OSError as error:
+            return f"cannot be made: {error}"
+        except subprocess.TimeoutExpired:
+            return f"took longer than {secs} s"
+        finally:
+            if call is not None and call.poll() is None:
+                call.kill()
+                call.wait()
 
 
 def _failure(result: CallResult) -> str:
