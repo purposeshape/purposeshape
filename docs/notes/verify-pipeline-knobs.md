@@ -109,6 +109,9 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_LEDGER_DIR` | text | derived: `<main checkout>/data/verify-logs, refused beneath an infra suite` | where a top-level executed run appends its instrumentation record |
 | `REIFY_VERIFY_LEDGER_LANE_DIR` | text | derived: `<repo root>` | the lane whose seed stamp the instrumentation record reads |
 | `REIFY_VERIFY_RUN_ID` | text | empty | a recording run's id; a run that inherits one is nested and records nothing |
+| **Test-unit cache** | | | |
+| `REIFY_TEST_UNITS_CALL_SECS` | duration | `120` | how long a begin or open call of the test-unit cache may take before it counts as late and everything is built and run (dark-factory's open_pass.CALL_DEADLINE_SECONDS) |
+| `REIFY_TEST_UNITS_CLOSE_SECS` | duration | `300` | how long the run's one close call of the test-unit cache may take to finish its report |
 | **Process teardown** | | | |
 | `REIFY_PROC_REAPER_DISABLE` | flag-one | empty | exactly 1 (break-glass): every step runs in verify's own process group and is never torn down |
 | `REIFY_REAPER_GRACE_SECS` | text | 10 | seconds teardown waits between TERM and KILL; a value that is not a number means no wait |
@@ -116,6 +119,8 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | `REIFY_VERIFY_DEBUG` | flag-one | empty | exactly 1: an internal Python error also prints its traceback to stderr |
 | **Test seams (not operator knobs)** | | | |
 | `REIFY_VERIFY_CONFIRM_JUNIT` | text | derived: `<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report` | test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes |
+
+**The test-unit cache's variables are not knobs** (task 12929; `docs/prds/v0_6/skip-unchanged-tests.md`). Dark-factory's session sets three on the verify command: `DF_VERIFY_UNITS` (the client's path), `DF_VERIFY_UNITS_SESSION` (the session's directory) and `DF_VERIFY_UNITS_ON` (the classes that may skip). `scripts/reify_verify/testunits.py` reads them; unset, no call is made. `environment.STEP_DROPPED_ENV` keeps them from every step, and `testunits` gives them back to a nextest run step alone, with three of its own that `.cargo/run-with-occt.sh` reads and drops: `REIFY_TEST_UNITS_PASS` (debug, release or debug+gui), `REIFY_TEST_UNITS_LIMIT_SECS` (the shortest limit the generated nextest config gives a test) and `REIFY_TEST_UNITS_POLICY` (the real path of `verify-units.toml`).
 
 ## Exit-75 premise correction & clock-stop seam
 

@@ -17,6 +17,7 @@ only when a pass will name it. The --confirm-failed runner asks once per
 profile it re-runs.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -153,6 +154,36 @@ def generate_config(
     return NextestConfig(
         result.stdout.rstrip("\n"), ConfigOrigin.GENERATED, tuple(result.stderr_lines)
     )
+
+
+_PERIOD_PART = re.compile(r"(\d+)(ms|s|m|h|d)", re.ASCII)
+_PERIOD_UNIT_SECS = MappingProxyType({"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400})
+
+
+def smallest_test_limit(decoded: Mapping) -> float | None:
+    """The shortest time, in seconds, after which a decoded nextest configuration ends any test; None when it ends none.
+
+    An entry's limit is its slow-timeout's period times terminate-after, over the default profile, which every
+    pass runs, and its overrides. An entry without terminate-after ends no test. A period this cannot read is a
+    ValueError naming it.
+    """
+    default = decoded.get("profile", {}).get("default", {})
+    entries = (default, *default.get("overrides", ()))
+    limits = [
+        _period_secs(slow["period"]) * slow["terminate-after"]
+        for slow in (entry.get("slow-timeout") for entry in entries)
+        if isinstance(slow, Mapping) and "terminate-after" in slow
+    ]
+    return min(limits, default=None)
+
+
+def _period_secs(period: object) -> float:
+    """The seconds of a period as nextest writes one: `120s`, `1h 30m`."""
+    text = "".join(period.split()) if isinstance(period, str) else ""
+    parts = _PERIOD_PART.findall(text)
+    if not parts or "".join(f"{count}{unit}" for count, unit in parts) != text:
+        raise ValueError(f"smallest_test_limit: period {period!r} is no length of time this reads")
+    return sum(int(count) * _PERIOD_UNIT_SECS[unit] for count, unit in parts)
 
 
 class PassKind(Enum):

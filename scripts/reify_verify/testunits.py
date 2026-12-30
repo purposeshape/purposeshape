@@ -1,0 +1,325 @@
+"""testunits — verify's calls to dark-factory's test-unit cache around its Rust test passes (task 12929).
+
+The cache, its rules and its contract are dark-factory's
+(plans/verify-result-cache-prd-a8-recorded-runs.md, A8.4); reify's side is
+docs/prds/v0_6/skip-unchanged-tests.md. When verify's own env names the
+client in DF_VERIFY_UNITS, open_units gives a TestUnits, shaped like the
+journal and the tally; else a NoTestUnits, whose every method does nothing.
+Per pass:
+
+- begin asks which of the pass's programs to build, before its build. The
+  programs left out move from the pass's programs file, the build's targets,
+  to its left-out file; one that the build makes anyway (built_together) stays;
+- open says, before the pass's run, what was built, and hears which programs
+  stay left out. A program begin left out that open does not name is built
+  after all: open puts both files back and calls the rebuild it is given.
+  That one rule covers an open that fails, is late or was never made. A
+  pass whose left-out programs hold a test may then run none, so its
+  run-args file says --no-tests=pass; otherwise it stays as naming left it,
+  empty, and a run of nothing fails;
+- step_env hands the session to the pass's run step, and to no other:
+  environment.STEP_DROPPED_ENV keeps it from every step, since a verify
+  nested in one would close this run's session. The run also gets its pass,
+  its tests' shortest limit and the policy's path, which only
+  .cargo/run-with-occt.sh reads, and drops before it starts anything.
+
+close ends the session, once, and keeps the report it prints in REPORT.
+
+No call can fail the run (A8 R1): a call that fails, is late or answers what
+this module does not know prints one line, and everything is built and run.
+The policy's path is the checkout's real one everywhere, since the tests may
+run at the canonical build path and the client's collector never does.
+
+Every call is made by verify's own process, not by a step's: the collector
+the first call starts ends once no process of that call's session is left,
+and each step has a session of its own (stepproc). Importing this module
+starts nothing.
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+import tomllib
+from collections import Counter
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from pathlib import Path
+
+from reify_verify import atomicfile, knobs, nextest, programs
+from reify_verify.childproc import CallResult
+from reify_verify.diagnostics import WARNING, emit
+from reify_verify.plan import NextestRun, Step, TestUnitsBegin, TestUnitsOpen, pass_body
+from reify_verify.programs import PassFiles, PassName, Program
+
+CLIENT_ENV = "DF_VERIFY_UNITS"
+SESSION_DIR_ENV = "DF_VERIFY_UNITS_SESSION"
+SESSION_ENV = (CLIENT_ENV, SESSION_DIR_ENV, "DF_VERIFY_UNITS_ON")
+PASS_ENV = "REIFY_TEST_UNITS_PASS"
+LIMIT_ENV = "REIFY_TEST_UNITS_LIMIT_SECS"
+POLICY_ENV = "REIFY_TEST_UNITS_POLICY"
+POLICY_FILE = "verify-units.toml"
+REPORT = f"{PassFiles.ROOT}/test-units.txt"
+SESSION_REPORT = "report.json"
+BUILD_SCHEMA = "df.verify-build/1"
+NO_TESTS_ALLOWED = "--no-tests=pass"
+SAYS = f"{WARNING}test-unit cache: "
+_ANSWER_KEYS = frozenset({"schema", "build", "left_out", "would_leave_out"})
+
+
+@dataclass(frozen=True)
+class BuildAnswer:
+    """begin's or open's answer (df.verify-build/1): the programs to build, and those left out with their tests."""
+
+    build: tuple[str, ...]
+    left_out: Mapping[str, tuple[str, ...]]
+
+    @classmethod
+    def from_json(cls, text: str) -> "BuildAnswer":
+        """The answer `text` holds; a ValueError naming the field for anything it does not know."""
+        try:
+            wire = json.loads(text)
+        except ValueError as error:
+            raise ValueError(f"the answer is no JSON: {error}") from None
+        if not isinstance(wire, dict):
+            raise ValueError("the answer is no JSON object")
+        if wire.get("schema") != BUILD_SCHEMA:
+            raise ValueError(f"the answer's schema is {wire.get('schema')!r}, not {BUILD_SCHEMA!r}")
+        odd = sorted(_ANSWER_KEYS ^ set(wire))
+        if odd:
+            raise ValueError(f"the answer's {odd[0]!r} is {'unknown' if odd[0] in wire else 'missing'}")
+        _program_tests(wire, "would_leave_out")
+        return cls(_names(wire["build"], "build"), _program_tests(wire, "left_out"))
+
+
+def _names(value: object, field: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(name, str) and name for name in value):
+        raise ValueError(f"the answer's {field!r} is no list of names")
+    return tuple(value)
+
+
+def _program_tests(wire: Mapping, field: str) -> dict[str, tuple[str, ...]]:
+    entries = wire[field]
+    if not isinstance(entries, list):
+        raise ValueError(f"the answer's {field!r} is no list")
+    found = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"program", "tests"} or not isinstance(entry["program"], str):
+            raise ValueError(f"the answer's {field!r} holds {entry!r}, not a program with its tests")
+        found[entry["program"]] = _names(entry["tests"], field)
+    return found
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """A pass begin left programs out of: their names, and the two files as its naming wrote them."""
+
+    names: tuple[str, ...]
+    programs: tuple[Program, ...]
+    left_out: tuple[Program, ...]
+
+
+class NoTestUnits:
+    """The calls of a run with no session: each does nothing."""
+
+    def begin(self, command: TestUnitsBegin, env: Mapping[str, str]) -> None:
+        pass
+
+    def open(self, command: TestUnitsOpen, env: Mapping[str, str], rebuild: Callable[[], int]) -> int:
+        return 0
+
+    def step_env(self, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
+        return env
+
+    def close(self) -> None:
+        pass
+
+
+def open_units(
+    env: Mapping[str, str], repo_root: Path, spawning: AbstractContextManager
+) -> "TestUnits | NoTestUnits":
+    """The run's calls under `env`, verify's own; `spawning` is what every call's process is started inside."""
+    client = env.get(CLIENT_ENV)
+    if not client:
+        return NoTestUnits()
+    if not (os.path.isfile(client) and os.access(client, os.X_OK)):
+        emit((f"{SAYS}{CLIENT_ENV}={client} is no executable file; every program is built and every test runs",))
+        return NoTestUnits()
+    return TestUnits(env, repo_root, spawning)
+
+
+class TestUnits:
+    """The calls of one run's session, and between a pass's begin and its open, what begin left out."""
+
+    def __init__(self, env: Mapping[str, str], repo_root: Path, spawning: AbstractContextManager):
+        self._env = env
+        self._root = Path(os.path.realpath(repo_root))
+        self._spawning = spawning
+        self._session = {name: env[name] for name in SESSION_ENV if name in env}
+        self._policy = str(self._root / POLICY_FILE)
+        self._left_out: dict[PassName, LeftOut] = {}
+        self._limits: dict[str, str | None] = {}
+        self._closed = False
+        call, close = (knobs.resolve(knob, env) for knob in (knobs.TEST_UNITS_CALL_SECS, knobs.TEST_UNITS_CLOSE_SECS))
+        emit(tuple(filter(None, (call.warning, close.warning))))
+        self._call_secs, self._close_secs = knobs.duration_secs(call.value), knobs.duration_secs(close.value)
+
+    def begin(self, command: TestUnitsBegin, env: Mapping[str, str]) -> None:
+        """Leave the programs begin's answer leaves out, and no build makes anyway, out of the pass's build."""
+        files = command.files
+        self._left_out.pop(files.pass_name, None)
+        if not (self._root / files.begin_document).is_file():
+            return
+        answer = self._ask("begin", files.begin_document, env)
+        try:
+            if isinstance(answer, str):
+                raise ValueError(answer)
+            self._narrow(files, answer)
+        except ValueError as error:
+            emit((f"{SAYS}begin ({files.pass_name.value}) {error}; every program is built",))
+
+    def _narrow(self, files: PassFiles, answer: BuildAnswer) -> None:
+        named = programs.read_programs(self._root / files.programs)
+        by_name = {f"{program.binary_id}@{files.pass_name.value}": program for program in named}
+        answered = Counter((*answer.build, *answer.left_out))
+        unknown = sorted(set(answered) - set(by_name))
+        if unknown:
+            raise ValueError(f"names {unknown[0]!r}, which is no program of the pass")
+        for name in by_name:
+            if answered[name] != 1:
+                raise ValueError(f"names {name!r} {answered[name]} times among what to build and what is left out")
+        built = programs.built_together([by_name[name] for name in answer.build], named)
+        gone = {name: program for name, program in by_name.items() if program not in built}
+        if not gone:
+            return
+        before = LeftOut(tuple(gone), named, programs.read_programs(self._root / files.left_out))
+        self._left_out[files.pass_name] = before
+        self._write(files, built, (*before.left_out, *gone.values()))
+
+    def open(self, command: TestUnitsOpen, env: Mapping[str, str], rebuild: Callable[[], int]) -> int:
+        """Tell the cache what the pass built; 0, or `rebuild`'s status when a program left out had to be built."""
+        files = command.files
+        left = self._left_out.pop(files.pass_name, None)
+        answer: BuildAnswer | str = "has no document to read"
+        if (self._root / files.open_document).is_file():
+            answer = self._ask("open", files.open_document, env)
+        elif left is None:
+            return 0
+        says = f"{SAYS}open ({files.pass_name.value}) "
+        if left is None:
+            if isinstance(answer, str):
+                emit((f"{says}{answer}; every test runs",))
+            return 0
+        if not isinstance(answer, str):
+            unvouched = [name for name in left.names if name not in answer.left_out]
+            if not unvouched:
+                if any(answer.left_out[name] for name in left.names):
+                    atomicfile.write_text(self._root / files.run_args, f"{NO_TESTS_ALLOWED}\n")
+                return 0
+            answer = f"does not name {unvouched[0]!r} as left out ({len(unvouched)} of {len(left.names)} such)"
+        emit((f"{says}{answer}; what begin left out ({len(left.names)}) is built after all",))
+        self._write(files, left.programs, left.left_out)
+        for stale in (files.tests, files.open_document):
+            (self._root / stale).unlink(missing_ok=True)
+        return rebuild()
+
+    def _write(self, files: PassFiles, built: tuple[Program, ...], left_out: tuple[Program, ...]) -> None:
+        programs.write_programs(self._root / files.programs, built)
+        programs.write_programs(self._root / files.left_out, left_out)
+
+    def step_env(self, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
+        """`env`, with the session and what the runner needs beside it when `step` runs a pass's tests."""
+        run = pass_body(step.command)
+        if not isinstance(run, NextestRun):
+            return env
+        limit = self._limit(run.config_file)
+        return {
+            **env,
+            **self._session,
+            PASS_ENV: run.files.pass_name.value,
+            POLICY_ENV: self._policy,
+            **({} if limit is None else {LIMIT_ENV: limit}),
+        }
+
+    def _limit(self, config: str) -> str | None:
+        """The shortest limit `config` gives any test, read once; None, after one line, when it cannot be read."""
+        if config not in self._limits:
+            try:
+                decoded = tomllib.loads((self._root / config).read_text(encoding="utf-8"))
+                limit = nextest.smallest_test_limit(decoded)
+            except (OSError, ValueError) as error:
+                emit((f"{SAYS}no test's limit is known: {config}: {error}",))
+                limit = None
+            self._limits[config] = None if limit is None else f"{limit:g}"
+        return self._limits[config]
+
+    def close(self) -> None:
+        """End the session: the call every way out of the run makes, once."""
+        if self._closed:
+            return
+        self._closed = True
+        result = self._call(("close",), self._env, self._close_secs)
+        if isinstance(result, str):
+            emit((f"{SAYS}close {result}",))
+            return
+        report = self._root / REPORT
+        try:
+            report.parent.mkdir(parents=True, exist_ok=True)
+            atomicfile.write_text(report, result.stdout + (result.stderr if result.returncode else ""))
+        except OSError as error:
+            emit((f"{SAYS}close: its report cannot be kept at {REPORT}: {error}",))
+            return
+        if result.returncode != 0:
+            emit((f"{SAYS}close {_failure(result)}; what it printed: {REPORT}",))
+            return
+        session_report = os.path.join(self._session.get(SESSION_DIR_ENV, ""), SESSION_REPORT)
+        emit((f"verify.sh: test-unit cache: each test's outcome: {REPORT}, {session_report}",))
+
+    def _ask(self, call: str, document: str, env: Mapping[str, str]) -> BuildAnswer | str:
+        """The answer of begin or open to `document`, or why there is none.
+
+        The client runs under the ambient loader path, as a TOOL step does: it is no program of reify's."""
+        env = {**env, **self._session, "LD_LIBRARY_PATH": env.get("REIFY_AMBIENT_LD_LIBRARY_PATH", "")}
+        words = (call, "--programs", str(self._root / document), "--policy", self._policy)
+        result = self._call(words, env, self._call_secs)
+        if isinstance(result, str):
+            return result
+        if result.returncode != 0:
+            return _failure(result)
+        try:
+            return BuildAnswer.from_json(result.stdout)
+        except ValueError as error:
+            return f"answered what cannot be read: {error}"
+
+    def _call(self, words: tuple[str, ...], env: Mapping[str, str], secs: int) -> CallResult | str:
+        """The client's finished call, or why it did not finish.
+
+        Its output goes to files, not pipes, so a child it leaves behind cannot
+        hold this read open; and however this is left, the call is over."""
+        call = None
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            try:
+                with self._spawning:
+                    call = subprocess.Popen(
+                        [self._session[CLIENT_ENV], *words], env=dict(env), cwd=self._root,
+                        stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                    )
+                call.wait(timeout=secs)
+            except OSError as error:
+                return f"cannot start: {error}"
+            except subprocess.TimeoutExpired:
+                return f"took longer than {secs} s"
+            finally:
+                if call is not None and call.poll() is None:
+                    call.kill()
+                    call.wait()
+            stdout.seek(0)
+            stderr.seek(0)
+            return CallResult.of(subprocess.CompletedProcess((), call.returncode, stdout.read(), stderr.read()))
+
+
+def _failure(result: CallResult) -> str:
+    """A failed call on one line: its status and what it said first."""
+    first, *more = result.stderr_lines or ("no stderr",)
+    return f"exited {result.returncode} ({first}{f'; {len(more)} more lines' if more else ''})"

@@ -1791,6 +1791,15 @@ tests/infra/test_verify_build_inputs.py    tests/infra/test_verify_build_inputs.
 tests/infra/test_verify_pass_facts.py    tests/infra/test_verify_pass_facts.sh
 scripts/cargo_depinfo.py    tests/infra/test_test_programs_build.sh
 scripts/harness_layout.py    tests/infra/test_test_programs_build.sh
+# Task 12929: testunits.py makes verify's calls to dark-factory's test-unit cache. A package module, so it takes
+# the glob rows as every package module above, plus the real cargo member, which runs the runner's prefix and
+# reads the policy under a real nextest. Its member's own .py and the stand-in client select its wrapper.
+scripts/reify_verify/testunits.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/testunits.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/testunits.py    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_test_units.py    tests/infra/test_verify_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_verify_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_test_programs_build.sh
 # Task 9314: the member that holds selection to reify-audit's scope file. Its own .py and the harness it
 # drives select its wrapper (scope_record_harness.py imports the other three).
 tests/infra/test_verify_audit_scope.py    tests/infra/test_verify_audit_scope.sh
