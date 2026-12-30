@@ -275,6 +275,7 @@ fn a_typed_step_maps_to_the_core_steps_its_kinds_declare() {
     assert_eq!(core_steps(&[PathStep::Summary]), Ok(vec![summary()]));
     assert_eq!(core_steps(&[PathStep::Arguments]), Ok(vec![arguments()]));
     assert_eq!(core_steps(&[PathStep::AsValue]), Ok(vec![as_value()]));
+    assert_eq!(typed(&as_value()), [PathStep::AsValue]);
     assert_ne!(as_value(), member(&name("as_value")));
 
     let vents = name("vents");

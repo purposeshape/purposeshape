@@ -7,8 +7,8 @@
 
 use reify_core::{DefinitionName, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
-    ProblemAnswer, Settings, Totals, Unbuilt, VerdictAnswer,
+    AnswerFailure, ChildInstancesAnswer, Class, Host, HostAnswer, InstanceFailure, Loaded,
+    MemberKinds, ProblemAnswer, Settings, Totals, Unbuilt, VerdictAnswer,
 };
 use reify_eval_solve::ReferenceCandidates;
 
@@ -169,6 +169,44 @@ fn scenario_s3() {
             ("Asm/constraint[1]", HostAnswer::Absent),
         ],
     );
+}
+
+/// A sub that is absent, read as a value by a line in the braces of another
+/// sub, or by an argument such a line reads, leaves the line undetermined.
+/// No value of that other sub's unknown can change this, so its solve
+/// leaves the line out and the other bound decides, as it does where the
+/// line reads a member of the absent sub. With the sub present, the line
+/// holds the unknown.
+#[test]
+fn a_line_that_reads_an_absent_sibling_as_a_value_is_left_out_of_the_solve() {
+    let solving = candidates(&[("Asm.other.w", &[5.0, 6.0, 7.0, 8.0].map(mm))]);
+    let undetermined = HostAnswer::Verdict(VerdictAnswer::Undetermined(Class::Other));
+    for line in [
+        "constraint w <= t_of(self.leaf)",
+        "t = t_of(self.leaf)  constraint w <= t",
+    ] {
+        for (on, w, verdict) in [(false, 7.0, undetermined.clone()), (true, 6.0, satisfied())] {
+            // Shown where the assertion below fails: which source it is of.
+            println!("{line}, on = {on}");
+            assert_in_both_orders(
+                &format!(
+                    "structure def Leaf {{ param t : Length = 1mm }}\n\
+                     structure def Other {{ param t : Length = 1mm   param w : Length = auto }}\n\
+                     fn t_of(leaf : Leaf) -> Length {{ leaf.t }}\n\
+                     structure def Asm {{ param on : Bool = {on}   sub leaf : Leaf where on {{ t = \
+                     6mm }}   sub other : Other {{ {line}   constraint w <= 7mm   maximize w }} }}\n"
+                ),
+                "Asm",
+                &solve_kinds(),
+                Some(&solving),
+                &[
+                    ("Asm.other.w", HostAnswer::Value(mm(w))),
+                    ("Asm.other/braces/constraint[0]", verdict),
+                    ("Asm.other/braces/constraint[1]", satisfied()),
+                ],
+            );
+        }
+    }
 }
 
 /// Scenario S2: a trial's substitution at an unknown's cell reaches
