@@ -283,19 +283,19 @@ class TestSelectionReadsTheScopeFile(InClone):
         self.assertTrue(lines[0].startswith("verify.sh: WARNING — "), lines[0])
 
     def ratchets(self):
-        """Each branch ratchet's leaf, the predicate that answers for it, its path scopes and its own files."""
+        """Each branch ratchet's leaf, its path scopes as parsed, the tables that declare them and its own files."""
         scopes = auditscope.parse(self.text)
         pdiag, pdoccover = self.declared["pdiag"], self.declared["pdoccover"]
-        yield PDIAG_LEAF, scopes.pdiag_input, [pdiag["swept"]], [pdiag["baseline"]]
+        yield PDIAG_LEAF, (scopes.pdiag_swept,), [pdiag["swept"]], [pdiag["baseline"]]
         yield (
             PDOCCOVER_LEAF,
-            scopes.pdoccover_input,
+            scopes.pdoccover_scopes,
             [pdoccover["chunks"], *pdoccover["oracle"]],
             [*pdoccover["census"], pdoccover["baseline"]],
         )
         yield (
             PDROP_LEAF,
-            scopes.pdrop_input,
+            (scopes.stdlib_census, scopes.declaration_scope),
             [self.declared["stdlib_census"], self.declared["declaration_scope"]],
             [self.declared["pdrop"]["baseline"]],
         )
@@ -322,9 +322,19 @@ class TestSelectionReadsTheScopeFile(InClone):
                     self.assertIn(leaf, self.clone.branch_leaves([path]))
 
     def test_no_path_outside_a_ratchets_scopes_selects_it(self):
-        """A path one scope of a ratchet refuses may be another's: that one is left out."""
-        for leaf, is_input, tables, _ in self.ratchets():
-            outside = [path for table in tables for path in table["examples_outside"] if not is_input(path)]
+        """A path one table refuses may be in another of the ratchet's scopes or be its own file: that one is left out.
+
+        The scopes and files are asked one by one. AuditScopes' pdiag_input,
+        pdoccover_input and pdrop_input combine them for selection, so they are
+        under test here and do not choose their own probes.
+        """
+        for leaf, path_scopes, tables, files in self.ratchets():
+            outside = [
+                path
+                for table in tables
+                for path in table["examples_outside"]
+                if path not in files and not any(scope.contains(path) for scope in path_scopes)
+            ]
             with self.subTest(leaf=leaf):
                 self.assertTrue(outside)
                 self.assertNotIn(leaf, self.clone.branch_leaves(outside), f"one of {outside} selected it")
