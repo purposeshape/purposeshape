@@ -14,9 +14,8 @@
 //! otherwise with the inputs it reaches there, that instance's own
 //! constraints those inputs reach, what the instance's braces read of the
 //! table's instance that it can affect (#13156), and the constraints those
-//! braces write.
-//! A definition's own table also records the deep summaries a problem
-//! cannot read from its children: for each instance one level below, which
+//! braces write. A definition's own table also records the deep summaries a
+//! problem cannot read from its children: for each instance one level below, which
 //! of its inputs some link inside it reads together at any depth; each
 //! objective's terms and what it reads directly; each guard's sources; and
 //! what each written argument reads of unknowns. Each table also records

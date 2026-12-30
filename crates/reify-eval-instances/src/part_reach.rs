@@ -13,17 +13,16 @@
 //! inputs of each instance it reaches, a parameter or a path handed into it
 //! (a claim's, followed one level at a time, leaf ψ₄ #12087), or what that
 //! instance's braces read of the owner through `self` (#13156), each as the
-//! relation lists it; an
-//! instance whose existence it can affect, or whose inputs the source does
-//! not show, is reached whole, and so is everything below it. Where it
+//! relation lists it; an instance whose existence it can affect, or whose
+//! inputs the source does not show, is reached whole, and so is everything below it. Where it
 //! cannot tell, an unknown can affect: a place the relation does not list
 //! answers [`Affects::Unlisted`], never "no".
 //!
 //! What reads an objective directly (specification 1, "Reads directly";
 //! leaf ζ #11842) is composed the same way, one unknown of the part at a
 //! time ([`DirectReach`]): down only by the routes that read an unknown
-//! directly, an argument or a name its braces read, not by another solve's
-//! answer. So a solve and the walk never disagree on what an objective it
+//! directly, an argument or a read its braces make of the instance above, not
+//! by another solve's answer. So a solve and the walk never disagree on what an objective it
 //! uses reads directly.
 
 use reify_core::{PathElement, PathStep};

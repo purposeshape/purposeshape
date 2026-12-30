@@ -26,8 +26,19 @@
 //! (`crate::made_reads`), a named function's body included. Whatever the
 //! pass does not see into is read whole: a forall block's element, a
 //! structural query, a value no constructor call the pass sees makes (rule
-//! B). Where it cannot tell, the constraint counts: a constraint with no
-//! unit is affected by every source of its table.
+//! B). A sub or a collection read whole is affected by whatever any instance
+//! it holds is given, beside its existence and its count. Where it cannot
+//! tell, the constraint counts: a constraint with no unit is affected by
+//! every source of its table.
+//!
+//! A line of the braces a definition writes for an instance below is taken
+//! in two terms at once (`AffectClosures::braces_lines`). In the
+//! instance's, what it reads of the definition through `self` is a source of
+//! its own, named by the path of the member read ([`Source::Writer`],
+//! #13156); in the definition's, it is what can affect that member. Each such
+//! read, with what can affect it, is an input of the instance
+//! ([`BelowInstance`]), whichever of a constraint and an objective's term
+//! makes it.
 //!
 //! A value handed into a definition by path ([`Source::Handed`], leaf ψ₄
 //! #12087) is an input of it as a parameter is: it feeds what the definition
