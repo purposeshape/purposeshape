@@ -623,10 +623,11 @@ def _stub_body(label: str, key: str) -> str:
 
 
 _CARGO_PROBE = 'if [ "${1:-}" = nextest ] && [ "${2:-}" = --version ]; then exit 0; fi\n'
-# A Rust test pass is six steps (task 12926; the describe steps task 12928): naming (NAMING_SCRIPT),
-# describe begin (DESCRIBE_SCRIPT begin), build (BUILD_SCRIPT, which drives `cargo nextest list
-# --list-type binaries-only` itself), listing (`cargo nextest list …`), describe open (DESCRIBE_SCRIPT
-# open) and run (`cargo nextest run …`). The three scripts run as overlay stubs, so a pass's build is
+# A Rust test pass is eight steps (task 12926; the describe steps task 12928; the two calls task 12929): naming
+# (NAMING_SCRIPT), describe begin (DESCRIBE_SCRIPT begin), the begin call (verify's own process, silent with no
+# DF_VERIFY_UNITS), build (BUILD_SCRIPT, which drives `cargo nextest list --list-type binaries-only` itself),
+# listing (`cargo nextest list …`), describe open (DESCRIBE_SCRIPT open), the open call (as the begin call) and
+# run (`cargo nextest run …`). The three scripts run as overlay stubs, so a pass's build is
 # driven by tool_knob(BUILD_SCRIPT, …), and a describe stub logs its argv and exits 0. The cargo stub
 # keys a listing as NEXTEST_LIST, driven by its own cargo_knob(NEXTEST_LIST, …) knobs, so a
 # cargo_knob("nextest", …) setup (a planted JUnit report, an exit status) drives the runs alone, and a
@@ -814,11 +815,13 @@ def _python_stub(label: str, key: str, prologue: str = "") -> str:
 
 # The naming script creates its pass's directory under target/reify-verify/ when it writes the
 # programs file, and the pass's listing redirects into that directory. The naming stub makes it
-# too (it writes no file in it), so the listing's redirect has a target as it has after real naming.
+# too, so the listing's redirect has a target as it has after real naming, and writes the empty
+# run-args file the pass's run reads.
 _NAMING_PROLOGUE = (
     "_argv = sys.argv[1:]\n"
     "if '--programs' in _argv[:-1]:\n"
     "    os.makedirs(os.path.dirname(_argv[_argv.index('--programs') + 1]) or '.', exist_ok=True)\n"
+    "    open(_argv[_argv.index('--run-args') + 1], 'w').close()\n"
 )
 
 

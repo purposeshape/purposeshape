@@ -406,9 +406,10 @@ class NextestList:
 
 @dataclass(frozen=True)
 class NextestRun:
-    """`timeout <wall> <prio>cargo nextest run --binaries-metadata … --cargo-metadata …<flags> --config-file <path>`:
-    the run of the programs the pass's build wrote metadata for. It names nothing to build: the build owns the
-    selector, --release and --features, and a Packages pass's packages are package() terms of its filter."""
+    """`timeout <wall> <prio>cargo nextest run --binaries-metadata … --cargo-metadata …<flags> --config-file <path>
+    $(< <files.run_args>)`: the run of the programs the pass's build wrote metadata for. It names nothing to build:
+    the build owns the selector, --release and --features, and a Packages pass's packages are package() terms of
+    its filter. The words of the run-args file are known only once the build is (PassFiles.run_args)."""
 
     files: PassFiles
     flags: NextestFlags
@@ -472,6 +473,20 @@ class SlotFdClosed:
             )
 
 
+def pass_body(command: "Command") -> NextestBuild | NextestList | NextestRun | None:
+    """The test pass's build, listing or run `command` carries out, bare, recorded or guarded; None for any other."""
+    match command:
+        case SlotFdClosed(body=body) | Guarded(body=body):
+            return pass_body(body)
+        case Chain(parts=(*_, last)):
+            return pass_body(last)
+        case ConfirmRecorded(run=run):
+            return run
+        case NextestBuild() | NextestList() | NextestRun():
+            return command
+    return None
+
+
 @dataclass(frozen=True)
 class Marker:
     """`echo '<text>'`: a line the plan's run prints in a pass's place."""
@@ -508,6 +523,23 @@ class SemaphoreRelease:
     """The main shell gives the test-run slot back."""
 
 
+@dataclass(frozen=True)
+class TestUnitsBegin:
+    """Before a pass's build, verify itself asks the test-unit cache which of its programs to build (testunits,
+    task 12929). It is no script: the cache's collector lives as long as the session of the process that made
+    the first call, and every rendered step has a session of its own."""
+
+    files: PassFiles
+
+
+@dataclass(frozen=True)
+class TestUnitsOpen:
+    """Before a pass's run, verify itself tells the test-unit cache what was built (testunits, task 12929). When a
+    program was left out that has to run after all, the executor runs the pass's build step (pass_build) again."""
+
+    files: PassFiles
+
+
 Command = (
     Script
     | Cargo
@@ -532,6 +564,8 @@ Command = (
     | AttemptStamp
     | SemaphoreAcquire
     | SemaphoreRelease
+    | TestUnitsBegin
+    | TestUnitsOpen
 )
 
 KIND_COMMANDS = MappingProxyType(
@@ -543,7 +577,7 @@ KIND_COMMANDS = MappingProxyType(
         ),
         StepKind.BUILTIN: (ArtifactAssertion, Marker),
         StepKind.MAIN_SHELL: (NodeLaneStart, NodeLaneJoin),
-        StepKind.SENTINEL: (SemaphoreAcquire, SemaphoreRelease),
+        StepKind.SENTINEL: (SemaphoreAcquire, SemaphoreRelease, TestUnitsBegin, TestUnitsOpen),
     }
 )
 
@@ -573,14 +607,14 @@ COUNTED_COMMANDS = MappingProxyType(
     }
 )
 
-# The commands whose step may defer its failure: a test pass, its build or its listing (each a SlotFdClosed),
-# and the node lane's projects and join. No later step depends on a test pass or a node lane step (PRD D10).
+# The commands whose step may defer its failure: a test pass, its build or its listing (each a SlotFdClosed), a
+# pass's open call, and the node lane's projects and join. No later step depends on a test pass or a node lane step (PRD D10).
 # The listing and run after a build do: on a role that does not fail fast a failed build is followed by them,
 # and each fails on the build's missing binaries metadata, which build-test-programs.py removes before it
 # builds, so neither can run an older build's programs (task 12926). The build defers all the same (task
 # 12901), so a debug compile error still lets the release pass run, as it did while the debug build ran inside
-# the debug pass.
-DEFERRING_COMMANDS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin)
+# the debug pass. The open call defers with them, since a rebuild it runs is a build (task 12929).
+DEFERRING_COMMANDS = (SlotFdClosed, NodeProject, VitestRecorded, NodeLaneJoin, TestUnitsOpen)
 
 
 def _refuse_command(owner: str, allowed: tuple[type, ...], command: "Command") -> None:
@@ -608,15 +642,13 @@ class Step:
                 COUNTED_COMMANDS[self.counted_by],
                 self.command,
             )
-        if self.counted_by is CountedBy.NEXTEST_JUNIT and isinstance(self.command, SlotFdClosed):
-            body = self.command.body
-            if isinstance(body, Guarded):
-                body = body.body.parts[-1]
-            if isinstance(body, NextestBuild | NextestList):
-                raise ValueError(
-                    f"Step: a step counted by its JUnit report ({CountedBy.NEXTEST_JUNIT.value}) runs tests, and "
-                    f"a test pass's build or listing runs none (body {self.command.body!r})"
-                )
+        if self.counted_by is CountedBy.NEXTEST_JUNIT and isinstance(
+            pass_body(self.command), NextestBuild | NextestList
+        ):
+            raise ValueError(
+                f"Step: a step counted by its JUnit report ({CountedBy.NEXTEST_JUNIT.value}) runs tests, and "
+                f"a test pass's build or listing runs none (body {self.command.body!r})"
+            )
         if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
             raise ValueError(
                 f"Step: a {StepKind.CARGO.value} step carries a cargo-bearing phase and no other "
@@ -624,6 +656,16 @@ class Step:
             )
         if self.defers_failure:
             _refuse_command(f"a {self.kind.value} step that defers its failure", DEFERRING_COMMANDS, self.command)
+
+
+def pass_build(steps: Iterable[Step], files: PassFiles) -> Step:
+    """The one step of `steps` that builds the programs of the pass whose files are `files`, its guard included."""
+    found = [
+        step for step in steps if isinstance(body := pass_body(step.command), NextestBuild) and body.files == files
+    ]
+    if len(found) != 1:
+        raise ValueError(f"pass_build: {len(found)} steps build the {files.pass_name.value} pass, not one")
+    return found[0]
 
 
 @dataclass(frozen=True)

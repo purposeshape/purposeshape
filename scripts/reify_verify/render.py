@@ -61,6 +61,8 @@ from reify_verify.plan import (
     SlotFdClosed,
     Step,
     StepKind,
+    TestUnitsBegin,
+    TestUnitsOpen,
     UnsetCause,
     VitestRecorded,
     Workspace,
@@ -231,6 +233,10 @@ def render_command(command: Command) -> str:
             return "@@SEMAPHORE_ACQUIRE@@"
         case SemaphoreRelease():
             return "@@SEMAPHORE_RELEASE@@"
+        case TestUnitsBegin(files=files):
+            return f"@@TEST_UNITS_BEGIN {files.pass_name.value}@@"
+        case TestUnitsOpen(files=files):
+            return f"@@TEST_UNITS_OPEN {files.pass_name.value}@@"
     raise TypeError(f"render_command: not a Command: {command!r}")
 
 
@@ -342,7 +348,7 @@ def _nextest_run(run: NextestRun) -> str:
     threads = f" --test-threads={run.flags.test_threads}" if run.flags.test_threads else ""
     return (
         f"{KILL_AFTER} {run.wall} {run.prio}cargo nextest run {_reuse(run.files)}"
-        f"{heavy}{no_fail_fast}{threads}{joined} --config-file {run.config_file}"
+        f"{heavy}{no_fail_fast}{threads}{joined} --config-file {run.config_file} $(< {run.files.run_args})"
     )
 
 

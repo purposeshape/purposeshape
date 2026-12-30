@@ -76,6 +76,8 @@ from reify_verify.plan import (
     SemaphoreRelease,
     Step,
     StepKind,
+    TestUnitsBegin,
+    TestUnitsOpen,
 )
 from reify_verify.policy import ROLE_TABLE
 from reify_verify.sweep import BackgroundVerdict, background_verdict
@@ -391,6 +393,8 @@ def _run_sentinel(step: Step, live: Live, env: Mapping[str, str]) -> int:
             return live.acquire(env)
         case SemaphoreRelease():
             return live.release()
+        case TestUnitsBegin() | TestUnitsOpen():
+            return 0
     raise TypeError(f"execute: a sentinel step carries {type(step.command).__name__}")
 
 
