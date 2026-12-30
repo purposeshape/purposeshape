@@ -91,7 +91,7 @@ since #10576 beside the members of its record in a `Trials` (`Views::Opened`);
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '9b969ad242f3823bc2a884b7be802953779de405'
+blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
 what = '''
 `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the
 depth limit, the opener's own path, the supposed outcome, the lookup, an absent
@@ -114,7 +114,13 @@ asked request, so a lookup under a view that reaches a record still defers or
 misses as before, and a join gives no answer a level, and `close` passes on the
 `Cause` its view closes for, which only a counter reads; since #10575 ready work is
 taken by rank (`queue`, `next_ready`, `rank_turns`), which gives no answer a
-level; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before, which gives no answer a level'''
+level; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before, which gives no answer a level;
+since #13236 `cycle_answers` is the function that gives each node of a ring of
+bodies its level, the deepest any node on the ring had reached, as deep as its
+own state sees; `break_rings` calls it as it judges the rings, before any lookup
+is made to miss, since a miss can close the view such a ring lies in and the
+level of a node's own state is read from that view's index: how a level is
+worked out is as before'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'

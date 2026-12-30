@@ -24,10 +24,9 @@
 //! The walks whose gate tests are ignored for a fix have no test here, as a
 //! wider walk would only fail as they do: of a reader that goes on past a
 //! ring to join another, or to join one of two cells, and of a reader of a
-//! solve that joins a ring (blocked on #13233); of a stored solve checked
-//! beside a ring (blocked on #13236); and of a kept call let go while it is
-//! checked, and of a kept call and its child with a request ended (blocked
-//! on #13239).
+//! solve that joins a ring (blocked on #13233); and of a kept call let go
+//! while it is checked, and of a kept call and its child with a request
+//! ended (blocked on #13239).
 
 use crate::eventually_answered::choices::{Extent, Offered};
 use crate::eventually_answered::families::edited::{

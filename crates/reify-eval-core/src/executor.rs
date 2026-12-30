@@ -2025,8 +2025,13 @@ impl Executor {
     /// (`set_aside`), so its inherited entries are deferred and the walk
     /// takes its next. Every ring is judged before any is acted on, so what
     /// becomes of each does not depend on how the rings' paths are named;
-    /// each node judged is a bookkeeping step. Each lookup made to miss is
-    /// marked a root (`Waits::set_restarted`), in place of those the last
+    /// each node judged is a bookkeeping step. What each node of a ring of
+    /// bodies answers is worked out as the rings are judged too
+    /// (`cycle_answers`), because acting on a ring can close a view: a
+    /// lookup made to miss closes the view it checks a record in, as
+    /// withdrawing a view's opener closes its views, and the nodes of a
+    /// closed view then answer nothing. Each lookup made to miss is marked
+    /// a root (`Waits::set_restarted`), in place of those the last
     /// ring-breaking started, before any of them starts again: such a node
     /// counts as waited on by a demanded path while it is in progress
     /// (4.1), so the body it starts is no cheap part, in whatever order the
@@ -2034,10 +2039,7 @@ impl Executor {
     /// waits on; whether it found any ring.
     /// Every node that answers leaves the nodes in progress before any
     /// answers, so no answer on a ring resumes a node on it or works out a
-    /// path on it. Withdrawing a view's opener closes the view, whose nodes
-    /// then answer nothing. A ring's nodes depended on each substitution any
-    /// node on the ring had read an answer that depended on, as deep as
-    /// their own state sees; in a snapshot on none.
+    /// path on it.
     fn break_rings(&mut self) -> bool {
         let (lookups, confirming) = (&self.lookups, &self.confirming);
         let rings = cycle::rings_at_rest(&self.waits, self.ring_search_roots(), |key| {
@@ -2053,11 +2055,11 @@ impl Executor {
             })
         });
         let mut restarted = Vec::new();
-        let mut answered = Vec::new();
+        let mut cycles = Vec::new();
         for ring in broken {
             match ring {
                 Ring::Through { lookups, .. } => restarted.extend(lookups),
-                Ring::Answered(nodes) => answered.push(nodes),
+                Ring::Answered(nodes) => cycles.extend(self.cycle_answers(&nodes)),
             }
         }
         let loosened = self.waits.set_restarted(restarted.iter().copied());
@@ -2067,15 +2069,6 @@ impl Executor {
                 self.start_missed(key);
             } else if self.confirming.is_rechecking(key) {
                 self.answer_again(key);
-            }
-        }
-        let mut cycles = Vec::new();
-        for ring in answered {
-            let reached = ring.iter().map(|key| self.dependence_so_far(*key)).max();
-            let reached = reached.unwrap_or(Dependence::NONE);
-            for key in ring {
-                let level = self.indexes.of(key.state).level();
-                cycles.push((key, cycle::entry(reached.min(level))));
             }
         }
         for (key, _) in &cycles {
@@ -2095,6 +2088,20 @@ impl Executor {
         }
         self.drop_loose_work(Cause::Otherwise);
         true
+    }
+
+    /// What each node of `ring`, a ring of bodies, answers: "cycle". A
+    /// ring's nodes depended on each substitution any node on the ring had
+    /// read an answer that depended on, as deep as their own state sees; in
+    /// a snapshot on none.
+    fn cycle_answers(&self, ring: &BTreeSet<NodeKey>) -> Vec<(NodeKey, Entry)> {
+        let reached = ring.iter().map(|key| self.dependence_so_far(*key)).max();
+        let reached = reached.unwrap_or(Dependence::NONE);
+        let answer = |key: &NodeKey| {
+            let level = self.indexes.of(key.state).level();
+            (*key, cycle::entry(reached.min(level)))
+        };
+        ring.iter().map(answer).collect()
     }
 
     /// # Panics

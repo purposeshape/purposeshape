@@ -33,7 +33,7 @@ store'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '9b969ad242f3823bc2a884b7be802953779de405'
+blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
 what = '''
 that every demanded path is told and the core comes to rest under every order
 the walk takes; nothing of how many bodies run. `turn` (steps while an entry is
@@ -46,13 +46,15 @@ the rings; idle only with none in flight), `next_step`, `next_ready`, `wait`,
 `look_up`, `step_lookup`, `follow`, `join_or_miss`, `join`, `release_joined`,
 `miss`, `start_missed`, `start`, `found`, `step_check`; `open_view`,
 `read_through_view`, `await_opener`, `defer`, `close`, `withdraw`;
-`break_rings`, `ring_search_roots`, `refuse_stuck`; `end_out_of_time`,
+`break_rings`, `cycle_answers` (what each node of a ring of bodies answers,
+worked out as the rings are judged, before any lookup is made to miss),
+`ring_search_roots`, `refuse_stuck`; `end_out_of_time`,
 `charge_resolution`, `end_exhausted`, `end_outside`, `drop_unawaited_work`,
 `drop_loose_work`, `drop_work_if_unwanted`, `set_aside`; `walk_on`,
 `walk_on_snapshot`, `walk_ended`, `recheck`, `step_confirmer`, `redeclare`,
-`pull_unconfirmed`, `answer_again`. Three faults the check found here are
-open, each held by ignored tests ("What the check found on main"): in
-`break_rings` twice, and in `redeclare`'''
+`pull_unconfirmed`, `answer_again`. Two faults the check found here are open,
+each held by ignored tests ("What the check found on main"): one in
+`break_rings`, and one in `redeclare`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
