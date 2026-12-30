@@ -590,7 +590,7 @@ pub use adaptive::{RefineTrigger, should_run_refinement};
 pub use assembly::{
     AssemblyElement, AssemblyMode, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
     assemble_global_stiffness, assemble_stiffness, detect_orphan_dofs, element_stiffness,
-    element_stiffness_bar_p1,
+    element_stiffness_bar_p1, never_cancel,
     hex::element_stiffness_hex_p1, wedge::element_stiffness_wedge_p1,
     // Task 3778: foundation β — field-aware assembly entry points.
     element_stiffness_hex_p1_with_field, element_stiffness_p1_with_field,

@@ -12,6 +12,7 @@
 //! ([`assemble_stiffness`]; PRD `docs/prds/v0_6/elastic-static-solver-performance.md`
 //! §5 C12): each node builds its own rows of a canonical faer CSR matrix.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,7 +296,8 @@ pub fn detect_orphan_dofs(
 /// - `poll` runs only on the calling thread, before each chunk it tries to
 ///   claim, and never before the contract checks below.
 /// - Once `poll` returns `Break` it is not called again: chunks in progress
-///   finish, no further chunk starts, and `Break(())` is returned.
+///   finish, no further chunk starts, and that `Break` is returned. A caller
+///   with nothing to cancel it passes [`never_cancel`].
 /// - A panic on any thread likewise stops new chunks on every thread; a
 ///   panic on a spawned thread reaches the caller with its original payload.
 ///
@@ -304,12 +306,12 @@ pub fn detect_orphan_dofs(
 /// Before any work, if an element has empty connectivity, a `k_e.n_dofs` not
 /// divisible by `connectivity.len()`, zero DOFs per node, or a node
 /// `>= n_nodes`. Each message names the element id.
-pub fn assemble_stiffness(
+pub fn assemble_stiffness<B>(
     n_nodes: usize,
     elements: &[AssemblyElement<'_>],
     threads: NonZeroUsize,
-    poll: &mut dyn FnMut() -> ControlFlow<()>,
-) -> ControlFlow<(), SparseRowMat<usize, f64>> {
+    poll: &mut dyn FnMut() -> ControlFlow<B>,
+) -> ControlFlow<B, SparseRowMat<usize, f64>> {
     let d = check_elements_and_derive_dofs_per_node(n_nodes, elements);
     // Zero release-mode cost; eprintln! because this crate has no logging
     // dependency (task 3293).
@@ -352,6 +354,12 @@ pub fn assemble_stiffness(
     ))
 }
 
+/// The [`assemble_stiffness`] poll of a caller with nothing to cancel it. The
+/// result then destructures without an `else`: `let ControlFlow::Continue(k) = …;`.
+pub fn never_cancel() -> ControlFlow<Infallible> {
+    ControlFlow::Continue(())
+}
+
 /// Nodes per work chunk: the unit of parallel work, and of cancellation
 /// latency (one poll per chunk).
 const NODES_PER_CHUNK: usize = 64;
@@ -386,24 +394,24 @@ fn split_by_node_chunks<'a>(
 /// Run `work` on every chunk using `threads` threads, the calling thread
 /// included; chunks are claimed in order from a shared queue. Only the calling
 /// thread polls, before each attempt to claim. On `Break` no further chunk
-/// starts, chunks in progress finish, and `Break(())` is returned. A panic in
+/// starts, chunks in progress finish, and that `Break` is returned. A panic in
 /// `work` on any thread likewise stops new chunks on every thread; a spawned
 /// thread's panic is re-raised on the caller with its original payload.
-fn run_chunks<C: Send>(
+fn run_chunks<C: Send, B>(
     chunks: Vec<C>,
     threads: NonZeroUsize,
-    poll: &mut dyn FnMut() -> ControlFlow<()>,
+    poll: &mut dyn FnMut() -> ControlFlow<B>,
     work: impl Fn(C) + Sync,
-) -> ControlFlow<()> {
+) -> ControlFlow<B> {
     let n_workers = threads.get().min(chunks.len()).saturating_sub(1);
     let queue = Mutex::new(chunks.into_iter());
     let cancelled = AtomicBool::new(false);
-    let drain = |before_claim: &mut dyn FnMut() -> ControlFlow<()>| {
+    let drain = |before_claim: &mut dyn FnMut() -> ControlFlow<B>| {
         let _cancel_on_panic = CancelOnPanic(&cancelled);
         while !cancelled.load(Ordering::Relaxed) {
-            if before_claim().is_break() {
+            if let ControlFlow::Break(reason) = before_claim() {
                 cancelled.store(true, Ordering::Relaxed);
-                return ControlFlow::Break(());
+                return ControlFlow::Break(reason);
             }
             let Some(chunk) = queue.lock().unwrap_or_else(PoisonError::into_inner).next() else {
                 break;
@@ -414,7 +422,11 @@ fn run_chunks<C: Send>(
     };
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..n_workers)
-            .map(|_| scope.spawn(|| drain(&mut || ControlFlow::Continue(()))))
+            .map(|_| {
+                scope.spawn(|| {
+                    let _ = drain(&mut || ControlFlow::Continue(()));
+                })
+            })
             .collect();
         let outcome = drain(poll);
         for worker in workers {
@@ -675,15 +687,9 @@ pub fn assemble_global_stiffness(
             )
         }),
     };
-    match assemble_stiffness(
-        n_nodes,
-        elements,
-        threads,
-        &mut || ControlFlow::Continue(()),
-    ) {
-        ControlFlow::Continue(k) => k,
-        ControlFlow::Break(()) => unreachable!("a never-breaking poll cannot cancel assembly"),
-    }
+    let ControlFlow::Continue(k) =
+        assemble_stiffness(n_nodes, elements, threads, &mut never_cancel);
+    k
 }
 
 /// Enforce the per-element contract of [`assemble_stiffness`] and return the
@@ -2731,22 +2737,16 @@ mod tests {
         }
     }
 
-    /// `assemble_stiffness` with a poll that never breaks.
+    /// `assemble_stiffness` with [`never_cancel`].
     fn assemble_uncancelled(
         n_nodes: usize,
         elements: &[AssemblyElement<'_>],
         threads: usize,
     ) -> SparseRowMat<usize, f64> {
         let threads = NonZeroUsize::new(threads).expect("test thread count >= 1");
-        match assemble_stiffness(
-            n_nodes,
-            elements,
-            threads,
-            &mut || ControlFlow::Continue(()),
-        ) {
-            ControlFlow::Continue(k) => k,
-            ControlFlow::Break(()) => panic!("a never-breaking poll cannot cancel assembly"),
-        }
+        let ControlFlow::Continue(k) =
+            assemble_stiffness(n_nodes, elements, threads, &mut never_cancel);
+        k
     }
 
     /// The primitive reproduces the encounter-order fold entry for entry and
@@ -3061,7 +3061,7 @@ mod tests {
             if std::mem::take(&mut first_poll) {
                 let _ = spawned_thread_exited.recv_timeout(Duration::from_secs(60));
             }
-            ControlFlow::Continue(())
+            never_cancel()
         };
 
         let outcome = catch_unwind(AssertUnwindSafe(|| {
