@@ -47,10 +47,14 @@ verdict (sweep), the detect record a recording test run leaves for
 replaces it too) and the instrumentation journal's record (journal), each
 carrying the run's status; then the test-count tally's scratch dir is
 removed; and a nextest config the plan generated is removed, though a
-caller's never is. The test-unit cache's close (testunits) comes right after
-the teardown, when every test has ended, and before the journal's record, on
-every way out: a refusal, an empty plan and a signal, after which it is the
-only call made. Any other exception is raised again after it. Each step
+caller's never is. The test-unit cache's close (testunits) comes after the
+teardown, when every test has ended, on every way out, a refusal, an empty
+plan and a signal among them. A run that ended by itself closes before its
+records, which may then say what the session replayed. A signalled one
+closes last, and makes no other call: a close may take minutes, and whoever
+sent the signal may send KILL seconds later. In either order, what the first
+raises does not skip the second. Any other exception is raised again after
+the cleanup. Each step
 runs under the journal's env for it, with the tally's additions (testcounts)
 and, for a pass's run alone, the test-unit cache's session (testunits),
 and the journal and the tally note each step's start and end, the detect
@@ -64,6 +68,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 
 from reify_verify import build, detectrecord, render, stepproc, teardown
@@ -186,12 +191,21 @@ class RunState:
         self.units: TestUnits | NoTestUnits = NoTestUnits()
 
     def clean_up(self, status: int, signal_name: str):
-        """Tear down and release the live processes, end the test-unit cache's session, write the run records
-        with `status`, remove the test-count tally's scratch dir, then remove a generated nextest config.
-        `signal_name` is the INT, TERM or HUP that ended the run, else ""."""
+        """Tear down and release the live processes, then end the test-unit cache's session and finish the run's
+        records and temporary files: in that order, or the other way round after a signal, which leaves no time
+        to wait for the session. `signal_name` is the INT, TERM or HUP that ended the run, else ""."""
         if self.live is not None:
             self.live.close()
-        self.units.close()
+        close, finish = self.units.close, partial(self._finish, status, signal_name)
+        first, then = (finish, close) if signal_name else (close, finish)
+        try:
+            first()
+        finally:
+            then()
+
+    def _finish(self, status: int, signal_name: str):
+        """Write the run records with `status`, remove the test-count tally's scratch dir, then remove a generated
+        nextest config."""
         if self.verdict is not None:
             self.verdict.record(status)
         if self.detect is not None:
