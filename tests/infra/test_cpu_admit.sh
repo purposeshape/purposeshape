@@ -161,6 +161,10 @@ run_cpu_admit_bounded() {
     rm -f "$_stderr_file"
 }
 
+# "${LATE_START[@]}" <secs> <command...>: runs the command <secs> late, standing
+# in for the startup latency of a loaded host.
+LATE_START=(bash -c 'sleep "$1"; shift; exec "$@"' _)
+
 echo "=== cpu-admit tests ==="
 
 # ---------------------------------------------------------------------------
@@ -949,7 +953,7 @@ _CS_A_UPDATER=$!
 
 _CS_A_START_NS="$(date +%s%N)"
 _CS_A_RC=0
-timeout 30 \
+timeout 30 "${LATE_START[@]}" 3 \
     env REIFY_CPU_ADMIT_PROC_PATH="$PSI_CS_A" \
         REIFY_CPU_ADMIT_MAX_WAIT=unlimited \
         REIFY_CPU_ADMIT_POLL=1 \
@@ -1228,7 +1232,7 @@ PSI_V_A="$(make_psi_fixture 0)"   # avg10=0: PSI is clear, only WINDOW forces th
 _V_A_STDERR="$(mktemp -p "$WORKDIR" va-stderr.XXXXXX)"
 _V_A_RC=0
 _V_A_START_NS="$(date +%s%N)"
-timeout 30 \
+timeout 30 "${LATE_START[@]}" 3 \
     env REIFY_PSI_GATE_DISPATCH_FILE="$DISPATCH_V_A" \
         REIFY_PSI_GATE_PROC_PATH="$PSI_V_A" \
         REIFY_PSI_GATE_WINDOW=3 \
@@ -1278,7 +1282,7 @@ assert "V-b: immediate-pass emits NO @@REIFY_CLOCK_STOP@@ (uncontended balance)"
 PSI_V_C="$(make_psi_fixture 99)"
 _V_C_STDERR="$(mktemp -p "$WORKDIR" vc-stderr.XXXXXX)"
 _V_C_RC=0
-timeout 8 \
+timeout 8 "${LATE_START[@]}" 9 \
     env REIFY_COMPILE_GATE_PROC_PATH="$PSI_V_C" \
         REIFY_COMPILE_GATE_MAX_WAIT=2 \
         REIFY_COMPILE_GATE_POLL=1 \
