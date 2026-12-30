@@ -18,24 +18,22 @@ use reify_solver_elastic::ElementOrder;
 
 /// Maximum nx of the STATIC legacy synthetic box (task #4877).
 ///
-/// Derived from the legacy DOF formula and `PARALLEL_DOF_THRESHOLD`:
-/// - n_dofs = 3·(nx+1)·(ny+1)·(nz+1) = 3·(nx+1)·2·7 = 42·(nx+1)  (ny=1, nz=6)
-/// - For n_dofs < PARALLEL_DOF_THRESHOLD (10,000): nx ≤ 237
-/// - NX_MAX = 120 satisfies that bound (42·121 = 5,082 < 10,000) with headroom,
-///   and is ≥ 60 so every body with L/h ≤ 20 (including the standard cantilever
-///   nx=60) is untouched by the clamp.
+/// It bounds the size of a thin body's box: the legacy grid has
+/// 3·(nx+1)·(ny+1)·(nz+1) = 42·(nx+1) DOFs (ny = 1, nz = 6), so at most
+/// 42·121 = 5,082. At 120 every body with L/h ≤ 20, the standard cantilever
+/// (nx = 60) included, is untouched.
 ///
 /// The thin-body advisory already tells users that P1 tets are unreliable for
-/// thin bodies (aspect ratio > 20) regardless of refinement; the solve only needs
-/// to TERMINATE on the serial path.  Capping nx ensures exactly that. The modal
-/// solve never clamped (F6), so only [`SyntheticSolve::ElasticStatic`] applies it.
+/// a clamped body whatever the refinement, so a finer nx would buy DOFs and no
+/// accuracy. The modal solve never clamped (F6), so only
+/// [`SyntheticSolve::ElasticStatic`] applies it.
 pub(crate) const NX_MAX: usize = 120;
 
 /// The largest order-correct DOF count a coordinate-kind synthetic box may
-/// have (coordinate-target-fea §5 C8). Decided by
-/// measurement in ζ #8252 (release, Jacobi-CG at the default `max_iter` 20000
-/// and `cg_tolerance` 1e-6, `deterministic: true`, one thread, on a host at
-/// load ~150 on 32 cores where wall clock ran ~1.45× CPU time):
+/// have (coordinate-target-fea §5 C8). Decided by measurement in ζ #8252,
+/// when every static solve ran Jacobi-CG (release, the default `max_iter`
+/// 20000 and `cg_tolerance` 1e-6, `deterministic: true`, one thread, on a host
+/// at load ~150 on 32 cores where wall clock ran ~1.45× CPU time):
 /// - every near-cubic static box converges far inside half the CG cap at any
 ///   candidate (2112 / 2294 / 2824 iterations at 40,656 / 60,984 / 99,099
 ///   DOFs);
@@ -46,13 +44,11 @@ pub(crate) const NX_MAX: usize = 120;
 ///   static box at this ceiling takes ~21 s wall (~15 s CPU, ≈1.5× the
 ///   budget); a three-point P2 modal plate takes ~9 s wall (~6 s CPU);
 /// - 60k and 100k roughly double and quadruple that static time;
-/// - revisit the budget, and this ceiling, when β #8374's tiered direct
-///   solve lands.
+/// - these are Jacobi-CG timings, and a static solve now factors directly at
+///   this size; re-measuring the ceiling on the Direct tier is owned by #13219.
 ///
-/// Above `PARALLEL_DOF_THRESHOLD` (10,000) a static solve is bit-stable across
-/// thread counts only under `deterministic: true` until ξ #8375 removes the
-/// threshold, so coordinate-kind static fixtures set it; modal assembly is
-/// always deterministic.
+/// A static solve is bit-identical across `threads` at any size, and modal
+/// assembly is always deterministic.
 pub(crate) const SYNTHETIC_GRID_DOF_CEILING: usize = 40_000;
 
 /// Elements through the thickness of every legacy and linear-rule box.
@@ -76,8 +72,7 @@ const CEIL_SLACK: f64 = 1e-9;
 /// nx clamp, the only axis on which the two pre-ζ rules differed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyntheticSolve {
-    /// The static cantilever solve: nx clamped to [`NX_MAX`] (#4877), which
-    /// keeps the legacy box below `PARALLEL_DOF_THRESHOLD`.
+    /// The static cantilever solve: nx clamped to [`NX_MAX`] (#4877).
     ElasticStatic,
     /// The modal solve: nx never clamped (F6).
     Modal,
@@ -234,10 +229,7 @@ fn coarsened(
 #[cfg(test)]
 mod tests {
     use reify_core::{DiagnosticCode, Severity};
-    use reify_solver_elastic::{
-        AssemblyMode, ElementOrder, PARALLEL_DOF_THRESHOLD, SolverMode, resolve_execution_modes,
-        thin_body_advisory,
-    };
+    use reify_solver_elastic::{ElementOrder, thin_body_advisory};
 
     use super::{
         NX_MAX, SYNTHETIC_GRID_DOF_CEILING, SyntheticGrid, SyntheticSolve, synthetic_grid,
@@ -294,33 +286,6 @@ mod tests {
 
     // ── (b) the #4877 facts (migrated from elastic_static.rs) ────────────────
 
-    /// Task #4877: the static legacy grid of a thin body stays strictly below
-    /// `PARALLEL_DOF_THRESHOLD`, so `resolve_execution_modes` picks the
-    /// load-independent Deterministic modes whatever the thread count (an
-    /// unclamped nx = 600 would give 25,242 DOFs). No wall-clock assertion:
-    /// the DOF-vs-threshold bound is the deterministic proxy.
-    #[test]
-    fn static_thin_body_legacy_grid_stays_below_the_parallel_threshold() {
-        let counts = grid(
-            [1.0, 1.0, 0.01],
-            false,
-            ElementOrder::P1,
-            SyntheticSolve::ElasticStatic,
-        )
-        .counts;
-        let n_dofs = dofs(counts, ElementOrder::P1);
-        assert!(
-            n_dofs < PARALLEL_DOF_THRESHOLD,
-            "thin body {counts:?}: {n_dofs} DOFs must be < {PARALLEL_DOF_THRESHOLD}"
-        );
-        let host_threads = 32;
-        assert_eq!(
-            resolve_execution_modes(false, host_threads, n_dofs),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "a thin body ({n_dofs} DOFs) must solve Deterministic at threads={host_threads}"
-        );
-    }
-
     /// Task #4877: NX_MAX clamps nx exactly when round(L/h·6) > NX_MAX, i.e.
     /// L/h > 20, a strict subset of the thin-body advisory's L/h > 10, so
     /// every clamped mesh also carries the accuracy caveat. L/h = 10 is
@@ -334,6 +299,9 @@ mod tests {
             SyntheticSolve::ElasticStatic,
         );
         assert_eq!(clamped.counts.0, NX_MAX, "L/h = 25 clamps nx");
+        let clamped_dofs = dofs(clamped.counts, ElementOrder::P1);
+        assert_eq!(clamped_dofs, 42 * (NX_MAX + 1));
+        assert_eq!(clamped_dofs, 5082);
         assert!(
             thin_body_advisory(1.0, 1.0, 0.04, 10.0).is_some(),
             "a clamped body (L/h = 25) always carries the thin-body advisory"

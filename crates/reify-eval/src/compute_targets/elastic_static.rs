@@ -201,18 +201,17 @@ use reify_ir::{
 
 use super::elastic_result::{AposterioriParts, ElasticResultParts, build_elastic_result};
 use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
+use reify_solver_elastic::linear_solve::SolveReport;
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, CgIterationControl,
-    CgSolverOptions, CgWarmState, ConstantField, ConvergenceStatus, DORFLER_THETA, DirichletBc,
-    DiscreteCellField, ElementOrder, FaceOrder, GradientElement, GridSpec, IsotropicElastic,
-    OrthotropicMaterial, RefinementBudget, ScalarElement, StressElement,
-    TransverseIsotropicMaterial, apply_body_force, apply_dirichlet_row_elimination,
-    apply_patch_resultant, apply_traction_load, assemble_global_stiffness, compute_zz_indicator,
-    curl_from_gradient, element_gradient_p1, element_stiffness, element_stiffness_p1_with_field,
-    element_stress_p1, free_faces_within, recover_nodal_gradient_p1, recover_nodal_scalar_p1,
+    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, ConstantField,
+    ConvergenceStatus, DORFLER_THETA, DiscreteCellField, ElementOrder, FaceOrder,
+    GradientElement, GridSpec, IsotropicElastic, OrthotropicMaterial, RefinementBudget,
+    ScalarElement, StressElement, TransverseIsotropicMaterial, apply_body_force,
+    apply_patch_resultant, apply_traction_load, compute_zz_indicator, curl_from_gradient,
+    element_gradient_p1, element_stiffness, element_stiffness_p1_with_field, element_stress_p1,
+    free_faces_within, recover_nodal_gradient_p1, recover_nodal_scalar_p1,
     recover_nodal_stress_p1, resample_multi_nodal_to_grid, resample_nodal_to_grid,
-    resolve_execution_modes, run_adaptive_refinement, solve_cg_with_warm_state,
-    solve_cg_with_warm_state_progress, tet_volume_p1,
+    run_adaptive_refinement, tet_volume_p1,
 };
 use reify_fdm::{AxisAlignedBox, Zone, ZoneProcessParams, classify_point};
 
@@ -232,17 +231,21 @@ use super::node_patch::{self, PointTarget};
 use super::point_support;
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed,
-    ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, FaceSupportSpec, GravitySpec,
+    ELASTIC_STATIC_HONORED_SET, ElasticOptions, FaceSupportSpec, GravitySpec,
     InputDecodeError, LoadPath, LoadSpec, PartitionedSupports, PointLoadSpec, PressureDirection,
     PressureLoadSpec, ShellRouteParams, Target, check_honored_set, decode_loads, decode_supports,
     material_density, partition_supports, read_component, read_point3, read_positional,
-    required_field, structure_fields, support_structure_name, declared_cg_solver_options,
+    required_field, structure_fields, support_structure_name,
 };
-use super::static_linear_solve::{PROGRESS_STRIDE, warm_start_beneficial};
+use super::static_linear_solve::{
+    LinearSolveOptions, SolveEdge, StaticMesh, StaticSolveStop, WarmDonation, solve_static,
+    strategy_info,
+};
 use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
+use reify_solver_elastic::diagnostics::DegenerateTet;
 use reify_solver_elastic::{
-    FeaFailure, SupportKind, cg_cap_failure, find_degenerate_tet, thin_body_advisory,
+    FeaFailure, SupportKind, find_degenerate_tet, thin_body_advisory,
 };
 // Task 4802 (R3b-1): structured FEA diagnostic channel.
 use crate::StructuredComputeDetail;
@@ -286,7 +289,7 @@ pub(crate) enum MaterialModel {
 #[allow(dead_code)]
 pub(crate) struct CantileverFeaSolve {
     /// Displacement vector (length 3 × n_nodes): u[3n], u[3n+1], u[3n+2] for node n.
-    /// Stored as `Arc<Vec<f64>>` to avoid copying the CgResult's shared buffer.
+    /// Shared with the warm state the solve donates.
     pub u: Arc<Vec<f64>>,
     /// Node coordinates (length n_nodes).
     pub coords: Vec<[f64; 3]>,
@@ -295,13 +298,9 @@ pub(crate) struct CantileverFeaSolve {
     pub tip_nodes: Vec<usize>,
     /// Maximum von Mises stress across all elements (Pa).
     pub max_von_mises: f64,
-    /// True iff CG converged within max_iter.
-    pub converged: bool,
-    /// Number of CG iterations performed.
-    pub iterations: usize,
-    /// True iff the warm-start heuristic accepted the donated prior warm-state
-    /// (i.e. `warm_start_beneficial` returned true and the solve started warm).
-    /// Always false on the deterministic path and the shell path.
+    /// What solved the system, why, and at what cost.
+    pub report: SolveReport,
+    /// True iff the iterative tier started from the prior warm state.
     pub warm_started: bool,
     /// Tet connectivity (length n_tets = nx·ny·nz·6).
     /// Added by task 4084/α: exposed for GridSpec construction + stress assembly.
@@ -589,7 +588,9 @@ struct DecodedElasticInputs<'a> {
     supports_span: Option<SourceSpan>,
     /// `None` for the options-less Field overload.
     options: Option<ElasticOptions>,
-    cg: CgSolverOptions,
+    /// How the linear solve runs: from `options`, or the stdlib's declared
+    /// tier and limits when there are none.
+    solve: LinearSolveOptions,
     body_path: bool,
 }
 
@@ -764,7 +765,10 @@ fn decode_elastic_inputs<'a>(
     };
     // The CG limits of every route (task 8244): the decoded options', or for
     // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
-    let cg = options.map_or_else(declared_cg_solver_options, |options| options.cg);
+    let solve = options.as_ref().map_or_else(
+        LinearSolveOptions::declared,
+        LinearSolveOptions::from_elastic_options,
+    );
     let mut decode_diagnostics = load_diagnostics;
     decode_diagnostics.extend(honored_set_warnings);
     let inputs = DecodedElasticInputs {
@@ -785,7 +789,7 @@ fn decode_elastic_inputs<'a>(
         apply_face_clamp,
         supports_span: first_instance_source_span(&value_inputs[5]),
         options,
-        cg,
+        solve,
         body_path,
     };
     Ok((inputs, provided_mesh, decode_diagnostics))
@@ -1110,7 +1114,7 @@ fn solve_shell_route(
             inputs.height,
             iso,
             shell_tip_force,
-            inputs.cg,
+            inputs.solve.limits,
         ) {
             Ok(solved) => solved,
             Err(failure) => return fea_failure_outcome(failure, route_diagnostics),
@@ -1141,60 +1145,6 @@ fn solve_shell_route(
         cost_per_byte: None,
         diagnostics: route_diagnostics,
         structured_detail,
-    }
-}
-
-/// The dispatch context's progress sink and cancel handle (task 4079), read
-/// once per solve from the thread-local `run_compute_dispatch` installs.
-struct DispatchProgress {
-    sink: Option<Arc<dyn crate::solver_progress::SolverProgressSink>>,
-    cancel: Option<CancellationHandle>,
-}
-
-impl DispatchProgress {
-    fn current() -> Self {
-        let (sink, cancel) =
-            crate::solver_progress::current_solve_dispatch_context().unwrap_or((None, None));
-        Self { sink, cancel }
-    }
-
-    /// Whether the dispatch's cancel handle has been triggered.
-    fn is_cancelled(&self) -> bool {
-        self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
-    }
-
-    /// The single-shot CG solve's per-iteration callback, `None` when the
-    /// dispatch has neither a sink nor a cancel handle.
-    ///
-    /// It (a) emits a `SolverProgressUpdate` to the sink on iteration 1 and
-    /// every `PROGRESS_STRIDE` iterations thereafter, bounding IPC overhead (a
-    /// solve running to the default max_iter=20000 fires at most ~2000 emit
-    /// calls rather than 20000), THEN (b) polls the externally-set cancel
-    /// handle and returns `Cancel` if set. The sink has no access to the
-    /// cancel handle and cannot raise a cancel through `on_iteration`; the
-    /// emit-then-poll ordering simply ensures each iteration is reported before
-    /// cancellation is checked. The cancel poll is NOT throttled, so
-    /// interruption is responsive.
-    fn cg_callback(&self) -> Option<impl FnMut(usize, f64) -> CgIterationControl + '_> {
-        if self.sink.is_none() && self.cancel.is_none() {
-            return None;
-        }
-        Some(move |iter: usize, residual: f64| -> CgIterationControl {
-            if let Some(sink) = &self.sink
-                && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE as usize))
-            {
-                sink.on_iteration(&crate::solver_progress::SolverProgressUpdate {
-                    solver_kind: "cg",
-                    iter: iter as u32,
-                    residual,
-                });
-            }
-            if self.is_cancelled() {
-                CgIterationControl::Cancel
-            } else {
-                CgIterationControl::Continue
-            }
-        })
     }
 }
 
@@ -1270,32 +1220,17 @@ fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), 
 /// tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads arrive
 /// with an empty slice and take the synthetic-box fallback.
 ///
-/// The prior warm state, if any, warm-starts the CG solve: `OpaqueState` has
-/// no `Clone`, so it is recovered via `downcast_ref` + `CgWarmState::clone`
-/// (cheap — cloning Arc bumps a refcount, not the Vec payload).
-///
-/// Execution-mode knobs (task 2926): `ElasticOptions.deterministic` +
-/// `threads` select the assembly/CG SolverMode inside the helper via
-/// `resolve_execution_modes`. `deterministic` IS part of the persistent cache
-/// key; only `threads` is dropped (see `compute_options_hash`). The 6-param
-/// Field overload requests nothing: the solver's own no-request state.
+/// The linear solve reports and polls through `edge`, and owns what becomes
+/// of `prior_warm_state`.
 fn solve_single_shot(
     inputs: &DecodedElasticInputs<'_>,
     provided_mesh: Option<SolverMesh>,
     grid_override: Option<(usize, usize, usize)>,
     prior_warm_state: Option<&OpaqueState>,
     bcs: &CantileverBcs,
-    progress: &DispatchProgress,
+    edge: &SolveEdge,
     route_diagnostics: &mut Vec<Diagnostic>,
-) -> Result<(CantileverFeaSolve, CgWarmState), EarlyOutcome> {
-    let prior_cg = prior_warm_state.and_then(|s| s.downcast_ref::<CgWarmState>().cloned());
-    let ExecutionParams {
-        deterministic,
-        threads,
-    } = inputs
-        .options
-        .map_or(ExecutionParams::NO_REQUEST, |options| options.execution);
-    let mut cg_callback = progress.cg_callback();
+) -> Result<(CantileverFeaSolve, WarmDonation), EarlyOutcome> {
     solve_cantilever_fea(
         &inputs.model,
         inputs.length,
@@ -1303,39 +1238,37 @@ fn solve_single_shot(
         inputs.height,
         provided_mesh,
         inputs.tip_force,
-        prior_cg,
         &inputs.pressures,
         inputs.body_force,
-        deterministic,
-        threads,
-        cg_callback
-            .as_mut()
-            .map(|callback| callback as &mut dyn FnMut(usize, f64) -> CgIterationControl),
         bcs,
         grid_override,
-        inputs.cg,
+        inputs.solve,
+        prior_warm_state,
+        edge,
     )
-    .map_err(|failure| {
-        Box::new(if progress.is_cancelled() {
-            ComputeOutcome::Cancelled
-        } else {
-            fea_failure_outcome(failure, std::mem::take(route_diagnostics))
-        })
-    })
+    .map_err(|error| unsolved_outcome(error, route_diagnostics))
 }
 
-/// The fresh `CgWarmState` donated back to the cache by
-/// `complete_compute_dispatch_atomically` (PRD §5), and its `cost_per_byte`:
-/// the reciprocal of its size in bytes, as a bigger state is pricier to
-/// keep. Tuners should replace this with a profiling-derived estimate.
-fn donated_warm_state(fresh_warm: CgWarmState) -> (Option<OpaqueState>, Option<f64>) {
-    let size_bytes = fresh_warm.estimated_size_bytes();
-    let cost_per_byte = if size_bytes > 0 {
-        Some(1.0 / size_bytes as f64)
-    } else {
-        None
-    };
-    (Some(fresh_warm.into_opaque_state()), cost_per_byte)
+/// The early outcome of a solve that returned no solution: `Cancelled`, or
+/// `Failed` carrying `route_diagnostics` and then the failure's coded Error.
+fn unsolved_outcome(
+    error: CantileverSolveError,
+    route_diagnostics: &mut Vec<Diagnostic>,
+) -> EarlyOutcome {
+    let mut diagnostics = std::mem::take(route_diagnostics);
+    Box::new(match error {
+        CantileverSolveError::Solve(StaticSolveStop::Cancelled) => ComputeOutcome::Cancelled,
+        CantileverSolveError::Solve(StaticSolveStop::Failed(error)) => {
+            diagnostics.push(error);
+            ComputeOutcome::Failed {
+                diagnostics,
+                structured_detail: Vec::new(),
+            }
+        }
+        CantileverSolveError::DegenerateMesh(tet) => {
+            fea_failure_outcome(FeaFailure::SingularStiffness(tet), diagnostics)
+        }
+    })
 }
 
 /// The Regular3D result grid, built from the SEED solve `fea`. Every Sampled
@@ -1374,8 +1307,8 @@ fn seed_grid(fea: &CantileverFeaSolve) -> GridSpec {
 /// the donated warm state and every diagnostic the route raised.
 ///
 /// `reported` is the adaptive loop's final iterate when it refined, else the
-/// seed solve. Both converged: an exhausted CG cap failed the solve before
-/// this. Tet/solid results carry no through-thickness data (task #4067, PRD
+/// seed solve. Both converged: a solve that did not returned no solution.
+/// Tet/solid results carry no through-thickness data (task #4067, PRD
 /// S1 / DR-3 / I-3) and no per-element frame: stress is already global
 /// Cartesian. `rotation` (ruling #6164) and `shear_angles` (task #6183) are
 /// derived from the curl and gradient SampledFields at wrap time and stored
@@ -1384,7 +1317,7 @@ fn tet_completed(
     reported: &CantileverFeaSolve,
     grid: &GridSpec,
     aposteriori: AposterioriParts,
-    (new_warm_state, cost_per_byte): (Option<OpaqueState>, Option<f64>),
+    donation: WarmDonation,
     route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> ComputeOutcome {
@@ -1408,17 +1341,16 @@ fn tet_completed(
         frame: Value::Undef,
         shell_channels: Value::Undef,
         max_von_mises: reported.max_von_mises,
-        converged: reported.converged,
-        iterations: u32::try_from(reported.iterations)
-            .expect("ElasticOptions.max_iter decodes within u32 and a solve returns within it"),
+        converged: true,
+        iterations: reported.report.iterations.unwrap_or(0),
         warm_started: reported.warm_started,
         aposteriori,
     });
     ComputeOutcome::completed_with_detail(
         result,
         route_diagnostics,
-        new_warm_state,
-        cost_per_byte,
+        Some(donation.state),
+        donation.cost_per_byte,
         structured_detail,
     )
 }
@@ -1438,7 +1370,7 @@ fn solve_tet_route(
     mut route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
-    let progress = DispatchProgress::current();
+    let edge = SolveEdge::from_dispatch_context();
     // The point-support part of the BCs decides the synthetic grid, ONCE: the
     // cap Warning, the point-support validation and the single-shot solve
     // all read this one `route_mesh` (ζ #8252).
@@ -1462,29 +1394,29 @@ fn solve_tet_route(
         ..point_bcs
     };
     let (provided_mesh, grid_override) = route_mesh.into_solve_mesh();
-    let (fea, fresh_warm) = solve_single_shot(
+    let (fea, donation) = solve_single_shot(
         inputs,
         provided_mesh,
         grid_override,
         prior_warm_state,
         &bcs,
-        &progress,
+        &edge,
         &mut route_diagnostics,
     )?;
-    if progress.is_cancelled() {
+    if edge.is_cancelled() {
         return Err(Box::new(ComputeOutcome::Cancelled));
     }
-    let warm = donated_warm_state(fresh_warm);
+    route_diagnostics.push(strategy_info(&fea.report));
     let grid = seed_grid(&fea);
 
     let (aposteriori, refined_solve) =
-        adaptive_refinement(inputs, &bcs, &fea, &grid, &progress, &mut route_diagnostics)?;
+        adaptive_refinement(inputs, &bcs, &fea, &grid, &edge, &mut route_diagnostics)?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
     Ok(tet_completed(
         reported,
         &grid,
         aposteriori,
-        warm,
+        donation,
         route_diagnostics,
         structured_detail,
     ))
@@ -1561,7 +1493,7 @@ fn adaptive_refinement(
     bcs: &CantileverBcs,
     fea: &CantileverFeaSolve,
     grid: &GridSpec,
-    progress: &DispatchProgress,
+    edge: &SolveEdge,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
     let adaptive_request = inputs.options.map(|options| options.adaptive);
@@ -1598,25 +1530,13 @@ fn adaptive_refinement(
             diagnostic,
         } = match lane_outcome {
             Ok(lane) => lane,
-            Err(failure) => {
-                if progress.is_cancelled() {
-                    return Err(Box::new(ComputeOutcome::Cancelled));
-                }
-                return Err(Box::new(fea_failure_outcome(
-                    failure,
-                    std::mem::take(route_diagnostics),
-                )));
-            }
+            Err(error) => return Err(unsolved_outcome(error, route_diagnostics)),
         };
-        // Post-loop cancel check, for the compute-node-contract §2 reason the
-        // post-solve one has: a cancel raised DURING the refinement loop makes
-        // every CG solve from that point on bail early (BOTH lanes'
-        // `solve_and_estimate` pass `ambient_cg_cancel_poll()` as their CG
-        // progress callback), so the reported fields would be computed from
-        // partial displacements. The post-solve check cannot see a cancel
-        // raised after it. Returning `Cancelled` leaves the output VC
-        // `Freshness::Pending` rather than caching a bogus partial result.
-        if progress.is_cancelled() {
+        // A cancel raised during a lane's solve is already its `Err`. This
+        // catches one raised after the last solve, whose result the author no
+        // longer wants cached (compute-node-contract §2), as the post-solve
+        // check does for the seed.
+        if edge.is_cancelled() {
             return Err(Box::new(ComputeOutcome::Cancelled));
         }
         route_diagnostics.push(diagnostic);
@@ -1716,7 +1636,7 @@ fn localized_lane_seed(
                 inputs.tip_force,
                 inputs.pressures.clone(),
                 inputs.body_force,
-                inputs.cg,
+                inputs.solve,
             );
             if seeded.is_none() {
                 route_diagnostics.push(Diagnostic::warning(
@@ -1743,13 +1663,13 @@ fn localized_lane_seed(
 /// grid doubling. Reached both when the localized lane was never entered and
 /// when it failed at runtime, so both paths land on identical, already-tested
 /// behaviour. It fails when a refined synthetic grid fails the shared solve's
-/// degenerate-tet gate, or a solve exhausts the CG cap.
+/// degenerate-tet gate, or a linear solve stops.
 ///
 /// On a REALIZED seed the dims box is not the body (#8248 removes this
 /// fallback), so its iterate is never reported in place of the realized
-/// seed's fields. Its failure still fails the solve: a cap the box exhausts
-/// refuses a realized solve whose seed converged under that same cap, and the
-/// Error's iteration counts are the box's. That refusal is intended until
+/// seed's fields. Its failure still fails the solve: a limit the box's solve
+/// runs into refuses a realized solve whose seed met that same limit, and the
+/// Error's figures are the box's. That refusal is intended until
 /// #8248 removes the fallback. #8248's ruling makes every fallback trigger a
 /// coded Error, and rules out declining the lane with a Warning over a
 /// default `Converged` estimate.
@@ -1763,8 +1683,15 @@ fn run_uniform_lane(
     bcs: &CantileverBcs,
     iso: &IsotropicElastic,
     budget: &RefinementBudget,
-) -> Result<AdaptiveLaneOutcome, FeaFailure> {
+) -> Result<AdaptiveLaneOutcome, CantileverSolveError> {
     let uniform_lane_solves_the_seed_geometry = inputs.realized_handle.is_none();
+    // A realized seed's override indexes that seed's nodes, which name
+    // unrelated nodes of the box: the box keeps its own root clamp and tip
+    // load.
+    let node_override = bcs
+        .node_override
+        .clone()
+        .filter(|_| uniform_lane_solves_the_seed_geometry);
     let mut problem = CantileverAdaptiveProblem::new(
         *iso,
         inputs.length,
@@ -1773,8 +1700,8 @@ fn run_uniform_lane(
         inputs.tip_force,
         inputs.pressures.clone(),
         inputs.body_force,
-        bcs.node_override.clone(),
-        inputs.cg,
+        node_override,
+        inputs.solve,
     );
     let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA)?;
     let (nx, ny, nz) = problem.grid;
@@ -1795,9 +1722,10 @@ fn run_uniform_lane(
     })
 }
 
-/// The gmsh-realized LOCALIZED lane on `problem`. An exhausted CG cap fails
-/// it: the user's own CG budget refused this solve, and the uniform lane
-/// would report an answer it refused. Any other runtime failure — libgmsh IS
+/// The gmsh-realized LOCALIZED lane on `problem`. A linear solve that stops
+/// (a cancel, or any coded Error) fails it: the user's own options or a
+/// broken system refused this solve, and the uniform lane would report an
+/// answer it refused. Any other runtime failure — libgmsh IS
 /// linked but this remesh failed (an open or non-manifold surface, no volume
 /// elements produced, ...), or the realized mesh failed the degenerate-tet
 /// gate — falls back to the uniform lane with a Warning, so an `adaptive:
@@ -1824,7 +1752,7 @@ fn run_localized_lane(
     bcs: &CantileverBcs,
     iso: &IsotropicElastic,
     route_diagnostics: &mut Vec<Diagnostic>,
-) -> Result<AdaptiveLaneOutcome, FeaFailure> {
+) -> Result<AdaptiveLaneOutcome, CantileverSolveError> {
     let n_elements_before = problem.element_count();
     match run_adaptive_refinement(&mut problem, budget, DORFLER_THETA) {
         Ok(status) => {
@@ -1858,8 +1786,11 @@ fn run_localized_lane(
                 diagnostic,
             })
         }
-        Err(RealizedLaneError::Solve(failure @ FeaFailure::CgCapExhausted(_))) => Err(failure),
-        Err(e) => {
+        Err(RealizedLaneError::Solve(error @ CantileverSolveError::Solve(_))) => Err(error),
+        Err(
+            e @ (RealizedLaneError::Remesh(_)
+            | RealizedLaneError::Solve(CantileverSolveError::DegenerateMesh(_))),
+        ) => {
             route_diagnostics.push(Diagnostic::warning(format!(
                 "adaptive refinement: the gmsh-realized local refinement failed \
                  at runtime ({e}); falling back to uniform \
@@ -3149,11 +3080,35 @@ fn fea_failure_outcome(failure: FeaFailure, mut preceding: Vec<Diagnostic>) -> C
     }
 }
 
+/// Why [`solve_cantilever_fea`] returned no solution.
+#[derive(Debug)]
+pub(crate) enum CantileverSolveError {
+    /// The mesh's worst tet fails [`find_degenerate_tet`]'s shape-quality
+    /// gate, which runs before any assembly.
+    DegenerateMesh(DegenerateTet),
+    /// The linear solve was cancelled, or stopped with a coded Error.
+    Solve(StaticSolveStop),
+}
+
+impl std::fmt::Display for CantileverSolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DegenerateMesh(tet) => {
+                f.write_str(&FeaFailure::SingularStiffness(*tet).message())
+            }
+            Self::Solve(StaticSolveStop::Cancelled) => f.write_str("the solve was cancelled"),
+            Self::Solve(StaticSolveStop::Failed(error)) => f.write_str(&error.message),
+        }
+    }
+}
+
 /// Core FEA solve for the cantilever fixture used by `solve_elastic_static_trampoline`
 /// and the unit tests.
 ///
-/// Builds a `nx×ny×nz` Freudenthal hex-split mesh (6 P1-tets per hex), assembles K,
-/// applies Dirichlet BCs, solves CG, recovers max von Mises.
+/// Takes the realized mesh, or builds a `nx×ny×nz` Freudenthal hex-split box
+/// (6 P1-tets per hex), builds each element's stiffness, the load vector and
+/// the clamped node set, solves through [`solve_static`], and recovers the
+/// nodal stress and the element-max von Mises.
 ///
 /// # Material dispatch
 /// - `MaterialModel::Isotropic(iso)` — uses `element_stiffness(P1, ..)` and
@@ -3166,23 +3121,9 @@ fn fea_failure_outcome(failure: FeaFailure, mut preceding: Vec<Diagnostic>) -> C
 ///   `element_stiffness_p1_with_field(&field)` (field samples centroid internally);
 ///   stress via `element_stress_anisotropic` at the SAME centroid for D-consistency.
 ///
-/// # Returns
-///
-/// `Ok((CantileverFeaSolve, CgWarmState))`, or `Err` with:
-/// - [`FeaFailure::SingularStiffness`] naming the worst tet when the mesh
-///   (synthetic or realized) fails [`find_degenerate_tet`]'s shape-quality gate.
-///   The gate runs before assembly, so a degenerate mesh never reaches the
-///   element-stiffness Jacobian assert or the CG solve;
-/// - [`FeaFailure::CgCapExhausted`] when CG used all of `cg.max_iter` without
-///   reaching `cg.tolerance` ([`cg_cap_failure`]).
-///
-/// A cooperatively cancelled solve stops below the cap and returns `Ok` with
-/// its partial displacements and no stress; the trampoline turns it into
-/// `Cancelled`.
-// 10 args: the helper threads mesh geometry, tip load, pressures, gravity body
-// force, CG warm-state, and the task-2926 execution-mode knobs (`deterministic`,
-// `threads`) into a single cohesive solve; splitting them into a struct would not
-// aid clarity.
+/// Returns the solve and the warm state it donates.
+// 13 args: the mesh source, the loads, the boundary conditions and how to
+// solve; splitting them into a struct would not aid clarity.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_cantilever_fea(
     model: &MaterialModel,
@@ -3195,12 +3136,8 @@ pub(crate) fn solve_cantilever_fea(
     // `(length, width, height)` at the `synthetic_grid` counts (ζ #8252).
     provided_mesh: Option<SolverMesh>,
     tip_force: [f64; 3],
-    prior_cg: Option<CgWarmState>,
     pressures: &[PressureSpec],
     body_force: [f64; 3],
-    deterministic: bool,
-    threads: Option<usize>,
-    progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
     // task 4092: `bcs.node_override` is the selector-resolved BC node-set
     // override. `None` (production today, when no Load/Support carries a
     // `target`) keeps the coordinate-based root/tip cantilever selection —
@@ -3221,10 +3158,12 @@ pub(crate) fn solve_cantilever_fea(
     // (`CantileverBcs::synthetic_grid`, C8; the legacy grid when `bcs` has
     // no coordinate kind).
     grid_override: Option<(usize, usize, usize)>,
-    // task 8244: the CG limits, the decoded ElasticOptions.max_iter /
-    // cg_tolerance (or the stdlib's declared ones for an options-less overload).
-    cg: CgSolverOptions,
-) -> Result<(CantileverFeaSolve, CgWarmState), FeaFailure> {
+    solve: LinearSolveOptions,
+    // The warm state an earlier solve donated; `edge` is where this one
+    // reports and what may cancel it. Both pass to the linear solve untouched.
+    prior: Option<&OpaqueState>,
+    edge: &SolveEdge,
+) -> Result<(CantileverFeaSolve, WarmDonation), CantileverSolveError> {
     // ── Mesh ──────────────────────────────────────────────────────────────────
     //
     // Layout: X-axis = beam length, Y-axis = width, Z-axis = height.
@@ -3320,7 +3259,7 @@ pub(crate) fn solve_cantilever_fea(
     }
 
     if let Some(degenerate) = find_degenerate_tet(&coords, &tet_connectivity) {
-        return Err(FeaFailure::SingularStiffness(degenerate));
+        return Err(CantileverSolveError::DegenerateMesh(degenerate));
     }
 
     let n_nodes = coords.len();
@@ -3379,37 +3318,6 @@ pub(crate) fn solve_cantilever_fea(
         elem_stiffness_mats.push(k_e);
     }
 
-    // ── Execution-mode selection (task 2926) ─────────────────────────────────
-    //
-    // `ElasticOptions.deterministic` + `threads` resolve into the assembly and
-    // CG-solve modes via the single policy fn `resolve_execution_modes`
-    // (reify-solver-elastic): `deterministic ⇒ both Deterministic`; else a tiny
-    // problem (`n_dofs < PARALLEL_DOF_THRESHOLD`) or `threads <= 1` also forces
-    // Deterministic; otherwise both run `Parallel{threads}`. `threads` defaults
-    // to the host CPU count when the caller leaves it `None`. `n_dofs = 3·n_nodes`
-    // is only known here, so the resolver must be called inside this helper.
-    let threads = threads.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-    });
-    let n_dofs = 3 * n_nodes;
-    let (assembly_mode, solver_mode) = resolve_execution_modes(deterministic, threads, n_dofs);
-
-    // ── Assemble global stiffness matrix ──────────────────────────────────────
-    let assembly_elements: Vec<AssemblyElement<'_>> = tet_connectivity
-        .iter()
-        .zip(elem_stiffness_mats.iter())
-        .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
-        .collect();
-
-    let mut k = assemble_global_stiffness(n_nodes, &assembly_elements, assembly_mode);
-
     // ── Build load vector; spread the tip resultant over the tip face ─────────
     //
     // Mesh-independent because the adaptive lanes re-derive `tip_nodes` on
@@ -3453,108 +3361,25 @@ pub(crate) fn solve_cantilever_fea(
     // The fully fixed root face is a deliberate modelling choice. Its perimeter
     // is a re-entrant clamp singularity (stress unbounded at the clamp edges), so
     // the Z-Z indicator and Dörfler marks concentrate there under refinement.
-    let dirichlet: Vec<DirichletBc> = dirichlet_nodes(&root_nodes, &coords, bcs)
-        .into_iter()
-        .flat_map(|node| {
-            (0..3).map(move |axis| DirichletBc {
-                dof: 3 * node + axis,
-                value: 0.0,
-            })
-        })
-        .collect();
-    apply_dirichlet_row_elimination(&mut k, &mut f, &dirichlet);
+    let clamped_nodes = dirichlet_nodes(&root_nodes, &coords, bcs);
 
     // ── Solve ─────────────────────────────────────────────────────────────────
-    // Determinism contract (task 2926): bit-stability requires a *fixed* CG
-    // starting vector. CG converges to the same solution from any initial guess,
-    // but the iteration count — and thus the exact bit-pattern of the converged
-    // result — depends on it. A warm state carried over from an earlier solve
-    // (which may have run in `Parallel`, or simply varied run-to-run) would
-    // defeat the cross-run/cross-machine reproducibility guarantee. So a
-    // deterministic solve discards any prior warm state and starts cold (zero
-    // initial guess), trading a few extra CG iterations for reproducibility;
-    // bit-stability then holds for warm- and cold-lineage solves alike.
-    //
-    // Task 4079: when a progress sink / cancel handle is installed, route through
-    // the progress variant so the per-iteration closure (emit + cancel poll) runs;
-    // otherwise take the plain no-callback path (byte-identical solve).
-    let warm_start = if deterministic {
-        None
-    } else {
-        // Task #4869: one-shot residual probe — keep warm start only when
-        // ‖f − K·u_warm‖ < ‖f‖ (warm guess seeds a smaller initial residual
-        // than zero, i.e. the probe is cheaper than a cold start). Costs one
-        // extra SpMV (≈ one CG iteration). Returns false on DOF-count mismatch.
-        prior_cg.as_ref().filter(|ws| warm_start_beneficial(&k, &f, ws.u.as_slice()))
+    let elements: Vec<AssemblyElement<'_>> = tet_connectivity
+        .iter()
+        .zip(elem_stiffness_mats.iter())
+        .enumerate()
+        .map(|(id, (conn, k_e))| AssemblyElement {
+            id,
+            connectivity: conn.as_slice(),
+            k_e,
+        })
+        .collect();
+    let mesh = StaticMesh {
+        coords: &coords,
+        elements: &elements,
     };
-    let warm_started = warm_start.is_some();
-    let (cg_result, fresh_warm) = if let Some(cb) = progress {
-        solve_cg_with_warm_state_progress(&k, &f, warm_start, cg, solver_mode, cb)
-    } else {
-        solve_cg_with_warm_state(&k, &f, warm_start, cg, solver_mode)
-    };
-
-    // ── Cancel short-circuit (task 4366) ──────────────────────────────────────
-    //
-    // Skip stress recovery entirely when the solve was cooperatively cancelled.
-    //
-    // Detection predicate: `!converged && iterations < max_iter`
-    //
-    // `reify_solver_elastic::solver::cg_loop`'s exit-condition contract maps to
-    // this predicate as follows:
-    //   - Convergence                          → converged = true       (predicate false)
-    //   - max_iter exhaustion                  → iterations == max_iter  (predicate false)
-    //   - Degenerate system                    → panics on p·Kp > 0     (never reaches here)
-    //   - Cooperative cancel at iter < max_iter → converged = false,
-    //                                             iterations < max_iter  (predicate TRUE)
-    //   - Cooperative cancel at iter == max_iter → converged = false,
-    //                                              iterations == max_iter (predicate false)
-    //
-    // The predicate is true for the overwhelmingly common cancel case. A cancel
-    // firing on the exact final iteration (iter + 1 == max_iter) makes
-    // iterations == max_iter, so the predicate is false and `cg_cap_failure`
-    // below classifies the run as a cap exhaustion: no stress is recovered.
-    // Every caller checks cancel before mapping that `Err` (the trampoline's
-    // seed solve, and its handling of both adaptive lanes' failures), so the
-    // solve still ends `ComputeOutcome::Cancelled`, not Failed.
-    //
-    // The no-callback entry point (solve_cg_with_warm_state) can never cancel,
-    // so it only reaches non-converged at iterations == max_iter: always the
-    // cap exhaustion below, never this short-circuit.
-    //
-    // On the cancelled path the post-solve cancel check in
-    // `solve_tet_route` returns ComputeOutcome::Cancelled and
-    // never reads stress fields, so a stress-less struct is correct.
-    let converged = cg_result.converged;
-    let iterations = cg_result.iterations;
-    if !converged && iterations < cg.max_iter {
-        return Ok((
-            CantileverFeaSolve {
-                u: cg_result.into_shared_u(),
-                coords,
-                tip_nodes,
-                max_von_mises: 0.0,
-                converged,
-                iterations,
-                warm_started,
-                tet_connectivity,
-                nodal_stress: Vec::new(),
-                nodal_gradient: Vec::new(),
-                nx,
-                ny,
-                nz,
-            },
-            fresh_warm,
-        ));
-    }
-
-    // ── Cap exhaustion (task 8244) ─────────────────────────────────────────────
-    //
-    // An iterate that used the whole cap without reaching cg_tolerance is not a
-    // solution: the solve fails rather than recover stress from it.
-    if let Some(cap) = cg_cap_failure(&cg_result, &cg) {
-        return Err(FeaFailure::from(cap));
-    }
+    let solution = solve_static(mesh, f, &clamped_nodes, solve, prior, edge)
+        .map_err(CantileverSolveError::Solve)?;
 
     // ── Stress recovery: max von Mises across all elements ────────────────────
     //
@@ -3572,7 +3397,7 @@ pub(crate) fn solve_cantilever_fea(
     // Per-element tensors are collected into `stress_elements` to feed
     // recover_nodal_stress_p1 (task 4084/α). The element-max max_von_mises
     // loop is byte-identical to the pre-α code (same formula, same ordering).
-    let u_disp = cg_result.u();
+    let u_disp = solution.u.as_slice();
     let mut max_von_mises = 0.0f64;
     let mut stress_elements: Vec<[[f64; 3]; 3]> = Vec::with_capacity(tet_connectivity.len());
     let mut gradient_elements: Vec<[[f64; 3]; 3]> = Vec::with_capacity(tet_connectivity.len());
@@ -3701,24 +3526,23 @@ pub(crate) fn solve_cantilever_fea(
 
     let nodal_gradient = recover_nodal_gradient_p1(n_nodes, &ge_refs);
 
-    // `converged` and `iterations` were hoisted before the cancel short-circuit
-    // above (task 4366); no re-declaration needed here.
-    let fea = CantileverFeaSolve {
-        u: cg_result.into_shared_u(),
-        coords,
-        tip_nodes,
-        max_von_mises,
-        converged,
-        iterations,
-        warm_started,
-        tet_connectivity,
-        nodal_stress,
-        nodal_gradient,
-        nx,
-        ny,
-        nz,
-    };
-    Ok((fea, fresh_warm))
+    Ok((
+        CantileverFeaSolve {
+            u: solution.u,
+            coords,
+            tip_nodes,
+            max_von_mises,
+            report: solution.report,
+            warm_started: solution.warm_started,
+            tet_connectivity,
+            nodal_stress,
+            nodal_gradient,
+            nx,
+            ny,
+            nz,
+        },
+        solution.donation,
+    ))
 }
 
 // ── CantileverAdaptiveProblem (task 4902) ────────────────────────────────────
@@ -3914,8 +3738,8 @@ pub(crate) struct CantileverAdaptiveProblem {
     pressures: Vec<PressureSpec>,
     body_force: [f64; 3],
     bc_override: BcNodeSetOverride,
-    /// The CG limits every solve of the loop runs under (task 8244).
-    cg: CgSolverOptions,
+    /// How every solve of the loop runs.
+    solve: LinearSolveOptions,
     /// Current synthetic grid resolution, threaded into `solve_cantilever_fea`
     /// via the step-10 `grid_override` seam. Seeded from the legacy
     /// `synthetic_grid` counts (no coordinate kind) — the SAME resolution the
@@ -3942,7 +3766,7 @@ impl CantileverAdaptiveProblem {
         pressures: Vec<PressureSpec>,
         body_force: [f64; 3],
         bc_override: BcNodeSetOverride,
-        cg: CgSolverOptions,
+        solve: LinearSolveOptions,
     ) -> Self {
         // No coordinate kind: `adaptive_refinement` declines on
         // `CantileverBcs::has_coordinate_kind`, the predicate that selects the
@@ -3964,7 +3788,7 @@ impl CantileverAdaptiveProblem {
             pressures,
             body_force,
             bc_override,
-            cg,
+            solve,
             grid,
             iterates: IterateRecord::default(),
         }
@@ -3974,19 +3798,10 @@ impl CantileverAdaptiveProblem {
 impl AdaptiveProblem for CantileverAdaptiveProblem {
     /// The v1 uniform-refinement `refine` step cannot fail; a solve fails when
     /// the synthetic grid fails `solve_cantilever_fea`'s degenerate-tet gate
-    /// (an absurdly thin forced-tet slab), or its CG exhausts `cg.max_iter`.
-    type Error = FeaFailure;
+    /// (an absurdly thin forced-tet slab), or its linear solve stops.
+    type Error = CantileverSolveError;
 
     fn solve_and_estimate(&mut self) -> Result<AdaptiveEstimate, Self::Error> {
-        // The refinement loop is interruptible at CG granularity: a cancel
-        // raised mid-loop bails out of the current solve and is turned into
-        // `ComputeOutcome::Cancelled` by the wiring site's post-loop check. A
-        // gmsh remesh is an FFI call and stays uninterruptible.
-        let mut cancel_poll = ambient_cg_cancel_poll();
-        let progress_opt: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl> = cancel_poll
-            .as_mut()
-            .map(|c| c as &mut dyn FnMut(usize, f64) -> CgIterationControl);
-
         let model = MaterialModel::Isotropic(self.material);
         let (fea, _fresh_warm) = solve_cantilever_fea(
             &model,
@@ -3996,23 +3811,18 @@ impl AdaptiveProblem for CantileverAdaptiveProblem {
             // v1 mesh-free uniform refinement: synthetic box only.
             None,
             self.tip_force,
-            // Fresh cold solve each iteration — no warm-state carryover across
-            // grid-resolution changes (a warm vector from a coarser/finer mesh
-            // has a mismatched DOF count; `warm_start_beneficial` would reject
-            // it anyway via its DOF-mismatch guard, but passing `None` is
-            // simpler and equally correct).
-            None,
             &self.pressures,
             self.body_force,
-            true, // deterministic: bit-stable per-iteration solves.
-            None,
-            progress_opt,
             &CantileverBcs {
                 node_override: self.bc_override.clone(),
                 ..CantileverBcs::default()
             },
             Some(self.grid),
-            self.cg,
+            self.solve,
+            // A cold solve each iteration: refining changes the DOF count, so
+            // the previous iterate cannot seed this one.
+            None,
+            &SolveEdge::cancel_only_from_dispatch_context(),
         )?;
 
         Ok(self.iterates.record(fea, &self.material))
@@ -4048,39 +3858,6 @@ struct AdaptiveLaneOutcome {
     diagnostic: Diagnostic,
 }
 
-/// A CG per-iteration callback that ONLY polls the ambient cancel handle.
-///
-/// `None` when no cancel handle is installed in the current dispatch context,
-/// so a caller passes `progress: None` and the solver takes its no-callback
-/// entry point exactly as before.
-///
-/// Why both adaptive lanes need one (reviewer_comprehensive/performance
-/// amendment): `solve_tet_route`'s post-solve cancel check fires ONCE, before the
-/// adaptive branch, so without this a single `adaptive: true` request runs its
-/// whole refinement budget — up to `max_refinement_iterations`
-/// refinements plus that many + 1 full CG solves, each on a strictly larger
-/// mesh — with no way to interrupt it. Cancellation rides the ambient
-/// `solver_progress` dispatch context rather than the trampoline's
-/// (deliberately unused) `_cancellation` parameter, so nothing has to be
-/// threaded through the `AdaptiveProblem` trait, whose signature this task does
-/// not own.
-///
-/// Cancel-poll ONLY, no `SolverProgressSink` emission: the sink reports a
-/// single "cg" solve's iteration/residual stream, and interleaving one stream
-/// per refinement iteration would make the residual sequence read as a
-/// diverging solve. The seed solve already feeds the sink.
-fn ambient_cg_cancel_poll() -> Option<impl FnMut(usize, f64) -> CgIterationControl> {
-    let cancel = crate::solver_progress::current_solve_dispatch_context()
-        .and_then(|(_sink, cancel)| cancel)?;
-    Some(move |_iter: usize, _residual: f64| -> CgIterationControl {
-        if cancel.is_cancelled() {
-            CgIterationControl::Cancel
-        } else {
-            CgIterationControl::Continue
-        }
-    })
-}
-
 // ── RealizedAdaptiveProblem (task 4909) ──────────────────────────────────────
 
 /// The **gmsh-realized** [`AdaptiveProblem`]: a-posteriori refinement that
@@ -4094,7 +3871,8 @@ fn ambient_cg_cancel_poll() -> Option<impl FnMut(usize, f64) -> CgIterationContr
 /// Task 4902's uniform lane stays exactly as it is and remains the fallback.
 /// The two differ in every axis that matters — mesh source (realized
 /// `VolumeMesh` vs synthetic grid), refine mechanism (gmsh size-field remesh
-/// vs per-axis grid doubling), error type ([`RealizedLaneError`] vs [`FeaFailure`]),
+/// vs per-axis grid doubling), error type ([`RealizedLaneError`] vs
+/// [`CantileverSolveError`]),
 /// and BC model (coordinate re-derivation per remesh vs stable node indices)
 /// — so folding them behind one struct would mean a runtime enum in every
 /// method and would put 4902's already-tested fallback behaviour at risk on a
@@ -4148,8 +3926,8 @@ pub(crate) struct RealizedAdaptiveProblem {
     tip_force: [f64; 3],
     pressures: Vec<PressureSpec>,
     body_force: [f64; 3],
-    /// The CG limits every solve of the loop runs under (task 8244).
-    cg: CgSolverOptions,
+    /// How every solve of the loop runs.
+    solve: LinearSolveOptions,
     /// The post-loop diagnostic reads `refine_count` so it never claims a
     /// mark-driven remesh that did not happen (reviewer_comprehensive
     /// amendment).
@@ -4204,7 +3982,7 @@ impl RealizedAdaptiveProblem {
         tip_force: [f64; 3],
         pressures: Vec<PressureSpec>,
         body_force: [f64; 3],
-        cg: CgSolverOptions,
+        solve: LinearSolveOptions,
     ) -> Option<Self> {
         let (coords, tets) = volume_mesh_to_solver_mesh(&volume_mesh)?;
         let current_sizes = reify_solver_elastic::tet_mean_edge_lengths(&coords, &tets);
@@ -4218,7 +3996,7 @@ impl RealizedAdaptiveProblem {
             tip_force,
             pressures,
             body_force,
-            cg,
+            solve,
             iterates: IterateRecord::default(),
         })
     }
@@ -4238,17 +4016,16 @@ impl RealizedAdaptiveProblem {
 }
 
 /// Why a [`RealizedAdaptiveProblem`] seam call failed. The wiring site warns,
-/// naming this error, and re-runs on the uniform lane, for every error but
-/// one: a `Solve` whose CG exhausted its cap fails the solve, since the
-/// fallback would report a seed or box answer for a solve the user's own
-/// `max_iter` / `cg_tolerance` budget refused.
+/// naming this error, and re-runs on the uniform lane only for a failed
+/// remesh or a degenerate mesh. A linear solve that stops fails the solve:
+/// the fallback would report a seed or box answer for a solve the user's own
+/// options, or the system itself, refused.
 #[derive(Debug)]
 pub(crate) enum RealizedLaneError {
     /// The gmsh remesh failed, or produced a mesh this crate cannot widen.
     Remesh(reify_solver_elastic::RefineError),
-    /// The solve on the current realized mesh failed: its degenerate-tet gate,
-    /// or an exhausted CG cap.
-    Solve(FeaFailure),
+    /// The solve on the current realized mesh returned no solution.
+    Solve(CantileverSolveError),
 }
 
 impl From<reify_solver_elastic::RefineError> for RealizedLaneError {
@@ -4261,11 +4038,7 @@ impl std::fmt::Display for RealizedLaneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Remesh(error) => error.fmt(f),
-            Self::Solve(failure) => write!(
-                f,
-                "the solve on the realized mesh failed: {}",
-                failure.message()
-            ),
+            Self::Solve(error) => write!(f, "the solve on the realized mesh failed: {error}"),
         }
     }
 }
@@ -4273,10 +4046,9 @@ impl std::fmt::Display for RealizedLaneError {
 impl AdaptiveProblem for RealizedAdaptiveProblem {
     /// A gmsh remesh CAN fail at runtime (an open or non-manifold surface, or
     /// a gmsh FFI error), the realized mesh can fail the shared solve's
-    /// degenerate-tet gate, and a solve can exhaust the CG cap. The wiring
-    /// site re-runs the first two on the uniform lane rather than failing the
-    /// solve; a cap exhaustion is not a fallback, because the uniform lane
-    /// would report an answer for a solve the user's own budget refused.
+    /// degenerate-tet gate, and a linear solve can stop. The wiring site
+    /// re-runs the first two on the uniform lane rather than failing the
+    /// solve; see [`RealizedLaneError`] for why not the third.
     type Error = RealizedLaneError;
 
     /// Solve on the CURRENT realized mesh and estimate the Z-Z error.
@@ -4303,15 +4075,6 @@ impl AdaptiveProblem for RealizedAdaptiveProblem {
              `new` gates the seed and `refine` gates every remesh result",
         );
 
-        // The refinement loop is interruptible at CG granularity: a cancel
-        // raised mid-loop bails out of the current solve and is turned into
-        // `ComputeOutcome::Cancelled` by the wiring site's post-loop check. A
-        // gmsh remesh is an FFI call and stays uninterruptible.
-        let mut cancel_poll = ambient_cg_cancel_poll();
-        let progress_opt: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl> = cancel_poll
-            .as_mut()
-            .map(|c| c as &mut dyn FnMut(usize, f64) -> CgIterationControl);
-
         let model = MaterialModel::Isotropic(self.material);
         let (fea, _fresh_warm) = solve_cantilever_fea(
             &model,
@@ -4325,22 +4088,18 @@ impl AdaptiveProblem for RealizedAdaptiveProblem {
             1.0,
             Some((coords, tet_connectivity)),
             self.tip_force,
-            // No warm-state carryover: a remesh invalidates it outright (the
-            // DOF count changes), so there is nothing to reuse.
-            None,
             &self.pressures,
             self.body_force,
-            // Bit-stable per-iteration solves — the loop's stability invariant.
-            true,
-            None,
-            progress_opt,
             // Coordinate BC selection, re-derived per solve. See the struct doc:
             // node indices do not survive a remesh, so an index-based override
             // cannot be carried across an iteration.
             &CantileverBcs::default(),
             // Synthetic-grid override is meaningless on the realized path.
             None,
-            self.cg,
+            self.solve,
+            // A remesh changes the DOF count, so nothing can seed this solve.
+            None,
+            &SolveEdge::cancel_only_from_dispatch_context(),
         )
         .map_err(RealizedLaneError::Solve)?;
 
@@ -5679,15 +5438,13 @@ mod tests {
             dims[2],
             Some((coords, conn)),
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -5704,7 +5461,6 @@ mod tests {
             "solve must use the realized tet count, not the synthetic nx×1×6 box"
         );
         // (b) converged; (c) finite, positive max von Mises.
-        assert!(fea.converged, "realized-mesh solve must converge");
         assert!(
             fea.max_von_mises.is_finite() && fea.max_von_mises > 0.0,
             "max_von_mises must be finite and > 0, got {}",
@@ -5728,15 +5484,13 @@ mod tests {
             dims[2],
             None,
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         let nz = 6usize;
@@ -5814,15 +5568,13 @@ mod tests {
             h,
             None,
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("the synthetic box passes the degenerate-tet gate");
 
@@ -5865,15 +5617,13 @@ mod tests {
                 h,
                 None,
                 [0.0, 0.0, -1000.0],
-                None,
                 &[],
                 [0.0; 3],
-                true,
-                None,
-                None,
                 &bcs,
                 None,
-                declared_cg_solver_options(),
+                LinearSolveOptions::declared(),
+                None,
+                &SolveEdge::detached(),
             )
             .expect("the synthetic box passes the degenerate-tet gate");
             (fea.nx, fea.ny, fea.nz)
@@ -6177,19 +5927,16 @@ mod tests {
             h,
             Some((mesh.coords.clone(), mesh.tet_connectivity.clone())),
             [0.0; 3],
-            None,
             &[],
             [0.0, 0.0, -7850.0 * 9.81],
-            true,
-            None,
-            None,
             &point_only_bcs(points),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("the synthetic box passes the degenerate-tet gate");
 
-        assert!(fea.converged, "the point-supported solve must converge");
         let magnitude = |n: usize| {
             (0..3)
                 .map(|axis| fea.u[3 * n + axis].powi(2))
@@ -6331,38 +6078,30 @@ mod tests {
         );
 
         // (b) drive the widened (coords, conn) through solve_cantilever_fea
-        // (same 14-arg pattern as solve_cantilever_fea_runs_on_provided_realized_mesh)
-        // and require convergence. An uncompacted orphan on the x_min face
-        // would be coordinate-selected into the clamp set and panic the
-        // solve (extract_diag_jacobi / apply_dirichlet_row_elimination) long
-        // before `converged` could be read.
+        // and require a solution. An uncompacted orphan has no stiffness: on
+        // the x_min face it would be selected into the clamp set and panic
+        // apply_dirichlet_row_elimination, elsewhere it would fail the solve.
         let iso = IsotropicElastic {
             youngs_modulus: 200e9,
             poisson_ratio: 0.3,
         };
         let model = MaterialModel::Isotropic(iso);
-        let (fea, _warm) = solve_cantilever_fea(
+        solve_cantilever_fea(
             &model,
             dims[0],
             dims[1],
             dims[2],
             Some((coords, conn)),
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
-        assert!(
-            fea.converged,
-            "realized-mesh solve over the compacted (orphan-dropped) mesh must converge"
-        );
     }
 
     /// task 5008 review #3 (test_coverage): an orphan-free mesh must compact
@@ -6519,15 +6258,13 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         assert_eq!(
@@ -6549,15 +6286,13 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             Some((nx_default * 2, 1, nz_default * 2)),
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         assert!(
@@ -6607,7 +6342,7 @@ mod tests {
             vec![],
             [0.0; 3],
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         );
 
         let est = problem
@@ -6667,7 +6402,7 @@ mod tests {
             vec![],
             [0.0; 3],
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         );
 
         // The legacy synthetic grid of 1.0 × 0.1 × 0.1 is (nx=60, ny=1, nz=6) — the
@@ -7102,12 +6837,12 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
 
         match problem.solve_and_estimate() {
-            Err(RealizedLaneError::Solve(FeaFailure::SingularStiffness(degenerate))) => assert!(
+            Err(RealizedLaneError::Solve(CantileverSolveError::DegenerateMesh(degenerate))) => assert!(
                 degenerate.quality < MIN_TET_SHAPE_QUALITY,
                 "reported quality {} must fail the gate",
                 degenerate.quality
@@ -7134,13 +6869,13 @@ mod tests {
             vec![],
             [0.0; 3],
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         );
-        let FeaFailure::SingularStiffness(degenerate) = problem
+        let CantileverSolveError::DegenerateMesh(degenerate) = problem
             .solve_and_estimate()
             .expect_err("a q ≈ 3.6e-12 synthetic grid must fail the degenerate-tet gate")
         else {
-            panic!("the degenerate-tet gate's failure is SingularStiffness");
+            panic!("the degenerate-tet gate's failure is DegenerateMesh");
         };
         assert!(
             degenerate.quality < MIN_TET_SHAPE_QUALITY,
@@ -7365,21 +7100,18 @@ mod tests {
             dims[2],
             Some((coords, conn)),
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs {
                 node_override: Some((Some(clamp_usize), Some(load_usize))),
                 ..CantileverBcs::default()
             },
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
-        assert!(fea.converged, "the selector-driven cantilever solve must converge");
         // The OVERRIDE moved the load to the x_min face → fea.tip_nodes == x_min face.
         let mut tip = fea.tip_nodes.clone();
         tip.sort_unstable();
@@ -7412,15 +7144,13 @@ mod tests {
             dims[2],
             Some((coords2, conn2)),
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         let mut tip_coord = fea_coord.tip_nodes.clone();
@@ -8191,19 +7921,16 @@ mod tests {
             height,
             None,
             [0.0, 0.0, 0.0],
-            None,
             &pressures,
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
-        assert!(result.converged, "FEA must converge under x_max pressure");
 
         // Mean x-displacement over tip nodes must be negative (inward on -x).
         let tip_ux: f64 = result
@@ -8253,21 +7980,18 @@ mod tests {
                 height,
                 None,
                 tip_force,
-                None,
                 pressures,
                 [0.0; 3],
-                true,
-                None,
-                None,
                 &CantileverBcs {
                     node_override: bc_override,
                     ..CantileverBcs::default()
                 },
                 grid_override,
-                declared_cg_solver_options(),
+                LinearSolveOptions::declared(),
+                None,
+                &SolveEdge::detached(),
             )
             .expect("well-shaped test mesh passes the degenerate-tet gate");
-            assert!(result.converged, "{case}: solve did not converge");
             result
         };
         let pressure = [PressureSpec {
@@ -8375,15 +8099,13 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -tip_force],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -8462,15 +8184,13 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -tip_force],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         // Solve with the anisotropic identity-frame lift path.
@@ -8481,21 +8201,17 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -tip_force],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
         // Both must converge.
-        assert!(iso_result.converged, "isotropic solve must converge");
-        assert!(aniso_result.converged, "anisotropic solve must converge");
 
         // CG iteration count must be identical: same K (bit-identical per β/3778
         // C4 guarantee), same f, same deterministic preconditioner ⇒ same
@@ -8507,7 +8223,7 @@ mod tests {
         // solves may converge in a different number of steps and this assertion
         // must be relaxed to a tolerance-based comparison.
         assert_eq!(
-            iso_result.iterations, aniso_result.iterations,
+            iso_result.report.iterations, aniso_result.report.iterations,
             "iso and identity-frame aniso must require identical CG iterations \
              (same K + same f + deterministic CG ⇒ identical convergence path; \
              contingent on β/3778 C4 bitwise-identity guarantee)",
@@ -8600,15 +8316,13 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -tip_force],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -8767,15 +8481,13 @@ mod tests {
             height,
             None,
             [0.0, 0.0, -1000.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -10111,19 +9823,16 @@ mod tests {
             0.1,
             None,
             [0.0, -1000.0, 0.0],
-            None,
             &[],
             [0.0; 3],
-            true,
-            None,
-            None,
             &CantileverBcs::default(),
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
+            None,
+            &SolveEdge::detached(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
-        assert!(result.converged, "directional Y-load solve must converge");
 
         let n = result.tip_nodes.len().max(1) as f64;
         let mean_uy: f64 = result
@@ -10607,12 +10316,13 @@ mod tests {
 
         let solve = |model: &MaterialModel| {
             let (sol, _) = solve_cantilever_fea(
-                model, L, W, H, None, tip_force, None, &[], [0.0; 3], true, None, None, &CantileverBcs::default(),
+                model, L, W, H, None, tip_force, &[], [0.0; 3], &CantileverBcs::default(),
                 None,
-                declared_cg_solver_options(),
+                LinearSolveOptions::declared(),
+                None,
+                &SolveEdge::detached(),
             )
             .expect("well-shaped test mesh passes the degenerate-tet gate");
-            assert!(sol.converged, "solve_cantilever_fea did not converge");
             // Max |u_z| over tip nodes (same metric as the orthotropic band test).
             sol.tip_nodes.iter()
                 .map(|&n| sol.u[3*n+2].abs())
@@ -10782,13 +10492,6 @@ mod tests {
             "expected Ok(Heterogeneous) for a well-formed AsPrintedZones lambda"
         );
     }
-
-    // ── task 4877: the static legacy grid's DOF cap ─────────────────────────
-    //
-    // The #4877 facts (thin-body DOFs below PARALLEL_DOF_THRESHOLD, the
-    // Deterministic modes they select, the NX_MAX clamp regime inside the
-    // thin-body advisory's) moved with the rule to
-    // compute_targets/synthetic_grid.rs's tests (ζ #8252).
 
     // ── task 4089: first_instance_source_span helper ─────────────
     //
@@ -12790,7 +12493,7 @@ mod tests {
     /// rigid-body detail.
     #[test]
     fn a_tet_route_reports_its_load_advisory_and_adaptive_diagnostics_in_phase_order() {
-        use reify_core::Severity::Warning;
+        use reify_core::Severity::{Info, Warning};
         let value_inputs = [
             shell9_make_isotropic_material(205e9, 0.29),
             shell9_make_len(1.0),
@@ -12828,11 +12531,12 @@ mod tests {
                 (Warning, Some(DiagnosticCode::FeaNoLoads)),
                 (Warning, Some(DiagnosticCode::FeaUnderConstrained)),
                 (Warning, Some(DiagnosticCode::FeaThinBody)),
+                (Info, Some(DiagnosticCode::FeaLinearSolveStrategy)),
                 (Warning, None),
             ],
             "{diagnostics:#?}"
         );
-        let knobs = &diagnostics[4].message;
+        let knobs = &diagnostics[5].message;
         assert!(
             knobs.starts_with(
                 "adaptive refinement knobs (target_accuracy / max_refinement_iterations / \
@@ -12943,7 +12647,7 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
 
@@ -13061,7 +12765,7 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem")
     }
@@ -13365,20 +13069,22 @@ mod tests {
         ])
     }
 
-    /// [`adaptive_options_with_iterations`] with `max_iter` set to `cap`;
-    /// `None` keeps the declared default.
+    /// [`adaptive_options_with_iterations`] on the iterative tier, the one a
+    /// cap stops, with `max_iter` set to `cap`; `None` keeps the declared
+    /// default.
     fn adaptive_options_with_cap(max_refinement_iterations: i64, cap: Option<usize>) -> Value {
-        let options = adaptive_options_with_iterations(max_refinement_iterations);
-        match cap {
-            Some(cap) => reify_test_support::stdlib_defaults::with_fields(
-                options,
-                &[(
-                    "max_iter",
-                    Value::Int(i64::try_from(cap).expect("a small cap")),
-                )],
-            ),
-            None => options,
+        let mut overrides = vec![(
+            "linear_solver",
+            Value::enum_unit("LinearSolver", "Iterative"),
+        )];
+        if let Some(cap) = cap {
+            let cap = i64::try_from(cap).expect("a small cap");
+            overrides.push(("max_iter", Value::Int(cap)));
         }
+        reify_test_support::stdlib_defaults::with_fields(
+            adaptive_options_with_iterations(max_refinement_iterations),
+            &overrides,
+        )
     }
 
     /// The midpoint CG cap between an adaptive lane's seed solve and its
@@ -13937,7 +13643,7 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
         // Desynchronise the size field from the mesh.
@@ -14136,7 +13842,7 @@ mod tests {
             pressures.clone(),
             body_force,
             None,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         );
         let budget = RefinementBudget {
             target_accuracy: 1e-6,
@@ -14164,15 +13870,13 @@ mod tests {
                 DIMS[2],
                 None,
                 tip_force,
-                None,
                 &pressures,
                 body_force,
-                true,
-                None,
-                None,
                 &CantileverBcs::default(),
                 grid_override,
-                declared_cg_solver_options(),
+                LinearSolveOptions::declared(),
+                None,
+                &SolveEdge::detached(),
             )
             .expect("the stubby synthetic box is not degenerate")
             .0
@@ -14298,7 +14002,7 @@ mod tests {
             tip_force,
             pressures.clone(),
             body_force,
-            declared_cg_solver_options(),
+            LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
         let budget = RefinementBudget {
@@ -14330,15 +14034,13 @@ mod tests {
                 1.0,
                 Some(mesh),
                 tip_force,
-                None,
                 &pressures,
                 body_force,
-                true,
-                None,
-                None,
                 &CantileverBcs::default(),
                 None,
-                declared_cg_solver_options(),
+                LinearSolveOptions::declared(),
+                None,
+                &SolveEdge::detached(),
             )
             .expect("the box meshes are not degenerate")
             .0
@@ -14424,6 +14126,7 @@ mod tests {
             &[vm_read_handle(make_box_tet_volume_mesh(DIMS, [6, 1, 1]))],
             elastic_options_with(&[
                 ("shell_force", Value::enum_unit("ShellForce", "Off")),
+                ("linear_solver", Value::enum_unit("LinearSolver", "Iterative")),
                 ("max_iter", Value::Int(1)),
             ]),
         );

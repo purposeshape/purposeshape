@@ -33,7 +33,7 @@ use crate::solver_progress::{
 
 /// PCG iteration 1 and every `PROGRESS_STRIDE`th after it reach the progress
 /// sink, which bounds the IPC cost of a long solve.
-pub(crate) const PROGRESS_STRIDE: u32 = 10;
+const PROGRESS_STRIDE: u32 = 10;
 
 /// What the caller asks of a solve: the tier, its limits, and the execution
 /// knobs, from `ElasticOptions`.
@@ -120,6 +120,7 @@ impl SolveEdge {
     }
 
     /// No sink, no cancel, the default budgets.
+    #[cfg(test)]
     pub(crate) fn detached() -> Self {
         Self::new(None, None, SolvePolicy::default())
     }
@@ -328,7 +329,7 @@ fn assembly_threads(requested: Option<usize>) -> NonZeroUsize {
 ///
 /// Returns `false` on DOF-count mismatch (`u_warm.len() != f.len()`) —
 /// a stale warm-state from a different mesh cannot be used as an initial guess.
-pub(crate) fn warm_start_beneficial(
+fn warm_start_beneficial(
     k: &faer::sparse::SparseRowMat<usize, f64>,
     f: &[f64],
     u_warm: &[f64],
@@ -478,8 +479,8 @@ fn solve_stop(stop: SolveStop, strategy: Strategy, coords: &[[f64; 3]]) -> Stati
             format!(
                 "the direct solve's true relative residual {true_rel_residual:.3e} is above \
                  cg_tolerance {tolerance:.3e}, so no result is returned. Loosen \
-                 ElasticOptions.cg_tolerance, or check the model for extreme stiffness or element \
-                 size ratios."
+                 ElasticOptions.cg_tolerance, or check the model for a part that is free to move and for \
+                 extreme stiffness or element size ratios."
             ),
         ),
         SolveStop::Failed(failure) => solve_failure_error(failure, coords),
