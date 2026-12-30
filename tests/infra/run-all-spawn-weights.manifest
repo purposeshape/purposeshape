@@ -46,7 +46,6 @@ test_warm_lane_gc.sh 42
 test_printer_v01_check_clean.sh 38
 test_verify_sandbox_inventory.sh 35
 test_proc_reaper.sh 32
-test_verify_selector_copies.sh 32
 test_run_all_pool.sh 31
 test_task_branch_contamination_sweep.sh 29
 test_tree_sitter_generate_stamp.sh 28

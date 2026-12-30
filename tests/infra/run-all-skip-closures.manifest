@@ -186,7 +186,6 @@ test_warm_lane_source_integrity.sh
 # AUDITED-NO-ROW test_verify_sandbox_inventory.sh E2 runs the real verify.sh --print-plan under the caller's PATH (test_verify_sandbox_inventory.py test_sandbox_renders_the_repo_plan), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_verify_scope.sh E4 its PG-DRIFT scenarios git-grep every tracked *.rs and *.ts (test_verify_scope.sh, Scenario PG-DRIFT-LEDGER's _PG_ALLOWED_MENTIONS)
 # AUDITED-NO-ROW test_verify_scope_record.sh E3 drives scope_record_harness's clone (test_verify_scope_record.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
-# AUDITED-NO-ROW test_verify_selector_copies.sh E3 drives scope_record_harness's clone (test_verify_selector_copies.py, its scope_record_harness import), which plans against the source checkout's live refs/heads/main (tree_under_test.py shared_clone)
 # AUDITED-NO-ROW test_verify_semaphore_e2e.sh E2 runs the real verify.sh in the lane (test_verify_semaphore_e2e.sh drive_two_concurrent_task_runs) with the real ~/.cargo/bin on PATH and the jobserver unpinned (scripts/reify_verify/environment.py _jobserver)
 # AUDITED-NO-ROW test_warm_lane_gc.sh E2 gc's live_ref_present walks every live process's /proc cwd, fd and maps (scripts/warm-lane-gc.sh _do_reclaim)
 # AUDITED-NO-ROW test_warm_lane_gc_sweep.sh E2 the sweep's live_referenced_paths walks every live process's /proc (scripts/warm-lane-gc-sweep.sh _reap_stale_trash)

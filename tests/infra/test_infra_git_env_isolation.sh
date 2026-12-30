@@ -169,8 +169,8 @@ assert "B5: reify_git_env_scrub_prefix is defined in the sourcing shell" _has_fn
 # REPO_REDIRECT_VARS.
 #
 # DERIVED from that source on every infra run, never a second hardcoded copy —
-# the house PT-DRIFT / PG-DRIFT pattern (tests/infra/test_verify_scope.sh
-# re-derives is_swept_ext and the prd-gate coupled set the same way).
+# the house PG-DRIFT pattern (tests/infra/test_verify_scope.sh re-derives its
+# prd-gate fixture premises from the tree the same way).
 #
 # BOTH DIRECTIONS, tightened from the original one-way containment by the
 # esc-7106-6 review: D3 fires when the RUST set gains a variable the bash list

@@ -311,8 +311,8 @@ printf '[]' > "$AUX_TASKS"
 #
 # The path `crates/reify-eval/src/hermetic.rs` is chosen to satisfy
 # is_swept_path: a `.rs` file whose third path segment is exactly `src`, with no
-# `tests` segment, no `tests.rs`/`*_tests.rs` stem, and outside
-# SCOPE_EXCLUDE_PREFIXES.
+# `tests` segment, no `tests.rs`/`*_tests.rs` stem, and outside the
+# [pdiag.swept] exclude_prefixes of crates/reify-audit/scope-predicates.toml.
 #
 # `git add -A` without a commit is sufficient: RealGitOps enumerates the INDEX
 # via `git ls-files`, so no committer identity is needed (same shape as the
