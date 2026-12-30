@@ -196,7 +196,9 @@ mod tests {
     use reify_core::PathName;
     use reify_eval_source::PathArgument;
 
-    use super::{LineFrom, handed_to};
+    use super::{HandedLine, LineFrom, handed_to};
+    use crate::content::content_of;
+    use crate::handed_placements::WayDown;
     use crate::test_support::{compiled, in_entry, member_of};
 
     const SOURCE: &str = "structure def LeafW { param w : Length = 3mm  param v : Length = \
@@ -218,17 +220,17 @@ mod tests {
     fn a_sub_receives_the_arguments_whose_next_hop_it_is_one_instance_down() {
         let paths = paths();
         assert_eq!(paths.len(), 3, "{paths:#?}");
-        let to_m = handed_to(&name("m"), &[], &in_entry("Given"), None, &paths);
+        let to_m = handed_to(&name("m"), &[], &in_entry("Given"), None, None, &paths);
         let [(line, LineFrom::DeclarersBraces)] = to_m.as_slice() else {
             panic!("`m` receives one line from its declarer's braces: {to_m:#?}");
         };
         assert_eq!(line.up(), 1);
         assert_eq!(line.writer(), &in_entry("Given"));
         assert_eq!(line.arguments().len(), 3);
-        assert!(handed_to(&name("other"), &[], &in_entry("Given"), None, &paths).is_empty());
+        assert!(handed_to(&name("other"), &[], &in_entry("Given"), None, None, &paths).is_empty());
 
         let handed: Vec<_> = to_m.into_iter().map(|(line, _)| line).collect();
-        let to_leaf = handed_to(&name("leaf"), &handed, &in_entry("Holder"), None, &[]);
+        let to_leaf = handed_to(&name("leaf"), &handed, &in_entry("Holder"), None, None, &[]);
         let [(line, LineFrom::DeclarersLine(0))] = to_leaf.as_slice() else {
             panic!("`leaf` receives `m`'s line passed on: {to_leaf:#?}");
         };
@@ -248,7 +250,7 @@ mod tests {
     #[test]
     fn lines_handed_from_further_out_come_first() {
         let paths = paths();
-        let handed: Vec<_> = handed_to(&name("m"), &[], &in_entry("Given"), None, &paths)
+        let handed: Vec<_> = handed_to(&name("m"), &[], &in_entry("Given"), None, None, &paths)
             .into_iter()
             .map(|(line, _)| line)
             .collect();
@@ -259,7 +261,14 @@ mod tests {
                 argument: path.argument.clone(),
             })
             .collect::<Vec<_>>();
-        let lines = handed_to(&name("leaf"), &handed, &in_entry("Holder"), None, &own);
+        let lines = handed_to(
+            &name("leaf"),
+            &handed,
+            &in_entry("Holder"),
+            None,
+            None,
+            &own,
+        );
         let from: Vec<LineFrom> = lines.iter().map(|(_, from)| *from).collect();
         assert_eq!(
             from,
@@ -268,5 +277,84 @@ mod tests {
         );
         assert_eq!(lines[0].0.up(), 2);
         assert_eq!(lines[1].0.up(), 1);
+    }
+
+    /// `GivenB` writes for its leaf a shape and a length, and through a sub
+    /// of a generic definition a shape, whose argument has no declared type.
+    const SHAPES: &str = "structure def LeafB { param b : Solid = box(1mm, 1mm, 1mm)  param w : \
+                          Length = 3mm }\n\
+                          structure def MidB { sub leaf : LeafB }\n\
+                          trait Tr {}\n\
+                          structure def Foo : Tr {}\n\
+                          structure def Gen<T: Tr> { param k : Length = 1mm  sub leaf : LeafB }\n\
+                          structure def Outer { sub g : Gen<Foo> }\n\
+                          structure def GivenB { sub m : MidB { leaf.b = box(5mm, 5mm, 5mm) }  \
+                          sub w : MidB { leaf.w = 4mm }  sub o : Outer { g.leaf.b = box(5mm, 5mm, \
+                          5mm) } }\n";
+
+    /// The line `GivenB` writes by path in the braces of its sub `sub`,
+    /// written with `at` where `placed`, as the first sub on the path
+    /// receives it.
+    fn line_from(sub: &str, placed: bool) -> HandedLine {
+        let paths = member_of(&compiled(SHAPES), "GivenB", sub)
+            .path_arguments
+            .clone();
+        let (sub, writer) = (name(sub), in_entry("GivenB"));
+        let placed = placed.then_some(&sub);
+        let received = handed_to(&paths[0].through[0], &[], &writer, None, placed, &paths);
+        let [(line, _)] = received.as_slice() else {
+            panic!("one line is received: {received:#?}");
+        };
+        line.clone()
+    }
+
+    #[test]
+    fn an_argument_that_may_be_a_shape_keeps_its_way_and_a_length_keeps_none() {
+        let from = name("m");
+        let way = WayDown::from_braces_of(Some(&from)).entering(&name("leaf"));
+        assert_eq!(line_from("m", true).arguments()[0].way, Some(way.clone()));
+        assert_eq!(
+            line_from("m", true).received_by_a_placed_sub().arguments()[0].way,
+            Some(way.sub_is_placed())
+        );
+
+        let through_g = line_from("o", false);
+        let argument = &through_g.arguments()[0];
+        assert_eq!(argument.argument.parameter_type, None);
+        let line = through_g.through(&name("leaf")).expect("the path goes on");
+        assert_eq!(
+            line.arguments()[0].way,
+            Some(
+                WayDown::from_braces_of(None)
+                    .entering(&name("g"))
+                    .entering(&name("leaf"))
+            ),
+            "one of no known type may be a shape"
+        );
+
+        let length = line_from("w", true).received_by_a_placed_sub();
+        assert_eq!(length.arguments()[0].way, None);
+    }
+
+    /// So instances given equal lengths by path share, whatever is placed on
+    /// the way (scenario P1), and ones given a shape share only where it is
+    /// re-expressed alike.
+    #[test]
+    fn a_placement_on_the_way_is_part_of_the_content_of_a_shape_s_line_alone() {
+        let content = |sub: &str, sub_placed: bool, leaf_placed: bool| {
+            let line = line_from(sub, sub_placed);
+            content_of(&if leaf_placed {
+                line.received_by_a_placed_sub()
+            } else {
+                line
+            })
+        };
+        let every = [(false, false), (true, false), (false, true), (true, true)];
+        let lengths = every.map(|(sub, leaf)| content("w", sub, leaf));
+        assert_eq!(lengths, [lengths[0]; 4]);
+        let shapes = every.map(|(sub, leaf)| content("m", sub, leaf));
+        for (i, one) in shapes.iter().enumerate() {
+            assert!(!shapes[..i].contains(one), "{:?}", every[i]);
+        }
     }
 }

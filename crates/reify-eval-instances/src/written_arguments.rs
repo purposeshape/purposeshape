@@ -564,7 +564,12 @@ mod tests {
     use reify_eval_source::{Argument, DefinitionList};
 
     use super::{WrittenArgument, WrittenArguments, WrittenFor};
-    use crate::test_support::{arguments_changed, compiled, in_entry, member_of, written_by};
+    use crate::given_arguments::GivenArguments;
+    use crate::handed_placements::HandedPlacement;
+    use crate::test_support::{
+        arguments_changed, compiled, declared_with, handed_path, in_entry, length, member_of,
+        opened_with, written_by,
+    };
 
     /// Subs writing `len`: `auto` unguarded and guarded, then a length
     /// guarded and unguarded; then twice: two lengths, `auto` then a length,
@@ -778,5 +783,109 @@ mod tests {
             leaf_of(&definitions, "b").content(),
             "the claimer's site is part of the line's content"
         );
+    }
+
+    /// Subs given a shape and a length by name, written with `at` and with
+    /// none; and by path, through `MidB`, which writes its leaf with `at`
+    /// and gives it another shape by name.
+    const PLACED: &str = "structure def LeafB { param b : Solid = box(1mm, 1mm, 1mm)  param w : \
+                          Length = 1mm }\n\
+                          structure def MidB { sub leaf : LeafB { b = box(3mm, 3mm, 3mm) } at \
+                          transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }\n\
+                          structure def OutB { sub mid : MidB at transform3(orient_identity(), \
+                          vec3(10mm, 0mm, 0mm)) }\n\
+                          structure def TopB { \
+                          sub on : LeafB { b = box(5mm, 5mm, 5mm)  w = 2mm } at \
+                          transform3(orient_identity(), vec3(10mm, 0mm, 0mm))  \
+                          sub off : LeafB { b = box(5mm, 5mm, 5mm) }  \
+                          sub m : MidB { leaf.b = box(5mm, 5mm, 5mm)  leaf.w = 2mm } at \
+                          transform3(orient_identity(), vec3(10mm, 0mm, 0mm))  \
+                          sub n : MidB { leaf.b = box(5mm, 5mm, 5mm) } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn at_writer(sub: &str) -> HandedPlacement {
+        HandedPlacement::AtWriter(name(sub))
+    }
+
+    fn below_braces(sub: &str) -> HandedPlacement {
+        HandedPlacement::BelowBraces {
+            through: Vec::new(),
+            sub: name(sub),
+        }
+    }
+
+    #[test]
+    fn a_shape_by_name_is_re_expressed_by_its_sub_s_placement() {
+        let definitions = compiled(PLACED);
+        let on = declared_with(&definitions, "TopB", None, "on");
+        assert_eq!(on.placements_for_parameter(&name("b")), [at_writer("on")]);
+        assert_eq!(on.placements_for_parameter(&name("w")), [], "a length");
+        assert_eq!(on.placements_for_parameter(&name("x")), [], "not given");
+        let off = declared_with(&definitions, "TopB", None, "off");
+        assert_eq!(off.placements_for_parameter(&name("b")), []);
+    }
+
+    /// The value handed on is in the frame of the instance that hands it on,
+    /// so the placement of the sub it goes to is not on its way yet; the
+    /// parameter's is, though the leaf is given another shape by name too.
+    #[test]
+    fn a_shape_by_path_is_re_expressed_by_the_placements_on_its_way() {
+        let definitions = compiled(PLACED);
+        let given = |sub: &str| {
+            let handed_on = declared_with(&definitions, "TopB", None, sub);
+            let above = Some(GivenArguments::Written(&handed_on));
+            let leaf = declared_with(&definitions, "MidB", above, "leaf");
+            (
+                handed_on.placements_for_handed(&handed_path("leaf.b")),
+                leaf.placements_for_parameter(&name("b")),
+            )
+        };
+        assert_eq!(
+            given("m"),
+            (
+                vec![at_writer("m")],
+                vec![at_writer("m"), below_braces("leaf")]
+            )
+        );
+        assert_eq!(given("n"), (vec![], vec![below_braces("leaf")]));
+
+        let m = declared_with(&definitions, "TopB", None, "m");
+        assert_eq!(m.placements_for_handed(&handed_path("leaf.w")), []);
+        let above = Some(GivenArguments::Written(&m));
+        let leaf = declared_with(&definitions, "MidB", above, "leaf");
+        assert_eq!(leaf.placements_for_parameter(&name("w")), []);
+    }
+
+    /// A value an opened instance hands down is carried in the frame of the
+    /// leaf it is for already.
+    #[test]
+    fn a_value_from_an_opened_instance_is_re_expressed_by_no_placement() {
+        let definitions = compiled(PLACED);
+        let opened = opened_with(&[("mid.leaf.b", length(5.0))]);
+        let above = Some(GivenArguments::Made(&opened));
+        let mid = declared_with(&definitions, "OutB", above, "mid");
+        assert_eq!(mid.placements_for_handed(&handed_path("leaf.b")), []);
+        let above = Some(GivenArguments::Written(&mid));
+        let leaf = declared_with(&definitions, "MidB", above, "leaf");
+        assert_eq!(leaf.placements_for_parameter(&name("b")), []);
+    }
+
+    /// A placed sub's name is part of what it is given only where a shape
+    /// may be, so placed subs given equal lengths share.
+    #[test]
+    fn a_placed_sub_s_name_is_in_the_content_of_what_it_is_given_only_with_a_shape() {
+        let content = |sub: &str, given: &str| {
+            let source = format!(
+                "{PLACED}structure def TopL {{ sub {sub} : LeafB {{ {given} }} at \
+                 transform3(orient_identity(), vec3(10mm, 0mm, 0mm)) }}\n"
+            );
+            declared_with(&compiled(&source), "TopL", None, sub).content()
+        };
+        assert_eq!(content("p", "w = 2mm"), content("q", "w = 2mm"));
+        let shape = "b = box(5mm, 5mm, 5mm)";
+        assert_ne!(content("p", shape), content("q", shape));
     }
 }

@@ -61,7 +61,7 @@ mod tests {
     use reify_core::ty::SelectorKind;
     use reify_ir::{GeometryDescription, Value};
 
-    use super::placed;
+    use super::{holds_geometry, placed};
     use crate::failure::Unbuilt;
 
     fn transform(x: f64) -> Value {
@@ -180,5 +180,32 @@ mod tests {
             placed(&at, &Value::List(vec![shape(), Value::Int(1)])),
             Err(Unbuilt::NotAShapeUnderPlacement)
         );
+    }
+
+    #[test]
+    fn a_value_holds_geometry_where_a_shape_or_a_selector_is_in_it_at_any_depth() {
+        let keyed = |value: Value| Value::Map(BTreeMap::from([(Value::Int(1), value)]));
+        let some = |value: Value| Value::Option(Some(Box::new(value)));
+        for held in [shape(), selector()] {
+            for value in [
+                held.clone(),
+                Value::List(vec![Value::Undef, held.clone()]),
+                Value::Set(BTreeSet::from([held.clone()])),
+                keyed(held.clone()),
+                some(held.clone()),
+                Value::List(vec![keyed(some(held))]),
+            ] {
+                assert!(holds_geometry(&value), "{value:?}");
+            }
+        }
+        for value in [
+            Value::Real(1.0),
+            Value::Undef,
+            Value::Option(None),
+            Value::List(Vec::new()),
+            Value::List(vec![Value::Real(1.0), Value::Undef]),
+        ] {
+            assert!(!holds_geometry(&value), "{value:?}");
+        }
     }
 }
