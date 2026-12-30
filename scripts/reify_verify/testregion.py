@@ -9,12 +9,12 @@ steps is a pure function of the TestRegion it returns.
 A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
 
-steps places each pass's steps (nextest.emit_steps: naming, describe begin,
-build, listing, describe open, run) in pass order inside the semaphore region,
-the gui-feature pass last, and a caller's after_debug_build steps right after
-the debug profile pass's build, found by its build phase (PASS_PHASES), before
-anything lists or runs what it built (task 12926), and nowhere when the region
-has no debug pass.
+policy.pass_order gives the order of the profile passes. steps places each
+pass's steps (nextest.emit_steps: naming, describe begin, build, listing,
+describe open, run) in that order inside the semaphore region, the gui-feature
+pass last, and a caller's after_debug_build steps right after the debug profile
+pass's build, found by its build phase (PASS_PHASES), before anything lists or
+runs what it built (task 12926), and nowhere when the region has no debug pass.
 
 On a failed_only retry the region also decides, through retry, whether each
 nextest profile pass narrows to its subset, and collects the lines each
@@ -58,7 +58,7 @@ from reify_verify.plan import (
     Workspace,
     unquotable_knob,
 )
-from reify_verify.policy import HeavyPartition, Profile, ReleaseSelector, RolePolicy, heavy_partition
+from reify_verify.policy import HeavyPartition, Profile, ReleaseSelector, RolePolicy, heavy_partition, pass_order
 from reify_verify.retry import NO_NEXTEST_SUBSETS, NextestSubsetsApplied
 
 RELEASE_SKIP_MARKER = Marker("RELEASE-PASS: skipped (delta-clean)")
@@ -169,7 +169,7 @@ def resolve(inputs: RegionInputs) -> TestRegion | Refused:
     passes = tuple(
         RELEASE_SKIP_MARKER if profile is Profile.RELEASE and inputs.release_delta_skips
         else _profile_pass(profile, inputs, heavy)
-        for profile in inputs.profiles
+        for profile in pass_order(role_policy, inputs.profiles)
     )
     gui_feature = None
     if role_policy.gui_feature_test_pass and inputs.reaches_gui:

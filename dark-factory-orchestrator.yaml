@@ -156,7 +156,7 @@ module_overrides:
 # THIS KEY IS ALSO THE OUTER WALL FOR role=background VERIFIES (task 7552). The
 # main-tip sweep that motivated this paragraph was removed by dark-factory 12492;
 # dark-factory's remaining role=background caller is the review checkpoint's
-# Phase 1 (`review_checkpoint.py::_run_phase1`, which calls
+# Phase 1 (`review_phase1.py::run_phase1`, which calls
 # `run_full_verification(..., role='background')`). That is the NON-merge branch of
 # `verify_budget.resolve_verify_timeout` (`merge_cold` false): `is_merge_verify`
 # is passed True only alongside role='merge', so merge_verify_cold_command_timeout_secs
@@ -444,9 +444,13 @@ verify_env:
   # Leo ruled on 2026-12-26 (esc-13097-1, PRD §5.4) that the knob stays at 1. Coverage
   # is conditional on the accepted backstops: (1) the next merge whose delta meets the
   # release-sensitive list, which runs the pass in full; (2) dark-factory's periodic
-  # review checkpoint (Phase 1, role=background), which plans the release-sensitive set
-  # after the infra pool and the debug pass, so it runs only when both are green, and
-  # reports failures in a review report, not a red-main alarm; (3) the narrow merge
+  # review checkpoint (Phase 1, role=background), due every 40 landings (a full review
+  # also once 24 h have passed and 20 landings have landed since the last full one),
+  # which runs the release-sensitive set ahead of the node lane, the debug pass and the
+  # infra pool, and reports failures in a review report, not a red-main alarm. No
+  # checkpoint run reached that set between 2026-12-01 and 2026-12-27; dark-factory task
+  # 11085 and #13144 restore it (esc-13136-1: Leo kept the knob at 1 on 2026-12-27 and
+  # had this backstop fixed; causes in PRD §5.4); (3) the narrow merge
   # gate's list (esc-11729-3, docs/notes/narrow-merge-gate.md "Backstops"): later code
   # merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify
   # shadow cold leg, the task-role verify.

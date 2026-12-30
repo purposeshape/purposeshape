@@ -157,6 +157,7 @@ class RolePolicy:
     records_confirm_manifest: bool
     test_wall_default: str | None
     release_selector: ReleaseSelector
+    release_first: bool
     infra_tier: InfraTier
     attempt_sidecar: bool
     release_delta_skip_eligible: bool
@@ -208,6 +209,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             records_confirm_manifest=False,
             test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
+            release_first=False,
             infra_tier=InfraTier.SELECTIVE,
             attempt_sidecar=False,
             release_delta_skip_eligible=False,
@@ -228,6 +230,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             records_confirm_manifest=False,
             test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
+            release_first=False,
             infra_tier=InfraTier.WHOLESALE,
             attempt_sidecar=True,
             release_delta_skip_eligible=True,
@@ -248,6 +251,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             records_confirm_manifest=True,
             test_wall_default="13h",
             release_selector=ReleaseSelector.WORKSPACE,
+            release_first=False,
             infra_tier=InfraTier.SELECTIVE,
             attempt_sidecar=False,
             release_delta_skip_eligible=False,
@@ -268,6 +272,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             records_confirm_manifest=False,
             test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
+            release_first=True,
             infra_tier=InfraTier.WHOLESALE,
             attempt_sidecar=False,
             release_delta_skip_eligible=False,
@@ -348,6 +353,13 @@ def resolve_profile(role: Role, profile_arg: ProfileSelection | None) -> Resolve
         )
         return ResolvedProfile(ProfileSelection.BOTH, ProfileWidening.ROLE_FORCES_BOTH, (notice,))
     return ResolvedProfile(profile_arg, None, ())
+
+
+def pass_order(role_policy: RolePolicy, profiles: tuple[Profile, ...]) -> tuple[Profile, ...]:
+    """The order a run's test passes take: as given, or the release pass ahead in a release_first role."""
+    if not role_policy.release_first:
+        return profiles
+    return tuple(sorted(profiles, key=lambda profile: profile is not Profile.RELEASE))
 
 
 def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:

@@ -101,6 +101,7 @@ PHASE_PREFIX = {"debug": "debug_nextest", "release": "release_nextest", "debug+g
 # Words naming what to build: the build owns them, so a listing or run carrying one would build again.
 BUILD_WORDS = frozenset({"-p", "--workspace", "--release", "--features", "--no-tests", "--no-run"})
 CHECKING_ROLES = {Role.MERGE, Role.BACKGROUND, Role.TASK}
+RELEASE_FIRST_ROLES = {Role.BACKGROUND}
 HEAVY_EXCLUDED = ' -E "not (H)"'
 
 
@@ -254,8 +255,8 @@ class TestRegionOrder(unittest.TestCase):
         for role in Role:
             with self.subTest(role=role.value):
                 role_policy = policy.ROLE_TABLE[role]
-                check = role in CHECKING_ROLES
-                expected = [*pass_labels("debug", check), *pass_labels("release")]
+                debug, release = pass_labels("debug", role in CHECKING_ROLES), pass_labels("release")
+                expected = [*release, *debug] if role in RELEASE_FIRST_ROLES else [*debug, *release]
                 if role_policy.gui_feature_test_pass:
                     expected += pass_labels("debug+gui")
                 labels = [label(step) for step in self.composed(role, resolved(role))]

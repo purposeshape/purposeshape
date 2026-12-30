@@ -197,6 +197,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 | `records_confirm_manifest` | no | no | yes | no |
 | `test_wall_default` | — | — | 13h | — |
 | `release_selector` | release-sensitive set | release-sensitive set | `--workspace` | release-sensitive set |
+| `release_first` (the release pass runs ahead of the node lane, the debug pass and the infra pool; task 13144) | no | no | no | yes |
 | `infra_tier` | selective | wholesale (run_all pool + pre-builds) | selective | wholesale |
 | `attempt_sidecar` | no | yes (unless `failed_only` retry) | no | no |
 | `release_delta_skip_eligible` | no | yes | no | no |
@@ -206,6 +207,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 
 - The values are today's, read from the code (scout A1 §3.2, A2 §2).
 - Task 10837 changed the offline `default_profile`, `heavy` and `fail_fast` cells, added `runs_ignored_in` and replaced one field. `test_wall_default` replaced `release_wall_default` (90m / 90m / 13h / 90m): it is the role's default for every profile's test wall, and `—` keeps each profile knob's own default. `runs_ignored_in` names the profiles whose heavy pass adds `--run-ignored all`; it may be non-empty only for a heavy-only role, so the convergence studies stay release-only while the offline debug pass runs the heavy filter alone.
+- `release_first` has two readers: `policy.pass_order` puts the release pass first among the test passes, and `build.emitter_order` puts the test region straight after the static gates. Why: `docs/notes/verify-pipeline-design.md`, "A background run takes its release pass first".
 - `records_confirm_manifest` is a property of its own. Today the build-time gate for the confirm wrapper is `_OFFLINE_NO_FAIL_FAST` being non-empty, which couples two properties (heuristic 3).
 - **`admission_exempt` is passed, never exported (Leo Q3).**
   - `admission` invokes `cpu_admit` with an explicit `_ca_exempt=0|1` parameter beside the other `_ca_*` parameters it already passes. The parameters become explicit assignments in the one `bash -c` that sources `cpu-admit.sh`, instead of bash dynamic scope.

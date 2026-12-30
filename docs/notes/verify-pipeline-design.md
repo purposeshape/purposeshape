@@ -20,7 +20,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 
 **`--confirm-failed` owns its whole output.** Its merged stdout and stderr are a wire contract, one confirmed-failing test id per line, so it bypasses the plan executor. See the `--confirm-failed` part below.
 
-**The background role.** `DF_VERIFY_ROLE=background` is the role of dark-factory's review checkpoint Phase 1 (`review_checkpoint.py::_run_phase1`), its one remaining caller. It was built for the main-tip integrity sweep (task 5210), which dark-factory task 12492 removed. It has merge-level completeness: `--profile both` by default, `--scope` forced to `all`, and the wholesale infra pool. It runs at idle priority. Unlike merge it is not admission-exempt, and it draws on the task jobserver pool, so it competes with task lanes and never takes the merge fast lane.
+**The background role.** `DF_VERIFY_ROLE=background` is the role of dark-factory's review checkpoint Phase 1 (`review_phase1.py::run_phase1`), its one remaining caller, which verifies a throwaway worktree pinned at one commit (dark-factory task 11085). It was built for the main-tip integrity sweep (task 5210), which dark-factory task 12492 removed. It has merge-level completeness: `--profile both` by default, `--scope` forced to `all`, and the wholesale infra pool. It runs at idle priority. Unlike merge it is not admission-exempt, and it draws on the task jobserver pool, so it competes with task lanes and never takes the merge fast lane. It runs its release pass straight after the static gates ("A background run takes its release pass first" below).
 
 **Outer-wall derivations.** The values are in the knobs registry. The reasoning behind them is here, because the registry has no column for it:
 
@@ -279,13 +279,26 @@ With `REIFY_RELEASE_DELTA_SKIP=1`, a merge whose delta cannot change release beh
 A release-only breakage from a delta-clean merge is not caught at the gate. The backstops Leo accepted on 2026-12-26 (esc-13097-1; full record in `docs/prds/merge-gate-riders.md` §5.4) are:
 
 1. the next merge whose delta meets `scripts/release-sensitive-crates.txt`, which runs the release pass in full;
-2. dark-factory's periodic review checkpoint (role=background), whose plan includes the release-sensitive set. That pass runs only when the infra pool and the debug pass before it are green, and its failures land in a review report, not a red-main alarm;
+2. dark-factory's periodic review checkpoint (role=background), due every 40 landings; a full review is also due once 24 h have passed since the last full one and 20 landings have landed since it. It runs the release-sensitive set ahead of the node lane, the debug pass and the infra pool (next section), and its failures land in a review report, not a red-main alarm. No checkpoint run reached that set between 2026-12-01 and 2026-12-27; dark-factory task 11085 and #13144 restore it, as Leo ruled on 2026-12-27 (esc-13136-1; causes in §5.4);
 3. the narrow merge gate's list (esc-11729-3; `docs/notes/narrow-merge-gate.md` "Backstops"): later code merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify shadow cold leg and the task-role verify.
 
 Activation was first conditioned on the main-tip sweep, which Leo ruled off on 2026-11-29 and dark-factory task 12492 removed.
 
 Symbol: `scripts/reify_verify/releasescope.py::decide_release_delta`
 Guard: `tests/infra/test_verify_release_delta_skip.sh`, `tests/infra/test_verify_plan_structure.py` (`TestReleaseDeltaDerivation`)
+
+### A background run takes its release pass first
+
+A run of a role that fails fast stops at its first red step, so the plan's order decides what a red run still reports. A role with `release_first` set (background) runs its test region straight after the static gates, ahead of the node lane, the static infra checks, the release pre-builds and the infra pool, and inside the region it runs the release pass ahead of the debug pass. Every other role runs those checks before the region, and the debug pass first. The field moves steps; it adds and drops none.
+
+The release-sensitive set is the one result a background run alone supplies: a delta-clean merge skipped it, while the merge gate already ran the debug pass and the pool. In the old order it was also the result most easily lost. Of the 89 red background test runs in the ledger from 2026-10-14 to 2026-12-29, the first red step was the infra pool in 62, the debug pass or its build in 17, the node lane in 9 and the release pass in 1 (task 13144).
+
+The steps are reordered rather than made to defer their failures. Deferral would also reach the release pass after a red pool, but a run killed at dark-factory's 7200 s command timeout would still lose it, every red run would take longer, and a gate role would stop failing fast. The accepted cost is that a red release pass ends the run before the debug pass and the pool.
+
+No pass of the region needs a step it overtakes, but only the release pass was measured: on 2026-12-29, run alone with no `node_modules` and no pre-built release binaries, it passed 13236 tests (the heavy set left out). For the debug and gui-feature passes, which move with it, the basis is a reading of the sources. No Rust test reads what the node lane writes, and the `gui` feature builds without `gui/dist` (`gui/src-tauri/Cargo.toml`, `embedded-frontend`). No test needs a pre-built release binary to pass, though one looks for it: in the debug pass, `the_real_fast_tier_has_no_unbaselined_parity_divergence` (`crates/reify-spec-conformance/tests/parity_gate.rs`) asks `scripts/reify-bin-freshness.sh` for a `reify` that `target/.reify-bin-sha` vouches for, and the `reify-cli` pre-build writes that stamp. With no such binary it records its cases as UNPROVABLE and passes. So a background run, whose pre-build now follows the region, cannot count on this test to compare the library with the binary; a merge run stamps the binary before its region. Today the test compares nothing in any role, because a vouched binary is not run until #12143 reads its diagnostics.
+
+Symbol: `scripts/reify_verify/policy.py::pass_order`, `scripts/reify_verify/build.py::emitter_order`
+Guard: `tests/infra/test_verify_release_first.py`
 
 ### A CLI --test-threads reaches only the nextest config generator
 
@@ -405,12 +418,12 @@ Among the early static gates, `python3 -I -B scripts/harness_layout.py check-reg
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
 Guard: `tests/infra/test_harness_layout.sh`
 
-### The harness-layout dep-info step runs right after the debug nextest pass
+### The harness-layout dep-info step runs right after the debug nextest build
 
-At the merge and background roles, `python3 -I -B scripts/harness_layout.py check-dep-info` runs immediately after the debug nextest pass, inside the test region, before the release pass (task 9404). It reads each harness unit's rustc dep-info, proves it fresh, and reds a tracked `.rs` under a unit's directory that rustc never read (`undeclared-member`) and a unit over the code-line cap (`exceeds-cap`). The position is the point: dark-factory runs lint concurrently with the test process, so no clippy build precedes the infra pool, and warm-lane seeding leaves seeded dep-info stale; only that pass, a `--workspace` build at the roles that force `--scope all`, has just compiled every test target, so every `.d` the step reads is fresh by construction. The role table carries it as `RolePolicy.harness_dep_info_check`, and the policy refuses that field without `force_scope_all`, since a narrower debug pass would leave the units it skipped stale. It fails closed: a missing or stale dep-info is a FAIL naming the unit, never a skip, and the step runs no build of its own. Holding the test slot for its few seconds is cheap; the step is a TOOL step, run with `close_fds`, so it cannot leak the slot.
+At the merge, background and task roles, `python3 -I -B scripts/harness_layout.py check-dep-info --left-out <the debug pass's left-out file>` runs right after the debug nextest pass's build, inside the test region, before that pass's listing and run (tasks 9404, 12926). At background the release pass has already run by then. It reads each harness unit's rustc dep-info, proves it fresh, and reds a tracked `.rs` under a unit's directory that rustc never read (`undeclared-member`) and a unit over the code-line cap (`exceeds-cap`). The position is the point: dark-factory runs lint concurrently with the test process, so no clippy build precedes the infra pool, and warm-lane seeding leaves seeded dep-info stale; only the debug pass's build has just compiled the units the step reads, so every `.d` it reads is fresh by construction. A debug pass narrower than the workspace, as task's usually is, does not build every unit. Its naming step lists the programs it leaves out, and the check skips exactly the units on that list. The role table carries the step as `RolePolicy.harness_dep_info_check`, which any role may set; a check whose debug pass does not cover the workspace must name that pass's left-out programs with `--left-out`, or the plan is refused, since the check would red on the units the pass skipped (`policy.refuse_partial_dep_info_check`, applied in `build.dep_info_check_step`). It fails closed: a missing or stale dep-info is a FAIL naming the unit, never a skip, and the step runs no build of its own. Holding the test slot for its few seconds is cheap; the step is a TOOL step, run with `close_fds`, so it cannot leak the slot.
 
-Symbol: `scripts/reify_verify/build.py::_dep_info_check`
-Guard: `tests/infra/test_harness_layout.sh`
+Symbol: `scripts/reify_verify/build.py::_dep_info_check`, `scripts/reify_verify/build.py::dep_info_check_step`, `scripts/reify_verify/policy.py::refuse_partial_dep_info_check`
+Guard: `tests/infra/test_harness_layout.sh`; `tests/infra/test_verify_pass_split.py` and `tests/infra/test_verify_plan_model.py` (the refusal)
 
 ### Force a tree-sitter parser rebuild before any cargo step
 
@@ -435,7 +448,7 @@ Guard: `tests/infra/test_tree_sitter_pipeline.sh` (`test_verify_plan_brackets_th
 
 ### The node lane typechecks on the test side too, and overlaps clippy
 
-The node lane (the gui, sidecar and tree-sitter npm projects) runs when the gui family runs and the action is test or lint. A pure typecheck action skips it: verify's `typecheck` action means `cargo check`, and the frontend has no equivalent. `npm run typecheck` runs on the test side as well as the lint side, because the task-lane inner loop runs `verify.sh test`, and a type-only break that renders fine at runtime would otherwise stay invisible until lint or merge, where every task inheriting it goes red (task 4448). The lane is built once per plan, so action=all typechecks once. It runs before the test region, so a broken typecheck fails in minutes, not after the long Rust build and test. When the plan also runs clippy, the lane starts in the background before clippy and is joined after the gui-feature clippy pass. npm uses no jobserver tokens, so the overlap costs nothing in compile contention. Otherwise its projects run in the foreground, one step each.
+The node lane (the gui, sidecar and tree-sitter npm projects) runs when the gui family runs and the action is test or lint. A pure typecheck action skips it: verify's `typecheck` action means `cargo check`, and the frontend has no equivalent. `npm run typecheck` runs on the test side as well as the lint side, because the task-lane inner loop runs `verify.sh test`, and a type-only break that renders fine at runtime would otherwise stay invisible until lint or merge, where every task inheriting it goes red (task 4448). The lane is built once per plan, so action=all typechecks once. It runs before the test region (after it at background, which takes its release pass first), so a broken typecheck fails in minutes, not after the long Rust build and test. When the plan also runs clippy, the lane starts in the background before clippy and is joined after the gui-feature clippy pass. npm uses no jobserver tokens, so the overlap costs nothing in compile contention. Otherwise its projects run in the foreground, one step each.
 
 Symbol: `scripts/reify_verify/build.py::NodeLane`, `scripts/reify_verify/build.py::_node_lane_start`, `scripts/reify_verify/build.py::_node_lane_join`
 Guard: `tests/infra/test_verify_executor_contract.py` (`TestNodeLane`), `tests/infra/test_verify_failfast_order.sh`

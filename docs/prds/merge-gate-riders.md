@@ -1,7 +1,7 @@
 # PRD: Merge-gate riders — lint-phase ordering, run_all content-addressed skip, sweep-gated delta-conditional release pass
 
 **Status:** active (author 2026-07-19). Program: merge-verify-cpu-reduction; release-gate milestone task **5254**.
-**[Amended 2026-12-27, #13132]** The main-tip sweep that rider 3 names as its backstop is gone; §5.4 names the accepted backstops (esc-13097-1).
+**[Amended 2026-12-27, #13132; 2026-12-29, #13144]** The main-tip sweep that rider 3 names as its backstop is gone; §5.4 names the accepted backstops (esc-13097-1) and what makes the second one effective (esc-13136-1).
 **Evidence base:** `docs/notes/merge-verify-cpu-survey-2026-07.md` (12-agent survey, 2026-07-19; all savings figures below are quoted from it, not re-derived). All file:line anchors re-verified against main `fc47d707b3` at author time.
 **Shape:** B + H (verify.sh is the highest-blast-radius script in the repo; every behavior change lands with its contract/doc/drift-guard updates in the SAME diff).
 
@@ -109,7 +109,7 @@ The activation leaf's verification protocol re-checks (a)+(b) live before flippi
 
 ### 5.4 Backstop ruling (esc-13097-1, 2026-12-26)
 
-This section replaces the main-tip sweep wherever §§1–9 name it as rider 3's backstop. Those sentences stay as the design approved on 2026-07-19.
+This section replaces the main-tip sweep wherever §§1–9 name it as rider 3's backstop. Those sentences stay as the design approved on 2026-07-19. **[Amended 2026-12-29, #13144]** Backstop 2 and its status are restated here after Leo's second ruling (esc-13136-1, 2026-12-27).
 
 **What changed.**
 
@@ -118,16 +118,34 @@ This section replaces the main-tip sweep wherever §§1–9 name it as rider 3's
 - 2026-09-23: Leo kept the knob at 1 (esc-7423-8), because the sweep was proven live.
 - 2026-11-29: Leo ruled the sweep off for every project (esc-10458-1 ruling 4). dark-factory task 12492 removed its code on 2026-12-26.
 - 2026-12-26: Leo ruled on esc-13097-1 (task #13097) that `REIFY_RELEASE_DELTA_SKIP` stays at `"1"`, with the backstops below in the sweep's place.
+- 2026-12-27: Leo ruled on esc-13136-1 (task #13136), once the ledger showed that backstop 2 had not been running the release-sensitive set: the knob stays at `"1"`, and backstop 2 is made effective.
 
 **The accepted backstops.**
 
 1. **The next release-sensitive merge.** Every merge whose delta meets `scripts/release-sensitive-crates.txt` (§5.1 item 3) runs the release pass in full, so a wrong list or a wrong skip surfaces at the next such merge.
-2. **dark-factory's periodic review checkpoint** (`review_checkpoint.py::_run_phase1`, `role=background`). Its plan always includes the release-sensitive set: the background row of `scripts/reify_verify/policy.py::ROLE_TABLE` has `release_delta_skip_eligible=False` and `release_selector=RELEASE_SENSITIVE`. The release pass comes after the infra pool and the debug pass, and a run stops at its first failing step, so the set runs only when both are green. Failures land in a review report, not a red-main alarm. The ruling's text gives the cadence as every 5 landings. That is only the `ReviewConfig` class default: dark-factory's `defaults.yaml` sets `review.interval: 40`, and reify's config does not override it. A full review is also due once a day has passed since the last full one and 20 landings have landed since it.
+2. **dark-factory's periodic review checkpoint** (`review_phase1.py::run_phase1`, `role=background`). Its plan always includes the release-sensitive set: the background row of `scripts/reify_verify/policy.py::ROLE_TABLE` has `release_delta_skip_eligible=False` and `release_selector=RELEASE_SENSITIVE`. A run stops at its first failing step, so the same row's `release_first=True` puts the release pass ahead of the node lane, the debug pass and the infra pool: only set-up steps run before it (#13144; `docs/notes/verify-pipeline-design.md`, "A background run takes its release pass first"). Failures land in a review report, not a red-main alarm. A review is due every 40 landings: dark-factory's `defaults.yaml` sets `review.interval: 40`, and reify's config does not override it. A full review is also due once 24 h have passed since the last full one and 20 landings have landed since it. The ruling's text gives the cadence as every 5 landings, which is only the `ReviewConfig` class default.
 3. **The sweep-less list Leo accepted for the narrow merge gate** on 2026-12-13 (esc-11729-3; `docs/notes/narrow-merge-gate.md` "Backstops"): later code merges' full gates, dark-factory's reactive main-health probe, the weekly warm-verify shadow cold leg and the task-role verify.
 
 **What still holds.** The coverage claim is conditional, never absolute. A release-only breakage from a delta-clean merge is not caught at the gate. §5.3's precondition was met at activation and is now history.
 
-**Measured 2026-12-27**, from the main checkout's `data/verify-logs/verify-runs.jsonl`. From 2026-12-03 to 2026-12-27, 92 `role=merge` test runs on that host ran the release pass green, and they were not all merge gates. 35 gated a merge that was not yet on main (backstop 1), and 32 were main-health probes (backstop 3). The other 25 re-verified a commit already on main: at least 22 of them were dark-factory's drift check, which is not an accepted backstop. The eight review-checkpoint test runs recorded there from 2026-12-10 to 2026-12-26 all failed before the release pass, so backstop 2 did not run the release-sensitive set in that time. Its last run that did was on 2026-12-01. One known cause is a merge landing in the main checkout during the run (dark_factory:11085).
+**Measured 2026-12-27**, from the main checkout's `data/verify-logs/verify-runs.jsonl`. From 2026-12-03 to 2026-12-27, 92 `role=merge` test runs on that host ran the release pass green, and they were not all merge gates. 35 gated a merge that was not yet on main (backstop 1), and 32 were main-health probes (backstop 3). The other 25 re-verified a commit already on main: at least 22 of them were dark-factory's drift check, which is not an accepted backstop.
+
+**Backstop 2's status**, from the same file. No review-checkpoint run reached the release pass between 2026-12-01T13:54Z (`dca75ac924`) and 2026-12-27T14:49Z (`5b6e60cd20`: green, 13284 release tests). Eight test runs in between went red before it, and two more attempts were killed at dark-factory's 7200 s command timeout. Of the eight:
+
+- five hit a time limit in the infra pool under host load;
+- one hit two test timeouts in the debug pass, one of them a real regression from #8244;
+- one read an untracked file in the live checkout;
+- one had main moved by a merge during its build.
+
+The per-run table is in task #13144's details.
+
+**What restores it.**
+
+- dark-factory task 11085 (landed 2026-12-29): Phase 1 verifies a throwaway worktree pinned at one commit, so a landing or a stray file in the main checkout can no longer red it.
+- #13144: the background role runs its release pass before the node lane, the debug pass and the infra pool.
+- dark-factory task 15583 (landed 2026-12-29): the marked waits of a Phase 1 leg no longer count against its command timeout, and a killed leg's output is kept in a log the review report names, so a release result printed before a kill is not lost.
+
+Still open: a reviewer that hits its turn cap saves an empty report (dark-factory task 15585).
 
 ## 6. Contract section (H)
 
