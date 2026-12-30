@@ -1,12 +1,15 @@
 //! A derived sub (`mirror of …` / `image of …`) parses but is not lowered: the
 //! second output refuses it with the one coded error the existing compile
-//! gives it, once for each place one is written.
+//! gives it, once for each place one is written, and lists it in its
+//! definition's member table with nothing it writes.
 
 use std::path::Path;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_eval_source::{DeclaredType, MemberKind};
 
 use crate::common::accepted;
+use crate::members::{error_codes, member, table};
 
 /// A structure to derive from and an assembly of it, whose body writes
 /// `members` after the prototype `unit_a`.
@@ -114,4 +117,34 @@ structure def First : Paired { sub unit_a = Unit() }
 structure def Second : Paired { sub unit_a = Unit() }
 ",
     );
+}
+
+/// The derived sub stays in the table, marked as not lowered: nothing it
+/// writes is, neither its assignment, its `let` nor its `at`.
+#[test]
+fn a_derived_sub_is_listed_rejected_with_nothing_it_writes() {
+    let source = pair(
+        "sub unit_b = mirror of unit_a across plane_yz { z = 55mm  let k = z } \
+         at transform3(orient_identity(), vec3(0mm, 50mm, 0mm))",
+    );
+    let output = accepted(Path::new("derived_sub.ri"), &source);
+    assert_eq!(
+        error_codes(&output),
+        [Some(DiagnosticCode::DerivedSubNotCompiled)],
+        "{:#?}",
+        output.diagnostics
+    );
+
+    let pair = table(&output, "Pair");
+    assert!(!member(pair, "unit_a").rejected, "{pair:#?}");
+    let derived = member(pair, "unit_b");
+    assert_eq!(derived.kind, MemberKind::Sub);
+    assert!(derived.rejected, "{derived:#?}");
+    assert_eq!(derived.declared_type, DeclaredType::None);
+    assert_eq!(derived.unit, None);
+    assert_eq!(derived.arguments, []);
+    assert_eq!(derived.path_arguments, []);
+    assert_eq!(derived.at, None);
+    assert_eq!(derived.collection, None);
+    assert_eq!(derived.braces, None);
 }
