@@ -129,8 +129,8 @@ echo "--- D17: no gated invocation in the plan; builds inside the held slot; deb
 #
 # Task 4862 revert: build+test are one unbroken slot-held block; no --no-run
 # compile pass exists outside the slot. Every pass is naming, build
-# (scripts/build-test-programs.py), listing (`cargo nextest list`) and run, each
-# under its own wall and all inside the held slot
+# (scripts/build-test-programs.py), listing (`cargo nextest list`) and run, all
+# inside the held slot; build, listing and run each have their own wall
 # (scripts/reify_verify/testregion.py; tasks 12901, 12926). The wall assertions
 # below target the run lines, each named by the reuse files of its pass
 # (target/reify-verify/<pass>/).

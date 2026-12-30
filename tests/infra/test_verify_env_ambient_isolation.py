@@ -137,11 +137,11 @@ def run_under_ambient(yaml_path, budget_secs, grace_secs, cmd, base_env=None):
     exercises that branch against this real code path.
 
     WHY A NEW SESSION AND killpg, NOT proc.kill(). start_new_session puts the
-    child in its own process group so the signal reaches the GROUP: the nested
-    suite's backgrounded descendants — gated flock holders, wrapper
-    invocations, each with its own generous budget — are reaped WITH it instead
-    of being orphaned into the reaper's lap. This is what `timeout`'s default
-    (non---foreground) mode did for the bash original.
+    child in its own process group so the signal reaches the GROUP: every
+    descendant still in that group (here the nested suite's verify.sh/verify.py
+    plan captures) is reaped WITH it instead of being orphaned into the reaper's
+    lap. This is what `timeout`'s default (non---foreground) mode did for the
+    bash original.
 
     NON-VACUITY PREFLIGHT. If the assembled ambient does not carry the hostile
     knob, the run would prove nothing either way, so it is not attempted at all
