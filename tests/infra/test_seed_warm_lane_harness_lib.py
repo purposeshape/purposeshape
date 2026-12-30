@@ -5,8 +5,9 @@ suites share, tests/infra/seed_warm_lane_harness_lib.sh (task 8719).
 
 HarnessLib drives the lib with small bash scripts and a stub seed: the run
 helpers refuse to run before init, seed_suite_init reclaims every path it
-mints, seed_harness_init needs an isolated lane root and composes with a suite
-that owns its own cleanup, and _exc_code reads the seed's --exit-codes table.
+mints and kills every background pid a suite registers, seed_harness_init needs
+an isolated lane root and composes with a suite that owns its own cleanup, and
+_exc_code reads the seed's --exit-codes table.
 
 EverySeedSuite pins, for each real suite it discovers by name, that the
 suite's prologue arms the lane-isolation detectors: the prologue followed by
@@ -94,7 +95,7 @@ class _Bash(unittest.TestCase):
         self.tmpdir.mkdir()
         self.cwd.mkdir()
 
-    def bash(self, *argv, **env):
+    def bash(self, *argv, pass_fds=(), **env):
         return subprocess.run(
             ["bash", *argv],
             cwd=self.cwd,
@@ -103,6 +104,7 @@ class _Bash(unittest.TestCase):
             text=True,
             timeout=HANG_GUARD_S,
             check=False,
+            pass_fds=pass_fds,
         )
 
 
@@ -113,7 +115,7 @@ class HarnessLib(_Bash):
         self.stub_seed.write_text(STUB_SEED)
         self.marker = self.base / "seed-ran"
 
-    def drive(self, body, *args, before_source=""):
+    def drive(self, body, *args, before_source="", pass_fds=()):
         """Run `body` with `args` as $1..., after sourcing the lib with SCRIPT
         set to the stub seed. `before_source` runs ahead of the source."""
         script = (
@@ -123,6 +125,7 @@ class HarnessLib(_Bash):
         return self.bash(
             "-c", script, "driver", *args,
             LIB=str(LIB), STUB_SEED=str(self.stub_seed), SEED_MARKER=str(self.marker),
+            pass_fds=pass_fds,
         )
 
     def test_the_run_helpers_refuse_to_run_before_init(self):
@@ -147,6 +150,34 @@ class HarnessLib(_Bash):
         self.assertEqual(list(minted), names)
         for name, path in minted.items():
             self.assertFalse(os.path.lexists(path), f"{name}={path} survived the suite")
+
+    def test_suite_init_kills_every_background_pid_a_suite_registered(self):
+        # Each child says "up", then blocks until this test closes its stdin, and
+        # says "survived" only after that. The trap sends its kill before the
+        # driver exits, so a killed child says no more and nothing here is timed.
+        stdin_r, stdin_w = os.pipe()
+        said_r, said_w = os.pipe()
+        ours = [os.fdopen(fd, mode) for fd, mode in
+                ((stdin_r, "r"), (stdin_w, "w"), (said_r, "r"), (said_w, "w"))]
+        for end in ours:
+            self.addCleanup(end.close)
+        child_stdin, release, said, child_stdout = ours
+        proc = self.drive(
+            "seed_suite_init bgpids-stem\n"
+            "for _ in 1 2; do\n"
+            "    bash -c 'echo up; read -r _ || true; echo survived' "
+            '<&"$1" >&"$2" 2>/dev/null &\n'
+            '    _BGPIDS+=("$!")\n'
+            '    IFS= read -r word <&"$3"; echo "$word"\n'
+            "done\n",
+            str(stdin_r), str(said_w), str(said_r),
+            pass_fds=(stdin_r, said_w, said_r),
+        )
+        for end in (child_stdin, release, child_stdout):
+            end.close()
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+        self.assertEqual(proc.stdout, "up\nup\n")
+        self.assertEqual(said.read(), "", "a registered child outlived the suite")
 
     def test_harness_init_refuses_without_an_isolated_lane_root(self):
         proc = self.drive("_TMPDIRS=()\nseed_harness_init\necho reached\n")
