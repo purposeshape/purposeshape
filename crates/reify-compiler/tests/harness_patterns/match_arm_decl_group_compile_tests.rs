@@ -12,8 +12,9 @@
 //! populates it.
 
 use reify_ast::{
-    Declaration, EnumDecl, Expr, ExprKind, KeyedSubMemberEntry, LetDecl, MatchArmDeclArmDecl,
-    MatchArmDeclGroupDecl, MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, TypeExpr, TypeExprKind,
+    ColonBody, Declaration, EnumDecl, Expr, ExprKind, KeyedSubMemberEntry, LetDecl,
+    MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MemberDecl, ParamDecl, ParsedModule, StructureDef,
+    SubDecl, SubForm, TypeExpr, TypeExprKind,
 };
 use reify_compiler::{CompiledModule, GuardedDeclGroup};
 use reify_core::{ContentHash, ModulePath, Severity, SourceSpan, Type};
@@ -71,20 +72,15 @@ fn sub_member_with_span(name: &str, structure_name: &str, span: SourceSpan) -> M
     MemberDecl::Sub(SubDecl {
         is_priv: false,
         name: name.to_string(),
-        structure_name: structure_name.to_string(),
-        type_args: vec![],
-        args: vec![],
-        is_collection: false,
+        form: SubForm::Colon {
+            structure_name: structure_name.to_string(),
+            type_args: vec![],
+            body: None,
+        },
         where_clause: None,
-        body: None,
-        spec_param_overrides: vec![],
-        keyed_members: vec![],
         is_aux: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: vec![],
-        derivation: None,
         span,
         content_hash: ContentHash(0),
     })
@@ -102,7 +98,11 @@ fn keyed_sub_member(name: &str, structure_name: &str) -> MemberDecl {
         span: zero_span(),
     };
     MemberDecl::Sub(SubDecl {
-        keyed_members: vec![entry],
+        form: SubForm::Colon {
+            structure_name: structure_name.to_string(),
+            type_args: vec![],
+            body: Some(ColonBody::Keyed(vec![entry])),
+        },
         ..sub
     })
 }

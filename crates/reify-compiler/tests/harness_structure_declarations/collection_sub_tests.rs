@@ -2,6 +2,7 @@
 
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::CompiledExprKind;
+use reify_ast::SubForm;
 use reify_test_support::{bootstrap_compile_source, bootstrap_parse_and_compile};
 
 /// Helper: compile source and assert no error-severity diagnostics.
@@ -37,12 +38,11 @@ fn parse_collection_sub_form() {
         other => panic!("expected Sub, got {:?}", other),
     };
     assert_eq!(sub.name, "bolts");
-    assert_eq!(sub.structure_name, "Bolt");
     assert!(
-        sub.is_collection,
-        "expected is_collection=true for List<Bolt>"
+        matches!(&sub.form, SubForm::Collection { structure_name } if structure_name == "Bolt"),
+        "expected a collection of `Bolt` for List<Bolt>, got {:?}",
+        sub.form
     );
-    assert!(sub.args.is_empty(), "collection sub should have no args");
 }
 
 #[test]
@@ -64,10 +64,13 @@ fn parse_instantiation_sub_form() {
         other => panic!("expected Sub, got {:?}", other),
     };
     assert_eq!(sub.name, "rib");
-    assert_eq!(sub.structure_name, "Rib");
     assert!(
-        !sub.is_collection,
-        "expected is_collection=false for = form"
+        matches!(
+            &sub.form,
+            SubForm::Instantiation { structure_name, .. } if structure_name == "Rib"
+        ),
+        "expected an instantiation of `Rib` for the = form, got {:?}",
+        sub.form
     );
 }
 

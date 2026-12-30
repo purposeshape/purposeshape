@@ -6,14 +6,16 @@
 //!
 //! These tests parse `.ri` source through the full
 //! `reify_syntax::parse → reify_compiler::compile` pipeline and verify that
-//! `SubDecl.body` is correctly populated (`Some(...)`) when the
-//! `specialization_body` CST node is present (task 3571).
+//! a sub's form holds a `ColonBody::Members` when the `specialization_body`
+//! CST node is present (task 3571).
 //!
 //! Tests filter `compiled.diagnostics` by `DiagnosticCode::SpecializationForbiddenDecl`
 //! to isolate the relevant diagnostics from unrelated noise (e.g. unresolved-name
 //! diagnostics from stub types like `"Foo"`).
 
+use reify_ast::SubForm;
 use reify_core::{DiagnosticCode, ModulePath, Severity};
+use reify_test_support::specialization_fixtures::specialization_body;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -77,8 +79,8 @@ fn compile_pipeline_invokes_specialization_scope_validator_from_source() {
 // ── Regression and shape pins (step-3) ───────────────────────────────────────
 
 /// (a) AST-shape pin: `structure S { sub scope : Foo { param x } }` lowers to a
-/// `SubDecl` whose `body == Some(vec)` with `vec.len() == 1` and `vec[0]` is
-/// `MemberDecl::Param` named `"x"`.
+/// `SubDecl` whose specialization body holds one member, the `MemberDecl::Param`
+/// named `"x"`.
 #[test]
 fn specialization_body_with_param_lowers_to_ast_body_some() {
     let source = "structure S { sub scope : Foo { param x } }";
@@ -108,10 +110,7 @@ fn specialization_body_with_param_lowers_to_ast_body_some() {
         })
         .expect("sub 'scope' should be lowered into S.members");
 
-    let body = sub_decl
-        .body
-        .as_ref()
-        .expect("body should be Some(...) — lower_sub must wire the specialization_body field");
+    let (body, _) = specialization_body(sub_decl);
 
     assert_eq!(
         body.len(),
@@ -164,10 +163,7 @@ fn permitted_only_body_emits_zero_forbidden_diagnostics() {
         })
         .expect("sub 'motor' should be lowered into S.members");
 
-    let body = sub_decl
-        .body
-        .as_ref()
-        .expect("body should be Some for permitted-only body");
+    let (body, _) = specialization_body(sub_decl);
 
     assert_eq!(
         body.len(),
@@ -199,18 +195,14 @@ fn permitted_only_body_emits_zero_forbidden_diagnostics() {
     );
 }
 
-/// (c) Where-guard-before-body preserves both `where_clause` and `body`.
+/// (c) Where-guard-before-body preserves both the sub's own guard and its body.
 ///
 /// `structure S { sub left : TreeBracket where depth > 0 { depth = depth - 1 } }`
-/// lowers to a `SubDecl` with `where_clause: Some(_)` AND `body: Some(_)`.
+/// lowers to a `SubDecl` with `where_clause: Some(_)` AND a specialization body.
 ///
-/// The `param_assignment` inside the body (`depth = depth - 1`) is captured in
-/// `spec_param_overrides` and applied as a runtime arg override (task 4694, ε-slice).
-/// `body` holds only `_member` decls (let/constraint/param/port/sub); since this
-/// body contains only a `param_assignment`, `body` is empty — this test asserts that
-/// the `where_clause` was NOT consumed by body lowering, that `body` is Some, that
-/// `body` is empty (no `_member` decls), and that `spec_param_overrides` carries the
-/// `depth` override.
+/// The `param_assignment` inside the body (`depth = depth - 1`) is one of the body's
+/// `overrides`, applied as a runtime arg override (task 4694, ε-slice). `members`
+/// holds only `_member` decls (let/constraint/param/port/sub), so here it is empty.
 #[test]
 fn where_guard_before_body_preserves_both_fields() {
     let source = "structure S { sub left : TreeBracket where depth > 0 { depth = depth - 1 } }";
@@ -245,40 +237,21 @@ fn where_guard_before_body_preserves_both_fields() {
         "where_clause should be Some — body lowering must not consume the where_clause field"
     );
 
+    let (members, overrides) = specialization_body(sub_decl);
     assert!(
-        sub_decl.body.is_some(),
-        "body should be Some — the {{ depth = depth - 1 }} block should be recognised as a body"
+        members.is_empty(),
+        "param_assignment is captured in the body's overrides, not its members; \
+         expected no _member decls, got: {members:?}"
     );
-
-    // The body contains only a `param_assignment` (`depth = depth - 1`).
-    // `param_assignment` nodes are NOT placed into `body` — they are captured by
-    // `lower_sub` into `spec_param_overrides` (decl.rs:343) and applied as runtime
-    // arg overrides (task 4694, ε-slice).  `body` holds only `_member` decls
-    // (let/constraint/param/port/sub).  Pin the empty-vec outcome so future
-    // refactors must consciously update this test.
     assert!(
-        sub_decl.body.as_ref().unwrap().is_empty(),
-        "param_assignment is captured in spec_param_overrides, not body; \
-         expected empty body (no _member decls), got: {:?}",
-        sub_decl.body.as_ref().unwrap()
-    );
-
-    // spec_param_overrides must carry the `depth` override.
-    assert!(
-        sub_decl
-            .spec_param_overrides
-            .iter()
-            .any(|o| o.name.to_string() == "depth"),
-        "spec_param_overrides should contain an entry for 'depth'; got: {:?}",
-        sub_decl
-            .spec_param_overrides
-            .iter()
-            .map(|o| &o.name)
-            .collect::<Vec<_>>()
+        overrides.iter().any(|o| o.name.to_string() == "depth"),
+        "the body's overrides should contain an entry for 'depth'; got: {:?}",
+        overrides.iter().map(|o| &o.name).collect::<Vec<_>>()
     );
 }
 
-/// (d) Bare-colon-no-body regression: `structure S { sub a : Foo }` lowers to `body: None`.
+/// (d) Bare-colon-no-body regression: `structure S { sub a : Foo }` lowers to a colon
+/// form with `body: None`.
 #[test]
 fn bare_colon_no_body_lowers_to_body_none() {
     let source = "structure S { sub a : Foo }";
@@ -309,15 +282,16 @@ fn bare_colon_no_body_lowers_to_body_none() {
         .expect("sub 'a' should be lowered into S.members");
 
     assert!(
-        sub_decl.body.is_none(),
+        matches!(sub_decl.form, SubForm::Colon { body: None, .. }),
         "bare-colon-no-body form should lower to body: None, got: {:?}",
-        sub_decl.body
+        sub_decl.form
     );
 }
 
-/// (e) Instantiation-form regression: `structure S { sub a = Foo() }` still lowers to `body: None`.
+/// (e) Instantiation-form regression: `structure S { sub a = Foo() }` still lowers to an
+/// instantiation, which has no body.
 #[test]
-fn instantiation_form_lowers_to_body_none() {
+fn instantiation_form_lowers_to_no_body() {
     let source = "structure S { sub a = Foo() }";
     let parsed = reify_syntax::parse(source, ModulePath::single("test_instantiation_form"));
 
@@ -346,15 +320,16 @@ fn instantiation_form_lowers_to_body_none() {
         .expect("sub 'a' should be lowered into S.members");
 
     assert!(
-        sub_decl.body.is_none(),
-        "instantiation form should lower to body: None, got: {:?}",
-        sub_decl.body
+        matches!(sub_decl.form, SubForm::Instantiation { .. }),
+        "instantiation form should lower to an instantiation, got: {:?}",
+        sub_decl.form
     );
 }
 
-/// (f) Collection-form regression: `structure S { sub a : List<Foo> }` still lowers to `body: None`.
+/// (f) Collection-form regression: `structure S { sub a : List<Foo> }` still lowers to a
+/// collection, which has no body.
 #[test]
-fn collection_form_lowers_to_body_none() {
+fn collection_form_lowers_to_no_body() {
     let source = "structure S { sub a : List<Foo> }";
     let parsed = reify_syntax::parse(source, ModulePath::single("test_collection_form"));
 
@@ -383,8 +358,8 @@ fn collection_form_lowers_to_body_none() {
         .expect("sub 'a' should be lowered into S.members");
 
     assert!(
-        sub_decl.body.is_none(),
-        "collection form should lower to body: None, got: {:?}",
-        sub_decl.body
+        matches!(sub_decl.form, SubForm::Collection { .. }),
+        "collection form should lower to a collection, got: {:?}",
+        sub_decl.form
     );
 }

@@ -15,7 +15,7 @@
 
 use reify_ast::{
     Declaration, EnumDecl, Expr, ExprKind, LetDecl, MatchArmDeclArmDecl, MatchArmDeclGroupDecl,
-    MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, TypeExpr, TypeExprKind,
+    MemberDecl, ParamDecl, ParsedModule, StructureDef, SubDecl, SubForm, TypeExpr, TypeExprKind,
 };
 use reify_compiler::ValueCellDecl;
 use reify_core::{ContentHash, ModulePath, Severity, SourceSpan, Type};
@@ -71,20 +71,15 @@ fn sub_member(name: &str, structure_name: &str) -> MemberDecl {
     MemberDecl::Sub(SubDecl {
         is_priv: false,
         name: name.to_string(),
-        structure_name: structure_name.to_string(),
-        type_args: vec![],
-        args: vec![],
-        is_collection: false,
+        form: SubForm::Colon {
+            structure_name: structure_name.to_string(),
+            type_args: vec![],
+            body: None,
+        },
         where_clause: None,
-        body: None,
-        spec_param_overrides: vec![],
-        keyed_members: vec![],
         is_aux: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: vec![],
-        derivation: None,
         span: zero_span(),
         content_hash: ContentHash(0),
     })
@@ -748,26 +743,18 @@ fn external_sub_dot_cluster_dot_arm_specific_field_emits_diagnostic() {
 
 // ─── Collection-sub indexed-access helpers (task 2871) ───────────────────────
 
-/// Mirror of `sub_member` with `is_collection: true` — represents
-/// `sub <name> : List<<structure_name>>` in the AST.
+/// The collection counterpart of `sub_member`: `sub <name> : List<<structure_name>>`.
 fn collection_sub_member(name: &str, structure_name: &str) -> MemberDecl {
     MemberDecl::Sub(SubDecl {
         is_priv: false,
         name: name.to_string(),
-        structure_name: structure_name.to_string(),
-        type_args: vec![],
-        args: vec![],
-        is_collection: true,
+        form: SubForm::Collection {
+            structure_name: structure_name.to_string(),
+        },
         where_clause: None,
-        body: None,
-        spec_param_overrides: vec![],
-        keyed_members: vec![],
         is_aux: false,
         pose_expr: None,
-        index_binder: None,
-        index_domain: None,
         relate_relations: vec![],
-        derivation: None,
         span: zero_span(),
         content_hash: ContentHash(0),
     })
