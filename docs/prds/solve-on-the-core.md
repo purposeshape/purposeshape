@@ -201,13 +201,15 @@ The exact pass is settled by building it under the models, as Leo agreed for the
   - so is a cell's, except a parameter given a call-form argument, which reads at the writer;
   - an instance's `writer` is its declarer; the owner's is outside it, and a made or an opened instance has none;
   - a forall block's constraint's `element` is its element of the block's collection;
-  - a node's `place` is the node itself.
+  - a node's `place` is the node itself;
+  - a node's `declarer` is the node one step up, where a guarded node and a `constrained` node report their guard cells (#13246).
 
   Where it ends:
   - a parameter with no value, a literal `undef`, an operation with no value, an unknown given nothing, and a made instance's parameter whose argument had no value start the gap at the node itself;
   - a read of nothing there starts at the first missing step (`xs[3]`, not `xs[3].w`);
   - a verdict that read a parameter back out of a value its cell made follows that cell's made list to the parameter;
   - a binding it cannot place is an unresolved start, never dropped and never a first hop;
+  - a start at a node no typed step names, a structural query's list or a `constrained` node, is named by the instance or collection that holds it (`step_map::place_of`, applied by `PlaceName::new`), so it can be typed and the relation lists it (#13246);
   - each place is followed once, and an undetermined verdict always ends with at least one start.
 
   It has two drivers. The walk of a part reads through the trial. `Host::gap` reads plain final answers (`OnCore::read_at`) and answers `GapAnswer { starts_at }`.
@@ -312,7 +314,7 @@ A body claims its result deterministic when every trial read only deterministic 
   - failed: shows nothing for a solve's own failure inside (C4). It turns the candidate down where the part can affect where the failure starts (2.1: a fault the candidate causes). Otherwise it blocks the solve, named by where the failure starts (D10). A limit whose start no unknown of the part can affect blocks the solve the same way (D10).
 
   Since #12640 (2026-12-23), a structure read the walk made to find what to read (`Reading::Structure`) that gave no value is judged as a verdict is, through the same `Judged` paths (`failed_at`, `undetermined`), naming no constraint: a candidate it turns down answers "no value fits" naming only the verdicts that turned candidates down. The core's `depended` flag is no longer read for structure reads, and `StructureSeen` no longer carries it, so no later reader can judge by it. It is sound only as "cannot affect": a guard that reads the unknown sets it even where the failure or gap starts at something no unknown can affect, which gave "no value fits" where 2.1 leaves the sub out and where D10 blocks. To judge it, a walk of a part follows such a read through the trial to its starts, as it does a verdict (`StructureSeen::gap`, `Fate::Failed(FailedSeen)`):
-  - The ref the read's node reports is placed at the instance the walk read from (`cause_follow::placed_from_reader`): a guarded member's `declarer/guard[k]` is a guard cell of that instance, and a list collection's `count` is the counted child's count cell in it. Any other ref that cannot be placed is an unresolved start; a failure that is no blocked-by (a level too deep, for one) starts at the read's own place (`cause_follow::read_place`).
+  - The ref the read's node reports is placed at the instance the walk read from (`cause_follow::placed_from_reader`): a guarded member's `declarer/guard[k]` is a guard cell of that instance, and a list collection's `count` is the counted child's count cell in it. Any other ref that cannot be placed is an unresolved start; a failure that is no blocked-by (a level too deep, for one) starts at the read's own place (`step_map::place_of`).
   - A failed read's blocked-by is then followed by the one loop verdicts use. For an undetermined presence, the core's `presence-undetermined` description is decoded (`PresenceUndetermined::of`), and its `undefined_at` cell, where undefined, is followed as a guard's gap.
   - `Walked::part_can_affect` then decides between turned down, left out and blocked (D10), as for a verdict.
 
