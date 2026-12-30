@@ -18,8 +18,9 @@ canned per call name, before or between calls:
   replays() it exits 0 without starting the test, and after refuses_to_run(status) it exits `status` without
   starting it;
 - close prints one line per `run` call.
-- answers(call, ...) replaces any call's behaviour: its stdout, stderr and status, or a hang until killed. A
-  "\\udcff" in either text (os.fsdecode's form of a byte that is no UTF-8) leaves the client as that raw byte.
+- answers(call, ...) replaces any call's behaviour: its stdout, stderr and status, or a hang until killed, which
+  can first write executor_harness's handshake to a FIFO. A "\\udcff" in either text (os.fsdecode's form of a
+  byte that is no UTF-8) leaves the client as that raw byte.
 
 Stdlib only; the client is a Python script run by this interpreter with -I -B.
 """
@@ -94,6 +95,9 @@ def say(fd, text):
 canned = read(f"{call}.json", {})
 say(2, canned.get("stderr", ""))
 if canned.get("hang"):
+    if canned["fifo"]:
+        with open(canned["fifo"], "w", encoding="utf-8") as handle:
+            print(os.getpid(), os.getsid(0), os.getpgid(0), file=handle)
     time.sleep(3600)
 if canned.get("stdout") is not None:
     say(1, canned["stdout"])
@@ -173,13 +177,21 @@ class StandIn:
         }
 
     def answers(
-        self, call: str, stdout: str | dict | None = None, status: int = 0, stderr: str = "", hang: bool = False
+        self,
+        call: str,
+        stdout: str | dict | None = None,
+        status: int = 0,
+        stderr: str = "",
+        hang: bool = False,
+        fifo: Path | None = None,
     ) -> None:
-        """Every later `call` prints `stdout` (a dict as JSON) and `stderr` and exits `status`, or hangs."""
+        """Every later `call` prints `stdout` (a dict as JSON) and `stderr` and exits `status`, or hangs, once it
+        has written `<pid> <sid> <pgid>` to `fifo` when that is given."""
         if call not in CALLS:
             raise ValueError(f"StandIn.answers: no call {call!r}")
         text = json.dumps(stdout) if isinstance(stdout, dict) else stdout
-        self._can(call, {"stdout": text, "status": status, "stderr": stderr, "hang": hang})
+        behaviour = {"stdout": text, "status": status, "stderr": stderr, "hang": hang, "fifo": fifo and str(fifo)}
+        self._can(call, behaviour)
 
     def leaves_out(self, tests_by_program: Mapping[str, Iterable[str]]) -> None:
         """Every later begin leaves these programs out of its document's, each with its tests."""

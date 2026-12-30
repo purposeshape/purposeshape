@@ -29,7 +29,6 @@ import shlex
 import signal
 import sys
 import tempfile
-import time
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping
@@ -46,7 +45,6 @@ from executor_harness import (  # noqa: E402
     ALL_PASS_JUNIT,
     BUILD_SCRIPT,
     DESCRIBE_SCRIPT,
-    HANG_GUARD_SECS,
     NAMING_SCRIPT,
     NEXTEST_BUILD_CALL,
     NEXTEST_CALL,
@@ -96,13 +94,19 @@ FILES = PassFiles(PassName.DEBUG)
 NAMED = ("alpha", "alpha::bin/tool", "alpha::common", "alpha::only", "beta", "beta::common")
 UNCOVERED = ("gamma",)
 CALL_SECS, CLOSE_SECS = "REIFY_TEST_UNITS_CALL_SECS", "REIFY_TEST_UNITS_CLOSE_SECS"
-# Long enough for a stand-in to start on a loaded host; only a client that hangs ever waits it out.
-SHORT = "3"
+# The calls' deadlines: AMPLE where the client is to answer, so that a slow start on a loaded host fails no case, and
+# SHORT where one call hangs, since only that one waits its deadline out.
+AMPLE, SHORT = "60", "3"
 # A byte that is no UTF-8, as Python reads it from a file name or a variable: it cannot be written back as strict
 # UTF-8. verify shows it as RAW_SHOWN in what the client said, and as `printable` gives it in a value of its own.
 RAW, RAW_SHOWN = os.fsdecode(b"\xff"), r"\xff"
 HAND_OVER = ("REIFY_TEST_UNITS_PASS", "REIFY_TEST_UNITS_LIMIT_SECS", "REIFY_TEST_UNITS_POLICY")
 STEP_ENV = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": "/plan/loader", "REIFY_AMBIENT_LD_LIBRARY_PATH": "/ambient"}
+
+
+def deadlines(canned: Mapping[str, object]) -> dict[str, str]:
+    """The calls' deadlines for a session whose client answers a call as `canned` (StandIn.answers) says."""
+    return dict.fromkeys((CALL_SECS, CLOSE_SECS), SHORT if canned.get("hang") else AMPLE)
 
 
 def printable(text: str) -> str:
@@ -172,7 +176,7 @@ class InProcess(unittest.TestCase):
         return self.read(FILES.programs), self.read(FILES.left_out)
 
     def env(self, **extra) -> dict[str, str]:
-        return {"PATH": os.environ["PATH"], CALL_SECS: SHORT, CLOSE_SECS: SHORT, **self.stand_in.env, **extra}
+        return {"PATH": os.environ["PATH"], **deadlines({}), **self.stand_in.env, **extra}
 
     @contextlib.contextmanager
     def lines(self, count: int, *parts: str):
@@ -316,9 +320,9 @@ class TestBegin(InProcess):
 class TestBeginFailsOpen(InProcess):
     """(3) Whatever is wrong with begin's answer, the whole pass is built, and one line says why."""
 
-    def assert_builds_everything(self, *parts: str) -> None:
+    def assert_builds_everything(self, *parts: str, **extra) -> None:
         with self.lines(1, "begin", "debug", *parts):
-            self.begin(self.opened())
+            self.begin(self.opened(**extra))
         self.assertEqual(self.pass_files(), self.named_files)
 
     def test_a_failed_or_late_call(self):
@@ -331,7 +335,7 @@ class TestBeginFailsOpen(InProcess):
         for label, canned, parts in cases:
             with self.subTest(label):
                 self.stand_in.answers("begin", **canned)
-                self.assert_builds_everything(*parts)
+                self.assert_builds_everything(*parts, **deadlines(canned))
 
     def test_an_answer_it_cannot_use(self):
         rest = units(*NAMED[1:])
@@ -395,10 +399,10 @@ class TestOpenCall(InProcess):
          {"status": 1, "stderr": f"no journal at /x/{RAW}\n"}, f"/x/{RAW_SHOWN}"),
     )
 
-    def narrowed(self, *binary_ids, tests=("t",)) -> testunits.TestUnits:
+    def narrowed(self, *binary_ids, tests=("t",), **extra) -> testunits.TestUnits:
         """A session whose begin left `binary_ids` out."""
         self.stand_in.leaves_out(dict.fromkeys(units(*binary_ids), tests))
-        session = self.opened()
+        session = self.opened(**extra)
         with self.lines(0):
             self.begin(session)
         return session
@@ -419,7 +423,7 @@ class TestOpenCall(InProcess):
         self.write(FILES.open_document, document(NAMED))
         for label, canned, part in (("an answer", None, None), *self.BAD_OPENS):
             with self.subTest(label):
-                session = self.opened()
+                session = self.opened(**deadlines(canned or {}))
                 with self.lines(0):
                     self.begin(session)
                 if canned is not None:
@@ -462,7 +466,7 @@ class TestOpenCall(InProcess):
         for (label, canned, part), status in zip(self.BAD_OPENS, (0, 101, 0, 101), strict=True):
             with self.subTest(label, rebuild=status):
                 self.rebuilds, self.rebuild_status = 0, status
-                session = self.narrowed("alpha::only")
+                session = self.narrowed("alpha::only", **deadlines(canned))
                 self.stand_in.answers("open", **canned)
                 self.assert_built_after_all(lambda: self.open(session), part)
 
@@ -622,7 +626,7 @@ class TestClose(InProcess):
             with self.subTest(label):
                 self.stand_in.answers("close", **canned)
                 with self.lines(1, "close", part):
-                    self.opened().close()
+                    self.opened(**deadlines(canned)).close()
         session = self.opened()
         self.stand_in.client.unlink()
         with self.lines(1, "close"):
@@ -784,7 +788,7 @@ def session(can=None, *setups, watched: bool = True):
         steps.write_text(f"#!{sys.executable} -IB\n{PASS_STEPS}", encoding="utf-8")
         steps.chmod(0o755)
         overrides = {tool_knob(script, "EXEC"): str(steps) for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT)}
-        overrides |= {"STUB_ENV_NAMES": " ".join(WATCHED), CALL_SECS: "60", CLOSE_SECS: "60"}
+        overrides |= {"STUB_ENV_NAMES": " ".join(WATCHED), **deadlines({})}
         overrides |= nextest_reports(ALL_PASS_JUNIT, 0)(inputs)
         overrides["REIFY_VERIFY_ATTEMPT_SIDECAR"] = str(inputs / "attempt.json")
         if watched:
@@ -986,12 +990,17 @@ class TestEveryWayOut(WholeRuns):
         outcome = started.finish()
         return outcome.returncode, [call.name for call in calls_under(started.inputs)]
 
-    def test_term_in_the_run_step(self):
-        fifo = Path(tempfile.mkdtemp(prefix="verify-test-units-fifo-")) / "run.fifo"
+    def fifo(self) -> tuple[Path, int]:
+        """A FIFO for a stub's or the stand-in's handshake, and its read end."""
+        fifo = Path(tempfile.mkdtemp(prefix="verify-test-units-fifo-")) / "handshake.fifo"
         self.addCleanup(fifo.parent.rmdir)
         self.addCleanup(fifo.unlink)
         reader = open_fifo(fifo)
         self.addCleanup(os.close, reader)
+        return fifo, reader
+
+    def test_term_in_the_run_step(self):
+        fifo, reader = self.fifo()
         started = self.launched(stubbed(
             "TERM in the run step", *DEBUG_TEST, **TASK, REIFY_REAPER_GRACE_SECS="1",
             setup=session(None, lambda _: {cargo_knob("nextest", "EXEC"): "", cargo_knob("nextest", "FIFO"): str(fifo)}),
@@ -1000,15 +1009,12 @@ class TestEveryWayOut(WholeRuns):
         self.assertEqual(self.terminated(started), (143, ["begin", "open", "close"]))
 
     def test_term_during_begin(self):
+        fifo, reader = self.fifo()
         started = self.launched(stubbed(
             "TERM during begin", *DEBUG_TEST, **TASK, REIFY_REAPER_GRACE_SECS="1",
-            setup=session(lambda stand_in: stand_in.answers("begin", hang=True)),
+            setup=session(lambda stand_in: stand_in.answers("begin", hang=True, fifo=fifo)),
         ))
-        until = time.monotonic() + HANG_GUARD_SECS
-        while not calls_under(started.inputs):
-            self.assertLess(time.monotonic(), until, "hang guard: begin was never called")
-            self.assertIsNone(started.proc.poll(), "the run ended before begin")
-            time.sleep(0.05)
+        await_handshake(reader, started, "the begin call's handshake")
         self.assertEqual(self.terminated(started), (143, ["begin", "close"]))
 
 
