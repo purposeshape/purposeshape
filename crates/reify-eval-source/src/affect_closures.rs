@@ -43,7 +43,10 @@
 //! #13156); in the definition's, it is what can affect that cell. Each such
 //! read, with what can affect it, is an input of the instance
 //! ([`BelowInstance`]), whichever of a constraint and an objective's term
-//! makes it.
+//! makes it. A read whose path comes back to the instance is no read of the
+//! definition: it is the instance's own, in its own terms
+//! ([`BracesRead::Itself`]), so `self.other.w` in the braces of `other` bears
+//! on what the bare `w` does.
 //!
 //! A value handed into a definition by path ([`Source::Handed`], leaf ψ₄
 //! #12087) is an input of it as a parameter is: it feeds what the definition
@@ -76,8 +79,8 @@ use reify_ir::CompiledExpr;
 
 use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
-    AutosAt, Sources, element_places, entry_read, numbers_holding, placement_source,
-    readable_below, unknown_sources, writer_read, writer_reads,
+    AutosAt, BracesRead, Sources, braces_read, element_places, entry_read, numbers_holding,
+    placement_source, readable_below, unknown_sources, writer_reads,
 };
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -715,7 +718,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 (Some(writer), Some(_)) => self.instance_sources(writer, tree, reference, whole),
                 (Some(writer), None) => read_steps(tree, reference)
                     .iter()
-                    .flat_map(|steps| writer_read(self.forms, writer, steps, whole))
+                    .flat_map(|steps| self.read_of_writer(frame, writer, steps, whole))
                     .collect(),
                 (None, _) => Sources::new(),
             },
@@ -990,7 +993,8 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// Each read of `form` a constraint or an objective of the braces it writes
-    /// for `below` makes, ordered, with what can affect it in `form`'s terms.
+    /// for `below` makes, ordered, with what can affect it in `form`'s terms. A
+    /// read that comes back to that instance is not among them.
     pub(crate) fn braces_reads(
         &self,
         form: Form<'d>,
@@ -1053,7 +1057,10 @@ impl<'d> AffectClosures<'_, 'd> {
                     sources.extend(self.in_terms(frame, lift, &read));
                 }
                 (CollectionRoot::Writer, Some(writer)) => {
-                    sources.extend(self.read_of_writer(writer, steps, false, lift));
+                    sources.extend(match lift {
+                        Some(_) => self.classified(writer, steps, false),
+                        None => self.read_of_writer(frame, writer, steps, false),
+                    });
                 }
                 (CollectionRoot::Writer, None) => {}
             },
@@ -1063,27 +1070,34 @@ impl<'d> AffectClosures<'_, 'd> {
             let everything = &self.closures(frame.instance).everything;
             sources.extend(self.in_terms(frame, lift, everything));
             if let Some(writer) = frame.writer {
-                sources.extend(self.read_of_writer(writer, &[], true, lift));
+                sources.extend(match lift {
+                    Some(_) => self.closures(writer).everything.clone(),
+                    None => self.read_of_writer(frame, writer, &[], true),
+                });
             }
         }
         sources
     }
 
-    /// What can affect what braces read of `writer`, which wrote them, by the
-    /// steps `steps`, or, with `whole`, everything inside what they reach: in
-    /// `writer`'s own terms with `lift`; otherwise as sources of the braces'
-    /// table.
+    /// What braces, standing in `frame`, read of `writer`, which wrote them, by
+    /// the steps `steps`, or, with `whole`, everything inside what they reach,
+    /// as sources of the braces' table ([`braces_read`]): a read that comes
+    /// back to the instance they are written for is what affects that
+    /// instance's own member.
     fn read_of_writer(
         &self,
+        frame: Frame<'d, Form<'d>>,
         writer: Form<'d>,
         steps: &[PathStep],
         whole: bool,
-        lift: Option<&BelowKey>,
     ) -> Sources {
-        match lift {
-            Some(_) => self.classified(writer, steps, whole),
-            None => writer_read(self.forms, writer, steps, whole),
-        }
+        braces_read(self.forms, writer, frame.braces, steps, whole)
+            .into_iter()
+            .flat_map(|read| match read {
+                BracesRead::Writer(read) => Sources::from([Source::Writer(read)]),
+                BracesRead::Itself(steps) => self.classified(frame.instance, &steps, whole),
+            })
+            .collect()
     }
 
     /// [`Self::input_reach`] of each of `order`.
@@ -1469,7 +1483,7 @@ impl<'d> AffectClosures<'_, 'd> {
     pub(crate) fn everything(&self, frame: Frame<'d, Form<'d>>) -> Sources {
         let mut everything = self.closures(frame.instance).everything.clone();
         if let Some(writer) = frame.writer {
-            everything.extend(writer_read(self.forms, writer, &[], true));
+            everything.extend(self.read_of_writer(frame, writer, &[], true));
         }
         everything
     }

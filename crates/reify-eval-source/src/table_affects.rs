@@ -22,9 +22,9 @@
 //!
 //! What braces read of the instance that wrote them, through `self`, is a
 //! source of their table too, [`Source::Writer`], named by the path it takes
-//! to the member it reads ([`WriterRead`]), and an input of the instance they
-//! are written for: whichever of a constraint and an objective's term reads
-//! it (#13156).
+//! to the cell it reads, a member's or an instance's value ([`WriterRead`]),
+//! and an input of the instance they are written for: whichever of a
+//! constraint and an objective's term reads it (#13156).
 //!
 //! Where the pass cannot tell, the constraint counts: a constraint with no
 //! unit is affected by every source of its table, and an instance whose
@@ -457,8 +457,8 @@ pub struct GuardAffects {
     pub sources: Vec<Source>,
 }
 
-/// A value the table writes for an instance below, or one of its names that
-/// braces it writes read, and the unknowns it reads.
+/// A value the table writes for an instance below, or what braces it writes
+/// read of the table's instance, and the unknowns it reads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ArgumentReads {
     pub read: WrittenValue,
@@ -508,8 +508,8 @@ pub struct SourceAffects {
 }
 
 /// Where a value can come into the table's instance that the source does
-/// not fix: an unknown of the instance, an input a writer may give, or a
-/// member the braces read of their writer.
+/// not fix: an unknown of the instance, an input a writer may give, or what
+/// the braces read of their writer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A member of the instance: a named unknown (a typed `let` or a `param`

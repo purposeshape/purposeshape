@@ -3,7 +3,7 @@
 //! `auto`s anchored at its members and at what it writes one level below,
 //! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
 //! guard tests of each hop; and how it names what a table's braces read of
-//! the instance that wrote them ([`writer_read`], #13156), and the entries a
+//! the instance that wrote them ([`braces_read`], #13156), and the entries a
 //! forall block's element stands at ([`element_places`]). These are the
 //! names every layer above reads and records by; nothing here reads a
 //! closure.
@@ -19,7 +19,7 @@ use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::hop_declarations::next_definitions;
-use crate::member_table::{DeclaredType, Member};
+use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::reference_table::{Reference, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::{ClaimHops, HopGuards, Source, WriterRead};
@@ -79,11 +79,21 @@ pub(crate) fn element_places<'d>(
         .collect()
 }
 
-/// What braces read of the instance that wrote them, one of `writer`, by the
-/// steps `steps` from it, as sources of the braces' table: each cell the read
-/// takes in, named by its path from the writer. With `whole`, everything
-/// inside what the steps reach, a structural query's, by the cells it all
-/// follows from ([`sources_inside`]).
+/// One thing braces read by a path from the instance that wrote them.
+pub(crate) enum BracesRead {
+    /// A cell of the writer, or of an instance below it.
+    Writer(WriterRead),
+    /// The path comes back to the instance the braces are written for, which
+    /// it reads by these steps from it: `self.other.w` in the braces of
+    /// `other` is its `w`.
+    Itself(Vec<PathStep>),
+}
+
+/// What the braces `braces` read of the instance that wrote them, one of
+/// `writer`, by the steps `steps` from it: each cell the read takes in, named
+/// by its path from the writer. With `whole`, everything inside what the
+/// steps reach, a structural query's, by the cells it all follows from
+/// ([`sources_inside`]).
 ///
 /// A path ends at the first member that holds no instance (a parameter, a
 /// `let`, a port), which is read whole, at an instance read as a value, and at
@@ -92,16 +102,18 @@ pub(crate) fn element_places<'d>(
 ///
 /// It depends on the definitions the read passes through and never on the
 /// form `writer` is, which tells only what arguments decide.
-pub(crate) fn writer_read<'d>(
+pub(crate) fn braces_read<'d>(
     forms: &Forms<'d>,
     writer: Form<'d>,
+    braces: Option<&'d MemberTable>,
     steps: &[PathStep],
     whole: bool,
-) -> Sources {
+) -> Vec<BracesRead> {
     let mut read = FromWriter {
         forms,
+        braces,
         whole,
-        found: Sources::new(),
+        found: Vec::new(),
     };
     read.follow(&[], writer, steps);
     read.found
@@ -114,8 +126,10 @@ type Hops = [(PathName, Option<PathKey>)];
 /// The walk of one read down from the writer.
 struct FromWriter<'f, 'd> {
     forms: &'f Forms<'d>,
+    /// The braces the read is written in.
+    braces: Option<&'d MemberTable>,
     whole: bool,
-    found: Sources,
+    found: Vec<BracesRead>,
 }
 
 impl<'d> FromWriter<'_, 'd> {
@@ -148,9 +162,13 @@ impl<'d> FromWriter<'_, 'd> {
                     else {
                         continue;
                     };
-                    let mut through = through.to_vec();
-                    through.push((name.clone(), holder.key.clone()));
-                    self.follow(&through, target, inner);
+                    if through.is_empty() && self.is_of_these_braces(below) {
+                        self.found.push(BracesRead::Itself(inner.to_vec()));
+                    } else {
+                        let mut through = through.to_vec();
+                        through.push((name.clone(), holder.key.clone()));
+                        self.follow(&through, target, inner);
+                    }
                     entered |= key.is_some() || holder.key.is_none();
                 }
             }
@@ -165,7 +183,18 @@ impl<'d> FromWriter<'_, 'd> {
     }
 
     fn read(&mut self, read: WriterRead) {
-        self.found.insert(Source::Writer(read));
+        self.found.push(BracesRead::Writer(read));
+    }
+
+    /// Whether `below`, one level below the writer, is the instance the braces
+    /// are written for. A braces table is written for one instance alone, and
+    /// both hold the same reference to it, so the same table is the same
+    /// instance.
+    fn is_of_these_braces(&self, below: &WrittenBelow<'d>) -> bool {
+        match (self.braces, below.braces) {
+            (Some(these), Some(of_below)) => std::ptr::eq(these, of_below),
+            _ => false,
+        }
     }
 }
 
