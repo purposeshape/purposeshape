@@ -258,3 +258,10 @@ scripts/native_deps_table.py
 #   which owns the interim gmsh OCCT pin). An edit to it changes what that
 #   gate checks.
 scripts/occt_closure.py
+#
+# verify-units.toml (task 12929): the policy dark-factory's test-unit cache
+#   reads, which says which differences between two runs of a test do not
+#   count. The planner only hands its path on, so --print-gates cannot declare
+#   it, and a .toml-only change would otherwise land as config with no gate,
+#   although a wrong row can let a test be skipped that would have failed.
+verify-units.toml

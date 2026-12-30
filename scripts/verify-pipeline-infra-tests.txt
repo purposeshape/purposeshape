@@ -1800,6 +1800,12 @@ scripts/reify_verify/testunits.py    tests/infra/test_test_programs_build.sh
 tests/infra/test_verify_test_units.py    tests/infra/test_verify_test_units.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_verify_test_units.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_test_programs_build.sh
+# Task 12929: the cache's policy. Its member holds the grammar and accounts for each variable; the real cargo
+# member shows that nextest sets each NEXTEST_ one it removes. The runner script's prefix runs there too.
+verify-units.toml    tests/infra/test_verify_units_policy.sh
+verify-units.toml    tests/infra/test_test_programs_build.sh
+.cargo/run-with-occt.sh    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_units_policy.py    tests/infra/test_verify_units_policy.sh
 # Task 9314: the member that holds selection to reify-audit's scope file. Its own .py and the harness it
 # drives select its wrapper (scope_record_harness.py imports the other three).
 tests/infra/test_verify_audit_scope.py    tests/infra/test_verify_audit_scope.sh
