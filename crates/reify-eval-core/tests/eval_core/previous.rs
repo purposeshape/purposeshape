@@ -1189,15 +1189,19 @@ fn the_pointer_kept_for_previous_keeps_no_result_alive() {
     core.drain();
 }
 
-/// How far a `Reshape`'s side may move from the side it kept before it
-/// makes a new box.
+/// How far the side a `Reshape` reads may be from the side last time's box
+/// was made at for that box to be returned again.
 const RESHAPE_TOLERANCE: u64 = 1;
 
 /// A toy shape that starts from what was there last time: reads the i64 at
-/// "side", asks `previous`, and keeps its side. Given last time's box and,
-/// kept beside it, a side within `RESHAPE_TOLERANCE` of this one, it
-/// returns that box again, the same result (contract 5.6); otherwise it
-/// makes a box of this side on the toy kernel in a section. It is not
+/// "side", asks `previous`, then asks for its section on the toy kernel,
+/// given a box or not, so what it asks never depends on what it was given
+/// (contract O2). In the section, last time's box is given back, the same
+/// result (contract 5.6), where it was made at a side within
+/// `RESHAPE_TOLERANCE` of this one; otherwise a box of this side is made.
+/// It keeps a side only when it makes a box, so the side beside a box
+/// returned again stays the one it was made at (contract 5.7), and a chain
+/// of small edits carries it no further than the tolerance. It is not
 /// hashed by value, and claims its result deterministic only where
 /// `previous` gave nothing. Absent or a failure at "side" is its answer.
 struct Reshape;
@@ -1214,28 +1218,34 @@ impl Kind for Reshape {
             Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let given = cx.previous::<BoxShape, i64>();
-        cx.keep(side, warm::KEPT_I64_BYTES);
         let warm = given.is_some();
-        if let Some(Previous {
-            outcome: Outcome::Value(last),
-            state: Some(kept),
-        }) = given
-            && side.abs_diff(*kept) <= RESHAPE_TOLERANCE
-        {
-            return Produced::NotDeterministic(Outcome::Value(last));
+        let close = match given {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                state: Some(made_at),
+            }) if side.abs_diff(*made_at) <= RESHAPE_TOLERANCE => Some(last),
+            _ => None,
+        };
+        if close.is_none() {
+            cx.keep(side, warm::KEPT_I64_BYTES);
         }
-        let (handle, built_on) = cx
-            .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
+        let shape = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| match close {
+                Some(last) => Outcome::Value(last),
+                None => {
+                    let (handle, built_on) = kernel.make_box(side, section);
+                    Outcome::of(BoxShape {
+                        handle,
+                        volume: side * side * side,
+                        built_on,
+                    })
+                }
+            })
             .await;
-        let made = Outcome::of(BoxShape {
-            handle,
-            volume: side * side * side,
-            built_on,
-        });
         if warm {
-            Produced::NotDeterministic(made)
+            Produced::NotDeterministic(shape)
         } else {
-            Produced::Deterministic(made)
+            Produced::Deterministic(shape)
         }
     }
 
