@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_ast::{
-    ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl, ParamDecl,
-    PortDecl, PurposeApplicationDecl, SubDecl, TraitBoundRef, TypeExpr, TypeExprKind,
+    ColonBody, ConnectDecl, Expr, ForallConstraintBody, ForallConstraintDecl, LetDecl, MemberDecl,
+    ParamDecl, PortDecl, PurposeApplicationDecl, SubDecl, SubForm, TraitBoundRef, TypeExpr,
+    TypeExprKind,
 };
 use reify_compiler::{
     CompilationScope, CompiledSourceUnit, CompiledTrait, ElementBinder, SourceUnitNames,
@@ -48,7 +49,7 @@ use crate::sub_placement::{self, At};
 use crate::subject_path::InstanceOf;
 use crate::subject_reads::SubjectCheck;
 use crate::table_affects::TableAffects;
-use crate::table_collections::{TableCollections, element_written, list_or_keyed};
+use crate::table_collections::TableCollections;
 use crate::table_reads::TableReads;
 use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
 use crate::unit::{
@@ -1164,7 +1165,13 @@ impl<'l> Lowering<'l> {
             (None, Some(purpose)) => purpose_body::rejection(decl, purpose),
             (None, None) => None,
         };
-        let derived = matches!(decl, MemberDecl::Sub(sub) if sub.derivation.is_some());
+        let derived = matches!(
+            decl,
+            MemberDecl::Sub(SubDecl {
+                form: SubForm::Derived(_),
+                ..
+            })
+        );
         let rejected = written.held_by_rejected || rejection.is_some() || derived;
         self.diagnostics.extend(rejection);
         rejected
@@ -1403,10 +1410,14 @@ impl<'l> Lowering<'l> {
         site: &MemberSite<'_, '_, '_>,
     ) -> LoweredForm {
         let written = site.written;
-        for argument in &sub.type_args {
+        for argument in sub.form.type_args() {
             definitions_named(argument, written.names, &mut self.type_arguments);
         }
-        let declared_type = self.sub_definition(sub, written.names);
+        let element = sub
+            .form
+            .element_structure_name()
+            .expect("a sub that names no structure is derived, which `rejects` keeps from here");
+        let declared_type = self.sub_definition(sub, element, written.names);
         let declared = self.declare(decl, declared_type, site);
         let collection = self.collection(sub, written, site.own);
         let at = sub_placement::lower(
@@ -1416,15 +1427,14 @@ impl<'l> Lowering<'l> {
             self.diagnostics,
             &mut self.units,
         );
-        let single = list_or_keyed(sub).is_none();
-        let (arguments, path_arguments, braces) = if single {
-            let (written, braces) =
-                self.written_instance(&WrittenInstance::of_sub(sub), written, site.own);
+        let instance = WrittenInstance::of_sub(sub);
+        let (arguments, path_arguments, braces) = if let Some(instance) = &instance {
+            let (written, braces) = self.written_instance(instance, written, site.own);
             (written.arguments, written.paths, braces)
         } else {
             (Vec::new(), Vec::new(), None)
         };
-        if single
+        if instance.is_some()
             && written.braces.is_none()
             && written.port.is_none()
             && let Some(target) = recursion_target(&declared.declared_type)
@@ -1698,12 +1708,17 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> Option<CollectionMember> {
-        if list_or_keyed(sub)? {
-            return Some(CollectionMember::List);
-        }
+        let written_entries = match &sub.form {
+            SubForm::Collection { .. } => return Some(CollectionMember::List),
+            SubForm::Colon {
+                body: Some(ColonBody::Keyed(entries)),
+                ..
+            } => entries,
+            _ => return None,
+        };
         let mut first_spans: BTreeMap<&str, SourceSpan> = BTreeMap::new();
         let mut entries = Vec::new();
-        for entry in &sub.keyed_members {
+        for entry in written_entries {
             if let Some(first) = first_spans.get(entry.key.as_str()) {
                 self.diagnostics
                     .push(key_written_again(sub, &entry.key, entry.span, *first));
@@ -2119,13 +2134,17 @@ impl<'l> Lowering<'l> {
         (declared_type, OwnUnit::Compiled(Box::new(compiled)))
     }
 
-    /// The definition `sub` instantiates: a keyed sub's element, else its
-    /// written target; for a generic one, the specialisation its type
-    /// arguments give. An argument that gives no definition is the sub's
+    /// The definition `sub` instantiates, written `element`: a keyed sub's
+    /// element, else its written target; for a generic one, the specialisation
+    /// its type arguments give. An argument that gives no definition is the sub's
     /// outcome, not a diagnostic. In a purpose's body it is the definition
     /// its written target binds to in the module `names`.
-    fn sub_definition(&mut self, sub: &SubDecl, names: &ModuleContext<'_>) -> DeclaredType {
-        let element = element_written(sub);
+    fn sub_definition(
+        &mut self,
+        sub: &SubDecl,
+        element: &str,
+        names: &ModuleContext<'_>,
+    ) -> DeclaredType {
         match resolved_sub(self.subs, sub.span, &sub.name, element, names) {
             Some(Ok(target)) => {
                 if !target.name.type_arguments().is_empty() {

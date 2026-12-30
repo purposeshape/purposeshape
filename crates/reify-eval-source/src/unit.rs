@@ -6,7 +6,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use reify_ast::{AssignmentPath, Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
+use reify_ast::{
+    AssignmentPath, ColonBody, Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, SubForm,
+    SubParamOverride, WhereClause,
+};
 use reify_compiler::CompiledSourceUnit;
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, Severity,
@@ -23,7 +26,6 @@ use crate::instance_making;
 use crate::local_scope::LocalScope;
 use crate::module_context::{ModuleContext, identifier};
 use crate::reference_table::{ElementOf, ReferenceTable};
-use crate::table_collections::element_written;
 use crate::unit_content::UnitContent;
 use crate::unit_id::UnitId;
 use crate::written_auto::is_auto;
@@ -636,14 +638,46 @@ pub(crate) struct WrittenInstance<'d> {
 }
 
 impl<'d> WrittenInstance<'d> {
-    pub(crate) fn of_sub(sub: &'d SubDecl) -> Self {
-        Self {
+    /// The one instance `sub` declares; `None` for a collection, a list or
+    /// keyed, and for a derived sub, which is not lowered.
+    pub(crate) fn of_sub(sub: &'d SubDecl) -> Option<Self> {
+        let instance = |definition| Self {
             of: &sub.name,
-            definition: &sub.structure_name,
+            definition,
             span: sub.span,
-            call: &sub.args,
-            assignments: sub.guarded_spec_param_overrides().collect(),
-            members: sub.body.as_deref(),
+            call: &[],
+            assignments: Vec::new(),
+            members: None,
+        };
+        match &sub.form {
+            SubForm::Instantiation {
+                structure_name,
+                args,
+                ..
+            } => Some(Self {
+                call: args,
+                ..instance(structure_name)
+            }),
+            SubForm::Colon {
+                structure_name,
+                body: None,
+                ..
+            } => Some(instance(structure_name)),
+            SubForm::Colon {
+                structure_name,
+                body: Some(ColonBody::Members { members, overrides }),
+                ..
+            } => Some(Self {
+                assignments: overrides.iter().map(SubParamOverride::as_parts).collect(),
+                members: Some(members),
+                ..instance(structure_name)
+            }),
+            SubForm::Collection { .. }
+            | SubForm::Colon {
+                body: Some(ColonBody::Keyed(_)),
+                ..
+            }
+            | SubForm::Derived(_) => None,
         }
     }
 
@@ -651,7 +685,10 @@ impl<'d> WrittenInstance<'d> {
     pub(crate) fn of_entry(collection: &'d SubDecl, entry: &'d KeyedSubMemberEntry) -> Self {
         Self {
             of: &collection.name,
-            definition: element_written(collection),
+            definition: collection
+                .form
+                .element_structure_name()
+                .expect("a keyed sub names a structure: only a derived sub names none"),
             span: collection.span,
             call: &[],
             assignments: entry.guarded_param_overrides().collect(),

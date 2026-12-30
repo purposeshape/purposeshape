@@ -3580,7 +3580,7 @@ mod member_recursion_set_tests {
 #[cfg(test)]
 mod member_walker_contract_tests {
     use super::member_test_fixtures::*;
-    use super::{MemberDecl, MemberRecursionSet, SubForm, walk_members};
+    use super::{MemberDecl, MemberRecursionSet, SubDecl, SubForm, walk_members};
     use std::ops::ControlFlow;
 
     // ── (a) declarative recursion-set pin ─────────────────────────────────
@@ -3703,9 +3703,10 @@ mod member_walker_contract_tests {
             MemberDecl::Let(_) => DescendKind::Never,
             MemberDecl::Constraint(_) => DescendKind::Never,
             MemberDecl::ConstraintInst(_) => DescendKind::Never,
-            MemberDecl::Sub(s) if matches!(s.form, SubForm::Derived(_)) => {
-                DescendKind::IfDerivedBody
-            }
+            MemberDecl::Sub(SubDecl {
+                form: SubForm::Derived(_),
+                ..
+            }) => DescendKind::IfDerivedBody,
             MemberDecl::Sub(_) => DescendKind::IfSubOverrides,
             MemberDecl::Minimize(_) => DescendKind::Never,
             MemberDecl::Maximize(_) => DescendKind::Never,

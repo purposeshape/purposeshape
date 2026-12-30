@@ -3,6 +3,8 @@
 use reify_ast::MemberDecl;
 use reify_core::Type;
 
+use crate::table_collections::list_or_keyed;
+
 /// The kind of a member: what the evaluator's table of member kinds maps to a
 /// recipe. It carries no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,7 +110,7 @@ pub(crate) fn kind<'t>(
         MemberDecl::ConstraintInst(_) => MemberKind::AppliedConstraintDefinition,
         MemberDecl::PurposeApplication(_) => MemberKind::AppliedPurpose,
         MemberDecl::Sub(sub) => {
-            if sub.is_collection || !sub.keyed_members.is_empty() {
+            if list_or_keyed(sub).is_some() {
                 MemberKind::Collection
             } else {
                 MemberKind::Sub

@@ -1,7 +1,7 @@
 //! The collections a definition's table writes, which the lowering
 //! recognises a count constraint against, and how a sub is written as one.
 
-use reify_ast::{MemberDecl, SubDecl, TypeExprKind};
+use reify_ast::{ColonBody, MemberDecl, SubDecl, SubForm};
 use reify_core::SourceSpan;
 
 use crate::group::held_branches;
@@ -66,24 +66,17 @@ impl TableCollections {
 /// Whether `sub` is a list collection (`true`) or a keyed one (`false`);
 /// `None` for a single sub.
 pub(crate) fn list_or_keyed(sub: &SubDecl) -> Option<bool> {
-    if sub.is_collection {
-        Some(true)
-    } else if !sub.keyed_members.is_empty() {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-/// The name `sub`'s element, or for a single sub its definition, is written
-/// with: a keyed sub `name : Keyed<Element>`'s `Element`, else its written
-/// target.
-pub(crate) fn element_written(sub: &SubDecl) -> &str {
-    if sub.keyed_members.is_empty() {
-        return &sub.structure_name;
-    }
-    match sub.type_args.first().map(|argument| &argument.kind) {
-        Some(TypeExprKind::Named { name, .. }) => name,
-        _ => &sub.structure_name,
+    match &sub.form {
+        SubForm::Collection { .. } => Some(true),
+        SubForm::Colon {
+            body: Some(ColonBody::Keyed(_)),
+            ..
+        } => Some(false),
+        SubForm::Instantiation { .. }
+        | SubForm::Colon {
+            body: None | Some(ColonBody::Members { .. }),
+            ..
+        }
+        | SubForm::Derived(_) => None,
     }
 }

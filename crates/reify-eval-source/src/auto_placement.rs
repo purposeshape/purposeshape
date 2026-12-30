@@ -10,8 +10,9 @@
 //! so this walk passes them by.
 
 use reify_ast::{
-    ConnectDecl, ConstraintDecl, ConstraintInstDecl, Declaration, Expr, ExprKind, FnDef,
-    ForallConnectBody, ForallConstraintBody, LetDecl, MemberDecl, SubDecl, WhereClause,
+    ColonBody, ConnectDecl, ConstraintDecl, ConstraintInstDecl, Declaration, Expr, ExprKind, FnDef,
+    ForallConnectBody, ForallConstraintBody, LetDecl, MemberDecl, SubDecl, SubForm,
+    SubParamOverride, WhereClause,
 };
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
@@ -163,22 +164,43 @@ impl Walk {
     /// placement and index domain. Its braces' other members are judged
     /// where they are lowered.
     fn sub(&mut self, sub: &SubDecl) {
-        for (_, value) in &sub.args {
-            self.expression(value, None);
-        }
-        let assignments = sub.guarded_spec_param_overrides().chain(
-            sub.keyed_members
-                .iter()
-                .flat_map(|entry| entry.guarded_param_overrides()),
-        );
-        for (_, value, guard) in assignments {
-            self.expression(value, None);
-            self.guard(guard, None);
+        let mut index_domain = None;
+        match &sub.form {
+            SubForm::Instantiation { args, index, .. } => {
+                for (_, value) in args {
+                    self.expression(value, None);
+                }
+                index_domain = index.as_ref().map(|index| &index.domain);
+            }
+            SubForm::Colon {
+                body: Some(ColonBody::Members { overrides, .. }),
+                ..
+            } => self.assignments(overrides),
+            SubForm::Colon {
+                body: Some(ColonBody::Keyed(entries)),
+                ..
+            } => {
+                for entry in entries {
+                    self.assignments(&entry.param_overrides);
+                }
+            }
+            // A derived sub is refused whole (`derived_sub_refusals`).
+            SubForm::Collection { .. }
+            | SubForm::Colon { body: None, .. }
+            | SubForm::Derived(_) => {}
         }
         self.guard(sub.where_clause.as_ref(), None);
         self.expressions(sub.pose_expr.as_ref(), None);
-        self.expressions(sub.index_domain.as_ref(), None);
+        self.expressions(index_domain, None);
         self.expressions(&sub.relate_relations, None);
+    }
+
+    /// Each braces assignment's value, then its guard.
+    fn assignments(&mut self, overrides: &[SubParamOverride]) {
+        for assignment in overrides {
+            self.expression(&assignment.value, None);
+            self.guard(assignment.guard.as_ref(), None);
+        }
     }
 
     /// A function's parameters' defaults and its body, each evaluated once
