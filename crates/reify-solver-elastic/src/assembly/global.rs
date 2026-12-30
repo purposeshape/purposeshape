@@ -3002,6 +3002,35 @@ mod tests {
         assert_eq!(calls, 1, "poll must not be called after it breaks");
     }
 
+    /// A poll whose break type is uninhabited leaves `Continue` as the only
+    /// possible result, so it destructures without an `else`.
+    #[test]
+    fn a_poll_that_cannot_break_makes_the_result_irrefutable() {
+        let (n_nodes, k_es, conns) = build_shared_dof_box_3x3x3(&dimensionless_steel_like());
+        let elements = elements_of(&conns, &k_es);
+
+        let ControlFlow::Continue(k) =
+            assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
+
+        assert_csr_bitwise_eq(
+            &k,
+            &encounter_order_reference(n_nodes, &elements),
+            "never_cancel vs encounter-order reference",
+        );
+    }
+
+    #[test]
+    fn a_breaking_polls_value_is_returned() {
+        let (n_nodes, k_es, conns) = build_shared_dof_box_3x3x3(&dimensionless_steel_like());
+        let elements = elements_of(&conns, &k_es);
+
+        let result = assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut || {
+            ControlFlow::Break("stop")
+        });
+
+        assert_eq!(result.break_value(), Some("stop"));
+    }
+
     /// A spawned thread's panic stops new chunks on every thread and reaches
     /// the caller with its original payload. Only the spawned thread panics,
     /// so the payload can come from nowhere else. Its channel sender lives in
