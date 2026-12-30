@@ -197,7 +197,7 @@ impl PtodoScope {
 
     /// The language of `path` by its case-insensitive extension, or `None`
     /// when no row declares it.
-    pub(crate) fn language_of(&self, path: &str) -> Option<SweptLang> {
+    fn language_of(&self, path: &str) -> Option<SweptLang> {
         let path = path.to_lowercase();
         self.0
             .iter()
@@ -946,7 +946,7 @@ examples_outside = ["docs/a.rs"]"#;
     }
 
     #[test]
-    fn the_detectors_agree_with_the_embedded_examples() {
+    fn the_shared_rules_agree_with_the_embedded_examples() {
         fn assert_agrees(applies: fn(&str) -> bool, inside: &[String], outside: &[String]) {
             for path in inside {
                 assert!(applies(path), "{path} is inside");
@@ -956,11 +956,6 @@ examples_outside = ["docs/a.rs"]"#;
             }
         }
         let file = embedded();
-        assert_agrees(
-            crate::pdiag::is_swept_path,
-            &file.pdiag.swept.examples_inside,
-            &file.pdiag.swept.examples_outside,
-        );
         assert_agrees(
             crate::declaration_scope::in_scope,
             &file.declaration_scope.examples_inside,

@@ -2,12 +2,13 @@
 //! production Rust a declaration detector reads, and their contents.
 //!
 //! A file is in scope when it is a tracked `crates/<crate>/src/**/*.rs`
-//! outside [`SELF_CRATE`] (the detectors' own fixtures are not declarations)
-//! and outside the test paths `source_shape::is_test_path` names, the crate's
-//! one production/test line, so a god-file test eviction (`foo/tests.rs`,
-//! whose `#[cfg(test)]` sits on the parent's `mod` line) is not read as
-//! production. A scoped file that cannot be read is yielded as unreadable,
-//! never skipped, since it may hide a declaration.
+//! outside this crate (the detectors' own fixtures are not declarations) and
+//! outside the test paths `source_shape::is_test_path` names, the crate's one
+//! production/test line, so a god-file test eviction (`foo/tests.rs`, whose
+//! `#[cfg(test)]` sits on the parent's `mod` line) is not read as production:
+//! `[declaration_scope]` in `scope-predicates.toml`. A scoped file that cannot
+//! be read is yielded as unreadable, never skipped, since it may hide a
+//! declaration.
 //!
 //! Known limit: a test-only file reached through a parent's
 //! `#[cfg(test)] mod x;` is out of scope only when its path is a test path
@@ -15,10 +16,8 @@
 //! otherwise, say `fixtures.rs`, is read as production unless its own items
 //! carry `#[cfg(test)]`.
 
+use crate::scope_predicates::predicates;
 use crate::{AuditContext, TrackedFiles};
-
-/// This crate's own sources, which the scope excludes.
-const SELF_CRATE: &str = "reify-audit";
 
 /// One tracked file in the declaration scope: its path, and its content, or
 /// `None` when it cannot be read as UTF-8 (or is tracked but missing).
@@ -29,17 +28,9 @@ pub(crate) struct ScopedFile<'t> {
 }
 
 /// Whether `path` is in the declaration scope: a production Rust file under
-/// a crate's `src/`, outside [`SELF_CRATE`] and outside the test paths.
+/// a crate's `src/`, outside this crate and outside the test paths.
 pub(crate) fn in_scope(path: &str) -> bool {
-    let mut parts = path.split('/');
-    let (Some("crates"), Some(krate), Some("src")) = (parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    krate != SELF_CRATE
-        && parts.next().is_some()
-        && path.ends_with(".rs")
-        && !crate::source_shape::is_test_path(path)
+    predicates().declaration_scope.contains(path)
 }
 
 /// Every tracked file in the declaration scope, in tracked order, each read

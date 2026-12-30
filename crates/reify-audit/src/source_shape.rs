@@ -15,14 +15,16 @@
 //! shapes count as test-only, is a policy const each detector names; every
 //! other rule is shared.
 //!
-//! Its production code imports only the leaf module `comment_lex`, so every
-//! detector can import it without forming a module cycle; its tests also read
-//! the leaf `scan_util::allow_marker_body` for the divergence pin.
+//! Its production code imports only the leaf modules `comment_lex` and
+//! `scope_predicates`, so every detector can import it without forming a
+//! module cycle; its tests also read the leaf `scan_util::allow_marker_body`
+//! for the divergence pin.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::comment_lex::{BlockDepth, lex_line, literal_len};
+use crate::scope_predicates::predicates;
 
 /// What a line's leading `cfg` attribute says about the test build.
 ///
@@ -898,25 +900,9 @@ fn is_ident_start(c: char) -> bool {
 /// A caller living only in a test file never counts as production use (P1's
 /// caller lookup, P5, PDEAD, PUNTESTED), a stub marker in one is test
 /// scaffolding (P2), it holds no old-core work (POLDCORE), and PDIAG never
-/// sweeps one. The rule is the union of two older ones, each disjunct kept
-/// literally:
-/// - a `tests/` prefix or `/tests/` segment, a `_test.rs` suffix, a
-///   `__tests__/` directory, or a JS/TS `.test.` / `.spec.` infix;
-/// - a `.rs` file stem `tests` or ending `_tests`: the god-file test
-///   evictions (`engine_build/tests.rs`, `check_fails_tests.rs`), whose
-///   `#[cfg(test)]` sits on the `mod` declaration in the PARENT file, so
-///   nothing inside the file itself marks it as test code.
+/// sweeps one. The rule itself is `[test_path]` in `scope-predicates.toml`.
 pub fn is_test_path(path: &str) -> bool {
-    let file = path.rsplit('/').next().unwrap_or(path);
-    let stem = file.strip_suffix(".rs").unwrap_or(file);
-    path.starts_with("tests/")
-        || path.contains("/tests/")
-        || path.ends_with("_test.rs")
-        || path.contains("__tests__/")
-        || path.contains(".test.")
-        || path.contains(".spec.")
-        || stem == "tests"
-        || stem.ends_with("_tests")
+    predicates().test_path.holds(path)
 }
 
 #[cfg(test)]

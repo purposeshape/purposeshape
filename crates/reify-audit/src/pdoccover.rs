@@ -173,6 +173,7 @@ use registry::{
     ALLOW_TOKEN, Registry, allow_marker_present, allow_marker_reason, extract_registries,
 };
 use crate::kind::{Kind, PdocCoverKind};
+use crate::scope_predicates::predicates;
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -183,10 +184,6 @@ use std::fmt;
 
 /// The omission-census registry source (PRD-pinned): the compiler's builtin
 /// catalogue.
-///
-/// `pub` with its literal on one line because the verify pipeline's
-/// PDOCCOVER-DRIFT probes (`tests/infra/test_verify_scope_branch.sh`,
-/// `tests/infra/reify_audit_inputs.py`) scrape `pub const` from this source.
 pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_families.rs";
 
 /// The omission census's second registry source: the geometry builtins' names,
@@ -197,13 +194,13 @@ pub const GEOMETRY_NAMES_CENSUS_PATH: &str = "crates/reify-builtins/src/geometry
 /// Every omission-census registry source, [`REGISTRY_CENSUS_PATH`] first.
 pub const REGISTRY_CENSUS_PATHS: [&str; 2] = [REGISTRY_CENSUS_PATH, GEOMETRY_NAMES_CENSUS_PATH];
 
-/// The documentation chunk corpus directory prefix. `pub` for the same
-/// PDOCCOVER-DRIFT scrape as [`REGISTRY_CENSUS_PATH`].
-pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
+/// The documentation chunk corpus directory prefix.
+pub(crate) const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 
 /// `true` when `path` may carry evidence that a builtin name exists.
 ///
-/// Four roots, and the exclusions matter as much as the inclusions:
+/// The roots are the `[[pdoccover.oracle]]` scopes in `scope-predicates.toml`,
+/// and the exclusions matter as much as the inclusions:
 /// - the chunks themselves are excluded, or every fabrication would vouch for
 ///   itself and the lane would report clean by construction;
 /// - `tests/` and fixtures are excluded because they routinely name things
@@ -211,10 +208,10 @@ pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 ///   exists to catch;
 /// - docs are excluded for the same reason as chunks.
 fn in_oracle_scope(path: &str) -> bool {
-    (path.starts_with("crates/reify-compiler/src/") && path.ends_with(".rs"))
-        || (path.starts_with("crates/reify-compiler/stdlib/") && path.ends_with(".ri"))
-        || (path.starts_with("crates/reify-stdlib/src/") && path.ends_with(".rs"))
-        || (path.starts_with("crates/reify-builtins/src/") && path.ends_with(".rs"))
+    predicates()
+        .pdoccover_oracle
+        .iter()
+        .any(|scope| scope.contains(path))
 }
 
 // -----------------------------------------------------------------------
@@ -323,7 +320,7 @@ struct Inputs {
 
 /// `true` when `path` is a documentation chunk in the MCP corpus.
 fn is_chunk_path(path: &str) -> bool {
-    path.starts_with(CHUNKS_PREFIX) && path.ends_with(".md")
+    predicates().pdoccover_chunks.contains(path)
 }
 
 /// Gather the inputs BOTH lanes need — deliberately not the oracle sources.

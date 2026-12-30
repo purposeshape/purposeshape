@@ -30,8 +30,8 @@ use reify_audit::{EvidenceRef, Finding, Pattern, Severity};
 /// The one fixed swept path every test in this file shares. `crates/<name>/src/`
 /// is required by PDIAG's sweep scope; `reify-compiler` is an arbitrary
 /// swept crate distinct from the detector's own — `crates/reify-audit/` is
-/// scope-excluded (the detector cannot sweep itself; see `pdiag.rs`'s
-/// `SCOPE_EXCLUDE_PREFIXES`).
+/// scope-excluded (the detector cannot sweep itself; see `[pdiag.swept]`
+/// `exclude_prefixes` in `scope-predicates.toml`).
 const WAVE_SECTION: &str = "crates/reify-compiler/src/wave_section.rs";
 
 /// Shared builder behind [`wave_tree`] and the raw-baseline escape a

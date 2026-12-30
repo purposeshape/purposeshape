@@ -36,6 +36,7 @@ use reify_core::ModulePath;
 use reify_syntax::{LexicalContext, lexical_context_at};
 use std::collections::BTreeSet;
 
+use crate::scope_predicates::predicates;
 use crate::{AuditContext, TrackedFiles};
 
 /// The directory whose tracked `.ri` files are the stdlib census.
@@ -132,7 +133,7 @@ pub(crate) fn read_census(
     for path in tracked
         .paths()
         .iter()
-        .filter(|path| path.starts_with(STDLIB_PREFIX) && path.ends_with(".ri"))
+        .filter(|path| predicates().stdlib_census.contains(path))
     {
         let read = ctx
             .read_relative(path)
