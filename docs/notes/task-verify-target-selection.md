@@ -28,7 +28,7 @@ usual case on verify-trial (21 of 24 small task verifies).
 - **Counting.** sccache was emptied before each build. Units are cargo units
   whose fingerprint the build touched. Disk is the growth of `target/debug`.
   "Contended" is the share of the build during which a production verify also
-  ran.
+  ran. "Load at start" is the host's 1-minute load average as the build began.
 - **Debug pass only.** It is a task verify's default profile
   (`policy.ROLE_TABLE`). The gui pass and the mesh-worker prebuild are the same
   command in both arms.
@@ -49,22 +49,22 @@ usual case on verify-trial (21 of 24 small task verifies).
 "Crates changed" is `affected_crates` (`scripts/affected-crates-lib.sh`) from
 the previous step's head to this one.
 
-| Step | Head | Crates selected | Crates changed | Programs covered | Arm | Wall s | CPU s | Units | Test programs built | Of them library | Disk MB | Contended |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | c63423797fe | 3 | all | 24 | A | 25.6 | 143 | 36 | 24 | 3 | 2534 | 1.00 |
-| 1 | c63423797fe | 3 | all | 24 | B | 57.0 | 641 | 87 | 58 | 37 | 39 | 1.00 |
-| 2 | 78c3fed5c0e | 2 | 2 | 8 | A | 14.6 | 58 | 10 | 8 | 2 | 0 | 1.00 |
-| 2 | 78c3fed5c0e | 2 | 2 | 8 | B | 24.9 | 86 | 10 | 8 | 2 | 0 | 1.00 |
-| 3 | 980c258a7a4 | 3 | 3 | 24 | A | 29.0 | 138 | 27 | 24 | 3 | 10 | 1.00 |
-| 3 | 980c258a7a4 | 3 | 3 | 24 | B | 34.3 | 162 | 27 | 24 | 3 | 11 | 1.00 |
-| 4 | 0fd5576bbb8 | 35 | all (jump) | 747 | A | 176.1 | 2406 | 791 | 747 | 33 | 5531 | 1.00 |
-| 4 | 0fd5576bbb8 | 35 | all (jump) | 747 | B | 212.7 | 2589 | 804 | 760 | 39 | -161 | 1.00 |
-| 5 | 329468e4c7f | 3 | 35 | 24 | A | 44.5 | 231 | 32 | 24 | 3 | -25 | 1.00 |
-| 5 | 329468e4c7f | 3 | 35 | 24 | B | 74.4 | 694 | 77 | 54 | 33 | 33 | 1.00 |
-| 6 | 896e63cb974 | 28 | all | 708 | A | 109.2 | 2416 | 732 | 708 | 27 | 8 | 0.06 |
-| 6 | 896e63cb974 | 28 | all | 708 | B | 106.3 | 2391 | 726 | 711 | 29 | -23 | 0.00 |
-| 7 | a37ea61f10c | 5 | 28 | 36 | A | 27.8 | 219 | 52 | 36 | 4 | 3596 | 0.00 |
-| 7 | a37ea61f10c | 5 | 28 | 36 | B | 40.1 | 480 | 72 | 60 | 27 | -11 | 0.00 |
+| Step | Head | Crates selected | Crates changed | Programs covered | Arm | Wall s | CPU s | Units | Test programs built | Of them library | Disk MB | Contended | Load at start |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | c63423797fe | 3 | all | 24 | A | 25.6 | 143 | 36 | 24 | 3 | 2534 | 1.00 | 16 |
+| 1 | c63423797fe | 3 | all | 24 | B | 57.0 | 641 | 87 | 58 | 37 | 39 | 1.00 | 19 |
+| 2 | 78c3fed5c0e | 2 | 2 | 8 | A | 14.6 | 58 | 10 | 8 | 2 | 0 | 1.00 | 24 |
+| 2 | 78c3fed5c0e | 2 | 2 | 8 | B | 24.9 | 86 | 10 | 8 | 2 | 0 | 1.00 | 30 |
+| 3 | 980c258a7a4 | 3 | 3 | 24 | A | 29.0 | 138 | 27 | 24 | 3 | 10 | 1.00 | 50 |
+| 3 | 980c258a7a4 | 3 | 3 | 24 | B | 34.3 | 162 | 27 | 24 | 3 | 11 | 1.00 | 74 |
+| 4 | 0fd5576bbb8 | 35 | all (jump) | 747 | A | 176.1 | 2406 | 791 | 747 | 33 | 5531 | 1.00 | 101 |
+| 4 | 0fd5576bbb8 | 35 | all (jump) | 747 | B | 212.7 | 2589 | 804 | 760 | 39 | -161 | 1.00 | 88 |
+| 5 | 329468e4c7f | 3 | 35 | 24 | A | 44.5 | 231 | 32 | 24 | 3 | -25 | 1.00 | 55 |
+| 5 | 329468e4c7f | 3 | 35 | 24 | B | 74.4 | 694 | 77 | 54 | 33 | 33 | 1.00 | 159 |
+| 6 | 896e63cb974 | 28 | all | 708 | A | 109.2 | 2416 | 732 | 708 | 27 | 8 | 0.06 | 14 |
+| 6 | 896e63cb974 | 28 | all | 708 | B | 106.3 | 2391 | 726 | 711 | 29 | -23 | 0.00 | 27 |
+| 7 | a37ea61f10c | 5 | 28 | 36 | A | 27.8 | 219 | 52 | 36 | 4 | 3596 | 0.00 | 13 |
+| 7 | a37ea61f10c | 5 | 28 | 36 | B | 40.1 | 480 | 72 | 60 | 27 | -11 | 0.00 | 27 |
 
 | Step | Crates selected | Crates changed | Wall B/A | CPU B/A | Units B/A | Wall B − A s | CPU B − A s |
 |---|---|---|---|---|---|---|---|
@@ -159,9 +159,12 @@ From the `base` state, B against A:
   to 5.8 times in CPU, and also in the `after` states (wall 2.0 to 3.9 times,
   CPU 4.7 to 6.9 times). It built all 48 library test programs against A's 1 to
   3.
-- **Large selections** (13162, 8849, 8981: 28 to 35 crates): B used 1.01 to
-  1.05 times A's CPU. The wall times of 13162 and 8981 differ in contention
-  (one arm near 0, the other 1.00), so they are no finding; 8849's are level.
+- **Large selections** (13162, 8849, 8981: 28 to 35 crates): from the base, B
+  used 1.01 to 1.05 times A's CPU. The wall times of 13162 and 8981 differ in
+  contention (one arm near 0, the other 1.00), so they are no finding; 8849's
+  are level. In the `after` states, where each arm built on the other's target,
+  B used more on all three: 1.1 to 1.5 times A's CPU (from 256 against 230 CPU
+  s to 290 against 197).
 - **Disk.** From the base, A added 1.5 to 2.5 GB on the small selections and
   5.0 to 5.5 GB on the large ones. B added next to nothing, because its
   programs replace the base's at the same paths.
@@ -180,8 +183,9 @@ should expect it.
   per cell, at load averages up to 159. CPU and units are firmer than wall
   time, but CPU time itself rises with load. In every small step of experiment
   2, B's build started under more load than A's, so those ratios may overstate
-  the gap. In steps 1, 5 and 7 the unit counts (72 to 87 against 32 to 52) show
-  that B did more work whatever the load.
+  the gap, most of all at step 5, whose 3.01 CPU ratio is from builds started
+  at loads of 159 (B) and 55 (A). In steps 1, 5 and 7 the unit counts (72 to 87
+  against 32 to 52) show that B did more work whatever the load.
 - **How stale a real lane is.** verify-trial's ledger has 120 task verifies
   whose debug build ran as its own step, from 2026-12-25T09:25Z to
   12-30T02:11Z, all in one lane: 57 workspace, 39 of 27 to 39 crates, 24 of 2
@@ -199,10 +203,12 @@ should expect it.
 ## An option for Leo, not built
 
 Switch only large selections. CPU was 0.99 to 1.08 times on the large steps of
-experiment 2 and 1.01 to 1.05 on the large branches of experiment 1, the lane
-would not grow by the 5.0 to 5.5 GB that a large `-p` selection's variants
-take, and the test programs that now differ from the merge verify's would be
-shared. Alternating small `-p` verifies with large `--workspace` ones in one
-lane was not measured.
+experiment 2 and 1.01 to 1.05 from the base on the large branches of experiment
+1, the lane would not grow by the 5.0 to 5.5 GB that a large `-p` selection's
+variants take, and the test programs that now differ from the merge verify's
+would be shared. Alternating small `-p` verifies with large `--workspace` ones
+in one lane was not measured. The nearest rows are experiment 1's `after`
+states, both builds at one head, and there a large `--workspace` build cost 1.1
+to 1.5 times the CPU of a large `-p` one ("Large selections" above).
 
 The rows and the driver are not in the repository; these tables are the record.
