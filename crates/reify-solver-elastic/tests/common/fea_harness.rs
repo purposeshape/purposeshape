@@ -2,8 +2,9 @@
 //! structured brick grid and its Kuhn hex-to-tet split, Dirichlet-BC
 //! and point-load builders, the element-agnostic retaining eliminate → CG tail
 //! and its displacement-only projection, P1 stiffness assembly and the two P1
-//! compositions built from them, and the element-level post-processing
-//! (`gather_u_p1`, `von_mises_of_tensor`) that consumes a solve's output.
+//! compositions built from them, the bitwise view of a solve (`bits`), and the
+//! element-level post-processing (`gather_u_p1`, `von_mises_of_tensor`) that
+//! consumes a solve's output.
 //!
 //! Not a test binary. A consumer includes it with
 //! `#[path = "common/fea_harness.rs"] mod fea_harness;` rather than through
@@ -395,6 +396,11 @@ pub fn solve_p1_pipeline(
         bcs,
         CgSolverOptions::default(),
     )
+}
+
+/// The bit patterns of `values`, for an exact comparison of two solves.
+pub fn bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|v| v.to_bits()).collect()
 }
 
 /// Gather the 12 element DOFs (`[u_x,u_y,u_z]` per corner) for a P1 tet from the

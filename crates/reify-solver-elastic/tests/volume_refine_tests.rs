@@ -8,8 +8,8 @@
 use reify_kernel_gmsh::MeshingOptions;
 use reify_solver_elastic::{refine_marked_elements, tet_mean_edge_lengths};
 use reify_solver_elastic::volume_refine::{RefineError, refine_with_size_field};
-use reify_ir::{ElementOrderTag, Mesh, VolumeConnectivity, VolumeMesh};
-use reify_test_support::mesh_fixtures::{prismatic_box_mesh, unit_cube_mesh};
+use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
+use reify_test_support::mesh_fixtures::{open_triangle_mesh, prismatic_box_mesh, unit_cube_mesh};
 
 // ---------------------------------------------------------------------------
 // Test fixture helpers
@@ -17,6 +17,9 @@ use reify_test_support::mesh_fixtures::{prismatic_box_mesh, unit_cube_mesh};
 
 // ---------------------------------------------------------------------------
 // step-3: refine_with_size_field validation tests
+//
+// The `open_triangle_mesh` surface these tests pass is never read: the guard
+// under test returns first.
 // ---------------------------------------------------------------------------
 
 fn five_tet_p1_vm() -> VolumeMesh {
@@ -169,14 +172,6 @@ fn kuhn_lattice_unit_cube_vm(n: usize) -> VolumeMesh {
     }
 }
 
-fn dummy_surface() -> Mesh {
-    Mesh {
-        vertices: vec![0.0_f32; 9],
-        indices: vec![0, 1, 2],
-        normals: None,
-    }
-}
-
 /// Hex8 `VolumeMesh` (8 vertices, P1-only) — non-tetrahedral connectivity
 /// used to exercise the tet-only connectivity guard (task 4996).
 fn hex_vm() -> VolumeMesh {
@@ -222,7 +217,7 @@ fn wedge_vm() -> VolumeMesh {
 /// `size_hints` with wrong length must return `SizeHintsLengthMismatch`.
 #[test]
 fn size_hints_length_mismatch_errors() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = five_tet_p1_vm(); // 5 elements
     let size_hints = vec![1.0_f64; 4]; // 4 hints → mismatch
     let opts = MeshingOptions::default();
@@ -240,7 +235,7 @@ fn size_hints_length_mismatch_errors() {
 /// Non-positive size hint must return `NonPositiveSize`.
 #[test]
 fn non_positive_size_errors() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = three_tet_p1_vm(); // 3 elements
     let size_hints = vec![1.0_f64, 0.0_f64, 0.5_f64];
     let opts = MeshingOptions::default();
@@ -258,7 +253,7 @@ fn non_positive_size_errors() {
 /// Non-finite (NaN) size hint must return `NonFiniteSize`.
 #[test]
 fn non_finite_size_errors() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = three_tet_p1_vm(); // 3 elements
     let size_hints = vec![1.0_f64, f64::NAN, 0.5_f64];
     let opts = MeshingOptions::default();
@@ -276,7 +271,7 @@ fn non_finite_size_errors() {
 /// (task 4996).
 #[test]
 fn refine_with_size_field_errors_on_hex_connectivity() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = hex_vm();
     let opts = MeshingOptions::default();
 
@@ -295,7 +290,7 @@ fn refine_with_size_field_errors_on_hex_connectivity() {
 /// or gmsh call (task 4996).
 #[test]
 fn refine_marked_elements_errors_on_wedge_connectivity() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = wedge_vm();
     let opts = MeshingOptions::default();
 
@@ -350,7 +345,7 @@ fn one_p2_tet_vm() -> VolumeMesh {
 /// length-mismatch report pins the divisor: 10 indices / 10 nodes = 1 element.
 #[test]
 fn tet_shape_divides_p2_tet_indices_by_ten() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = one_p2_tet_vm(); // 10 indices, P2 → exactly 1 element
     let size_hints = vec![1.0_f64; 3]; // deliberately wrong length
     let opts = MeshingOptions::default();
@@ -378,7 +373,7 @@ fn tet_shape_divides_p2_tet_indices_by_ten() {
 /// `chunks(4)`. This pins the structured error in place of that panic.
 #[test]
 fn refine_with_size_field_errors_on_non_multiple_tet_indices() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = VolumeMesh {
         vertices: vec![0.0_f32; 15], // 5 vertices × 3 coords
         connectivity: VolumeConnectivity::Tet {
@@ -406,7 +401,7 @@ fn refine_with_size_field_errors_on_non_multiple_tet_indices() {
 /// point too — both public entry points share the `tet_shape` chokepoint.
 #[test]
 fn refine_marked_elements_errors_on_non_multiple_tet_indices() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = VolumeMesh {
         vertices: vec![0.0_f32; 15],
         connectivity: VolumeConnectivity::Tet {
@@ -439,7 +434,7 @@ fn refine_marked_elements_errors_on_non_multiple_tet_indices() {
 /// that panic (mirrors `reify-mesh-morph`'s `InvalidTetIndex`).
 #[test]
 fn refine_with_size_field_errors_on_out_of_range_tet_index() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = VolumeMesh {
         vertices: vec![0.0_f32; 12], // 4 vertices × 3 coords ⇒ valid ids are 0..=3
         connectivity: VolumeConnectivity::Tet {
@@ -472,7 +467,7 @@ fn refine_with_size_field_errors_on_out_of_range_tet_index() {
 /// out-of-range.
 #[test]
 fn refine_marked_elements_errors_on_out_of_range_tet_index() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = VolumeMesh {
         vertices: vec![0.0_f32; 12], // 4 vertices
         connectivity: VolumeConnectivity::Tet {

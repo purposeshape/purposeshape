@@ -11,6 +11,11 @@
 //!
 //! See PRD `docs/prds/v0_5/anisotropic-heterogeneous-elastostatics.md` §C1/C2.
 
+#[path = "common/material_fixtures.rs"]
+mod material_fixtures;
+
+use material_fixtures::cfrp_orthotropic;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Local test helpers (mirror of constitutive.rs::tests::assert_symmetric_finite)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -82,21 +87,6 @@ fn isotropic_elastic_implements_constitutive_law() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 use reify_solver_elastic::OrthotropicMaterial;
-
-/// CFRP-like constants used across several orthotropic tests.
-fn cfrp_orthotropic() -> OrthotropicMaterial {
-    OrthotropicMaterial {
-        e1: 140e9,
-        e2: 10e9,
-        e3: 10e9,
-        g12: 5e9,
-        g13: 5e9,
-        g23: 3.5e9,
-        nu12: 0.3,
-        nu13: 0.3,
-        nu23: 0.5,
-    }
-}
 
 /// Compute the closed-form orthotropic D given the 9 constants.
 /// Voigt order: [εxx, εyy, εzz, γxy, γyz, γxz]

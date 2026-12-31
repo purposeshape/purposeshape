@@ -24,7 +24,7 @@ use reify_solver_elastic::{
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
 use fea_harness::{
-    assemble_p1_stiffness_on_threads, box_p1_mesh, dirichlet_fix_face, distributed_tip_load,
+    assemble_p1_stiffness_on_threads, bits, box_p1_mesh, dirichlet_fix_face, distributed_tip_load,
     end_face_nodes, gather_u_p1, rhs_from_point_loads,
 };
 
@@ -162,10 +162,6 @@ impl Run {
             "{label}: iterations differ",
         );
     }
-}
-
-fn bits(values: &[f64]) -> Vec<u64> {
-    values.iter().map(|v| v.to_bits()).collect()
 }
 
 /// `assert_eq!` on slices too long to print: the failure names the first

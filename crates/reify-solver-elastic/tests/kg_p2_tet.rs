@@ -45,10 +45,6 @@ fn unit_p2_phys() -> [[f64; 3]; 10] {
     scaled_p2_phys_nodes(1.0)
 }
 
-fn read(k: &ElementStiffness, i: usize, j: usize) -> f64 {
-    k.data[i * k.n_dofs + j]
-}
-
 // ---------------------------------------------------------------------------
 // step-1: Per-element K_g unit signals (RED → GREEN in step-2)
 // ---------------------------------------------------------------------------
@@ -76,8 +72,8 @@ fn kg_p2_is_symmetric_under_uniaxial_stress() {
     let k_g = geometric_element_stiffness_tet_p2(&phys, &InitialStress3::uniaxial_z(-2.5));
     for i in 0..30 {
         for j in 0..30 {
-            let lhs = read(&k_g, i, j);
-            let rhs = read(&k_g, j, i);
+            let lhs = k_g.get(i, j);
+            let rhs = k_g.get(j, i);
             let scale = lhs.abs().max(rhs.abs()).max(1.0);
             assert!(
                 (lhs - rhs).abs() < 1e-12 * scale,
@@ -117,7 +113,7 @@ fn kg_p2_translation_is_in_kernel() {
         let mut ku = [0.0_f64; 30];
         for (i, ku_i) in ku.iter_mut().enumerate() {
             for (j, &u_j) in u.iter().enumerate() {
-                *ku_i += read(&k_g, i, j) * u_j;
+                *ku_i += k_g.get(i, j) * u_j;
             }
         }
         let linf = ku.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));

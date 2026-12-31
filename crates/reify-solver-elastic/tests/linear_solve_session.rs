@@ -44,7 +44,7 @@ use reify_solver_elastic::{
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
-use fea_harness::{box_p1_mesh, dirichlet_fix_face, end_face_nodes};
+use fea_harness::{bits, box_p1_mesh, dirichlet_fix_face, end_face_nodes};
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
 use spd_fixtures::{
@@ -345,10 +345,6 @@ fn unit_pair(n: usize, a: usize, b: usize, sign_b: f64) -> Vec<f64> {
     rhs[a] = 1.0;
     rhs[b] = sign_b;
     rhs
-}
-
-fn bits(u: &[f64]) -> Vec<u64> {
-    u.iter().map(|x| x.to_bits()).collect()
 }
 
 /// Runs `body` under a control that records every event and returns
