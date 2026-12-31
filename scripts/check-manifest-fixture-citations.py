@@ -46,6 +46,16 @@ MANIFEST = re.compile(r"docs/prds/(?:.+/)?[^/]+\.capability-manifest\.(?:md|yaml
 # under every fixtures directory.
 STEM_CITED_DIR = "tests/prd-gate/fixtures/"
 
+# The delivered_check values a machine reads literally: a grep needle, and
+# the files a delivered capability will leave behind.
+MACHINE_INPUT_KEYS = ("pattern", "paths")
+MACHINE_INPUT = re.compile(
+    rf"\s*(?:-\s+)?(?P<key>{'|'.join(MACHINE_INPUT_KEYS)}):(?:\s+(?P<value>\S)|\s*$)"
+)
+SEQUENCE_ITEM = re.compile(r"\s*(?=-\s)")
+BLANK_OR_COMMENT = re.compile(r"\s*(?:#|$)")
+GREP_NEEDLE = re.compile(r"grep\s+`[^`]*`")
+
 FULL_PATH = "full-path"
 PINNED = "pinned"
 BARE_FIXTURES_DIR = "bare-fixtures-dir"
@@ -285,8 +295,27 @@ def scan_line(path, number, text, index):
             yield Citation(path, number, match.start() + 1, match.group(), BARE_STEM)
 
 
-def scan_manifest(path, text, index):
+def prose_lines(path, text):
+    """The (number, line) pairs of a manifest that may hold citations: YAML
+    machine inputs are left out, and grep needles are blanked."""
+    is_yaml = path.endswith(".yaml")
+    list_indent = None  # least column of an item of the `paths:` list we are in
     for number, line in enumerate(text.split("\n"), start=1):
+        if is_yaml:
+            item = SEQUENCE_ITEM.match(line)
+            if list_indent is not None and item and item.end() >= list_indent:
+                continue
+            key = MACHINE_INPUT.match(line)
+            if key:
+                list_indent = None if key["value"] else key.start("key")
+                continue
+            if not BLANK_OR_COMMENT.match(line):
+                list_indent = None
+        yield number, blank(GREP_NEEDLE.finditer(line), line)
+
+
+def scan_manifest(path, text, index):
+    for number, line in prose_lines(path, text):
         yield from sorted(scan_line(path, number, line, index), key=lambda found: found.col)
 
 
