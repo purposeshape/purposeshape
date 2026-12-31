@@ -59,7 +59,51 @@ pub struct AssemblyElement<'a> {
     pub k_e: &'a ElementStiffness,
 }
 
-impl AssemblyElement<'_> {
+impl<'a> AssemblyElement<'a> {
+    /// Pair element `id`'s global node IDs with its stiffness matrix.
+    ///
+    /// # Panics
+    ///
+    /// If `connectivity` is empty, `k_e.n_dofs` is not divisible by
+    /// `connectivity.len()`, or `k_e` has zero DOFs per node. Each message
+    /// names `id`. Checked in every build, per the Task-2544
+    /// contract-explicitness convention.
+    pub fn new(id: usize, connectivity: &'a [usize], k_e: &'a ElementStiffness) -> Self {
+        let n_local = connectivity.len();
+        assert!(
+            n_local > 0,
+            "AssemblyElement {{ id: {} }} has empty connectivity \
+             (k_e.n_dofs = {}); cannot derive dofs_per_node from zero nodes",
+            id,
+            k_e.n_dofs,
+        );
+        let remainder = k_e.n_dofs % n_local;
+        assert!(
+            remainder == 0,
+            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
+             but k_e.n_dofs (= {}) is not divisible by connectivity.len() \
+             (remainder = {}); expected k_e.n_dofs to be a multiple of \
+             connectivity.len() so the per-element dofs_per_node is an integer",
+            id,
+            n_local,
+            k_e.n_dofs,
+            remainder,
+        );
+        let element = Self { id, connectivity, k_e };
+        let dofs_per_node = element.dofs_per_node();
+        assert!(
+            dofs_per_node >= 1,
+            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
+             but k_e.n_dofs = {} ⇒ dofs_per_node = {} < 1; element kernels \
+             must emit at least one DOF per node",
+            id,
+            n_local,
+            k_e.n_dofs,
+            dofs_per_node,
+        );
+        element
+    }
+
     /// `d_e = k_e.n_dofs / connectivity.len()`, the element's DOF stride.
     fn dofs_per_node(&self) -> usize {
         self.k_e.n_dofs / self.connectivity.len()
@@ -279,9 +323,9 @@ pub fn detect_orphan_dofs(
 ///
 /// # Panics
 ///
-/// Before any work, if an element has empty connectivity, a `k_e.n_dofs` not
-/// divisible by `connectivity.len()`, zero DOFs per node, or a node
-/// `>= n_nodes`. Each message names the element id.
+/// Before any work, if an element references a node `>= n_nodes`; the message
+/// names the element id. [`AssemblyElement::new`] checks the conditions that
+/// do not depend on `n_nodes`.
 pub fn assemble_stiffness<B>(
     n_nodes: usize,
     elements: &[AssemblyElement<'_>],
@@ -633,50 +677,14 @@ impl<'s, 'e> NodeOwnedRows<'s, 'e> {
     }
 }
 
-/// Enforce the per-element contract of [`assemble_stiffness`] and return the
-/// global DOFs-per-node `D = max(k_e.n_dofs / connectivity.len())`, or `3`
-/// for an empty slice (the v0.3 tet-only `3N × 3N` shape).
-///
-/// Unconditional `assert!` (not `debug_assert!`) per the project's Task-2544
-/// contract-explicitness convention, mirrored in
-/// `assembly/mod.rs::element_stiffness` and
-/// `elements/mod.rs::ReferenceElement::jacobian`.
+/// Check that every element's nodes are `< n_nodes` and return the global
+/// DOFs-per-node `D = max(k_e.n_dofs / connectivity.len())`, or `3` for an
+/// empty slice (the v0.3 tet-only `3N × 3N` shape).
 fn check_elements_and_derive_dofs_per_node(
     n_nodes: usize,
     elements: &[AssemblyElement<'_>],
 ) -> usize {
     for element in elements {
-        let n_local = element.connectivity.len();
-        assert!(
-            n_local > 0,
-            "AssemblyElement {{ id: {} }} has empty connectivity \
-             (k_e.n_dofs = {}); cannot derive dofs_per_node from zero nodes",
-            element.id,
-            element.k_e.n_dofs,
-        );
-        let remainder = element.k_e.n_dofs % n_local;
-        assert!(
-            remainder == 0,
-            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
-             but k_e.n_dofs (= {}) is not divisible by connectivity.len() \
-             (remainder = {}); expected k_e.n_dofs to be a multiple of \
-             connectivity.len() so the per-element dofs_per_node is an integer",
-            element.id,
-            n_local,
-            element.k_e.n_dofs,
-            remainder,
-        );
-        let dofs_per_node = element.dofs_per_node();
-        assert!(
-            dofs_per_node >= 1,
-            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
-             but k_e.n_dofs = {} ⇒ dofs_per_node = {} < 1; element kernels \
-             must emit at least one DOF per node",
-            element.id,
-            n_local,
-            element.k_e.n_dofs,
-            dofs_per_node,
-        );
         for &node in element.connectivity {
             assert!(
                 node < n_nodes,
