@@ -437,7 +437,25 @@ pub fn solve_elastic_static_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    match run_elastic_static(value_inputs, realization_inputs, prior_warm_state) {
+    solve_elastic_static(
+        value_inputs,
+        realization_inputs,
+        prior_warm_state,
+        &SolveEdge::from_dispatch_context(),
+    )
+}
+
+/// [`solve_elastic_static_trampoline`]'s solve, on an `edge` of the caller's
+/// choosing: a load-case sweep passes one that shares its solvers. An adaptive
+/// run's refined meshes are solved on the engine's cancel-only edge instead,
+/// so none of them reaches those solvers.
+pub(super) fn solve_elastic_static(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    prior_warm_state: Option<&OpaqueState>,
+    edge: &SolveEdge<'_>,
+) -> ComputeOutcome {
+    match run_elastic_static(value_inputs, realization_inputs, prior_warm_state, edge) {
         Ok(outcome) => outcome,
         Err(early) => *early,
     }
@@ -1334,10 +1352,10 @@ fn solve_tet_route(
     inputs: &DecodedElasticInputs<'_>,
     provided_mesh: Option<SolverMesh>,
     prior_warm_state: Option<&OpaqueState>,
+    edge: &SolveEdge<'_>,
     mut route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
-    let edge = SolveEdge::from_dispatch_context();
     // The point-support part of the BCs decides the synthetic grid, ONCE: the
     // cap Warning, the point-support validation and the single-shot solve
     // all read this one `route_mesh` (ζ #8252).
@@ -1367,7 +1385,7 @@ fn solve_tet_route(
         grid_override,
         prior_warm_state,
         &bcs,
-        &edge,
+        edge,
         &mut route_diagnostics,
     )?;
     if edge.is_cancelled() {
@@ -1377,7 +1395,7 @@ fn solve_tet_route(
     let grid = seed_grid(&fea);
 
     let (aposteriori, refined_solve) =
-        adaptive_refinement(inputs, &bcs, &fea, &grid, &edge, &mut route_diagnostics)?;
+        adaptive_refinement(inputs, &bcs, &fea, &grid, edge, &mut route_diagnostics)?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
     route_diagnostics.extend(max_iter_not_applicable_warning(
         &inputs.solve,
@@ -1800,12 +1818,13 @@ fn reported_error_indicator(
     }
 }
 
-/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
-/// is the `Err`, the solve's own outcome the `Ok`.
+/// [`solve_elastic_static`]'s phases, in order: an early outcome is the
+/// `Err`, the solve's own outcome the `Ok`.
 fn run_elastic_static(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
     prior_warm_state: Option<&OpaqueState>,
+    edge: &SolveEdge<'_>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
     let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
     let (inputs, provided_mesh, mut route_diagnostics) =
@@ -1833,6 +1852,7 @@ fn run_elastic_static(
         &inputs,
         provided_mesh,
         prior_warm_state,
+        edge,
         route_diagnostics,
         structured_detail,
     )

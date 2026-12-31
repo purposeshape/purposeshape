@@ -42,8 +42,8 @@
 //! # Per-case dispatch
 //!
 //! `load_cases::run_load_cases` sweeps the cases through
-//! `elastic_static::solve_elastic_static_trampoline` and owns the shared
-//! contract: LoadCase extraction and its check against
+//! `elastic_static::solve_elastic_static` and owns the shared contract:
+//! LoadCase extraction and its check against
 //! `MULTI_CASE_LOAD_CASE_HONORED_SET` (every `LoadCase` param is honored
 //! here), error propagation and the
 //! `Value::Map{"cases" -> Value::Map<String, ElasticResult>}` result. On the dims
@@ -56,6 +56,17 @@
 //! `cases` list fails with `SWEEP.empty_cases_message`, which `run_load_cases`
 //! codes `MultiLoadEmptyCases`.
 //!
+//! ## One factor per distinct system
+//!
+//! Each case assembles its own stiffness matrix `K` and solves cold: no warm
+//! state passes between cases. The cases of one call share a `SolverReuse`, so
+//! a case whose `K` and `linear_solver` equal an earlier case's solves on that
+//! case's factor, to the same bits as on its own, and its strategy Info names
+//! the case that built the factor. The scope ends with the call. On the dims
+//! path face supports never change `K`, since any of them clamps the root
+//! face; only a `PointSupport` does. Contract: PRD
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C10.
+//!
 //! # Placement rationale
 //!
 //! See `compute_targets/mod.rs` for why trampolines live in `reify-eval` rather
@@ -65,8 +76,10 @@ use reify_core::Diagnostic;
 use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_ir::{OpaqueState, Value};
 
-use super::elastic_static::solve_elastic_static_trampoline;
+use super::elastic_static::solve_elastic_static;
 use super::load_cases::{LoadCaseSweep, run_load_cases};
+use super::solver_reuse::SolverReuse;
+use super::static_linear_solve::SolveEdge;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 /// INV-PD-1's C1 declaration of what `solver::multi_case` does with each
@@ -94,7 +107,7 @@ const SWEEP: LoadCaseSweep = LoadCaseSweep {
 
 /// Trampoline for `solver::multi_case`.
 ///
-/// Sweeps the runtime `List<LoadCase>` through the `elastic_static` trampoline
+/// Sweeps the runtime `List<LoadCase>` through the `elastic_static` solve
 /// and collects the per-case `Completed.result` into a `Value::Map{"cases"→Map}`
 /// matching the `MultiCaseResult` runtime shape.
 ///
@@ -176,25 +189,24 @@ pub fn solve_multi_case_trampoline(
     };
 
     // ── (2) Sweep the cases (load_cases.rs) ───────────────────────────────────
+    let solvers = SolverReuse::default();
     run_load_cases(
         &SWEEP,
         cases_val,
         Vec::new(),
         cancellation,
-        |_case_name, parts| {
+        |case_name, parts| {
             let effective_options = parts
                 .options_override
                 .unwrap_or_else(|| shared_options.clone());
             let mut inputs = vec![material.clone()];
             inputs.extend_from_slice(geometry_args);
             inputs.extend([parts.loads, parts.supports, effective_options]);
-            // Every case solves cold: no warm state passes between cases.
-            solve_elastic_static_trampoline(
+            solve_elastic_static(
                 &inputs,
                 realization_inputs,
-                &Value::Undef,
                 None,
-                cancellation,
+                &SolveEdge::from_dispatch_context().reusing(&solvers, case_name),
             )
         },
     )
