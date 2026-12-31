@@ -40,7 +40,7 @@ impl Link {
 
 /// A body frame in the moving frame of the body's joint: turned about +y by
 /// `turn` (rad), with its origin at `shift` (m).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Pose {
     turn: f64,
     shift: [f64; 3],
@@ -103,11 +103,17 @@ impl Body {
 
 /// One instant of a motion: a coordinate per body, and a velocity and an
 /// acceleration per degree of freedom of the tree joints.
-#[derive(Debug)]
 struct State<'a> {
     q: &'a [Value],
     qd: &'a [f64],
     qdd: &'a [f64],
+}
+
+impl std::fmt::Display for State<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let q: Vec<String> = self.q.iter().map(Value::to_string).collect();
+        write!(f, "q = {q:?}, q' = {:?}, q'' = {:?}", self.qd, self.qdd)
+    }
 }
 
 /// A revolute joint about +y at `pivot` in the parent frame, with range
@@ -247,6 +253,7 @@ fn snapshot_forces(bodies: &[Body], state: &State) -> Vec<f64> {
 
 /// Assert that both open-chain entry points return `expected` at `state`.
 fn assert_open_chain_forces(bodies: &[Body], state: &State, expected: &[f64]) {
+    let poses: Vec<Pose> = bodies.iter().map(|body| body.pose).collect();
     for (entry, got) in [
         ("trajectory", trajectory_forces(bodies, state)),
         ("snapshot", snapshot_forces(bodies, state)),
@@ -254,20 +261,15 @@ fn assert_open_chain_forces(bodies: &[Body], state: &State, expected: &[f64]) {
         assert_eq!(got.len(), expected.len(), "{entry}: one force per DOF");
         assert!(
             got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 1e-9),
-            "{entry} at {state:?}: expected {expected:?}, got {got:?}"
+            "{entry} at {state}, body poses {poses:?}: expected {expected:?}, got {got:?}"
         );
     }
 }
 
-/// tau = m*L^2*q'' + m*g*L*sin q for a point mass on a massless arm.
-#[test]
-fn pendulum_torque_follows_the_sign_of_the_angle() {
-    let arm = Link {
-        mass: 1.0,
-        com: [0.0, 0.0, -0.1],
-        iyy: 0.0,
-    };
-    let pendulum = [body(arm, &revolute_y([0.0; 3], 3.0), None)];
+/// Assert tau = m*L^2*q'' + m*g*L*sin q for `mass`, a body that puts a 1 kg
+/// point mass at L = 0.1 m on a massless arm.
+fn assert_pendulum_torques(mass: Body) {
+    let pendulum = [mass];
     for (degrees, qdd, tau) in [
         (30.0_f64, 0.0, 0.4905),
         (-30.0, 0.0, -0.4905),
@@ -283,7 +285,36 @@ fn pendulum_torque_follows_the_sign_of_the_angle() {
     }
 }
 
+#[test]
+fn pendulum_torque_follows_the_sign_of_the_angle() {
+    let arm = Link {
+        mass: 1.0,
+        com: [0.0, 0.0, -0.1],
+        iyy: 0.0,
+    };
+    assert_pendulum_torques(body(arm, &revolute_y([0.0; 3], 3.0), None));
+}
+
+/// The arm is the body's `pose` alone: its mass sits at its own origin.
+#[test]
+fn a_pendulum_mass_can_hang_by_its_pose() {
+    let point = Link {
+        mass: 1.0,
+        com: [0.0; 3],
+        iyy: 0.0,
+    };
+    assert_pendulum_torques(Body {
+        pose: Pose {
+            turn: 0.0,
+            shift: [0.0, 0.0, -0.1],
+        },
+        ..body(point, &revolute_y([0.0; 3], 3.0), None)
+    });
+}
+
 /// Two hanging links in series, against the Lagrangian of the double pendulum.
+/// A pose only changes the frame a link is described in, so the posed links owe
+/// the same torques.
 #[test]
 fn double_pendulum_torques_match_the_lagrangian() {
     let upper = Link {
@@ -297,10 +328,23 @@ fn double_pendulum_torques_match_the_lagrangian() {
         iyy: 0.002,
     };
     let l = 0.2; // from the first pivot to the second
-    let bodies = [
+    let plain = [
         body(upper, &revolute_y([0.0; 3], 3.0), None),
         body(lower, &revolute_y([0.0, 0.0, -l], 3.0), Some(0)),
     ];
+    let posed = {
+        let [upper, lower] = plain.clone();
+        [
+            upper.posed(Pose {
+                turn: 0.7,
+                shift: [0.05, 0.0, -0.02],
+            }),
+            lower.posed(Pose {
+                turn: -1.9,
+                shift: [-0.04, 0.0, 0.11],
+            }),
+        ]
+    };
 
     let lagrangian = |[q1, q2]: [f64; 2], [qd1, qd2]: [f64; 2], [qdd1, qdd2]: [f64; 2]| {
         let (m1, m2) = (upper.mass, lower.mass);
@@ -337,7 +381,9 @@ fn double_pendulum_torques_match_the_lagrangian() {
             qd: &qd,
             qdd: &qdd,
         };
-        assert_open_chain_forces(&bodies, &state, &lagrangian(q, qd, qdd));
+        for bodies in [&plain, &posed] {
+            assert_open_chain_forces(bodies, &state, &lagrangian(q, qd, qdd));
+        }
     }
 }
 
@@ -347,7 +393,8 @@ fn double_pendulum_torques_match_the_lagrangian() {
 /// Every tree joint is actuated, so how the torque splits between the joints is
 /// the solver's choice. The work along the loop's own motion is not: constraint
 /// forces do none there, which leaves tau . t = J*q'' + dV/dq, with t the
-/// constant joint-space direction of the motion.
+/// constant joint-space direction of the motion. Posing the tree links changes
+/// neither side.
 #[test]
 fn closed_parallelogram_torques_satisfy_the_power_balance() {
     let (a, d) = (0.2, 0.3);
@@ -362,7 +409,7 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
     let closing = link(0.3, [0.0; 3], 0.005);
 
     let tip = revolute_y([d, 0.0, 0.0], 3.3);
-    let bodies = [
+    let plain = [
         body(crank, &revolute_y([0.0; 3], 3.1), None),
         body(coupler, &revolute_y([0.0, 0.0, -a], 3.2), Some(0)),
         body(coupler_tip, &tip, Some(1)),
@@ -370,6 +417,21 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
         body(rocker_tip, &revolute_y([0.0, 0.0, -a], 3.5), Some(3)),
         body(closing, &tip, Some(4)),
     ];
+    let posed = {
+        let posed = |body: Body, turn, x, z| {
+            let shift = [x, 0.0, z];
+            body.posed(Pose { turn, shift })
+        };
+        let [crank, coupler, coupler_tip, rocker, rocker_tip, closing] = plain.clone();
+        [
+            posed(crank, 0.7, 0.05, -0.02),
+            posed(coupler, -1.9, -0.04, 0.11),
+            posed(coupler_tip, 2.6, 0.03, 0.06),
+            posed(rocker, -0.4, 0.08, -0.07),
+            posed(rocker_tip, 1.3, -0.06, -0.09),
+            closing,
+        ]
+    };
     let along_loop = [1.0, -1.0, 0.0, 1.0, -1.0];
 
     let swinging = [crank, rocker];
@@ -395,16 +457,19 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
                 qd: &along_loop.map(|t| t * qd),
                 qdd: &along_loop.map(|t| t * qdd),
             };
-            let torques = trajectory_forces(&bodies, &state);
-            assert_eq!(torques.len(), along_loop.len(), "one torque per tree joint");
-
-            let got: f64 = torques.iter().zip(along_loop).map(|(tau, t)| tau * t).sum();
             let expected = inertia * qdd + gravity(q);
-            // The loop Jacobian is a finite difference, good to about 1e-8.
-            assert!(
-                (got - expected).abs() < 1e-6,
-                "at {degrees} deg, q' = {qd}, q'' = {qdd}: expected {expected}, got {got}"
-            );
+            for (links, bodies) in [("plain", &plain), ("posed", &posed)] {
+                let torques = trajectory_forces(bodies, &state);
+                assert_eq!(torques.len(), along_loop.len(), "one torque per tree joint");
+
+                let got: f64 = torques.iter().zip(along_loop).map(|(tau, t)| tau * t).sum();
+                // The loop Jacobian is a finite difference, good to about 1e-8.
+                assert!(
+                    (got - expected).abs() < 1e-6,
+                    "{links} links at {degrees} deg, q' = {qd}, q'' = {qdd}: \
+                     expected {expected}, got {got}"
+                );
+            }
         }
     }
 }
