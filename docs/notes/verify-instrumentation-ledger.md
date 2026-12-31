@@ -348,6 +348,11 @@ anything in it.
 - A per-verify `SCCACHE_DIR` or a second daemon stays **rejected**: it would
   fragment the shared cache.
 
+*2026-12-31:* since #13263 verify removes `RUSTC_WRAPPER`, so in new records
+the `sccache` snapshots read `rustc-wrapper-not-sccache` and `sccache-report`
+covers only older records; a CANON invocation's cache facts are in its
+`build_cache` record (`tests/infra/README.md`).
+
 #### Phase walls: `phase-report`
 
 `phase-report` applies the same rule to whole runs. Its default population is
