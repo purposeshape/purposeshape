@@ -12,7 +12,9 @@
 //! runtime diagnostics and a fresh sink of the evaluator's undef causes,
 //! and only the last round's are kept. The functions written in source the
 //! unit reaches are attached to the evaluation; nothing else is: no
-//! determinacy map, no selector hook and no compute dispatch.
+//! determinacy map, no selector hook and no compute dispatch. That the
+//! rounds end is held by [`super::progress`]: a round asks only while the
+//! rounds hold more answers than when one last asked.
 //!
 //! A constructor call with no pending argument asks a make (design 15.1,
 //! rule B): the instance at its chain, with each argument's value and why
@@ -99,6 +101,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 use super::call::{Call, Called};
 use super::make::{Made, Make};
 use super::open::Open;
+use super::progress::Progress;
 use super::reader::{Answers, Autos, Reader, walked};
 use super::roots::Roots;
 use super::state_tests::{StateTests, constrained, presence, rewritten};
@@ -142,6 +145,7 @@ pub(crate) struct Rounds<'u> {
     makes: Vec<Make>,
     opens: Vec<Open>,
     calls: Vec<Call>,
+    progress: Progress,
     ended: Option<Next>,
 }
 
@@ -240,6 +244,7 @@ impl<'u> Rounds<'u> {
             makes: Vec::new(),
             opens: Vec::new(),
             calls: Vec::new(),
+            progress: Progress::default(),
             ended: census(unit).map(|unbuilt| Next::Unsupplied(InstanceFailure::NotBuilt(unbuilt))),
         }
     }
@@ -255,6 +260,7 @@ impl<'u> Rounds<'u> {
         if let Some(ended) = &self.ended {
             return ended.clone();
         }
+        self.progress.begin();
         let sink = RefCell::new(Vec::new());
         let causes = RefCell::new(Vec::new());
         let values = ValueMap::new();
@@ -305,6 +311,8 @@ impl<'u> Rounds<'u> {
                     "a round of the unit {:?} is pending with no read, make, open or call missing",
                     self.unit.content
                 );
+                let held = self.held();
+                self.progress.ask(&self.unit.content, held);
                 self.need = needed(asked.missing);
                 self.placement_need = asked.placements;
                 self.makes = asked.makes;
@@ -324,6 +332,15 @@ impl<'u> Rounds<'u> {
                 })
             }
         }
+    }
+
+    /// How many answers the rounds hold.
+    fn held(&self) -> usize {
+        self.answers.len()
+            + self.placements.len()
+            + self.made.chains().count()
+            + self.opened.len()
+            + self.called.len()
     }
 
     /// Why the finished value is undefined, by the module's order;

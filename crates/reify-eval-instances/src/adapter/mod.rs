@@ -14,6 +14,11 @@ mod state_tests;
 mod round_reads;
 mod unbuilt;
 
+// The walk of a design under every order of ready work holds the rounds its
+// longest unit takes (`host::rounds_in_every_order`).
+#[cfg(test)]
+pub(crate) use progress::take_most_rounds;
+
 // The one map from a unit's reference to the core ref it reads, relative
 // to its node's bindings: the flat problem (solve-on-the-core κ₁ #11846)
 // places each reference by it, and asks `crate::placed_read` which reads
