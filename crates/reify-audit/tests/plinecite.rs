@@ -379,7 +379,7 @@ fn every_d16_tree_is_in_scope() {
 fn trees_outside_d16_stay_out() {
     // The path list lives in a fixture, not inline: its `examples/` entries
     // would otherwise read as an examples/*.ri corpus reader to
-    // test_affected_crates_lib.sh's RI-CORPUS-DRIFT grep (precedent: the
+    // test_affected_crates_lib.sh's CORPUS-READERS-DECLARED grep (precedent: the
     // pprdstatus data-carrying-enums fixture).
     let out_of_scope: Vec<&str> =
         include_str!("fixtures/plinecite/out-of-scope-paths.txt")

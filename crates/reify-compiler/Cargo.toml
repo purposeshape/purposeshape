@@ -6,6 +6,10 @@ license.workspace = true
 description = "Name resolution and elaboration from ParsedModule to CompiledModule"
 autotests = false
 
+[package.metadata.reify-scope]
+corpus_reader = true
+harness_consolidatable = true
+
 [features]
 # Carries the test-only surface: src/lib.rs's `#[doc(hidden)]` shims and the
 # @test_eval SCHEMAS entry (src/annotations/schema.rs). Enabled only through

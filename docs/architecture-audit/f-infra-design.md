@@ -574,8 +574,8 @@ refusal into a *timeout* refusal and serialize every task mutation on the
 project behind a 30s stall per flip. (This paragraph first said the install
 pulls the whole reify compiler stack via `reify-test-support`; that was wrong:
 `reify-test-support` is a dev-dependency of reify-audit only.) The reinstall
-now runs out of band instead, §11.1.6. `scripts/release-sensitive-crates.txt` is likewise the wrong
-lever: it declares debug-vs-release TEST scope, never invokes `cargo install`,
+now runs out of band instead, §11.1.6. Declaring `release_sensitive` in reify-audit's `Cargo.toml` is likewise the
+wrong lever: that key declares debug-vs-release TEST scope, never invokes `cargo install`,
 and is set-equality-gated by `tests/infra/test_release_scoped_scope.sh`.
 
 **The advisory needs a channel that survives rc 0 (added in review).** Making

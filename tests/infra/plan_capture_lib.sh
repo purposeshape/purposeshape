@@ -339,7 +339,7 @@ plan_step_index() {
 # axis that this function must classify as OFF-axis:
 #   - the release-sensitivity nextest pass (add_test_passes's release arm,
 #     `emit_nextest_pass "$_RELEASE_ALL_FLAGS" " --release" …`) — scoped by
-#     scripts/release-sensitive-crates.txt, and deliberately NOT narrowed
+#     the crates that declare release_sensitive, and deliberately NOT narrowed
 #     ("NARROW_ACTIVE is intentionally not applied to the release pass");
 #   - the fixed `-p reify-gui --features gui` compile-check and nextest pass;
 #   - the fixed `cargo build --release -p reify-audit` / `-p reify-cli` pre-builds.

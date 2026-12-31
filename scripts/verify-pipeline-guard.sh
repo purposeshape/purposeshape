@@ -46,7 +46,8 @@
 #                                   on this subcommand's exit code.
 #                                   MATCHED SETS: the static load-bearing set
 #                                   (clauses 1-3 below) UNION the open-ended
-#                                   tests/infra/*.{sh,py} glob UNION the
+#                                   tests/infra/*.{sh,py} glob UNION every
+#                                   Cargo.toml UNION the
 #                                   ACTIVE-ROW KEYS of
 #                                   scripts/verify-pipeline-infra-tests.txt UNION
 #                                   the planner's --print-gates set, consulted
@@ -90,6 +91,11 @@
 #             wrapper, so the language of the file no longer tracks whether it
 #             is load-bearing — only the directory does. The regex, and why the
 #             extension set is CLOSED and not `test_`-prefixed: _INFRA_GLOB_ERE.
+#   cargo-manifests: ANY Cargo.toml (open-ended, matched in code like the
+#             infra-tests clause: _CARGO_MANIFEST_ERE). A manifest declares its
+#             crate's scope classes ([package.metadata.reify-scope]), which the
+#             plan reads, and its dependencies, so an edit is never config-only
+#             (task 9313).
 #   planner:  every path `verify.py --print-gates` prints — the gate path each
 #             of the Python planner's step emitters declares (the gate scripts
 #             the plan runs but never sources: task 6320's #4618/#4624 ->
@@ -213,6 +219,10 @@ fi
 # on the bash side. Pinned by Pair D (k)-(r) in
 # tests/infra/test_verify_pipeline_guard.sh.
 _INFRA_GLOB_ERE='^tests/infra/[^/]*\.(sh|py)$'
+
+# Every Cargo.toml, a crate that does not exist yet included: the header's
+# 'cargo-manifests' bullet. Shared by the same two arms.
+_CARGO_MANIFEST_ERE='(^|/)Cargo\.toml$'
 
 # 3. Doc-sync manifest: non-comment/non-blank lines from doc-sync-paths.txt —
 #    operational docs cross-referenced by tests/infra doc-sync checks (see
@@ -412,6 +422,13 @@ case "$_subcmd" in
             echo "$_infra_match"
             exit 0
         fi
+        _manifest_match=$(printf '%s\n' "$_normalized" \
+                          | grep -m1 -E "$_CARGO_MANIFEST_ERE" 2>/dev/null \
+                          || true)
+        if [ -n "$_manifest_match" ]; then
+            echo "$_manifest_match"
+            exit 0
+        fi
         # LAST RESORT — the planner clause, the guard's only fork, consulted
         # only now that every static clause has missed. A failed printer fails
         # closed: full gate, stdout empty.
@@ -489,12 +506,18 @@ case "$_subcmd" in
             printf 'is-registered: %s — registered via the static load-bearing set (--list)\n' "$_query" >&2
             exit 0
         fi
-        # (ii) The open-ended infra-test glob clause, the SAME CONSTANT
-        #      requires-full-gate consults (task 5256; widened to `.py` by
-        #      7626) — shared, not restated, so the two arms cannot drift.
+        # (ii) The open-ended clauses, infra-test glob (task 5256; widened to
+        #      `.py` by 7626) and Cargo.toml (task 9313): the SAME CONSTANTS
+        #      requires-full-gate consults — shared, not restated, so the two
+        #      arms cannot drift.
         _hit=$(printf '%s\n' "$_query" | grep -m1 -E "$_INFRA_GLOB_ERE" 2>/dev/null || true)
         if [ -n "$_hit" ]; then
             printf 'is-registered: %s — registered via the tests/infra/*.{sh,py} glob clause\n' "$_query" >&2
+            exit 0
+        fi
+        _hit=$(printf '%s\n' "$_query" | grep -m1 -E "$_CARGO_MANIFEST_ERE" 2>/dev/null || true)
+        if [ -n "$_hit" ]; then
+            printf 'is-registered: %s — registered via the Cargo.toml clause\n' "$_query" >&2
             exit 0
         fi
         # (iii) ACTIVE-ROW KEYS of the infra-tests map — the SURGICAL registry.
@@ -518,7 +541,7 @@ case "$_subcmd" in
         fi
         printf 'is-registered: %s — NOT registered. Searched: the static load-bearing set\n' "$_query" >&2
         printf '  (the scripts/verify.sh anchor, scripts/verify-pipeline-paths.txt and\n' >&2
-        printf '  scripts/doc-sync-paths.txt), the tests/infra/*.{sh,py} glob, the active rows of\n' >&2
+        printf '  scripts/doc-sync-paths.txt), the tests/infra/*.{sh,py} glob, every Cargo.toml, the active rows of\n' >&2
         printf "  scripts/verify-pipeline-infra-tests.txt and the planner's --print-gates set.\n" >&2
         exit 1
         ;;

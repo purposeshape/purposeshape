@@ -435,15 +435,15 @@ verify_env:
   REIFY_NATIVE_LD_SNAP_DIR: /nonexistent
   # Delta-conditional release-pass skip (merge-gate-riders ζ / task 5280, PRD
   # docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
-  # the merge delta's reverse compile closure does not intersect
-  # scripts/release-sensitive-crates.txt, the gate's release-delta decision
+  # the merge delta's reverse compile closure does not intersect the crates that
+  # declare release_sensitive in their Cargo.toml, the gate's release-delta decision
   # (scripts/reify_verify/releasescope.py::decide_release_delta) omits the ~17-min
   # release nextest pass and emits the plan marker "RELEASE-PASS: skipped (delta-clean)"
   # instead (scripts/reify_verify/testregion.py::RELEASE_SKIP_MARKER). Role=background
   # NEVER skips (its ROLE_TABLE row has release_delta_skip_eligible false).
   # Leo ruled on 2026-12-26 (esc-13097-1, PRD §5.4) that the knob stays at 1. Coverage
-  # is conditional on the accepted backstops: (1) the next merge whose delta meets the
-  # release-sensitive list, which runs the pass in full; (2) dark-factory's periodic
+  # is conditional on the accepted backstops: (1) the next merge whose delta meets a
+  # release_sensitive crate, which runs the pass in full; (2) dark-factory's periodic
   # review checkpoint (Phase 1, role=background), due every 40 landings (a full review
   # also once 24 h have passed and 20 landings have landed since the last full one),
   # which runs the release-sensitive set ahead of the node lane, the debug pass and the

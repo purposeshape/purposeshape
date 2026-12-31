@@ -12,9 +12,10 @@ reify_verify. The record and the text plan are two projections of one plan:
 the closure, the narrowing, the vitest lane and the selective-infra leaves,
 degraded inputs included, must read the same in both. Both projections render
 one plan, so agreement alone pins no selector: each scenario also states the
-narrowing or the leaves it must produce. The consolidatable crate set, which
-selects the harness-layout member, is probed through the lib function the
-planner calls, harness_layout_consolidatable_crates. The lock-charter leaf is
+narrowing or the leaves it must produce. The consolidatable crate set, whose
+test units select the harness-layout member, is probed through the manifests that
+declare it, and its failure through the lib function the planner calls,
+harness_layout_consolidatable_crates. The lock-charter leaf is
 probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. Which paths feed
 the reify-audit ratchets is tests/infra/test_verify_audit_scope.py's subject.
 
@@ -250,6 +251,22 @@ def branch_rename(source, destination):
     return change
 
 
+def branch_undeclare(scope_class, path):
+    """Start a branch at HEAD, then commit the manifest `path` without its `scope_class` declaration."""
+
+    def change(clone):
+        clone.start_branch()
+        manifest = clone.root / path
+        text = manifest.read_text(encoding="utf-8")
+        declaration = f"\n{scope_class} = true\n"
+        assert text.count(declaration) == 1, f"premise: {path} declares {scope_class}"
+        manifest.write_text(text.replace(declaration, "\n"), encoding="utf-8")
+        clone.git("add", "--", path)
+        clone.commit(f"scope-record probe: {path} drops {scope_class}")
+
+    return change
+
+
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
@@ -319,8 +336,14 @@ SELECTION_SCENARIOS = {
     "staged modified consolidatable crate manifest": SelectionScenario(
         "staged", staged("crates/reify-eval/Cargo.toml"), (LAYOUT, *STAGED_WHOLE_TREE)
     ),
-    "branch modified non-consolidatable crate manifest": SelectionScenario(
-        "branch", branch_commit("crates/reify-doc/Cargo.toml")
+    "branch consolidatable crate manifest drops its declaration": SelectionScenario(
+        "branch", branch_undeclare("harness_consolidatable", "crates/reify-eval/Cargo.toml"), (LAYOUT,)
+    ),
+    "branch modified undeclared crate manifest": SelectionScenario(
+        "branch", branch_commit("crates/reify-doc/Cargo.toml"), (LAYOUT,)
+    ),
+    "branch modified manifest outside crates/": SelectionScenario(
+        "branch", branch_commit("gui/src-tauri/Cargo.toml"), (LAYOUT,)
     ),
     "branch modified standalone": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")
@@ -570,39 +593,37 @@ class TestLockCharterSelectionFollowsTheAllowlist(InClone):
         )
 
 
-class TestHarnessLayoutCrateSetIsTheLibs(InClone):
-    """The harness-layout member's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3).
+class TestHarnessLayoutCrateSetIsTheDeclaringCrates(InClone):
+    """The harness-layout member's crate set is the crates declaring harness_consolidatable (PRD D6, §2.3).
 
-    Each lib edit is committed before branch_commit starts the branch, so no infra-map row selects the leaf.
+    Each clone edit is committed before branch_commit starts the branch, so no infra-map row selects the leaf.
     """
 
     CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     PROBE = "crates/reify-doc/tests/zz.rs"
-    LIB_NAMING_REIFY_DOC_ALONE = "harness_layout_consolidatable_crates() {\n    printf '%s\\n' reify-doc\n}\n"
 
-    def test_the_layout_leaf_follows_the_lib_function(self):
+    def test_the_layout_leaf_follows_the_declarations(self):
         self.assertEqual(
             (
                 LAYOUT_LEAF in self.clone.branch_leaves([self.PROBE]),
                 LAYOUT_LEAF in self.clone.branch_leaves([CONSOLIDATABLE_CRATE_TEST]),
             ),
             (False, True),
-            "premise: the lib names reify-eval and not reify-doc",
+            "premise: reify-eval declares harness_consolidatable and reify-doc does not",
         )
         for probe, selected in ((self.PROBE, True), (CONSOLIDATABLE_CRATE_TEST, False)):
             with self.subTest(probe=probe):
                 self.clone.reset()
-                (self.clone.root / CRATE_SET_LIB).write_text(self.LIB_NAMING_REIFY_DOC_ALONE, encoding="utf-8")
-                self.clone.git("add", "--", CRATE_SET_LIB)
-                self.clone.commit("scope-record probe: the lib names reify-doc alone")
+                self.clone.declare_scope_class("harness_consolidatable", "reify-doc")
+                self.clone.git("add", "-u")
+                self.clone.commit("scope-record probe: reify-doc alone declares harness_consolidatable")
                 branch_commit(probe)(self.clone)
                 record = scope_record(self.clone.py(BRANCH_SCOPE, base_env()))
                 self.assertEqual(
                     LAYOUT_LEAF in leaf_globs(record),
                     selected,
-                    "python's consolidatable crate set is what harness_layout_consolidatable_crates prints "
-                    "(D6, §2.3)",
+                    "the planner's consolidatable crate set is the crates that declare it (D6, §2.3)",
                 )
 
     def test_a_failing_crate_set_call_ends_the_query(self):

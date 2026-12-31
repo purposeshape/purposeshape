@@ -474,7 +474,7 @@ assert "plan_is_narrowing_axis_line (g9): a describe open names files only and i
 # --- OFF-AXIS: one case per non-narrowed ` -p `-bearing axis ----------------
 
 # (h) THE load-bearing case. The release-sensitivity pass (add_test_passes's
-# release arm) is scoped by scripts/release-sensitive-crates.txt and is
+# release arm) is scoped by the crates that declare release_sensitive and is
 # deliberately NOT narrowed. Its ` -p reify-ir` is exactly what a blanket whole-plan
 # `! grep -qE " -p reify-ir"` conflated with a narrowing leak — the conflation
 # that stalled task 5166 (2026-07-20 -> 2026-08-20).

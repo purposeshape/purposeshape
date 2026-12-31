@@ -30,6 +30,8 @@ source "$SCRIPT_DIR/tree_sitter_test_lib.sh"
 # --print-plan capture (task 5260), plus plan_step_index and plan_header_field.
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 trap cleanup EXIT
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
@@ -47,20 +49,12 @@ TS_FRESHNESS_ACTIONS=(
 # mk_verify_fixture <dir>
 #
 # Fill the empty <dir>, which the caller created and registered for cleanup,
-# with a throwaway git repo holding a copy of scripts/ and .config/, enough for
+# with a throwaway git repo holding a verify sandbox, enough for
 # `verify.sh ... --print-plan` to classify scope from a staged file list without
 # touching the real worktree's index.
-#
-# Copies the WHOLE scripts/ dir (1.8 MB) rather than enumerating verify.sh's
-# source closure the way test_verify_scope.sh's make_fixture does: that file
-# needs the explicit list because it also asserts on it, whereas here a missing
-# lib would only ever produce a confusing failure. Wholesale copy cannot drift.
 mk_verify_fixture() {
     local dir="$1"
-    cp -r "$REPO_ROOT/scripts" "$dir/scripts" || return 1
-    if [ -d "$REPO_ROOT/.config" ]; then
-        cp -r "$REPO_ROOT/.config" "$dir/.config" || return 1
-    fi
+    copy_verify_sandbox "$dir" || return 1
     mkdir -p "$dir/docs"
     git -C "$dir" init -q || return 1
     git -C "$dir" config user.email "test@test.com"

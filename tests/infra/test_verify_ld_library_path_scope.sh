@@ -471,7 +471,7 @@ SHIM_LOG="$SHIM_DIR/records.tsv"
 mkdir -p "$SHIM_DIR/bin" "$SHIM_DIR/real"
 : > "$SHIM_LOG"
 
-# One wrapper body for all seven, dispatching on $0's basename — a symlinked
+# One wrapper body for all of them, dispatching on $0's basename — a symlinked
 # script's $0 is the path as INVOKED, never resolved. It lives outside
 # $SHIM_DIR/bin so PATH lookup cannot reach it directly. Each record is
 # "<tool><US><inherited LD_LIBRARY_PATH><US><argv>", argv newlines flattened so
@@ -486,7 +486,7 @@ exec '$SHIM_DIR/real'/"\$_t" "\$@"
 EOF
 chmod +x "$SHIM_DIR/wrapper"
 
-for _tool in git grep sed cut dirname cat ls; do
+for _tool in git grep sed cut dirname cat ls python3; do
     _real="$(command -v "$_tool" 2>/dev/null || true)"
     [ -n "$_real" ] || continue
     ln -s "$_real"            "$SHIM_DIR/real/$_tool"
@@ -549,10 +549,10 @@ _SEAM_RELEASE_SET=0
 while IFS=$'\x1f' read -r _tool _val _argv; do
     _SHIM_TOTAL=$((_SHIM_TOTAL + 1))
     case "$_tool:$_argv" in
-        git:*" diff "*)                      _SEAM_SCOPE_DIFF=1 ;;&
-        git:*" grep "*)                      _SEAM_FIXTURE_COUPLING=1 ;;&
-        grep:*occt-touching-crates.txt*)     _SEAM_OCCT_SET=1 ;;&
-        grep:*release-sensitive-crates.txt*) _SEAM_RELEASE_SET=1 ;;&
+        git:*" diff "*)                             _SEAM_SCOPE_DIFF=1 ;;&
+        git:*" grep "*)                             _SEAM_FIXTURE_COUPLING=1 ;;&
+        grep:*occt-touching-crates.txt*)            _SEAM_OCCT_SET=1 ;;&
+        python3:*scope-members*release_sensitive*)  _SEAM_RELEASE_SET=1 ;;&
     esac
     [ "$_val" = "$LD_AMBIENT_SENTINEL" ] && continue
     _SHIM_HOSTILE=$((_SHIM_HOSTILE + 1))
@@ -578,7 +578,7 @@ assert "non-vacuity: the shim saw the OCCT declared-set read of occt-touching-cr
     test "$_SEAM_OCCT_SET" -eq 1
 assert "non-vacuity: the shim saw the fixture-coupling 'git grep' (scripts/reify_verify/scope.py::_rust_coupled)" \
     test "$_SEAM_FIXTURE_COUPLING" -eq 1
-assert "non-vacuity: the shim saw the release declared-set read of release-sensitive-crates.txt" \
+assert "non-vacuity: the shim saw the release declared-set read (scripts/release-scope-lib.sh::release_declared_set)" \
     test "$_SEAM_RELEASE_SET" -eq 1
 
 # THE INVARIANT. Equality against the pinned sentinel, not absence of

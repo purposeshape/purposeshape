@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Test builders, fixtures, and mock implementations for Reify"
 
+[package.metadata.reify-scope]
+corpus_reader = true
+
 # A dev-dependency only, enforced by crate rule `reify-test-support-is-dev-only`
 # in scripts/crate-strata.json; scripts/audit-orphan-producers.sh's
 # EXCLUDE_CRATES rests on that.

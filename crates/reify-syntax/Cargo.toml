@@ -6,6 +6,10 @@ license.workspace = true
 description = "Tree-sitter parser producing ParsedModule AST"
 autotests = false
 
+[package.metadata.reify-scope]
+corpus_reader = true
+harness_consolidatable = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-core.workspace = true

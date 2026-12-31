@@ -466,23 +466,17 @@ echo "--- E: verify.sh's selective-infra leaf carries the scrub prefix ---"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/plan_capture_lib.sh
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+# shellcheck source=tests/infra/copy_list_preflight_lib.sh
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 
 # _mk_plan_fixture VARNAME — a throwaway repo that a copied verify.sh can run
 # --print-plan inside.
-#
-# `cp -R scripts` rather than the hand-maintained per-lib copy list the older
-# --print-plan sandboxes use (verify_scope_fixture_lib.sh's make_fixture and siblings):
-# copying the WHOLE directory is immune to source-closure drift by construction,
-# so this fixture needs no assert_source_closure_copied preflight and cannot
-# become the copy-list-drift class (tasks 4525/4626/4625) that preflight exists
-# to catch.  scripts/ is 2.5 MB / ~106 files, so the copy is cheap.
 _mk_plan_fixture() {
     local _var="$1" d
     d="$(mktemp -d)"
     _TMPDIRS+=("$d")
-    cp -R "$REPO_ROOT/scripts" "$d/scripts"
-    mkdir -p "$d/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$d/.config/nextest.toml"
+    copy_verify_sandbox "$d" || exit 1
     _clean_git -C "$d" init -q
     _clean_git -C "$d" config user.email "test@test.com"
     _clean_git -C "$d" config user.name "Test"

@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # run-all-bucket: pool
 # Infrastructure test for task 4390.
-# Validates that the release-sensitive crate list is correct and that
-# verify.sh emits a correctly scoped release test pass.
+# Validates that the crates declaring release_sensitive in their Cargo.toml are
+# the ones with release-only tests, and that verify.sh emits a correctly scoped
+# release test pass.
 #
-# Assertions (drift-guard core, mirroring test_occt_gated_scope.sh Tests 1-3):
-#   1. scripts/release-sensitive-crates.txt exists and is non-empty (after stripping comments/blanks).
-#   2. Every declared entry is a real workspace member.
-#   3. Declared set EQUALS the grep-derived release-sensitive set (drift catcher).
-#      This is the load-bearing guard: it fails if a new release-sensitive test
-#      lands in a crate not on the declared list.
+# Assertions (drift-guard core):
+#   3. Every crate with release-only tests declares release_sensitive, and no
+#      other does: the declared set equals the grep-derived one. This is the
+#      load-bearing guard: an undeclared crate's release-only tests never run
+#      at the merge gate. That the declared set is non-empty and holds only
+#      workspace members is test_crate_scope_declarations.sh's.
 #
 # Plan-shape assertions (--print-plan oracle, added in step-3):
 #   4. Gated release pass: cargo-test-occt-gated.sh with -p reify-eval --release
@@ -42,46 +43,17 @@ source "$REPO_ROOT/scripts/release-scope-lib.sh"
 [ -f "$REPO_ROOT/scripts/occt-scope-lib.sh" ] || { echo "ERROR: occt-scope-lib.sh not found at $REPO_ROOT/scripts/occt-scope-lib.sh"; exit 1; }
 source "$REPO_ROOT/scripts/occt-scope-lib.sh"
 
-CRATE_LIST="$REPO_ROOT/scripts/release-sensitive-crates.txt"
-
 echo "=== Release-scoped scope tests ==="
 
 # ---------------------------------------------------------------------------
-# Test 1: declared list file exists and is non-empty
+# Test 3: every crate with release-only tests declares release_sensitive, and
+# no other does
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Test 1: scripts/release-sensitive-crates.txt exists and is non-empty ---"
+echo "--- Test 3: every crate with release-only tests declares release_sensitive, and no other does ---"
 
-assert "scripts/release-sensitive-crates.txt exists" \
-    test -f "$CRATE_LIST"
-
-assert "scripts/release-sensitive-crates.txt is non-empty after stripping comments/blanks" \
-    bash -c "[ -f '$CRATE_LIST' ] && [ -n \"\$(grep -v '^\s*#' '$CRATE_LIST' | grep -v '^\s*\$')\" ]"
-
-# ---------------------------------------------------------------------------
-# Test 2: every declared entry is a real workspace member
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- Test 2: every declared crate is a real workspace member ---"
-
-# Collect workspace members via cargo metadata.
-WORKSPACE_MEMBERS="$(cargo metadata --format-version 1 --no-deps 2>/dev/null \
-    | python3 -c "import sys,json; m=json.load(sys.stdin); [print(p['name']) for p in m['packages']]")"
-
-# Declared set comes from the shared library (single source of truth).
+# Declared set comes from the shared library.
 DECLARED_CRATES="$(release_declared_set)"
-
-while IFS= read -r crate; do
-    [ -z "$crate" ] && continue
-    assert "declared crate '$crate' is a real workspace member" \
-        grep -qxF "$crate" <<< "$WORKSPACE_MEMBERS"
-done <<< "$DECLARED_CRATES"
-
-# ---------------------------------------------------------------------------
-# Test 3: declared set equals grep-derived release-sensitive set
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- Test 3: declared set equals grep-derived release-sensitive set ---"
 
 # Actual release-sensitive set comes from the shared library (single source of
 # truth): an anchored grep over crates/ and gui/src-tauri/ for the
@@ -102,8 +74,10 @@ rm -f "$_DECLARED_TMP" "$_ACTUAL_TMP"
 if [ -n "$_DIFF_OUT" ]; then
     echo "  Release-sensitive set drift detected (< declared, > grep-derived):"
     echo "$_DIFF_OUT" | sed 's/^/    /'
+    echo "  Fix it in the crate's Cargo.toml, under [package.metadata.reify-scope]: add"
+    echo "  'release_sensitive = true' for a '>' crate, drop that line for a '<' crate."
 fi
-assert "declared release-sensitive set equals grep-derived set (no missing or extra entries)" \
+assert "the crates declaring release_sensitive are the crates with release-only tests" \
     test -z "$_DIFF_OUT"
 
 # ---------------------------------------------------------------------------
@@ -149,7 +123,7 @@ echo "--- Test 3a: grep-derived set EXCLUDES reify-mesh-morph (A5 release-scope 
 # crates/reify-mesh-morph/src/diagnostics.rs (the record_quality_remesh Pass/Unsupported
 # "never touches a counter" tests). Those branches were removed by re-expressing the
 # tests profile-invariantly, so the Mechanism C grep no longer matches this crate and it
-# has exited scripts/release-sensitive-crates.txt.  This guard asserts the crate is ABSENT
+# has left the declared set.  This guard asserts the crate is ABSENT
 # from the grep-derived set (the symmetric inverse of the old presence canary).
 # Mechanism C itself stays live: reify-solver-elastic still exercises runtime
 # cfg!(debug_assertions), so the detector is not dead code.

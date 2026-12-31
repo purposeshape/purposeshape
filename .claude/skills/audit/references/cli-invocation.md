@@ -8,7 +8,7 @@ How the `/audit` skill shells out to `reify-audit`. This is the first skill in t
 
 **Freshness guard — REQUIRED before preferring the release binary.**
 
-`reify-audit` is absent from `scripts/release-sensitive-crates.txt`, so the merge-gate release pass never rebuilds `target/release/reify-audit`. Without a freshness check the skill silently serves a stale detector that may predate precision fixes. The guard must live in the caller (not inside the binary) because the staleness to catch is precisely a binary that predates any guard.
+`reify-audit` does not declare `release_sensitive` in its `Cargo.toml`, so the merge-gate release pass never rebuilds `target/release/reify-audit`. Without a freshness check the skill silently serves a stale detector that may predate precision fixes. The guard must live in the caller (not inside the binary) because the staleness to catch is precisely a binary that predates any guard.
 
 Source `scripts/reify-audit-freshness.sh` and call `reify_audit_guard` in **REBUILD** mode before selecting the release binary. Rebuild mode calls `cargo build --release -q -p reify-audit` to self-heal the binary; it is cheap and non-blocking for an interactive skill invocation:
 

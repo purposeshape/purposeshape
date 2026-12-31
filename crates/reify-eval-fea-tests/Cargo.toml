@@ -6,6 +6,11 @@ license.workspace = true
 publish = false
 description = "Engine-driven synthetic-mesh FEA e2e tests (OCCT-free; Lever P of docs/prds/reify-eval-fea-decomposition.md)"
 
+[package.metadata.reify-scope]
+corpus_reader = true
+# Hosts the release-only modal and buckling e2e tests (task 4937).
+release_sensitive = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 
