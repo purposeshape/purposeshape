@@ -70,6 +70,13 @@ scripts/reify_verify/selection.py    tests/infra/test_skill_coverage_records.sh
 # members and read by the source-mode member test_verify_scope_source_mode.sh; the wildcard selects
 # all six, and deliberately inherits test_verify_scope.sh's LONG_LEAF_WALLS wall for the loop.
 tests/infra/verify_scope_fixture_lib.sh    tests/infra/test_verify_scope*.sh
+# Task 9114: verify_semaphore_e2e_lib.sh is the hermetic verify harness sourced by the
+# test_verify_semaphore_e2e*.sh members (the wildcard also selects its source-contract member
+# test_verify_semaphore_e2e_lib.sh) and by test_tree_sitter_freshness.sh's apply_hermetic_env probe.
+tests/infra/verify_semaphore_e2e_lib.sh    tests/infra/test_verify_semaphore_e2e*.sh
+tests/infra/verify_semaphore_e2e_lib.sh    tests/infra/test_tree_sitter_freshness.sh
+# Task 9114: the lib's source-contract assertions live in its .py.
+tests/infra/test_verify_semaphore_e2e_lib.py    tests/infra/test_verify_semaphore_e2e_lib.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.
