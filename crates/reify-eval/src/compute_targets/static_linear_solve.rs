@@ -4,7 +4,7 @@
 //! author's `max_iter` unread.
 //!
 //! Contract: PRD `docs/prds/v0_6/elastic-static-solver-performance.md` §5
-//! C1–C9 and C13.
+//! C1–C9, C13 and C14.
 
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -20,11 +20,12 @@ use reify_solver_elastic::linear_solve::{
     StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
-    AssemblyElement, CgSolverOptions, CgWarmState, DirichletBc, apply_dirichlet_row_elimination,
+    AssemblyElement, CgSolverOptions, DirichletBc, apply_dirichlet_row_elimination,
     assemble_stiffness,
 };
 
 use super::solver_reuse::{CaseReuse, SolverReuse};
+use super::static_warm_state::StaticWarmState;
 use super::stdlib_inputs::{
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, declared_cg_solver_options,
     declared_linear_solver,
@@ -84,12 +85,23 @@ impl LinearSolveOptions {
 }
 
 /// Where a solve reports its progress, what may cancel it, the engine's tier
-/// budgets, and the solvers it shares with the other cases of its sweep.
+/// budgets, and what becomes of its solver.
 pub(crate) struct SolveEdge<'a> {
     sink: Option<Arc<dyn SolverProgressSink>>,
     cancel: Option<CancellationHandle>,
     policy: SolvePolicy,
-    reuse: Option<CaseReuse<'a>>,
+    afterwards: SolverUse<'a>,
+}
+
+/// What becomes of a solve's solver once it has answered.
+#[derive(Clone, Copy)]
+enum SolverUse<'a> {
+    /// Its factor is donated to the next evaluation of the same node.
+    NextEvaluation,
+    /// The other cases of its sweep solve on it.
+    Sweep(CaseReuse<'a>),
+    /// Nothing will meet its `K` again.
+    Dropped,
 }
 
 impl<'a> SolveEdge<'a> {
@@ -102,7 +114,7 @@ impl<'a> SolveEdge<'a> {
             sink,
             cancel,
             policy,
-            reuse: None,
+            afterwards: SolverUse::NextEvaluation,
         }
     }
 
@@ -110,7 +122,7 @@ impl<'a> SolveEdge<'a> {
     /// `solvers` with the other cases of its sweep.
     pub(crate) fn reusing(self, solvers: &'a SolverReuse, case: &'a str) -> Self {
         Self {
-            reuse: Some(solvers.for_case(case)),
+            afterwards: SolverUse::Sweep(solvers.for_case(case)),
             ..self
         }
     }
@@ -125,10 +137,12 @@ impl<'a> SolveEdge<'a> {
     /// The engine's edge without its sink, for the solves of an adaptive
     /// refinement loop: they stay cancellable and under the engine's policy,
     /// but one progress stream per refinement would read as a diverging
-    /// solve. The seed solve has already reported.
+    /// solve. The seed solve has already reported. Each solves on a mesh of
+    /// its own, so none keeps its solver.
     pub(crate) fn cancel_only_from_dispatch_context() -> Self {
         Self {
             sink: None,
+            afterwards: SolverUse::Dropped,
             ..Self::from_dispatch_context()
         }
     }
@@ -203,17 +217,15 @@ pub(crate) struct StaticSolution {
 /// The warm state a solve hands back to the cache, and its eviction weight.
 pub(crate) struct WarmDonation {
     pub(crate) state: OpaqueState,
-    /// The reciprocal of the state's size: a bigger state is pricier to keep.
+    /// [`StaticWarmState::cost_per_byte`].
     pub(crate) cost_per_byte: Option<f64>,
 }
 
-impl WarmDonation {
-    fn of_displacement(u: Arc<Vec<f64>>) -> Self {
-        let state = CgWarmState::from_arc(u);
-        let size_bytes = state.estimated_size_bytes();
+impl From<StaticWarmState> for WarmDonation {
+    fn from(state: StaticWarmState) -> Self {
         Self {
+            cost_per_byte: state.cost_per_byte(),
             state: state.into_opaque_state(),
-            cost_per_byte: (size_bytes > 0).then(|| 1.0 / size_bytes as f64),
         }
     }
 }
@@ -269,11 +281,11 @@ pub(crate) fn solve_static(
         .collect();
     apply_dirichlet_row_elimination(&mut k, &mut f, &clamps);
 
+    let prior = prior.and_then(|state| state.downcast_ref::<StaticWarmState>());
     // Probed here because `SpdSystem` takes `K`; a direct decision drops it.
     let better_start = prior
         .filter(|_| !options.deterministic)
-        .and_then(|state| state.downcast_ref::<CgWarmState>())
-        .map(|warm| warm.u.as_slice())
+        .map(StaticWarmState::iterate)
         .filter(|u| warm_start_beneficial(&k, &f, u));
 
     let warm_for = |strategy| better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
@@ -306,18 +318,26 @@ pub(crate) fn solve_static(
             .map_err(|stop| solve_stop(stop, strategy, mesh.coords))
     };
     let system = Arc::new(system);
-    let (solution, factor_from) = match edge.reuse {
-        Some(reuse) => reuse.solve(
-            system,
-            options.choice,
-            edge.policy.direct_ceiling,
-            prepare,
-            solve,
-        )?,
-        None => (solve(&mut prepare(system)?)?, None),
+    let (solution, factor_from, kept_factor) = match edge.afterwards {
+        SolverUse::NextEvaluation => {
+            let mut solver = prepare(system)?;
+            let solution = solve(&mut solver)?;
+            (solution, None, solver.into_cached())
+        }
+        SolverUse::Sweep(solvers) => {
+            let (solution, factor_from) = solvers.solve(
+                system,
+                options.choice,
+                edge.policy.direct_ceiling,
+                prepare,
+                solve,
+            )?;
+            (solution, factor_from, None)
+        }
+        SolverUse::Dropped => (solve(&mut prepare(system)?)?, None, None),
     };
     Ok(StaticSolution {
-        donation: WarmDonation::of_displacement(Arc::clone(&solution.u)),
+        donation: StaticWarmState::new(Arc::clone(&solution.u), kept_factor).into(),
         u: solution.u,
         warm_started: warm_for(solution.report.decision.strategy).is_some(),
         report: solution.report,
@@ -664,8 +684,7 @@ mod tests {
         Strategy, StrategyReason,
     };
     use reify_solver_elastic::{
-        AssemblyElement, CgWarmState, ElementOrder, ElementStiffness, IsotropicElastic,
-        element_stiffness,
+        AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic, element_stiffness,
     };
 
     use super::{
@@ -675,6 +694,7 @@ mod tests {
     };
     use crate::CancellationHandle;
     use crate::compute_targets::solver_reuse::SolverReuse;
+    use crate::compute_targets::static_warm_state::StaticWarmState;
     use crate::solver_progress::{
         SolverProgressSink, SolverProgressUpdate, install_solve_dispatch_context,
     };
@@ -1424,12 +1444,12 @@ mod tests {
     // ── warm state ───────────────────────────────────────────────────────────
 
     fn donated_u(solution: &StaticSolution) -> &[f64] {
-        &solution
+        solution
             .donation
             .state
-            .downcast_ref::<CgWarmState>()
-            .expect("the donation is a CgWarmState")
-            .u
+            .downcast_ref::<StaticWarmState>()
+            .expect("the donation is a StaticWarmState")
+            .iterate()
     }
 
     const ITERATE_BYTES: usize = N_DOFS * size_of::<f64>();
@@ -1532,7 +1552,7 @@ mod tests {
         let cold = bar.solved(iterative);
         for prior in [
             OpaqueState::new(42_i32, size_of::<i32>()),
-            CgWarmState::from_displacement(vec![1e-6; N_DOFS - 3]).into_opaque_state(),
+            StaticWarmState::new(Arc::new(vec![1e-6; N_DOFS - 3]), None).into_opaque_state(),
         ] {
             let solution = bar
                 .solve_from(iterative, Some(&prior), &SolveEdge::detached())

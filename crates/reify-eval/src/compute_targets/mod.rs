@@ -57,6 +57,8 @@ pub(crate) mod point_support;
 pub mod shell_solve;
 /// Solvers shared between the cases of one load-case sweep.
 mod solver_reuse;
+/// The warm state an elastic-static solve leaves for the next evaluation.
+mod static_warm_state;
 /// The elastic-static adapter onto the tiered linear solve of
 /// `reify_solver_elastic::linear_solve`.
 pub(crate) mod static_linear_solve;
