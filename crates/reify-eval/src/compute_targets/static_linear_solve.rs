@@ -1432,6 +1432,60 @@ mod tests {
             .u
     }
 
+    const ITERATE_BYTES: usize = N_DOFS * size_of::<f64>();
+
+    /// The size and the eviction cost of what `solution` donates.
+    fn donated(solution: &StaticSolution) -> (usize, Option<f64>) {
+        let donation = &solution.donation;
+        (
+            donation.state.estimated_size_bytes(),
+            donation.cost_per_byte,
+        )
+    }
+
+    #[test]
+    fn a_direct_solve_donates_its_factor_at_the_cost_of_rebuilding_it() {
+        for choice in [LinearSolverChoice::Auto, LinearSolverChoice::Direct] {
+            let solution = Bar::new().solved(options(choice));
+            let factor = solution.report.factor.expect("a direct solve analyses");
+            let bytes = ITERATE_BYTES + factor.factor_bytes as usize;
+            assert_eq!(
+                donated(&solution),
+                (bytes, Some(factor.predicted_flops / bytes as f64)),
+                "{choice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_solve_that_keeps_no_factor_donates_its_iterate_alone() {
+        use LinearSolverChoice::{Auto, Direct, Iterative};
+        let over_budget = edge_with(SolvePolicy {
+            auto_direct_budget: 1536,
+            ..SolvePolicy::default()
+        });
+        let refinement = SolveEdge::cancel_only_from_dispatch_context();
+        let solvers = SolverReuse::default();
+        let sweep = SolveEdge::detached().reusing(&solvers, "A");
+        for (label, newtons, choice, edge) in [
+            ("iterative", 1000.0, Iterative, SolveEdge::detached()),
+            ("auto over its budget", 1000.0, Auto, over_budget),
+            ("a zero load", 0.0, Direct, SolveEdge::detached()),
+            ("a refined mesh", 1000.0, Direct, refinement),
+            ("a case of a sweep", 1000.0, Direct, sweep),
+        ] {
+            let solution = Bar::new()
+                .loaded(newtons)
+                .solve(options(choice), &edge)
+                .unwrap_or_else(|stop| panic!("{label}: {stop:?}"));
+            assert_eq!(
+                donated(&solution),
+                (ITERATE_BYTES, Some(1.0 / ITERATE_BYTES as f64)),
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn a_non_deterministic_iterative_solve_starts_from_a_better_prior() {
         let bar = Bar::new();
@@ -1440,10 +1494,6 @@ mod tests {
         let cold = bar.solved(iterative);
         assert!(!cold.warm_started);
         assert_eq!(donated_u(&cold), cold.u.as_slice());
-        assert_eq!(
-            cold.donation.cost_per_byte,
-            Some(1.0 / (N_DOFS * size_of::<f64>()) as f64)
-        );
 
         let warm = bar
             .solve_from(iterative, Some(&cold.donation.state), &detached)
