@@ -83,7 +83,7 @@ fn a_pair_of_definitions_prints_qualified_only_when_the_bare_names_collide() {
 }
 
 #[test]
-fn a_pair_of_types_prints_qualified_only_when_the_bare_renderings_collide() {
+fn a_pair_of_types_prints_qualified_only_when_two_definitions_collide() {
     let main = enum_type("main", "Grade");
     let lib = enum_type("lib", "Grade");
     assert_eq!(
@@ -101,6 +101,31 @@ fn a_pair_of_types_prints_qualified_only_when_the_bare_renderings_collide() {
     assert_eq!(
         Type::pair_names(&Type::Int, &main),
         pair("Int", "Enum(Grade)")
+    );
+}
+
+/// The collision is between two definitions, wherever each is named, not between
+/// the two whole renderings.
+#[test]
+fn definitions_collide_at_any_depth() {
+    let main = enum_type("main", "Grade");
+    let lib = enum_type("lib", "Grade");
+    assert_eq!(
+        Type::pair_names(&list(lib.clone()), &main),
+        pair("List<Enum(lib::Grade)>", "Enum(main::Grade)")
+    );
+    let both = Type::Map(Box::new(lib.clone()), Box::new(main.clone()));
+    assert_eq!(
+        Type::pair_names(&both, &Type::Int),
+        pair("Map<Enum(lib::Grade), Enum(main::Grade)>", "Int")
+    );
+    assert_eq!(
+        Type::pair_names(&list(main.clone()), &main),
+        pair("List<Enum(Grade)>", "Enum(Grade)")
+    );
+    assert_eq!(
+        Type::pair_names(&list(lib), &enum_type("main", "Other")),
+        pair("List<Enum(Grade)>", "Enum(Other)")
     );
 }
 

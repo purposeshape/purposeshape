@@ -356,6 +356,39 @@ fn every_message_naming_two_types_names_both_modules_enums() {
              structure def Entry { let p = pick(lib_grade(), Grade.Hard) }\n",
         ),
         (
+            "a function's type argument, one of them nested",
+            Code::FnTypeArgConflict,
+            "fn pick<T>(a : T, b : T) -> T { a }\n\
+             structure def Entry { let p = pick(lib_grade(), some(Grade.Hard)) }\n",
+        ),
+        (
+            "a function's argument, the parameter's nested",
+            Code::NoMatchingOverload,
+            "fn wants(a : List<Grade>) -> Real { 1.0 }\n\
+             structure def Entry { let w = wants(lib_grade()) }\n",
+        ),
+        (
+            "a constructor argument of another shape",
+            Code::TypeNotConformingToTrait,
+            "structure def T { param l : List<Grade> = [Grade.Hard] }\n\
+             structure def Entry { sub t = T(l: lib_grade()) }\n",
+        ),
+        (
+            "a modulo's operands",
+            Code::ModuloRequiresInt,
+            "structure def Entry { let r = lib_grade() % Grade.Hard }\n",
+        ),
+        (
+            "a product's operands",
+            Code::ArithOperandKind,
+            "structure def Entry { let r = lib_grade() * Grade.Hard }\n",
+        ),
+        (
+            "a vector's components",
+            Code::ArgTypeMismatch,
+            "structure def Entry { let v = vector(lib_grade(), Grade.Hard) }\n",
+        ),
+        (
             "a fallback's type argument",
             Code::FallbackType,
             "import std.option_recovery\n\
@@ -456,6 +489,50 @@ fn arms_whose_members_have_same_named_enum_types_diverge() {
         .find(|d| d.message.contains("divergent types"))
         .unwrap_or_else(|| panic!("the arms' types diverge, got: {errors:#?}"));
     assert_message_names(divergent, &["nmod::Grade", "main::Grade"]);
+}
+
+/// Both candidates take the call, whose own two arguments are of two modules'
+/// `Grade`.
+#[test]
+fn an_ambiguous_calls_arguments_name_both_modules_enums() {
+    let program = compile_beside(
+        &[("lib", LIB)],
+        "module main\n\
+         import lib\n\
+         enum Grade { Hard, Brittle }\n\
+         fn f<T>(a : T, b : Grade) -> Real { 1.0 }\n\
+         fn f<T>(a : T, b : T) -> Real { 1.0 }\n\
+         structure def Entry { let r = f(lib_grade(), Grade.Hard) }\n",
+    );
+    let errors = errors_only(program.entry());
+    let ambiguous = errors
+        .iter()
+        .find(|d| d.message.contains("ambiguous function call"))
+        .unwrap_or_else(|| panic!("the call is ambiguous, got: {errors:#?}"));
+    assert_message_names(ambiguous, &["lib::Grade", "main::Grade"]);
+}
+
+/// The Error prints the arguments only, and the overload that refuses them
+/// takes lib's `Grade`, so the argument's says which one it is.
+#[test]
+fn an_instance_call_no_overload_takes_names_the_arguments_module() {
+    let program = compile_beside(
+        &[("lib", LIB)],
+        "module main\n\
+         import lib\n\
+         enum Grade { Hard, Brittle }\n\
+         structure def P : TakesByDefault { }\n\
+         structure def Entry {\n\
+             sub p = P()\n\
+             let r = p.(TakesByDefault::m)(Grade.Hard)\n\
+         }\n",
+    );
+    assert_errors_name(
+        &program,
+        DiagnosticCode::TraitMethodUnknown,
+        1,
+        &["main::Grade"],
+    );
 }
 
 /// The same positions accept the enum itself, reached by name from another
