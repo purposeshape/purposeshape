@@ -33,6 +33,7 @@ use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{BelowTies, Source, TableAffects, TieClass, link_groups};
 
+use super::by_source::BySource;
 use crate::affect::{
     BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
 };
@@ -46,7 +47,7 @@ pub(super) struct Listed<'a> {
     pub(super) problem: &'a Problem,
     /// Each unknown the problem lists, as a source of its tables, in the
     /// problem's order.
-    pub(super) sources: &'a [(Source, UnknownName)],
+    pub(super) sources: &'a BySource<UnknownName>,
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
@@ -65,6 +66,10 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .iter()
         .map(|unknown| &unknown.reach)
         .collect();
+    let mut positions: HashMap<&UnknownName, usize> = HashMap::with_capacity(count);
+    for (at, listed) in listed.unknowns.iter().enumerate() {
+        positions.entry(&listed.unknown).or_insert(at);
+    }
     let terms = listed
         .objectives
         .iter()
@@ -73,16 +78,18 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
             term.affected_by
                 .unknowns
                 .iter()
-                .filter_map(|unknown| position(listed.sources, unknown))
+                .inspect(|_| step())
+                .filter_map(|unknown| positions.get(unknown).copied())
                 .collect()
         });
+    // A link of one unknown joins nothing, and `link_groups` walks every
+    // group for each link it is given.
+    let joining = links(&reaches, &listed.own.below_ties)
+        .into_iter()
+        .chain(terms)
+        .filter(|link| link.len() > 1);
     let alone = (0..count).map(|at| HashSet::from([at]));
-    let found = link_groups(
-        links(&reaches, &listed.own.below_ties)
-            .into_iter()
-            .chain(terms)
-            .chain(alone),
-    );
+    let found = link_groups(joining.chain(alone));
     let mut groups: Vec<Vec<usize>> = found
         .into_iter()
         .map(|group| {
@@ -236,13 +243,7 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
         .iter()
         .chain(&unknown.given_under)
         .flat_map(|guard| guard_sources(listed, guard))
-        .filter_map(|source| {
-            listed
-                .sources
-                .iter()
-                .inspect(|_| step())
-                .position(|(listed, _)| *listed == source)
-        })
+        .filter_map(|source| listed.sources.position(&source))
         .collect()
 }
 
@@ -314,11 +315,4 @@ fn argument_guard_sources(own: &TableAffects, at: &[Step], k: u64) -> Option<Vec
 /// steps `steps` is the one at `at`.
 fn stands_at(steps: &[PathStep], at: &[Step]) -> bool {
     step_map::core_steps(steps).is_ok_and(|steps| steps == at)
-}
-
-fn position(sources: &[(Source, UnknownName)], unknown: &UnknownName) -> Option<usize> {
-    sources
-        .iter()
-        .inspect(|_| step())
-        .position(|(_, held)| held == unknown)
 }
