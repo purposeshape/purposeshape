@@ -9,7 +9,8 @@
 # scripts/tree-sitter-freshness.sh — the out-of-build attestation of grammar.js
 # and src/scanner.c (task #5629 / esc-5392-1): its input list and fingerprint,
 # its check and ensure verdicts, its test-only overrides, and the seam through
-# which test_verify_semaphore_e2e.sh keeps it off the lane's real target/.
+# which verify_semaphore_e2e_lib.sh's apply_hermetic_env keeps the semaphore e2e
+# members off the lane's real target/.
 #
 # Every case works on mktemp fixtures through REIFY_TS_FRESHNESS_TARGET_DIR /
 # REIFY_TS_FRESHNESS_TS_DIR and only READS this lane's tracked inputs. Its
@@ -23,11 +24,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/tree_sitter_test_lib.sh"
 trap cleanup EXIT
 
-# The semaphore e2e suite stubs cargo and then RUNS verify.sh, so it drives the
+# The semaphore e2e members stub cargo and then RUN verify.sh, so they drive the
 # freshness guard's ensure/check leaves against a tree nothing ever compiles into.
-# It isolates itself with REIFY_TS_FRESHNESS_TARGET_DIR; the last two cases below
-# own that seam from this side.
-SEMAPHORE_E2E_SUITE="$SCRIPT_DIR/test_verify_semaphore_e2e.sh"
+# Their harness lib's apply_hermetic_env isolates them with
+# REIFY_TS_FRESHNESS_TARGET_DIR; the last two cases below own that seam from this
+# side.
+SEMAPHORE_E2E_LIB="$SCRIPT_DIR/verify_semaphore_e2e_lib.sh"
 
 # The warm-lane bulk stamp: seed-warm-lane.sh sets every non-target/, non-.git
 # file to this time (measured by task #5630), which is what makes mtime useless
@@ -926,7 +928,7 @@ test_freshness_target_dir_override_is_a_clean_noop() {
     # clean no-ops (exit 0) that leave the real worktree untouched.
     #
     # This is not a curiosity of the knob — it is the contract
-    # tests/infra/test_verify_semaphore_e2e.sh's apply_hermetic_env depends on.
+    # tests/infra/verify_semaphore_e2e_lib.sh's apply_hermetic_env depends on.
     # That harness stubs cargo and then runs verify.sh for real, so it executes
     # both freshness leaves while nothing is ever compiled:
     #   - `check`'s post-condition ("every archive rebuilt in this run's window
@@ -992,21 +994,22 @@ test_freshness_target_dir_override_is_a_clean_noop() {
 
 test_semaphore_e2e_harness_isolates_the_freshness_guard() {
     # The other half of the seam pinned above: prove that
-    # tests/infra/test_verify_semaphore_e2e.sh's apply_hermetic_env actually
+    # tests/infra/verify_semaphore_e2e_lib.sh's apply_hermetic_env actually
     # EXPORTS REIFY_TS_FRESHNESS_TARGET_DIR, at a per-run path.
     #
-    # Mirrors that suite's Section E S-technique, which proves the same helper
-    # exports REIFY_COMPILE_GATE_DISABLE. Section E can observe its knob through a
-    # fixed marker verify.sh prints to stderr; this knob emits no marker, so the
-    # helper is EXTRACTED AND RUN instead and its effect observed directly.
+    # Mirrors test_verify_semaphore_e2e.sh's Section E S-technique, which proves
+    # the same helper exports REIFY_COMPILE_GATE_DISABLE. Section E can observe its
+    # knob through a fixed marker verify.sh prints to stderr; this knob emits no
+    # marker, so the lib is SOURCED and the helper RUN instead, and its effect
+    # observed directly.
     #
-    # Deliberately NOT a grep of the suite's source text. A bare
+    # Deliberately NOT a grep of the lib's source text. A bare
     # `grep REIFY_TS_FRESHNESS_TARGET_DIR` is satisfied by the knob appearing in a
     # comment — and that helper is heavily commented about exactly this knob, so
     # the grep would pass with the export deleted. Observing the value in a
     # GRANDCHILD process is what "exported" actually means, and no comment can
     # fake it.
-    assert "the semaphore e2e suite exists" test -f "$SEMAPHORE_E2E_SUITE"
+    assert "the semaphore e2e harness lib exists" test -f "$SEMAPHORE_E2E_LIB"
 
     local tmp probe stub observed rc=0
     tmp="$(mktemp -d)" || return 1
@@ -1017,32 +1020,35 @@ test_semaphore_e2e_harness_isolates_the_freshness_guard() {
     stub="$tmp/run-root/stubs"
 
     cat > "$probe" <<'PROBE'
-# `set -u` is deliberately OFF. The helper is self-contained today, but a future
-# edit that derives the path from one of that suite's globals would abort here
-# under -u and produce a FAIL about an unbound variable rather than about the
-# property under test. Without -u such a global expands empty, the derived path
-# stops matching the per-run root, and the per-run assertion below says so.
+# `set -u` is deliberately OFF. The helper derives the path from its argument
+# today, but a future edit that derives it from a caller suite's global would
+# abort here under -u and produce a FAIL about an unbound variable rather than
+# about the property under test. Without -u such a global expands empty, the
+# derived path stops matching the per-run root, and the per-run assertion below
+# says so.
 set -o pipefail
-src="$1"; stub="$2"
-body=$(sed -n '/^apply_hermetic_env() {$/,/^}$/p' "$src")
-if [ -z "$body" ]; then printf '%s' '__NO_FUNCTION__'; exit 0; fi
-eval "$body"
+lib="$1"; stub="$2"
+# A failed source must fail the probe: without -e it would fall through to the
+# sentinel branch below and exit 0.
+source "$lib" || { echo "probe: sourcing $lib failed" >&2; exit 1; }
+if ! declare -F apply_hermetic_env >/dev/null; then printf '%s' '__NO_FUNCTION__'; exit 0; fi
 apply_hermetic_env "$stub" "$stub.lock" 1
 # Grandchild process: only a genuinely EXPORTED variable survives this hop.
 bash -c 'printf "%s" "${REIFY_TS_FRESHNESS_TARGET_DIR:-__UNSET__}"'
 PROBE
 
-    observed=$(bash "$probe" "$SEMAPHORE_E2E_SUITE" "$stub" 2>&1) || rc=$?
-    # The helper is expected to be self-contained (exports only).
-    assert "apply_hermetic_env evaluates in isolation" ts_rc_is 0 "$rc" "$observed"
-    # If the helper was renamed or reshaped, this pin must follow it — silently
+    observed=$(bash "$probe" "$SEMAPHORE_E2E_LIB" "$stub" 2>&1) || rc=$?
+    # The lib is sourced whole, so the helper runs with every helper it calls.
+    assert "apply_hermetic_env runs from the sourced lib" ts_rc_is 0 "$rc" "$observed"
+    # If the helper was renamed or moved, this pin must follow it — silently
     # passing would leave the freshness isolation unproven.
-    assert "an 'apply_hermetic_env() {' definition exists in the semaphore e2e suite" \
+    assert "sourcing the semaphore e2e harness lib defines apply_hermetic_env" \
         test "$observed" != "__NO_FUNCTION__"
-    # Without the export that suite runs verify.sh's freshness leaves against the
-    # lane's REAL target/ with cargo stubbed: 'check' asserts a post-condition over
-    # archives the run never built, and 'ensure' bumps mtimes on the worktree's
-    # tracked tree-sitter sources (test_freshness_target_dir_override_is_a_clean_noop).
+    # Without the export the semaphore e2e members run verify.sh's freshness
+    # leaves against the lane's REAL target/ with cargo stubbed: 'check' asserts a
+    # post-condition over archives the run never built, and 'ensure' bumps mtimes
+    # on the worktree's tracked tree-sitter sources
+    # (test_freshness_target_dir_override_is_a_clean_noop).
     assert "apply_hermetic_env exports REIFY_TS_FRESHNESS_TARGET_DIR" \
         test "$observed" != "__UNSET__"
     # Per-run: the value must live inside the caller's own throwaway root, so two
