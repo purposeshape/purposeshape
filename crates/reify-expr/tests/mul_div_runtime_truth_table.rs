@@ -27,8 +27,6 @@
 //!   4778); β3's parity test REJECTS these statically.
 //! - `DATA-DRIVEN-Undef` — value-dependent Undef (e.g. divide-by-zero,
 //!   lib.rs:4633-4637); β3 EXCLUDES these from the parity comparison.
-//! - `degenerate-NOT-intentional` — a current `scale_components` shape that
-//!   is not a deliberate design (PRD decision 5 / survey H1-P7b).
 //! - `Matrix-diagnostic` — resolves PRD §10 Open-Question-2: `Value::Matrix`
 //!   has no arm in either function, so it is a statically-diagnostic bucket.
 
@@ -87,6 +85,11 @@ fn pt3(dim: DimensionVector, a: f64, b: f64, c: f64) -> Value {
 /// Build a rank-1 `Value::Tensor` from raw elements.
 fn tensor1(elems: Vec<Value>) -> Value {
     Value::Tensor(elems)
+}
+
+/// Build a rank-2 `Value::Tensor` from rows of elements.
+fn tensor2(rows: Vec<Vec<Value>>) -> Value {
+    Value::Tensor(rows.into_iter().map(Value::Tensor).collect())
 }
 
 /// Build a `Value::Matrix` — the user-facing matrix literal variant
@@ -726,6 +729,42 @@ fn mul_transform_times_transform_composes() {
     }
 }
 
+// ── MUL: matrix products ────────────────────────────────────────────────────
+
+/// INTENTIONAL (`matrix_product::matrix_times_vector`): `Tensor<2> × Vector →
+/// Vector`, one dot product per row, dimensions multiplied.
+#[test]
+fn mul_rank2_tensor_times_vector_yields_vector() {
+    let m = tensor2(vec![
+        vec![Value::Int(1), Value::Int(0), Value::Int(2)],
+        vec![Value::Int(0), Value::Int(3), Value::Int(0)],
+    ]);
+    let v = vec3(DimensionVector::LENGTH, 1.0, 2.0, 3.0);
+    let result = eval_binop(BinOp::Mul, m, v);
+    assert_eq!(
+        result,
+        Value::Vector(vec![Value::length(7.0), Value::length(6.0)])
+    );
+}
+
+/// INTENTIONAL (`matrix_product::matrix_times_matrix`): `Tensor<2> × Tensor<2>
+/// → Tensor<2>`, each cell the dot product of a left row and a right column.
+#[test]
+fn mul_rank2_tensor_times_rank2_tensor_yields_rank2_tensor() {
+    let a = tensor2(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    let result = eval_binop(BinOp::Mul, a.clone(), a);
+    assert_eq!(
+        result,
+        tensor2(vec![
+            vec![Value::Int(7), Value::Int(10)],
+            vec![Value::Int(15), Value::Int(22)],
+        ])
+    );
+}
+
 // ── DIV: numeric + Scalar arms ──────────────────────────────────────────────
 
 /// INTENTIONAL (lib.rs:4640-4648): `Int / Int` divisibility widening —
@@ -1127,14 +1166,25 @@ fn mul_vector_times_vector_is_undef() {
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
-/// STRUCTURAL-Undef (lib.rs:4627): `Tensor × Tensor → Undef` — kind-level.
-/// The Tensor scale-arm's guard excludes a `Tensor` "scalar" operand, so two
-/// Tensors fall to `_ => Undef`.
+/// STRUCTURAL-Undef: `Tensor<1> × Tensor<1> → Undef` — kind-level. A product
+/// needs a rank-2 left operand; a rank-1 one has no rows to dot with the
+/// right operand.
 #[test]
 fn mul_tensor_times_tensor_is_undef() {
     let a = tensor1(vec![Value::Int(1), Value::Int(2)]);
     let b = tensor1(vec![Value::Int(3), Value::Int(4)]);
     let result = eval_binop(BinOp::Mul, a, b);
+    assert!(result.is_undef(), "expected Undef, got {:?}", result);
+}
+
+/// STRUCTURAL-Undef: `Tensor<1> × Vector → Undef` — kind-level, as for
+/// `Tensor<1> × Tensor<1>`. The Tensor scale arm refuses a `Vector` partner, so
+/// the pairing does not become a tensor of scaled vectors.
+#[test]
+fn mul_rank1_tensor_times_vector_is_undef() {
+    let t = tensor1(vec![Value::Int(1), Value::Int(2)]);
+    let v = vec3(DimensionVector::LENGTH, 1.0, 2.0, 3.0);
+    let result = eval_binop(BinOp::Mul, t, v);
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
@@ -1310,37 +1360,7 @@ fn div_scalar_by_zero_is_undef() {
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
-// ── Degenerate scale_components shapes + Matrix open-question ──────────────
-
-/// degenerate-NOT-intentional (PRD decision 5, survey H1-P7b):
-/// `Tensor([Int,Int]) × Vector([len,len,len])` pins the CURRENT shape
-/// reached via the broad `(Tensor, non-Tensor)` guard (lib.rs:4459-4464) —
-/// `scale_components` (lib.rs:3892-3915) maps `eval_mul(component, Vector)`
-/// over each `Tensor` component, and since `Int × Vector` is ITSELF an
-/// intentional scale arm (4465-4473), each mapped result is a `Value::Vector`
-/// — so the overall result is a NON-Undef `Value::Tensor` whose elements are
-/// `Value::Vector` (nested tensor-of-vectors). This is shape garbage, not a
-/// deliberate design: no caller asked for a tensor-of-vectors, and future
-/// eval-side tightening (survey H1-P7b) may reject this combination outright.
-/// This file makes NO production changes — the shape is pinned as CURRENT
-/// behavior only, and must NOT be relied upon by any caller; if H1-P7b lands
-/// and turns this row Undef, this test is expected to need updating.
-#[test]
-fn mul_tensor_times_vector_yields_nested_tensor_of_vectors() {
-    let t = tensor1(vec![Value::Int(1), Value::Int(2)]);
-    let v = vec3(DimensionVector::LENGTH, 1.0, 2.0, 3.0);
-    let result = eval_binop(BinOp::Mul, t, v);
-    match result {
-        Value::Tensor(items) => {
-            assert_eq!(items.len(), 2, "expected 2 Tensor elements");
-            match &items[0] {
-                Value::Vector(inner) => assert_eq!(inner.len(), 3),
-                other => panic!("expected nested Vector element, got {:?}", other),
-            }
-        }
-        other => panic!("expected Tensor, got {:?}", other),
-    }
-}
+// ── Matrix open-question ────────────────────────────────────────────────────
 
 /// Matrix-diagnostic (resolves PRD §10 Open-Question-2): `Matrix × Real →
 /// Undef` rounds out the Mul-side Matrix sweep alongside
