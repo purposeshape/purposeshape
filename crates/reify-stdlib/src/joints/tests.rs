@@ -1,6 +1,6 @@
 use super::joint::{Joint, JointError, JointOperation, JointParseError};
 use super::{JOINT_KINDS, diagnose, is_joint_value};
-use crate::dynamics::spatial::SpatialVector6;
+use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 use crate::eval_builtin;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint, joint_of_kind,
@@ -6546,6 +6546,75 @@ fn a_coupling_over_a_revolute_reads_its_motion_value_as_an_angle() {
         ),
         "a length does not drive a coupling over a revolute"
     );
+}
+
+// ── the motion subspace in the moving frame ────────────────────────────────
+
+/// The coordinate transform from the base to the moving frame of
+/// [`planar_xy_joint`] at `[x, y, theta]`.
+fn planar_base_to_moving([x, y, theta]: [f64; 3]) -> SpatialTransform6 {
+    let (sin, cos) = (theta / 2.0).sin_cos();
+    let pose = Frame3::new([cos, 0.0, 0.0, sin], [x, y, 0.0]);
+    SpatialTransform6::coordinate_transform_from_pose(&pose)
+}
+
+#[test]
+fn a_planar_joints_translation_columns_turn_against_its_moving_frame() {
+    let joint = Joint::from_value(&planar_xy_joint()).expect("a planar joint");
+    let (position, q_dot) = ([0.2, 0.7, 1.1], [0.3, -0.5, 2.0]);
+    let subspace_at = |t: f64| {
+        let position = [0, 1, 2].map(|i| position[i] + t * q_dot[i]);
+        joint
+            .moving_subspace(&planar_base_to_moving(position), &q_dot)
+            .expect("a planar joint has a motion subspace")
+    };
+    let assert_close = |what: &str, got: SpatialVector6, want: [f64; 6], tolerance: f64| {
+        let got = got.as_array();
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < tolerance),
+            "{what}: expected {want:?}, got {got:?}"
+        );
+    };
+
+    let now = subspace_at(0.0);
+    let (sin, cos) = position[2].sin_cos();
+    let columns = [
+        [0.0, 0.0, 0.0, cos, -sin, 0.0],
+        [0.0, 0.0, 0.0, sin, cos, 0.0],
+        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    ];
+    assert_eq!((now.columns.len(), now.rates.len()), (3, 3));
+    for (i, want) in columns.into_iter().enumerate() {
+        assert_close(&format!("column {i}"), now.columns[i], want, 1e-12);
+    }
+
+    let step = 1e-6;
+    let (before, after) = (subspace_at(-step), subspace_at(step));
+    for i in 0..3 {
+        let mut difference = after.columns[i];
+        difference.axpy(-1.0, &before.columns[i]);
+        let want = difference.as_array().map(|c| c / (2.0 * step));
+        assert_close(&format!("rate {i}"), now.rates[i], want, 1e-8);
+    }
+}
+
+#[test]
+fn every_other_joints_motion_subspace_is_constant_in_its_moving_frame() {
+    let base_to_moving = planar_base_to_moving([0.2, 0.7, 1.1]);
+    for kind in JointKind::ALL {
+        // A planar joint is the case above, and a coupling has no subspace.
+        if matches!(kind, JointKind::Planar | JointKind::Coupling) {
+            continue;
+        }
+        let joint = Joint::from_value(&joint_of_kind(kind)).expect("the kind's fixture");
+        let moving = joint
+            .moving_subspace(&base_to_moving, &vec![2.0; kind.motion_dof()])
+            .expect("the kind has a motion subspace");
+        let fixed = joint.motion_subspace().expect("the same subspace");
+        assert_eq!(moving.columns, fixed, "{kind:?}");
+        let still = vec![SpatialVector6::zero(); fixed.len()];
+        assert_eq!(moving.rates, still, "{kind:?}");
+    }
 }
 
 // ── a mounted fixed joint composes its origin at either arity ──────────────

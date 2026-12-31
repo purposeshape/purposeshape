@@ -122,6 +122,10 @@ pub fn default_gravity() -> [f64; 3] {
 /// violation).  In release builds, a misordered chain would otherwise silently
 /// read the still-zero `v[p]`/`a[p]` entries and produce wrong torques with
 /// no diagnostic, hence the check is always-on rather than `debug_assert!`.
+///
+/// Panics for the same reason if a link's `subspace_rate`, `q_dot` or `q_ddot`
+/// does not have one entry per `subspace` column: a short one would silently
+/// drop its terms.
 pub fn inverse_dynamics_open_chain(links: &[RneaLink], gravity: [f64; 3]) -> Vec<Vec<f64>> {
     let n = links.len();
 
@@ -139,6 +143,18 @@ pub fn inverse_dynamics_open_chain(links: &[RneaLink], gravity: [f64; 3]) -> Vec
     let mut inertia: Vec<SpatialInertia6> = Vec::with_capacity(n);
 
     for (i, link) in links.iter().enumerate() {
+        let columns = link.subspace.len();
+        for (name, len) in [
+            ("subspace_rate", link.subspace_rate.len()),
+            ("q_dot", link.q_dot.len()),
+            ("q_ddot", link.q_ddot.len()),
+        ] {
+            assert_eq!(
+                len, columns,
+                "link {i}: {name} must have one entry per subspace column"
+            );
+        }
+
         let (v_p, a_p) = match link.parent {
             None => (v_base, a_base),
             Some(p) => {
@@ -221,11 +237,6 @@ pub fn inverse_dynamics_open_chain(links: &[RneaLink], gravity: [f64; 3]) -> Vec
                          (PRD §11.2); joint {i} has {} DOF",
                         link.subspace.len()
                     );
-                    assert!(
-                        !link.q_dot.is_empty(),
-                        "spring/damping compliance: joint {i} q_dot is empty \
-                         (expected 1 entry for a 1-DOF joint)",
-                    );
                 }
                 if let Some(k) = c.spring_rate {
                     tau_i[0] += -k * (c.position - c.neutral);
@@ -256,7 +267,8 @@ pub fn inverse_dynamics_open_chain(links: &[RneaLink], gravity: [f64; 3]) -> Vec
 ///
 /// # Panics
 /// Panics (propagating from [`inverse_dynamics_open_chain`]) if links are
-/// not in topological order.
+/// not in topological order, or a `subspace_rate` does not have one entry per
+/// `subspace` column.
 pub fn assemble_joint_space_inertia(links: &[RneaLink]) -> Vec<f64> {
     // Total DOF count n = Σ subspace.len() across all links.
     let n: usize = links.iter().map(|l| l.subspace.len()).sum();
@@ -889,5 +901,61 @@ mod tests {
             "tau[0][1]: expected {expected_tau1}, got {}",
             tau[0][1]
         );
+    }
+
+    // ── a motion subspace that moves in the link frame ────────────────────────
+    //
+    // Two slides fixed along the world x and y, then a turn about +z, at the
+    // instant the link frame lines up with the world. The body turns at w = 5
+    // rad/s, so in its own frame the slides turn at -w about z:
+    //   rate of x = -w z × x = (0, -5, 0),   rate of y = -w z × y = (5, 0, 0).
+    //
+    // 2 kg at r = 0.1 m along x, no gravity, q̈ = 0. The slide speeds are constant,
+    // so only the centripetal pull m·w²·r = 5 N is left, along -x and through the
+    // joint's origin: tau = [-5, 0, 0].
+    #[test]
+    fn subspace_rate_keeps_a_fixed_slide_free_of_force_while_the_link_turns() {
+        let slide = |axis| SpatialVector6::from_angular_linear([0.0; 3], axis);
+        let link = RneaLink {
+            parent: None,
+            parent_to_child: SpatialTransform6::from_frame3(&Frame3::identity()),
+            subspace: vec![
+                slide([1.0, 0.0, 0.0]),
+                slide([0.0, 1.0, 0.0]),
+                SpatialVector6::from_angular_linear([0.0, 0.0, 1.0], [0.0; 3]),
+            ],
+            subspace_rate: vec![
+                slide([0.0, -5.0, 0.0]),
+                slide([5.0, 0.0, 0.0]),
+                SpatialVector6::zero(),
+            ],
+            mass: 2.0,
+            com: [0.1, 0.0, 0.0],
+            inertia_about_com: [[0.0; 3]; 3],
+            q_dot: vec![3.0, -2.0, 5.0],
+            q_ddot: vec![0.0; 3],
+            compliance: None,
+        };
+
+        let tau = inverse_dynamics_open_chain(&[link], [0.0; 3]);
+
+        assert!(
+            tau[0]
+                .iter()
+                .zip([-5.0, 0.0, 0.0])
+                .all(|(got, want)| (got - want).abs() < 1e-12),
+            "expected [-5, 0, 0], got {:?}",
+            tau[0]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "link 0: subspace_rate must have one entry per subspace column")]
+    fn a_link_without_its_subspace_rates_panics() {
+        let link = RneaLink {
+            subspace_rate: Vec::new(),
+            ..pendulum_link(1.0, None)
+        };
+        inverse_dynamics_open_chain(&[link], default_gravity());
     }
 }
