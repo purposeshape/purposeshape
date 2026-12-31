@@ -15,7 +15,8 @@
 //! The reusable, solver-agnostic pieces are [`assert_order_ascending_by_abs_lambda`]
 //! (C3) and [`assert_implementations_agree`] (the BT2 body: C2 multiset
 //! agreement, C3 order, C5 provenance). Adding β's σ≠0 coverage is a one-line
-//! instantiation of the latter, not a new harness.
+//! instantiation of the latter, not a new harness. `eigen_fixtures`'
+//! `assert_eigen_residuals` ties the eigenvector columns to C3's order.
 //!
 //! BT2 had no test of its own in leaf α. Its definition is "dense and Lanczos at
 //! the same σ≠0 return the same eigenvalue multiset", and α could not instantiate
@@ -64,10 +65,11 @@
 //!   all run the Cholesky-symmetrized operator: C1's pre-PRD identity is waived
 //!   for B ≠ cI (PRD §6 2026-09-29 amendment), while C2–C6 hold.
 //!
-//! Fixtures A and C and the 1e-12 / 1e-8 tolerances are ported from the landed
-//! `crates/reify-solver-elastic/tests/eigensolve_synthetic.rs`, where they are
-//! already measured against this same `gevd_real` / `partial_self_adjoint_eigen`
-//! pair (`dense_recovers_known_spectrum_on_5x5_diagonal_pair` and
+//! Fixtures A and C live in `common/eigen_fixtures.rs`, because
+//! `eigensolve_synthetic.rs` solves the same two. The 1e-12 / 1e-8 tolerances on
+//! them were measured there, against this same `gevd_real` /
+//! `partial_self_adjoint_eigen` pair
+//! (`dense_recovers_known_spectrum_on_5x5_diagonal_pair` and
 //! `shift_invert_and_dense_agree_on_80dof_synthetic_pair`). The tolerances here
 //! are therefore a measured precedent, not a guess.
 //!
@@ -100,12 +102,18 @@
 //! #7602: 6.415 s slowest, `dense_and_lanczos_agree_on_a_non_identity_b` /
 //! 6.434 s over 21 tests.)
 
-use faer::Mat;
+#[path = "common/eigen_fixtures.rs"]
+mod eigen_fixtures;
+
+use eigen_fixtures::{
+    FIXTURE_C_N, assert_eigen_residuals, fixture_a, fixture_a_expected, fixture_c,
+    fixture_c_expected_5,
+};
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::SplitCholesky;
 use reify_solver_elastic::eigensolve::test_support::{
-    graded_diagonal_b_pencil, identity, indefinite_b_pencil, laplacian_lambda, laplacian_lambdas,
-    laplacian_pencil, neumann_laplacian,
+    graded_diagonal_b_pencil, identity, indefinite_b_pencil, laplacian_lambda, laplacian_pencil,
+    neumann_laplacian,
 };
 use reify_solver_elastic::eigensolve::{
     EigenSolverOptions, EigenSolverResult, LanczosMetric, ShiftInvertFailure, SparseFactorRef,
@@ -114,35 +122,8 @@ use reify_solver_elastic::eigensolve::{
 };
 
 // ---------------------------------------------------------------------------
-// Fixtures (ported from eigensolve_synthetic.rs — see module docs)
+// Fixtures D and E, and the pieces of A and C only this file needs
 // ---------------------------------------------------------------------------
-
-/// Fixture A: K = I (5×5 identity), B = diag(1,2,3,4,5). Dense path only.
-fn fixture_a() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let n = 5;
-    let k_trips: Vec<Triplet<usize, usize, f64>> =
-        (0..n).map(|i| Triplet::new(i, i, 1.0)).collect();
-    let b_trips: Vec<Triplet<usize, usize, f64>> =
-        (0..n).map(|i| Triplet::new(i, i, (i + 1) as f64)).collect();
-    let k = SparseRowMat::try_new_from_triplets(n, n, &k_trips).unwrap();
-    let b = SparseRowMat::try_new_from_triplets(n, n, &b_trips).unwrap();
-    (k, b)
-}
-
-/// Closed-form Fixture-A spectrum in ascending |λ|.
-/// `Kφ = λBφ` → `Iφ = λ·diag(b_i)φ` → `λ_i = 1/b_i`.
-fn fixture_a_expected() -> [f64; 5] {
-    [0.2, 0.25, 1.0 / 3.0, 0.5, 1.0]
-}
-
-/// Fixture C: K = tridiag(-1,2,-1) (80×80), B = I. n=80 > 64 so Lanczos runs.
-const FIXTURE_C_N: usize = 80;
-
-/// Fixture C, from the crate's shared seam so the pencil and its closed form
-/// have ONE definition across the four test sites that drive them.
-fn fixture_c() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    laplacian_pencil(FIXTURE_C_N)
-}
 
 /// Fixture D: K = diag(−2, −0.5, 1, 3, 4), B = I (5×5). Dense path only.
 ///
@@ -238,11 +219,6 @@ fn fixture_e() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
 /// matching the formula and the way the modes are named throughout this file.
 fn fixture_c_lambda(k: usize) -> f64 {
     laplacian_lambda(FIXTURE_C_N, k)
-}
-
-/// Closed-form smallest 5 eigenvalues of fixture C.
-fn fixture_c_expected_5() -> [f64; 5] {
-    laplacian_lambdas(FIXTURE_C_N)
 }
 
 // ---------------------------------------------------------------------------
@@ -452,76 +428,6 @@ fn sigma_zero_is_the_identity_on_both_implementations() {
     // `shift_invert_and_dense_agree_on_80dof_synthetic_pair` already measures
     // for this exact pair.
     assert_implementations_agree(&dense_c, &lanczos_c, 1e-8, "BT2 fixture C at σ=0");
-}
-
-// ---------------------------------------------------------------------------
-// Eigenvector residual helper (ported from eigensolve_synthetic.rs)
-//
-// Pins the C3 column permutation to the eigenvalue permutation: an
-// implementation that reorders `eigenvalues` without reordering the matching
-// eigenvector columns passes an eigenvalue-only assertion and fails this one.
-// ---------------------------------------------------------------------------
-
-/// `y = M · x` for a `SparseRowMat` (CSR), by iterating stored entries.
-fn csr_matvec(m: &SparseRowMat<usize, f64>, x: &[f64]) -> Vec<f64> {
-    let n = m.nrows();
-    assert_eq!(x.len(), m.ncols());
-    let m_ref = m.as_ref();
-    let m_sym = m_ref.symbolic();
-    let mut y = vec![0.0_f64; n];
-    for (i, y_i) in y.iter_mut().enumerate() {
-        let cols = m_sym.col_idx_of_row_raw(i);
-        let vals = m_ref.val_of_row(i);
-        let mut acc = 0.0_f64;
-        for (col_idx, &val) in cols.iter().zip(vals.iter()) {
-            acc += val * x[*col_idx];
-        }
-        *y_i = acc;
-    }
-    y
-}
-
-fn l2_norm(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
-/// Assert `‖K φ_i − λ_i B φ_i‖ / ‖K φ_i‖ < tol` for every returned mode.
-fn assert_eigen_residuals(
-    k: &SparseRowMat<usize, f64>,
-    b: &SparseRowMat<usize, f64>,
-    eigenvalues: &[f64],
-    eigenvectors: &Mat<f64>,
-    tol: f64,
-    ctx: &str,
-) {
-    let n = k.nrows();
-    assert_eq!(
-        eigenvectors.nrows(),
-        n,
-        "{ctx}: eigenvector row count mismatch"
-    );
-    assert_eq!(
-        eigenvectors.ncols(),
-        eigenvalues.len(),
-        "{ctx}: eigenvector column count must match eigenvalue count",
-    );
-    for (i, &lam) in eigenvalues.iter().enumerate() {
-        let phi: Vec<f64> = (0..n).map(|row| eigenvectors[(row, i)]).collect();
-        let k_phi = csr_matvec(k, &phi);
-        let b_phi = csr_matvec(b, &phi);
-        let resid: Vec<f64> = k_phi
-            .iter()
-            .zip(b_phi.iter())
-            .map(|(k_, b_)| k_ - lam * b_)
-            .collect();
-        let rel = l2_norm(&resid) / l2_norm(&k_phi).max(f64::MIN_POSITIVE);
-        assert!(
-            rel < tol,
-            "{ctx}: mode[{i}] (λ={lam}) — ‖Kφ − λBφ‖/‖Kφ‖ = {rel:.3e} ≥ tol = {tol:.3e}; \
-             the eigenvector column does not belong to this eigenvalue, so the C3 \
-             column permutation has drifted from the eigenvalue permutation",
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
