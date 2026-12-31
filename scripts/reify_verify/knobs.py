@@ -19,7 +19,7 @@ the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
 reap-orphans` reads, outside verify; and the values verify sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
-removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step,
+removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on each vitest step,
 REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
 its reporter, and REIFY_TEST_UNITS_PASS, REIFY_TEST_UNITS_LIMIT_SECS and
 REIFY_TEST_UNITS_POLICY, which testunits sets on a nextest run for
