@@ -28,7 +28,8 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
@@ -46,6 +47,7 @@ MANIFEST = re.compile(r"docs/prds/(?:.+/)?[^/]+\.capability-manifest\.(?:md|yaml
 STEM_CITED_DIR = "tests/prd-gate/fixtures/"
 
 FULL_PATH = "full-path"
+PINNED = "pinned"
 BARE_FIXTURES_DIR = "bare-fixtures-dir"
 BARE_NAME = "bare-name"
 BARE_STEM = "bare-stem"
@@ -59,9 +61,15 @@ _SEGMENT = r"(?:[\w.*-]|\{[\w.,*-]*\})+"
 PATH_TOKEN = re.compile(
     rf"{_START}(?:{_SEGMENT}/)*fixtures/(?:{_SEGMENT}/)*{_SEGMENT}\.ri{_END}"
 )
-NAME_TOKEN = re.compile(rf"{_START}[\w-]+\.ri{_END}")
+NAME_TOKEN = re.compile(rf"{_START}{_SEGMENT}\.ri{_END}")
 STEM_TOKEN = re.compile(rf"{_START}[A-Za-z_][\w-]*(?![\w/{{}}*-]|\.\w)")
 AFTER_OPEN_BRACE = re.compile(r"\{[\w.,*-]*$")
+BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
+MARKDOWN_BOLD = re.compile(r"\*\*(?!/)")
+
+# What may surround a full path that git does not track at HEAD.
+PIN_BEFORE = re.compile(r"(?<!\w)([0-9a-f]{7,40}):$")
+PENDING_AFTER = re.compile(r"[`'\"]?\s*\(#\d+ pending\)")
 
 EXIT_CLEAN = 0
 EXIT_VIOLATIONS = 1
@@ -79,6 +87,23 @@ class Citation:
     col: int
     token: str
     form: str
+    pin: str | None = None  # the commit a PINNED token is read at
+    is_pending: bool = False  # a FULL_PATH marked as still to be created
+
+    def as_json(self):
+        return {
+            "path": self.path,
+            "line": self.line,
+            "col": self.col,
+            "token": self.token,
+            "form": self.form,
+        }
+
+    def pinned_objects(self):
+        """The `<sha>:<path>` git object names this citation depends on."""
+        if self.form != PINNED:
+            return ()
+        return tuple(f"{self.pin}:{path}" for path in expand_braces(self.token))
 
 
 @dataclass(frozen=True)
@@ -90,7 +115,7 @@ class Violation:
 
     def as_json(self):
         return {
-            **asdict(self.citation),
+            **self.citation.as_json(),
             "kind": self.kind,
             "candidates": self.candidates,
             "remedy": self.remedy,
@@ -132,6 +157,28 @@ class TrackedIndex:
             ),
         )
 
+    def tracks(self, path):
+        if "*" in path:
+            return any(fnmatchcase(tracked, path) for tracked in self.ri_paths)
+        return path in self.ri_paths
+
+    def fixtures_named(self, name):
+        if "*" not in name:
+            return self.fixtures_by_name.get(name, ())
+        return tuple(
+            path for tracked, paths in self.fixtures_by_name.items()
+            if fnmatchcase(tracked, name) for path in paths
+        )
+
+    def identified_by(self, token):
+        """The fixtures a bare `<name>.ri` token identifies on its own."""
+        return tuple(
+            path
+            for name in expand_braces(token) if is_compound(name.removesuffix(".ri"))
+            for path in self.fixtures_named(name)
+            if PurePosixPath(path).name in self.citable_names
+        )
+
 
 def is_fixture(path):
     return "fixtures" in PurePosixPath(path).parts[:-1]
@@ -142,19 +189,49 @@ def is_compound(stem):
     return "_" in stem or "-" in stem
 
 
-def tracked_paths(root):
+def expand_braces(token):
+    group = BRACE_GROUP.search(token)
+    if not group:
+        return (token,)
+    head, tail = token[:group.start()], token[group.end():]
+    return tuple(
+        expansion
+        for alternative in group[1].split(",")
+        for expansion in expand_braces(head + alternative + tail)
+    )
+
+
+def run_git(root, *args, stdin=""):
     env = {name: value for name, value in os.environ.items() if name not in GIT_ENV_REMOVED}
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z"], env=env, capture_output=True,
+            ["git", "-C", str(root), *args],
+            env=env, input=stdin.encode(), capture_output=True,
         )
     except OSError as err:
         raise CannotCheck(f"git: {err.strerror or err}") from err
     if proc.returncode != 0:
         stderr = proc.stderr.decode(errors="replace").strip()
-        raise CannotCheck(f"{root}: git ls-files failed: {stderr}")
-    listing = proc.stdout.decode(errors="surrogateescape")
-    return tuple(path for path in listing.split("\0") if path)
+        raise CannotCheck(f"{root}: git {args[0]} failed: {stderr}")
+    return proc.stdout.decode(errors="surrogateescape")
+
+
+def tracked_paths(root):
+    return tuple(path for path in run_git(root, "ls-files", "-z").split("\0") if path)
+
+
+def existing_blobs(root, objects):
+    """Those of `objects`, `<sha>:<path>` names, that git resolves to a file."""
+    if not objects:
+        return frozenset()
+    replies = run_git(
+        root, "cat-file", "--batch-check=%(objecttype)",
+        stdin="".join(f"{name}\n" for name in objects),
+    )
+    return frozenset(
+        name for name, reply in zip(objects, replies.splitlines(), strict=True)
+        if reply == "blob"
+    )
 
 
 def read_manifest(root, path):
@@ -178,24 +255,34 @@ def blank(matches, text):
     return text
 
 
-def scan_line(path, number, text, index):
-    def citation(match, form):
-        return Citation(path, number, match.start() + 1, match.group(), form)
+def path_citation(path, number, text, match):
+    pin = PIN_BEFORE.search(text, 0, match.start())
+    if match.group().startswith("fixtures/"):
+        form = BARE_FIXTURES_DIR
+    else:
+        form = PINNED if pin else FULL_PATH
+    return Citation(
+        path, number, match.start() + 1, match.group(), form,
+        pin=pin[1] if form == PINNED else None,
+        is_pending=form == FULL_PATH and bool(PENDING_AFTER.match(text, match.end())),
+    )
 
+
+def scan_line(path, number, text, index):
+    text = blank(MARKDOWN_BOLD.finditer(text), text)
     paths = find_tokens(PATH_TOKEN, text)
     for match in paths:
-        in_bare_dir = match.group().startswith("fixtures/")
-        yield citation(match, BARE_FIXTURES_DIR if in_bare_dir else FULL_PATH)
+        yield path_citation(path, number, text, match)
 
     text = blank(paths, text)
     names = find_tokens(NAME_TOKEN, text)
     for match in names:
-        if match.group() in index.citable_names:
-            yield citation(match, BARE_NAME)
+        if index.identified_by(match.group()):
+            yield Citation(path, number, match.start() + 1, match.group(), BARE_NAME)
 
     for match in find_tokens(STEM_TOKEN, blank(names, text)):
         if match.group() in index.citable_stems:
-            yield citation(match, BARE_STEM)
+            yield Citation(path, number, match.start() + 1, match.group(), BARE_STEM)
 
 
 def scan_manifest(path, text, index):
@@ -203,23 +290,39 @@ def scan_manifest(path, text, index):
         yield from sorted(scan_line(path, number, line, index), key=lambda found: found.col)
 
 
-def classify(citation, index):
-    """The Violation `citation` commits, or None."""
-    if citation.form == FULL_PATH and citation.token in index.ri_paths:
-        return None
-    kind = UNRESOLVED if citation.form == FULL_PATH else citation.form
-    name = PurePosixPath(citation.token).name
-    if citation.form == BARE_STEM:
-        candidates = (f"{STEM_CITED_DIR}{name}.ri",)
+def classify(citation, index, blobs):
+    """The Violation `citation` commits, or None. `blobs` holds the pinned
+    objects that exist."""
+    if citation.form not in (FULL_PATH, PINNED):
+        candidates = full_paths(citation, index)
+        return Violation(citation, citation.form, candidates, cite_instead(candidates))
+    if citation.form == PINNED:
+        missing = [name for name in citation.pinned_objects() if name not in blobs]
     else:
-        candidates = index.fixtures_by_name.get(name, ())
-    return Violation(citation, kind, candidates, remedy(candidates))
+        missing = [path for path in expand_braces(citation.token) if not index.tracks(path)]
+    if not missing or citation.is_pending:
+        return None
+    candidates = tuple(dict.fromkeys(
+        found for path in missing for found in index.fixtures_named(PurePosixPath(path).name)
+    ))
+    return Violation(
+        citation, UNRESOLVED, candidates,
+        f"not tracked: {', '.join(missing)}; {cite_instead(candidates)}, mark a fixture "
+        "still to be created `<path> (#NNNN pending)`, or pin a deleted one `<sha>:<path>`",
+    )
 
 
-def remedy(candidates):
-    if not candidates:
-        return "no tracked fixture has this name"
-    return f"cite the full path: {' or '.join(candidates)}"
+def full_paths(citation, index):
+    """The full-path spellings a bare citation could have meant."""
+    if citation.form == BARE_STEM:
+        return (f"{STEM_CITED_DIR}{citation.token}.ri",)
+    name = PurePosixPath(citation.token).name
+    named = (path for each in expand_braces(name) for path in index.fixtures_named(each))
+    return tuple(sorted({f"{PurePosixPath(path).parent}/{name}" for path in named}))
+
+
+def cite_instead(candidates):
+    return f"cite the full path {' or '.join(candidates) or 'of a tracked fixture'}"
 
 
 def parse_args(argv):
@@ -250,7 +353,10 @@ def check(root):
     ]
     if not citations:
         raise CannotCheck(f"0 fixture citations in {len(manifests)} capability manifests")
-    verdicts = (classify(citation, index) for citation in citations)
+    blobs = existing_blobs(
+        root, [name for citation in citations for name in citation.pinned_objects()]
+    )
+    verdicts = (classify(citation, index, blobs) for citation in citations)
     return manifests, citations, [verdict for verdict in verdicts if verdict]
 
 
@@ -265,7 +371,7 @@ def main(argv=None):
         json.dump(
             {
                 "manifests": len(manifests),
-                "citations": [asdict(citation) for citation in citations],
+                "citations": [citation.as_json() for citation in citations],
                 "violations": [violation.as_json() for violation in violations],
             },
             sys.stdout, indent=2, ensure_ascii=False,
