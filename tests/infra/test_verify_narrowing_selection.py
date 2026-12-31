@@ -12,9 +12,9 @@ reify_verify. The record and the text plan are two projections of one plan:
 the closure, the narrowing, the vitest lane and the selective-infra leaves,
 degraded inputs included, must read the same in both. Both projections render
 one plan, so agreement alone pins no selector: each scenario also states the
-narrowing or the leaves it must produce. The consolidatable crate set, which
-selects the harness-layout member, is probed through the manifests that declare
-it, and its failure through the lib function the planner calls,
+narrowing or the leaves it must produce. The consolidatable crate set, whose
+test units select the harness-layout member, is probed through the manifests that
+declare it, and its failure through the lib function the planner calls,
 harness_layout_consolidatable_crates. The lock-charter leaf is
 probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. Which paths feed
 the reify-audit ratchets is tests/infra/test_verify_audit_scope.py's subject.
@@ -251,6 +251,22 @@ def branch_rename(source, destination):
     return change
 
 
+def branch_undeclare(scope_class, path):
+    """Start a branch at HEAD, then commit the manifest `path` without its `scope_class` declaration."""
+
+    def change(clone):
+        clone.start_branch()
+        manifest = clone.root / path
+        text = manifest.read_text(encoding="utf-8")
+        declaration = f"\n{scope_class} = true\n"
+        assert text.count(declaration) == 1, f"premise: {path} declares {scope_class}"
+        manifest.write_text(text.replace(declaration, "\n"), encoding="utf-8")
+        clone.git("add", "--", path)
+        clone.commit(f"scope-record probe: {path} drops {scope_class}")
+
+    return change
+
+
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
@@ -320,8 +336,14 @@ SELECTION_SCENARIOS = {
     "staged modified consolidatable crate manifest": SelectionScenario(
         "staged", staged("crates/reify-eval/Cargo.toml"), (LAYOUT, *STAGED_WHOLE_TREE)
     ),
-    "branch modified non-consolidatable crate manifest": SelectionScenario(
-        "branch", branch_commit("crates/reify-doc/Cargo.toml")
+    "branch consolidatable crate manifest drops its declaration": SelectionScenario(
+        "branch", branch_undeclare("harness_consolidatable", "crates/reify-eval/Cargo.toml"), (LAYOUT,)
+    ),
+    "branch modified undeclared crate manifest": SelectionScenario(
+        "branch", branch_commit("crates/reify-doc/Cargo.toml"), (LAYOUT,)
+    ),
+    "branch modified manifest outside crates/": SelectionScenario(
+        "branch", branch_commit("gui/src-tauri/Cargo.toml"), (LAYOUT,)
     ),
     "branch modified standalone": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")
