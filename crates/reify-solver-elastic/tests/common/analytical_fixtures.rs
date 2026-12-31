@@ -1,5 +1,5 @@
-//! The analytical references and reference fixtures shared by this crate's
-//! analytical-validation binaries: the Timoshenko cantilever tip deflection
+//! The analytical references and reference fixtures shared by the test binaries
+//! that check a solve against theory: the Timoshenko cantilever tip deflection
 //! and its face-mean measurement, P1 nodal stress recovery, and the Lamé
 //! thick-walled-cylinder reference with its quarter-annulus P1 mesh,
 //! symmetry / plane-strain BCs, inner-pressure loads, solve-and-recover
@@ -8,6 +8,9 @@
 //! Not a test binary. It builds on `fea_harness`, so a consumer declares both
 //! `#[path = "common/fea_harness.rs"] mod fea_harness;` and
 //! `#[path = "common/analytical_fixtures.rs"] mod analytical_fixtures;` at its crate root.
+//! Each consumer uses a subset of the fixtures, hence the `dead_code` allowance.
+
+#![allow(dead_code)]
 
 use reify_solver_elastic::{
     DirichletBc, FaceOrder, IsotropicElastic, StressElement, apply_traction_load,
