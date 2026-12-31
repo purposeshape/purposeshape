@@ -184,7 +184,8 @@ impl DecodeStdlibInput for CgSolverOptions {
     const STRUCTURE: &'static str = STRUCTURE;
 
     fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
-        let max_iter: u32 = required_positive_count(data, STRUCTURE, "max_iter")?;
+        let max_iter: u32 =
+            required_positive_count(data, STRUCTURE, ElasticOptions::MAX_ITER_FIELD)?;
         Ok(CgSolverOptions {
             tolerance: required_positive_finite_field(
                 data,
@@ -231,6 +232,11 @@ pub(crate) struct ElasticOptions {
     pub(crate) adaptive: AdaptiveParams,
     pub(crate) cg: CgSolverOptions,
     pub(crate) linear_solver: LinearSolverChoice,
+}
+
+impl ElasticOptions {
+    /// The `ElasticOptions` field `cg.max_iter` is read from.
+    pub(crate) const MAX_ITER_FIELD: &'static str = "max_iter";
 }
 
 impl DecodeStdlibInput for ElasticOptions {

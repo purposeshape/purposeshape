@@ -448,7 +448,7 @@ pub(crate) fn max_iter_not_applicable_warning(
     let not_applicable = ParamNotApplicable {
         trampoline: ELASTIC_STATIC_HONORED_SET.trampoline,
         structure: ELASTIC_STATIC_HONORED_SET.structure,
-        param: "max_iter",
+        param: ElasticOptions::MAX_ITER_FIELD,
         value: Value::Int(
             i64::try_from(max_iter).expect("ElasticOptions.max_iter decodes from a u32"),
         ),
