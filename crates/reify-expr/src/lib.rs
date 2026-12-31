@@ -23,6 +23,7 @@ mod geometry_description;
 pub mod interp;
 pub mod kleene;
 mod making;
+mod matrix_product;
 mod non_differentiable;
 mod opening;
 mod option_recovery;
@@ -91,6 +92,7 @@ use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, Compiled
 
 use ctor_member_order::{CtorMember, ctor_member_order};
 use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projection};
+use matrix_product::{ScalarOps, matrix_times_matrix, matrix_times_vector, rectangular_rows};
 use reader::{CellReader, RoundReader};
 use scope_chain::{Frame, ScopeChain};
 
@@ -4009,43 +4011,8 @@ fn validate_rank2_tensors(a: &[Value], b: &[Value]) -> Option<Value> {
         return Some(Value::Undef);
     }
 
-    // Both claim rank-2. Verify ALL rows are Tensor (not just first).
-    if !a.iter().all(|r| matches!(r, Value::Tensor(_)))
-        || !b.iter().all(|r| matches!(r, Value::Tensor(_)))
-    {
-        return Some(Value::Undef);
-    }
-
-    // Empty inner rows (0-column matrix) → Undef.
-    let a_has_empty = a
-        .iter()
-        .any(|r| matches!(r, Value::Tensor(row) if row.is_empty()));
-    let b_has_empty = b
-        .iter()
-        .any(|r| matches!(r, Value::Tensor(row) if row.is_empty()));
-    if a_has_empty || b_has_empty {
-        return Some(Value::Undef);
-    }
-
-    // Jagged validation: all rows in each operand must have the same column count.
-    let a_cols = match &a[0] {
-        Value::Tensor(r) => r.len(),
-        _ => 0,
-    };
-    if !a
-        .iter()
-        .all(|r| matches!(r, Value::Tensor(row) if row.len() == a_cols))
-    {
-        return Some(Value::Undef);
-    }
-    let b_cols = match &b[0] {
-        Value::Tensor(r) => r.len(),
-        _ => 0,
-    };
-    if !b
-        .iter()
-        .all(|r| matches!(r, Value::Tensor(row) if row.len() == b_cols))
-    {
+    // Both claim rank-2: a non-Tensor row, an empty row or jagged rows → Undef.
+    if rectangular_rows(a).is_none() || rectangular_rows(b).is_none() {
         return Some(Value::Undef);
     }
 
@@ -4347,6 +4314,12 @@ fn finite_components_3(x: f64, y: f64, z: f64, dim: DimensionVector) -> Option<V
     (x.is_finite() && y.is_finite() && z.is_finite()).then(|| make_components_3(x, y, z, dim))
 }
 
+/// The operators a matrix product combines its cells with.
+const MATRIX_CELL_OPS: ScalarOps = ScalarOps {
+    mul: eval_mul,
+    add: eval_add,
+};
+
 pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
     // A non-finite product is Undef, as for every arithmetic operator (see `eval_pow`).
     let result = match (lv, rv) {
@@ -4468,9 +4441,21 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
             ),
             _ => Value::Undef,
         },
+        // Matrix * Matrix, both rank-2 Tensors
+        (Value::Tensor(left), Value::Tensor(right)) if is_rank2(right) => {
+            matrix_times_matrix(left, right, MATRIX_CELL_OPS)
+        }
+        // Matrix * Vector → Vector; a rank-1 Tensor is a vector too. A left
+        // operand that is not rank 2 has no rows to multiply and gives Undef.
+        (Value::Tensor(matrix), Value::Vector(vector) | Value::Tensor(vector)) => {
+            matrix_times_vector(matrix, vector, MATRIX_CELL_OPS)
+        }
         // Scalar * Tensor or Tensor * Scalar: scale each component
         (Value::Tensor(components), scalar) | (scalar, Value::Tensor(components))
-            if !matches!(scalar, Value::Tensor(_)) =>
+            if !matches!(
+                scalar,
+                Value::Vector(_) | Value::Point(_) | Value::Tensor(_) | Value::Transform { .. }
+            ) =>
         {
             scale_components(components, scalar, eval_mul, Value::Tensor)
         }
