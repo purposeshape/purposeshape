@@ -12,6 +12,7 @@
 //! This crate names only public items of reify-eval-core.
 
 pub mod choices;
+pub mod orders;
 
 mod coverage;
 mod fresh;
