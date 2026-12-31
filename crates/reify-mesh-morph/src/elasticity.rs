@@ -406,11 +406,7 @@ pub fn elasticity_morph_with_cg_opts(
     }
 
     let elements: Vec<AssemblyElement<'_>> = (0..n_elements)
-        .map(|i| AssemblyElement {
-            id: i,
-            connectivity: &connectivities[i],
-            k_e: &k_elements[i],
-        })
+        .map(|i| AssemblyElement::new(i, &connectivities[i], &k_elements[i]))
         .collect();
 
     // One thread. Assembly gives the same bits at any thread count and

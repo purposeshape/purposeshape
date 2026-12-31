@@ -108,6 +108,11 @@ impl<'a> AssemblyElement<'a> {
         element
     }
 
+    /// The element's global node IDs, in local-node order.
+    pub fn connectivity(&self) -> &'a [usize] {
+        self.connectivity
+    }
+
     /// `d_e = k_e.n_dofs / connectivity.len()`, the element's DOF stride.
     fn dofs_per_node(&self) -> usize {
         self.k_e.n_dofs / self.connectivity.len()
