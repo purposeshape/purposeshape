@@ -177,23 +177,21 @@ pub fn distributed_tip_load(end: &[usize], f_mag: f64) -> Vec<(usize, f64)> {
     end.iter().map(|&n| (n * 3 + 1, -per)).collect()
 }
 
-/// Deduplicate Dirichlet BCs.
+/// Sort `bcs` by DOF and drop duplicates that agree on the value, which
+/// `apply_dirichlet_row_elimination` needs: it takes each DOF at most once.
 ///
-/// `apply_dirichlet_row_elimination` panics on duplicate DOF indices (debug
-/// builds). This helper mirrors the dedup pattern from `shell_benchmarks.rs`.
-/// In debug builds, asserts that conflicting values at the same DOF surface
-/// rather than being silently dropped.
+/// # Panics
+///
+/// If two BCs prescribe different values at the same DOF.
 pub fn dedup_bcs(bcs: &mut Vec<DirichletBc>) {
     bcs.sort_by_key(|bc| bc.dof);
-    if cfg!(debug_assertions) {
-        for w in bcs.windows(2) {
-            if w[0].dof == w[1].dof {
-                assert_eq!(
-                    w[0].value, w[1].value,
-                    "dedup_bcs: conflicting values at DOF {} ({} vs {})",
-                    w[0].dof, w[0].value, w[1].value,
-                );
-            }
+    for w in bcs.windows(2) {
+        if w[0].dof == w[1].dof {
+            assert_eq!(
+                w[0].value, w[1].value,
+                "dedup_bcs: conflicting values at DOF {} ({} vs {})",
+                w[0].dof, w[0].value, w[1].value,
+            );
         }
     }
     bcs.dedup_by_key(|bc| bc.dof);
