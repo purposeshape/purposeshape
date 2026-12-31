@@ -314,11 +314,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let k_e = element_stiffness_p1(&UNIT_TET_P1_NODES, &mat);
         let connectivity = [0usize, 1, 2, 3];
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let ControlFlow::Continue(k) =
             assemble_stiffness(4, &[element], NonZeroUsize::MIN, &mut never_cancel);
         k
@@ -337,16 +333,8 @@ mod tests {
         let conn1 = [1usize, 2, 3, 4];
         // Both elements reuse the unit-tet k_e — the test only needs an SPD CSR with realistic shared-DOF coupling, not a physically consistent assembly.
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn0,
-                k_e: &k_e,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn1,
-                k_e: &k_e,
-            },
+            AssemblyElement::new(0, &conn0, &k_e),
+            AssemblyElement::new(1, &conn1, &k_e),
         ];
         let ControlFlow::Continue(k) =
             assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);

@@ -89,7 +89,11 @@ impl<'a> AssemblyElement<'a> {
             k_e.n_dofs,
             remainder,
         );
-        let element = Self { id, connectivity, k_e };
+        let element = Self {
+            id,
+            connectivity,
+            k_e,
+        };
         let dofs_per_node = element.dofs_per_node();
         assert!(
             dofs_per_node >= 1,
@@ -743,11 +747,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 12);
 
         let connectivity = [0usize, 1, 2, 3];
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(4, &[element], 1);
         assert_eq!(k.nrows(), 12);
         assert_eq!(k.ncols(), 12);
@@ -798,16 +798,8 @@ mod tests {
         let conn0 = [0usize, 1, 2, 3];
         let conn1 = [1usize, 2, 3, 4];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn0,
-                k_e: &k_e0,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn1,
-                k_e: &k_e1,
-            },
+            AssemblyElement::new(0, &conn0, &k_e0),
+            AssemblyElement::new(1, &conn1, &k_e1),
         ];
         let n_nodes = 5;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -884,11 +876,7 @@ mod tests {
         let elements: Vec<AssemblyElement<'_>> = conns
             .iter()
             .enumerate()
-            .map(|(i, c)| AssemblyElement {
-                id: i,
-                connectivity: c,
-                k_e: &k_e,
-            })
+            .map(|(i, c)| AssemblyElement::new(i, c, &k_e))
             .collect();
 
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -928,11 +916,7 @@ mod tests {
         let elements: Vec<AssemblyElement<'_>> = conns
             .iter()
             .enumerate()
-            .map(|(id, connectivity)| AssemblyElement {
-                id,
-                connectivity,
-                k_e: &k_e,
-            })
+            .map(|(id, connectivity)| AssemblyElement::new(id, connectivity, &k_e))
             .collect();
         let _ = assemble_uncancelled(137 + 3, &elements, 8);
     }
@@ -957,11 +941,7 @@ mod tests {
 
         let connectivity: [usize; 10] = std::array::from_fn(|i| i);
         assert_eq!(connectivity.len(), 10);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(10, &[element], 1);
         assert_eq!(k.nrows(), 30);
         assert_eq!(k.ncols(), 30);
@@ -998,11 +978,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 24);
 
         let connectivity: [usize; 8] = std::array::from_fn(|i| i);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(8, &[element], 1);
 
         // Pure-hex mesh ⇒ D = 3 (NOT 6), so dim = 3 · 8 = 24 (NOT 48).
@@ -1050,11 +1026,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 18);
 
         let connectivity: [usize; 6] = std::array::from_fn(|i| i);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(6, &[element], 1);
 
         assert_eq!(
@@ -1101,11 +1073,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 30);
 
         let connectivity: [usize; 10] = std::array::from_fn(|i| i);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(10, &[element], 1);
 
         // Pure-P2 mesh ⇒ max(d_e) = 3 ⇒ dim = 30 (NOT 60).
@@ -1169,16 +1137,8 @@ mod tests {
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
         let n_nodes = 6;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1294,11 +1254,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 18);
 
         let connectivity = [0usize, 1, 2];
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(3, &[element], 1);
         // 6 DOFs/node × 3 nodes = 18.
         assert_eq!(k.nrows(), 18);
@@ -1363,21 +1319,9 @@ mod tests {
         let conn_hex = [0usize, 4, 5, 6, 7, 8, 9, 10];
         let conn_wedge = [0usize, 11, 12, 13, 14, 15];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_hex,
-                k_e: &k_e_hex,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_wedge,
-                k_e: &k_e_wedge,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_hex, &k_e_hex),
+            AssemblyElement::new(2, &conn_wedge, &k_e_wedge),
         ];
         let n_nodes = 16;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1586,21 +1530,9 @@ mod tests {
         let conn_shell_a = [0usize, 4, 5];
         let conn_shell_b = [0usize, 6, 7];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell_a,
-                k_e: &k_e_shell,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_shell_b,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell_a, &k_e_shell),
+            AssemblyElement::new(2, &conn_shell_b, &k_e_shell),
         ];
         let n_nodes = 8;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1660,21 +1592,9 @@ mod tests {
         let conn_hex = [0usize, 4, 5, 6, 7, 8, 9, 10];
         let conn_wedge = [0usize, 11, 12, 13, 14, 15];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_hex,
-                k_e: &k_e_hex,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_wedge,
-                k_e: &k_e_wedge,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_hex, &k_e_hex),
+            AssemblyElement::new(2, &conn_wedge, &k_e_wedge),
         ];
         let n_nodes = 16;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1724,11 +1644,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &mat);
         let conn = [0usize, 1, 2, 3];
-        let elements = [AssemblyElement {
-            id: 0,
-            connectivity: &conn,
-            k_e: &k_e,
-        }];
+        let elements = [AssemblyElement::new(0, &conn, &k_e)];
         let summary = detect_orphan_dofs(4, &elements);
         assert_eq!(summary.count, 0);
         assert!(summary.examples.is_empty());
@@ -1754,16 +1670,8 @@ mod tests {
         let conn_shell = [0usize, 4, 5];
         let n_nodes = 6usize;
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
 
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1830,16 +1738,8 @@ mod tests {
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
         let summary = detect_orphan_dofs(6, &elements);
         let s = format!("{}", summary);
@@ -1902,21 +1802,9 @@ mod tests {
         let conn_tet1 = [1usize, 2, 3, 4];
         let conn_tet2 = [5usize, 6, 7, 8];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_tet1,
-                k_e: &k_e_tet1,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_tet2,
-                k_e: &k_e_tet2,
-            },
+            AssemblyElement::new(0, &conn_shell, &k_e_shell),
+            AssemblyElement::new(1, &conn_tet1, &k_e_tet1),
+            AssemblyElement::new(2, &conn_tet2, &k_e_tet2),
         ];
         let summary = detect_orphan_dofs(n_nodes, &elements);
         assert_eq!(summary.count, 24, "fixture must produce 24 orphans");
@@ -1985,21 +1873,9 @@ mod tests {
         let conn_tet1 = [1usize, 2, 3, 4];
         let conn_tet2 = [5usize, 6, 7, 8];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_tet1,
-                k_e: &k_e_tet1,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_tet2,
-                k_e: &k_e_tet2,
-            },
+            AssemblyElement::new(0, &conn_shell, &k_e_shell),
+            AssemblyElement::new(1, &conn_tet1, &k_e_tet1),
+            AssemblyElement::new(2, &conn_tet2, &k_e_tet2),
         ];
         let summary = detect_orphan_dofs(n_nodes, &elements);
 
@@ -2046,16 +1922,8 @@ mod tests {
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
         let summary = detect_orphan_dofs(6, &elements);
 
@@ -2222,11 +2090,7 @@ mod tests {
             .iter()
             .zip(ke_list.iter())
             .enumerate()
-            .map(|(i, (conn, ke))| AssemblyElement {
-                id: i,
-                connectivity: conn.as_slice(),
-                k_e: ke,
-            })
+            .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
             .collect();
 
         // Reference assembly (repeat 0).
@@ -2360,11 +2224,7 @@ mod tests {
             .iter()
             .zip(k_es)
             .enumerate()
-            .map(|(id, (conn, k_e))| AssemblyElement {
-                id,
-                connectivity: conn.as_ref(),
-                k_e,
-            })
+            .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_ref(), k_e))
             .collect()
     }
 
@@ -2627,11 +2487,7 @@ mod tests {
     fn assemble_stiffness_out_of_range_node_panics() {
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
         let conn = [0usize, 1, 2, 5];
-        let element = AssemblyElement {
-            id: 42,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(42, &conn, &k_e);
         let _ = assemble_uncancelled(4, &[element], 1);
     }
 
@@ -2650,11 +2506,7 @@ mod tests {
     fn assemble_stiffness_contract_panics_precede_a_breaking_poll() {
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
         let conn = [0usize, 1, 2, 5];
-        let element = AssemblyElement {
-            id: 42,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(42, &conn, &k_e);
         let _ = assemble_stiffness(4, &[element], NonZeroUsize::MIN, &mut || {
             ControlFlow::Break(())
         });

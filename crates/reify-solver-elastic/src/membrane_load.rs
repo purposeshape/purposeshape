@@ -541,11 +541,7 @@ fn solve_active_pass(
         .iter()
         .zip(k_mats.iter())
         .enumerate()
-        .map(|(id, (conn, kt))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e: kt,
-        })
+        .map(|(id, (conn, kt))| AssemblyElement::new(id, conn.as_slice(), kt))
         .collect();
 
     let ControlFlow::Continue(mut k_global) =

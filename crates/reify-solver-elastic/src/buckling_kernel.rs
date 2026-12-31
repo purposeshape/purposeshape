@@ -498,7 +498,7 @@ pub fn solve_buckling_kernel(
         .iter()
         .zip(k_elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
 
     let ControlFlow::Continue(k_full) =
@@ -574,7 +574,7 @@ pub fn solve_buckling_kernel(
         .iter()
         .zip(neg_k_g_elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
 
     let ControlFlow::Continue(neg_k_g_full) =
@@ -678,7 +678,7 @@ pub fn solve_buckling_kernel_p2(
         .iter()
         .zip(k_elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
 
     let ControlFlow::Continue(k_full) =
@@ -749,7 +749,7 @@ pub fn solve_buckling_kernel_p2(
         .iter()
         .zip(neg_k_g_elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
 
     let ControlFlow::Continue(neg_k_g_full) =

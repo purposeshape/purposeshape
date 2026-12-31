@@ -1038,11 +1038,7 @@ mod tests {
         let elements: Vec<AssemblyElement<'_>> = conns
             .iter()
             .enumerate()
-            .map(|(i, c)| AssemblyElement {
-                id: i,
-                connectivity: c,
-                k_e: &k_e,
-            })
+            .map(|(i, c)| AssemblyElement::new(i, c, &k_e))
             .collect();
 
         let ControlFlow::Continue(mut k) =
