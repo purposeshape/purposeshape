@@ -410,7 +410,7 @@ fn unify_scalar_param_conflict_emits_type_arg_conflict() {
         },
         &mut subst,
     );
-    match result {
+    match result.map_err(|conflict| *conflict) {
         Err(TypeArgConflict {
             param,
             existing,
