@@ -8,7 +8,7 @@ use reify_eval_core::Kind;
 
 use super::driver::Driver;
 use super::families::a_call_past_a_children_setting_and_its_reader;
-use super::family::{Family, SnapshotNo};
+use super::family::{Family, Rule, SnapshotNo};
 use super::gate::*;
 use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, gate_walk_tests, open};
 use super::id_order;
@@ -560,5 +560,21 @@ fn a_call_past_a_children_setting_runs_a_cell_twice_where_the_last_snapshot_orde
             "(cell bodies started, cell results filed), the snapshots {order:?} by id, least \
              first"
         );
+    }
+}
+
+/// The walk of the gate with the two ids the other way round: it plays the
+/// session in which a cell body runs twice in the gate's order, and in this
+/// one no session breaks R2 or R4, which its family asserts, so a breach is
+/// a mismatch that names the session.
+#[test]
+fn a_call_past_a_children_setting_walked_with_its_last_snapshot_ordered_above_its_source_runs_no_body_twice()
+ {
+    let walk = a_call_past_a_children_setting_and_its_reader_as_a_chain_ordered_above();
+    let session = a_call_and_its_reader_asked_down_three_snapshots(&walk.walk.family);
+    assert!(walk.walk.enumerates(&session));
+    let reached = walk.walked();
+    for rule in [Rule::R2, Rule::R4] {
+        assert!(reached.times_judged(rule) > 0, "{rule:?} was judged");
     }
 }
