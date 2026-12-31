@@ -54,6 +54,9 @@ scripts/flake-density-report.py    tests/infra/test_flake_density_report.sh
 # pair at the bottom of this file. Without this row a --scope branch diff
 # touching only the .py selects no infra test at all.
 tests/infra/test_flake_density_report.py    tests/infra/test_flake_density_report.sh
+# Task 6432: the manifest fixture-citation gate's checker, and its contract tests.
+scripts/check-manifest-fixture-citations.py    tests/infra/test_manifest_fixture_citations.sh
+tests/infra/test_manifest_fixture_citations.py    tests/infra/test_manifest_fixture_citations.sh
 # Task 10282: the helper-mint guard's assertions live in its .py; a .py-only diff selects the wrapper.
 tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_tmp_python_helpers.sh
 # Tasks 11058, 11504: an edit to a skill's coverage record, to the record gate's .py, or to scripts/reify_verify/selection.py, whose `mapped_globs` the gate reads the map with, selects the gate.

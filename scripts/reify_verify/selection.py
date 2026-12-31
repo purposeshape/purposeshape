@@ -53,7 +53,8 @@ PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
 PDROP_LEAF = "tests/infra/test_reify_audit_pdrop.sh"
 CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
-STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
+MANIFEST_FIXTURE_CITATION_LEAF = "tests/infra/test_manifest_fixture_citations.sh"
+STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF, MANIFEST_FIXTURE_CITATION_LEAF)
 PLINECITE_LEAF = "tests/infra/test_reify_audit_plinecite.sh"
 # The checks that read Rust comments, so a comment-only .rs change can red them; a narrow merge gate
 # runs every one for a delta holding a .rs path (reads_rust_comments). Beyond PTODO and PLINECITE, the
