@@ -26,7 +26,7 @@
 //! uses reads directly.
 
 use std::cell::LazyCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use reify_core::{PathElement, PathStep};
 use reify_eval_core::Step;
@@ -428,6 +428,28 @@ impl DirectReach {
             .iter()
             .filter(|(_, reach)| reach.reads_directly(objective))
             .map(|(unknown, _)| unknown.clone())
+            .collect()
+    }
+
+    /// The unknowns that read each objective one of the terms `used` is of
+    /// directly ([`DirectReach::read_directly_by`]), by the objective's
+    /// position in `relation`, which lists it. `used` names each term by its
+    /// objective's position and its own, as [`PartReach::uses`] does. Each
+    /// objective is asked once, however many of its terms are used: the
+    /// answer is the same for them all, and takes looking through all it
+    /// reads for each unknown.
+    pub(crate) fn readers(
+        &self,
+        relation: &ProblemRelation,
+        used: &[(usize, usize)],
+    ) -> BTreeMap<usize, Vec<UnknownName>> {
+        let objectives: BTreeSet<usize> = used.iter().map(|&(objective, _)| objective).collect();
+        objectives
+            .into_iter()
+            .map(|objective| {
+                let readers = self.read_directly_by(&relation.objectives[objective]);
+                (objective, readers)
+            })
             .collect()
     }
 }

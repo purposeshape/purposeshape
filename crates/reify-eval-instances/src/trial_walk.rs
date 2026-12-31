@@ -1095,6 +1095,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
         // Bound before the loop: the index is not `Sync`, so it must be gone
         // by the loop's reads.
         let used = reach.uses(&RelationIndex::of(&problem.relation));
+        let readers = direct.readers(&problem.relation, &used);
         for (objective, term) in used {
             let written = objective_of(problem, objective);
             let line = self.objective_line(at, written);
@@ -1102,7 +1103,6 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 1 => Some(Arc::clone(&written.text)),
                 _ => None,
             };
-            let read_directly_by = direct.read_directly_by(&problem.relation.objectives[objective]);
             let name = TermName::new(at.to_vec(), objective, term);
             let steps = name.steps();
             let (read, depended) = self
@@ -1125,7 +1125,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 value: term_value(read),
                 depended,
                 gap,
-                read_directly_by,
+                read_directly_by: readers[&objective].clone(),
             });
         }
     }

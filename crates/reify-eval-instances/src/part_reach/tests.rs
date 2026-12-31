@@ -2,6 +2,8 @@
 //! #11837), at the owner and one level below, over problems the host
 //! answers from source alone.
 
+use std::collections::BTreeMap;
+
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 
 use super::{Affects, DirectReach, PartReach, reach_at};
@@ -386,6 +388,12 @@ fn the_terms_the_part_uses(relation: &ProblemRelation, group: &[UnknownName]) {
     PartReach::of_part(group).uses(&RelationIndex::of(relation));
 }
 
+fn who_reads_what_the_part_uses(relation: &ProblemRelation, group: &[UnknownName]) {
+    let used = PartReach::of_part(group).uses(&RelationIndex::of(relation));
+    let readers = DirectReach::of_part(group).readers(relation, &used);
+    assert_eq!(readers, BTreeMap::from([(0, group.to_vec())]));
+}
+
 /// What M joined unknowns reach one level below, each alone and as one
 /// part, and what counts for the part, cost what the relation lists, M
 /// squared: no unknown walks what the others are listed at.
@@ -404,11 +412,20 @@ fn composing_a_wide_part_one_level_down_costs_what_the_relation_lists() {
     }
 }
 
-/// The terms a part of M joined unknowns uses, of an objective whose M
-/// terms each name them all, cost what the relation lists too.
+/// The terms a part of M joined unknowns uses, of an objective of M squared
+/// terms that reads them all directly, and who reads it so cost what the
+/// relation lists too: who reads the objective is not asked for each term.
 #[test]
 fn the_terms_a_wide_part_uses_cost_what_the_relation_lists() {
-    assert_costs_what_is_listed("the terms the part uses in DenseTerms", |m| {
-        steps_of(Wide::DenseTerms, m, the_terms_the_part_uses)
-    });
+    for (what, compose) in [
+        (
+            "the terms the part uses",
+            the_terms_the_part_uses as fn(&_, &_),
+        ),
+        ("who reads what the part uses", who_reads_what_the_part_uses),
+    ] {
+        assert_costs_what_is_listed(&format!("{what} in DenseTerms"), |m| {
+            steps_of(Wide::DenseTerms, m, compose)
+        });
+    }
 }

@@ -36,8 +36,9 @@ fn chain(m: usize) -> String {
     unknowns + &links
 }
 
-/// An objective of `m` terms that each read the sum of the chain's `m`
-/// unknowns.
+/// An objective that adds the sum of the chain's `m` unknowns `m` times
+/// over, each time scaled. A constant factor is distributed over a sum, so
+/// it has `m` squared terms, each of one unknown.
 fn dense_terms(m: usize) -> String {
     let joined = |parts: Vec<String>| parts.join(" + ");
     let sum = joined((0..m).map(|i| format!("n{i}")).collect());
@@ -109,7 +110,7 @@ fn a_chain_of_unknowns() {
 
 #[test]
 #[ignore = "a wall-clock figure, printed: run by hand"]
-fn a_chain_under_an_objective_whose_every_term_reads_it_all() {
+fn a_chain_under_an_objective_of_m_squared_terms() {
     println!("{TABLE_HEAD}");
     for m in [25, 50, 100] {
         print_row("dense terms", m, &(chain(m) + &dense_terms(m)));
