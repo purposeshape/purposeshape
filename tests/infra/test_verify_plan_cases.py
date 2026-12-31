@@ -929,6 +929,9 @@ VERIFY_SCOPE_LIB = "tests/infra/verify_scope_fixture_lib.sh"
 VERIFY_SCOPE_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_scope*.sh", "30m")
 SEMAPHORE_E2E_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_semaphore_e2e*.sh", "30m")
 FRESHNESS_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_freshness.sh", "10m")
+CARGO_METADATA_REPLAY = "tests/infra/cargo_metadata_replay.py"
+PLAN_CASES_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_plan_cases.sh", "30m")
+CARGO_METADATA_REPLAY_LEAF_WALL = _leaf_prefix("tests/infra/test_cargo_metadata_replay.sh", "10m")
 
 
 class TestRegionKnobs(PlanCases):
@@ -1106,6 +1109,13 @@ class TestSelectiveInfraLeafWalls(PlanCases):
             stdout=(GENERATE_STAMP_LEAF_WALL, ABI_PIN_LEAF_WALL),
         ))
 
+    def test_the_plan_cases_member_outlasts_its_sibling(self):
+        self.clone.stage(CARGO_METADATA_REPLAY)
+        self.check(Case(
+            plan(f"test staged {CARGO_METADATA_REPLAY}", "test", "--scope", "staged"),
+            stdout=(PLAN_CASES_LEAF_WALL, CARGO_METADATA_REPLAY_LEAF_WALL),
+        ))
+
     def test_a_wildcard_row_selecting_the_build_rs_member_carries_its_wall(self):
         self.clone.append(INFRA_MAP, f"{WILDCARD_PROBE}    {TREE_SITTER_WILDCARD}\n")
         self.clone.stage(WILDCARD_PROBE)
@@ -1116,7 +1126,7 @@ class TestSelectiveInfraLeafWalls(PlanCases):
         ))
 
     def test_the_verify_family_loop_carries_its_long_members_wall(self):
-        """The glob selects test_verify_scope.sh and test_verify_semaphore_e2e_slot.sh; either one's 30m is enough."""
+        """The glob selects several long-wall members; any one's 30m is enough."""
         self.clone.stage(CPU_ADMIT_CHANGE)
         self.check(Case(
             plan(f"test staged {CPU_ADMIT_CHANGE}", "test", "--scope", "staged"),
