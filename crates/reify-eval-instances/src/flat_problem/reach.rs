@@ -21,6 +21,7 @@ use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
 use crate::core_seam::{self, Read};
 use crate::part_reach::{self, Affects, PartReach};
 use crate::problem::{ChildInstances, Problem};
+use crate::relation_index::RelationIndex;
 use crate::step_map;
 
 /// A future the flat problem's recursion boxes.
@@ -81,15 +82,16 @@ impl<'a> Reach<'a> {
     /// is `owner`: the owner entered.
     pub(super) fn new(cx: &'a Cx, owner: &OwnProblem, names: &[UnknownName]) -> Self {
         let problem = owner.shared();
+        let index = RelationIndex::of(&problem.relation);
         let reach = PartReach::of_part(names);
-        let below = reach.below(&problem.relation);
+        let below = reach.below(&index);
         let others: Vec<UnknownName> = owner
             .unknowns()
             .map(|unknown| unknown.name())
             .filter(|name| !names.contains(name))
             .collect();
         let others = PartReach::of_part(&others);
-        let others_below = others.below(&problem.relation);
+        let others_below = others.below(&index);
         let entered = Entered {
             problem,
             reach,
@@ -307,9 +309,10 @@ impl<'a> Reach<'a> {
             .expect("one read gives one answer")
         {
             Read::Value(problem) => {
-                let below = reach.below(&problem.relation);
+                let index = RelationIndex::of(&problem.relation);
+                let below = reach.below(&index);
                 let others = others.map(|others| {
-                    let others_below = others.below(&problem.relation);
+                    let others_below = others.below(&index);
                     (others, others_below)
                 });
                 Ok(Instance::Entered(Entered {

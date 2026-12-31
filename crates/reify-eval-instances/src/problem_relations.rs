@@ -55,7 +55,10 @@ use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
 
+mod by_source;
 mod groups;
+
+use by_source::BySource;
 
 /// What the second output records of an instance's sources, for the paths
 /// the instance is handed: of `table`, its definition's, and of the braces
@@ -88,6 +91,7 @@ pub(crate) fn relation_of(
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
     let unknowns: Vec<UnknownAffects> = names
         .unknowns
+        .listed()
         .iter()
         .map(|(source, unknown)| UnknownAffects {
             unknown: unknown.clone(),
@@ -96,6 +100,7 @@ pub(crate) fn relation_of(
         .collect();
     let inputs = names
         .inputs
+        .listed()
         .iter()
         .map(|(source, input)| {
             let reach = reach(source);
@@ -208,9 +213,9 @@ enum Table {
 /// The problem's names for the sources of its tables.
 struct Names {
     /// Each unknown the problem lists, as a source of its tables.
-    unknowns: Vec<(Source, UnknownName)>,
+    unknowns: BySource<UnknownName>,
     /// Each input the instance is given, as a source of its tables.
-    inputs: Vec<(Source, Input)>,
+    inputs: BySource<Input>,
 }
 
 impl Names {
@@ -255,8 +260,8 @@ impl Names {
                 Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
             });
         Self {
-            unknowns,
-            inputs: parameters.chain(handed).chain(writer).collect(),
+            unknowns: BySource::new(unknowns),
+            inputs: BySource::new(parameters.chain(handed).chain(writer).collect()),
         }
     }
 
@@ -264,18 +269,8 @@ impl Names {
     /// problem's order and the inputs in the instance's.
     fn affectors(&self, sources: &[Source]) -> Affectors {
         Affectors {
-            unknowns: self
-                .unknowns
-                .iter()
-                .filter(|(source, _)| sources.contains(source))
-                .map(|(_, unknown)| unknown.clone())
-                .collect(),
-            inputs: self
-                .inputs
-                .iter()
-                .filter(|(source, _)| sources.contains(source))
-                .map(|(_, input)| input.clone())
-                .collect(),
+            unknowns: self.unknowns.among(sources),
+            inputs: self.inputs.among(sources),
         }
     }
 
@@ -378,12 +373,7 @@ impl Names {
                     name: name.clone(),
                 },
             },
-            own: self
-                .unknowns
-                .iter()
-                .filter(|(source, _)| reads.own.contains(source))
-                .map(|(_, unknown)| unknown.clone())
-                .collect(),
+            own: self.unknowns.among(&reads.own),
             below: reads
                 .below
                 .iter()

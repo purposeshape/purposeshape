@@ -33,11 +33,13 @@ use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{BelowTies, Source, TableAffects, TieClass, link_groups};
 
+use super::by_source::BySource;
 use crate::affect::{
     BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
+use crate::relation_steps::step;
 use crate::step_map;
 
 /// What the groups are found from.
@@ -45,7 +47,7 @@ pub(super) struct Listed<'a> {
     pub(super) problem: &'a Problem,
     /// Each unknown the problem lists, as a source of its tables, in the
     /// problem's order.
-    pub(super) sources: &'a [(Source, UnknownName)],
+    pub(super) sources: &'a BySource<UnknownName>,
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
@@ -64,6 +66,10 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .iter()
         .map(|unknown| &unknown.reach)
         .collect();
+    let mut positions: HashMap<&UnknownName, usize> = HashMap::with_capacity(count);
+    for (at, listed) in listed.unknowns.iter().enumerate() {
+        positions.entry(&listed.unknown).or_insert(at);
+    }
     let terms = listed
         .objectives
         .iter()
@@ -72,16 +78,18 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
             term.affected_by
                 .unknowns
                 .iter()
-                .filter_map(|unknown| position(listed.sources, unknown))
+                .inspect(|_| step())
+                .filter_map(|unknown| positions.get(unknown).copied())
                 .collect()
         });
+    // A link of one unknown joins nothing, and `link_groups` walks every
+    // group for each link it is given.
+    let joining = links(&reaches, &listed.own.below_ties)
+        .into_iter()
+        .chain(terms)
+        .filter(|link| link.len() > 1);
     let alone = (0..count).map(|at| HashSet::from([at]));
-    let found = link_groups(
-        links(&reaches, &listed.own.below_ties)
-            .into_iter()
-            .chain(terms)
-            .chain(alone),
-    );
+    let found = link_groups(joining.chain(alone));
     let mut groups: Vec<Vec<usize>> = found
         .into_iter()
         .map(|group| {
@@ -123,23 +131,26 @@ fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
     let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
     for (at, reach) in reaches.iter().enumerate() {
         for constraint in &reach.constraints {
+            step();
             by_constraint.entry(constraint).or_default().insert(at);
         }
     }
     let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
-    for reach in reaches {
-        for below in reach
-            .below
-            .iter()
-            .filter(|below| below.reached == Reached::Whole)
-        {
-            let steps = below.steps.as_slice();
-            links.push(
-                (0..reaches.len())
-                    .filter(|&other| reaches_inside(reaches[other], steps))
-                    .collect(),
-            );
-        }
+    // One link for each instance reached whole, however many unknowns reach
+    // it so.
+    let whole: HashSet<&[PathStep]> = reaches
+        .iter()
+        .flat_map(|reach| &reach.below)
+        .inspect(|_| step())
+        .filter(|below| below.reached == Reached::Whole)
+        .map(|below| below.steps.as_slice())
+        .collect();
+    for steps in whole {
+        links.push(
+            (0..reaches.len())
+                .filter(|&at| reaches_inside(reaches[at], steps))
+                .collect(),
+        );
     }
     for below in ties {
         for class in &below.classes {
@@ -183,9 +194,11 @@ pub(super) fn read_inside(reach: &Reach, ties: &[BelowTies]) -> Vec<Vec<PathStep
         let named = reach
             .constraints
             .iter()
+            .inspect(|_| step())
             .any(|constraint| constraint.typed().starts_with(&below.steps));
         let tied = ties
             .iter()
+            .inspect(|_| step())
             .filter(|ties| ties.steps == below.steps)
             .flat_map(|ties| &ties.classes)
             .any(|class| inputs.iter().any(|input| holds(class, input)));
@@ -205,10 +218,12 @@ fn reaches_inside(reach: &Reach, steps: &[PathStep]) -> bool {
     reach
         .constraints
         .iter()
+        .inspect(|_| step())
         .any(|constraint| constraint.typed().starts_with(steps))
         || reach
             .below
             .iter()
+            .inspect(|_| step())
             .any(|reached| reached.steps.starts_with(steps) || steps.starts_with(&reached.steps))
 }
 
@@ -217,6 +232,7 @@ fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<Input> {
     reach
         .below
         .iter()
+        .inspect(|_| step())
         .filter(|below| below.steps == steps)
         .filter_map(|below| match &below.reached {
             Reached::Inputs(inputs) => Some(inputs.clone()),
@@ -235,12 +251,7 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
         .iter()
         .chain(&unknown.given_under)
         .flat_map(|guard| guard_sources(listed, guard))
-        .filter_map(|source| {
-            listed
-                .sources
-                .iter()
-                .position(|(listed, _)| *listed == source)
-        })
+        .filter_map(|source| listed.sources.position(&source))
         .collect()
 }
 
@@ -312,8 +323,4 @@ fn argument_guard_sources(own: &TableAffects, at: &[Step], k: u64) -> Option<Vec
 /// steps `steps` is the one at `at`.
 fn stands_at(steps: &[PathStep], at: &[Step]) -> bool {
     step_map::core_steps(steps).is_ok_and(|steps| steps == at)
-}
-
-fn position(sources: &[(Source, UnknownName)], unknown: &UnknownName) -> Option<usize> {
-    sources.iter().position(|(_, held)| held == unknown)
 }

@@ -6,6 +6,7 @@
 //! those `declares` gives a declaration for, each once.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::Path;
 
 use reify_core::{DefinitionName, DimensionVector, PathName};
@@ -15,6 +16,8 @@ use reify_eval_source::{
 };
 use reify_ir::Value;
 
+use crate::affect::ProblemRelation;
+use crate::constraint_name::UnknownName;
 use crate::given_arguments::GivenArguments;
 use crate::made_arguments::{MadeArgument, MadeArguments, ValuesByPath};
 use crate::member_evaluation::{Evaluation, Scope, declared_members};
@@ -235,6 +238,132 @@ pub(crate) fn written_problem(
 /// The problem of a root of `definition`, written in `source`.
 pub(crate) fn root_problem(source: &str, definition: &str) -> Problem {
     problem_in(&compiled(source), definition, None, None)
+}
+
+/// An `Asm` of M whole-number unknowns `n0`, `n1` and on, joined in a
+/// chain, in the shapes whose problem's relation is wide: everything the
+/// chain reaches lists all M. A root, but for [`Wide::Given`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Wide {
+    /// The chain alone.
+    Chain,
+    /// A sub for each unknown, given it.
+    Subs,
+    /// One sub, given the sum of them all.
+    OneSub,
+    /// Each constraint of the chain written under a guard no unknown can
+    /// affect.
+    Guarded,
+    /// A second chain, `g0`, `g1` and on, each of its constraints written
+    /// under a guard its first unknown decides: two groups.
+    AnotherGroupGuarded,
+    /// A constraint for each unknown that reads them all.
+    Dense,
+    /// That, and one sub that is there only where a guard they all decide
+    /// holds: every unknown reaches it whole.
+    DenseGuardedSub,
+    /// An objective that adds the sum of them all M times over, each time
+    /// scaled. A constant factor is distributed over a sum, so its terms are
+    /// M squared, each of one unknown, and it reads them all directly.
+    DenseTerms,
+    /// A constraint for each unknown that reads them all, in a sub of a root
+    /// `Top` that is given M parameters `a0`, `a1` and on: each read by a
+    /// constraint of its own and by M terms of an objective no unknown can
+    /// affect. So the instance is given M inputs, none of which the chain's
+    /// group is given.
+    Given,
+}
+
+impl Wide {
+    pub(crate) const ALL: [Wide; 9] = [
+        Wide::Chain,
+        Wide::Subs,
+        Wide::OneSub,
+        Wide::Guarded,
+        Wide::AnotherGroupGuarded,
+        Wide::Dense,
+        Wide::DenseGuardedSub,
+        Wide::DenseTerms,
+        Wide::Given,
+    ];
+
+    /// The problem of `Asm` in the shape with `m` unknowns in its chain.
+    pub(crate) fn problem(self, m: usize) -> Problem {
+        let definitions = compiled(&self.source(m));
+        match self {
+            Wide::Given => written_problem(&definitions, "Asm", "Top", "c"),
+            _ => problem_in(&definitions, "Asm", None, None),
+        }
+    }
+
+    /// The source of the shape with `m` unknowns in its chain.
+    fn source(self, m: usize) -> String {
+        let each = |line: &dyn Fn(usize) -> String| (0..m).map(line).collect::<String>();
+        let chain = |unknown: &str, guard: &str| -> String {
+            let unknowns = each(&|i| format!("  let {unknown}{i} : Int = auto\n"));
+            let links: String = (1..m)
+                .map(|i| format!("  constraint {unknown}{} < {unknown}{i}{guard}\n", i - 1))
+                .collect();
+            unknowns + &links
+        };
+        let sum = |name: &str| joined(0..m, &|i| format!("{name}{i}"));
+        let terms = |read: &str| joined(1..m + 1, &|k| format!("{read} * {k}"));
+        let dense = || {
+            format!("  let s = {}\n", sum("n"))
+                + &each(&|i| format!("  constraint n{i} < s + 1000\n"))
+        };
+        let members = match self {
+            Wide::Chain => chain("n", ""),
+            Wide::Subs => chain("n", "") + &each(&|i| format!("  sub p{i} = Part(w: n{i})\n")),
+            Wide::OneSub => chain("n", "") + &format!("  sub p = Part(w: {})\n", sum("n")),
+            Wide::Guarded => format!("  param on : Bool = true\n{}", chain("n", " where on")),
+            Wide::AnotherGroupGuarded => chain("n", "") + &chain("g", " where g0 < 5"),
+            Wide::Dense => chain("n", "") + &dense(),
+            Wide::DenseGuardedSub => {
+                chain("n", "") + &dense() + "  sub p = Part(w: 1) where s > 0\n"
+            }
+            Wide::DenseTerms => {
+                chain("n", "") + &format!("  let s = {}\n  minimize {}\n", sum("n"), terms("s"))
+            }
+            Wide::Given => {
+                each(&|i| format!("  param a{i} : Int = 0\n"))
+                    + &chain("n", "")
+                    + &dense()
+                    + &each(&|i| format!("  constraint a{i} > 0 - 5\n"))
+                    + &format!("  let t = {}\n  minimize {}\n", sum("a"), terms("t"))
+            }
+        };
+        let holder = match self {
+            Wide::Given => {
+                let given: Vec<String> = (0..m).map(|i| format!("a{i}: 1")).collect();
+                format!(
+                    "structure def Top {{ sub c = Asm({}) }}\n",
+                    given.join(", ")
+                )
+            }
+            _ => String::new(),
+        };
+        format!(
+            "structure def Part {{ param w : Int = 1  constraint w > 0 - 5 }}\n\
+             structure def Asm {{\n{members}}}\n{holder}"
+        )
+    }
+}
+
+/// `each` of `range`, summed.
+fn joined(range: Range<usize>, each: &dyn Fn(usize) -> String) -> String {
+    range.map(each).collect::<Vec<_>>().join(" + ")
+}
+
+/// The group of the chain of a [`Wide`] problem, whose relation is
+/// `relation`: the one that holds `n0`.
+pub(crate) fn wide_group(relation: &ProblemRelation) -> Vec<UnknownName> {
+    let first = UnknownName::below_owner(vec![member_step("n0")]);
+    relation
+        .group_of(&first)
+        .unwrap_or_else(|| panic!("the relation lists the group of `n0`: {relation:#?}"))
+        .unknowns
+        .clone()
 }
 
 /// The arguments the sub `sub` of the entry definition `definition` writes,
