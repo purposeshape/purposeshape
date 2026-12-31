@@ -65,22 +65,11 @@ pub struct JointCompliance {
 pub struct RneaLink {
     /// Index of the parent link, or `None` for the base (root) body.
     pub parent: Option<usize>,
-    /// The composed spatial motion transform `X_{p→i}` (parent frame to this
-    /// link's frame): `X_J(q_i) · X_T(i)`.  Computed by the caller from the
-    /// joint value and snapshot coordinates (Value-level work owned by RBD-η).
-    ///
-    /// **Construction note (convention-critical).** When the fixed tree offset
-    /// `r` (joint origin in the *parent* frame) is nonzero, do **not** pass it
-    /// together with the joint rotation in a single `Frame3`:
-    /// `SpatialTransform6::from_frame3(Frame3{E, r})` yields `xlt(r)·rot(E)`
-    /// (translation applied in the *child* frame; see spatial.rs's pinned
-    /// `−r̃·E` block convention). The RNEA tree transform requires
-    /// `rot(E)·xlt(r)` (offset in the parent frame), so compose a pure rotation
-    /// with a pure translation:
-    /// `from_frame3(Frame3{E, 0}).compose(&from_frame3(Frame3{I, r}))`.
-    /// A wrong operand order silently drops the joint-offset lever arm and the
-    /// computed parent torques are off (it is invisible in static gravity tests
-    /// because the bottom-left block only multiplies the angular part).
+    /// The coordinate transform `X_{p→i}`, which maps parent-frame motion
+    /// vectors to this link's frame: `X_J(q_i) · X_T(i)`. It holds the transpose
+    /// of the link's active rotation, so build it from a pose with
+    /// [`SpatialTransform6::coordinate_transform_from_pose`]. The active rotation
+    /// itself gives wrong gravity, coupling and Coriolis torques.
     pub parent_to_child: SpatialTransform6,
     /// Motion-subspace columns `S_i` expressed in the child (link) frame.
     /// Length equals the DOF count of this link's joint.
@@ -317,50 +306,18 @@ mod tests {
         [c, 0.0, s, 0.0]
     }
 
-    /// Build the parent→child joint transform `X_{p→i} = X_J(q) · X_T` where
-    /// `quat` is the joint's **active** rotation (the child frame equals the
-    /// parent frame rotated by `quat`) and the fixed tree offset `r` is the
-    /// child-frame origin expressed in the **parent** frame.
-    ///
-    /// **Convention (handedness-critical).** A Featherstone Plücker *coordinate*
-    /// transform `ᶜXₚ` maps parent-frame coordinates into child-frame
-    /// coordinates, so its rotation block is the matrix that takes parent
-    /// coords → child coords — the **transpose** of the active frame rotation
-    /// (equivalently the conjugate quaternion). Passing the active rotation
-    /// directly is a footgun: the inertia matrix `M` only depends on `cos q`
-    /// (an even function), so a wrong rotation *sense* stays invisible in static
-    /// gravity / pure-inertia checks, but it flips the sign of the
-    /// handedness-sensitive velocity cross-products (`cross_m`/`cross_f`) and
-    /// hence the entire Coriolis/centrifugal contribution. We therefore
-    /// conjugate `quat` here before assembling the coordinate transform. (The
-    /// single-pendulum static test constructs its transform from the already-
-    /// conjugated quaternion directly, matching this same convention.)
-    ///
-    /// `SpatialTransform6::from_frame3` follows the spatial.rs convention
-    /// `X(r, E) = [[E, 0]; [−r̃·E, E]] = xlt(r)·rot(E)`, i.e. it applies the
-    /// translation in the *child* frame. The RNEA tree transform needs
-    /// `rot(E)·xlt(r)` (offset in the parent frame), so we compose a pure
-    /// rotation with a pure translation rather than passing both in a single
-    /// `Frame3`. (The `compose` contract is "apply other first, then self", so
-    /// `rot.compose(xlt) = rot·xlt`.)
+    /// The `parent_to_child` of a link whose frame is the parent frame rotated by
+    /// the active rotation `quat`, with its origin at `r` in the parent frame.
     fn joint_xform(quat: [f64; 4], r: [f64; 3]) -> SpatialTransform6 {
-        // Conjugate (w, x, y, z) → (w, −x, −y, −z): active rotation → the
-        // parent→child coordinate-transform rotation `Eᵀ`.
-        let [w, x, y, z] = quat;
-        let coord_rot = [w, -x, -y, -z];
-        SpatialTransform6::from_frame3(&Frame3::new(coord_rot, [0.0, 0.0, 0.0]))
-            .compose(&SpatialTransform6::from_frame3(&Frame3::new(
-                [1.0, 0.0, 0.0, 0.0],
-                r,
-            )))
+        SpatialTransform6::coordinate_transform_from_pose(&Frame3::new(quat, r))
     }
 
     // ── single-pendulum static gravity-torque ─────────────────────────────────
     //
     // A 1 kg point mass hanging at L = 100 mm along the link's −z axis when
     // θ = 0 (so com = [0, 0, −0.1] in the body frame).  The joint is revolute
-    // about +y; at θ = −30° (pivot at origin, link frame rotated by −θ about y
-    // so the body z-axis swings toward +x), the mass is at world [+0.05, 0, −0.0866].
+    // about +y, with its pivot at the origin; at θ = +30° the mass is at world
+    // [−0.05, 0, −0.0866].
     //
     // Expected actuator torque holding the pendulum static:
     //     τ = m · g · L · sin(30°) = 1 · 9.81 · 0.1 · 0.5 = 0.4905 N·m
@@ -369,17 +326,11 @@ mod tests {
     // vanish, so only the gravity/inertia/transmission path is exercised.
     #[test]
     fn single_pendulum_static_gravity_torque() {
-        // Rotation: −30° about the +y axis.
-        // Frame3 encodes the child-to-parent rotation, so the joint transform
-        // that places the link at −30° uses the −θ quaternion:
-        //   w = cos(θ/2), x = 0, y = −sin(θ/2), z = 0
         let theta = std::f64::consts::PI / 6.0; // 30°
-        let (half_sin, half_cos) = ((theta / 2.0).sin(), (theta / 2.0).cos());
-        let q = [half_cos, 0.0, -half_sin, 0.0]; // (w, x, y, z) — −30° about y
 
         let link = RneaLink {
             parent: None,
-            parent_to_child: SpatialTransform6::from_frame3(&Frame3::new(q, [0.0, 0.0, 0.0])),
+            parent_to_child: joint_xform(ry_quat(theta), [0.0; 3]),
             // Revolute about +y: angular = [0,1,0], linear = [0,0,0]
             subspace: vec![SpatialVector6::from_angular_linear([0.0, 1.0, 0.0], [0.0, 0.0, 0.0])],
             mass: 1.0,
@@ -519,9 +470,7 @@ mod tests {
             };
 
             // Link 1: revolute about +y at the tip of link 0 ([l1, 0, 0] = [1, 0, 0]
-            // in link-0/parent coordinates), joint angle q2. The tree offset is in
-            // the PARENT frame, so the transform must be rot(E)·xlt(r); joint_xform
-            // composes it correctly under the spatial.rs −r̃·E convention.
+            // in link-0/parent coordinates), joint angle q2.
             let link1 = RneaLink {
                 parent: Some(0),
                 parent_to_child: joint_xform(ry_quat(q2), [1.0, 0.0, 0.0]),
@@ -551,17 +500,15 @@ mod tests {
     /// Build a single-pendulum link for the spring and damping compliance tests.
     ///
     /// Geometry matches `single_pendulum_static_gravity_torque`: 1 kg point mass
-    /// at com = [0, 0, −0.1], revolute about +y, joint angle −30°.
+    /// at com = [0, 0, −0.1], revolute about +y, joint angle +30°.
     ///
     /// `q_dot` is the generalized velocity (rad/s); `q_ddot` is always 0 for the
     /// compliance tests.  `compliance` is forwarded directly onto the link.
     fn pendulum_link(q_dot: f64, compliance: Option<JointCompliance>) -> RneaLink {
         let theta = std::f64::consts::PI / 6.0;
-        let (half_sin, half_cos) = ((theta / 2.0).sin(), (theta / 2.0).cos());
-        let q = [half_cos, 0.0, -half_sin, 0.0]; // (w,x,y,z) — −30° about y
         RneaLink {
             parent: None,
-            parent_to_child: SpatialTransform6::from_frame3(&Frame3::new(q, [0.0, 0.0, 0.0])),
+            parent_to_child: joint_xform(ry_quat(theta), [0.0; 3]),
             subspace: vec![SpatialVector6::from_angular_linear([0.0, 1.0, 0.0], [0.0, 0.0, 0.0])],
             mass: 1.0,
             com: [0.0, 0.0, -0.1],
@@ -575,7 +522,7 @@ mod tests {
     // ── spring-pendulum additive term (PRD §10.1 row 7) ───────────────────────
     //
     // Reuses the single_pendulum_static_gravity_torque geometry: 1 kg point
-    // mass at com=[0,0,−0.1], revolute about +y, −30° joint angle.
+    // mass at com=[0,0,−0.1], revolute about +y, +30° joint angle.
     //
     // Run inverse_dynamics_open_chain twice on otherwise-identical links:
     //   (a) compliance: None  →  baseline τ ≈ 0.4905 N·m
@@ -645,7 +592,7 @@ mod tests {
     // ── damping additive term (PRD §7.1) ──────────────────────────────────────
     //
     // 1-DOF revolute joint with nonzero q_dot, testing the damping path only.
-    // Uses the single-pendulum geometry (−30°, 1 kg point mass at −0.1 m) with
+    // Uses the single-pendulum geometry (+30°, 1 kg point mass at −0.1 m) with
     // q_dot = [omega] nonzero so the −c·q̇[0] term is non-trivial.
     //
     // Run twice:
