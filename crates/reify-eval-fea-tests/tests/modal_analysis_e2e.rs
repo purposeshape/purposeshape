@@ -79,8 +79,8 @@ struct BeamSection {
 /// The shared 200 × 10 × 2 mm AISI 1045 steel beam behind the cantilever and
 /// simply-supported e2e fixtures (`cantilever_beam_modes.ri`,
 /// `simply_supported_beam_modes.ri`). Mirrors `modal_benchmarks.rs`'s
-/// `STEEL_E_PA` / `STEEL_DENSITY` and its `BeamFixture { lx: 0.2, ly: 0.01,
-/// lz: 0.002 }`.
+/// `STEEL_E_PA` / `STEEL_DENSITY` and its `lx: 0.2, ly: 0.01, lz: 0.002` beam
+/// grids.
 const STEEL_BEAM_SECTION: BeamSection =
     BeamSection { e: 205.0e9, rho: 7850.0, l: 0.2, b: 0.01, h: 0.002 };
 

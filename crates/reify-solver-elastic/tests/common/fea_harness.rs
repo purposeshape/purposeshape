@@ -1,5 +1,5 @@
 //! The FEA harness shared by this crate's FEA integration-test binaries: a
-//! structured box mesh generator and its Kuhn hex-to-tet split, Dirichlet-BC
+//! structured brick grid and its Kuhn hex-to-tet split, Dirichlet-BC
 //! and point-load builders, the element-agnostic retaining eliminate → CG tail
 //! and its displacement-only projection, P1 stiffness assembly and the two P1
 //! compositions built from them, and the element-level post-processing
@@ -26,9 +26,9 @@ use reify_solver_elastic::{
 /// Split a hex cell into 6 tetrahedra via the Kuhn triangulation.
 ///
 /// All 6 tets share the main diagonal from `c[0]` to `c[6]`. This follows
-/// the 6 permutations of coordinate increments (Kuhn 1960); each tet's
-/// winding matches the corner ordering below (positive volume for an
-/// axis-aligned hex with all positive edge lengths).
+/// the 6 permutations of coordinate increments (Kuhn 1960). On an axis-aligned
+/// hex with positive edge lengths, tets 2, 3 and 6 of the six are left-handed;
+/// the solver's element kernels take `|det J|`, so either handedness will do.
 ///
 /// # Corner ordering
 ///
@@ -52,58 +52,75 @@ pub fn kuhn_split_hex_to_six_tets(c: [usize; 8]) -> [[usize; 4]; 6] {
     ]
 }
 
-/// Build a structured P1 tet mesh for a rectangular box
-/// `[0,Lx] × [0,Ly] × [0,Lz]` with `nx × ny × nz` hex cells.
-///
-/// Node indexing: `node(ix, iy, iz) = iz*(ny+1)*(nx+1) + iy*(nx+1) + ix`.
-/// Each hex is Kuhn-split into 6 tets (see [`kuhn_split_hex_to_six_tets`]).
+/// A structured grid of `nx × ny × nz` bricks over the box
+/// `[0, lx] × [0, ly] × [0, lz]`.
+pub struct BrickGrid {
+    pub nx: usize,
+    pub ny: usize,
+    pub nz: usize,
+    pub lx: f64,
+    pub ly: f64,
+    pub lz: f64,
+}
+
+impl BrickGrid {
+    pub fn n_nodes(&self) -> usize {
+        (self.nx + 1) * (self.ny + 1) * (self.nz + 1)
+    }
+
+    /// The id, in [`Self::p1_mesh`]'s node list, of the node at grid index
+    /// `(i, j, k)` along x, y, z: `i` runs fastest and `k` slowest, so the
+    /// `z = 0` face comes first.
+    pub fn node_id(&self, i: usize, j: usize, k: usize) -> usize {
+        k * (self.ny + 1) * (self.nx + 1) + j * (self.nx + 1) + i
+    }
+
+    /// The grid's node coordinates and its P1 tet connectivity, each brick
+    /// Kuhn-split into 6 tets (see [`kuhn_split_hex_to_six_tets`]).
+    pub fn p1_mesh(&self) -> (Vec<[f64; 3]>, Vec<[usize; 4]>) {
+        let &Self { nx, ny, nz, lx, ly, lz } = self;
+
+        let mut nodes = Vec::with_capacity(self.n_nodes());
+        for k in 0..=nz {
+            for j in 0..=ny {
+                for i in 0..=nx {
+                    nodes.push([
+                        i as f64 * lx / nx as f64,
+                        j as f64 * ly / ny as f64,
+                        k as f64 * lz / nz as f64,
+                    ]);
+                }
+            }
+        }
+
+        let mut connectivity = Vec::with_capacity(6 * nx * ny * nz);
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    connectivity.extend(kuhn_split_hex_to_six_tets([
+                        self.node_id(i, j, k),
+                        self.node_id(i + 1, j, k),
+                        self.node_id(i + 1, j + 1, k),
+                        self.node_id(i, j + 1, k),
+                        self.node_id(i, j, k + 1),
+                        self.node_id(i + 1, j, k + 1),
+                        self.node_id(i + 1, j + 1, k + 1),
+                        self.node_id(i, j + 1, k + 1),
+                    ]));
+                }
+            }
+        }
+
+        (nodes, connectivity)
+    }
+}
+
+/// [`BrickGrid::p1_mesh`] for a caller that needs only the mesh.
 pub fn box_p1_mesh(
     lx: f64, ly: f64, lz: f64,
     nx: usize, ny: usize, nz: usize,
 ) -> (Vec<[f64; 3]>, Vec<[usize; 4]>) {
-    let nnx = nx + 1;
-    let nny = ny + 1;
-    let nnz = nz + 1;
-
-    let mut nodes = Vec::with_capacity(nnx * nny * nnz);
-    for iz in 0..nnz {
-        for iy in 0..nny {
-            for ix in 0..nnx {
-                nodes.push([
-                    ix as f64 * lx / nx as f64,
-                    iy as f64 * ly / ny as f64,
-                    iz as f64 * lz / nz as f64,
-                ]);
-            }
-        }
-    }
-
-    let node_idx = |ix: usize, iy: usize, iz: usize| -> usize {
-        iz * nny * nnx + iy * nnx + ix
-    };
-
-    let mut connectivity = Vec::with_capacity(6 * nx * ny * nz);
-    for iz in 0..nz {
-        for iy in 0..ny {
-            for ix in 0..nx {
-                let c = [
-                    node_idx(ix,   iy,   iz),
-                    node_idx(ix+1, iy,   iz),
-                    node_idx(ix+1, iy+1, iz),
-                    node_idx(ix,   iy+1, iz),
-                    node_idx(ix,   iy,   iz+1),
-                    node_idx(ix+1, iy,   iz+1),
-                    node_idx(ix+1, iy+1, iz+1),
-                    node_idx(ix,   iy+1, iz+1),
-                ];
-                for tet in kuhn_split_hex_to_six_tets(c) {
-                    connectivity.push(tet);
-                }
-            }
-        }
-    }
-
-    (nodes, connectivity)
+    BrickGrid { nx, ny, nz, lx, ly, lz }.p1_mesh()
 }
 
 /// Build Dirichlet BCs to fix all 3 DOFs on nodes within `tol` of

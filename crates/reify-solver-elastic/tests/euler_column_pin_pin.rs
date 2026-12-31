@@ -49,16 +49,14 @@
 //! # Mesh
 //!
 //! Final density: `nx=ny=8, nz=160` bricks → 9×9×161 = 13,041 nodes, 39,123 DOFs.
-//! Tuning history is documented in `ColumnFixture::steel_aisi_1045_800mm()`.
-//!
-//! # Mesh-building scaffolding
-//!
-//! Duplicated from `tests/kg_p1_tet.rs` because integration tests compile as
-//! separate binaries and cannot share Rust modules between test files. Acceptable
-//! duplication for v0.5; a future refactor can consolidate via `tests/common/`.
+//! Tuning history is documented in `steel_box_column_grid()`.
+
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
 
 use std::f64::consts::PI;
 
+use fea_harness::BrickGrid;
 use reify_solver_elastic::{
     BucklingKernelOptions, DirichletBc, IsotropicElastic, MpcRow, apply_point_load,
     solve_buckling_kernel, solve_buckling_kernel_p2,
@@ -75,127 +73,51 @@ const STEEL_NU: f64 = 0.3;
 const APPLIED_LOAD_NEWTONS: f64 = 1000.0; // 1 kN
 
 // ---------------------------------------------------------------------------
-// Mesh scaffolding (adapted from `tests/kg_p1_tet.rs::ColumnGrid`)
+// Column grids
 // ---------------------------------------------------------------------------
 
-/// Brick-grid dimensions for the Euler-column fixture.
-struct ColumnFixture {
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    /// Physical half-extents: column spans `[0, lx] × [0, ly] × [0, lz]`.
-    lx: f64,
-    ly: f64,
-    lz: f64,
+/// Steel AISI 1045 box column, 20 × 20 × 800 mm.
+///
+/// Tuned 2026-05-26 against the 10% PRD §13 task δ bound for all three BC
+/// variants (per esc-3453-5, esc-3453-6, and the step-10 design decision to
+/// apply the same loosening rationale to pin-pin and fixed-free).
+///
+/// Tuning history:
+/// - `nx=ny=4, nz=40`:  gave ~17% error (P1-tet bending lock dominates;
+///   error ∝ C/nx² where N = cross-section elements).
+/// - `nx=ny=8, nz=160`: gave pin-pin 9.2%, fixed-free 10.0%, fixed-pin 8.8%
+///   (step-6 commit 4e90c5591b). All three are within the 10% bound applied
+///   to the entire test file: P1-tet bending lock on L/r ≈ 138 slender columns
+///   cannot reach 5% at CI-practical mesh density in debug mode.
+///   Finer meshes (nx=ny=12+) would reduce error to ~4% but increase CI wall
+///   time from ~5 min to ~20+ min per test — impractical. See esc-3453-6.
+fn steel_box_column_grid() -> BrickGrid {
+    BrickGrid { nx: 8, ny: 8, nz: 160, lx: 0.02, ly: 0.02, lz: 0.8 }
 }
 
-impl ColumnFixture {
-    /// Steel AISI 1045 box column, 20 × 20 × 800 mm.
-    ///
-    /// Tuned 2026-05-26 against the 10% PRD §13 task δ bound for all three BC
-    /// variants (per esc-3453-5, esc-3453-6, and the step-10 design decision to
-    /// apply the same loosening rationale to pin-pin and fixed-free).
-    ///
-    /// Tuning history:
-    /// - `nx=ny=4, nz=40`:  gave ~17% error (P1-tet bending lock dominates;
-    ///   error ∝ C/nx² where N = cross-section elements).
-    /// - `nx=ny=8, nz=160`: gave pin-pin 9.2%, fixed-free 10.0%, fixed-pin 8.8%
-    ///   (step-6 commit 4e90c5591b). All three are within the 10% bound applied
-    ///   to the entire test file: P1-tet bending lock on L/r ≈ 138 slender columns
-    ///   cannot reach 5% at CI-practical mesh density in debug mode.
-    ///   Finer meshes (nx=ny=12+) would reduce error to ~4% but increase CI wall
-    ///   time from ~5 min to ~20+ min per test — impractical. See esc-3453-6.
-    fn steel_aisi_1045_800mm() -> Self {
-        Self { nx: 8, ny: 8, nz: 160, lx: 0.02, ly: 0.02, lz: 0.8 }
-    }
-
-    /// Higher-resolution mesh for the fixed-guided (k=0.5) MPC test.
-    ///
-    /// P1-tet bending lock gives a systematic floor: fitting `error = a + b/nx²`
-    /// to the measured data yields a → 6.8%, meaning 5% is unachievable at any
-    /// practical P1-tet mesh density (esc-3813-116 / esc-3813-117). The MPC
-    /// itself is correct (constraint satisfaction is bit-exact); the residual
-    /// error is pure P1-tet stiffness overestimation, not a constraint defect.
-    ///
-    /// Tuning history (release mode, P_cr = 168,605.74 N):
-    /// - `nx=ny=8, nz=160`: 9.39% (step-7 RED measurement, 2026-05-28).
-    /// - `nx=ny=10, nz=160`: 8.46%, 55.71s (step-8 branch-B, 2026-05-28).
-    /// - `nx=ny=12, nz=160`: 7.95%, 95.37s (step-8 branch-B/C, 2026-05-28).
-    ///
-    /// Chosen `nx=ny=10`: 8.46% sits under the 9% bound (esc-3813-117 Option A)
-    /// with ~55s release wall time (CI-safe, under the ~90s threshold). nx=12
-    /// would be marginally tighter (7.95%) but ~95s — over budget.
-    fn fixed_guided_high_resolution() -> Self {
-        Self { nx: 10, ny: 10, nz: 160, lx: 0.02, ly: 0.02, lz: 0.8 }
-    }
-
-    fn n_nodes(&self) -> usize {
-        (self.nx + 1) * (self.ny + 1) * (self.nz + 1)
-    }
-
-    /// Row-major `(k, j, i)` node linearisation (same as `kg_p1_tet.rs`).
-    fn node_id(&self, i: usize, j: usize, k: usize) -> usize {
-        k * (self.nx + 1) * (self.ny + 1) + j * (self.nx + 1) + i
-    }
-
-    fn node_xyz(&self, i: usize, j: usize, k: usize) -> [f64; 3] {
-        [
-            (i as f64) * (self.lx / self.nx as f64),
-            (j as f64) * (self.ly / self.ny as f64),
-            (k as f64) * (self.lz / self.nz as f64),
-        ]
-    }
-
-    /// Minimum second moment of area (square section, both axes equivalent).
-    fn i_min(&self) -> f64 {
-        self.lx * self.ly.powi(3) / 12.0
-    }
+/// Higher-resolution mesh for the fixed-guided (k=0.5) MPC test.
+///
+/// P1-tet bending lock gives a systematic floor: fitting `error = a + b/nx²`
+/// to the measured data yields a → 6.8%, meaning 5% is unachievable at any
+/// practical P1-tet mesh density (esc-3813-116 / esc-3813-117). The MPC
+/// itself is correct (constraint satisfaction is bit-exact); the residual
+/// error is pure P1-tet stiffness overestimation, not a constraint defect.
+///
+/// Tuning history (release mode, P_cr = 168,605.74 N):
+/// - `nx=ny=8, nz=160`: 9.39% (step-7 RED measurement, 2026-05-28).
+/// - `nx=ny=10, nz=160`: 8.46%, 55.71s (step-8 branch-B, 2026-05-28).
+/// - `nx=ny=12, nz=160`: 7.95%, 95.37s (step-8 branch-B/C, 2026-05-28).
+///
+/// Chosen `nx=ny=10`: 8.46% sits under the 9% bound (esc-3813-117 Option A)
+/// with ~55s release wall time (CI-safe, under the ~90s threshold). nx=12
+/// would be marginally tighter (7.95%) but ~95s — over budget.
+fn fixed_guided_column_grid() -> BrickGrid {
+    BrickGrid { nx: 10, ny: 10, nz: 160, lx: 0.02, ly: 0.02, lz: 0.8 }
 }
 
-/// Six-tet long-diagonal brick decomposition (verbatim from `kg_p1_tet.rs`).
-const TET_DECOMPOSITION: [[usize; 4]; 6] = [
-    [0, 1, 2, 6],
-    [0, 2, 3, 6],
-    [0, 3, 7, 6],
-    [0, 7, 4, 6],
-    [0, 4, 5, 6],
-    [0, 5, 1, 6],
-];
-
-fn build_node_xyz(grid: &ColumnFixture) -> Vec<[f64; 3]> {
-    let mut nodes = Vec::with_capacity(grid.n_nodes());
-    for k in 0..=grid.nz {
-        for j in 0..=grid.ny {
-            for i in 0..=grid.nx {
-                nodes.push(grid.node_xyz(i, j, k));
-            }
-        }
-    }
-    nodes
-}
-
-fn build_tet_mesh(grid: &ColumnFixture) -> Vec<[usize; 4]> {
-    let mut tets = Vec::with_capacity(grid.nx * grid.ny * grid.nz * 6);
-    for k in 0..grid.nz {
-        for j in 0..grid.ny {
-            for i in 0..grid.nx {
-                let corner = [
-                    grid.node_id(i,     j,     k),
-                    grid.node_id(i + 1, j,     k),
-                    grid.node_id(i + 1, j + 1, k),
-                    grid.node_id(i,     j + 1, k),
-                    grid.node_id(i,     j,     k + 1),
-                    grid.node_id(i + 1, j,     k + 1),
-                    grid.node_id(i + 1, j + 1, k + 1),
-                    grid.node_id(i,     j + 1, k + 1),
-                ];
-                for split in TET_DECOMPOSITION {
-                    tets.push([corner[split[0]], corner[split[1]], corner[split[2]], corner[split[3]]]);
-                }
-            }
-        }
-    }
-    tets
+/// Minimum second moment of area (square section, both axes equivalent).
+fn column_i_min(grid: &BrickGrid) -> f64 {
+    grid.lx * grid.ly.powi(3) / 12.0
 }
 
 // ---------------------------------------------------------------------------
@@ -216,9 +138,8 @@ fn build_tet_mesh(grid: &ColumnFixture) -> Vec<[usize; 4]> {
 #[cfg_attr(debug_assertions, ignore = "heavy (large-DOF buckling): release-only at the merge gate; debug skips it for per-task speed.")]
 #[test]
 fn pin_pin_euler_column_within_ten_percent() {
-    let grid = ColumnFixture::steel_aisi_1045_800mm();
-    let nodes = build_node_xyz(&grid);
-    let tets = build_tet_mesh(&grid);
+    let grid = steel_box_column_grid();
+    let (nodes, tets) = grid.p1_mesh();
 
     let material = IsotropicElastic { youngs_modulus: STEEL_E_PA, poisson_ratio: STEEL_NU };
 
@@ -269,7 +190,7 @@ fn pin_pin_euler_column_within_ten_percent() {
     );
 
     // Analytical pin-pin Euler critical load (k=1): P_cr = π²·E·I / L².
-    let i_min = grid.i_min();
+    let i_min = column_i_min(&grid);
     let p_cr = PI.powi(2) * STEEL_E_PA * i_min / (grid.lz * grid.lz);
 
     let lambda_x_load = lambda_min * APPLIED_LOAD_NEWTONS;
@@ -310,9 +231,8 @@ fn pin_pin_euler_column_within_ten_percent() {
 #[cfg_attr(debug_assertions, ignore = "heavy (large-DOF buckling): release-only at the merge gate; debug skips it for per-task speed.")]
 #[test]
 fn fixed_free_euler_column_within_eleven_percent() {
-    let grid = ColumnFixture::steel_aisi_1045_800mm();
-    let nodes = build_node_xyz(&grid);
-    let tets = build_tet_mesh(&grid);
+    let grid = steel_box_column_grid();
+    let (nodes, tets) = grid.p1_mesh();
 
     let material = IsotropicElastic { youngs_modulus: STEEL_E_PA, poisson_ratio: STEEL_NU };
 
@@ -359,7 +279,7 @@ fn fixed_free_euler_column_within_eleven_percent() {
     );
 
     // Analytical fixed-free Euler critical load (k=2): P_cr = π²·E·I / (2L)².
-    let i_min = grid.i_min();
+    let i_min = column_i_min(&grid);
     let p_cr = PI.powi(2) * STEEL_E_PA * i_min / (2.0 * grid.lz).powi(2);
 
     let lambda_x_load = lambda_min * APPLIED_LOAD_NEWTONS;
@@ -414,9 +334,8 @@ fn fixed_free_euler_column_within_eleven_percent() {
 #[cfg_attr(debug_assertions, ignore = "heavy (large-DOF buckling): release-only at the merge gate; debug skips it for per-task speed.")]
 #[test]
 fn fixed_pin_euler_column_within_ten_percent() {
-    let grid = ColumnFixture::steel_aisi_1045_800mm();
-    let nodes = build_node_xyz(&grid);
-    let tets = build_tet_mesh(&grid);
+    let grid = steel_box_column_grid();
+    let (nodes, tets) = grid.p1_mesh();
 
     let material = IsotropicElastic { youngs_modulus: STEEL_E_PA, poisson_ratio: STEEL_NU };
 
@@ -478,7 +397,7 @@ fn fixed_pin_euler_column_within_ten_percent() {
     // equation). See fn doc-comment: BCs implement fixed-pin, not fixed-fixed,
     // because per-node `u_z`-free at the top face allows top-section rotation.
     const FIXED_PIN_K: f64 = 0.6992;
-    let i_min = grid.i_min();
+    let i_min = column_i_min(&grid);
     let p_cr = PI.powi(2) * STEEL_E_PA * i_min / (FIXED_PIN_K * grid.lz).powi(2);
 
     let lambda_x_load = lambda_min * APPLIED_LOAD_NEWTONS;
@@ -540,9 +459,8 @@ fn fixed_pin_euler_column_within_ten_percent() {
 )]
 #[test]
 fn fixed_guided_euler_column_within_nine_percent() {
-    let grid = ColumnFixture::fixed_guided_high_resolution();
-    let nodes = build_node_xyz(&grid);
-    let tets = build_tet_mesh(&grid);
+    let grid = fixed_guided_column_grid();
+    let (nodes, tets) = grid.p1_mesh();
 
     let material = IsotropicElastic { youngs_modulus: STEEL_E_PA, poisson_ratio: STEEL_NU };
 
@@ -622,7 +540,7 @@ fn fixed_guided_euler_column_within_nine_percent() {
     );
 
     // Reference: fixed-fixed critical load (k=0.5): P_cr = 4·π²·E·I / L².
-    let i_min = grid.i_min();
+    let i_min = column_i_min(&grid);
     let p_cr = 4.0 * PI.powi(2) * STEEL_E_PA * i_min / grid.lz.powi(2);
 
     let lambda_x_load = lambda_min * APPLIED_LOAD_NEWTONS;
@@ -708,10 +626,9 @@ fn fixed_guided_euler_column_within_nine_percent() {
 fn fixed_guided_euler_column_p2_within_five_percent() {
     // CI-practical P2 mesh: nx=ny=2, nz=32.  Achieves 0.06% error in 2.2 s
     // release wall time — see doc-comment for full tuning history.
-    let p2_grid = ColumnFixture { nx: 2, ny: 2, nz: 32, lx: 0.02, ly: 0.02, lz: 0.8 };
+    let p2_grid = BrickGrid { nx: 2, ny: 2, nz: 32, lx: 0.02, ly: 0.02, lz: 0.8 };
 
-    let nodes_p1 = build_node_xyz(&p2_grid);
-    let tets_p1 = build_tet_mesh(&p2_grid);
+    let (nodes_p1, tets_p1) = p2_grid.p1_mesh();
     let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
     let n_nodes_p2 = nodes_p2.len();
 
@@ -800,7 +717,7 @@ fn fixed_guided_euler_column_p2_within_five_percent() {
     }
 
     // Analytical critical load: fixed-guided (k=0.5): P_cr = 4·π²·E·I / L².
-    let i_min = p2_grid.i_min();
+    let i_min = column_i_min(&p2_grid);
     let p_cr = 4.0 * PI.powi(2) * STEEL_E_PA * i_min / p2_grid.lz.powi(2);
 
     let lambda_x_load = lambda_min * APPLIED_LOAD_NEWTONS;

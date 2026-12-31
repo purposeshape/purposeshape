@@ -40,12 +40,15 @@
 //! pass without `--run-ignored`, so a bare `#[ignore]` would silently drop the
 //! deliverable in both profiles.
 
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+
 use std::f64::consts::PI;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
 use faer::sparse::{SparseRowMat, Triplet};
-
+use fea_harness::BrickGrid;
 use reify_solver_elastic::assembly::test_support::promote_tets_to_p2;
 use reify_solver_elastic::{
     AssemblyElement, DirichletBc, EigenSolverOptions, ElementOrder, ElementStiffness,
@@ -62,96 +65,21 @@ const STEEL_NU: f64 = 0.29;
 const STEEL_DENSITY: f64 = 7850.0; // kg/m³
 
 // ---------------------------------------------------------------------------
-// Beam-grid scaffolding (adapted from `tests/euler_column_pin_pin.rs`)
+// Beam section properties
 // ---------------------------------------------------------------------------
+//
+// Every beam grid here follows `modal_ops::build_beam_mesh`'s convention: X = beam
+// axis (length), Y = width, Z = height (the thin bending axis).
 
-/// Brick-grid dimensions for a beam fixture spanning `[0, lx] × [0, ly] × [0, lz]`.
-///
-/// Convention (matching `modal_ops::build_beam_mesh`): X = beam axis (length),
-/// Y = width, Z = height (the thin bending axis).
-struct BeamFixture {
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    lx: f64,
-    ly: f64,
-    lz: f64,
+/// Second moment of area for bending in Z (deflection along the thin axis):
+/// `I = width · height³ / 12`.
+fn beam_i_bending_z(grid: &BrickGrid) -> f64 {
+    grid.ly * grid.lz.powi(3) / 12.0
 }
 
-impl BeamFixture {
-    fn n_nodes(&self) -> usize {
-        (self.nx + 1) * (self.ny + 1) * (self.nz + 1)
-    }
-
-    /// Row-major `(k, j, i)` node linearisation (same as `euler_column_pin_pin.rs`).
-    fn node_id(&self, i: usize, j: usize, k: usize) -> usize {
-        k * (self.nx + 1) * (self.ny + 1) + j * (self.nx + 1) + i
-    }
-
-    fn node_xyz(&self, i: usize, j: usize, k: usize) -> [f64; 3] {
-        [
-            (i as f64) * (self.lx / self.nx as f64),
-            (j as f64) * (self.ly / self.ny as f64),
-            (k as f64) * (self.lz / self.nz as f64),
-        ]
-    }
-
-    /// Second moment of area for bending in Z (deflection along the thin axis):
-    /// `I = width · height³ / 12`.
-    fn i_bending_z(&self) -> f64 {
-        self.ly * self.lz.powi(3) / 12.0
-    }
-
-    /// Cross-section area `A = width · height`.
-    fn area(&self) -> f64 {
-        self.ly * self.lz
-    }
-}
-
-/// Six-tet long-diagonal brick decomposition (verbatim from `euler_column_pin_pin.rs`).
-const TET_DECOMPOSITION: [[usize; 4]; 6] = [
-    [0, 1, 2, 6],
-    [0, 2, 3, 6],
-    [0, 3, 7, 6],
-    [0, 7, 4, 6],
-    [0, 4, 5, 6],
-    [0, 5, 1, 6],
-];
-
-fn build_node_xyz(grid: &BeamFixture) -> Vec<[f64; 3]> {
-    let mut nodes = Vec::with_capacity(grid.n_nodes());
-    for k in 0..=grid.nz {
-        for j in 0..=grid.ny {
-            for i in 0..=grid.nx {
-                nodes.push(grid.node_xyz(i, j, k));
-            }
-        }
-    }
-    nodes
-}
-
-fn build_tet_mesh(grid: &BeamFixture) -> Vec<[usize; 4]> {
-    let mut tets = Vec::with_capacity(grid.nx * grid.ny * grid.nz * 6);
-    for k in 0..grid.nz {
-        for j in 0..grid.ny {
-            for i in 0..grid.nx {
-                let corner = [
-                    grid.node_id(i,     j,     k),
-                    grid.node_id(i + 1, j,     k),
-                    grid.node_id(i + 1, j + 1, k),
-                    grid.node_id(i,     j + 1, k),
-                    grid.node_id(i,     j,     k + 1),
-                    grid.node_id(i + 1, j,     k + 1),
-                    grid.node_id(i + 1, j + 1, k + 1),
-                    grid.node_id(i,     j + 1, k + 1),
-                ];
-                for split in TET_DECOMPOSITION {
-                    tets.push([corner[split[0]], corner[split[1]], corner[split[2]], corner[split[3]]]);
-                }
-            }
-        }
-    }
-    tets
+/// Cross-section area `A = width · height`.
+fn beam_area(grid: &BrickGrid) -> f64 {
+    grid.ly * grid.lz
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +205,7 @@ fn free_dof_map(n_dofs: usize, bcs: &[DirichletBc]) -> (Vec<usize>, usize) {
 // ---------------------------------------------------------------------------
 //
 // All three benchmarks in this file (cantilever, simply-supported,
-// clamped-clamped) run the SAME pipeline — build_node_xyz → build_tet_mesh →
+// clamped-clamped) run the SAME pipeline — BrickGrid::p1_mesh →
 // promote_tets_to_p2 → assemble_p2_k_and_m → Σ M sanity → free_dof_map →
 // project_free → solve_eigen_dense → λ-to-Hz — and differ ONLY in the Dirichlet
 // set, the requested mode count and the analytic βL. That pipeline lived in
@@ -312,12 +240,11 @@ struct BeamModalSolve {
 /// selection catches the edge-midpoint nodes on a face as well as the corners —
 /// the selection pattern every benchmark here relies on.
 fn solve_beam_modes(
-    grid: &BeamFixture,
+    grid: &BrickGrid,
     bcs_of: impl Fn(&[[f64; 3]]) -> Vec<DirichletBc>,
     opts: EigenSolverOptions,
 ) -> BeamModalSolve {
-    let nodes_p1 = build_node_xyz(grid);
-    let tets_p1 = build_tet_mesh(grid);
+    let (nodes_p1, tets_p1) = grid.p1_mesh();
     let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
     let n_nodes_p2 = nodes_p2.len();
     let n_dofs = 3 * n_nodes_p2;
@@ -394,9 +321,9 @@ fn axis_energy_fractions(eigvec: &[f64], full_of_free: &[usize]) -> [f64; 3] {
 /// The BC family lives ENTIRELY in `βL` — 1.875104 (clamped-free), `nπ`
 /// (pinned-pinned), 4.730041 (clamped-clamped) — which is why one function
 /// serves all three benchmarks; it used to be written out three times.
-fn analytic_beam_frequency(grid: &BeamFixture, beta_l: f64) -> f64 {
+fn analytic_beam_frequency(grid: &BrickGrid, beta_l: f64) -> f64 {
     beta_l.powi(2) / (2.0 * PI)
-        * (STEEL_E_PA * grid.i_bending_z() / (STEEL_DENSITY * grid.area() * grid.lx.powi(4))).sqrt()
+        * (STEEL_E_PA * beam_i_bending_z(grid) / (STEEL_DENSITY * beam_area(grid) * grid.lx.powi(4))).sqrt()
 }
 
 /// Clamp all three translational DOFs at every promoted-P2 node satisfying
@@ -442,7 +369,7 @@ struct BeamModalMeasurement {
 /// The BC predicate and `βL` are the ONLY things that separate the cantilever
 /// benchmark from the clamped-clamped one.
 fn measure_beam_modes(
-    grid: &BeamFixture,
+    grid: &BrickGrid,
     on_clamped_face: impl Fn(&[f64; 3]) -> bool,
     beta1_l: f64,
 ) -> BeamModalMeasurement {
@@ -482,7 +409,7 @@ const BETA1_L_CANTILEVER: f64 = 1.875104;
 ///
 /// One call site over [`measure_beam_modes`]; the root-face predicate and
 /// `βL = 1.875104` are the whole of what makes it "the cantilever".
-fn measure_cantilever(grid: &BeamFixture) -> BeamModalMeasurement {
+fn measure_cantilever(grid: &BrickGrid) -> BeamModalMeasurement {
     measure_beam_modes(grid, |xyz| xyz[0].abs() < 1e-10, BETA1_L_CANTILEVER)
 }
 
@@ -548,7 +475,7 @@ fn cantilever_beam_p2_modal_within_two_percent() {
     // Example-practical P2 mesh (step-4 calibrated): nx=16 along the span clears
     // 2% at 1.35% with a 0.65% margin in ~25 s — see CANTILEVER_P2_REL_TOL's
     // tuning history for the full nx/nz sweep.
-    let grid = BeamFixture { nx: 16, ny: 1, nz: 1, lx: 0.2, ly: 0.01, lz: 0.002 };
+    let grid = BrickGrid { nx: 16, ny: 1, nz: 1, lx: 0.2, ly: 0.01, lz: 0.002 };
     let m = measure_cantilever(&grid);
 
     eprintln!(
@@ -672,7 +599,7 @@ struct SimplySupportedMeasurement {
 /// out of an interleaved spectrum rather than the raw fundamental. What it does
 /// share — assembly, mass sanity, free-DOF projection, the dense solve and the
 /// per-mode axis classification — is exactly what `solve_beam_modes` provides.
-fn measure_simply_supported(grid: &BeamFixture) -> SimplySupportedMeasurement {
+fn measure_simply_supported(grid: &BrickGrid) -> SimplySupportedMeasurement {
     // Solve a generous low spectrum: the lateral Y-bending mode (≈ 5× f₁,z)
     // sits between the 2nd and 3rd vertical modes under P2, so 8 eigenpairs
     // comfortably cover z1, z2, y1, z3.
@@ -807,7 +734,7 @@ fn simply_supported_beam_p2_modal_within_two_percent() {
     // 1.01%, margin ≈ 1%) in ~35 s. The finer span vs the cantilever's nx=16 is
     // needed for f₃'s shorter half-wavelength (L/3); see SS_P2_HIGHER_MODE_TOL's
     // tuning history for the full nx sweep.
-    let grid = BeamFixture { nx: 24, ny: 1, nz: 1, lx: 0.2, ly: 0.01, lz: 0.002 };
+    let grid = BrickGrid { nx: 24, ny: 1, nz: 1, lx: 0.2, ly: 0.01, lz: 0.002 };
     let m = measure_simply_supported(&grid);
 
     eprintln!(
@@ -882,7 +809,7 @@ const BETA1_L_CLAMPED_CLAMPED: f64 = 4.730041;
 /// root face alone, and `βL = 4.730041` instead of 1.875104. (Before task
 /// 6663's amendment the whole build-assemble-project-solve body was copied
 /// verbatim between the two.)
-fn measure_clamped_clamped(grid: &BeamFixture) -> BeamModalMeasurement {
+fn measure_clamped_clamped(grid: &BrickGrid) -> BeamModalMeasurement {
     let lx = grid.lx;
     measure_beam_modes(
         grid,
@@ -1006,7 +933,7 @@ fn clamped_clamped_beam_p2_modal_within_calibrated_band() {
     // nx=24 matches the simply-supported benchmark's span mesh — see
     // CLAMPED_P2_REL_TOL's tuning history for the measured nx sweep and for why
     // 2% is not the bound here.
-    let grid = BeamFixture { nx: 24, ny: 1, nz: 1, lx: 0.2, ly: 0.01, lz: 0.002 };
+    let grid = BrickGrid { nx: 24, ny: 1, nz: 1, lx: 0.2, ly: 0.01, lz: 0.002 };
     let m = measure_clamped_clamped(&grid);
 
     eprintln!(

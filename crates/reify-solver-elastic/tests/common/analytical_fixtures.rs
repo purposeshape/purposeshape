@@ -75,8 +75,8 @@ pub fn recover_nodal_p1(
 ///
 /// Corner ordering per hex cell matches
 /// [`crate::fea_harness::box_p1_mesh`]'s `c[0..8]` (radial → x,
-/// angular → y, axial → z), so the existing `kuhn_split_hex_to_six_tets` yields
-/// positive-volume tets on a right-handed cylindrical grid.
+/// angular → y, axial → z), so `kuhn_split_hex_to_six_tets` applies as it does
+/// there, left-handed tets included.
 ///
 /// # Returns
 ///
