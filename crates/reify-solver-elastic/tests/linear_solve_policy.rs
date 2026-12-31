@@ -3,23 +3,11 @@
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5.
 
 use faer::sparse::{SparseRowMat, SymbolicSparseRowMat, Triplet};
+use reify_solver_elastic::eigensolve::test_support::laplacian_pencil;
 use reify_solver_elastic::linear_solve::{
     FactorEstimate, LinearSolverChoice, PreconditionerKind, SolveFailure, SolvePolicy, SpdSystem,
     Strategy, StrategyDecision, StrategyReason, SystemInvalid, choose_strategy,
 };
-
-/// `tridiag(-1, 4, -1)` of size `n`, canonical CSR.
-fn tridiagonal(n: usize) -> SparseRowMat<usize, f64> {
-    let mut t = Vec::new();
-    for i in 0..n {
-        t.push(Triplet::new(i, i, 4.0));
-        if i + 1 < n {
-            t.push(Triplet::new(i, i + 1, -1.0));
-            t.push(Triplet::new(i + 1, i, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &t).expect("tridiagonal triplets")
-}
 
 /// A CSR matrix whose rows hold exactly `rows[i]`, in the given order, with
 /// no sorting or deduplication.
@@ -58,7 +46,7 @@ fn with_diagonal(diag: [Option<f64>; 4]) -> SparseRowMat<usize, f64> {
 
 #[test]
 fn canonical_spd_matrix_is_accepted() {
-    let system = SpdSystem::new(tridiagonal(5)).expect("tridiag(-1,4,-1) is a valid SpdSystem");
+    let system = SpdSystem::new(laplacian_pencil(5).0).expect("tridiag(-1,2,-1) is a valid SpdSystem");
     assert_eq!(system.n_dofs(), 5);
 }
 
