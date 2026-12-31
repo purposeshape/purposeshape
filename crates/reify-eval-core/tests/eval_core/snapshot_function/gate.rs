@@ -1176,7 +1176,10 @@ pub(crate) fn a_slow_node_read_by_a_cell_with_a_fault() -> GateWalk {
 // The one list of this file's walks, each entry a gate test's name and
 // the function that builds the walk it walks: `WALKS` below
 // (`gate_walk::gate_walk_list`), and each walk's test in `gate_tests.rs`
-// (`gate_walk::gate_walk_tests`).
+// (`gate_walk::gate_walk_tests`). One walk of this file is not on it, so
+// merging's tests do not hold it:
+// `a_call_past_a_children_setting_and_its_reader_as_a_chain_ordered_above`,
+// which merges nothing and has a test of its own in `gate_tests.rs`.
 macro_rules! gate_walks {
     ($make:ident) => {
         $make! {
