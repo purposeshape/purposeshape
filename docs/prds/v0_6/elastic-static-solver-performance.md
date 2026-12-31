@@ -264,8 +264,10 @@ impl SpdSystem {
     /// α: `new(k)`; γ adds the required `near_nullspace` argument (every adopter has it).
     pub fn new(k: SparseRowMat<usize, f64>, near_nullspace: NearNullspace) -> Result<Self, SystemInvalid>;
     pub fn n_dofs(&self) -> usize;
-    /// Added by ζ (its only consumer): pattern + value bits.
+    /// Added by ζ: pattern + value bits.
     pub fn content_hash(&self) -> ContentHash;
+    /// Added by π: the stored positions only.
+    pub fn pattern_hash(&self) -> ContentHash;
 }
 /// γ. Per DOF: the node it belongs to and its displacement component (0..3). The seam builds the
 /// six rigid-body columns from `node_coords`, and the AMG block partition from `dof_node`.
@@ -304,7 +306,15 @@ impl SpdSolver {
     pub fn held_bytes(&self) -> u64;
     pub fn solve(&mut self, rhs: &[f64], limits: SolveLimits, warm: Option<&[f64]>,
                  ctl: &mut SolveControl<'_>) -> Result<Solution, SolveStop>;
+    /// Added by π (C14). `None` when the session holds no factor.
+    pub fn into_cached(self) -> Option<CachedFactor>;
+    pub fn prepare_from_cache(system: Arc<SpdSystem>, choice: LinearSolverChoice, policy: &SolvePolicy,
+                              cached: &CachedFactor, ctl: &mut SolveControl<'_>)
+                              -> Result<SpdSolver, SolveStop>;
 }
+/// π. A numeric factor, its symbolic analysis and the keys of the systems they serve; no `K`.
+pub struct CachedFactor { /* private */ }
+impl CachedFactor { pub fn estimate(&self) -> FactorEstimate; }
 /// From ElasticOptions (#8244): `tolerance` is the PCG stop, or Direct's residual bound; `max_iter` caps PCG.
 pub struct SolveLimits { pub tolerance: f64, pub max_iter: usize }
 
@@ -690,10 +700,11 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
 
 ### C13. Warm state
 
-- AMG tier: unchanged semantics (`CgWarmState` donated after every solve, read iff `!deterministic &&
-  warm_start_beneficial`). Direct tier: a donated warm state is ignored, `warm_started = false`, and
-  the fresh `u` is still donated (a later over-budget solve can use it). `CgWarmState` keeps its name
-  and registration.
+- Every solve donates its iterate (`CgWarmState`) and, after a Direct solve, the factor C14 keeps
+  beside it. AMG tier: unchanged semantics (the prior iterate is read iff `!deterministic &&
+  warm_start_beneficial`). Direct tier: the prior iterate is ignored and `warm_started = false`, the
+  prior factor is reused under C14's rules, and the fresh `u` is still donated (a later over-budget
+  solve can use it). `CgWarmState` keeps its name and registration. [Amended 2026-12-31, π #8379]
 - `warm_state.rs`'s header ("direct-solve symbolic-factorization caching is out of scope for v0.3") is
   replaced by a pointer to C14.
 - **Ownership of the warm-state value (β).** The trampoline in `elastic_static.rs` passes the prior
@@ -709,11 +720,17 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
   - `SpdSystem::pattern_hash` — the CSR row pointers and column indices only, added by π.
   The value travels the existing warm-state path: the compute node's prior `OpaqueState`, then the
   engine's `WarmStatePool` (compute-node-contract §4).
-- **API (π).** `SpdSolver::into_cached(self) -> Option<CachedFactor>` (Direct sessions only) and
-  `SpdSolver::prepare_from_cache(system, choice, policy, cached, ctl)`, which applies the rules below
-  and reports the `FactorReuse` it achieved.
+- **API (π).** `SpdSolver::into_cached(self) -> Option<CachedFactor>` and
+  `SpdSolver::prepare_from_cache(system, choice, policy, &cached, ctl)`, which applies the rules below;
+  the session's solves report the `FactorReuse` it achieved. `into_cached` is `None` on an iterative
+  tier and for a session that never factored, whose only right-hand sides were zero (S8). The cached
+  value is lent, not moved: the engine hands the trampoline its prior state by reference and restores it
+  when the solve is cancelled or fails. No tier decision is cached: `choose_strategy` runs again on the
+  cached analysis' estimate and the policy in force. [Amended 2026-12-31, π #8379]
 - **Reuse rules.** On the next evaluation of the same node, the adapter builds the new `SpdSystem`
-  and compares keys.
+  and the seam compares keys, in this order; the first key that matches decides. Equal values under
+  another choice (Auto, then Direct) therefore match the pattern and reuse the analysis only.
+  [Amended 2026-12-31, π #8379]
   - An equal content hash and choice means the cached factor is reused: no symbolic, no numeric, one
     substitution. This is sound by construction (heuristic 10) — an equal hash means an equal
     post-BC `K`, so the answer is bitwise the fresh solve's (same factor, same RHS).
@@ -721,19 +738,36 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
     reuses the symbolic analysis and runs a new numeric factorisation. The AMD ordering and the
     structure depend only on the pattern, so this too is bitwise a fresh solve.
   - Anything else factors from scratch.
-- **The Info.** It says "factor reused (cached)" or "symbolic analysis reused (cached)".
+- **The Info.** It says "factor reused (cached)" or "symbolic analysis reused (cached)". The clause
+  says what that evaluation did, so an entry it wrote to the persistent cache replays it.
+  [Amended 2026-12-31, π #8379]
 - **Determinism (Q-H).** Both reuses give bit-identical answers, so they are permitted under
   `deterministic: true`. The adapter therefore reads the prior warm state for its factor even when
   `deterministic` forbids the iterative warm start.
-- **Memory.** The value's `estimated_size_bytes` is `8n + factor_bytes` (C1). It counts against the
-  pool's existing budget (`WarmStatePool`, default 2 GiB, `REIFY_WARM_STATE_BUDGET_BYTES` or config),
-  so the pool's cost-weighted eviction bounds memory. The pool keeps a single item larger than its
-  whole budget (its documented "over by one item" rule), so a factor near the 2 GiB Auto budget stays
-  cached until another donation evicts it. An evicted entry costs one factorisation on the next solve.
-- **Eviction cost.** The pool evicts the lowest `cost_per_byte` first, and today's elastic trampoline
-  sets it to `1 / size_bytes`, which would make a large factor the first casualty. π sets a factor-
-  carrying value's cost from the work it saves — `predicted_flops / estimated_size_bytes` (α's
-  estimate) — so an expensive factor outlives a cheap one of equal size. BT34 holds either way.
+- **Memory.** The value's `estimated_size_bytes` is `8n + factor_bytes` (C1). What bounds it depends
+  on where it is. [Amended 2026-12-31, π #8379]
+  - *Between an edit and its re-solve* the value is parked in the `WarmStatePool` and counts against its
+    budget (default 2 GiB, `REIFY_WARM_STATE_BUDGET_BYTES` or config), under its cost-weighted eviction.
+    The pool keeps a single item larger than its whole budget (its documented "over by one item" rule),
+    so a factor near the 2 GiB Auto budget survives until another donation evicts it. An evicted entry
+    costs one factorisation on the next solve.
+  - *At rest* the value is in the node cache, which no budget counts: one per compute node evaluated in
+    the session, each at most what its tier decision allowed (`auto_direct_budget` or
+    `direct_ceiling`). Counting them is #13329's.
+  - *A re-factorisation* holds the old factor until the new one is donated, so its peak is two factors.
+- **Eviction cost.** The pool evicts the lowest `cost_per_byte` first and reads it as seconds of
+  recomputation per byte, across every target's states. Before π the elastic trampoline set it to
+  `1 / size_bytes`, which ranks a factor by its size alone. π sets a factor-carrying value's cost from
+  the work it saves: `predicted_flops / NOMINAL_FLOPS_PER_SEC / estimated_size_bytes`, from α's
+  estimate. So an expensive factor outlives a cheap one of equal size, and a factor rebuilt in a
+  fraction of a second does not outlive a slice that took minutes. BT34 holds either way.
+  [Amended 2026-12-31, π #8379]
+  - *The rate* is 1e10 flops/s, a constant and not a timing, so equal systems always rank alike. One
+    thread of a release build factored T1's grid at 1.04e10 (2.87e11 flops, 27.7 CPU s) and four
+    other grids of 6,591–61,965 DOF at 0.4–1.3e10. The 2,562-DOF smoke cantilever ran at 4e8; its
+    factorisation takes 8 ms.
+  - *An iterate without a factor* keeps `1 / size_bytes`, one nominal second, as modal and trajectory
+    states do. It is small, so it outranks most factors; evicting it would free few bytes.
 - **Not cached:**
   - **AMG hierarchies.** Setup depends on the matrix values (strength graph, smoothed prolongator,
     Galerkin products), so it cannot be reused across a value change. On an unchanged `K` the cheap
@@ -741,7 +775,8 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
   - **A factor produced by an orphan** (C5) is dropped and never cached. Only a factor returned to a
     live solve is donated.
   - **Factors from `solve_load_cases`** (it donates no warm state; ζ's reuse is within one call) and
-    **from the adaptive lanes** (every remesh changes the pattern).
+    **from an adaptive call's refined meshes** (every remesh changes the pattern). Its seed solve is an
+    ordinary solve on the model's own mesh, and its factor is cached. [Amended 2026-12-31, π #8379]
   - **The persistent cache** never holds a factor; this cache is in-memory only.
 - **Not here:** morph's factor caching across ticks stays #7836's decision.
 
@@ -797,9 +832,9 @@ bit equality is compared within one test run.
 | BT29 | The overlay shows phases (GUI) | vitest on `SolverProgressOverlay` with the new wire payloads (including an unknown phase name); the reify-gui engine test recording `(solver_kind, phase, iter, residual)` | Phase name rendered, an unknown one generically; the convergence chart only for `Iterate`; null `iter`/`residual` render no number; Cancel still calls `cancelSolve` | κ |
 | BT30 | A realized plate solves (CLI) | Plate 300 × 50 × 5 mm with an r = 5 mm through-hole, `difference(box(300mm, 50mm, 5mm), cylinder_centered(5mm, 20mm))` (`box` is origin-centred; the adaptive-boundary-fidelity probe's own fixture), body overload | Auto: `converged = true`, Info's strategy consistent with its predicted bytes against the budget; `linear_solver: Iterative`: `iterations ≤ 100` (basis P3: 20–42 on R1–R5/T1; the leaf records the count) and max displacement within 1e-5 relative of the Auto run; a body of two boxes separated along the beam axis, `union(box(100mm, 20mm, 20mm), translate(box(100mm, 20mm, 20mm), 200mm, 0mm, 0mm))` (the root clamp at the overall x_min holds only the first; the tip load sits on the second), gives `FeaStiffnessNotPositiveDefinite` (unanchored), exit non-zero | μ |
 | BT31 | A thin plate on its plate grid (CLI) | 800 × 500 × 12 mm on coordinate-target ζ's plate-capable grid, on three **fully restrained** non-collinear `PointSupport`s (all three directions; kinematically sufficient, and within #8252's closure — no directional restraint, #8256, is needed) | `converged = true`; Info names the strategy and DOFs; ζ's DOF-ceiling note records the solve under this PRD's solver | ν |
-| BT32 | A load edit reuses the cached factor (engine) | One `Engine`: evaluate the smoke cantilever and the thin plate (Auto → Direct), change only the tip load's value, re-evaluate | The second solve's `FeaLinearSolveStrategy` says "factor reused (cached)"; its displacement is bitwise equal to a fresh `Engine`'s solve of the edited model; the same holds with `deterministic: true` (Q-H) | π |
+| BT32 | A load edit reuses the cached factor (engine) | One `Engine`: evaluate the smoke cantilever or the thin plate (Auto → Direct), change only the tip load's value, apply it with `edit_source`, then `eval` (a bare second `eval` serves the previous result once) [Amended 2026-12-31, π #8379] | The second solve's `FeaLinearSolveStrategy` says "factor reused (cached)"; its displacement is bitwise equal to a fresh `Engine`'s solve of the edited model; the same holds with `deterministic: true` (Q-H) | π |
 | BT33 | A material edit reuses the symbolic analysis (engine) | As BT32, but change only the material's Young's modulus | The Info says "symbolic analysis reused (cached)" and a numeric factorisation ran (α's fault hook counts one numeric, zero symbolic calls); displacement bitwise equal to a fresh `Engine`'s solve | π |
-| BT34 | Eviction bounds the cache (engine) | An engine whose warm-pool budget (`REIFY_WARM_STATE_BUDGET_BYTES` / config) is below the two models' combined factor bytes; evaluate model A, then B, then edit A's load and re-evaluate | `WarmStatePool::drain_events` reports an `Evicted` for the node whose entry the pool dropped; that node's next solve re-factors (its Info does not say "reused"); bits equal a fresh solve | π |
+| BT34 | Eviction bounds the cache (engine) | An engine whose warm-pool budget (`REIFY_WARM_STATE_BUDGET_BYTES` / config) is below the two models' combined factor bytes; evaluate one module holding both models, apply one edit that moves both loads, `eval` (only an edit parks a state in the pool) [Amended 2026-12-31, π #8379] | `WarmStatePool::drain_events` reports an `Evicted` for the node whose entry the pool dropped, which varies between runs; that node's next solve re-factors (its Info does not say "reused") and the other's reuses its factor; bits equal a fresh solve | π |
 
 ## 7. Decomposition plan
 
@@ -910,7 +945,7 @@ reaches-kernel` (INV-PD-1): `linear_solver` joins #7080's honoured set. `result-
 owned` (INV-PD-2): `iterations = 0` on Direct is a true count, documented (S8). `undef-has-
 provenance`: no new `Undef`. `placeholders-owned-and-loud`: the interim Jacobi tier (S3) is replaced
 by γ in the same batch; the cancel window before ι is named (above); the NodeCache staleness is owned
-by #7052 (C9); the factor cache is a leaf (π) whose memory the pool's existing budget bounds. Umbrella: `NearNullspace` arrives with
+by #7052 (C9); the factor cache is a leaf (π) whose memory C14 states, at rest and in the pool. Umbrella: `NearNullspace` arrives with
 γ, `AwaitOrphan`/`Heartbeat` with ι, the work term unset until γ calibrates it,
 `ParamNotApplicable` use with δ — nothing is declared before it is read.
 

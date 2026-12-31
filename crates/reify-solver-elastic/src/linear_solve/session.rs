@@ -1,13 +1,14 @@
 //! A solve session: one system, its tier decision, and the tier's state
-//! across solves — a factor built by the first solve that needs it, or
-//! nothing for Jacobi-PCG.
+//! across solves — a factor, cached or built by the first solve that needs
+//! it, or nothing for Jacobi-PCG.
 
 use std::sync::Arc;
 
 use faer::sparse::{FaerError, SparseColMat, SparseRowMat};
 
+use super::cached::{CachedFactor, Served};
 use super::control::{SolveControl, SolvePhase};
-use super::direct::{self, DirectTier, F64_BYTES, Symbolic};
+use super::direct::{self, DirectTier, F64_BYTES};
 use super::outcome::{FactorReuse, Solution, SolveFailure, SolveLimits, SolveReport, SolveStop};
 use super::pcg::{self, PcgOutcome};
 use super::policy::{
@@ -19,6 +20,7 @@ use crate::solver::norm2_squared;
 
 pub struct SpdSolver {
     system: Arc<SpdSystem>,
+    choice: LinearSolverChoice,
     decision: StrategyDecision,
     estimate: Option<FactorEstimate>,
     tier: Tier,
@@ -29,23 +31,15 @@ enum Tier {
     Jacobi,
 }
 
-/// What `prepare`'s symbolic analysis produced.
-struct Analysis {
-    symbolic: Symbolic,
-    /// The column-major copy of `K` the numeric factorisation reads.
-    csc: SparseColMat<usize, f64>,
-    estimate: FactorEstimate,
-}
-
 impl Tier {
     /// The tier `strategy` names — the decision is the only source of the
-    /// tier on every path — built from `prepare`'s analysis, if one ran.
-    fn for_strategy(strategy: Strategy, analysis: Option<Analysis>) -> Self {
+    /// tier on every path. `direct` is there when an analysis was.
+    fn for_strategy(strategy: Strategy, direct: Option<DirectTier>) -> Self {
         match strategy {
             Strategy::Direct => {
-                let Analysis { symbolic, csc, .. } =
-                    analysis.expect("choose_strategy names Direct only from a symbolic estimate");
-                Self::Direct(Box::new(DirectTier::new(symbolic, csc)))
+                let direct =
+                    direct.expect("choose_strategy names Direct only from a symbolic estimate");
+                Self::Direct(Box::new(direct))
             }
             Strategy::Pcg(PreconditionerKind::Jacobi) => Self::Jacobi,
             Strategy::Pcg(PreconditionerKind::SmoothedAggregation) => {
@@ -64,29 +58,71 @@ impl SpdSolver {
         policy: &SolvePolicy,
         ctl: &mut SolveControl<'_>,
     ) -> Result<Self, SolveStop> {
-        let analysis = match choice {
+        let direct = match choice {
             LinearSolverChoice::Iterative => None,
             LinearSolverChoice::Auto | LinearSolverChoice::Direct => {
                 ctl.enter(SolvePhase::Analyse)?;
                 Some(analyse(&system)?)
             }
         };
-        let estimate = analysis.as_ref().map(|analysis| analysis.estimate);
+        Self::decided(system, choice, policy, direct)
+    }
+
+    /// [`Self::prepare`], reusing what of `cached` serves `system` under
+    /// `choice` (PRD §5 C14). Its answers are bitwise those of a session that
+    /// reused nothing, and `policy` decides the tier as it does there.
+    pub fn prepare_from_cache(
+        system: Arc<SpdSystem>,
+        choice: LinearSolverChoice,
+        policy: &SolvePolicy,
+        cached: &CachedFactor,
+        ctl: &mut SolveControl<'_>,
+    ) -> Result<Self, SolveStop> {
+        let direct = match cached.serves(&system, choice) {
+            Served::Factor => cached.factored_tier(),
+            Served::Analysis => cached.analysed_tier(column_major(&system)?),
+            Served::Nothing => return Self::prepare(system, choice, policy, ctl),
+        };
+        Self::decided(system, choice, policy, Some(direct))
+    }
+
+    /// The session whose tier `policy` picks. `direct` is the Direct tier the
+    /// choice had analysed, dropped when the policy picks another.
+    fn decided(
+        system: Arc<SpdSystem>,
+        choice: LinearSolverChoice,
+        policy: &SolvePolicy,
+        direct: Option<DirectTier>,
+    ) -> Result<Self, SolveStop> {
+        let estimate = direct.as_ref().map(DirectTier::estimate);
         let decision = choose_strategy(choice, estimate.as_ref(), policy)?;
         Ok(Self {
             system,
+            choice,
             decision,
             estimate,
-            tier: Tier::for_strategy(decision.strategy, analysis),
+            tier: Tier::for_strategy(decision.strategy, direct),
         })
+    }
+
+    /// This session's factor, for [`Self::prepare_from_cache`] to reuse. `None`
+    /// on an iterative tier, and when no solve has needed a factor.
+    pub fn into_cached(self) -> Option<CachedFactor> {
+        match self.tier {
+            Tier::Direct(direct) => direct
+                .into_factor()
+                .map(|factor| CachedFactor::new(&self.system, self.choice, factor)),
+            Tier::Jacobi => None,
+        }
     }
 
     pub fn decision(&self) -> &StrategyDecision {
         &self.decision
     }
 
-    /// Whether an earlier solve built this session's factor; never true on
-    /// an iterative tier.
+    /// Whether this session holds its factor: from the start when it came
+    /// from a cache, else once a solve has built it; never on an iterative
+    /// tier.
     pub fn has_factor(&self) -> bool {
         match &self.tier {
             Tier::Direct(direct) => direct.is_factored(),
@@ -226,25 +262,32 @@ fn assert_all_finite(name: &str, values: &[f64]) {
 
 const INDEX_BYTES: u64 = size_of::<usize>() as u64;
 
-/// The symbolic analysis of `system`.
-fn analyse(system: &SpdSystem) -> Result<Analysis, SolveFailure> {
-    let k = system.matrix();
-    let failure = |error| analyse_failure(error, compressed_matrix_bytes(k));
-    let csc = k.to_col_major().map_err(failure)?;
-    let symbolic = direct::analyse(csc.as_ref().symbolic()).map_err(failure)?;
-    Ok(Analysis {
-        estimate: symbolic.estimate(),
-        symbolic,
+/// A Direct tier on a new symbolic analysis of `system`.
+fn analyse(system: &SpdSystem) -> Result<DirectTier, SolveFailure> {
+    let csc = column_major(system)?;
+    let symbolic =
+        direct::analyse(csc.as_ref().symbolic()).map_err(|error| analyse_failure(error, system))?;
+    Ok(DirectTier::analysed(
+        Arc::new(symbolic),
         csc,
-    })
+        FactorReuse::None,
+    ))
 }
 
-/// The typed failure for a `FaerError` of the analysis, whose reservations
-/// are bounded by the column-major copy's `copy_bytes`.
-fn analyse_failure(error: FaerError, copy_bytes: u64) -> SolveFailure {
+/// The column-major copy of `system`'s `K` that a numeric factorisation reads.
+fn column_major(system: &SpdSystem) -> Result<SparseColMat<usize, f64>, SolveFailure> {
+    system
+        .matrix()
+        .to_col_major()
+        .map_err(|error| analyse_failure(error, system))
+}
+
+/// The typed failure for a `FaerError` of the analysis of `system`, whose
+/// reservations are bounded by the column-major copy's.
+fn analyse_failure(error: FaerError, system: &SpdSystem) -> SolveFailure {
     match error {
         FaerError::OutOfMemory => SolveFailure::OutOfMemory {
-            requested: copy_bytes,
+            requested: compressed_matrix_bytes(system.matrix()),
             phase: SolvePhase::Analyse,
         },
         FaerError::IndexOverflow => SolveFailure::IndexOverflow,

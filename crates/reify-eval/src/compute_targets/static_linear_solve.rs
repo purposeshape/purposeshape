@@ -4,7 +4,7 @@
 //! author's `max_iter` unread.
 //!
 //! Contract: PRD `docs/prds/v0_6/elastic-static-solver-performance.md` §5
-//! C1–C9 and C13.
+//! C1–C9, C13 and C14.
 
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -15,16 +15,17 @@ use reify_ir::{OpaqueState, ParamNotApplicable, Value};
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
-    FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveEvent,
-    SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy,
-    StrategyReason, SystemInvalid, choose_strategy,
+    CachedFactor, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl,
+    SolveEvent, SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver,
+    SpdSystem, Strategy, StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
-    AssemblyElement, CgSolverOptions, CgWarmState, DirichletBc, apply_dirichlet_row_elimination,
+    AssemblyElement, CgSolverOptions, DirichletBc, apply_dirichlet_row_elimination,
     assemble_stiffness,
 };
 
 use super::solver_reuse::{CaseReuse, SolverReuse};
+use super::static_warm_state::StaticWarmState;
 use super::stdlib_inputs::{
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, declared_cg_solver_options,
     declared_linear_solver,
@@ -84,12 +85,24 @@ impl LinearSolveOptions {
 }
 
 /// Where a solve reports its progress, what may cancel it, the engine's tier
-/// budgets, and the solvers it shares with the other cases of its sweep.
+/// budgets, and what becomes of its solver.
 pub(crate) struct SolveEdge<'a> {
     sink: Option<Arc<dyn SolverProgressSink>>,
     cancel: Option<CancellationHandle>,
     policy: SolvePolicy,
-    reuse: Option<CaseReuse<'a>>,
+    afterwards: SolverUse<'a>,
+}
+
+/// What becomes of a solve's solver once it has answered.
+#[derive(Clone, Copy)]
+enum SolverUse<'a> {
+    /// It starts from the factor the last evaluation of its node kept, and
+    /// its own is kept for the next.
+    NextEvaluation,
+    /// The other cases of its sweep solve on it.
+    Sweep(CaseReuse<'a>),
+    /// Nothing will meet its `K` again.
+    Dropped,
 }
 
 impl<'a> SolveEdge<'a> {
@@ -102,7 +115,7 @@ impl<'a> SolveEdge<'a> {
             sink,
             cancel,
             policy,
-            reuse: None,
+            afterwards: SolverUse::NextEvaluation,
         }
     }
 
@@ -110,7 +123,7 @@ impl<'a> SolveEdge<'a> {
     /// `solvers` with the other cases of its sweep.
     pub(crate) fn reusing(self, solvers: &'a SolverReuse, case: &'a str) -> Self {
         Self {
-            reuse: Some(solvers.for_case(case)),
+            afterwards: SolverUse::Sweep(solvers.for_case(case)),
             ..self
         }
     }
@@ -125,10 +138,12 @@ impl<'a> SolveEdge<'a> {
     /// The engine's edge without its sink, for the solves of an adaptive
     /// refinement loop: they stay cancellable and under the engine's policy,
     /// but one progress stream per refinement would read as a diverging
-    /// solve. The seed solve has already reported.
+    /// solve. The seed solve has already reported. Each solves on a mesh of
+    /// its own, so none keeps its solver.
     pub(crate) fn cancel_only_from_dispatch_context() -> Self {
         Self {
             sink: None,
+            afterwards: SolverUse::Dropped,
             ..Self::from_dispatch_context()
         }
     }
@@ -203,17 +218,15 @@ pub(crate) struct StaticSolution {
 /// The warm state a solve hands back to the cache, and its eviction weight.
 pub(crate) struct WarmDonation {
     pub(crate) state: OpaqueState,
-    /// The reciprocal of the state's size: a bigger state is pricier to keep.
+    /// [`StaticWarmState::cost_per_byte`].
     pub(crate) cost_per_byte: Option<f64>,
 }
 
-impl WarmDonation {
-    fn of_displacement(u: Arc<Vec<f64>>) -> Self {
-        let state = CgWarmState::from_arc(u);
-        let size_bytes = state.estimated_size_bytes();
+impl From<StaticWarmState> for WarmDonation {
+    fn from(state: StaticWarmState) -> Self {
         Self {
+            cost_per_byte: state.cost_per_byte(),
             state: state.into_opaque_state(),
-            cost_per_byte: (size_bytes > 0).then(|| 1.0 / size_bytes as f64),
         }
     }
 }
@@ -232,9 +245,11 @@ pub(crate) enum StaticSolveStop {
 ///
 /// A part no clamped node holds fails before any assembly.
 ///
-/// `prior` is the warm state of an earlier solve. It seeds PCG when the caller
-/// did not ask for a deterministic answer and it starts closer than zero does;
-/// a direct solve, or a prior of another type or size, ignores it.
+/// `prior` is the warm state an earlier evaluation of this node donated. A
+/// direct solve reuses what of its factor serves `K`, `deterministic` or not,
+/// because the answer is bitwise a fresh one. Its displacement seeds PCG when
+/// the caller did not ask for a deterministic answer and it starts closer than
+/// zero does. A prior of another type is ignored.
 ///
 /// # Panics
 /// If `K` breaks the assembly's own contract (not square, not canonical, or
@@ -269,25 +284,26 @@ pub(crate) fn solve_static(
         .collect();
     apply_dirichlet_row_elimination(&mut k, &mut f, &clamps);
 
+    let prior = prior.and_then(|state| state.downcast_ref::<StaticWarmState>());
     // Probed here because `SpdSystem` takes `K`; a direct decision drops it.
     let better_start = prior
         .filter(|_| !options.deterministic)
-        .and_then(|state| state.downcast_ref::<CgWarmState>())
-        .map(|warm| warm.u.as_slice())
+        .map(StaticWarmState::iterate)
         .filter(|u| warm_start_beneficial(&k, &f, u));
 
     let warm_for = |strategy| better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
 
     let system = SpdSystem::new(k)
         .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
-    let prepare = |system| {
-        let opening = opening_strategy(options.choice, &edge.policy);
-        SpdSolver::prepare(
-            system,
-            options.choice,
-            &edge.policy,
-            &mut SolveControl::new(&mut |event| edge.on_event(opening, event)),
-        )
+    let prepare = |system, cached: Option<&CachedFactor>| {
+        let (choice, policy) = (options.choice, &edge.policy);
+        let opening = opening_strategy(choice, policy);
+        let mut on_event = |event: &SolveEvent| edge.on_event(opening, event);
+        let ctl = &mut SolveControl::new(&mut on_event);
+        match cached {
+            Some(cached) => SpdSolver::prepare_from_cache(system, choice, policy, cached, ctl),
+            None => SpdSolver::prepare(system, choice, policy, ctl),
+        }
         .map_err(|stop| solve_stop(stop, opening, mesh.coords))
     };
     let limits = SolveLimits {
@@ -306,18 +322,26 @@ pub(crate) fn solve_static(
             .map_err(|stop| solve_stop(stop, strategy, mesh.coords))
     };
     let system = Arc::new(system);
-    let (solution, factor_from) = match edge.reuse {
-        Some(reuse) => reuse.solve(
-            system,
-            options.choice,
-            edge.policy.direct_ceiling,
-            prepare,
-            solve,
-        )?,
-        None => (solve(&mut prepare(system)?)?, None),
+    let (solution, factor_from, kept_factor) = match edge.afterwards {
+        SolverUse::NextEvaluation => {
+            let mut solver = prepare(system, prior.and_then(StaticWarmState::factor))?;
+            let solution = solve(&mut solver)?;
+            (solution, None, solver.into_cached())
+        }
+        SolverUse::Sweep(solvers) => {
+            let (solution, factor_from) = solvers.solve(
+                system,
+                options.choice,
+                edge.policy.direct_ceiling,
+                |system| prepare(system, None),
+                solve,
+            )?;
+            (solution, factor_from, None)
+        }
+        SolverUse::Dropped => (solve(&mut prepare(system, None)?)?, None, None),
     };
     Ok(StaticSolution {
-        donation: WarmDonation::of_displacement(Arc::clone(&solution.u)),
+        donation: StaticWarmState::new(Arc::clone(&solution.u), kept_factor).into(),
         u: solution.u,
         warm_started: warm_for(solution.report.decision.strategy).is_some(),
         report: solution.report,
@@ -655,6 +679,7 @@ fn position([x, y, z]: [f64; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use reify_core::{Diagnostic, DiagnosticCode, Severity};
     use reify_ir::OpaqueState;
@@ -664,8 +689,7 @@ mod tests {
         Strategy, StrategyReason,
     };
     use reify_solver_elastic::{
-        AssemblyElement, CgWarmState, ElementOrder, ElementStiffness, IsotropicElastic,
-        element_stiffness,
+        AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic, element_stiffness,
     };
 
     use super::{
@@ -674,7 +698,9 @@ mod tests {
         strategy_info, warm_start_beneficial,
     };
     use crate::CancellationHandle;
+    use crate::compute_targets::fdm_slice::fresh_slice_cost;
     use crate::compute_targets::solver_reuse::SolverReuse;
+    use crate::compute_targets::static_warm_state::{NOMINAL_FLOPS_PER_SEC, StaticWarmState};
     use crate::solver_progress::{
         SolverProgressSink, SolverProgressUpdate, install_solve_dispatch_context,
     };
@@ -692,6 +718,7 @@ mod tests {
     const CELLS: [usize; 3] = [8, 2, 2];
     const SIZE: [f64; 3] = [0.4, 0.1, 0.1];
     const N_DOFS: usize = 3 * (CELLS[0] + 1) * (CELLS[1] + 1) * (CELLS[2] + 1);
+    const STEEL_MODULUS: f64 = 205e9;
 
     impl Bar {
         fn new() -> Self {
@@ -745,7 +772,7 @@ mod tests {
                 load,
                 clamped,
             };
-            bar.assemble_elements();
+            bar.assemble_elements(STEEL_MODULUS);
             bar
         }
 
@@ -760,13 +787,13 @@ mod tests {
             ]);
             self.tets.push([first, first + 1, first + 2, first + 3]);
             self.load.extend([0.0; 12]);
-            self.assemble_elements();
+            self.assemble_elements(STEEL_MODULUS);
             self
         }
 
-        fn assemble_elements(&mut self) {
+        fn assemble_elements(&mut self, youngs_modulus: f64) {
             let steel = IsotropicElastic {
-                youngs_modulus: 205e9,
+                youngs_modulus,
                 poisson_ratio: 0.29,
             };
             self.stiffness = self
@@ -984,6 +1011,18 @@ mod tests {
             self
         }
 
+        /// The same bar held at its far end too, with the load moved to its
+        /// free middle.
+        fn held_at_both_ends(mut self) -> Self {
+            let far_nodes: Vec<usize> = (0..self.coords.len())
+                .filter(|&n| self.coords[n][0] == SIZE[0])
+                .collect();
+            self.clamped.extend(far_nodes);
+            self.load.fill(0.0);
+            self.load[3 * (CELLS[0] / 2) + 2] = -1000.0;
+            self
+        }
+
         /// `solved`, as the case named `case` of the sweep `solvers` serves.
         fn solved_in(
             &self,
@@ -1034,21 +1073,13 @@ mod tests {
 
     #[test]
     fn a_case_with_other_supports_gets_its_own_factor() {
-        let mut held_at_both_ends = Bar::new();
-        let far_end = |n: &usize| held_at_both_ends.coords[*n][0] == SIZE[0];
-        let far_nodes: Vec<usize> = (0..held_at_both_ends.coords.len())
-            .filter(far_end)
-            .collect();
-        held_at_both_ends.clamped.extend(far_nodes);
-        // The far end is held now, so the load moves to the bar's free middle.
-        held_at_both_ends.load.fill(0.0);
-        held_at_both_ends.load[3 * (CELLS[0] / 2) + 2] = -1000.0;
-
         let probe = FaultProbe::new();
         let _installed = probe.install();
         let solvers = SolverReuse::default();
         Bar::new().solved_in(&solvers, "A", LinearSolverChoice::Auto);
-        let b = held_at_both_ends.solved_in(&solvers, "B", LinearSolverChoice::Auto);
+        let b = Bar::new()
+            .held_at_both_ends()
+            .solved_in(&solvers, "B", LinearSolverChoice::Auto);
 
         assert_eq!(probe.numeric_calls(), 2);
         assert_eq!(b.factor_from, None);
@@ -1424,12 +1455,79 @@ mod tests {
     // ── warm state ───────────────────────────────────────────────────────────
 
     fn donated_u(solution: &StaticSolution) -> &[f64] {
-        &solution
+        solution
             .donation
             .state
-            .downcast_ref::<CgWarmState>()
-            .expect("the donation is a CgWarmState")
-            .u
+            .downcast_ref::<StaticWarmState>()
+            .expect("the donation is a StaticWarmState")
+            .iterate()
+    }
+
+    const ITERATE_BYTES: usize = N_DOFS * size_of::<f64>();
+
+    /// The size and the eviction cost of what `solution` donates.
+    fn donated(solution: &StaticSolution) -> (usize, Option<f64>) {
+        let donation = &solution.donation;
+        (
+            donation.state.estimated_size_bytes(),
+            donation.cost_per_byte,
+        )
+    }
+
+    #[test]
+    fn a_direct_solve_donates_its_factor_at_the_cost_of_rebuilding_it() {
+        for choice in [LinearSolverChoice::Auto, LinearSolverChoice::Direct] {
+            let solution = Bar::new().solved(options(choice));
+            let factor = solution.report.factor.expect("a direct solve analyses");
+            let bytes = ITERATE_BYTES + factor.factor_bytes as usize;
+            let rebuild_secs = factor.predicted_flops / NOMINAL_FLOPS_PER_SEC;
+            assert_eq!(
+                donated(&solution),
+                (bytes, Some(rebuild_secs / bytes as f64)),
+                "{choice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_factor_rebuilt_in_an_instant_ranks_below_a_slice_that_took_a_minute() {
+        let (_, factor_cost) = donated(&Bar::new().solved(options(LinearSolverChoice::Direct)));
+        let factor_cost = factor_cost.expect("a factor has a cost");
+        let slice_cost = fresh_slice_cost(Duration::from_secs(60), 10 << 20)
+            .expect("a slice that took time has a cost");
+        assert!(
+            factor_cost < slice_cost,
+            "the pool would evict a slice at {slice_cost:e} before a factor at {factor_cost:e}"
+        );
+    }
+
+    #[test]
+    fn a_solve_that_keeps_no_factor_donates_its_iterate_alone() {
+        use LinearSolverChoice::{Auto, Direct, Iterative};
+        let over_budget = edge_with(SolvePolicy {
+            auto_direct_budget: 1536,
+            ..SolvePolicy::default()
+        });
+        let refinement = SolveEdge::cancel_only_from_dispatch_context();
+        let solvers = SolverReuse::default();
+        let sweep = SolveEdge::detached().reusing(&solvers, "A");
+        for (label, newtons, choice, edge) in [
+            ("iterative", 1000.0, Iterative, SolveEdge::detached()),
+            ("auto over its budget", 1000.0, Auto, over_budget),
+            ("a zero load", 0.0, Direct, SolveEdge::detached()),
+            ("a refined mesh", 1000.0, Direct, refinement),
+            ("a case of a sweep", 1000.0, Direct, sweep),
+        ] {
+            let solution = Bar::new()
+                .loaded(newtons)
+                .solve(options(choice), &edge)
+                .unwrap_or_else(|stop| panic!("{label}: {stop:?}"));
+            assert_eq!(
+                donated(&solution),
+                (ITERATE_BYTES, Some(1.0 / ITERATE_BYTES as f64)),
+                "{label}"
+            );
+        }
     }
 
     #[test]
@@ -1440,10 +1538,6 @@ mod tests {
         let cold = bar.solved(iterative);
         assert!(!cold.warm_started);
         assert_eq!(donated_u(&cold), cold.u.as_slice());
-        assert_eq!(
-            cold.donation.cost_per_byte,
-            Some(1.0 / (N_DOFS * size_of::<f64>()) as f64)
-        );
 
         let warm = bar
             .solve_from(iterative, Some(&cold.donation.state), &detached)
@@ -1482,13 +1576,121 @@ mod tests {
         let cold = bar.solved(iterative);
         for prior in [
             OpaqueState::new(42_i32, size_of::<i32>()),
-            CgWarmState::from_displacement(vec![1e-6; N_DOFS - 3]).into_opaque_state(),
+            StaticWarmState::new(Arc::new(vec![1e-6; N_DOFS - 3]), None).into_opaque_state(),
         ] {
             let solution = bar
                 .solve_from(iterative, Some(&prior), &SolveEdge::detached())
                 .expect("the bar solves");
             assert!(!solution.warm_started);
             assert_eq!(solution.report.iterations, cold.report.iterations);
+        }
+    }
+
+    // ── a factor kept for the next evaluation ────────────────────────────────
+
+    impl Bar {
+        /// The same bar in a material of another Young's modulus, in pascals.
+        fn made_of(mut self, youngs_modulus: f64) -> Self {
+            self.assemble_elements(youngs_modulus);
+            self
+        }
+
+        /// This bar solved from what `before` donated, and how many symbolic
+        /// and numeric factorisations that ran.
+        fn solved_after(
+            &self,
+            before: &StaticSolution,
+            options: LinearSolveOptions,
+        ) -> (StaticSolution, (usize, usize)) {
+            let probe = FaultProbe::new();
+            let _installed = probe.install();
+            let solution = self
+                .solve_from(
+                    options,
+                    Some(&before.donation.state),
+                    &SolveEdge::detached(),
+                )
+                .unwrap_or_else(|stop| panic!("expected a solution, got {stop:?}"));
+            (solution, (probe.symbolic_calls(), probe.numeric_calls()))
+        }
+    }
+
+    #[test]
+    fn a_load_edit_solves_on_the_donated_factor() {
+        for deterministic in [false, true] {
+            let options = LinearSolveOptions {
+                deterministic,
+                ..options(LinearSolverChoice::Auto)
+            };
+            let before = Bar::new().solved(options);
+            let edited = Bar::new().loaded(1700.0);
+            let (after, calls) = edited.solved_after(&before, options);
+            assert_eq!(calls, (0, 0), "deterministic: {deterministic}");
+            let info = after.info();
+            assert!(info.ends_with("; factor reused (cached)"), "{info}");
+            assert_eq!(u_bits(&after), u_bits(&edited.solved(options)));
+            assert!(!after.warm_started);
+            assert_eq!(donated(&after), donated(&before), "the factor is kept");
+        }
+    }
+
+    #[test]
+    fn a_material_edit_refactors_on_the_donated_analysis() {
+        let options = options(LinearSolverChoice::Auto);
+        let before = Bar::new().solved(options);
+        let edited = Bar::new().made_of(200e9);
+        let (after, calls) = edited.solved_after(&before, options);
+        assert_eq!(calls, (0, 1));
+        let info = after.info();
+        assert!(
+            info.ends_with("; symbolic analysis reused (cached)"),
+            "{info}"
+        );
+        assert_eq!(u_bits(&after), u_bits(&edited.solved(options)));
+    }
+
+    #[test]
+    fn a_solve_on_donated_work_reports_only_the_phases_it_runs() {
+        let options = options(LinearSolverChoice::Auto);
+        let before = Bar::new().solved(options);
+        for (edited, phases) in [
+            // Substitute, Verify.
+            (Bar::new().loaded(1700.0), 2),
+            // Factor, Substitute, Verify.
+            (Bar::new().made_of(200e9), 3),
+        ] {
+            let sink = RecordingSink::new(|_| false);
+            edited
+                .solve_from(options, Some(&before.donation.state), &sink.edge())
+                .expect("the bar solves");
+            assert_eq!(sink.updates(), vec![("direct", 0, 1.0); phases]);
+        }
+    }
+
+    #[test]
+    fn other_supports_never_solve_on_the_donated_factor() {
+        let options = options(LinearSolverChoice::Auto);
+        let before = Bar::new().solved(options);
+        let held = Bar::new().held_at_both_ends();
+        let (after, (_, numeric_calls)) = held.solved_after(&before, options);
+        assert_eq!(numeric_calls, 1);
+        let info = after.info();
+        assert!(!info.contains("factor reused"), "{info}");
+        assert_eq!(u_bits(&after), u_bits(&held.solved(options)));
+    }
+
+    #[test]
+    fn an_iterative_solve_takes_only_the_iterate_of_a_direct_ones_donation() {
+        let before = Bar::new().solved(options(LinearSolverChoice::Direct));
+        for deterministic in [false, true] {
+            let iterative = LinearSolveOptions {
+                deterministic,
+                ..options(LinearSolverChoice::Iterative)
+            };
+            let (after, calls) = Bar::new().loaded(-1200.0).solved_after(&before, iterative);
+            assert_eq!(calls, (0, 0));
+            assert!(after.report.iterations.is_some(), "PCG solved it");
+            assert_eq!(after.warm_started, !deterministic);
         }
     }
 
