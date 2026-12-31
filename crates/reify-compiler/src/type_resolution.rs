@@ -135,21 +135,44 @@ impl<'a> EnumTable<'a> {
         DefRef::pair_names(def, &bound).0
     }
 
+    /// The enum each variant name builds in brace form where no annotation
+    /// decides: the first nameable one that declares it
+    /// (`variant_construct::resolve_variant_head`).
+    fn variant_heads(&self) -> HashMap<&str, &reify_ir::EnumDef> {
+        let mut heads = HashMap::new();
+        for e in self.nameable() {
+            for variant in &e.variants {
+                heads.entry(variant.name.as_str()).or_insert(e);
+            }
+        }
+        heads
+    }
+
     /// The table that text written in another module compiles against here:
-    /// every name `home`, that module's own table, binds means `home`'s enum
-    /// (PRD cross-module-lexical-scoping C-R4), and any other name keeps this
-    /// table's meaning. `None` when every such name already means that here. A
-    /// new value: `self` is unchanged.
+    /// every enum name `home`, that module's own table, binds means `home`'s
+    /// enum, and every variant one of `home`'s enums declares is built as
+    /// `home` builds it ([`Self::variant_heads`]; PRD
+    /// cross-module-lexical-scoping C-R4). Any other name keeps this table's
+    /// meaning. `None` when all of those already mean that here. A new value:
+    /// `self` is unchanged.
     pub(crate) fn with_home(&self, home: &EnumTable<'_>) -> Option<EnumTable<'static>> {
         let here: HashMap<&str, &reify_core::ModulePath> = self
             .nameable()
             .map(|e| (e.name.as_str(), &e.module))
             .collect();
-        if home
+        let names_agree = home
             .nameable()
-            .all(|e| here.get(e.name.as_str()) == Some(&&e.module))
-        {
-            return None;
+            .all(|e| here.get(e.name.as_str()) == Some(&&e.module));
+        if names_agree {
+            let heads = self.variant_heads();
+            let is_here = |(variant, e): (&str, &reify_ir::EnumDef)| {
+                heads
+                    .get(variant)
+                    .is_some_and(|h| h.name == e.name && h.module == e.module)
+            };
+            if home.variant_heads().into_iter().all(is_here) {
+                return None;
+            }
         }
         let mut defs: Vec<reify_ir::EnumDef> = home.nameable().cloned().collect();
         let homes: HashSet<String> = defs.iter().map(|e| e.name.clone()).collect();
@@ -7290,6 +7313,23 @@ mod tests {
         assert_eq!(with_home.definition(&own).map(|e| e.def_ref()), Some(own));
         // A value, not a mutation: the original still hides B.
         assert_eq!(names_of(table.nameable()), vec!["A".to_string()]);
+    }
+
+    /// Agreeing names are not enough: a brace-form head spells only its variant.
+    #[test]
+    fn enum_table_with_home_puts_the_homes_variants_first() {
+        let (a, b) = (table_enum("A"), table_enum("B"));
+        let home = EnumTable::all_nameable(vec![b.clone()]);
+        let table = EnumTable::all_nameable(vec![a.clone(), b.clone()]);
+        let with_home = table.with_home(&home).expect("V is A's here, B's at home");
+        assert_eq!(
+            names_of(with_home.nameable()),
+            vec!["B".to_string(), "A".to_string()]
+        );
+        assert!(with_home.with_home(&home).is_none(), "already bound");
+        // A hidden enum's variant is not nameable, so it takes nothing.
+        let hidden = EnumTable::new(vec![a, b], HashSet::from(["A".to_string()]));
+        assert!(hidden.with_home(&home).is_none());
     }
 
     #[test]

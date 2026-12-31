@@ -725,6 +725,54 @@ fn a_constraint_argument_still_cannot_name_the_definitions_private_enum() {
     );
 }
 
+/// A library whose public enum's payload variant is built in brace form, which
+/// spells the variant and no enum name, by a trait default and a predicate.
+const SOFT_BUILT: &str = "module lib\n\
+     pub enum Grade { Soft { w : Length }, Hard }\n\
+     pub trait Has {\n\
+         param g : Grade = Grade.Hard\n\
+         let is_soft = g == Soft { w: 2mm }\n\
+     }\n\
+     pub structure def S { let g = Grade.Hard }\n\
+     pub constraint def NotSoft { param g : Grade  g != Soft { w: 2mm } }\n";
+
+/// The library's text builds its own enum's variant where another module's
+/// enum, of another name, declares a variant of that name: the entry's, or an
+/// earlier import's.
+#[test]
+fn a_librarys_variant_is_its_own_enums_beside_another_enums_same_named_one() {
+    const LAYER: &str = "enum Layer { Soft { w : Length }, Rigid }\n";
+    let liba = format!("module liba\npub {LAYER}");
+    for (layer_module, import, own_enum) in [("main", "", LAYER), ("liba", "import liba\n", "")] {
+        let program = compile_beside(
+            &[("liba", &liba), ("lib", SOFT_BUILT)],
+            &format!(
+                "module main\n\
+                 {import}\
+                 import lib\n\
+                 {own_enum}\
+                 structure def Pad : Has {{ }}\n\
+                 structure def Entry {{\n\
+                     sub pad = Pad()\n\
+                     sub s : S\n\
+                     let own = Soft {{ w: 1mm }}\n\
+                     constraint NotSoft(g: s.g)\n\
+                 }}\n"
+            ),
+        );
+        assert_no_errors(&program);
+        assert_eq!(
+            get_value_cell_in(program.entry(), "Pad", "is_soft").cell_type,
+            Type::Bool
+        );
+        assert_eq!(
+            get_value_cell_in(program.entry(), "Entry", "own").cell_type,
+            Type::Enum(DefRef::new(ModulePath::single(layer_module), "Layer")),
+            "the entry's own text keeps its first declaring enum"
+        );
+    }
+}
+
 #[test]
 fn an_alias_bodys_enum_is_the_aliass_modules_beside_a_namesake() {
     let program = compile_beside(

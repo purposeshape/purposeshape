@@ -837,8 +837,11 @@ impl ModuleProvider for ModuleEnvs<'_> {
         self.module(path)
     }
 
-    /// The module's own [`ModuleEnv::resolution_enums`]; its own enums alone
-    /// when a module it was compiled against is not held.
+    /// The module's own [`ModuleEnv::resolution_enums`]; its own enums alone,
+    /// and no report, when a module it was compiled against is not held. Only a
+    /// slice provider ([`Self::of_slice`]) handed less than its modules were
+    /// compiled against lacks one: the new core's is handed a module's direct
+    /// imports, until #11206 gives it the whole environment.
     fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>> {
         match self.env(path) {
             Ok(env) => Some(env.resolution_enums().clone()),

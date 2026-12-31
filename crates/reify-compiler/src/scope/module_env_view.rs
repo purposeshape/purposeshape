@@ -65,10 +65,7 @@ pub trait ModuleProvider {
     /// The enum table the module at `path` was compiled with, which says what
     /// an enum name means in that module's text. `None` when the provider does
     /// not hold the module.
-    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>> {
-        let module = self.compiled_module(path)?;
-        Some(EnumTable::all_nameable(module.enum_defs.clone()))
-    }
+    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>>;
 }
 
 /// The env of a scope that resolves no constructor: it names its module and
@@ -176,6 +173,10 @@ pub struct NoModules;
 
 impl ModuleProvider for NoModules {
     fn compiled_module(&self, _path: &ModulePath) -> Option<&CompiledModule> {
+        None
+    }
+
+    fn enum_table_of(&self, _path: &ModulePath) -> Option<EnumTable<'static>> {
         None
     }
 }

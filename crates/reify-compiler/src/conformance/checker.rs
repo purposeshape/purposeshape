@@ -1880,13 +1880,12 @@ pub(super) fn check_phase_inject_defaults(
 }
 
 /// The enum table default `idx`'s code compiles against when an imported trait supplies
-/// it: an enum name in it means what it means in the trait's defining module, whatever
-/// enum of that name the conformer declares or imports (esc-5525-9, esc-11339-2), and
-/// may be one the module keeps private. `None` keeps the conformer's table: a local
-/// trait's default, an unattributed (ambient) one, or one whose module's enum names all mean
-/// the same here. Every compile of that default takes
-/// this table, and every type resolution in it takes [`origin_rctx`], whose enum fallback
-/// is rebuilt over it.
+/// it: an enum or variant name in it means what it means in the trait's defining module,
+/// whatever enum the conformer declares or imports (esc-5525-9, esc-11339-2, esc-11339-3),
+/// and may be one the module keeps private. `None` keeps the conformer's table: a local
+/// trait's default, an unattributed (ambient) one, or one whose module's enum and variant
+/// names all mean the same here. Every compile of that default takes this table, and every
+/// type resolution in it takes [`origin_rctx`], whose enum fallback is rebuilt over it.
 fn trait_origin_enum_table(
     ctx: &MergeContext,
     idx: usize,

@@ -5252,9 +5252,9 @@ pub(crate) fn expand_constraint_inst(
 }
 
 /// The enum table `def`'s predicates compile against in an instantiation outside the
-/// module that declares `def`: an enum name in them means what it means in that module
-/// (esc-11339-2). `None` keeps `scope`'s table: `def` is of `scope`'s own module, its
-/// module is not known, or its enum names all mean the same here.
+/// module that declares `def`: an enum or variant name in them means what it means in that
+/// module (esc-11339-2, esc-11339-3). `None` keeps `scope`'s table: `def` is of `scope`'s own
+/// module, its module is not known, or its enum and variant names all mean the same here.
 ///
 /// The arguments, `ci`'s text, are substituted into the predicates, so they compile
 /// against the same table. An argument that means something else there (it names an enum
