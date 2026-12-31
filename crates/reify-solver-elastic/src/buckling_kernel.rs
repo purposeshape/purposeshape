@@ -23,11 +23,14 @@
 //! the eigenspectrum. Only homogeneous Dirichlet BCs are supported in v0.5;
 //! `DirichletBc.value` is silently ignored.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::{SparseRowMat, Triplet};
 
 use crate::assembly::{
-    AssemblyElement, AssemblyMode, ElementOrder, ElementStiffness, assemble_global_stiffness,
-    element_stiffness,
+    AssemblyElement, ElementOrder, ElementStiffness, assemble_stiffness, element_stiffness,
+    never_cancel,
 };
 use crate::boundary::DirichletBc;
 use crate::constitutive::IsotropicElastic;
@@ -498,7 +501,8 @@ pub fn solve_buckling_kernel(
         .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
         .collect();
 
-    let k_full = assemble_global_stiffness(n_nodes, &k_assembly, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(k_full) =
+        assemble_stiffness(n_nodes, &k_assembly, NonZeroUsize::MIN, &mut never_cancel);
 
     // ---- Phase 2b: project K to independent-DOF subspace via expansion map -
     let k_red = project_with_expansion(&k_full, &expansion, n_indep);
@@ -573,8 +577,8 @@ pub fn solve_buckling_kernel(
         .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
         .collect();
 
-    let neg_k_g_full =
-        assemble_global_stiffness(n_nodes, &neg_k_g_assembly, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(neg_k_g_full) =
+        assemble_stiffness(n_nodes, &neg_k_g_assembly, NonZeroUsize::MIN, &mut never_cancel);
     let neg_k_g_red = project_with_expansion(&neg_k_g_full, &expansion, n_indep);
 
     // ---- Phases 5–6: eigensolve at opts.sigma + mode-shape expansion -------
@@ -677,7 +681,8 @@ pub fn solve_buckling_kernel_p2(
         .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
         .collect();
 
-    let k_full = assemble_global_stiffness(n_nodes, &k_assembly, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(k_full) =
+        assemble_stiffness(n_nodes, &k_assembly, NonZeroUsize::MIN, &mut never_cancel);
 
     // ---- Phase 2b: project K to independent-DOF subspace -------------------
     let k_red = project_with_expansion(&k_full, &expansion, n_indep);
@@ -747,8 +752,8 @@ pub fn solve_buckling_kernel_p2(
         .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
         .collect();
 
-    let neg_k_g_full =
-        assemble_global_stiffness(n_nodes, &neg_k_g_assembly, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(neg_k_g_full) =
+        assemble_stiffness(n_nodes, &neg_k_g_assembly, NonZeroUsize::MIN, &mut never_cancel);
     let neg_k_g_red = project_with_expansion(&neg_k_g_full, &expansion, n_indep);
 
     // ---- Phases 5–6: eigensolve at opts.sigma + mode-shape expansion -------

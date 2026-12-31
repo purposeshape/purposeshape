@@ -5,7 +5,7 @@
 //! substrate that assembles a realized [`reify_ir::VolumeMesh`] — Tet (P1 or
 //! P2), Hex, or Wedge — into a global stiffness matrix, dispatching on
 //! [`reify_ir::VolumeConnectivity`] to the matching per-element stiffness
-//! entry point and scattering via [`super::assemble_global_stiffness`].
+//! entry point and scattering via [`super::assemble_stiffness`].
 //!
 //! This exercises the hex/wedge element assembly FROM a realized `VolumeMesh`
 //! (previously only exercised directly from `SweptMesh3d` —
@@ -16,14 +16,17 @@
 //! (element-type demand, `dispatch_volume_mesh` args, e2e leaves) is task
 //! 4746 (C-4/C-5).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::SparseRowMat;
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 
 use super::hex::element_stiffness_hex_p1;
 use super::wedge::element_stiffness_wedge_p1;
 use super::{
-    AssemblyElement, AssemblyMode, ElementOrder, ElementStiffness, assemble_global_stiffness,
-    element_stiffness,
+    AssemblyElement, ElementOrder, ElementStiffness, assemble_stiffness, element_stiffness,
+    never_cancel,
 };
 use crate::constitutive::IsotropicElastic;
 
@@ -35,8 +38,7 @@ use crate::constitutive::IsotropicElastic;
 /// - `Hex { .. }` → `chunks_exact(8)` + [`element_stiffness_hex_p1`]
 /// - `Wedge { .. }` → `chunks_exact(6)` + [`element_stiffness_wedge_p1`]
 ///
-/// and scatters every element via [`assemble_global_stiffness`] (`mode`
-/// controls single- vs. multi-threaded accumulation).
+/// and scatters every element via [`assemble_stiffness`] on one thread.
 ///
 /// Node coordinates widen from `vm.vertices` (`f32`, stride 3) to `f64` via
 /// [`VolumeMesh::vertex_f64`].
@@ -58,7 +60,6 @@ use crate::constitutive::IsotropicElastic;
 pub fn assemble_volume_mesh_stiffness(
     vm: &VolumeMesh,
     material: &IsotropicElastic,
-    mode: AssemblyMode,
 ) -> Option<(SparseRowMat<usize, f64>, usize)> {
     if !vm.vertices.len().is_multiple_of(3) {
         return None;
@@ -135,6 +136,7 @@ pub fn assemble_volume_mesh_stiffness(
         })
         .collect();
 
-    let k = assemble_global_stiffness(n_nodes, &elements, mode);
+    let ControlFlow::Continue(k) =
+        assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
     Some((k, n_nodes))
 }

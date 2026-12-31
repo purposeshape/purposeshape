@@ -6,7 +6,7 @@
 //!
 //! The per-element pins (12×12 symmetry, ρV total mass, ρ-linearity,
 //! V_e ∝ L³ scaling, det.abs() sign-invariance, block-diagonal-in-axes
-//! structure) and the in-crate global-pipeline pins (`assemble_global_stiffness`
+//! structure) and the in-crate global-pipeline pins (`assemble_stiffness`
 //! on a 2-tet shared-face mesh — ρV sum, global symmetry) all live in the
 //! inline `#[cfg(test)] mod tests` of
 //! `crates/reify-solver-elastic/src/mass_matrix.rs`. This file holds only the
@@ -29,8 +29,11 @@
 //!   for the K_g surface (per the 2026-05-27 "trim foundation β doctest,
 //!   move signature pins to integration" convention amend).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, assemble_global_stiffness, consistent_element_mass_tet_p1,
+    AssemblyElement, assemble_stiffness, consistent_element_mass_tet_p1, never_cancel,
 };
 
 /// uᵀ M u for an `n × n` faer `SparseRowMat` densified to a square matrix.
@@ -99,7 +102,8 @@ fn consistent_mass_p1_global_m_is_psd_via_quadratic_form() {
             k_e: &m_e1,
         },
     ];
-    let m_global = assemble_global_stiffness(5, &elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(m_global) =
+        assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // (i) Axis-mixed sign-toggle: u_i = (-1)^i. Mixes all three axes; the
     //     sign-mixed pattern guarantees no rigid-mode cancellation, so

@@ -635,8 +635,10 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
 
 ### C12. Assembly (Q-F, ε)
 
-- `assemble_stiffness(n_nodes, elements, threads: NonZeroUsize, poll: &mut dyn FnMut() ->
-  ControlFlow<()>) -> ControlFlow<(), SparseRowMat<usize, f64>>` is the new primitive. It shares only
+- `assemble_stiffness<B>(n_nodes, elements, threads: NonZeroUsize, poll: &mut dyn FnMut() ->
+  ControlFlow<B>) -> ControlFlow<B, SparseRowMat<usize, f64>>` is the new primitive; a caller with
+  nothing to cancel passes `never_cancel() -> ControlFlow<Infallible>`, so its result is always
+  `Continue` by type [Amended 2026-12-30, ξ #8375]. It shares only
   std's `ControlFlow` with α's seam (S4), so ε and α are independent. Steps:
   the CSR pattern from connectivity once (per node, the sorted union of its elements' nodes, expanded
   to the element DOF stride); a node → incident-elements index in element order; values preallocated

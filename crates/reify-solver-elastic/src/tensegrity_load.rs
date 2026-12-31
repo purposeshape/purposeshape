@@ -16,7 +16,7 @@
 //!
 //! For each active member the per-member tangent stiffness
 //! [`crate::bar_tangent_stiffness`] is scattered into the global sparse
-//! stiffness via [`crate::assemble_global_stiffness`]; external loads are
+//! stiffness via [`crate::assemble_stiffness`]; external loads are
 //! applied with [`crate::apply_point_load`]; each fixed node expands to three
 //! homogeneous Dirichlet BCs applied via
 //! [`crate::apply_dirichlet_row_elimination`]; the reduced system is solved
@@ -41,9 +41,12 @@
 //! section marshalling beyond a single shared `(E, A)` are out of scope (PRD
 //! §10 future work / the trampoline's v1 shared-section decision).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use crate::assembly::bar::MIN_BAR_LENGTH;
 use crate::assembly::{
-    AssemblyElement, AssemblyMode, BarSection, ElementStiffness, assemble_global_stiffness,
+    AssemblyElement, BarSection, ElementStiffness, assemble_stiffness, never_cancel,
 };
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_load};
 use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
@@ -399,7 +402,7 @@ fn solve_active_pass(
     // rigid-body tangent mode. This is the *dynamic* orphan case: the tension-
     // only active set just dropped a free node's last cable, so it is connected
     // at problem setup (clears the up-front `tensegrity_load_analysis` guard) but
-    // disconnected here. Catch it before `assemble_global_stiffness` /
+    // disconnected here. Catch it before `assemble_stiffness` /
     // `solve_cg`, whose Jacobi preconditioner asserts on the missing diagonal
     // and would panic (uncatchable by the trampoline). Unconnected *fixed* nodes
     // are NOT orphans — they are pinned by Dirichlet BCs and grounded below — so
@@ -443,8 +446,8 @@ fn solve_active_pass(
         })
         .collect();
 
-    let mut k_global =
-        assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // External nodal loads.
     let mut f = vec![0.0_f64; 3 * n_nodes];
@@ -714,7 +717,7 @@ mod tests {
 
     // (d) STATIC disconnected free node. A free node referenced by no member and
     //     absent from `fixed_nodes` has zero incident stiffness: its three DOFs
-    //     reach `assemble_global_stiffness` with no diagonal entry, so the inner
+    //     reach `assemble_stiffness` with no diagonal entry, so the inner
     //     CG's Jacobi preconditioner (`extract_diag_jacobi`) would hit its
     //     unconditional `assert!` and PANIC — a contract violation the trampoline
     //     cannot catch (it runs outside any `catch_unwind`). The kernel must

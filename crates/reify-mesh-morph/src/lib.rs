@@ -24,7 +24,7 @@
 //! node displacements as Dirichlet BCs, and solve the linear-elastostatic
 //! BVP `K · u = 0` for interior-node displacements. Composes four
 //! `reify-solver-elastic` primitives (`element_stiffness`,
-//! `assemble_global_stiffness`, `apply_dirichlet_row_elimination`,
+//! `assemble_stiffness`, `apply_dirichlet_row_elimination`,
 //! `solve_cg`); the output mesh is `vertices_old + u`. Engine wiring (PRD
 //! task #10) selects between this morph and the Laplacian quick-pass.
 //!

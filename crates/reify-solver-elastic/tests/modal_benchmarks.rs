@@ -41,14 +41,16 @@
 //! deliverable in both profiles.
 
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 use faer::sparse::{SparseRowMat, Triplet};
 
 use reify_solver_elastic::assembly::test_support::promote_tets_to_p2;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, DirichletBc, EigenSolverOptions, ElementOrder, ElementStiffness,
-    IsotropicElastic, assemble_global_stiffness, consistent_element_mass_tet_p2, element_stiffness,
-    solve_eigen_dense,
+    AssemblyElement, DirichletBc, EigenSolverOptions, ElementOrder, ElementStiffness,
+    IsotropicElastic, assemble_stiffness, consistent_element_mass_tet_p2, element_stiffness,
+    never_cancel, solve_eigen_dense,
 };
 
 // ---------------------------------------------------------------------------
@@ -226,7 +228,8 @@ fn assemble_p2_k_and_m(
         .enumerate()
         .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
         .collect();
-    let k_full = assemble_global_stiffness(n_nodes, &k_assembly, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(k_full) =
+        assemble_stiffness(n_nodes, &k_assembly, NonZeroUsize::MIN, &mut never_cancel);
 
     // M — P2 consistent mass (30-DOF M_e), assembled the same way (the assembler
     // treats k_e opaquely — K vs M).
@@ -243,7 +246,8 @@ fn assemble_p2_k_and_m(
         .enumerate()
         .map(|(id, (conn, m_e))| AssemblyElement { id, connectivity: conn, k_e: m_e })
         .collect();
-    let m_full = assemble_global_stiffness(n_nodes, &m_assembly, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(m_full) =
+        assemble_stiffness(n_nodes, &m_assembly, NonZeroUsize::MIN, &mut never_cancel);
 
     (k_full, m_full)
 }

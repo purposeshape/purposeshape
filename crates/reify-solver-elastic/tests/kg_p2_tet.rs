@@ -21,13 +21,16 @@
 //!   eigensolve (no stress recovery / no MPC), asserts λ_min > 0 and relative
 //!   error < 5% against analytical pin-pin P_cr = π²·E·I/L². Measured: 3.70%.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::{
     ElementOrder, ElementStiffness, InitialStress3, IsotropicElastic,
     assembly::test_support::{promote_tets_to_p2, scaled_p2_phys_nodes},
-    assemble_global_stiffness, element_stiffness,
-    geometric_element_stiffness_tet_p2,
-    solve_eigen_shift_invert, AssemblyElement, AssemblyMode, EigenSolverOptions,
+    assemble_stiffness, element_stiffness,
+    geometric_element_stiffness_tet_p2, never_cancel,
+    solve_eigen_shift_invert, AssemblyElement, EigenSolverOptions,
 };
 
 // ---------------------------------------------------------------------------
@@ -296,7 +299,8 @@ where
         .enumerate()
         .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
         .collect();
-    let full = assemble_global_stiffness(n_nodes_p2, &assembly_elems, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(full) =
+        assemble_stiffness(n_nodes_p2, &assembly_elems, NonZeroUsize::MIN, &mut never_cancel);
 
     let sym = full.symbolic();
     let n_rows = full.nrows();

@@ -38,7 +38,7 @@ use reify_solver_elastic::linear_solve::{
 use reify_solver_elastic::split_cholesky::SplitCholesky;
 use reify_solver_elastic::{
     AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness,
+    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness, never_cancel,
 };
 
 #[path = "common/fea_harness.rs"]
@@ -334,12 +334,7 @@ fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
         })
         .collect();
     let ControlFlow::Continue(mut k) =
-        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut || {
-            ControlFlow::Continue(())
-        })
-    else {
-        unreachable!("a poll that never breaks cannot cancel assembly");
-    };
+        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     let tol = 0.5 * L / NX as f64;
     let clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);

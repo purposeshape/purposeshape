@@ -380,7 +380,7 @@ type LoadsFn = Box<dyn Fn(&[[f64; 3]]) -> Vec<(usize, f64)>>;
 
 /// Test-local [`AdaptiveProblem`] implementation wiring the real FEA
 /// pipeline into the a-posteriori loop:
-/// [`element_stiffness`] -> [`assemble_global_stiffness`] ->
+/// [`element_stiffness`] -> [`assemble_stiffness`] ->
 /// [`apply_dirichlet_row_elimination`] -> [`solve_cg`] (via
 /// [`solve_p1_pipeline`]) -> [`element_stress_p1`] + [`tet_volume_p1`] ->
 /// [`StressElement`] -> [`compute_zz_indicator`] for

@@ -9,7 +9,7 @@
 //! ([`geometric_element_stiffness_membrane_cst`]).
 //!
 //! Global `K_g` is obtained by feeding the per-element matrices through the
-//! existing [`crate::assembly::assemble_global_stiffness`] scatter — the
+//! existing [`crate::assembly::assemble_stiffness`] scatter — the
 //! per-element `K_g` shares the [`ElementStiffness`](crate::assembly::ElementStiffness)
 //! row-major shape and DOF-ordering contract of the elastic `K_e`, so no
 //! separate global assembler is needed.

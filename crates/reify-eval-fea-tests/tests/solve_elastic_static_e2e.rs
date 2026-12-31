@@ -1231,22 +1231,17 @@ fn e2e_cantilever_b1_b2_displacement_stress_fields() {
 // (same material/geometry as the smoke fixture). Proves the new `deterministic`
 // ElasticOptions field flows through compile → ComputeNode → trampoline cleanly.
 //
-// Achievability basis: the cantilever mesh (nz=6, nx=60 ⇒ ~854 nodes ⇒ 2562
-// DOFs < PARALLEL_DOF_THRESHOLD=10_000) resolves to Deterministic even with
-// deterministic:true, so the σ_max band is the SAME validated computation as
-// `e2e_cantilever_max_von_mises_within_tolerance`.
+// Achievability basis: `deterministic: true` means the answer does not depend on
+// earlier solves, so it only rules out a warm start, and this solve has no
+// earlier one to start from. The σ_max band is therefore the SAME validated
+// computation as `e2e_cantilever_max_von_mises_within_tolerance`.
 //
 // On a fresh checkout (no `deterministic` field on ElasticOptions) compiling the
 // `.ri` would emit an unknown-ctor-param Error; GREENed by steps 4 + 10.
 //
-// Scope note: this test covers the *plumbing* (field accepted → ComputeNode →
-// trampoline) on a sub-threshold mesh, where deterministic:true resolves to the
-// same Deterministic modes as the default. The *behavioral* guarantee — that the
-// resolver drives a bit-stable deterministic solve and a tolerance-equivalent
-// parallel solve for a >PARALLEL_DOF_THRESHOLD problem — is verified at the
-// solver layer by
-// `reify_solver_elastic::solver::tests::resolve_execution_modes_drives_bit_stable_and_equivalent_solves`
-// (a fast small-system test rather than a slow large-mesh e2e).
+// Scope note: this test covers the option's *plumbing* (field accepted →
+// ComputeNode → trampoline). Bit equality across thread counts holds with or
+// without the option; reify-solver-elastic's `tests/determinism.rs` pins it.
 
 /// Inline cantilever source opting into deterministic execution via
 /// `ElasticOptions(deterministic: true)`. Mirrors the smoke fixture's
@@ -1316,8 +1311,8 @@ fn e2e_cantilever_deterministic_option_within_tolerance() {
 
     // ── (c) converged == true AND max_von_mises ∈ [3e6, 9e6] Pa. ───────────────
     //
-    // deterministic:true keeps the same Deterministic solve (mesh < 10K DOFs),
-    // so the validated ±50%-of-6 MPa band still holds.
+    // `deterministic: true` only rules out a warm start, and this solve has
+    // none, so the validated ±50%-of-6 MPa band still holds.
     let result_cell = ValueCellId::new("FeaCantileverDeterministic", "result");
     let result_val = eval_result.values.get(&result_cell).unwrap_or_else(|| {
         panic!("cell FeaCantileverDeterministic.result not found in eval result")

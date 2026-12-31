@@ -26,10 +26,13 @@
 //! load / measurement convention"); each element kind's assembly feeds
 //! fea_harness's `rhs_from_point_loads` + `solve_displacement` tail.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::SparseRowMat;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, ElementStiffness,
-    assemble_global_stiffness,
+    AssemblyElement, ElementStiffness,
+    assemble_stiffness, never_cancel,
     DirichletBc, FaceOrder, IsotropicElastic,
     StressElement,
     recover_nodal_stress_p1,
@@ -130,7 +133,7 @@ fn gather_u_hex(u: &[f64], conn: &[usize; 8]) -> [f64; 24] {
 }
 
 /// Assemble the global stiffness matrix of a P1 hexahedral mesh
-/// (`element_stiffness_hex_p1`, 24×24) in `AssemblyMode::Deterministic`.
+/// (`element_stiffness_hex_p1`, 24×24) on one thread.
 fn assemble_hex_p1_stiffness(
     nodes: &[[f64; 3]],
     conns: &[[usize; 8]],
@@ -156,7 +159,9 @@ fn assemble_hex_p1_stiffness(
         })
         .collect();
 
-    assemble_global_stiffness(nodes.len(), &elements, AssemblyMode::Deterministic)
+    let ControlFlow::Continue(k) =
+        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
+    k
 }
 
 /// Assemble, apply BCs, and CG-solve a P1 hexahedral FEA system:
@@ -226,7 +231,7 @@ fn box_wedge_mesh(
 }
 
 /// Assemble the global stiffness matrix of a P1 wedge (triangular prism) mesh
-/// (`element_stiffness_wedge_p1`, 18×18) in `AssemblyMode::Deterministic`.
+/// (`element_stiffness_wedge_p1`, 18×18) on one thread.
 fn assemble_wedge_p1_stiffness(
     nodes: &[[f64; 3]],
     conns: &[[usize; 6]],
@@ -252,7 +257,9 @@ fn assemble_wedge_p1_stiffness(
         })
         .collect();
 
-    assemble_global_stiffness(nodes.len(), &elements, AssemblyMode::Deterministic)
+    let ControlFlow::Continue(k) =
+        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
+    k
 }
 
 /// Assemble, apply BCs, and CG-solve a P1 wedge (triangular prism) FEA system:

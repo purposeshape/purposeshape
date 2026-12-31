@@ -588,9 +588,9 @@ pub use adaptive::{
 // Task 3000: lazy-refinement timing contract.
 pub use adaptive::{RefineTrigger, should_run_refinement};
 pub use assembly::{
-    AssemblyElement, AssemblyMode, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
-    assemble_global_stiffness, assemble_stiffness, detect_orphan_dofs, element_stiffness,
-    element_stiffness_bar_p1,
+    AssemblyElement, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
+    assemble_stiffness, detect_orphan_dofs, element_stiffness,
+    element_stiffness_bar_p1, never_cancel,
     hex::element_stiffness_hex_p1, wedge::element_stiffness_wedge_p1,
     // Task 3778: foundation β — field-aware assembly entry points.
     element_stiffness_hex_p1_with_field, element_stiffness_p1_with_field,
@@ -716,18 +716,18 @@ pub use geometric_stiffness::{
     MembranePrestress, geometric_element_stiffness_membrane_cst, membrane_tangent_stiffness,
 };
 // Task 3818: P1-tet consistent mass-matrix element kernel; reuses
-// `assemble_global_stiffness` for the global scatter (the assembler treats
+// `assemble_stiffness` for the global scatter (the assembler treats
 // `k_e` opaquely — K vs K_g vs M).
 // PRD: docs/prds/v0_3/modal-analysis.md §10 Phase 1 task δ.
 pub use mass_matrix::consistent_element_mass_tet_p1;
 // Task 4066: P2-tet consistent mass-matrix element kernel (closed-form
 // degree-4-exact barycentric integration). Pairs with the P2 stiffness
 // (`element_stiffness` at `ElementOrder::P2`) for the modal eigenproblem
-// `K φ = λ M φ`; assembled via the same `assemble_global_stiffness` scatter.
+// `K φ = λ M φ`; assembled via the same `assemble_stiffness` scatter.
 pub use p2_tet::consistent_element_mass_tet_p2;
 pub use solver::{
-    CgIterationControl, CgResult, CgSolverOptions, PARALLEL_DOF_THRESHOLD, SolverMode,
-    resolve_execution_modes, solve_cg, solve_cg_warm, solve_cg_with_progress,
+    CgIterationControl, CgResult, CgSolverOptions, SolverMode, solve_cg, solve_cg_warm,
+    solve_cg_with_progress,
 };
 pub use warm_state::{CgWarmState, solve_cg_with_warm_state, solve_cg_with_warm_state_progress};
 // Task 2987: 2D cross-section meshing surface for the hex/wedge swept-body

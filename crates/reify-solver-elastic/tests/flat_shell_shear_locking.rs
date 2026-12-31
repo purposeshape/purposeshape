@@ -14,11 +14,14 @@
 //!   element follows Euler-Bernoulli (`u ∝ 1/t³`, cubic profile); a
 //!   shear-locked one collapses as `u ∝ 1/t` with a linear profile.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, CgSolverOptions, DirichletBc, ElementStiffness,
-    IsotropicElastic, SolverMode, SupportBodyKind, SupportKind, apply_dirichlet_row_elimination,
-    assemble_global_stiffness, build_support_bcs, shell_element_stiffness,
-    shell_element_stiffness_mitc3_plus, shell_element_stress, solve_cg,
+    AssemblyElement, CgSolverOptions, DirichletBc, ElementStiffness, IsotropicElastic, SolverMode,
+    SupportBodyKind, SupportKind, apply_dirichlet_row_elimination, assemble_stiffness,
+    build_support_bcs, never_cancel, shell_element_stiffness, shell_element_stiffness_mitc3_plus,
+    shell_element_stress, solve_cg,
 };
 
 // ─── element section ─────────────────────────────────────────────────────────
@@ -290,7 +293,8 @@ impl Cantilever {
                 k_e,
             })
             .collect();
-        let mut k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let ControlFlow::Continue(mut k) =
+            assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
         let root: Vec<usize> = (0..=ny).map(|iy| node(0, iy)).collect();
         let (mut bcs, _) = build_support_bcs(&root, SupportKind::Fixed, SupportBodyKind::Shell);

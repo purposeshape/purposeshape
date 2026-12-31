@@ -2,136 +2,29 @@
 //! `K u = f` produced by the global stiffness assembly, Dirichlet BCs, and
 //! Neumann BCs. See PRD `docs/prds/v0_3/structural-analysis-fea.md` task #12.
 //!
-//! # Two execution modes
+//! # Determinism
 //!
-//! - [`SolverMode::Deterministic`] — single-threaded; sequential pairwise-tree
-//!   reductions in slice order. Bit-stable across runs **and across machines**.
-//! - [`SolverMode::Parallel { threads }`][SolverMode::Parallel] — row-partitioned
-//!   SpMV via `std::thread::scope`; per-thread sequential pairwise-tree reductions;
-//!   cross-thread combine in fixed handle order. Bit-stable per fixed thread count;
-//!   tolerance-equivalent across thread counts.
+//! Every solver tier — the CG here and the [`crate::linear_solve`] tiers — is
+//! single-threaded and gives bit-identical results across runs, processes and
+//! `threads` values on one machine; across machines, results agree to
+//! tolerance. `threads` reaches only the global assembly, which gives the same
+//! bits at every thread count. Contract: PRD
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C7.
+//!
+//! Here it rests on pairwise-tree reductions, whose shape depends only on the
+//! input length, and on vector updates in slot order.
 
 use std::sync::Arc;
 
 use faer::sparse::SparseRowMat;
 
-use crate::assembly::AssemblyMode;
-
-/// How [`solve_cg`] parallelises the SpMV and dot-product reductions.
-///
-/// Mirrors [`crate::assembly::AssemblyMode`] byte-for-byte so the caller-side
-/// wiring at PRD task #16 can hold a single mode enum and pass it to both
-/// assemble and solve.
-///
-/// # `Deterministic`
-///
-/// Single-threaded, sequential pairwise-tree reductions in slice order.
-/// Bit-stable across runs **and across machines**.
-///
-/// # `Parallel { threads }`
-///
-/// Row-partitioned SpMV via `std::thread::scope`. The row range `0..n` is
-/// partitioned into `threads` contiguous chunks via `n.div_ceil(threads).max(1)`.
-/// Per-thread sequential pairwise-tree reductions; cross-thread combine in fixed
-/// handle order (spawn order). Bit-stable per fixed thread count; tolerance-
-/// equivalent across thread counts.
-///
-/// Three mechanisms guarantee bit-stability per fixed thread count:
-///
-/// (a) **Chunk size** `n.div_ceil(threads).max(1)` is a deterministic function
-///     of `(n, threads)` only — no work-stealing or load-balancing. Switching
-///     to a dynamic scheduler would break the contract.
-/// (b) **Sequential spawn** in chunk-iteration order; handle slot `t` always
-///     corresponds to the worker for chunk `t`, regardless of OS thread ID.
-/// (c) **Join in t-ascending order**; the cross-thread combine runs
-///     `pairwise_tree_sum` over the spawn-ordered partial-sums Vec so the
-///     final tree shape is a deterministic function of `(n, threads)`.
-///
-/// **Small-problem short-circuit**: when `n < PAR_THRESHOLD` (1024 DOFs),
-/// the parallel helpers delegate to their sequential counterparts to avoid
-/// thread-spawn overhead that would dominate the arithmetic. This strengthens
-/// the determinism contract: for small n, `Parallel { threads: t }` produces
-/// bit-identical results to `Deterministic` for any `t`.
-///
-/// Corollary: `Parallel { threads: 1 }` is exactly equivalent to
-/// `Deterministic` — a single worker processes all `n` rows with the same
-/// pairwise-tree shape as the sequential path. The
-/// `parallel_disjoint_block_k_bit_equal_to_deterministic` test exercises this
-/// at `t = 1` as the degenerate case.
-///
-/// Tests:
-/// - `parallel_disjoint_block_k_bit_equal_to_deterministic` — bit-equality vs
-///   Deterministic on block-diagonal K for `t ∈ {1, 2, 4}`. The test uses
-///   n=16 < PAR_THRESHOLD so both modes take the sequential path; see test
-///   comment for the conditions under which bit-equality holds for n ≥ PAR_THRESHOLD.
-/// - `parallel_shared_dof_k_tolerance_equivalent_and_back_to_back_bit_stable`
-///   — tolerance-equivalence vs Deterministic on shared-DOF fan-mesh K (`t=4`),
-///   and back-to-back bit-stability for fixed `t=4`.
-///
-/// `Parallel { threads: 0 }` panics rather than auto-falling back to
-/// single-threaded — auto-fallback would silently mask caller bugs (e.g. a
-/// misread config defaulting `threads` to 0). The "tiny problems run
-/// single-threaded under 10K DOFs" policy lives at the `ElasticOptions`
-/// resolution layer (PRD task #16), not in this primitive.
+/// The execution mode of [`solve_cg`] and its variants. One mode is left, and
+/// #8381 will delete the enum. For the determinism contract see the
+/// [module docs](self).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SolverMode {
     /// Single-threaded, pairwise-tree reductions in slice order.
     Deterministic,
-    /// Row-partitioned SpMV with fixed-handle-order cross-thread combine.
-    /// `threads` must be `>= 1`; passing `0` panics.
-    Parallel {
-        /// Worker thread count.
-        threads: usize,
-    },
-}
-
-/// DOF count at or above which a non-deterministic solve is eligible to run
-/// multi-threaded. Below this threshold the thread-spawn + cross-thread-combine
-/// overhead dominates the arithmetic, so [`resolve_execution_modes`] forces the
-/// single-threaded [`Deterministic`][SolverMode::Deterministic] path regardless
-/// of the requested thread count. This is the "tiny problems run
-/// single-threaded under 10K DOFs" policy that the [`SolverMode`] /
-/// [`AssemblyMode`] primitive docs explicitly defer to the `ElasticOptions`
-/// resolution layer (PRD task #16).
-pub const PARALLEL_DOF_THRESHOLD: usize = 10_000;
-
-/// Resolve the matched `(AssemblyMode, SolverMode)` pair for an elastostatic
-/// solve from the caller's determinism preference, requested thread count, and
-/// problem size. This is the single policy seam for PRD task #16 / #18: the
-/// assembly and CG primitives stay mode-agnostic, and this pure function decides
-/// how they run.
-///
-/// Policy:
-/// - `deterministic == true` ⇒ both modes
-///   [`Deterministic`][SolverMode::Deterministic]. Forces single-threaded
-///   execution + fixed-order pairwise-tree reductions for bit-stable,
-///   cross-machine reproducible results, at a 4–8× wallclock cost (PRD task #18).
-/// - otherwise `n_dofs < PARALLEL_DOF_THRESHOLD` (tiny-problem short-circuit)
-///   **or** `threads <= 1` ⇒ both modes Deterministic. (`Parallel { threads: 1 }`
-///   is bit-equivalent to Deterministic, so the single-threaded path is chosen
-///   directly; tiny problems avoid thread-spawn overhead.)
-/// - otherwise ⇒ both modes `Parallel { threads }`.
-///
-/// [`AssemblyMode`] and [`SolverMode`] mirror each other byte-for-byte (see
-/// their module docs), so returning a matched pair from one resolver keeps the
-/// two stages in lockstep.
-///
-/// Pure: takes a concrete `threads: usize`, so the caller owns the
-/// `None`→cpu-count fallback and this function never calls
-/// `std::thread::available_parallelism`.
-pub fn resolve_execution_modes(
-    deterministic: bool,
-    threads: usize,
-    n_dofs: usize,
-) -> (AssemblyMode, SolverMode) {
-    if deterministic || n_dofs < PARALLEL_DOF_THRESHOLD || threads <= 1 {
-        (AssemblyMode::Deterministic, SolverMode::Deterministic)
-    } else {
-        (
-            AssemblyMode::Parallel { threads },
-            SolverMode::Parallel { threads },
-        )
-    }
 }
 
 /// Tuning parameters for [`solve_cg`].
@@ -283,25 +176,13 @@ pub enum CgIterationControl {
 /// `iterations = 0, converged = true` (trivial exact solution; avoids `0/0`
 /// in the relative tolerance check).
 ///
-/// # Determinism contract (Deterministic mode)
+/// # Determinism contract
 ///
-/// Identical inputs produce bit-for-bit identical outputs **on the same
-/// machine and across machines**. The `deterministic_back_to_back_bit_stable`
-/// test pins this contract as a regression guard. Three mechanisms guarantee
-/// it:
-///
-/// 1. **Single-threaded execution** — no thread-scheduling order dependence.
-/// 2. **Pairwise-tree reductions** — the tree shape is a deterministic
-///    function of input length only; `pairwise_tree_sum_fn` recurses by halving
-///    with a fixed base case of ≤ 8 elements, so the same `len` always
-///    produces the same reduction order regardless of scheduling.
-/// 3. **Slot-order vector ops** — `u += α p`, `r -= α Kp`, `p = z + β p`
-///    iterate slot `0 → n−1` in slice order; no iteration-order dependence.
+/// See the [module docs](self). The `deterministic_back_to_back_bit_stable`
+/// test pins the run-to-run half.
 ///
 /// # Panics
 ///
-/// - `SolverMode::Parallel { threads: 0 }` — auto-fallback would silently
-///   mask caller bugs; the panic surfaces them at the call site.
 /// - `f.len() != k.nrows()` — the RHS vector must be sized to the system.
 /// - `k.nrows() != k.ncols()` — `K` must be square.
 /// - Any row `i` of `K` has no stored diagonal entry or has `K[i][i] == 0.0`
@@ -336,7 +217,7 @@ pub fn solve_cg(
 ///
 /// When `initial_guess` is `None`, behaves identically to [`solve_cg`]:
 /// `u₀ = 0`, `r₀ = f`, no SpMV is performed for residual seeding, and the
-/// deterministic-mode bit-equality contract is preserved.
+/// result is bit-identical.
 ///
 /// When `initial_guess` is `Some(u₀)`, the CG iteration starts from
 /// `u = u₀` and `r = f − K·u₀` (one extra SpMV at the start). If `‖r₀‖²`
@@ -420,7 +301,7 @@ pub fn solve_cg_with_progress(
 /// Shared implementation backing [`solve_cg_warm`] and [`solve_cg_with_progress`].
 ///
 /// Contains all contract checks, the zero-RHS short-circuit, Jacobi-preconditioner
-/// setup, and mode-dispatch to [`cg_loop`]. The `progress` parameter is forwarded
+/// setup, and the call to [`cg_loop`]. The `progress` parameter is forwarded
 /// directly to `cg_loop`; callers pass `None` (no-op, no overhead) or `Some(cb)`
 /// (per-iteration callback). Public function signatures remain unchanged.
 fn solve_cg_impl(
@@ -431,21 +312,9 @@ fn solve_cg_impl(
     mode: SolverMode,
     progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
 ) -> CgResult {
+    let SolverMode::Deterministic = mode;
+
     // --- Contract checks (per Task-2544 contract-explicitness convention) ---
-    //
-    // Zero-threads check first (before dim checks): a Parallel { threads: 0 }
-    // call with any input shape should panic, surfacing the caller bug
-    // regardless of problem size.
-    if let SolverMode::Parallel { threads } = mode {
-        assert!(
-            threads != 0,
-            "SolverMode::Parallel {{ threads: 0 }} is invalid: \
-             auto-fallback to single-threaded would silently mask caller bugs \
-             (e.g. a misread config defaulting threads to 0). \
-             Pass threads >= 1, or use SolverMode::Deterministic for \
-             single-threaded pairwise-tree reductions.",
-        );
-    }
     assert!(
         opts.tolerance.is_finite() && opts.tolerance > 0.0,
         "CgSolverOptions.tolerance = {} must be a finite positive value",
@@ -493,14 +362,7 @@ fn solve_cg_impl(
     // honouring the initial guess and iterating would still converge to u = 0,
     // but the relative-tolerance check uses tol² · ‖f‖² = 0 which would never
     // trip and the solver would cap out at max_iter. (Unconditional == 0.0 is
-    // safe here: f is the caller's vector and pairwise_tree_sum of zeros
-    // is deterministically 0.0.)
-    //
-    // f_norm_sq is computed once before dispatch; sequential norm2_squared
-    // is appropriate here because: (1) this is a one-shot computation
-    // outside the hot loop, so parallel spawn overhead would be wasted;
-    // (2) norm2_squared is bit-identical to norm2_squared_parallel(threads=1)
-    // on the same input, so the convergence threshold is mode-invariant.
+    // safe here: a sum of zeros is exactly 0.0.)
     let f_norm_sq = norm2_squared(f);
     if f_norm_sq == 0.0 {
         return CgResult {
@@ -512,58 +374,13 @@ fn solve_cg_impl(
     }
     let tol_sq = opts.tolerance * opts.tolerance * f_norm_sq;
 
-    // --- Build initial (u, r) pair ---
-    //
-    // None branch: u = 0, r = f (no SpMV, no FP reordering). Bit-identical to
-    // the pre-warm-start code path — preserves the deterministic-mode
-    // bit-equality contract.
-    //
-    // Some branch: u = u₀.to_vec(), r = f − K·u₀ via one extra mode-appropriate
-    // SpMV. The mode-appropriate primitive is selected at the dispatch site
-    // below to keep determinism-comment ownership with the primitive functions.
-    //
-    // --- Dispatch to unified CG loop with mode-appropriate primitives ---
-    //
-    // The Deterministic and Parallel paths share a single CG loop implementation
-    // (`cg_loop`); the difference is purely which SpMV/dot/norm² closures are
-    // passed in. Determinism-comment ownership stays with the primitive functions.
-    let run = match mode {
-        SolverMode::Deterministic => {
-            let (u, r) = build_initial_u_r(f, initial_guess, |p, out| spmv_seq(k, p, out));
-            cg_loop(
-                u,
-                r,
-                &inv_diag,
-                tol_sq,
-                opts.max_iter,
-                |p, out| spmv_seq(k, p, out),
-                dot,
-                norm2_squared,
-                progress,
-            )
-        }
-        SolverMode::Parallel { threads } => {
-            let (u, r) =
-                build_initial_u_r(f, initial_guess, |p, out| spmv_parallel(k, p, out, threads));
-            cg_loop(
-                u,
-                r,
-                &inv_diag,
-                tol_sq,
-                opts.max_iter,
-                |p, out| spmv_parallel(k, p, out, threads),
-                |a, b| dot_parallel(a, b, threads),
-                |v| norm2_squared_parallel(v, threads),
-                progress,
-            )
-        }
-    };
+    let (u, r) = build_initial_u_r(k, f, initial_guess);
+    let run = cg_loop(k, u, r, &inv_diag, tol_sq, opts.max_iter, progress);
     run.into_cg_result(f_norm_sq)
 }
 
-/// Jacobi-preconditioned CG on the deterministic primitives, ending in a
-/// typed [`CgEnd`] rather than a panic or a bare `converged` flag: the
-/// `linear_solve` seam's interim iterative tier.
+/// Jacobi-preconditioned CG ending in a typed [`CgEnd`] rather than a panic or
+/// a bare `converged` flag: the `linear_solve` seam's interim iterative tier.
 ///
 /// Requires `‖f‖ ≠ 0` (the seam owns the zero-RHS rule) and a stored
 /// non-zero diagonal on every row (`SpdSystem` guarantees it).
@@ -581,18 +398,9 @@ pub(crate) fn jacobi_pcg_seq(
         "jacobi_pcg_seq: f must be non-zero; the caller owns the zero-RHS rule",
     );
     let inv_diag = extract_diag_jacobi(k);
-    let (u, r) = build_initial_u_r(f, initial_guess, |p, out| spmv_seq(k, p, out));
-    cg_loop(
-        u,
-        r,
-        &inv_diag,
-        tolerance * tolerance * f_norm_sq,
-        max_iter,
-        |p, out| spmv_seq(k, p, out),
-        dot,
-        norm2_squared,
-        Some(progress),
-    )
+    let (u, r) = build_initial_u_r(k, f, initial_guess);
+    let tol_sq = tolerance * tolerance * f_norm_sq;
+    cg_loop(k, u, r, &inv_diag, tol_sq, max_iter, Some(progress))
 }
 
 /// Build the initial `(u, r)` pair for the CG iteration based on the
@@ -601,13 +409,14 @@ pub(crate) fn jacobi_pcg_seq(
 /// - `None` branch: `u = vec![0.0; n]`, `r = f.to_vec()` — bit-identical to
 ///   the pre-warm-start code path (no SpMV, no FP reordering).
 /// - `Some(u₀)` branch: `u = u₀.to_vec()`, `r = f − K·u₀` via one
-///   mode-appropriate SpMV. Residual is computed via slot-order in-place
+///   SpMV. Residual is computed via slot-order in-place
 ///   subtraction (`r[i] -= ku[i]`) matching `cg_loop`'s r-update
 ///   convention; residual is bit-exact to `f[i] - (K·u₀)[i]` per slot.
-fn build_initial_u_r<S>(f: &[f64], initial_guess: Option<&[f64]>, spmv: S) -> (Vec<f64>, Vec<f64>)
-where
-    S: FnOnce(&[f64], &mut [f64]),
-{
+fn build_initial_u_r(
+    k: &SparseRowMat<usize, f64>,
+    f: &[f64],
+    initial_guess: Option<&[f64]>,
+) -> (Vec<f64>, Vec<f64>) {
     let n = f.len();
     match initial_guess {
         None => (vec![0.0_f64; n], f.to_vec()),
@@ -617,7 +426,7 @@ where
             // r-update convention; preserves bit-equality with the prior collect form
             // since each slot computes the same f[i] - ku[i] f64 op).
             let mut ku = vec![0.0_f64; n];
-            spmv(&u, &mut ku);
+            spmv_seq(k, &u, &mut ku);
             let mut r = f.to_vec();
             for i in 0..n {
                 r[i] -= ku[i];
@@ -631,24 +440,11 @@ where
 // Private helpers
 // ---------------------------------------------------------------------------
 
-/// Minimum problem size (DOFs) below which the parallel helpers fall through
-/// to their sequential counterparts, avoiding thread-spawn overhead that would
-/// dominate the arithmetic. At n < PAR_THRESHOLD the sequential path already
-/// completes in microseconds; spawning OS threads is measurably more expensive.
-///
-/// This threshold also strengthens the determinism contract: any
-/// `Parallel { threads }` call with `n < PAR_THRESHOLD` produces bit-identical
-/// results to `Deterministic` on the same input, because both take the
-/// sequential code path.
-const PAR_THRESHOLD: usize = 1024;
-
 /// Pairwise-tree summation over `len` terms via a generator closure,
 /// **without allocating an intermediate buffer**.
 ///
-/// The tree shape is a deterministic function of `len` only — the same `len`
-/// always produces the same reduction order regardless of scheduling. This is
-/// the load-bearing mechanism for bit-stability across both sequential and
-/// parallel modes.
+/// The tree shape is a deterministic function of `len` only: the same `len`
+/// always produces the same reduction order.
 ///
 /// # Performance
 ///
@@ -685,14 +481,6 @@ fn pairwise_tree_sum_fn(start: usize, len: usize, get: &dyn Fn(usize) -> f64) ->
                 + pairwise_tree_sum_fn(start + mid, len - mid, get)
         }
     }
-}
-
-/// Pairwise-tree summation over a slice.
-///
-/// Convenience wrapper around [`pairwise_tree_sum_fn`] for combining the
-/// small `partials` Vec produced by parallel workers (at most `threads` entries).
-fn pairwise_tree_sum(slice: &[f64]) -> f64 {
-    pairwise_tree_sum_fn(0, slice.len(), &|i| slice[i])
 }
 
 /// Dot product `a · b` using pairwise-tree summation, without allocation.
@@ -775,177 +563,6 @@ pub(crate) fn spmv_seq(k: &SparseRowMat<usize, f64>, p: &[f64], out: &mut [f64])
     }
 }
 
-/// Parallel row-partitioned SpMV: `out[i] = Σ_j K[i,j] · p[j]`.
-///
-/// Row range `0..n` is partitioned into `threads` contiguous chunks via
-/// `n.div_ceil(threads).max(1)`. Each thread owns a disjoint mutable slice
-/// of `out` (via `split_at_mut`). Per-row inner products use
-/// [`pairwise_tree_sum_fn`] without allocation. Worker handles are joined in
-/// spawn order.
-///
-/// **Small-problem short-circuit**: delegates to [`spmv_seq`] when
-/// `n < PAR_THRESHOLD`, avoiding thread-spawn overhead that would dominate
-/// the arithmetic at small n.
-///
-/// # Determinism contract
-///
-/// (a) Chunk size `n.div_ceil(threads).max(1)` is a deterministic function
-///     of `(n, threads)` only — no work-stealing or load-balancing.
-/// (b) Threads spawn sequentially in chunk-iteration order.
-/// (c) Each thread's per-row pairwise-tree uses the same fixed-shape
-///     recursion as `spmv_seq`, so the SpMV result is bit-stable per
-///     fixed thread count.
-fn spmv_parallel(k: &SparseRowMat<usize, f64>, p: &[f64], out: &mut [f64], threads: usize) {
-    let (sym, vals) = k.parts();
-    let n = sym.nrows();
-
-    // Short-circuit: avoid thread-spawn overhead for small problems.
-    // Also strengthens bit-stability: Parallel on n < PAR_THRESHOLD is
-    // bit-identical to Deterministic on the same input.
-    if n < PAR_THRESHOLD {
-        return spmv_seq(k, p, out);
-    }
-
-    let row_ptr = sym.row_ptr();
-    let col_idx = sym.col_idx();
-    let chunk_size = n.div_ceil(threads).max(1);
-
-    std::thread::scope(|s| {
-        let mut handles = Vec::new();
-        // Split `out` into disjoint mutable chunks in chunk order so that
-        // each worker writes into its own slice without any locking.
-        let mut remaining_out = &mut out[..];
-        let mut row_start = 0;
-
-        while row_start < n {
-            let row_end = (row_start + chunk_size).min(n);
-            let chunk_len = row_end - row_start;
-
-            // `split_at_mut` gives us a disjoint borrow; `remaining_out`
-            // now points to the tail for the next iteration.
-            let (out_chunk, rest) = remaining_out.split_at_mut(chunk_len);
-            remaining_out = rest;
-
-            handles.push(s.spawn(move || {
-                for (i, out_elem) in out_chunk.iter_mut().enumerate() {
-                    let global_row = row_start + i;
-                    let start_idx = row_ptr[global_row];
-                    let end_idx = row_ptr[global_row + 1];
-                    // No Vec allocation — pairwise_tree_sum_fn calls the generator directly.
-                    *out_elem = pairwise_tree_sum_fn(0, end_idx - start_idx, &|k| {
-                        vals[start_idx + k] * p[col_idx[start_idx + k]]
-                    });
-                }
-            }));
-
-            row_start = row_end;
-        }
-
-        for h in handles {
-            match h.join() {
-                Ok(()) => {}
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
-        }
-    });
-}
-
-/// Parallel dot product `a · b` via chunk-partitioned pairwise-tree.
-///
-/// Each thread computes [`pairwise_tree_sum_fn`] on its chunk's element-wise
-/// products (no allocation); partial sums are collected in spawn order and
-/// combined via `pairwise_tree_sum`. Gives bit-stability per fixed thread count.
-///
-/// **Small-problem short-circuit**: delegates to sequential [`dot`] when
-/// `n < PAR_THRESHOLD`.
-fn dot_parallel(a: &[f64], b: &[f64], threads: usize) -> f64 {
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "dot_parallel: len mismatch {} vs {}",
-        a.len(),
-        b.len()
-    );
-    let n = a.len();
-
-    // Short-circuit for small problems — avoids spawn overhead.
-    if n < PAR_THRESHOLD {
-        return dot(a, b);
-    }
-
-    let chunk_size = n.div_ceil(threads).max(1);
-
-    let partials: Vec<f64> = std::thread::scope(|s| {
-        let mut handles = Vec::new();
-        let mut start = 0;
-
-        while start < n {
-            let end = (start + chunk_size).min(n);
-            let a_chunk = &a[start..end];
-            let b_chunk = &b[start..end];
-
-            // No Vec allocation — pairwise_tree_sum_fn calls the generator directly.
-            handles.push(s.spawn(move || {
-                pairwise_tree_sum_fn(0, a_chunk.len(), &|i| a_chunk[i] * b_chunk[i])
-            }));
-
-            start = end;
-        }
-
-        handles
-            .into_iter()
-            .map(|h| match h.join() {
-                Ok(v) => v,
-                Err(payload) => std::panic::resume_unwind(payload),
-            })
-            .collect()
-    });
-
-    pairwise_tree_sum(&partials)
-}
-
-/// Parallel squared Euclidean norm `‖v‖²` via chunk-partitioned pairwise-tree.
-///
-/// **Small-problem short-circuit**: delegates to sequential [`norm2_squared`]
-/// when `n < PAR_THRESHOLD`.
-fn norm2_squared_parallel(v: &[f64], threads: usize) -> f64 {
-    let n = v.len();
-
-    // Short-circuit for small problems — avoids spawn overhead.
-    if n < PAR_THRESHOLD {
-        return norm2_squared(v);
-    }
-
-    let chunk_size = n.div_ceil(threads).max(1);
-
-    let partials: Vec<f64> = std::thread::scope(|s| {
-        let mut handles = Vec::new();
-        let mut start = 0;
-
-        while start < n {
-            let end = (start + chunk_size).min(n);
-            let chunk = &v[start..end];
-
-            // No Vec allocation — pairwise_tree_sum_fn calls the generator directly.
-            handles.push(
-                s.spawn(move || pairwise_tree_sum_fn(0, chunk.len(), &|i| chunk[i] * chunk[i])),
-            );
-
-            start = end;
-        }
-
-        handles
-            .into_iter()
-            .map(|h| match h.join() {
-                Ok(v) => v,
-                Err(payload) => std::panic::resume_unwind(payload),
-            })
-            .collect()
-    });
-
-    pairwise_tree_sum(&partials)
-}
-
 /// How a [`cg_loop`] run ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum CgEnd {
@@ -992,60 +609,41 @@ impl CgRun {
     }
 }
 
-/// Core Jacobi-preconditioned CG iteration, parameterised by mode-specific
-/// SpMV, dot, and norm² implementations.
-///
-/// The CG algorithm is identical for both Deterministic and Parallel modes;
-/// only the reduction primitives differ. Accepting closures here eliminates
-/// an ~80-line code clone between the two modes: a future bug fix or
-/// convergence-criterion tweak is applied in one place. Determinism-comment
-/// ownership stays with the primitive functions (`spmv_seq` / `spmv_parallel`,
-/// `dot` / `dot_parallel`, `norm2_squared` / `norm2_squared_parallel`).
+/// Core Jacobi-preconditioned CG iteration.
 ///
 /// # Arguments
 ///
 /// - `u` — initial iterate (consumed and returned in `CgRun.u`); cold
 ///   start passes `vec![0.0; n]`, warm start passes `u₀.to_vec()`.
 /// - `r` — initial residual `f − K·u`; cold start passes `f.to_vec()`,
-///   warm start passes `f − K·u₀` (one extra SpMV at the dispatch site).
+///   warm start passes `f − K·u₀` (see [`build_initial_u_r`]).
 /// - `inv_diag` — `1/K[i][i]` Jacobi preconditioner.
-/// - `spmv(p, out)` — compute `out = K · p` for the current search direction.
-/// - `dot_fn(a, b)` — dot product `a · b` with mode-appropriate reduction.
-/// - `norm2sq_fn(v)` — squared norm `‖v‖²` with mode-appropriate reduction.
 ///
 /// # Early-exit (warm-start `u₀ ≈ u_exact`)
 ///
 /// Before the main iteration loop, checks if `‖r‖² < tol_sq`. If so, returns
-/// `iterations = 0, converged = true` immediately — symmetric with the
-/// `f_norm_sq == 0.0` short-circuit at the dispatch site, and avoids the
+/// `iterations = 0, converged = true` immediately — symmetric with
+/// [`solve_cg_impl`]'s `f_norm_sq == 0.0` short-circuit, and avoids the
 /// `0/0` from `α = rz / pkp` when `rz ≈ 0, pkp ≈ 0`. Pinned by
 /// `warm_start_at_exact_solution_returns_in_zero_iterations`.
-#[allow(clippy::too_many_arguments)] // 9 args: state (5) + mode-injected closures (3) + progress (1).
-fn cg_loop<S, D, N>(
+fn cg_loop(
+    k: &SparseRowMat<usize, f64>,
     mut u: Vec<f64>,
     mut r: Vec<f64>,
     inv_diag: &[f64],
     tol_sq: f64,
     max_iter: usize,
-    spmv: S,
-    dot_fn: D,
-    norm2sq_fn: N,
     mut progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
-) -> CgRun
-where
-    S: Fn(&[f64], &mut [f64]),
-    D: Fn(&[f64], &[f64]) -> f64,
-    N: Fn(&[f64]) -> f64,
-{
+) -> CgRun {
     let n = u.len();
     // Early-exit (warm-start `u₀ ≈ u_exact`): if the seeded residual already
     // meets the convergence threshold, return without iterating. Symmetric
-    // with the f_norm_sq == 0.0 short-circuit at the dispatch site; avoids
+    // with solve_cg_impl's f_norm_sq == 0.0 short-circuit; avoids
     // 0/0 in α = rz / pkp when rz ≈ 0. Pinned by
     // `warm_start_at_exact_solution_returns_in_zero_iterations`.
     //
     // Two residual notions: this check uses the *recomputed true residual*
-    // `r₀ = f − K·u₀` from the dispatch site, while the in-loop convergence
+    // `r₀ = f − K·u₀` from build_initial_u_r, while the in-loop convergence
     // check at the bottom of the iteration uses the *maintained residual*
     // (updated incrementally as `r ← r − α·Kp` each iteration). The two
     // drift apart over many iterations due to floating-point round-off.
@@ -1056,7 +654,7 @@ where
     // iterations to re-tighten the maintained residual. Future readers
     // should NOT "fix" this apparent inconsistency: it reflects the real
     // numerical state of the system at u₀, not a bug.
-    let mut r_norm_sq = norm2sq_fn(&r);
+    let mut r_norm_sq = norm2_squared(&r);
     if r_norm_sq < tol_sq {
         return CgRun {
             u,
@@ -1076,16 +674,16 @@ where
     // p₀ = z₀
     let mut p: Vec<f64> = z.clone();
     // rz = r₀ · z₀
-    let mut rz = dot_fn(&r, &z);
+    let mut rz = dot(&r, &z);
 
     let mut kp = vec![0.0_f64; n];
 
     for iter in 0..max_iter {
         // Kp = K · p_k
-        spmv(&p, &mut kp);
+        spmv_seq(k, &p, &mut kp);
 
         // α = (r_k · z_k) / (p_k · Kp)
-        let pkp = dot_fn(&p, &kp);
+        let pkp = dot(&p, &kp);
         if pkp <= 0.0 || pkp.is_nan() {
             return CgRun {
                 u,
@@ -1109,7 +707,7 @@ where
         }
 
         // Convergence check: ‖r_{k+1}‖² < tol² · ‖f‖²
-        r_norm_sq = norm2sq_fn(&r);
+        r_norm_sq = norm2_squared(&r);
 
         // Per-iteration progress callback: fires post-residual-norm-update,
         // before the convergence branch, so the converging iteration is always
@@ -1147,7 +745,7 @@ where
         }
 
         // β = (r_{k+1} · z_{k+1}) / (r_k · z_k)
-        let rz_new = dot_fn(&r, &z);
+        let rz_new = dot(&r, &z);
         let beta = rz_new / rz;
         rz = rz_new;
 
@@ -1169,6 +767,9 @@ where
 #[cfg(test)]
 mod tests {
     #![allow(clippy::needless_range_loop)] // index-parallel loops in test asserts
+    use std::num::NonZeroUsize;
+    use std::ops::ControlFlow;
+
     use super::{
         CgIterationControl, CgSolverOptions, SolverMode, build_initial_u_r, norm2_squared,
         pairwise_tree_sum_fn, solve_cg, solve_cg_warm, solve_cg_with_progress, spmv_seq,
@@ -1211,148 +812,7 @@ mod tests {
         );
     }
 
-    // --- ElasticOptions execution-mode resolution (PRD task #16) ---
-
-    /// `resolve_execution_modes` maps `(deterministic, threads, n_dofs)` to a
-    /// matched `(AssemblyMode, SolverMode)` pair per the ElasticOptions
-    /// resolution policy: `deterministic` forces single-threaded execution;
-    /// otherwise tiny problems (`n_dofs < PARALLEL_DOF_THRESHOLD`) and
-    /// `threads <= 1` fall back to Deterministic; everything else runs
-    /// `Parallel { threads }`. Assembly and solve modes always agree, mirroring
-    /// each other byte-for-byte.
-    #[test]
-    fn resolve_execution_modes_policy() {
-        use super::resolve_execution_modes;
-        use crate::assembly::AssemblyMode;
-
-        // (a) deterministic=true forces single-threaded execution even with a
-        // high thread count and a large problem.
-        assert_eq!(
-            resolve_execution_modes(true, 8, 50_000),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "deterministic=true must force both modes to Deterministic regardless of threads/n_dofs"
-        );
-
-        // (b) non-deterministic, multi-threaded, large problem → Parallel on both.
-        assert_eq!(
-            resolve_execution_modes(false, 4, 50_000),
-            (
-                AssemblyMode::Parallel { threads: 4 },
-                SolverMode::Parallel { threads: 4 }
-            ),
-            "large non-deterministic problem must run Parallel with the requested thread count"
-        );
-
-        // (c) tiny-problem short-circuit: n_dofs < PARALLEL_DOF_THRESHOLD (10_000)
-        // resolves to Deterministic regardless of thread count.
-        assert_eq!(
-            resolve_execution_modes(false, 8, 84),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "tiny problems (n_dofs < threshold) must fall back to Deterministic"
-        );
-
-        // (d) threads <= 1 is equivalent to Deterministic even for a large problem.
-        assert_eq!(
-            resolve_execution_modes(false, 1, 50_000),
-            (AssemblyMode::Deterministic, SolverMode::Deterministic),
-            "threads <= 1 must resolve to Deterministic"
-        );
-    }
-
-    /// Integration of `resolve_execution_modes` with the actual CG solve: proves
-    /// the *behavioral* determinism guarantee, not just the policy mapping
-    /// (`resolve_execution_modes_policy`) or the field plumbing (the e2e test).
-    ///
-    /// The resolver is fed a large `n_dofs` (50_000, a stand-in for a real
-    /// `>PARALLEL_DOF_THRESHOLD` problem) so it returns genuinely distinct mode
-    /// pairs for `deterministic ∈ {true, false}`; the resolved modes then drive a
-    /// solve of the cheap fan-mesh SPD system — no slow large mesh needed for CI.
-    ///
-    /// (1) `deterministic = true` → resolver returns `SolverMode::Deterministic`;
-    ///     two solves through the resolved mode are **bit-identical** — the
-    ///     cross-run reproducibility guarantee, exercised end-to-end through the
-    ///     resolver rather than by hand-passing the mode.
-    /// (2) `deterministic = false`, `threads = 4` → resolver returns
-    ///     `SolverMode::Parallel { threads: 4 }`; that solve converges and is
-    ///     tolerance-equivalent to the deterministic solve (same engineering
-    ///     result, so the default fast path stays correct).
-    #[test]
-    fn resolve_execution_modes_drives_bit_stable_and_equivalent_solves() {
-        use super::resolve_execution_modes;
-
-        let (k, f) = fan_mesh_k_spd_and_f();
-        let opts = CgSolverOptions {
-            tolerance: 1e-10,
-            max_iter: 1000,
-        };
-
-        // Large n_dofs stand-in so the resolver does not short-circuit to
-        // Deterministic via the tiny-problem rule; the solved system is the cheap
-        // fan-mesh K regardless.
-        let n_dofs_large = 50_000;
-
-        // (1) deterministic = true → Deterministic mode → bit-stable across runs.
-        let (_, det_mode) = resolve_execution_modes(true, 4, n_dofs_large);
-        assert_eq!(
-            det_mode,
-            SolverMode::Deterministic,
-            "deterministic=true must resolve to Deterministic"
-        );
-        let det_a = solve_cg(&k, &f, opts, det_mode);
-        let det_b = solve_cg(&k, &f, opts, det_mode);
-        assert!(
-            det_a.converged && det_b.converged,
-            "resolver-driven deterministic solves must converge"
-        );
-        assert_eq!(
-            det_a.iterations, det_b.iterations,
-            "deterministic iterations must be bit-stable through the resolver"
-        );
-        for i in 0..f.len() {
-            assert_eq!(
-                det_a.u()[i].to_bits(),
-                det_b.u()[i].to_bits(),
-                "deterministic u[{i}] not bit-stable through the resolver: a={} b={}",
-                det_a.u()[i],
-                det_b.u()[i],
-            );
-        }
-
-        // (2) deterministic = false, threads = 4, large problem → Parallel mode →
-        //     converges and is tolerance-equivalent to the deterministic result.
-        let (_, par_mode) = resolve_execution_modes(false, 4, n_dofs_large);
-        assert_eq!(
-            par_mode,
-            SolverMode::Parallel { threads: 4 },
-            "non-deterministic large problem must resolve to Parallel"
-        );
-        let par = solve_cg(&k, &f, opts, par_mode);
-        assert!(par.converged, "resolver-driven parallel solve must converge");
-        for i in 0..f.len() {
-            let tol = 1e-9 * det_a.u()[i].abs().max(1.0);
-            let diff = (par.u()[i] - det_a.u()[i]).abs();
-            assert!(
-                diff < tol,
-                "resolver-driven parallel result not equivalent at i={i}: \
-                 u_par={}, u_det={}, |diff|={diff} ≥ tol={tol}",
-                par.u()[i],
-                det_a.u()[i],
-            );
-        }
-    }
-
     // --- Contract panics ---
-
-    /// `SolverMode::Parallel { threads: 0 }` must panic with a message
-    /// naming `SolverMode::Parallel`.
-    #[test]
-    #[should_panic(expected = "Parallel")]
-    fn parallel_zero_threads_panics() {
-        let k = identity_1x1();
-        let f = [1.0_f64];
-        let opts = CgSolverOptions::default();
-        let _ = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 0 });
-    }
 
     /// `f.len() != k.nrows()` must panic with a descriptive message.
     #[test]
@@ -1543,7 +1003,7 @@ mod tests {
         }
     }
 
-    // Fixture helpers shared by steps 5b, 11, 15.
+    // Fixture helpers shared by the tests below.
     fn dimensionless_steel_like() -> crate::constitutive::IsotropicElastic {
         crate::constitutive::IsotropicElastic {
             youngs_modulus: 1.0,
@@ -1562,11 +1022,10 @@ mod tests {
     /// pin on nodes 0 and 1 (DOFs 0..6), returning (K_spd, f) where f has
     /// a single non-zero entry on a free DOF.
     ///
-    /// Same fixture as `assembly/global.rs::parallel_mode_tolerance_equivalent_to_deterministic_on_shared_dof_mesh`.
     /// n_nodes = 13, connectivity [0,1,2,3], [0,4,5,6], [0,7,8,9], [0,10,11,12].
     fn fan_mesh_k_spd_and_f() -> (faer::sparse::SparseRowMat<usize, f64>, Vec<f64>) {
         use crate::assembly::tet::element_stiffness_p1;
-        use crate::assembly::{AssemblyElement, AssemblyMode, assemble_global_stiffness};
+        use crate::assembly::{AssemblyElement, assemble_stiffness, never_cancel};
         use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination};
 
         let mat = dimensionless_steel_like();
@@ -1586,7 +1045,8 @@ mod tests {
             })
             .collect();
 
-        let mut k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+        let ControlFlow::Continue(mut k) =
+            assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
         // Pin DOFs 0..6 (nodes 0 and 1) to zero displacement. This removes
         // the rigid-body modes from the central node and one outer node,
@@ -1858,14 +1318,9 @@ mod tests {
     // Step-11: deterministic back-to-back bit-stability
     // -----------------------------------------------------------------------
 
-    /// Two consecutive Deterministic-mode calls on the same fan-mesh input
-    /// must produce bit-identical outputs (u, iterations, converged).
-    ///
-    /// Mechanism: single-threaded + pairwise-tree reductions (fixed shape per
-    /// input length) + slot-order vector ops → no scheduling dependence.
-    ///
-    /// This test pins the Deterministic-mode bit-stability contract as a
-    /// regression guard (referenced in the solve_cg docstring).
+    /// Two consecutive calls on the same fan-mesh input must produce
+    /// bit-identical outputs (u, iterations, converged): the run-to-run half of
+    /// the module's determinism contract.
     #[test]
     fn deterministic_back_to_back_bit_stable() {
         let (k, f) = fan_mesh_k_spd_and_f();
@@ -1894,162 +1349,6 @@ mod tests {
                 result_a.u[i],
                 result_b.u[i]
             );
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Step-15: parallel shared-DOF fan-mesh — tolerance-equivalence + back-to-back bit-stability
-    // -----------------------------------------------------------------------
-
-    /// Two assertions on the 4-tet fan-mesh assembled K with Dirichlet pin:
-    ///
-    /// (1) **Tolerance-equivalence**: `Parallel { threads: 4 }` vs `Deterministic`.
-    ///     |u_par[i] − u_det[i]| < 1e-9 · max(1, |u_det[i]|) for every i.
-    ///     The fan-mesh's central node 0 is shared by all 4 elements; rows 0–2
-    ///     of K have many cross-element entries, so the parallel and deterministic
-    ///     reductions use different tree shapes → slight FP delta is expected
-    ///     (hence tolerance-equivalence, not bit-equality).
-    ///
-    ///     Note: n=39 < PAR_THRESHOLD (1024), so both modes take the sequential
-    ///     path and the result is actually bit-identical in practice. The test
-    ///     uses the looser tolerance-equivalence bound to remain valid for
-    ///     n ≥ PAR_THRESHOLD where genuine parallel reduction is used.
-    ///
-    /// (2) **Fixed-thread back-to-back bit-stability**: two consecutive
-    ///     `Parallel { threads: 4 }` calls produce bit-identical `u`,
-    ///     `iterations`, `converged`. The chunk size `n.div_ceil(4)` is a
-    ///     deterministic function of `(n, threads)` only; spawn/join order is
-    ///     fixed; pairwise-tree shapes are fixed → no scheduling dependence.
-    #[test]
-    fn parallel_shared_dof_k_tolerance_equivalent_and_back_to_back_bit_stable() {
-        let (k, f) = fan_mesh_k_spd_and_f();
-        let opts = CgSolverOptions {
-            tolerance: 1e-10,
-            max_iter: 1000,
-        };
-
-        // (1) Tolerance-equivalence: Parallel { threads: 4 } vs Deterministic.
-        let det = solve_cg(&k, &f, opts, SolverMode::Deterministic);
-        assert!(det.converged, "deterministic must converge on fan-mesh");
-
-        let par4 = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
-        assert!(
-            par4.converged,
-            "Parallel {{ threads: 4 }} must converge on fan-mesh"
-        );
-
-        for i in 0..f.len() {
-            let tol = 1e-9 * det.u()[i].abs().max(1.0);
-            let diff = (par4.u()[i] - det.u()[i]).abs();
-            assert!(
-                diff < tol,
-                "Tolerance-equivalence failure at i={i}: \
-                 u_par={}, u_det={}, |diff|={diff} ≥ tol={tol}",
-                par4.u()[i],
-                det.u()[i],
-            );
-        }
-
-        // (2) Back-to-back bit-stability for Parallel { threads: 4 }.
-        let par4b = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
-        assert_eq!(
-            par4.iterations, par4b.iterations,
-            "parallel back-to-back iterations must be bit-stable"
-        );
-        assert_eq!(
-            par4.converged, par4b.converged,
-            "parallel back-to-back converged flag must be bit-stable"
-        );
-        for i in 0..f.len() {
-            assert_eq!(
-                par4.u()[i].to_bits(),
-                par4b.u()[i].to_bits(),
-                "parallel back-to-back u[{i}] not bit-stable: a={} b={}",
-                par4.u()[i],
-                par4b.u()[i],
-            );
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Step-13: parallel disjoint-block-K bit-equal to deterministic
-    // -----------------------------------------------------------------------
-
-    /// Block-diagonal K of dimension 16 (four disjoint 4×4 SPD tridiagonal
-    /// blocks). For t ∈ {1, 2, 4}: `Parallel { threads: t }` produces
-    /// bit-identical result to `Deterministic`.
-    ///
-    /// **Why bit-equality holds here**: n=16 < PAR_THRESHOLD (1024), so all
-    /// parallel helpers delegate to the sequential path — both modes use
-    /// identical reduction trees and thus produce bit-identical results.
-    ///
-    /// **What bit-equality would require for n ≥ PAR_THRESHOLD**: Two
-    /// conditions must both hold simultaneously:
-    ///
-    /// 1. *Partition-disjoint SpMV*: each row's SpMV reads only its own
-    ///    block's `p`-slots. This ensures per-thread SpMV outputs are
-    ///    independently computed with the same pairwise-tree shape as the
-    ///    sequential path — no cross-thread accumulation in SpMV.
-    ///
-    /// 2. *Zero-contaminated dot products*: the f vector (and the derived
-    ///    search directions `p`) must have enough zeros that the cross-chunk
-    ///    additions in dot products always add zero as one operand. In this
-    ///    test, f has exactly one nonzero per 4-element block, so inter-block
-    ///    dot-product terms are zero — the different associativity groupings
-    ///    across thread counts are masked. Changing f to a dense nonzero
-    ///    vector would break bit-equality for t ≠ 1 at n ≥ PAR_THRESHOLD
-    ///    (only tolerance-equivalence is guaranteed in that regime).
-    #[test]
-    fn parallel_disjoint_block_k_bit_equal_to_deterministic() {
-        // Build a 16×16 block-diagonal SPD matrix. Four 4×4 tridiagonal blocks:
-        // each block is [[4,1,0,0],[1,4,1,0],[0,1,4,1],[0,0,1,4]] (SPD: diag-dominant).
-        let mut triplets: Vec<Triplet<usize, usize, f64>> = Vec::new();
-        for block in 0..4_usize {
-            let base = block * 4;
-            for i in 0..4_usize {
-                let row = base + i;
-                triplets.push(Triplet::new(row, row, 4.0_f64)); // diagonal
-                if i + 1 < 4 {
-                    triplets.push(Triplet::new(row, row + 1, 1.0_f64)); // super-diagonal
-                    triplets.push(Triplet::new(row + 1, row, 1.0_f64)); // sub-diagonal
-                }
-            }
-        }
-        let k = SparseRowMat::try_new_from_triplets(16, 16, &triplets).unwrap();
-
-        // Non-zero f: one entry per block. This sparse structure is what allows
-        // bit-equality across thread counts at n ≥ PAR_THRESHOLD (see test comment).
-        let mut f = vec![0.0_f64; 16];
-        f[0] = 1.0;
-        f[4] = 2.0;
-        f[8] = 3.0;
-        f[12] = 4.0;
-
-        let opts = CgSolverOptions {
-            tolerance: 1e-10,
-            max_iter: 500,
-        };
-
-        let det = solve_cg(&k, &f, opts, SolverMode::Deterministic);
-        assert!(det.converged, "deterministic must converge");
-
-        for &t in &[1_usize, 2, 4] {
-            let par = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: t });
-            assert!(par.converged, "Parallel {{ threads: {t} }} must converge");
-            assert_eq!(
-                par.iterations, det.iterations,
-                "Parallel {{ threads: {t} }} iterations ({}) ≠ Deterministic ({})",
-                par.iterations, det.iterations
-            );
-            for i in 0..16 {
-                assert_eq!(
-                    par.u()[i].to_bits(),
-                    det.u()[i].to_bits(),
-                    "Parallel {{ threads: {t} }} u[{i}] = {} ≠ Deterministic u[{i}] = {}",
-                    par.u()[i],
-                    det.u()[i]
-                );
-            }
         }
     }
 
@@ -2172,7 +1471,7 @@ mod tests {
     /// iteration would compute `α = rz / pkp` with both `rz ≈ 0` and
     /// `pkp ≈ 0`, producing 0/0 NaN that propagates through the result.
     /// The early-exit returns before the loop is entered — symmetric with
-    /// the existing zero-RHS short-circuit at the dispatch site.
+    /// the existing zero-RHS short-circuit in `solve_cg_impl`.
     #[test]
     fn warm_start_at_exact_solution_returns_in_zero_iterations() {
         // 2×2 SPD fixture: same as `hand_computed_2x2_spd_within_tolerance`.
@@ -2231,7 +1530,7 @@ mod tests {
     // Task 2921: warm-state plumbing — zero-RHS + non-zero initial guess
     // -----------------------------------------------------------------------
 
-    /// Pin the dispatch-site contract that the zero-RHS short-circuit
+    /// Pin the contract that the zero-RHS short-circuit
     /// (`f_norm_sq == 0.0`) takes precedence over the caller-supplied
     /// `initial_guess`: the unique solution to `K·u = 0` for SPD `K` is
     /// `u = 0`, so honouring a non-zero guess and iterating would still
@@ -2296,10 +1595,6 @@ mod tests {
     /// existing `solve_cg` (u₀ = 0, r₀ = f) so every existing caller and test
     /// of `solve_cg` continues to produce bit-identical output. The
     /// fan-mesh fixture exercises a non-trivial CG iteration count.
-    ///
-    /// Both `Deterministic` and `Parallel { threads: 4 }` modes are pinned —
-    /// the determinism contract is per-mode, so we verify the None-shim
-    /// preserves bit-equality in each.
     #[test]
     fn solve_cg_warm_with_none_matches_solve_cg_bit_for_bit() {
         let (k, f) = fan_mesh_k_spd_and_f();
@@ -2308,7 +1603,6 @@ mod tests {
             max_iter: 1000,
         };
 
-        // Deterministic mode.
         let det_cold = solve_cg(&k, &f, opts, SolverMode::Deterministic);
         let det_warm_none = solve_cg_warm(&k, &f, None, opts, SolverMode::Deterministic);
         assert_eq!(
@@ -2331,33 +1625,6 @@ mod tests {
                 "Deterministic: solve_cg_warm(None) u[{i}] = {} ≠ solve_cg u[{i}] = {}",
                 det_warm_none.u[i],
                 det_cold.u[i],
-            );
-        }
-
-        // Parallel { threads: 4 } mode.
-        let par_cold = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
-        let par_warm_none = solve_cg_warm(
-            &k,
-            &f,
-            None,
-            opts,
-            SolverMode::Parallel { threads: 4 },
-        );
-        assert_eq!(
-            par_cold.iterations, par_warm_none.iterations,
-            "Parallel: solve_cg_warm(None) iterations must match solve_cg"
-        );
-        assert_eq!(
-            par_cold.converged, par_warm_none.converged,
-            "Parallel: solve_cg_warm(None) converged must match solve_cg"
-        );
-        for i in 0..par_cold.u.len() {
-            assert_eq!(
-                par_cold.u[i].to_bits(),
-                par_warm_none.u[i].to_bits(),
-                "Parallel: solve_cg_warm(None) u[{i}] = {} ≠ solve_cg u[{i}] = {}",
-                par_warm_none.u[i],
-                par_cold.u[i],
             );
         }
     }
@@ -2390,7 +1657,7 @@ mod tests {
         let expected_r = [-1.25_f64, 0.75_f64];
 
         // Call the helper under test.
-        let (u, r) = build_initial_u_r(&f, Some(&u_0), |p, out| spmv_seq(&k, p, out));
+        let (u, r) = build_initial_u_r(&k, &f, Some(&u_0));
 
         // u must be a copy of u₀.
         assert_eq!(u.len(), 2, "u.len() must equal 2");

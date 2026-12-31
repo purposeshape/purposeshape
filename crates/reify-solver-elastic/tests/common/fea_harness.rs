@@ -13,11 +13,14 @@
 
 #![allow(dead_code)]
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::SparseRowMat;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, CgResult, CgSolverOptions, DirichletBc, ElementOrder,
-    ElementStiffness, IsotropicElastic, SolverMode, apply_dirichlet_row_elimination,
-    assemble_global_stiffness, solve_cg,
+    AssemblyElement, CgResult, CgSolverOptions, DirichletBc, ElementOrder, ElementStiffness,
+    IsotropicElastic, SolverMode, apply_dirichlet_row_elimination, assemble_stiffness,
+    never_cancel, solve_cg,
 };
 
 /// Split a hex cell into 6 tetrahedra via the Kuhn triangulation.
@@ -196,12 +199,22 @@ pub fn dedup_bcs(bcs: &mut Vec<DirichletBc>) {
     bcs.dedup_by_key(|bc| bc.dof);
 }
 
-/// Assemble the global stiffness matrix of a P1 tetrahedral mesh, in
-/// `AssemblyMode::Deterministic` for bit-stable, CI-safe results.
+/// Assemble the global stiffness matrix of a P1 tetrahedral mesh on one thread.
 pub fn assemble_p1_stiffness(
     nodes: &[[f64; 3]],
     conns: &[[usize; 4]],
     mat: &IsotropicElastic,
+) -> SparseRowMat<usize, f64> {
+    assemble_p1_stiffness_on_threads(nodes, conns, mat, NonZeroUsize::MIN)
+}
+
+/// Assemble the global stiffness matrix of a P1 tetrahedral mesh on `threads`
+/// threads.
+pub fn assemble_p1_stiffness_on_threads(
+    nodes: &[[f64; 3]],
+    conns: &[[usize; 4]],
+    mat: &IsotropicElastic,
+    threads: NonZeroUsize,
 ) -> SparseRowMat<usize, f64> {
     let ke_list: Vec<ElementStiffness> = conns
         .iter()
@@ -222,7 +235,9 @@ pub fn assemble_p1_stiffness(
         })
         .collect();
 
-    assemble_global_stiffness(nodes.len(), &elements, AssemblyMode::Deterministic)
+    let ControlFlow::Continue(k) =
+        assemble_stiffness(nodes.len(), &elements, threads, &mut never_cancel);
+    k
 }
 
 /// Scatter nodal point loads into a freshly zeroed global RHS of length
