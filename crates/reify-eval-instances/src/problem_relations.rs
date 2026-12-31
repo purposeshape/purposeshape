@@ -52,6 +52,7 @@ use crate::affect::{
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
 use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
+use crate::relation_steps;
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
 
@@ -267,13 +268,13 @@ impl Names {
             unknowns: self
                 .unknowns
                 .iter()
-                .filter(|(source, _)| sources.contains(source))
+                .filter(|(source, _)| relation_steps::holds(sources, source))
                 .map(|(_, unknown)| unknown.clone())
                 .collect(),
             inputs: self
                 .inputs
                 .iter()
-                .filter(|(source, _)| sources.contains(source))
+                .filter(|(source, _)| relation_steps::holds(sources, source))
                 .map(|(_, input)| input.clone())
                 .collect(),
         }
@@ -381,7 +382,7 @@ impl Names {
             own: self
                 .unknowns
                 .iter()
-                .filter(|(source, _)| reads.own.contains(source))
+                .filter(|(source, _)| relation_steps::holds(&reads.own, source))
                 .map(|(_, unknown)| unknown.clone())
                 .collect(),
             below: reads

@@ -38,6 +38,7 @@ use crate::affect::{
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
+use crate::relation_steps::step;
 use crate::step_map;
 
 /// What the groups are found from.
@@ -239,6 +240,7 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
             listed
                 .sources
                 .iter()
+                .inspect(|_| step())
                 .position(|(listed, _)| *listed == source)
         })
         .collect()
@@ -315,5 +317,8 @@ fn stands_at(steps: &[PathStep], at: &[Step]) -> bool {
 }
 
 fn position(sources: &[(Source, UnknownName)], unknown: &UnknownName) -> Option<usize> {
-    sources.iter().position(|(_, held)| held == unknown)
+    sources
+        .iter()
+        .inspect(|_| step())
+        .position(|(_, held)| held == unknown)
 }

@@ -17,8 +17,11 @@ use crate::affect::{
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
 use crate::part_reach::{PartReach, reach_at};
+use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{compiled, in_entry, length, opened_with, problem_in, written_problem};
+use crate::test_support::{
+    Wide, compiled, in_entry, length, opened_with, problem_in, written_problem,
+};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 /// owner-constraint-reads-child-member-the-unknown-cannot-affect, its sub
@@ -656,4 +659,17 @@ fn an_instance_made_with_values_by_path_relates_what_they_replace_to_nothing() {
     assert_eq!(written, related(""));
     let of_the_sub = answered_relation(&source(T_AND_S), &["Top"], "Top.m/problem");
     assert_eq!(written, of_the_sub, "the sub the value would be read from");
+}
+
+/// Where M unknowns are joined, each place, constraint and term of the
+/// relation lists all M, so building the relation costs what it lists, M
+/// squared, and no scan of the M for each unknown of each of them.
+#[test]
+fn listing_what_a_wide_problem_s_unknowns_affect_costs_what_the_relation_lists() {
+    for shape in Wide::ALL {
+        assert_costs_what_is_listed(&format!("the problem of {shape:?}"), |m| {
+            let definitions = compiled(&shape.source(m));
+            taken_by(|| problem_in(&definitions, "Asm", None, None)).1
+        });
+    }
 }
