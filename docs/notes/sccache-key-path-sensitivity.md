@@ -47,9 +47,9 @@ Source files are hashed by content only. Cargo's `-C metadata` hash is the same 
 
 ## What that means for reify
 
-Reify runs with `SCCACHE_BASEDIRS` unset: neither `sccache.service` (rendered by `scripts/setup-dev.sh`)
-nor `scripts/canon_cache.py` sets it, so the bullets below hold at 0.21.0. Their counts and savings were
-measured on 0.14.0.
+Reify runs with `SCCACHE_BASEDIRS` unset: `scripts/canon_cache.py`, which starts the only sccache servers
+reify's Rust builds use (`docs/notes/host-sccache-retirement.md`), does not set it, so the bullets below hold
+at 0.21.0. Their counts and savings were measured on 0.14.0.
 
 - **Every workspace library misses at a path it has not been built at.** Cargo runs rustc for a workspace
   member with the worktree root as the working directory and sets `CARGO_MANIFEST_DIR` and

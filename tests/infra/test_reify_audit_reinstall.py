@@ -68,12 +68,6 @@ _AMBIENT_KNOBS = (
 )
 
 
-def unused_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @contextlib.contextmanager
 def listening_port():
     with socket.socket() as server:
@@ -333,22 +327,15 @@ class ReinstallTest(unittest.TestCase):
         self.assertEqual(self.server.tool_calls(), [])
 
     # 16
-    def test_without_a_running_sccache_server_the_build_starts_none_and_runs_uncached(self):
+    def test_an_sccache_server_that_answers_is_not_used(self):
         sccache_log = self.stub_sccache()
-        self.install_ok(SCCACHE_SERVER_PORT=str(unused_port()), RUSTC_WRAPPER="sccache")
+        with listening_port() as port:
+            self.install_ok(SCCACHE_SERVER_PORT=str(port), RUSTC_WRAPPER="sccache")
         (build,) = self.cargo.builds()
         self.assertIsNone(build["rustc_wrapper"])
         self.assertFalse(sccache_log.exists(), sccache_log.read_text() if sccache_log.exists() else "")
 
     # 17
-    def test_a_running_sccache_server_is_used(self):
-        self.stub_sccache()
-        with listening_port() as port:
-            self.install_ok(SCCACHE_SERVER_PORT=str(port))
-        (build,) = self.cargo.builds()
-        self.assertEqual(build["rustc_wrapper"], "sccache")
-
-    # 18
     def test_a_build_checkout_left_broken_by_an_interrupted_clone_heals(self):
         (self.cache / "src" / ".git").mkdir(parents=True)
         self.install_ok()
@@ -356,7 +343,7 @@ class ReinstallTest(unittest.TestCase):
         self.assertEqual(build["head"], self.main_sha())
         self.assertEqual(self.installed_output(), f"stub-reify-audit {self.main_sha()}")
 
-    # 19
+    # 18
     def test_the_build_log_survives_a_run_that_installs_nothing(self):
         self.install_ok()
         log = self.cache / "build.log"

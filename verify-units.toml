@@ -25,7 +25,7 @@ reason = "verify's journal makes one for every run; fixed, not removed, because 
 [[fix]]
 name = "RUSTC_WRAPPER"
 value = ""
-reason = "verify exports sccache, whose server address is removed below; without a wrapper, a test that runs cargo cannot reach for the host's default server instead"
+reason = "under the shared and mixed host policies scripts/canon_cache.py sets sccache for a CANON build's cargo, whose server address is removed below; without a wrapper, a test that runs cargo cannot reach for the host's default server instead"
 
 [[remove]]
 name = "NEXTEST_RUN_ID"

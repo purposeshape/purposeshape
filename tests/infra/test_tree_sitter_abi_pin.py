@@ -259,9 +259,9 @@ class TreeSitterAbiPinTest(unittest.TestCase):
         if shutil.which("cargo") is None:
             self.skipTest("cargo not on PATH")
         env = dict(env, CARGO_TARGET_DIR=str(target_dir), RUSTUP_TOOLCHAIN=PINNED_RUST_CHANNEL)
-        # The fixture tests build.rs, not caching, and an inherited sccache wrapper
-        # may name a server outside this checkout's mount namespace (a CANON verify
-        # under host cache policy `incremental`) that cannot compile the path dependency.
+        # The fixture tests build.rs, not caching, and a caller may export an sccache
+        # wrapper whose server is outside this checkout's mount namespace (at CANON)
+        # and so cannot compile the path dependency.
         env.update({name: "" for name in INHERITED_WRAPPER_VARS})
         try:
             result = run(
@@ -318,8 +318,8 @@ class TreeSitterAbiPinTest(unittest.TestCase):
         )
 
     def test_build_rs_builds_under_an_inherited_compiler_wrapper_it_cannot_use(self):
-        # A CANON verify under host cache policy `incremental` inherits
-        # RUSTC_WRAPPER=sccache, whose host-global server cannot cd into
+        # A caller of this member may export RUSTC_WRAPPER=sccache with a server that
+        # cannot see this checkout: one outside CANON's mount namespace cannot cd into
         # /opt/reify-canon/ws/crates/reify-exec-lookup. The stub stands in for
         # that server: it is named `sccache` so cc-rs's rustc_wrapper_fallback
         # routes the fixture's C compiles through it too, as the real one does.

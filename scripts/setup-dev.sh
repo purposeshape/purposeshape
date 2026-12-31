@@ -36,12 +36,11 @@ resolve_jobserver_dir() {
     # fix shape in scripts/setup-agent-cache-redirect.sh's install_boot_unit().
     #
     # ONLY the two jobserver ExecStarts (and the chmod that makes exactly those
-    # two executables runnable) are pinned.  sccache.service's ExecStart is
-    # $HOME/.cargo/bin/sccache — already checkout-independent — and every
-    # PER-WORKTREE call site in this script (hooks wiring, the debug port, the
-    # .cargo config, the warm-lane FS, the agent cache redirect) must stay
-    # relative to the INVOKING checkout or running from a lane would provision
-    # the wrong tree.  Do not widen this.
+    # two executables runnable) are pinned.  Every PER-WORKTREE call site in
+    # this script (hooks wiring, the debug port, the .cargo config, the
+    # warm-lane FS, the agent cache redirect) must stay relative to the INVOKING
+    # checkout or running from a lane would provision the wrong tree.  Do not
+    # widen this.
     jobserver_dir="$repo_dir"
     main_checkout=""
     if [ -r "$repo_dir/scripts/lib_main_checkout.sh" ]; then
@@ -539,11 +538,6 @@ unset _rerere_arm_rc
 # Build infra installed as systemd --user units so it survives reboots and
 # does NOT silently revert to defaults (a depleted/un-tuned default once pinned
 # the orchestrator's merge verifies to -j1 with idle cores):
-#   * sccache.service              — sccache server with a tuned cache cap. The
-#                                    10 GiB default is far too small for the
-#                                    orchestrator's back-to-back full-workspace
-#                                    verifies across worktrees; a single
-#                                    target/debug is ~60-80 GiB.
 #   * reify-jobserver.service      — shared 32-token cargo jobserver FIFO so
 #                                    concurrent verifies don't oversubscribe
 #                                    cores. PartOf=orchestrator-reify.service
@@ -558,54 +552,18 @@ unset _rerere_arm_rc
 #                                    for the dual-FIFO (/tmp/reify-jobserver-merge
 #                                    + /tmp/reify-jobserver-task) pools.
 #
-# Cache size overridable via REIFY_SCCACHE_SIZE (default 500G; raised from 100G
-# per task 7425 — the workstation's 100G cap was continuously LRU-evicting
-# across ~240 worktrees with 1.8 TB free on the volume). Skipped when no
-# systemd --user bus is available (e.g. CI).
+# sccache.service was retired by #13263: docs/notes/host-sccache-retirement.md.
+#
+# Skipped when no systemd --user bus is available (e.g. CI).
 
 install_build_services() {
     local unit_dir="$HOME/.config/systemd/user"
-    local sccache_bin="$HOME/.cargo/bin/sccache"
-    local repo_dir size jobserver_dir
+    local repo_dir jobserver_dir
     repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    size="${REIFY_SCCACHE_SIZE:-500G}"
     mkdir -p "$unit_dir"
     # The jobserver units' ExecStarts name the stable main checkout when it can
     # run them (task 5888; see resolve_jobserver_dir above).
     jobserver_dir="$(resolve_jobserver_dir "$repo_dir")"
-
-    cat > "$unit_dir/sccache.service" <<EOF
-[Unit]
-Description=sccache build cache server (${size} cap, systemd-monitored) for reify verify/builds
-Documentation=https://github.com/mozilla/sccache
-After=network.target
-Before=orchestrator-reify.service
-
-[Service]
-# Type=simple + Restart=always: systemd OWNS the foreground server process, so a
-# crashed/OOM'd server is restarted BY SYSTEMD carrying this Environment (the ${size}
-# cap + no idle timeout) — NOT silently respawned at sccache's 10G default by the next
-# cargo client. That respawn-at-default was the 2026-06-08 regression: the old
-# Type=oneshot daemon died, a client started a replacement without SCCACHE_CACHE_SIZE,
-# and the cap sat at 10G for days (LRU-thrashing the debug+release working set).
-# SCCACHE_START_SERVER=1 + SCCACHE_NO_DAEMON=1 run the server in the FOREGROUND so
-# systemd can monitor it; a daemonized \`--start-server\` detaches and escapes Restart=.
-Type=simple
-Environment=SCCACHE_CACHE_SIZE=${size}
-Environment=SCCACHE_IDLE_TIMEOUT=0
-Environment=SCCACHE_START_SERVER=1
-Environment=SCCACHE_NO_DAEMON=1
-# The pre-step must NOT inherit the two foreground-server variables above: sccache
-# refuses \`--stop-server\` while SCCACHE_START_SERVER=1 is set, and the \`-\` prefix
-# would hide that, leaving a stray default-cap server holding the port.
-ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON ${sccache_bin} --stop-server
-ExecStart=${sccache_bin}
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=default.target
-EOF
 
     render_jobserver_unit "$jobserver_dir" > "$unit_dir/reify-jobserver.service"
 
@@ -643,21 +601,25 @@ EOF
     # ownership requirement: chmod fails EPERM if $jobserver_dir is owned by
     # another uid, and EROFS on a read-only mount.  This file runs under
     # `set -euo pipefail`, so an unguarded failure here would abort
-    # install_build_services AFTER all four units are already written but
+    # install_build_services AFTER all three units are already written but
     # BEFORE daemon-reload/enable — leaving stale, unreloaded units on disk,
     # which is a worse end state than a warned-about un-chmod'ed script.
     chmod +x "$jobserver_dir/scripts/jobserver-canary.sh" \
              "$jobserver_dir/scripts/jobserver-balancer.py" \
         || warn "could not chmod +x the jobserver scripts under $jobserver_dir — leaving their existing modes"
+    if [ -e "$unit_dir/sccache.service" ]; then
+        warn "sccache.service is retired, and this run left it installed" >&2
+        warn "  — docs/notes/host-sccache-retirement.md has the one-time step that removes it" >&2
+    fi
     systemctl --user daemon-reload
     # γ/4517 rewrote jobserver-canary.sh for the dual-FIFO pools; η/4521
     # validated the end-to-end acceptance criteria before landing.  The C2
     # canary timer is now live.
-    systemctl --user enable --now sccache.service reify-jobserver.service reify-jobserver-canary.timer
+    systemctl --user enable --now reify-jobserver.service reify-jobserver-canary.timer
 }
 
 if systemctl --user show-environment &>/dev/null; then
-    info "Installing build-accelerator services (sccache ${REIFY_SCCACHE_SIZE:-500G} + cargo jobserver + leak canary)..."
+    info "Installing build-accelerator services (cargo jobserver + leak canary)..."
     if install_build_services; then
         ok "build-accelerator services installed, enabled & started"
     else

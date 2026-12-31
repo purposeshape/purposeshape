@@ -6,7 +6,7 @@ verify_env ambient, not just in a clean default shell.
 
 Root cause this guards against: the verify_env block exports
 REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 and REIFY_GATE_EXCLUDE_HEAVY=1 (plus
-sccache/incremental/semaphore/PSI knobs) into the whole verify.sh process tree
+incremental/semaphore/PSI knobs) into the whole verify.sh process tree
 by design. Deploy 65b8412206 flipped both knobs to "1" and broke two infra
 self-suites in one night — each caught only at L2 after a multi-hour debugger
 loop, because both suites were GREEN standalone (a bare invocation never sets

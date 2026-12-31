@@ -3,11 +3,11 @@
 test_verify_ledger_e2e.py — the verify instrumentation ledger, end to end.
 
 EXECUTES the real scripts/verify.sh `typecheck` (DF_VERIFY_ROLE=task) to
-completion with stub `cargo` and `sccache` first on PATH, and reads the record
-it appends to a private ledger. `typecheck` is the vehicle because its plan is
-a few cheap repo checks plus one cargo leaf and it holds no test-run semaphore
-slot, so it cannot deadlock against an outer verify that holds one. A
---print-plan oracle cannot observe an EXIT-trap write, hence the real run.
+completion with a stub `cargo` first on PATH, and reads the record it appends
+to a private ledger. `typecheck` is the vehicle because its plan is a few cheap
+repo checks plus one cargo leaf and it holds no test-run semaphore slot, so it
+cannot deadlock against an outer verify that holds one. A --print-plan oracle
+cannot observe an EXIT-trap write, hence the real run.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its thin
 wrapper tests/infra/test_verify_ledger_e2e.sh. Schema and activation rules:
@@ -47,11 +47,6 @@ esac
 exit 0
 """
 
-STUB_SCCACHE = """#!/usr/bin/env bash
-n=$(( $(cat "$STUB_STATE/sccache_calls" 2>/dev/null || echo 0) + 1 ))
-echo "$n" > "$STUB_STATE/sccache_calls"
-printf '{"stats":{"requests_not_cacheable":%d,"cache_hits":{"counts":{"Rust":%d},"adv_counts":{}},"cache_misses":{"counts":{"Rust":%d},"adv_counts":{}}},"version":"stub"}\\n' "$n" "$((100 + n))" "$((50 + n))"
-"""
 
 def write_executable(path, text):
     path.write_text(text)
@@ -69,7 +64,6 @@ class StubbedVerify:
         for d in (self.bin, self.state, self.lane):
             d.mkdir()
         write_executable(self.bin / "cargo", STUB_CARGO)
-        write_executable(self.bin / "sccache", STUB_SCCACHE)
 
     def cleanup(self):
         shutil.rmtree(self.work, ignore_errors=True)
@@ -83,6 +77,7 @@ class StubbedVerify:
             REIFY_COMPILE_GATE_DISABLE="1",
             REIFY_TS_FRESHNESS_TARGET_DIR=str(self.work / "ts-freshness-target"),
             REIFY_VERIFY_LEDGER_LANE_DIR=str(self.lane),
+            RUSTC_WRAPPER="sccache",
             STUB_STATE=str(self.state),
             STUB_EVENT_LIB=str(REPO_ROOT / "scripts" / "lib_event_log.sh"),
         )
@@ -176,13 +171,10 @@ class VerifyLedgerE2ETests(unittest.TestCase):
 
     def test_a_cargo_step_carries_snapshots_and_run_all(self):
         (cargo_step,) = [s for s in self.pass_record()["steps"] if s["phase"] == "cargo_check"]
-        before, after = cargo_step["sccache"]["before"], cargo_step["sccache"]["after"]
-        self.assertEqual(before["version"], "stub")
-        self.assertEqual(after["version"], "stub")
-        self.assertLess(
-            before["stats"]["requests_not_cacheable"], after["stats"]["requests_not_cacheable"]
-        )
         for edge in ("before", "after"):
+            self.assertEqual(
+                cargo_step["sccache"][edge], {"available": False, "reason": "rustc-wrapper-not-sccache"}
+            )
             self.assertIn("other_verify_runs", cargo_step["concurrency"][edge])
         self.assertEqual(
             cargo_step["run_all"],

@@ -323,7 +323,7 @@ verify_admission_order: arrival
 # which verify.sh, its exec shim, runs: a single
 # `cargo nextest run --workspace` pass (OCCT crates folded into the pool via
 # the nextest occt test-group max-threads=4; task 4451), the release-sensitive
-# crate nextest pass, the sccache/jobserver/OCCT LD_LIBRARY_PATH env, the
+# crate nextest pass, the jobserver/OCCT LD_LIBRARY_PATH env, the
 # per-invocation timeout budgets, the tree-sitter generate prereq, and the
 # npm/infra steps. `verify.sh --print-plan` emits the exact ordered command
 # list it will run; the infra drift tests assert against that oracle.
@@ -411,8 +411,10 @@ concurrent_verify: false
 sequential_lint_first: true
 
 # Env injected into verify subprocesses (merged on top of os.environ).
-# sccache caches rustc output across worktrees; CARGO_INCREMENTAL=0 is required
-# because incremental and sccache are mutually exclusive.
+# CARGO_INCREMENTAL governs real-path builds only: scripts/canon_run.py sets a CANON
+# build's compiler cache and incremental setting from the host policy. No RUSTC_WRAPPER
+# here: verify removes one, so a real-path build uses no sccache
+# (docs/notes/host-sccache-retirement.md).
 verify_env:
   REIFY_RUN_ALL_EXCLUDE_HOST_INFRA: "1"
   # Setting this decides nothing by itself: verify role-scopes its EFFECT through each role's
@@ -458,7 +460,6 @@ verify_env:
   # main-tip sweep as the backstop. Leo ruled that sweep off on 2026-11-29 (esc-10458-1
   # ruling 4), and dark-factory 12492 removed it on 2026-12-26.
   REIFY_RELEASE_DELTA_SKIP: "1"
-  RUSTC_WRAPPER: sccache
   CARGO_INCREMENTAL: "0"
   # Toolchain-cache UNIFICATION with the sandboxed agents (task 5836). MUST stay
   # byte-identical to the role_env_overrides `&sandbox_cache_env` CARGO_HOME below
@@ -1125,8 +1126,8 @@ verify_cache:
 # RELOADABLE_FIELDS -- takes effect at the next orchestrator restart.
 max_pre_merge_retries: 1
 #
-# No `sccache:` shared-backend block: each verify host's own sccache.service serves a
-# local-disk cache, reached through verify_env's RUSTC_WRAPPER. The shared Redis
+# No `sccache:` shared-backend block: a CANON build reaches its store through
+# scripts/canon_cache.py, and a real-path build uses no sccache. The shared Redis
 # backend was retired (dark_factory verify-speed ruling R2, 2026-09-11); its container
 # was removed 2026-11-01 after sitting empty, since the running servers never used it.
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1375,9 +1376,7 @@ sandbox:
 #   in compute_write_set(), so a sandboxed role cannot write it today
 #   regardless — pinning it back at ~/.cache/sccache would name an
 #   UNGRANTED path and be strictly worse than letting it follow the
-#   redirect. (sccache is a client/server daemon; storage lives with the
-#   already-running server, which this yaml points at a redis backend via
-#   sccache.backend_env.)
+#   redirect.
 #   PER-ROLE EFFECT OF THIS PAIR (task 5909, count updated by 6275; the
 #   anchor now feeds SEVEN roles, not the three it fed when these two keys
 #   were written): both keys ride the shared `&sandbox_cache_env` anchor, so

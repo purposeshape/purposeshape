@@ -16,7 +16,7 @@ The check is not a model and not a proof. It is a set of rules about which bodie
 ## Run it
 
 ```
-export CARGO_HOME=/tmp/reify-agent-cargo-home RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0
+export CARGO_HOME=/tmp/reify-agent-cargo-home CARGO_INCREMENTAL=0
 cargo test -p reify-eval-core --test eval_core snapshot_function -- --nocapture
 ```
 

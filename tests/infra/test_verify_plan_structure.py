@@ -78,8 +78,15 @@ AMBIENT_LOADER_PATH = "/nonexistent/verify-plan-structure/ambient-loader-path"
 ORPHAN_AUDIT_VAR = "REIFY_REQUIRE_ORPHAN_AUDIT"
 # {name: (the hostile ambient value, the value verify exports over it for every role)}
 FORCED_EXPORTS = {"CARGO_INCREMENTAL": ("1", "0"), ORPHAN_AUDIT_VAR: ("0", "1")}
-HOSTILE_AMBIENT = {name: hostile for name, (hostile, _) in FORCED_EXPORTS.items()}
-STUB_ENV_NAMES = ("LD_LIBRARY_PATH", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS", *FORCED_EXPORTS)
+# Ambient names verify removes for every role, so no step's build goes through a compiler wrapper.
+DROPPED_WRAPPERS = ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
+HOSTILE_AMBIENT = {
+    **{name: hostile for name, (hostile, _) in FORCED_EXPORTS.items()},
+    **dict.fromkeys(DROPPED_WRAPPERS, "/nonexistent/verify-plan-structure/rustc-wrapper"),
+}
+STUB_ENV_NAMES = (
+    "LD_LIBRARY_PATH", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS", *FORCED_EXPORTS, *DROPPED_WRAPPERS,
+)
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
 JOBSERVER_VAR = "CARGO_MAKEFLAGS"
@@ -903,6 +910,14 @@ class TestStepEnvironment(unittest.TestCase):
 
     def test_cargo_steps_run_with_the_orphan_audit_required(self):
         self.assert_cargo_steps_see_the_forced_export(ORPHAN_AUDIT_VAR)
+
+    def test_cargo_steps_run_without_a_compiler_wrapper(self):
+        for side, run in self.runs.items():
+            for name in DROPPED_WRAPPERS:
+                with self.subTest(side=side, name=name):
+                    seen = stub_values(run, name, {"cargo"})
+                    self.assertTrue(seen, "non-vacuity: a cargo step ran")
+                    self.assertEqual(set(seen), {None}, f"the ambient {name} does not reach a cargo step")
 
     def test_the_test_region_holds_its_slot_through_the_semaphore_lib(self):
         for side, run in self.runs.items():

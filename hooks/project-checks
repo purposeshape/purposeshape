@@ -13,7 +13,7 @@
 # per-task verify (dark-factory-orchestrator.yaml) and this per-commit gate both stay
 # debug-only so the common, high-frequency path gives fast feedback.
 # The gate behind the verify.sh shim (the scripts/reify_verify package) builds the
-# cargo env, sccache/jobserver, and OCCT LD_LIBRARY_PATH itself, so the hook does
+# cargo env, jobserver, and OCCT LD_LIBRARY_PATH itself, so the hook does
 # not depend on the caller's ambient environment.
 # verify.sh runs through the tree's canonical-build-path primitive, which execs it
 # untouched in a real-path build directory.

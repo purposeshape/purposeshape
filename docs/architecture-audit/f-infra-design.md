@@ -680,19 +680,12 @@ the installer inert. Operators opt out through the usual switch resolver
   detector only, not the baseline generators). The build goes through the
   tree's own `scripts/canon_run.py`, as the canon trampoline does, under
   `nice -n 10` and `ionice -c 2 -n 7`.
-- It uses sccache only through a server that already answers at the sccache
-  client's address (`SCCACHE_SERVER_UDS`, else
-  `127.0.0.1:${SCCACHE_SERVER_PORT:-4226}`, which `sccache.service` holds),
-  probed by a bare connect; with none answering the build runs uncached. It
-  never starts a server: one started inside the transient unit would be
-  killed with the unit's cgroup when the run ends (the default
-  `KillMode=control-group`), under every lane build connected to it
-  meanwhile, and would run at sccache's default cache cap instead of the
-  unit's (the 2026-06-08 regression recorded in the `sccache.service` unit
-  that `scripts/setup-dev.sh` writes). An
-  inherited `RUSTC_WRAPPER` is dropped for the same reason. On a host whose
-  CANON policy runs a private server, `canon_run.py` composes the wrapper
-  itself.
+- An inherited `RUSTC_WRAPPER` is dropped, so a real-path build runs uncached.
+  It neither starts nor uses an sccache server on the default port: such a
+  server belongs to whichever session started it, writes build outputs under
+  that session's sandbox and dies with its cgroup
+  (`docs/notes/host-sccache-retirement.md`). On a host whose CANON policy runs
+  a private server, `canon_run.py` composes the wrapper itself.
 - It installs atomically (temp file and `mv`), writes the build record only
   after the install succeeds, and prunes the crate's other bins that an
   earlier `cargo install` left in `~/.cargo/bin`.

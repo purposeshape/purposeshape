@@ -6,9 +6,7 @@ home of the sccache and tree-sitter-cli versions scripts/setup-dev.sh installs
 on every build host (setup-dev.sh calls it):
   - PINNED_SCCACHE_VERSION and PINNED_TREE_SITTER_CLI_VERSION;
   - ensure_pinned_cargo_tool <crate> <binary> <version>, the shared primitive;
-  - ensure_pinned_sccache, which also restarts an active sccache.service when
-    it changed the installed version or when the running server does not
-    report the pin;
+  - ensure_pinned_sccache, which installs the pin and touches no systemd unit;
   - ensure_pinned_tree_sitter_cli, which points bindgen at gcc's stdbool.h.
 
 The pins are READ from the lib, never written here, so a pin bump is a
@@ -17,10 +15,8 @@ one-line edit in the lib.
 Hermetic by construction: every run gets a scratch HOME and cwd, a minimal
 environment, and PATH="<stubs>:/usr/bin:/bin" where <stubs> holds a recording
 `cargo` (its `install` writes a fake tool binary into <stubs>, keeping an
-install record the way cargo's tracker does) and a recording `systemctl`
-answered from a scratch dir. A fake sccache hands `--show-stats` to a stub
-server answered from the same dir. Nothing reaches ~/.cargo, crates.io, the
-user manager or a real sccache server.
+install record the way cargo's tracker does) and a recording `systemctl`.
+Nothing reaches ~/.cargo, crates.io, the user manager or a real sccache server.
 
 stdlib unittest only (tests/infra policy); run through the thin
 test_pinned_build_tools.sh wrapper.
@@ -38,24 +34,19 @@ LIB = REPO_ROOT / "scripts" / "lib_pinned_build_tools.sh"
 BASH = shutil.which("bash", path="/usr/bin:/bin") or "/bin/bash"
 FUNCTIONS = ("ensure_pinned_cargo_tool", "ensure_pinned_sccache", "ensure_pinned_tree_sitter_cli")
 SEMVER = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-RESTART = "systemctl --user restart sccache.service"
-SERVER_QUERY = "sccache --show-stats --stats-format json"
 # A hang guard for each child process, not a timing assertion. Same value as the
 # sibling test_redeploy_jobserver_unit.py, so the two suites share one convention.
 HANG_GUARD_S = 120
 # The crate that installs each binary, where the two names differ.
 CRATE_OF = {"tree-sitter": "tree-sitter-cli"}
 
-# Every stub logs each call as `<program> <args>` to one shared log, so the
-# relative order of cargo, sccache-server and systemctl calls is observable.
-# Stubs are written with `#!@BASH@` filled in (no `env` hop) and use bash
+# The cargo and systemctl stubs log each call as `<program> <args>` to one shared
+# log. Stubs are written with `#!@BASH@` filled in (no `env` hop) and use bash
 # builtins where they can: each process spawn costs real time on a loaded host.
 #
-# A tool binary: `--version` prints `@BIN@ @VERSION@` and exits @STATUS@; any
-# `--show-stats` call is handed to the sccache-server stub. Fixture.preinstall
-# and the cargo stub both fill in this one template.
+# A tool binary: `--version` prints `@BIN@ @VERSION@` and exits @STATUS@.
+# Fixture.preinstall and the cargo stub both fill in this one template.
 TOOL_TEMPLATE = r"""#!@BASH@
-if [ "${1:-}" = --show-stats ]; then exec "@SERVER@" "$@"; fi
 echo "@BIN@ @VERSION@"
 exit @STATUS@
 """
@@ -100,30 +91,8 @@ fi
 exit 0
 """
 
-# sccache-server: answers `sccache --show-stats --stats-format json` the way
-# sccache.service's running server would, by printing $STUB_ANSWERS/server-json.
-# With no such answer it fails, as a server whose reply the client cannot read
-# (another sccache's wire format, say) does.
-SERVER_STUB = r"""#!@BASH@
-printf '%s\n' "sccache $*" >> "$STUB_LOG"
-[ "$*" = "--show-stats --stats-format json" ] || exit 2
-[ -f "$STUB_ANSWERS/server-json" ] || { echo "error: failed to get stats from server" >&2; exit 2; }
-IFS= read -r -d '' answer < "$STUB_ANSWERS/server-json" || true
-printf '%s' "$answer"
-"""
-
-# systemctl: sccache.service is active only while $STUB_ANSWERS/active exists;
-# a restart fails while $STUB_ANSWERS/restart-fails exists.
 SYSTEMCTL_STUB = r"""#!@BASH@
 printf '%s\n' "systemctl $*" >> "$STUB_LOG"
-case "$*" in
-    "--user is-active --quiet sccache.service")
-        [ -f "$STUB_ANSWERS/active" ] && exit 0
-        exit 3 ;;
-    "--user restart sccache.service")
-        [ -f "$STUB_ANSWERS/restart-fails" ] && exit 1
-        exit 0 ;;
-esac
 exit 0
 """
 
@@ -150,7 +119,7 @@ def bump_patch(version: str) -> str:
 
 
 class Fixture:
-    """A scratch HOME/cwd, a stub dir first on PATH, an answers dir and one call log."""
+    """A scratch HOME/cwd, a stub dir first on PATH and one call log."""
 
     def __init__(self, cleanup):
         scratch = tempfile.TemporaryDirectory(prefix="test-pinned-build-tools-")
@@ -158,20 +127,17 @@ class Fixture:
         self.root = Path(scratch.name)
         self.home = self.root / "home"
         self.stubs = self.root / "stubs"
-        self.answers = self.root / "answers"
         self.log = self.root / "calls.log"
         self.cargo_env_log = self.root / "cargo-env.log"
         self.records = self.root / "cargo-records"
         self.tool_template = self.root / "tool-template"
-        self.server = self.root / "sccache-server"
-        for directory in (self.home, self.stubs, self.answers):
+        for directory in (self.home, self.stubs):
             directory.mkdir()
         for path in (self.log, self.cargo_env_log, self.records):
             path.touch()
         self._executable(self.stubs / "cargo", CARGO_STUB)
         self._executable(self.stubs / "systemctl", SYSTEMCTL_STUB)
-        self._executable(self.server, SERVER_STUB)
-        self.tool_template.write_text(TOOL_TEMPLATE.replace("@BASH@", BASH).replace("@SERVER@", str(self.server)))
+        self.tool_template.write_text(TOOL_TEMPLATE.replace("@BASH@", BASH))
 
     @staticmethod
     def _executable(path: Path, text: str) -> None:
@@ -188,19 +154,6 @@ class Fixture:
         with self.records.open("a") as records:
             records.write(f"{CRATE_OF.get(binary, binary)} {recorded or version}\n")
 
-    def answer(self, name: str) -> None:
-        (self.answers / name).touch()
-
-    def serve(self, version: str) -> None:
-        """sccache.service's server answers the stats query reporting `version`."""
-        self.serve_json(
-            '{"stats":{"cache_hits":{"counts":{}},"cache_misses":{"counts":{}}},'
-            f'"cache_location":"Local disk","version":"{version}","basedirs":[]}}'
-        )
-
-    def serve_json(self, text: str) -> None:
-        (self.answers / "server-json").write_text(text + "\n")
-
     def env(self, **extra: str) -> dict[str, str]:
         env = {
             "PATH": f"{self.stubs}:/usr/bin:/bin",
@@ -208,7 +161,6 @@ class Fixture:
             "LANG": "C.UTF-8",
             "STUB_LOG": str(self.log),
             "STUB_DIR": str(self.stubs),
-            "STUB_ANSWERS": str(self.answers),
             "STUB_CARGO_ENV_LOG": str(self.cargo_env_log),
             "STUB_RECORDS": str(self.records),
             "STUB_TOOL_TEMPLATE": str(self.tool_template),
@@ -366,6 +318,21 @@ class TestEnsurePinnedTool(unittest.TestCase):
                 self.assertNotEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
                 self.assertEqual(fixture.cargo_calls(), [install_call(tool.crate, pin)])
 
+    def test_pinning_a_tool_touches_no_systemd_unit(self):
+        for tool in TOOLS:
+            pin = self.pins[tool.pin_variable]
+            for case, installed, installs in (
+                ("off the pin", bump_patch(pin), [install_call(tool.crate, pin)]),
+                ("on the pin", pin, []),
+            ):
+                with self.subTest(tool=tool, case=case):
+                    fixture = Fixture(self.addCleanup)
+                    fixture.preinstall(tool.binary, installed)
+                    outcome = fixture.bash(tool.entry)
+                    self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                    self.assertEqual(fixture.cargo_calls(), installs)
+                    self.assertEqual(fixture.systemctl_calls(), [])
+
 
 class TestEnsurePinnedCargoTool(unittest.TestCase):
     def test_the_primitive_installs_exactly_the_version_it_is_given(self):
@@ -375,108 +342,6 @@ class TestEnsurePinnedCargoTool(unittest.TestCase):
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
         self.assertEqual(fixture.cargo_calls(), [install_call("demo-tool", "4.5.6")])
         self.assertEqual(fixture.reported_version("demo-tool"), "4.5.6")
-
-
-class TestSccacheServerRestart(unittest.TestCase):
-    def setUp(self):
-        self.pin = pins(self)[SCCACHE.pin_variable]
-
-    def test_an_off_pin_reinstall_restarts_an_active_service_after_installing(self):
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("sccache", bump_patch(self.pin))
-        fixture.answer("active")
-        # Even a server answer on the pin (sccache's own answer when no server is
-        # reachable) does not stop the restart a reinstall calls for.
-        fixture.serve(self.pin)
-        outcome = fixture.bash(SCCACHE.entry)
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        calls = fixture.calls()
-        self.assertIn(RESTART, calls)
-        self.assertLess(calls.index(install_call("sccache", self.pin)), calls.index(RESTART))
-
-    def test_an_on_pin_sccache_whose_server_reports_the_pin_does_not_restart_it(self):
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("sccache", self.pin)
-        fixture.answer("active")
-        fixture.serve(self.pin)
-        outcome = fixture.bash(SCCACHE.entry)
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertIn(SERVER_QUERY, fixture.calls())
-        self.assertNotIn(RESTART, fixture.calls())
-
-    def test_an_on_pin_client_restarts_a_server_that_is_not_on_the_pin(self):
-        # The client is already on the pin (an earlier run whose restart failed, or a
-        # hand-run `cargo install`), but the running server is another version, or
-        # its version cannot be read: the server is restarted.
-        cases = {
-            "server reports another version": lambda fixture: fixture.serve(bump_patch(self.pin)),
-            "server query fails": lambda fixture: None,
-            "server answer is not JSON": lambda fixture: fixture.serve_json("not json"),
-            "server answer has no version": lambda fixture: fixture.serve_json('{"stats":{}}'),
-        }
-        for case, arrange in cases.items():
-            with self.subTest(case=case):
-                fixture = Fixture(self.addCleanup)
-                fixture.preinstall("sccache", self.pin)
-                fixture.answer("active")
-                arrange(fixture)
-                outcome = fixture.bash(SCCACHE.entry)
-                self.assertEqual(outcome.returncode, 0, outcome.stderr)
-                self.assertEqual(fixture.cargo_calls(), [])
-                calls = fixture.calls()
-                self.assertIn(RESTART, calls)
-                self.assertLess(calls.index(SERVER_QUERY), calls.index(RESTART))
-
-    def test_a_rerun_after_a_failed_restart_restarts_the_old_server(self):
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("sccache", bump_patch(self.pin))
-        fixture.answer("active")
-        fixture.answer("restart-fails")
-        # The old server keeps running and keeps answering with its own version.
-        fixture.serve(bump_patch(self.pin))
-        first = fixture.bash(SCCACHE.entry)
-        self.assertEqual(first.returncode, 0, first.stderr)
-        (fixture.answers / "restart-fails").unlink()
-        restarts_before_rerun = fixture.calls().count(RESTART)
-        second = fixture.bash(SCCACHE.entry)
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(fixture.calls().count(RESTART), restarts_before_rerun + 1)
-
-    def test_an_off_pin_reinstall_does_not_restart_an_inactive_service(self):
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("sccache", bump_patch(self.pin))
-        outcome = fixture.bash(SCCACHE.entry)
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertIn(install_call("sccache", self.pin), fixture.calls())
-        self.assertNotIn(RESTART, fixture.calls())
-
-    def test_a_failed_restart_warns_and_does_not_fail(self):
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("sccache", bump_patch(self.pin))
-        fixture.answer("active")
-        fixture.answer("restart-fails")
-        outcome = fixture.bash(SCCACHE.entry)
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertIn(RESTART, fixture.calls())
-        self.assertIn("not restarted", outcome.stdout + outcome.stderr)
-
-    def test_an_inactive_service_is_not_queried(self):
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("sccache", self.pin)
-        fixture.serve(bump_patch(self.pin))
-        outcome = fixture.bash(SCCACHE.entry)
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertNotIn(SERVER_QUERY, fixture.calls())
-        self.assertNotIn(RESTART, fixture.calls())
-
-    def test_the_tree_sitter_entry_point_never_calls_systemctl(self):
-        tree_sitter_pin = pins(self)[TREE_SITTER.pin_variable]
-        fixture = Fixture(self.addCleanup)
-        fixture.preinstall("tree-sitter", bump_patch(tree_sitter_pin))
-        fixture.answer("active")
-        outcome = fixture.bash(TREE_SITTER.entry)
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertEqual(fixture.systemctl_calls(), [])
 
 
 def host_stdbool_dir() -> str:
