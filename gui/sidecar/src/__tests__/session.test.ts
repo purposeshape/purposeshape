@@ -2779,13 +2779,6 @@ describe('SidecarSession sandbox wrap (task 3210)', () => {
 });
 
 describe('session.test.ts /tmp leak guard (task 3283)', () => {
-  // Match exactly the prefix session.ts:309 uses (`mkdtempSync(..., 'reify-mcp-')`).
-  // Narrower than /^reify-/ on purpose: parallel tests in this repo create sibling
-  // prefixes (`reify-tools-` from discover-mcp-tools.test.ts, `reify-commit-`,
-  // `reify-import-test`, `reify-jobserver`, …) whose appearance between snapshots
-  // would otherwise trigger a spurious false-positive leak report.
-  const REIFY_MCP_TMP_PREFIX = /^reify-mcp-/;
-
   // The real filesystem, past the vi.mock('node:fs') above: the guard observes actual disk state.
   let realFs: typeof import('node:fs');
   beforeAll(async () => {
@@ -2796,13 +2789,21 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
     return realFs.mkdtempSync(path.join(tempRoot, 'reify-mcp-'));
   }
 
-  /** The names of the reify-mcp-* directories that appear on the real disk while `run` runs. */
-  async function mcpTempDirsLeftBy(run: () => Promise<void>): Promise<string[]> {
-    const tmpdir = os.tmpdir();
-    const mcpTempDirs = () => realFs.readdirSync(tmpdir).filter((name) => REIFY_MCP_TMP_PREFIX.test(name));
-    const before = new Set(mcpTempDirs());
-    await run();
-    return mcpTempDirs().filter((name) => !before.has(name));
+  /**
+   * The names of the entries `run` leaves in the real temp directory. `run` gets a private one,
+   * so other processes that share the host's (sibling test workers, a live reify-gui) cannot
+   * add to it, and every entry left there is a leak.
+   */
+  async function tempEntriesLeftBy(run: () => Promise<void>): Promise<string[]> {
+    const privateTempDir = realFs.mkdtempSync(path.join(os.tmpdir(), 'reify-sidecar-leak-guard-'));
+    vi.stubEnv('TMPDIR', privateTempDir);
+    try {
+      await run();
+      return realFs.readdirSync(privateTempDir);
+    } finally {
+      vi.unstubAllEnvs();
+      realFs.rmSync(privateTempDir, { recursive: true, force: true });
+    }
   }
 
   it('does not create real /tmp/reify-mcp-* directories during session.handleMessage', async () => {
@@ -2820,7 +2821,7 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
 
     try {
       // If node:fs is NOT mocked, session.ts calls real mkdtempSync and this fails.
-      const leaked = await mcpTempDirsLeftBy(() =>
+      const leaked = await tempEntriesLeftBy(() =>
         session.handleMessage({ type: 'send_message', id: 'msg-leak', text: 'Hello' }),
       );
       expect(leaked).toEqual([]);
@@ -2835,7 +2836,7 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
     const sharedTempDir = os.tmpdir();
     let foreignDir: string | undefined;
     try {
-      const leaked = await mcpTempDirsLeftBy(async () => {
+      const leaked = await tempEntriesLeftBy(async () => {
         foreignDir = makeRealMcpTempDir(sharedTempDir);
       });
       expect(leaked).toEqual([]);
@@ -2846,27 +2847,10 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
 
   it('reports a reify-mcp-* directory the run itself leaves behind', async () => {
     let leakedDir = '';
-    try {
-      const leaked = await mcpTempDirsLeftBy(async () => {
-        leakedDir = makeRealMcpTempDir(os.tmpdir());
-      });
-      expect(leaked).toEqual([path.basename(leakedDir)]);
-    } finally {
-      if (leakedDir) realFs.rmSync(leakedDir, { recursive: true, force: true });
-    }
-  });
-
-  it('REIFY_MCP_TMP_PREFIX does not match sibling reify-* prefixes from concurrent tests', () => {
-    // Pure regex assertion — no real FS I/O. Guards against future regex widening
-    // (e.g. someone changing /^reify-mcp-/ back to /^reify-/) without going through a
-    // disk-side-effect round-trip. The comment on REIFY_MCP_TMP_PREFIX explains why the
-    // prefixes below (`reify-tools-`, `reify-commit-`, etc.) must not match.
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-tools-abc')).toBe(false);
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-commit-xyz')).toBe(false);
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-import-test')).toBe(false);
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-jobserver')).toBe(false);
-    // And that it still matches what session.ts:309 actually creates:
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-mcp-ab12CD')).toBe(true);
+    const leaked = await tempEntriesLeftBy(async () => {
+      leakedDir = makeRealMcpTempDir(os.tmpdir());
+    });
+    expect(leaked).toEqual([path.basename(leakedDir)]);
   });
 });
 

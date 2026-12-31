@@ -151,8 +151,8 @@ function launchSidecar(installDir: string, pathDirs: string[] = [], extraEnv: No
     PATH: [...pathDirs, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
     HOME: os.homedir(),
     REIFY_WORKSPACE: installDir,
-    // session.ts makes reify-mcp-* dirs under TMPDIR. A private one keeps them out of the shared /tmp
-    // that session.test.ts's leak guard watches, and removes them even when the child is SIGKILLed.
+    // session.ts makes reify-mcp-* dirs under TMPDIR. A private one lets afterAll remove them even
+    // when the child is SIGKILLed.
     TMPDIR: makeScratchDir('reify-sidecar-tmp-'),
     ...extraEnv,
   });
