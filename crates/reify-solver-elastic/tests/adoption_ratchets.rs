@@ -88,15 +88,12 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "assembly-element-literals",
         home: "AssemblyElement::new (solver-crates-layering D7, leaf δ)",
-        baseline: 35,
-        measure: Measure::Occurrences(Pattern {
-            exclude: &["src/assembly/global.rs"],
-            ..Pattern::whole_file(
-                "AssemblyElement {",
-                SRC_AND_TESTS,
-                "let el = AssemblyElement { id: 0, connectivity: &c, k_e: &k };",
-            )
-        }),
+        baseline: 0,
+        measure: Measure::Occurrences(Pattern::whole_file(
+            "AssemblyElement {",
+            SRC_AND_TESTS,
+            "let el = AssemblyElement { id: 0, connectivity: &c, k_e: &k };",
+        )),
     },
     Ratchet {
         name: "element-stiffness-data-indexing",
