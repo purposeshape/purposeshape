@@ -217,7 +217,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "duplicated-test-helpers",
         home: "tests/common/fea_harness.rs (solver-crates-layering D11, leaf ι)",
-        baseline: 40,
+        baseline: 30,
         measure: Measure::DuplicateTopLevelFns {
             root: "tests/",
             shared_dir: "tests/common/",
