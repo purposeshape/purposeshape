@@ -45,6 +45,7 @@ use crate::loop_closure_value::JointValue;
 use crate::mechanism::is_world;
 use reify_core::diagnostics::{Diagnostic, DiagnosticCode};
 use reify_core::dimension::DimensionVector;
+use reify_core::vecmath::quat_normalize;
 use reify_ir::Value;
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::arg_acceptance::{
@@ -475,10 +476,12 @@ fn eval_point_mass(args: &[Value]) -> Value {
 }
 
 /// Convert a `Value::Transform { rotation: Orientation, translation: Vector }`
-/// into a [`Frame3`]: the `(w, x, y, z)` quaternion verbatim and the translation
-/// in SI metres (Length dimension stripped). Returns `None` for a non-Transform,
-/// a non-Orientation rotation, or a translation that is not a 3-component
-/// numeric vector.
+/// into a [`Frame3`]: the `(w, x, y, z)` quaternion at unit length and the
+/// translation in SI metres (Length dimension stripped). The quaternion goes
+/// through [`quat_normalize`], as it does in `compose_transforms`, so FK and
+/// dynamics read the same rotation from a pose. Returns `None` for a
+/// non-Transform, a rotation that is not an Orientation or cannot be normalized,
+/// or a translation that is not a 3-component numeric vector.
 fn frame3_from_transform_value(v: &Value) -> Option<Frame3> {
     let (rotation, translation) = match v {
         Value::Transform {
@@ -488,7 +491,7 @@ fn frame3_from_transform_value(v: &Value) -> Option<Frame3> {
         _ => return None,
     };
     let quat = match rotation {
-        Value::Orientation { w, x, y, z } => [*w, *x, *y, *z],
+        Value::Orientation { w, x, y, z } => quat_normalize([*w, *x, *y, *z])?,
         _ => return None,
     };
     let trans = vec3_from_value(translation)?;
@@ -505,8 +508,10 @@ fn coordinate_transform(pose: &Value) -> Option<SpatialTransform6> {
 /// The coordinate transforms that end in one body's own frame.
 struct BodyFrames {
     from_world: SpatialTransform6,
-    /// From the moving frame of the body's `at` joint, which is what the `pose`
-    /// given to `body()` is measured in.
+    /// From the joint frame that the `pose` given to `body()` is measured in: the
+    /// moving frame of the body's `at` joint. A parent-conflict closing body is the
+    /// exception, because `snapshot::walk_fk` places it on the moving frame of its
+    /// PARENT joint, so its entry says nothing about `at`.
     from_joint: SpatialTransform6,
 }
 
@@ -520,7 +525,9 @@ impl BodyFrames {
         }
     }
 
-    /// The coordinate transform from the world to the body's joint frame.
+    /// The coordinate transform from the world to the joint frame that
+    /// `from_joint` starts from. That is the body's own joint for every
+    /// spanning-tree body.
     fn world_to_joint(&self) -> SpatialTransform6 {
         self.from_joint.inverse().compose(&self.from_world)
     }
@@ -569,7 +576,8 @@ struct LinkMotion {
 }
 
 /// The [`LinkMotion`] of `body`, which hangs on `joint` and moves at `q_dot`;
-/// `parent` is the body of the parent link, `None` for a link on the world.
+/// `parent` is the body of the parent link, `None` for a link on the world. Both
+/// must be spanning-tree bodies (see [`BodyFrames::from_joint`]).
 /// Returns `None` when a body has no `frames`, or for a coupling, which has no
 /// motion subspace.
 fn link_motion(

@@ -4,11 +4,12 @@
 //! Newton-Euler recursion. A planar joint is also checked against the same
 //! motion built from simpler joints.
 //!
-//! All motion is in the xz plane, gravity is -z, and a link's mass hangs along
-//! its own -z axis unless its `com` says otherwise. A positive angle about +y
-//! swings that axis towards -x, so holding a link still at angle q takes
-//! dV/dq = m*g*L*sin q: the torque has the sign of the angle.
+//! Gravity is -z, motion is in the xz plane where a closed form is the reference,
+//! and a link's mass hangs along its own -z axis unless its `com` says otherwise.
+//! A positive angle about +y swings that axis towards -x, so holding a link still
+//! at angle q takes dV/dq = m*g*L*sin q: the torque has the sign of the angle.
 
+use reify_core::vecmath::{quat_conj, quat_rotate, sub3};
 use reify_ir::{StructureInstanceData, Value};
 use reify_stdlib::dynamics::mass_props::MassProperties;
 use reify_stdlib::{eval_builtin, set_mount_origin};
@@ -50,35 +51,46 @@ impl Link {
     }
 }
 
-/// A body frame in the moving frame of the body's joint: turned about +y by
-/// `turn` (rad), with its origin at `shift` (m).
-#[derive(Clone, Copy, Debug, Default)]
+/// A body frame in the moving frame of the body's joint: turned by the quaternion
+/// `rotation` (w, x, y, z), with its origin at `shift` (m).
+#[derive(Clone, Copy, Debug)]
 struct Pose {
-    turn: f64,
+    rotation: [f64; 4],
     shift: [f64; 3],
 }
 
 impl Pose {
+    /// No turn, with the origin at `shift`.
+    fn shifted(shift: [f64; 3]) -> Pose {
+        Pose::about_y(0.0, shift)
+    }
+
+    fn about_x(angle: f64, shift: [f64; 3]) -> Pose {
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        let rotation = [cos, sin, 0.0, 0.0];
+        Pose { rotation, shift }
+    }
+
+    fn about_y(angle: f64, shift: [f64; 3]) -> Pose {
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        let rotation = [cos, 0.0, sin, 0.0];
+        Pose { rotation, shift }
+    }
+
     fn value(&self) -> Value {
-        let (sin, cos) = (self.turn / 2.0).sin_cos();
+        let [w, x, y, z] = self.rotation;
         Value::Transform {
-            rotation: Box::new(Value::Orientation {
-                w: cos,
-                x: 0.0,
-                y: sin,
-                z: 0.0,
-            }),
+            rotation: Box::new(Value::Orientation { w, x, y, z }),
             translation: Box::new(Value::Vector(
                 self.shift.iter().map(|&x| Value::length(x)).collect(),
             )),
         }
     }
 
-    /// The coordinates in this frame of a `point` given in the joint's frame.
+    /// The coordinates in this frame of a `point` given in the joint's frame, for
+    /// a unit `rotation`.
     fn coordinates_of(&self, point: [f64; 3]) -> [f64; 3] {
-        let (sin, cos) = self.turn.sin_cos();
-        let [x, y, z] = [0, 1, 2].map(|i| point[i] - self.shift[i]);
-        [cos * x - sin * z, y, sin * x + cos * z]
+        quat_rotate(quat_conj(self.rotation), sub3(point, self.shift))
     }
 }
 
@@ -98,7 +110,7 @@ fn body(link: Link, joint: &Value, parent: Option<usize>) -> Body {
         link,
         joint: joint.clone(),
         parent,
-        pose: Pose::default(),
+        pose: Pose::shifted([0.0; 3]),
     }
 }
 
@@ -358,12 +370,87 @@ fn a_pendulum_mass_can_hang_by_its_pose() {
         iyy: 0.0,
     };
     assert_pendulum_torques(Body {
-        pose: Pose {
-            turn: 0.0,
-            shift: [0.0, 0.0, -0.1],
-        },
+        pose: Pose::shifted([0.0, 0.0, -0.1]),
         ..body(point, &revolute_y([0.0; 3], 3.0), None)
     });
+}
+
+/// A pose out of the plane of motion tilts the joint's axes in the body frame. It
+/// is still the same body, so it owes the same forces.
+#[test]
+fn a_pose_that_tilts_the_joint_axes_leaves_the_forces_alone() {
+    let link = Link {
+        mass: 2.0,
+        com: [0.03, 0.02, -0.1],
+        iyy: 0.01,
+    };
+    let tilt = Pose::about_x(std::f64::consts::FRAC_PI_2, [0.05, -0.04, 0.02]);
+    let reach = symmetric_range(1.0, Value::length);
+    let turn = symmetric_range(3.0, Value::angle);
+    let cylindrical = eval_builtin("cylindrical", &[direction_val(0.0, 1.0, 0.0), reach, turn]);
+    let spherical = eval_builtin("spherical", &[symmetric_range(3.0, Value::angle)]);
+    let swung = Value::Orientation {
+        w: 0.5,
+        x: 0.5,
+        y: -0.1,
+        z: 0.7,
+    };
+
+    let cases: [(Value, Value, &[f64], &[f64]); 4] = [
+        (
+            revolute_y([0.0; 3], 3.0),
+            Value::angle(0.6),
+            &[2.0],
+            &[-3.0],
+        ),
+        (
+            cylindrical,
+            Value::List(vec![Value::length(0.2), Value::angle(0.6)]),
+            &[0.4, 2.0],
+            &[1.5, -3.0],
+        ),
+        (spherical, swung, &[1.0, 2.0, -1.5], &[-3.0, 0.5, 4.0]),
+        (
+            planar_xz(),
+            planar_position([0.2, -0.1, 0.6]),
+            &[0.3, -0.5, 2.0],
+            &[1.0, 2.0, -4.0],
+        ),
+    ];
+    for (joint, q, qd, qdd) in cases {
+        let state = State { q: &[q], qd, qdd };
+        let plain = body(link, &joint, None);
+        let expected = trajectory_forces(std::slice::from_ref(&plain), &state);
+        assert_open_chain_forces(&[plain.posed(tilt)], &state, &expected);
+    }
+}
+
+/// A quaternion's length carries no rotation, so a pose with a scaled one places
+/// the same body and owes the same torque.
+#[test]
+fn a_pose_quaternion_need_not_be_normalized() {
+    let link = Link {
+        mass: 1.0,
+        com: [0.0, 0.0, -0.1],
+        iyy: 0.01,
+    };
+    let unit = Pose::about_y(0.7, [0.05, 0.0, -0.02]);
+    let scaled = Pose {
+        rotation: unit.rotation.map(|c| 2.0 * c),
+        ..unit
+    };
+    let state = State {
+        q: &[Value::angle(0.6)],
+        qd: &[2.0],
+        qdd: &[-3.0],
+    };
+    let posed = body(link, &revolute_y([0.0; 3], 3.0), None).posed(unit);
+    let expected = trajectory_forces(std::slice::from_ref(&posed), &state);
+    let rescaled = Body {
+        pose: scaled,
+        ..posed
+    };
+    assert_open_chain_forces(&[rescaled], &state, &expected);
 }
 
 /// Two hanging links in series, against the Lagrangian of the double pendulum.
@@ -389,14 +476,8 @@ fn double_pendulum_torques_match_the_lagrangian() {
     let posed = {
         let [upper, lower] = plain.clone();
         [
-            upper.posed(Pose {
-                turn: 0.7,
-                shift: [0.05, 0.0, -0.02],
-            }),
-            lower.posed(Pose {
-                turn: -1.9,
-                shift: [-0.04, 0.0, 0.11],
-            }),
+            upper.posed(Pose::about_y(0.7, [0.05, 0.0, -0.02])),
+            lower.posed(Pose::about_y(-1.9, [-0.04, 0.0, 0.11])),
         ]
     };
 
@@ -470,7 +551,7 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
     let posed = {
         let posed = |body: Body, turn, x, z| {
             let shift = [x, 0.0, z];
-            body.posed(Pose { turn, shift })
+            body.posed(Pose::about_y(turn, shift))
         };
         let [crank, coupler, coupler_tip, rocker, rocker_tip, closing] = plain.clone();
         [
@@ -522,10 +603,7 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
 fn planar_forces_match_newton_in_the_fixed_axes() {
     let on_planar = |link| {
         let plain = body(link, &planar_xz(), None);
-        let posed = plain.clone().posed(Pose {
-            turn: 0.7,
-            shift: [0.05, 0.0, -0.02],
-        });
+        let posed = plain.clone().posed(Pose::about_y(0.7, [0.05, 0.0, -0.02]));
         [[plain], [posed]]
     };
 
@@ -582,10 +660,7 @@ fn planar_forces_match_newton_in_the_fixed_axes() {
 #[test]
 fn a_planar_joint_equals_two_prismatics_and_a_revolute_in_series() {
     let mount = {
-        let pose = Pose {
-            turn: 0.4,
-            shift: [0.06, 0.0, -0.2],
-        };
+        let pose = Pose::about_y(0.4, [0.06, 0.0, -0.2]);
         let Value::Transform { rotation, .. } = pose.value() else {
             unreachable!("Pose::value builds a Transform");
         };
@@ -602,10 +677,7 @@ fn a_planar_joint_equals_two_prismatics_and_a_revolute_in_series() {
             com: [0.02, 0.0, -0.1],
             iyy: 0.01,
         };
-        body(link, &revolute_y([0.0; 3], 3.0), None).posed(Pose {
-            turn: -0.8,
-            shift: [0.03, 0.0, 0.07],
-        })
+        body(link, &revolute_y([0.0; 3], 3.0), None).posed(Pose::about_y(-0.8, [0.03, 0.0, 0.07]))
     };
     let load_on = |joint: &Value, parent| {
         let link = Link {
@@ -613,10 +685,7 @@ fn a_planar_joint_equals_two_prismatics_and_a_revolute_in_series() {
             com: [0.03, 0.0, -0.1],
             iyy: 0.02,
         };
-        body(link, joint, Some(parent)).posed(Pose {
-            turn: 0.7,
-            shift: [0.05, 0.0, -0.02],
-        })
+        body(link, joint, Some(parent)).posed(Pose::about_y(0.7, [0.05, 0.0, -0.02]))
     };
 
     let planar = [
@@ -687,21 +756,12 @@ fn a_floating_link_tied_to_a_crank_satisfies_the_power_balance() {
     let swinging = [crank, from_pivot];
 
     let bodies = [
-        body(crank, &revolute_y([0.0; 3], 3.1), None).posed(Pose {
-            turn: 0.7,
-            shift: [0.05, 0.0, -0.02],
-        }),
-        body(floating, &planar_xz(), None).posed(Pose {
-            turn: -1.9,
-            shift: [-0.04, 0.0, 0.11],
-        }),
+        body(crank, &revolute_y([0.0; 3], 3.1), None).posed(Pose::about_y(0.7, [0.05, 0.0, -0.02])),
+        body(floating, &planar_xz(), None).posed(Pose::about_y(-1.9, [-0.04, 0.0, 0.11])),
         // Closed-chain dynamics leaves the closing body's mass out (#8883), so
         // the expected energy does too.
         Body {
-            pose: Pose {
-                turn: 0.0,
-                shift: [0.0, 0.0, -a],
-            },
+            pose: Pose::shifted([0.0, 0.0, -a]),
             ..body(link(0.3, [0.0; 3], 0.005), &planar_xz(), Some(0))
         },
     ];
