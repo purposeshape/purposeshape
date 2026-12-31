@@ -5,6 +5,7 @@ pub(crate) mod drive;
 mod call;
 mod make;
 pub(crate) mod open;
+mod progress;
 mod reader;
 pub(crate) mod roots;
 mod rounds;
