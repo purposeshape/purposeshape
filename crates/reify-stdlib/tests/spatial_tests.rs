@@ -224,6 +224,43 @@ mod from_frame3 {
     }
 }
 
+mod coordinate_transform_from_pose {
+    use super::*;
+
+    const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+    /// 90° about z, at p = (1, 2, 3).
+    fn parent_pose() -> Frame3 {
+        Frame3::new([S, 0.0, 0.0, S], [1.0, 2.0, 3.0])
+    }
+
+    #[test]
+    fn has_the_transposed_rotation_and_the_offset_in_the_parent_frame() {
+        // R = [[0,-1,0],[1,0,0],[0,0,1]], and the bottom-left block is
+        // -Rᵀ·p̃. `from_frame3` has R and -p̃·R there instead.
+        let rt = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let bottom_left = [[-3.0, 0.0, 1.0], [0.0, -3.0, 2.0], [2.0, -1.0, 0.0]];
+        let expected = block6(rt, [[0.0; 3]; 3], bottom_left, rt);
+
+        let x = SpatialTransform6::coordinate_transform_from_pose(&parent_pose());
+        assert_mat6_eq(&x.as_matrix(), &expected, TOL_TIGHT);
+    }
+
+    /// The parent-to-child transform of two world poses is
+    /// X(child) · X(parent)⁻¹, which is how inverse dynamics builds its links.
+    #[test]
+    fn relative_transform_of_two_world_poses_is_that_of_the_local_pose() {
+        // 90° about x, at (4, 5, 6) in the parent frame.
+        let local = Frame3::new([S, S, 0.0, 0.0], [4.0, 5.0, 6.0]);
+        // The parent pose applied to `local`: p + R·(4, 5, 6).
+        let child_world = Frame3::new([0.5, 0.5, 0.5, 0.5], [-4.0, 6.0, 9.0]);
+
+        let x = SpatialTransform6::coordinate_transform_from_pose;
+        let relative = x(&child_world).compose(&x(&parent_pose()).inverse());
+        assert_mat6_eq(&relative.as_matrix(), &x(&local).as_matrix(), TOL_NUMERIC);
+    }
+}
+
 mod compose {
     use super::*;
 

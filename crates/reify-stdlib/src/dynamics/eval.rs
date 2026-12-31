@@ -495,6 +495,26 @@ fn frame3_from_transform_value(v: &Value) -> Option<Frame3> {
     Some(Frame3::new(quat, trans))
 }
 
+/// The `RneaLink::parent_to_child` of body `child`, from the snapshot's world
+/// poses by body id: see [`SpatialTransform6::coordinate_transform_from_pose`].
+/// `parent` is `None` for a link on the world. Returns `None` when a pose is
+/// missing or unreadable.
+fn parent_to_child_transform(
+    world_tf: &BTreeMap<i64, &Value>,
+    child: i64,
+    parent: Option<i64>,
+) -> Option<SpatialTransform6> {
+    let from_world = |id: i64| {
+        let pose = frame3_from_transform_value(world_tf.get(&id)?)?;
+        Some(SpatialTransform6::coordinate_transform_from_pose(&pose))
+    };
+    let world_to_child = from_world(child)?;
+    match parent {
+        None => Some(world_to_child),
+        Some(parent) => Some(world_to_child.compose(&from_world(parent)?.inverse())),
+    }
+}
+
 // ── inverse_dynamics_at_snapshot — open-chain RNEA dispatch (RBD-η step-6) ─────
 
 /// `inverse_dynamics_at_snapshot_lower(mechanism, snapshot, q_dot, q_ddot)` —
@@ -714,20 +734,8 @@ fn snapshot_inverse_dynamics(
             com,
             inertia: inertia_about_com,
         } = MassProperties::from_value(&mp)?;
-        let child_frame = frame3_from_transform_value(world_tf.get(&ids[bi])?)?;
-        let xc = SpatialTransform6::from_frame3(&child_frame);
-        // X_{p→i}: base link is ᶜXᵂ = from_frame3(world_transform) (pins the
-        // single_pendulum convention); a non-base link is the relative
-        // parent→child coordinate transform ᶜXᴾ = ᶜXᵂ · ᵂXᴾ =
-        // Xc · Xp⁻¹ (composing full poses sidesteps the rot·xlt offset footgun
-        // documented on `RneaLink::parent_to_child`).
-        let parent_to_child = match parent_idx[bi] {
-            None => xc,
-            Some(pb) => {
-                let parent_frame = frame3_from_transform_value(world_tf.get(&ids[pb])?)?;
-                xc.compose(&SpatialTransform6::from_frame3(&parent_frame).inverse())
-            }
-        };
+        let parent_to_child =
+            parent_to_child_transform(&world_tf, ids[bi], parent_idx[bi].map(|pb| ids[pb]))?;
         // ── compliance bridge (task ι) ───────────────────────────────────────
         // Gate on 1-DOF (subspace column count == 1) to avoid the rnea
         // always-on multi-DOF panic (PRD §11.2). Flexure joints are always
@@ -1578,15 +1586,8 @@ fn closed_chain_inverse_dynamics(
             com,
             inertia: inertia_about_com,
         } = MassProperties::from_value(&mp)?;
-        let child_frame = frame3_from_transform_value(world_tf.get(&ids[bi])?)?;
-        let xc = SpatialTransform6::from_frame3(&child_frame);
-        let parent_to_child = match parent_idx[bi] {
-            None => xc,
-            Some(pb) => {
-                let parent_frame = frame3_from_transform_value(world_tf.get(&ids[pb])?)?;
-                xc.compose(&SpatialTransform6::from_frame3(&parent_frame).inverse())
-            }
-        };
+        let parent_to_child =
+            parent_to_child_transform(&world_tf, ids[bi], parent_idx[bi].map(|pb| ids[pb]))?;
         links.push(RneaLink {
             parent: parent_idx[bi].map(|pb| pos[pb]),
             parent_to_child,

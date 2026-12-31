@@ -600,11 +600,10 @@ structure def OperatorUndef {
 /// `bootstrap_parse_and_compile_with_stdlib` + `Engine::build` under `MockGeometryKernel`
 /// (kernel-INDEPENDENT: `inverse_dynamics` reads mass from the body's
 /// MassProperties solid) and asserts the actuator torque equals
-/// `m·g·L·sin(30°) = 1·9.81·0.1·0.5 = 0.4905 N·m` within 1 µN·m.
+/// `m·g·L·sin(−30°) = 1·9.81·0.1·(−0.5) = −0.4905 N·m` within 1 µN·m.
 ///
-/// Reference value validated at the pure-Rust core by
-/// `reify_stdlib::dynamics::rnea::single_pendulum_static_gravity_torque`
-/// and end-to-end by `rigid_body_dynamics_e2e.rs::pendulum_idyn_static_gravity_torque_is_0_4905`.
+/// The same value is checked end-to-end by
+/// `rigid_body_dynamics_e2e.rs::pendulum_idyn_static_gravity_torque_matches_closed_form`.
 #[test]
 fn row_14_rnea_numerically_identical_post_kappa() {
     let source = std::fs::read_to_string(pendulum_idyn_path())
@@ -643,7 +642,7 @@ fn row_14_rnea_numerically_identical_post_kappa() {
         "§10 row 14: ScalarTorque.magnitude",
     );
 
-    let expected = 0.4905_f64; // m·g·L·sin(30°) = 1·9.81·0.1·0.5
+    let expected = -0.4905_f64; // m·g·L·sin(−30°) = 1·9.81·0.1·(−0.5)
     let tol = 1e-6_f64; // 1 µN·m
     assert!(
         (torque - expected).abs() < tol,

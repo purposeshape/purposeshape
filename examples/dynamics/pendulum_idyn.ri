@@ -5,20 +5,20 @@ import std.dynamics
 // PRD: docs/prds/v0_3/rigid-body-dynamics.md §5 (inverse dynamics).
 //
 // A 1 kg point mass hangs 100 mm below a revolute joint (axis +y) and is held
-// static at θ = −30°. The actuator torque holding it against gravity is the
-// task's sole user-observable signal:
+// static at θ = −30°. The actuator torque holding it against gravity has the
+// sign of the angle:
 //
-//     τ = m·g·L·sin(30°) = 1 · 9.81 · 0.1 · 0.5 = 0.4905 N·m
+//     τ = m·g·L·sin(−30°) = 1 · 9.81 · 0.1 · (−0.5) = −0.4905 N·m
 //
 // Running
 //
 //     reify eval examples/dynamics/pendulum_idyn.ri
 //
 // prints the `forces` cell — a List<JointForce> whose single ScalarTorque
-// magnitude is 0.4905. The Rust gate
-// `crates/reify-eval/tests/rigid_body_dynamics_e2e.rs` asserts the value
-// within 1 µN·m. The same config is validated at the pure-Rust core by
-// `reify-stdlib/src/dynamics/rnea.rs::single_pendulum_static_gravity_torque`.
+// magnitude is −0.4905. The Rust gate
+// `crates/reify-eval-fea-tests/tests/rigid_body_dynamics_e2e.rs` asserts the
+// value within 1 µN·m. The mirror case, +30°, is checked at the pure-Rust core
+// by `reify-stdlib/src/dynamics/rnea.rs::single_pendulum_static_gravity_torque`.
 //
 // Mass-property path (PRD §5.5/§6): the body's inertial data is supplied by a
 // `MassProperties` value stored AS the body's `solid` argument — `body()`
