@@ -1,6 +1,6 @@
 # Reify
 
-Parametric engineering-design DSL (`.ri` files): Rust workspace (`crates/`) + Tauri GUI (`gui/`). Dev setup: `scripts/setup-dev.sh` (builds prebuilt native deps, wires git hooks); its pinned `sccache` serves only `shared`/`mixed`-policy CANON builds (see Pointers); verify drops `RUSTC_WRAPPER`, so real-path builds are uncached (`docs/notes/host-sccache-retirement.md`), with `CARGO_INCREMENTAL=0`.
+Parametric engineering-design DSL (`.ri` files): Rust workspace (`crates/`) + Tauri GUI (`gui/`). Dev setup: `scripts/setup-dev.sh` (builds prebuilt native deps, wires git hooks); its pinned `sccache` caches Rust builds only at CANON, under the `shared`/`mixed` policies (see Pointers); verify drops `RUSTC_WRAPPER`, so real-path builds are uncached (`docs/notes/host-sccache-retirement.md`), with `CARGO_INCREMENTAL=0`.
 
 This file holds **invariants and pointers only**. Mechanism detail lives in the canonical docs/scripts in the Pointers table — read those before working on a subsystem.
 
