@@ -274,11 +274,7 @@ fn solve_cantilever_smoke(threads: NonZeroUsize) -> SmokeSolveOutput {
         .iter()
         .zip(ke_list.iter())
         .enumerate()
-        .map(|(i, (conn, ke))| AssemblyElement {
-            id: i,
-            connectivity: conn.as_slice(),
-            k_e: ke,
-        })
+        .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
         .collect();
 
     let ControlFlow::Continue(mut k) =

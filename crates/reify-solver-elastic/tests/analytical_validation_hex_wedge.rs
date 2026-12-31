@@ -152,11 +152,7 @@ fn assemble_hex_p1_stiffness(
         .iter()
         .zip(ke_list.iter())
         .enumerate()
-        .map(|(i, (conn, ke))| AssemblyElement {
-            id: i,
-            connectivity: conn.as_slice(),
-            k_e: ke,
-        })
+        .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
         .collect();
 
     let ControlFlow::Continue(k) =
@@ -250,11 +246,7 @@ fn assemble_wedge_p1_stiffness(
         .iter()
         .zip(ke_list.iter())
         .enumerate()
-        .map(|(i, (conn, ke))| AssemblyElement {
-            id: i,
-            connectivity: conn.as_slice(),
-            k_e: ke,
-        })
+        .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
         .collect();
 
     let ControlFlow::Continue(k) =

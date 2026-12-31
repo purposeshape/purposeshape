@@ -136,7 +136,7 @@ fn reduced_single_cable_ux1(l: f64, e: f64, a: f64, n0: f64, p: f64) -> f64 {
     let section = BarSection { youngs_modulus: e, area: a };
     let kt = bar_tangent_stiffness(&[nodes[0], nodes[1]], &section, n0);
     let conn = [0usize, 1];
-    let elem = AssemblyElement { id: 0, connectivity: &conn, k_e: &kt };
+    let elem = AssemblyElement::new(0, &conn, &kt);
     let ControlFlow::Continue(mut k) =
         assemble_stiffness(2, &[elem], NonZeroUsize::MIN, &mut never_cancel);
 

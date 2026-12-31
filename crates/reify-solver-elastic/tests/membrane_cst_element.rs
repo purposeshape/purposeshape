@@ -124,11 +124,7 @@ fn run_in_plane_patch_test() {
         .iter()
         .zip(kes.iter())
         .enumerate()
-        .map(|(id, (t, ke))| AssemblyElement {
-            id,
-            connectivity: t.as_slice(),
-            k_e: ke,
-        })
+        .map(|(id, (t, ke))| AssemblyElement::new(id, t.as_slice(), ke))
         .collect();
 
     // Global membrane stiffness (dofs_per_node derived as 9/3 = 3) + zero load.
@@ -371,7 +367,7 @@ fn solve_pressure_center_deflection(divs: usize) -> f64 {
         .iter()
         .zip(kts.iter())
         .enumerate()
-        .map(|(id, (t, kt))| AssemblyElement { id, connectivity: t.as_slice(), k_e: kt })
+        .map(|(id, (t, kt))| AssemblyElement::new(id, t.as_slice(), kt))
         .collect();
 
     let ControlFlow::Continue(mut k_global) =
