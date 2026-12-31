@@ -11,6 +11,12 @@
 //! the bodies it started for its entry while no demanded path waited on
 //! it, and settles each as a cheap part run twice or one nobody came for
 //! (`cheap_parts`, contract 2.4).
+//!
+//! An entry whose last keeper goes leaves the index while its re-check
+//! stays. The re-check goes on where a demanded path waits on it, or as the
+//! entry a walk works on, as far as its cheap part (contract 4.4, 10), and
+//! an entry it confirms is filed again (`Indexes::confirm`). Any other is
+//! dropped with its work at the next drop.
 
 mod cheap_parts;
 
@@ -328,6 +334,17 @@ impl Confirming {
 
     pub fn is_rechecking(&self, key: NodeKey) -> bool {
         self.confirmers.contains_key(&key)
+    }
+
+    /// The entry inherited at `key`, not yet confirmed: the one its re-check
+    /// reads again, where it is being re-checked, else the one in the index.
+    /// The re-check comes first because the entry can leave the index while
+    /// its re-check goes on.
+    pub fn inherited<'a>(&'a self, key: NodeKey, indexes: &'a Indexes) -> Option<&'a Entry> {
+        self.confirmers
+            .get(&key)
+            .map(Confirmer::entry)
+            .or_else(|| indexes.of(key.state).unconfirmed(key.path))
     }
 
     /// Starts re-checking the entry inherited at `key`, not yet confirmed:

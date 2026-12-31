@@ -32,7 +32,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
+blob = '9f91508ee09d39628695f7f42ec9a254b1b41309'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -152,7 +152,11 @@ of a turn; and `wait` takes a wake before it delivers a section or blocks
 since #13236 `break_rings` has what each node of a ring of bodies answers worked
 out as the rings are judged (`cycle_answers`), before any lookup is made to
 miss, which can close the view such a ring lies in; the order in which the rings
-are acted on, and so the state each move leaves, is as before'''
+are acted on, and so the state each move leaves, is as before; since #13239 the
+`Stepped::Declares` arm of `step_confirmer` declares the child again
+(`redeclare`) from the entry the re-check holds (`Confirming::inherited`), which
+records the child as the one in the index does wherever that is still there: a
+re-check whose entry has left the index goes on where the core panicked'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -170,7 +174,7 @@ beside the entries touched (`Cost`), which changes nothing it keeps'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'f8f2f7fad46be9ba0bf7a98d95426eec971bf6e9'
+blob = 'e8925f85efdab89ce84a5e1fad967c5dcc3ef2ca'
 what = '''
 `Walk`: `start` (what it takes over of a source walk that had not ended, and,
 since #12070, the bookkeeping steps it returns for that: each altered node and,
@@ -190,7 +194,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '72ad78884b0627f5324ac1ca7dc8318d596bc8f6'
+blob = '7ed009dd785d80e4b3ed87d7a244bc67b68606a8'
 what = '''
 `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
 `dropped`, `recheck`, `step`; `impl Fingerprinted for Confirming`: what it
@@ -211,7 +215,9 @@ through `body_started`, `body_set_aside`, `body_ran_to_end`, `came_for` and
 fingerprint; since #11941 `is_turn`, the one test of the node whose turn it is,
 from which `current` is derived and which `Executor::is_turn` and
 `Executor::unwanted` ask (`is_current`, which is true of a paused walk's entry
-too, is private to it)'''
+too, is private to it); since #13239 `inherited`, which only reads: the entry a
+re-check holds (`Confirmer::entry`), already described in the fingerprint,
+before the one in the index'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming/cheap_parts.rs'

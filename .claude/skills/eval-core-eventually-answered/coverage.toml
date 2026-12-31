@@ -33,7 +33,7 @@ store'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
+blob = '9f91508ee09d39628695f7f42ec9a254b1b41309'
 what = '''
 that every demanded path is told and the core comes to rest under every order
 the walk takes; nothing of how many bodies run. `turn` (steps while an entry is
@@ -52,9 +52,8 @@ worked out as the rings are judged, before any lookup is made to miss),
 `charge_resolution`, `end_exhausted`, `end_outside`, `drop_unawaited_work`,
 `drop_loose_work`, `drop_work_if_unwanted`, `set_aside`; `walk_on`,
 `walk_on_snapshot`, `walk_ended`, `recheck`, `step_confirmer`, `redeclare`,
-`pull_unconfirmed`, `answer_again`. Two faults the check found here are open,
-each held by ignored tests ("What the check found on main"): one in
-`break_rings`, and one in `redeclare`'''
+`pull_unconfirmed`, `answer_again`. One fault the check found here is open, in
+`break_rings`, held by ignored tests ("What the check found on main")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/waits.rs'
@@ -109,13 +108,14 @@ declared whether it is asked before its declarer is answered or after'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '72ad78884b0627f5324ac1ca7dc8318d596bc8f6'
+blob = '7ed009dd785d80e4b3ed87d7a244bc67b68606a8'
 what = '''
 `Confirming`: `start`, `walk_on`, `current`, `is_turn`, `is_paused`,
-`is_unconfirmed`, `is_deferred`, `dropped`, `recheck`, `is_rechecking`,
-`end_recheck`, `demand_taken`: that the walk of what an edited snapshot
-inherited moves only when it has moved, comes to its end, and leaves every
-request on its snapshot told'''
+`is_unconfirmed`, `is_deferred`, `dropped`, `inherited` (the entry a re-check
+holds before the one in the index, which it can have left), `recheck`,
+`is_rechecking`, `end_recheck`, `demand_taken`: that the walk of what an edited
+snapshot inherited moves only when it has moved, comes to its end, and leaves
+every request on its snapshot told'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
