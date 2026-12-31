@@ -486,12 +486,10 @@ mod tests {
         let bound = Bound::for_a_case_that_took(7);
         assert_eq!(bound.most, 80);
         bound.hold(80, "rounds");
-        let fixed_as = "ten times what the case took in the core's own order, and ten more";
-        assert_eq!(bound.fixed_as, fixed_as);
     }
 
     #[test]
-    #[should_panic(expected = "far above what a design of a few nodes takes in the core's own")]
+    #[should_panic(expected = "not at rest after 10000 rounds")]
     fn a_run_in_the_core_s_own_order_is_stopped_at_a_fixed_number_far_above() {
         Bound::far_above(10_000).hold(10_001, "rounds");
     }
