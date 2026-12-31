@@ -254,8 +254,9 @@ pub fn inverse_dynamics_open_chain(links: &[RneaLink], gravity: [f64; 3]) -> Vec
 /// `q_ddot` in the original links: for link 0 its DOFs come first, then
 /// link 1's DOFs, etc., matching the `subspace.len()` traversal order.
 ///
-/// Returns the n×n matrix in row-major layout (length n²).  M is symmetric
-/// positive-semidefinite by construction (CRBA / unit-acceleration identity).
+/// Returns the n×n matrix in row-major layout (length n²).  M is positive
+/// semidefinite, and symmetric to the bit: the two triangles come from separate
+/// RNEA runs that round differently, so only the upper one is kept and mirrored.
 ///
 /// # Panics
 /// Panics (propagating from [`inverse_dynamics_open_chain`]) if links are
@@ -289,13 +290,10 @@ pub fn assemble_joint_space_inertia(links: &[RneaLink]) -> Vec<f64> {
             // τ = M·eⱼ (zero velocity, zero gravity).
             let tau = inverse_dynamics_open_chain(&links_j, [0.0, 0.0, 0.0]);
 
-            // Flatten τ into column j of M (row-major storage).
-            let mut row = 0usize;
-            for t_row in &tau {
-                for &t in t_row {
-                    m_matrix[row * n + col] = t;
-                    row += 1;
-                }
+            // Keep column j down to the diagonal, and mirror it into row j.
+            for (row, &t) in tau.iter().flatten().take(col + 1).enumerate() {
+                m_matrix[row * n + col] = t;
+                m_matrix[col * n + row] = t;
             }
             col += 1;
         }
