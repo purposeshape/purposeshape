@@ -180,8 +180,10 @@ impl PartReach {
             PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
         };
         let mut used = index.terms_affected_by(unknowns, inputs);
-        // At the owner a part moves no input, and there each unknown would
-        // walk every term.
+        // A part that moves no input, as every one at the owner, uses no
+        // term through an answer. That is part of the answer, not only of
+        // its cost: asked for no input, `moves_an_answer` would still say
+        // yes for an unknown whose place the relation does not list.
         if !inputs.is_empty() {
             let through_an_answer = terms.filter(|(_, term)| {
                 Self::moves_an_answer(inputs, index.relation(), &term.affected_by)
@@ -202,6 +204,7 @@ impl PartReach {
         relation: &ProblemRelation,
         affectors: &Affectors,
     ) -> bool {
+        debug_assert!(!inputs.is_empty(), "a part that moves no input moves none");
         affectors.unknowns.iter().any(|unknown| {
             let place = held(unknown.steps())
                 .filter(|(holder, _)| holder.is_empty())

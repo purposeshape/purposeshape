@@ -320,6 +320,8 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
 /// input the part moves, is not it. So the pass cannot tell from here what
 /// can affect its answer, and it counts: a part moving `p` uses the term.
 /// Over-using a term is the safe side of "where it cannot tell, it counts".
+/// A part of another unknown, which moves no input, does not use it: what is
+/// not told is whether an input it moves can affect the answer.
 #[test]
 fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
     let held_by_b = UnknownName::below_owner(vec![
@@ -348,6 +350,12 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
         inputs: vec![Input::Parameter(name("p"))],
     };
     assert_eq!(through_p.uses(&RelationIndex::of(&relation)), [(0, 0)]);
+    let of_another = PartReach::of_part(&[unknown("q")]);
+    assert_eq!(
+        of_another.uses(&RelationIndex::of(&relation)),
+        [],
+        "a part that moves no input uses no term through an answer"
+    );
     let own_k = ProblemRelation {
         objectives: vec![ObjectiveRelation {
             terms: vec![TermRelation {
