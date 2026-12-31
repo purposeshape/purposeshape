@@ -259,10 +259,18 @@ fn a_match_covering_its_own_modules_enum_is_no_error() {
 
 // ── A mismatch of two same-named enums names both modules (C-I6) ────────────
 
-/// A private `Grade` that reaches an importer as a function's result.
+/// A private `Grade` that reaches an importer as a function's result and in
+/// public traits: as a required member (`TA`) or a defaulted one (`TD`), and in
+/// the signature of a required function (`Takes`, `Gives`) or a defaulted one.
 const LIB: &str = "module lib\n\
      enum Grade { Soft, Hard }\n\
-     pub fn lib_grade() -> Grade { Grade.Hard }\n";
+     pub fn lib_grade() -> Grade { Grade.Hard }\n\
+     pub trait TA { param g : Grade }\n\
+     pub trait TD { param g : Grade = Grade.Hard }\n\
+     pub trait Takes { fn m(self, g : Grade) -> Real }\n\
+     pub trait Gives { fn m(self) -> Grade }\n\
+     pub trait TakesByDefault { fn m(self, g : Grade) -> Real { 1.0 } }\n\
+     pub trait GivesByDefault { fn m(self) -> Grade { Grade.Hard } }\n";
 
 /// `lib`'s trait whose member `g` is written with lib's own `Grade`; `default`
 /// follows its annotation.
@@ -302,10 +310,11 @@ fn a_conformers_same_named_enum_does_not_meet_the_traits() {
     }
 }
 
-/// Every other check that compares a declared type with a supplied one, each
-/// given lib's `Grade` where main's is declared.
+/// Every message that names two types, each given lib's `Grade` and main's: a
+/// declared type against a supplied one, and two types bound to one type
+/// parameter or one trait member. No label prints either bare.
 #[test]
-fn every_check_of_a_declared_type_names_both_modules_enums() {
+fn every_message_naming_two_types_names_both_modules_enums() {
     use DiagnosticCode as Code;
     let rows = [
         (
@@ -340,6 +349,62 @@ fn every_check_of_a_declared_type_names_both_modules_enums() {
              }\n\
              structure def Entry { constraint IsHard(g: lib_grade()) }\n",
         ),
+        (
+            "a function's type argument",
+            Code::FnTypeArgConflict,
+            "fn pick<T>(a : T, b : T) -> T { a }\n\
+             structure def Entry { let p = pick(lib_grade(), Grade.Hard) }\n",
+        ),
+        (
+            "a fallback's type argument",
+            Code::FallbackType,
+            "import std.option_recovery\n\
+             structure def Entry { let r = unwrap_or(some(lib_grade()), Grade.Hard) }\n",
+        ),
+        (
+            "a generic enum's type argument",
+            Code::EnumTypeArgConflict,
+            "enum Pair<T> { Both { a : T, b : T }, Neither }\n\
+             structure def Entry { let c = Both { a: lib_grade(), b: Grade.Hard } }\n",
+        ),
+        (
+            "two traits' requirements",
+            Code::ConflictingTraitRequirements,
+            "trait TB { param g : Grade }\n\
+             structure def P : TA + TB { param g : Grade = Grade.Hard }\n",
+        ),
+        (
+            "a refined trait's requirement",
+            Code::ConflictingTraitRequirements,
+            "trait TC : TA { param g : Grade }\n\
+             structure def P : TC { param g : Grade = Grade.Hard }\n",
+        ),
+        (
+            "two traits' defaults",
+            Code::ConflictingTraitDefaults,
+            "trait TE { param g : Grade = Grade.Hard }\n\
+             structure def P : TD + TE { }\n",
+        ),
+        (
+            "a required function's parameter",
+            Code::TraitFnSignatureMismatch,
+            "structure def P : Takes { fn m(self, g : Grade) -> Real { 1.0 } }\n",
+        ),
+        (
+            "a required function's result",
+            Code::TraitFnSignatureMismatch,
+            "structure def P : Gives { fn m(self) -> Grade { Grade.Hard } }\n",
+        ),
+        (
+            "a defaulted function's parameter",
+            Code::TraitFnSignatureMismatch,
+            "structure def P : TakesByDefault { fn m(self, g : Grade) -> Real { 2.0 } }\n",
+        ),
+        (
+            "a defaulted function's result",
+            Code::TraitFnSignatureMismatch,
+            "structure def P : GivesByDefault { fn m(self) -> Grade { Grade.Hard } }\n",
+        ),
     ];
     let mut problems = Vec::new();
     for (position, code, source) in rows {
@@ -352,9 +417,16 @@ fn every_check_of_a_declared_type_names_both_modules_enums() {
             d.code == Some(code)
                 && d.message.contains("lib::Grade")
                 && d.message.contains("main::Grade")
+                && !d.labels.iter().any(|l| l.message.contains("Enum(Grade)"))
         });
         if !names_both {
-            let got: Vec<_> = errors.iter().map(|d| (d.code, &d.message)).collect();
+            let got: Vec<_> = errors
+                .iter()
+                .map(|d| {
+                    let labels: Vec<_> = d.labels.iter().map(|l| &l.message).collect();
+                    (d.code, &d.message, labels)
+                })
+                .collect();
             problems.push(format!("{position}: want {code:?}, got {got:?}"));
         }
     }
@@ -425,5 +497,23 @@ fn a_mismatch_of_differently_named_enums_keeps_bare_names() {
         DiagnosticCode::ArgTypeMismatch,
         1,
         &["Enum(Grade)", "Enum(Other)"],
+    );
+}
+
+#[test]
+fn a_type_argument_conflict_of_differently_named_enums_keeps_bare_names() {
+    let program = compile_beside(
+        &[("lib", LIB)],
+        "module main\n\
+         import lib\n\
+         enum Other { Hard, Brittle }\n\
+         fn pick<T>(a : T, b : T) -> T { a }\n\
+         structure def Entry { let p = pick(lib_grade(), Other.Hard) }\n",
+    );
+    assert_errors_name(
+        &program,
+        DiagnosticCode::FnTypeArgConflict,
+        1,
+        &["Enum(Grade) vs Enum(Other)"],
     );
 }
