@@ -1,0 +1,274 @@
+//! Inverse dynamics of chains whose links rotate, driven through the public
+//! `eval_builtin` seam and checked against closed forms that are derived from
+//! the energy of the mechanism, not from the Newton-Euler recursion.
+//!
+//! Every joint turns about +y, gravity is -z, and a link's mass hangs along its
+//! own -z axis unless its `com` says otherwise. A positive angle about +y swings
+//! that axis towards -x, so holding a link still at angle q takes
+//! dV/dq = m*g*L*sin q: the torque has the sign of the angle.
+
+use reify_ir::{StructureInstanceData, StructureTypeId, Value};
+use reify_stdlib::dynamics::mass_props::MassProperties;
+use reify_stdlib::eval_builtin;
+use reify_test_support::direction_val;
+
+const G: f64 = 9.81;
+
+/// A rigid link: mass (kg), centre of mass in the link frame (m) and the moment
+/// of inertia about +y through it (kg m^2).
+#[derive(Clone, Copy)]
+struct Link {
+    mass: f64,
+    com: [f64; 3],
+    iyy: f64,
+}
+
+impl Link {
+    fn solid(&self) -> Value {
+        MassProperties {
+            mass: self.mass,
+            com: self.com,
+            inertia: [
+                [self.iyy, 0.0, 0.0],
+                [0.0, self.iyy, 0.0],
+                [0.0, 0.0, self.iyy],
+            ],
+        }
+        .to_value()
+    }
+}
+
+/// One body of a mechanism; `parent` indexes an earlier body, `None` is world.
+struct Body {
+    link: Link,
+    joint: Value,
+    parent: Option<usize>,
+}
+
+/// One instant of a motion: a coordinate per body, and a velocity and an
+/// acceleration per tree joint.
+#[derive(Debug)]
+struct State<'a> {
+    q: &'a [f64],
+    qd: &'a [f64],
+    qdd: &'a [f64],
+}
+
+/// A revolute joint about +y at `pivot` in the parent frame, with range
+/// `-upper .. upper` rad. A mechanism tells its joints apart by value, so two
+/// joints at the same pivot need different `upper` bounds.
+fn revolute_y(pivot: [f64; 3], upper: f64) -> Value {
+    let range = Value::Range {
+        lower: Some(Box::new(Value::angle(-upper))),
+        upper: Some(Box::new(Value::angle(upper))),
+        lower_inclusive: true,
+        upper_inclusive: true,
+    };
+    let pivot = Value::Point(pivot.iter().map(|&x| Value::length(x)).collect());
+    eval_builtin("revolute", &[direction_val(0.0, 1.0, 0.0), range, pivot])
+}
+
+fn mechanism(bodies: &[Body]) -> Value {
+    let built = bodies
+        .iter()
+        .fold(eval_builtin("mechanism", &[]), |mech, body| {
+            let mut args = vec![mech, body.link.solid(), body.joint.clone()];
+            args.extend(body.parent.map(|p| bodies[p].joint.clone()));
+            eval_builtin("body", &args)
+        });
+    assert!(
+        matches!(built, Value::Map(_)),
+        "the mechanism must build, got {built:?}"
+    );
+    built
+}
+
+fn instance(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
+    Value::StructureInstance(Box::new(StructureInstanceData {
+        type_id: StructureTypeId(u32::MAX),
+        type_name: type_name.to_string(),
+        version: 1,
+        fields: fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    }))
+}
+
+fn reals(xs: &[f64]) -> Value {
+    Value::List(xs.iter().map(|&x| Value::Real(x)).collect())
+}
+
+/// The field `name` of a `type_name` instance.
+fn field<'a>(v: &'a Value, type_name: &str, name: &str) -> &'a Value {
+    match v {
+        Value::StructureInstance(data) if data.type_name == type_name => data
+            .fields
+            .get(name)
+            .unwrap_or_else(|| panic!("{type_name} has no `{name}`")),
+        other => panic!("expected a {type_name}, got {other:?}"),
+    }
+}
+
+/// The torque of each `JointForce` in a list, in N m.
+fn torques_of(forces: &Value) -> Vec<f64> {
+    let Value::List(forces) = forces else {
+        panic!("expected a List<JointForce>, got {forces:?}");
+    };
+    forces
+        .iter()
+        .map(|force| {
+            let torque = field(force, "JointForce", "value");
+            match field(torque, "ScalarTorque", "magnitude") {
+                Value::Scalar { si_value, .. } => *si_value,
+                other => panic!("expected a torque scalar, got {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// Joint torques at `state` through a one-sample `inverse_dynamics` trajectory.
+fn trajectory_torques(bodies: &[Body], state: &State) -> Vec<f64> {
+    let sample = instance(
+        "TrajectorySample",
+        vec![
+            ("t", Value::Real(0.0)),
+            ("values", reals(state.q)),
+            ("vels", reals(state.qd)),
+            ("accels", reals(state.qdd)),
+        ],
+    );
+    let trajectory = instance(
+        "MotionTrajectory",
+        vec![
+            ("mechanism", Value::Real(0.0)),
+            ("samples", Value::List(vec![sample])),
+        ],
+    );
+    match eval_builtin("inverse_dynamics_lower", &[mechanism(bodies), trajectory]) {
+        Value::List(per_sample) if per_sample.len() == 1 => torques_of(&per_sample[0]),
+        other => panic!("expected one List<JointForce>, got {other:?}"),
+    }
+}
+
+/// Joint torques at `state` through `inverse_dynamics_at_snapshot`.
+fn snapshot_torques(bodies: &[Body], state: &State) -> Vec<f64> {
+    let mech = mechanism(bodies);
+    let bindings = bodies
+        .iter()
+        .zip(state.q)
+        .map(|(body, &q)| eval_builtin("bind", &[body.joint.clone(), Value::angle(q)]))
+        .collect();
+    let snapshot = eval_builtin("snapshot", &[mech.clone(), Value::List(bindings)]);
+    torques_of(&eval_builtin(
+        "inverse_dynamics_at_snapshot_lower",
+        &[mech, snapshot, reals(state.qd), reals(state.qdd)],
+    ))
+}
+
+/// Assert that both open-chain entry points return `expected` at `state`.
+fn assert_open_chain_torques(bodies: &[Body], state: &State, expected: &[f64]) {
+    for (entry, got) in [
+        ("trajectory", trajectory_torques(bodies, state)),
+        ("snapshot", snapshot_torques(bodies, state)),
+    ] {
+        assert_eq!(got.len(), expected.len(), "{entry}: one torque per joint");
+        assert!(
+            got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 1e-9),
+            "{entry} at {state:?}: expected {expected:?}, got {got:?}"
+        );
+    }
+}
+
+/// tau = m*L^2*q'' + m*g*L*sin q for a point mass on a massless arm.
+#[test]
+fn pendulum_torque_follows_the_sign_of_the_angle() {
+    let pendulum = [Body {
+        link: Link {
+            mass: 1.0,
+            com: [0.0, 0.0, -0.1],
+            iyy: 0.0,
+        },
+        joint: revolute_y([0.0; 3], 3.0),
+        parent: None,
+    }];
+    for (degrees, qdd, tau) in [
+        (30.0_f64, 0.0, 0.4905),
+        (-30.0, 0.0, -0.4905),
+        (30.0, 50.0, 0.9905),
+        (-30.0, 50.0, 0.0095),
+    ] {
+        let state = State {
+            q: &[degrees.to_radians()],
+            qd: &[0.0],
+            qdd: &[qdd],
+        };
+        assert_open_chain_torques(&pendulum, &state, &[tau]);
+    }
+}
+
+/// Two hanging links in series, against the Lagrangian of the double pendulum.
+#[test]
+fn double_pendulum_torques_match_the_lagrangian() {
+    let upper = Link {
+        mass: 2.0,
+        com: [0.0, 0.0, -0.1],
+        iyy: 0.01,
+    };
+    let lower = Link {
+        mass: 1.0,
+        com: [0.0, 0.0, -0.15],
+        iyy: 0.002,
+    };
+    let l = 0.2; // from the first pivot to the second
+    let bodies = [
+        Body {
+            link: upper,
+            joint: revolute_y([0.0; 3], 3.0),
+            parent: None,
+        },
+        Body {
+            link: lower,
+            joint: revolute_y([0.0, 0.0, -l], 3.0),
+            parent: Some(0),
+        },
+    ];
+
+    let lagrangian = |[q1, q2]: [f64; 2], [qd1, qd2]: [f64; 2], [qdd1, qdd2]: [f64; 2]| {
+        let (m1, m2) = (upper.mass, lower.mass);
+        let (c1, c2) = (0.1, 0.15); // from each pivot to its link's centre of mass
+        let k = m2 * l * c2;
+        let m22 = lower.iyy + m2 * c2 * c2;
+        let m12 = m22 + k * q2.cos();
+        let m11 = upper.iyy + m1 * c1 * c1 + m2 * l * l + m12 + k * q2.cos();
+        let h = k * q2.sin();
+        let g2 = m2 * G * c2 * (q1 + q2).sin();
+        let g1 = (m1 * c1 + m2 * l) * G * q1.sin() + g2;
+        [
+            m11 * qdd1 + m12 * qdd2 - h * qd2 * (2.0 * qd1 + qd2) + g1,
+            m12 * qdd1 + m22 * qdd2 + h * qd1 * qd1 + g2,
+        ]
+    };
+
+    let bent = [30.0_f64.to_radians(), 20.0_f64.to_radians()];
+    let at_rest = lagrangian(bent, [0.0; 2], [0.0; 2]);
+    assert!(
+        (at_rest[0] - 3.089234).abs() < 1e-6 && (at_rest[1] - 1.127234).abs() < 1e-6,
+        "the reference itself must give the hand-worked rest torques, got {at_rest:?}"
+    );
+
+    for (q, qd, qdd) in [
+        (bent, [0.0, 0.0], [0.0, 0.0]),
+        (bent, [0.0, 0.0], [1.0, 0.0]),
+        (bent, [2.0, 3.0], [0.0, 0.0]),
+        (bent, [2.0, 3.0], [1.0, -2.0]),
+        ([-1.0, 2.0], [-1.0, 3.0], [4.0, -2.0]),
+    ] {
+        let state = State {
+            q: &q,
+            qd: &qd,
+            qdd: &qdd,
+        };
+        assert_open_chain_torques(&bodies, &state, &lagrangian(q, qd, qdd));
+    }
+}
