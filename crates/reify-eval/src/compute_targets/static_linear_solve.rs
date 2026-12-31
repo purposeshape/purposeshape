@@ -15,9 +15,9 @@ use reify_ir::{OpaqueState, ParamNotApplicable, Value};
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
-    CachedFactor, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl,
-    SolveEvent, SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver,
-    SpdSystem, Strategy, StrategyReason, SystemInvalid, choose_strategy,
+    CachedFactor, FactorReuse, LinearSolverChoice, NearNullspace, NpdSite, PreconditionerKind,
+    SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop,
+    SpdSolver, SpdSystem, Strategy, StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
     AssemblyElement, CgSolverOptions, DirichletBc, apply_dirichlet_row_elimination,
@@ -293,7 +293,7 @@ pub(crate) fn solve_static(
 
     let warm_for = |strategy| better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
 
-    let system = SpdSystem::new(k)
+    let system = SpdSystem::new(k, NearNullspace::of_nodes(mesh.coords.to_vec()))
         .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
     let prepare = |system, cached: Option<&CachedFactor>| {
         let (choice, policy) = (options.choice, &edge.policy);
@@ -620,6 +620,12 @@ fn system_error(invalid: SystemInvalid, coords: &[[f64; 3]]) -> Diagnostic {
         | SystemInvalid::NonCanonical
         | SystemInvalid::NonFiniteEntry { .. } => {
             panic!("INV: assemble_stiffness returns a finite canonical square matrix: {invalid}")
+        }
+        SystemInvalid::NearNullspaceLength { .. }
+        | SystemInvalid::UnknownNode { .. }
+        | SystemInvalid::UnknownComponent { .. }
+        | SystemInvalid::NonFiniteCoordinate { .. } => {
+            panic!("INV: the mesh K is assembled on has finite nodes, three DOFs each: {invalid}")
         }
     }
 }

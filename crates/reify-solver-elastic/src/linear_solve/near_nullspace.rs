@@ -1,3 +1,62 @@
+//! What the seam knows of the mesh behind a stiffness: the node and the
+//! displacement component of every DOF. From it the seam builds the six
+//! rigid-body motions, which an elastic stiffness barely resists (PRD
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §4 S15).
+
+/// Per DOF of a system, the node it belongs to and its displacement
+/// component; and where the nodes are. The DOFs of one node need be neither
+/// complete nor adjacent, so a system may leave constrained ones out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NearNullspace {
+    /// Per DOF: its node, an index into `node_coords`.
+    pub dof_node: Vec<u32>,
+    /// Per DOF: its component, 0 for x, 1 for y, 2 for z.
+    pub dof_component: Vec<u8>,
+    pub node_coords: Vec<[f64; 3]>,
+}
+
+impl NearNullspace {
+    /// Of a full system on `node_coords`: DOF `3·node + axis` is component
+    /// `axis` of `node`.
+    ///
+    /// # Panics
+    /// If there are more than `u32::MAX` nodes.
+    pub fn of_nodes(node_coords: Vec<[f64; 3]>) -> Self {
+        let n_nodes = u32::try_from(node_coords.len()).expect("node indices fit in u32");
+        Self {
+            dof_node: (0..n_nodes).flat_map(|node| [node; 3]).collect(),
+            dof_component: (0..n_nodes).flat_map(|_| [0, 1, 2]).collect(),
+            node_coords,
+        }
+    }
+
+    /// One row per DOF: its displacement in each of the six rigid-body
+    /// motions, three translations then three rotations about the centroid of
+    /// `node_coords`.
+    pub(crate) fn rigid_body_rows(&self) -> Vec<[f64; 6]> {
+        let count = self.node_coords.len() as f64;
+        let mut centroid = [0.0; 3];
+        for coords in &self.node_coords {
+            for (c, x) in centroid.iter_mut().zip(coords) {
+                *c += x / count;
+            }
+        }
+        self.dof_node
+            .iter()
+            .zip(&self.dof_component)
+            .map(|(&node, &component)| {
+                let at = self.node_coords[node as usize];
+                let [x, y, z]: [f64; 3] = std::array::from_fn(|axis| at[axis] - centroid[axis]);
+                match component {
+                    0 => [1.0, 0.0, 0.0, 0.0, z, -y],
+                    1 => [0.0, 1.0, 0.0, -z, 0.0, x],
+                    _ => [0.0, 0.0, 1.0, y, -x, 0.0],
+                }
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::NearNullspace;
