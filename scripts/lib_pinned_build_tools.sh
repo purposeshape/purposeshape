@@ -24,17 +24,8 @@
 #       install record already lists CRATE VERSION, so a damaged binary at
 #       the pin is left in place: that case fails naming `cargo uninstall`.
 #   ensure_pinned_sccache
-#       ensure_pinned_cargo_tool for sccache, then, while sccache.service is
-#       active, restarts it when this call changed the installed version or
-#       when its running server does not report the pin (or its version
-#       cannot be read). The long-lived server, not the client, computes
-#       cache keys, and a later `systemctl --user enable --now` does not
-#       restart a running unit. Asking the server, not only the install,
-#       means a re-run also restarts a server an earlier failed restart or a
-#       hand-run `cargo install` left behind. A failed restart is a warning,
-#       not a failure. Blind spot: with no server at the address the client
-#       asks (SCCACHE_SERVER_UDS / SCCACHE_SERVER_PORT, else the default
-#       port), sccache answers with the client's own version.
+#       ensure_pinned_cargo_tool for sccache, which CANON builds under the
+#       `shared` and `mixed` host policies run as their private server.
 #   ensure_pinned_tree_sitter_cli
 #       ensure_pinned_cargo_tool for tree-sitter-cli, pointing bindgen at
 #       gcc's stdbool.h directory when one exists.
@@ -72,24 +63,6 @@ _pinned_build_tools_version() {
     out=$("$1" --version 2>/dev/null) || return 0
     read -r name version rest <<<"$out" || true
     printf '%s\n' "${version:-}"
-}
-
-# _pinned_build_tools_server_version — prints the top-level `version` of
-# `sccache --show-stats --stats-format json`, or nothing when the query fails,
-# outlasts its hang guard or carries no such string. Always returns 0. A
-# reachable server answers with its own version; with none, sccache answers
-# with the client's.
-_pinned_build_tools_server_version() {
-    local out
-    out=$(timeout 60 sccache --show-stats --stats-format json 2>/dev/null) || return 0
-    python3 -c '
-import json, sys
-try:
-    version = json.load(sys.stdin).get("version")
-except Exception:
-    version = None
-print(version if isinstance(version, str) else "")
-' <<<"$out" 2>/dev/null || true
 }
 
 ensure_pinned_cargo_tool() {
@@ -132,34 +105,7 @@ ensure_pinned_cargo_tool() {
 }
 
 ensure_pinned_sccache() {
-    local before server reason
-    before=$(_pinned_build_tools_version sccache)
-    ensure_pinned_cargo_tool sccache sccache "$PINNED_SCCACHE_VERSION" || return
-    if ! systemctl --user is-active --quiet sccache.service >/dev/null 2>&1; then
-        return 0
-    fi
-    if [ "$before" != "$PINNED_SCCACHE_VERSION" ]; then
-        reason="this run installed sccache $PINNED_SCCACHE_VERSION over ${before:-an unreadable or absent copy}"
-    else
-        server=$(_pinned_build_tools_server_version)
-        if [ "$server" = "$PINNED_SCCACHE_VERSION" ]; then
-            _pinned_build_tools_say info "sccache.service's server already runs sccache $PINNED_SCCACHE_VERSION"
-            return 0
-        fi
-        if [ -n "$server" ]; then
-            reason="its server reports sccache $server"
-        else
-            reason="its server's version could not be read"
-        fi
-    fi
-    if systemctl --user restart sccache.service; then
-        _pinned_build_tools_say info "restarted sccache.service ($reason): its server now runs sccache $PINNED_SCCACHE_VERSION"
-    else
-        _pinned_build_tools_say warning "sccache.service was not restarted ($reason), so its running server may" \
-            "still key compiles with another sccache; run: systemctl --user restart sccache.service" \
-            "(re-running scripts/setup-dev.sh also retries it)"
-    fi
-    return 0
+    ensure_pinned_cargo_tool sccache sccache "$PINNED_SCCACHE_VERSION"
 }
 
 ensure_pinned_tree_sitter_cli() {
