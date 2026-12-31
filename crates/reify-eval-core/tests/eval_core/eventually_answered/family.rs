@@ -4,8 +4,8 @@
 use std::fmt;
 
 use reify_eval_core::{Demand, Input, InputKey, Path, Priority, StepKey};
+use reify_eval_kind_checks::choices::Offered;
 
-use super::choices::Offered;
 use crate::every_order;
 use crate::toy::{self, Got};
 

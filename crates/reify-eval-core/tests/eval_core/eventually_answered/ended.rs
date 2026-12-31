@@ -6,13 +6,15 @@
 //! number of paths ends it as it comes to work out each path in turn. What
 //! its end drops must strand neither the other request nor a later one.
 
+use reify_eval_kind_checks::choices::{Extent, Plan};
+use reify_eval_kind_checks::orders::walk_orders;
+
 use super::allowance::{Allowance, ENDLESS};
-use super::choices::{Extent, Plan};
-use super::drive::{Bounds, Broken, Drive, run};
+use super::drive::{Bounds, Drive, run};
 use super::family::{Family, Sections};
-use super::judge::Breach;
+use super::judge::{Breach, Broken};
 use super::reached::Reached;
-use super::walk::{Failed, hold_each_asked_alone, walk_orders};
+use super::walk::{Failed, hold_each_asked_alone};
 
 /// The sorts of budget, each by how much a request may spend.
 const BUDGETS: [fn(u32) -> Allowance; 2] = [Allowance::Ticks, Allowance::Paths];

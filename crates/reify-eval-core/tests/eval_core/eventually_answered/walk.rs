@@ -3,11 +3,13 @@
 
 use std::fmt;
 
+use reify_eval_kind_checks::choices::{Extent, Plan};
+use reify_eval_kind_checks::orders::{shown_choices, walk_orders};
+
 use super::allowance::Allowance;
-use super::choices::{Choice, Extent, Plan, departures, each_order};
-use super::drive::{Bounds, Broken, Drive, run};
+use super::drive::{Bounds, Drive, run};
 use super::family::{Case, Entry, Family};
-use super::judge::{Breach, hold_asked_alone};
+use super::judge::{Breach, Broken, hold_asked_alone};
 use super::reached::Reached;
 
 /// A run that broke what it is held to, told so that it can be run again.
@@ -28,33 +30,6 @@ impl fmt::Display for Failed {
         writeln!(f, "  {}", shown_choices(made))?;
         write!(f, "{breach}")
     }
-}
-
-/// `made` up to its last departure: from there on a run takes the first
-/// option each time.
-fn shown_choices(made: &[Choice]) -> String {
-    let departing = made.iter().rposition(|choice| choice.departs());
-    let (told, rest) = made.split_at(departing.map_or(0, |last| last + 1));
-    let mut told: Vec<_> = told.iter().map(ToString::to_string).collect();
-    told.push(format!("then the first option {} times", rest.len()));
-    told.join(", ")
-}
-
-/// The most departures a failure is looked for with, once one is found.
-const FEWEST_LOOKED_FOR: usize = 2;
-
-/// Runs `run` under each order of `extent`; how many distinct orders it
-/// ran. Where one fails, gives the failure with the fewest departures from
-/// the first option, up to `FEWEST_LOOKED_FOR`, or the one found.
-pub fn walk_orders(
-    extent: Extent,
-    mut run: impl FnMut(Plan) -> Result<Vec<Choice>, Broken>,
-) -> Result<u64, Broken> {
-    each_order(extent, &mut run).map_err(|found| {
-        let fewer = departures(&found.made).min(FEWEST_LOOKED_FOR + 1);
-        let mut least = (0..fewer).map(|most| each_order(Extent::DepartingAtMost(most), &mut run));
-        least.find_map(Result::err).unwrap_or(found)
-    })
 }
 
 /// Asks for the paths of `case` as its entry says, leaves the snapshot

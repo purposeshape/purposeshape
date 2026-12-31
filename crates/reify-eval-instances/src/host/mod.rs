@@ -12,6 +12,8 @@ mod load;
 mod offered_checks;
 mod per_kind;
 #[cfg(test)]
+mod rounds_in_every_order;
+#[cfg(test)]
 mod scenario_g2;
 #[cfg(test)]
 mod scenario_g3;

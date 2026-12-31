@@ -51,7 +51,7 @@ impl fmt::Display for Choice {
 }
 
 /// How many of `made` took another option than the first.
-pub fn departures(made: &[Choice]) -> usize {
+pub(crate) fn departures(made: &[Choice]) -> usize {
     made.iter().filter(|choice| choice.departs()).count()
 }
 
@@ -98,6 +98,24 @@ pub struct Bound {
 }
 
 impl Bound {
+    /// For a run in the core's own order, which sets the bounds of the
+    /// others: `most` is far above what a design of a few nodes takes.
+    pub const fn far_above(most: u64) -> Self {
+        let fixed_as = "a number far above what a design of a few nodes takes in the core's own \
+                        order";
+        Self { most, fixed_as }
+    }
+
+    /// For any order of a case that took `own` in the core's own order: ten
+    /// times as much, and ten more. Another order can run a body again, or
+    /// break a ring one rest later, but a few times each, not ten.
+    pub fn for_a_case_that_took(own: u64) -> Self {
+        Self {
+            most: 10 * own + 10,
+            fixed_as: "ten times what the case took in the core's own order, and ten more",
+        }
+    }
+
     /// # Panics
     ///
     /// If `taken` of `what` is more than the run may take.
@@ -285,7 +303,7 @@ impl fmt::Display for Extent {
 /// fails; how many distinct orders it ran, since one can be drawn twice.
 /// `run` runs the case by the plan it is given and gives back the choices
 /// the run made.
-pub fn each_order<E>(
+pub(crate) fn each_order<E>(
     extent: Extent,
     mut run: impl FnMut(Plan) -> Result<Vec<Choice>, E>,
 ) -> Result<u64, E> {
@@ -334,6 +352,7 @@ fn following(mut made: Vec<Choice>, most: usize) -> Option<Vec<Choice>> {
     None
 }
 
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
@@ -459,5 +478,19 @@ mod tests {
         for _ in 0..3 {
             choices.nothing_ready();
         }
+    }
+
+    #[test]
+    fn a_run_may_take_ten_times_what_the_case_took_and_ten_more() {
+        assert_eq!(Bound::for_a_case_that_took(0).most, 10);
+        let bound = Bound::for_a_case_that_took(7);
+        assert_eq!(bound.most, 80);
+        bound.hold(80, "rounds");
+    }
+
+    #[test]
+    #[should_panic(expected = "not at rest after 10000 rounds")]
+    fn a_run_in_the_core_s_own_order_is_stopped_at_a_fixed_number_far_above() {
+        Bound::far_above(10_000).hold(10_001, "rounds");
     }
 }
