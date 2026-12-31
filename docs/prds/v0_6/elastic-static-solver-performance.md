@@ -755,10 +755,19 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
     the session, each at most what its tier decision allowed (`auto_direct_budget` or
     `direct_ceiling`). Counting them is #13329's.
   - *A re-factorisation* holds the old factor until the new one is donated, so its peak is two factors.
-- **Eviction cost.** The pool evicts the lowest `cost_per_byte` first, and today's elastic trampoline
-  sets it to `1 / size_bytes`, which would make a large factor the first casualty. π sets a factor-
-  carrying value's cost from the work it saves — `predicted_flops / estimated_size_bytes` (α's
-  estimate) — so an expensive factor outlives a cheap one of equal size. BT34 holds either way.
+- **Eviction cost.** The pool evicts the lowest `cost_per_byte` first and reads it as seconds of
+  recomputation per byte, across every target's states. Before π the elastic trampoline set it to
+  `1 / size_bytes`, which ranks a factor by its size alone. π sets a factor-carrying value's cost from
+  the work it saves: `predicted_flops / NOMINAL_FLOPS_PER_SEC / estimated_size_bytes`, from α's
+  estimate. So an expensive factor outlives a cheap one of equal size, and a factor rebuilt in a
+  fraction of a second does not outlive a slice that took minutes. BT34 holds either way.
+  [Amended 2026-12-31, π #8379]
+  - *The rate* is 1e10 flops/s, a constant and not a timing, so equal systems always rank alike. One
+    thread of a release build factored T1's grid at 1.04e10 (2.87e11 flops, 27.7 CPU s) and four
+    other grids of 6,591–61,965 DOF at 0.4–1.3e10. The 2,562-DOF smoke cantilever ran at 4e8; its
+    factorisation takes 8 ms.
+  - *An iterate without a factor* keeps `1 / size_bytes`, one nominal second, as modal and trajectory
+    states do. It is small, so it outranks most factors; evicting it would free few bytes.
 - **Not cached:**
   - **AMG hierarchies.** Setup depends on the matrix values (strength graph, smoothed prolongator,
     Galerkin products), so it cannot be reused across a value change. On an unchanged `K` the cheap

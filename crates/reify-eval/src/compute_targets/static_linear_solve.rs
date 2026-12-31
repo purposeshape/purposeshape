@@ -679,6 +679,7 @@ fn position([x, y, z]: [f64; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use reify_core::{Diagnostic, DiagnosticCode, Severity};
     use reify_ir::OpaqueState;
@@ -697,8 +698,9 @@ mod tests {
         strategy_info, warm_start_beneficial,
     };
     use crate::CancellationHandle;
+    use crate::compute_targets::fdm_slice::fresh_slice_cost;
     use crate::compute_targets::solver_reuse::SolverReuse;
-    use crate::compute_targets::static_warm_state::StaticWarmState;
+    use crate::compute_targets::static_warm_state::{NOMINAL_FLOPS_PER_SEC, StaticWarmState};
     use crate::solver_progress::{
         SolverProgressSink, SolverProgressUpdate, install_solve_dispatch_context,
     };
@@ -1478,12 +1480,25 @@ mod tests {
             let solution = Bar::new().solved(options(choice));
             let factor = solution.report.factor.expect("a direct solve analyses");
             let bytes = ITERATE_BYTES + factor.factor_bytes as usize;
+            let rebuild_secs = factor.predicted_flops / NOMINAL_FLOPS_PER_SEC;
             assert_eq!(
                 donated(&solution),
-                (bytes, Some(factor.predicted_flops / bytes as f64)),
+                (bytes, Some(rebuild_secs / bytes as f64)),
                 "{choice:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_factor_rebuilt_in_an_instant_ranks_below_a_slice_that_took_a_minute() {
+        let (_, factor_cost) = donated(&Bar::new().solved(options(LinearSolverChoice::Direct)));
+        let factor_cost = factor_cost.expect("a factor has a cost");
+        let slice_cost = fresh_slice_cost(Duration::from_secs(60), 10 << 20)
+            .expect("a slice that took time has a cost");
+        assert!(
+            factor_cost < slice_cost,
+            "the pool would evict a slice at {slice_cost:e} before a factor at {factor_cost:e}"
+        );
     }
 
     #[test]
