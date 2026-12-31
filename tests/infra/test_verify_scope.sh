@@ -112,8 +112,9 @@ assert "docs/yaml-only: tests/infra/test_manifest_fixture_citations.sh exists (t
 # owns the manifest-fixture-citation one (task #6432). None is a
 # re-escalation: all are seconds-long hermetic bash, and the assertion that
 # no cargo workspace pass appears is what pins that.
-# PG-1b's branch case stays zero: task 5125's merge-tier-only PTODO stands
-# for --scope branch, which PT-CTRL-BRANCH (beside PG-1b) pins. PG-2..PG-5
+# PG-1b's branch case plans the manifest-fixture-citation leaf alone: task
+# 5125's merge-tier-only PTODO stands for --scope branch, which
+# PT-CTRL-BRANCH (beside PG-1b) pins. PG-2..PG-5
 # are CONTROLS: green before AND after, they pin the carve-out as narrow and
 # never-subtracting, so any later widening has to be a deliberate, reviewed
 # act rather than a silent side effect. PG-1b, right after it, is its
@@ -136,13 +137,15 @@ assert "PG-1/docs+fixture: hook still completes in seconds — no cargo nextest 
 # Scenario PG-1b: branch-scope twin of PG-1 (task 5536).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario PG-1b: docs + manifest + NEW prd-gate .ri fixture on a BRANCH -> no heavy checks ---"
+echo "--- Scenario PG-1b: docs + manifest + NEW prd-gate .ri fixture on a BRANCH -> no heavy checks, ONE cheap leaf (task #6432) ---"
 plan_for_branch "$FIX_B" docs/prds/v0_6/foo.md docs/prds/v0_6/foo.capability-manifest.yaml \
     tests/prd-gate/fixtures/new_prd_fixture.ri
 assert "PG-1b/branch docs+fixture: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
-assert "PG-1b/branch docs+fixture: zero command leaves (empty plan)" \
-    test "$(plan_cmdcount)" -eq 0
+assert "PG-1b/branch docs+fixture: exactly one command leaf" \
+    test "$(plan_cmdcount)" -eq 1
+assert "PG-1b/branch docs+fixture: the leaf is tests/infra/test_manifest_fixture_citations.sh, whose verdict a manifest or a fixture can change" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
 
 echo ""
 echo "--- Scenario PG-2: Rust-consumed prd-gate fixture -> stays conservative (control, green before AND after) ---"
@@ -401,15 +404,20 @@ assert "PT-CTRL-DOCS: one leaf is tests/infra/test_manifest_fixture_citations.sh
 # ---------------------------------------------------------------------------
 # Scenario PT-CTRL-BRANCH: per-task --scope branch lanes are untouched by the
 # cheap PTODO gate (task 6817's selector is keyed on SCOPE=staged only — task
-# 5125's merge-tier-only PTODO stands deliberately for branch scope).
+# 5125's merge-tier-only PTODO stands deliberately for branch scope). The one
+# leaf a new fixture does select there is the manifest-fixture-citation gate
+# (task #6432), because a fixture add can turn a manifest's bare name into a
+# violation.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario PT-CTRL-BRANCH: staged->branch twin of PT-1 -> NO cheap PTODO gate leaf, still zero command leaves (control) ---"
+echo "--- Scenario PT-CTRL-BRANCH: staged->branch twin of PT-1 -> NO cheap PTODO gate leaf, only the manifest-fixture-citation leaf (control) ---"
 plan_for_branch "$FIX_B" tests/prd-gate/fixtures/new_prd_fixture.ri
 assert "PT-CTRL-BRANCH: plan lacks the cheap PTODO gate leaf (task 5125's merge-tier-only PTODO stands for --scope branch; the merge gate remains the authority there)" \
     plan_lacks 'tests/infra/test_reify_audit_ptodo\.sh'
-assert "PT-CTRL-BRANCH: still zero command leaves (--scope branch is untouched by task 6817)" \
-    test "$(plan_cmdcount)" -eq 0
+assert "PT-CTRL-BRANCH: exactly one command leaf (--scope branch is untouched by task 6817)" \
+    test "$(plan_cmdcount)" -eq 1
+assert "PT-CTRL-BRANCH: the leaf is tests/infra/test_manifest_fixture_citations.sh" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
 
 # ---------------------------------------------------------------------------
 # Scenarios PT-RATCHET-*: the EMITTER half of REIFY_PTODO_RATCHET_REQUIRED
