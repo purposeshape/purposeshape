@@ -311,9 +311,9 @@ JS
 #
 # Stamp every entry under <dir> except target/ and <dir> itself to 2020-01-01,
 # reproducing what scripts/seed-warm-lane.sh does to a lane (measured in
-# _lane-26: every entry under tree-sitter-reify/src/ reads `Jan  1  2020`). A
-# root dated 2020 makes a leaked fixture look years old to any mtime-based
-# cleanup.
+# _lane-26: every entry under tree-sitter-reify/src/ reads `Jan  1  2020`).
+# <dir> keeps its own mtime: dated 2020, a live fixture would look stale to an
+# age-based /tmp sweep, and a leaked one would hide when it was made.
 #
 # LOAD-BEARING, not decoration. Without it the stale parser.c would carry a
 # mtime of NOW — newer than .grammar_hash.stamp — and build.rs's OLD condition 4
@@ -1007,8 +1007,7 @@ test_masked_path_dir_helper_allocates_no_temp_of_its_own() {
 }
 
 test_normalize_lane_mtimes_stamps_the_copies_not_the_fixture_root() {
-    # The stamp belongs to what a lane holds, not to the temp dir itself: a
-    # fixture root dated 2020 would look years old to any mtime-based cleanup.
+    # The stamp belongs to what a lane holds, not to the temp dir itself.
     local va fix stamp
     va=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$va'")
     ts_write_grammar_variant "$va" a
