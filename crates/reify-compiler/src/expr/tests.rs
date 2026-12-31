@@ -2709,16 +2709,19 @@ fn compile_expr_resolves_a_call_from_the_scopes_env() {
 }
 
 /// The hide set travels with the env's enum table: a hidden enum is not
-/// nameable until a revealing copy of the table is the env's.
+/// nameable until the env's table is the one text of the enum's own module
+/// compiles against.
 #[test]
-fn a_hidden_enum_in_the_scopes_env_is_not_nameable_until_revealed() {
+fn a_hidden_enum_in_the_scopes_env_is_nameable_to_its_own_modules_text() {
     use crate::scope::module_env_view::{EmptyModuleEnv, EnvWithTables};
     let module = shade_and_twice();
     let path = reify_core::ModulePath::single("probe");
     let bare = EmptyModuleEnv::at(&path);
     let shade = HashSet::from(["Shade".to_string()]);
-    let hidden = EnumTable::new(module.enum_defs.clone(), shade.clone());
-    let revealed = hidden.revealing(&shade);
+    let hidden = EnumTable::new(module.enum_defs.clone(), shade);
+    let revealed = hidden
+        .with_home(&EnumTable::all_nameable_borrowed(&module.enum_defs))
+        .expect("Shade is hidden here");
     let shade_type = Type::Enum(reify_core::DefRef::new(module.path.clone(), "Shade"));
 
     let (tree, diagnostics) = compile_over("Shade.Dark", &EnvWithTables::over(&bare, &hidden, &[]));

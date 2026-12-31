@@ -58,23 +58,28 @@
 //! pub aliases is live. A parametric body (#10297), and the body of a
 //! non-parametric alias that names an entity (#10354), resolves its ALIAS
 //! names against the `body_scope` its defining module captured on export, so
-//! an importer's own alias cannot capture them, and its ENTITY names resolve
-//! at the use site.
+//! an importer's own alias cannot capture them. Its ENUM names mean what they
+//! mean in that module ([`BodyEnums`], esc-11339-2), and its other ENTITY names
+//! resolve at the use site.
 //!
 //! Prelude-vs-prelude alias collisions are bound by [`crate::name_env`] when
 //! the `PreludeContext` is built, so the `prelude_aliases` slice holds one
 //! alias per name and the seed loop below never meets a prelude duplicate
 //! (`prelude_context` § "Cross-prelude collision policy").
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use reify_ast::TypeAliasDecl;
-use reify_core::{Diagnostic, DiagnosticLabel};
+use reify_core::{Diagnostic, DiagnosticLabel, ModulePath};
 
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::enums_phase::enum_shadow_of;
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
+use crate::scope::module_env_view::ModuleProvider;
 use crate::type_resolution::{
-    ResolutionCtx, TypeAliasEntry, resolve_alias_dfs, validate_pub_parametric_alias_def_site,
+    BodyEnums, EnumFallback, ResolutionCtx, TypeAliasEntry, resolve_alias_dfs, validate_pub_parametric_alias_def_site,
 };
 use crate::types::{CompiledModule, CompiledTrait, CompiledTypeAlias, TopologyTemplate};
 
@@ -103,7 +108,17 @@ pub(crate) fn phase_aliases(
     ctx: &mut CompilationCtx,
     prelude_aliases: &[CompiledTypeAlias],
     alias_refs: &[&TypeAliasDecl],
+    envs: &ModuleEnvs<'_>,
 ) {
+    let known_enums = RefCell::new(HashMap::new());
+    let enums_of = |module: &ModulePath| {
+        known_enums
+            .borrow_mut()
+            .entry(module.clone())
+            .or_insert_with(|| body_enums_of(module, envs))
+            .clone()
+    };
+
     // Collect user-declared alias names so we can let them shadow prelude entries.
     let user_alias_names: HashSet<&str> = alias_refs.iter().map(|d| d.name.as_str()).collect();
 
@@ -116,7 +131,7 @@ pub(crate) fn phase_aliases(
         if user_alias_names.contains(pa.name.as_str()) {
             continue;
         }
-        let entry = TypeAliasEntry::from_compiled_for_prelude(pa);
+        let entry = TypeAliasEntry::from_compiled_for_prelude(pa, &enums_of);
         // Use register_as_prelude_seed so the entry is excluded from
         // into_compiled() and iter() (which feed the module's exported
         // type_aliases and content hash).  Err cannot arise from a prelude
@@ -156,6 +171,18 @@ pub(crate) fn phase_aliases(
             &mut ctx.diagnostics,
         );
     }
+}
+
+/// What an enum name means in an alias body the module at `module` wrote;
+/// `None` when `envs` does not hold that module.
+fn body_enums_of(module: &ModulePath, envs: &ModuleEnvs<'_>) -> Option<Arc<BodyEnums>> {
+    Some(Arc::new(BodyEnums {
+        fallback: EnumFallback::of(&envs.enum_table_of(module)?),
+        shadow: envs
+            .env(module)
+            .map(|env| enum_shadow_of(&env))
+            .unwrap_or_default(),
+    }))
 }
 
 /// Post-entity-phase validation hook: validate every user-declared `pub`

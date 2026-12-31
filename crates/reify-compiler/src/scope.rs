@@ -529,7 +529,7 @@ impl<'u> CompilationScope<'u> {
     /// ([`Self::tables_overlay`]): every binding is kept, and its expressions
     /// resolve against `tables`' enum and function tables. How a position
     /// installs tables other than its scope's own: an imported trait
-    /// default's revealing enum table (`conformance::checker`) and a source
+    /// default's enum table (`conformance::checker`) and a source
     /// unit's text-module tables (`source_unit::compile_source_unit`).
     ///
     /// `tables` must be over [`Self::module`], which debug builds assert: an
@@ -986,6 +986,22 @@ impl<'u> CompilationScope<'u> {
         self.sub_facts(sub_name)
             .is_some_and(|f| f.has_realization(member) || f.is_forward_declared())
     }
+}
+
+/// `compile` run on the scope text of another module compiles in: `scope` itself, or, when
+/// `origin` says what enum names mean in that text, `scope` reading `origin` for its enum
+/// table. Only the enum table changes: the derived scope keeps `scope`'s bindings and its
+/// function table.
+pub(crate) fn in_origin_scope<R>(
+    scope: &CompilationScope<'_>,
+    origin: Option<EnumTable<'_>>,
+    compile: impl FnOnce(&CompilationScope<'_>) -> R,
+) -> R {
+    let Some(origin) = origin else {
+        return compile(scope);
+    };
+    let tables = scope.tables_overlay(&origin, scope.module.function_table());
+    compile(&scope.with_tables(&tables))
 }
 
 #[cfg(test)]

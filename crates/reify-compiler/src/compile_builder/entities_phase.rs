@@ -46,7 +46,7 @@ use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv}
 use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::compile_builder::pass_schedule::{PassSchedule, PassStep};
 use crate::compile_builder::prelude_registries::PreludeRegistries;
-use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
+use crate::compile_builder::traits_phase::{build_trait_registry, trait_homes};
 use crate::conformance::ObligationProvenance;
 use crate::conformance::arg_conformance::{
     check_ctor_named_arg, check_fn_arg_conformance, check_param_default_conformance,
@@ -171,7 +171,7 @@ pub(crate) fn phase_entities(
     // the Structure-filtered map below leaves `let res = self.o.resolution`
     // typed `Type::Error` with a bogus `RealizationDecl`.
 
-    let trait_home_enums = trait_home_enum_names(&registries_env);
+    let trait_homes = trait_homes(&registries_env);
     let obligation_provenance =
         ObligationProvenance::new(&parsed.declarations, tier_env.tier_templates());
 
@@ -182,7 +182,7 @@ pub(crate) fn phase_entities(
         tier_env: &tier_env,
         provider: envs,
         local_entity_names: &local_entity_names,
-        trait_home_enums: &trait_home_enums,
+        trait_homes: &trait_homes,
         obligation_provenance: &obligation_provenance,
     };
 

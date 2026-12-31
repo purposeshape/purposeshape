@@ -61,6 +61,14 @@ pub trait ModuleEnvView {
 pub trait ModuleProvider {
     /// The module at `path`, if the provider holds it.
     fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule>;
+
+    /// The enum table the module at `path` was compiled with, which says what
+    /// an enum name means in that module's text. `None` when the provider does
+    /// not hold the module.
+    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>> {
+        let module = self.compiled_module(path)?;
+        Some(EnumTable::all_nameable(module.enum_defs.clone()))
+    }
 }
 
 /// The env of a scope that resolves no constructor: it names its module and
@@ -107,7 +115,7 @@ impl ModuleEnvView for EmptyModuleEnv<'_> {
 /// The existing compile builds each scope over one (C-E2): the tables a
 /// position resolves against are the compile's own, the resolution enums and
 /// the in-progress call table, not a function of the position's env. So are
-/// an imported trait default's revealing enum table and a source unit's
+/// an imported trait default's enum table and a source unit's
 /// text-module tables, each installed with `CompilationScope::with_tables`
 /// over an overlay of the scope's own env (`CompilationScope::tables_overlay`),
 /// and the reduced table of an annotation materialize, whose scope

@@ -84,9 +84,7 @@ fn resolve_variant_head<'a>(
             .map(|v| VariantHead::Declared(e, v))
     };
     let annotated_enum = match expected_type {
-        Some(Type::Enum(def)) => enum_defs
-            .nameable()
-            .find(|e| e.name == def.name && e.module == def.module),
+        Some(Type::Enum(def)) => enum_defs.nameable().find(|e| e.is(def)),
         Some(Type::Applied { name, .. }) => enum_defs.nameable().find(|e| &e.name == name),
         _ => None,
     };

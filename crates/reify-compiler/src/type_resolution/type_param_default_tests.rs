@@ -53,6 +53,7 @@ fn alias_entry(name: &str, span: SourceSpan) -> TypeAliasEntry {
         type_params: vec![],
         type_expr: None,
         body_scope: None,
+        body_enums: None,
         is_pub: false,
         span,
         content_hash: reify_core::ContentHash::of_str(name),

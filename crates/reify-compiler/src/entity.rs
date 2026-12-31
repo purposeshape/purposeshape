@@ -46,13 +46,13 @@ use crate::member_cell_decls::{
 };
 use crate::pending_bound_check::PendingBoundCheck;
 use crate::rejected_param_defaults::RejectedParamDefaults;
-use crate::scope::CompilationScope;
+use crate::scope::{CompilationScope, in_origin_scope};
 use crate::scope::module_env_view::EnvWithTables;
 use crate::scope::sub_facts::{ArmMemberMap, MatchArmSub, SubFacts, member_type_map_from_template};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
-    ResolutionCtx, lower_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
+    EnumTable, ResolutionCtx, lower_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
     resolve_type_expr,
 };
 use crate::types::{
@@ -1600,7 +1600,7 @@ pub(crate) fn compile_entity(
         check_trait_conformance(
             structure,
             trait_registry,
-            prelude.trait_home_enums,
+            prelude.trait_homes,
             rctx,
             &mut scope,
             &mut value_cells,
@@ -5200,9 +5200,12 @@ pub(crate) fn expand_constraint_inst(
         .rewritten(&instantiated)
         .unwrap_or(instantiated.as_slice());
     let num_predicates = predicates.len();
+    let origin = constraint_origin_enum_table(def, ci, &arg_bindings, scope);
     for (pred_idx, predicate) in predicates.iter().enumerate() {
         let first_fresh = diagnostics.len();
-        let compiled_expr = compile_expr(predicate, scope, diagnostics);
+        let compiled_expr = in_origin_scope(scope, origin.clone(), |scope| {
+            compile_expr(predicate, scope, diagnostics)
+        });
         label_unhoisted_queries_at_instantiation(&mut diagnostics[first_fresh..], ci.span);
 
         let id = ConstraintNodeId::new(entity_name, *constraint_index);
@@ -5246,6 +5249,45 @@ pub(crate) fn expand_constraint_inst(
             constraints.push(cc);
         }
     }
+}
+
+/// The enum table `def`'s predicates compile against in an instantiation outside the
+/// module that declares `def`: an enum name in them means what it means in that module
+/// (esc-11339-2). `None` keeps `scope`'s table: `def` is of `scope`'s own module, its
+/// module is not known, or its enum names all mean the same here.
+///
+/// The arguments, `ci`'s text, are substituted into the predicates, so they compile
+/// against the same table. An argument that means something else there (it names an enum
+/// of `scope`'s module that `def`'s module names differently) also keeps `scope`'s table,
+/// until arguments compile apart from the predicates (#11491). `arg_bindings` holds each
+/// argument as `scope` compiles it.
+fn constraint_origin_enum_table(
+    def: &CompiledConstraintDef,
+    ci: &reify_ast::ConstraintInstDecl,
+    arg_bindings: &[(String, CompiledExpr)],
+    scope: &CompilationScope<'_>,
+) -> Option<EnumTable<'static>> {
+    if def.module == *scope.module.path() {
+        return None;
+    }
+    let home = scope.provider.enum_table_of(&def.module)?;
+    let origin = scope.module.enum_table().with_home(&home)?;
+    let errors = |diagnostics: &[Diagnostic]| {
+        diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count()
+    };
+    let args_mean_the_same = ci.args.iter().zip(arg_bindings).all(|((_, arg), (_, here))| {
+        let (mut here_diagnostics, mut there_diagnostics) = (Vec::new(), Vec::new());
+        compile_expr(arg, scope, &mut here_diagnostics);
+        let there = in_origin_scope(scope, Some(origin.clone()), |scope| {
+            compile_expr(arg, scope, &mut there_diagnostics)
+        });
+        there.result_type == here.result_type
+            && errors(&there_diagnostics) == errors(&here_diagnostics)
+    });
+    args_mean_the_same.then_some(origin)
 }
 
 /// `def`'s predicates with the named arguments `args` substituted for its

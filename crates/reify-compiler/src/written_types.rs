@@ -12,7 +12,7 @@ use reify_core::Type;
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase;
-use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
+use crate::compile_builder::module_env::{ModuleEnv, ModuleEnvs, OwnDefinitions};
 use crate::compile_builder::resolution_context::resolution_context;
 use crate::prelude_context::PreludeContext;
 use crate::type_ctor_table::TypeCtorTable;
@@ -42,6 +42,7 @@ impl WrittenTypes {
             CompilationCtx::for_module(parsed.path.clone()),
             parsed,
             prelude,
+            &ModuleEnvs::of_slice(prelude.modules(), None),
         );
         enums_phase::resolve_enum_variant_payloads(
             &mut resolution.ctx,

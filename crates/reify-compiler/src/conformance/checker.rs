@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{
-    ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type,
-    ValueCellId,
+    ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Severity, SourceSpan,
+    Type, ValueCellId,
 };
 use reify_ir::{CompiledExpr, EnumDef};
 
@@ -12,7 +12,8 @@ use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
 use crate::member_cell_decls::retype_none_to_declared_option;
-use crate::scope::CompilationScope;
+use crate::scope::module_env_view::ModuleProvider;
+use crate::scope::{CompilationScope, in_origin_scope};
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
@@ -471,7 +472,7 @@ pub(super) fn check_phase_pre_register_default_types(
     structure_members: &HashMap<String, Type>,
     structure_name: &str,
     scope: &mut CompilationScope,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
+    trait_homes: &HashMap<String, ModulePath>,
     enum_defs: &EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> PreRegisterOutput {
@@ -533,7 +534,7 @@ pub(super) fn check_phase_pre_register_default_types(
         }
         let inferred = in_origin_scope(
             scope,
-            trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+            trait_origin_enum_table(ctx, idx, trait_homes, scope.provider, enum_defs),
             |scope| compile_inferred_let(&let_decl.value, scope, diagnostics),
         );
         let Some(compiled_expr) = inferred else {
@@ -922,7 +923,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     // built by the caller. Passed to `compile_assoc_function` so task 3941 ζ can
     // desugar bare member refs in assoc-fn bodies to `self.member`.
     conformer_members: &HashSet<String>,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
+    trait_homes: &HashMap<String, ModulePath>,
     enum_defs: &EnumTable,
     calls: crate::functions::CallTable<'_>,
     rctx: &ResolutionCtx,
@@ -930,7 +931,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     module: &reify_core::ModulePath,
     // The provider the conformer's entity scope carries, which each assoc fn
     // scope carries too.
-    provider: &dyn crate::scope::module_env_view::ModuleProvider,
+    provider: &dyn ModuleProvider,
     // Exact-match signatures of the structure's own `fn` members (built by
     // `collect_structure_assoc_fn_sigs`, shared with phase 5). Consulted before
     // pushing a required-fn override so a signature-mismatched override never
@@ -999,7 +1000,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // `default_sig`.
         let compiled = {
             let origin = (!is_override)
-                .then(|| trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs))
+                .then(|| trait_origin_enum_table(ctx, idx, trait_homes, provider, enum_defs))
                 .flatten();
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
             let fallback = origin.as_ref().map(EnumFallback::of);
@@ -1692,7 +1693,7 @@ pub(super) fn check_phase_inject_defaults(
     value_cells: &mut Vec<ValueCellDecl>,
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
+    trait_homes: &HashMap<String, ModulePath>,
     enum_defs: &EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -1723,7 +1724,7 @@ pub(super) fn check_phase_inject_defaults(
                 let default_expr = default_decl.default.as_ref().map(|expr| {
                     in_origin_scope(
                         scope,
-                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+                        trait_origin_enum_table(ctx, idx, trait_homes, scope.provider, enum_defs),
                         |scope| {
                             let mut compiled = compile_expr(expr, scope, diagnostics);
                             retype_none_to_declared_option(&mut compiled, cell_type);
@@ -1768,7 +1769,7 @@ pub(super) fn check_phase_inject_defaults(
                 let compiled_expr = match cell_type {
                     Some(annotation_ty) => in_origin_scope(
                         scope,
-                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+                        trait_origin_enum_table(ctx, idx, trait_homes, scope.provider, enum_defs),
                         |scope| {
                             let mut compiled = compile_expr(&let_decl.value, scope, diagnostics);
                             // Before the annotation check below: a `none` takes the
@@ -1845,7 +1846,7 @@ pub(super) fn check_phase_inject_defaults(
                 if !already_has {
                     let compiled_expr = in_origin_scope(
                         scope,
-                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
+                        trait_origin_enum_table(ctx, idx, trait_homes, scope.provider, enum_defs),
                         |scope| compile_expr(&constraint_decl.expr, scope, diagnostics),
                     );
 
@@ -1879,40 +1880,26 @@ pub(super) fn check_phase_inject_defaults(
 }
 
 /// The enum table default `idx`'s code compiles against when an imported trait supplies
-/// it: the conformer's table with the enums the trait's defining module declares revealed,
-/// since code written in a module may spell that module's own enums wherever it compiles
-/// (esc-5525-9). `None` keeps the conformer's table: a local trait's default, or an
-/// unattributed (ambient) one. Every compile of that default takes the narrowed table, and
-/// every type resolution in it takes [`origin_rctx`], whose enum fallback is rebuilt over
-/// that table.
-fn trait_origin_enum_table<'t>(
+/// it: an enum name in it means what it means in the trait's defining module, whatever
+/// enum of that name the conformer declares or imports (esc-5525-9, esc-11339-2), and
+/// may be one the module keeps private. `None` keeps the conformer's table: a local
+/// trait's default, an unattributed (ambient) one, or one whose module's enum names all mean
+/// the same here. Every compile of that default takes
+/// this table, and every type resolution in it takes [`origin_rctx`], whose enum fallback
+/// is rebuilt over it.
+fn trait_origin_enum_table(
     ctx: &MergeContext,
     idx: usize,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &EnumTable<'t>,
-) -> Option<EnumTable<'t>> {
-    let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
-    Some(enum_defs.revealing(home))
-}
-
-/// `compile` run on the scope a trait default's code compiles in: `scope` itself, or, when
-/// the default has a narrowed table ([`trait_origin_enum_table`]), `scope` reading `origin`
-/// for its enum table. Only the enum table changes: the derived scope keeps `scope`'s
-/// bindings and its function table.
-fn in_origin_scope<R>(
-    scope: &CompilationScope<'_>,
-    origin: Option<EnumTable<'_>>,
-    compile: impl FnOnce(&CompilationScope<'_>) -> R,
-) -> R {
-    let Some(origin) = origin else {
-        return compile(scope);
-    };
-    let tables = scope.tables_overlay(&origin, scope.module.function_table());
-    compile(&scope.with_tables(&tables))
+    trait_homes: &HashMap<String, ModulePath>,
+    provider: &dyn ModuleProvider,
+    enum_defs: &EnumTable<'_>,
+) -> Option<EnumTable<'static>> {
+    let home = trait_homes.get(ctx.default_trait_by_idx.get(&idx)?)?;
+    enum_defs.with_home(&provider.enum_table_of(home)?)
 }
 
 /// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin
-/// default's narrowed table ([`trait_origin_enum_table`]); `rctx` itself when there is
+/// default's own table ([`trait_origin_enum_table`]); `rctx` itself when there is
 /// none. A replacement, not a merge: the conformer's fallback, derived in `entity.rs`,
 /// does not reach the default's code.
 fn origin_rctx<'a>(

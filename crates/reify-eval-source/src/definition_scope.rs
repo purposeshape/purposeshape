@@ -341,6 +341,12 @@ impl ModuleProvider for TextProvider<'_, '_> {
             .get_or_init(|| self.text.provider())
             .compiled_module(path)
     }
+
+    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>> {
+        self.built
+            .get_or_init(|| self.text.provider())
+            .enum_table_of(path)
+    }
 }
 
 /// Each name bound in a scope, with the definition it binds to, and the name

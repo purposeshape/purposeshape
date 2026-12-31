@@ -25,7 +25,7 @@ pub(crate) mod joint_bound;
 
 use std::collections::{HashMap, HashSet};
 
-use reify_core::{Diagnostic, Type};
+use reify_core::{Diagnostic, ModulePath, Type};
 
 use crate::ambient_defaults::AmbientDefaults;
 use crate::entity_def_ref::EntityDefRef;
@@ -40,9 +40,9 @@ use crate::types::{
 pub(crate) fn check_trait_conformance(
     structure: &EntityDefRef<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
-    // esc-5525-9: each imported trait's defining-module enum names, by trait
-    // name, which that trait's default code may spell.
-    trait_home_enums: &HashMap<String, HashSet<String>>,
+    // esc-5525-9: each imported trait's defining module, by trait name, whose
+    // enums that trait's default code names.
+    trait_homes: &HashMap<String, ModulePath>,
     rctx: &ResolutionCtx,
     scope: &mut CompilationScope,
     value_cells: &mut Vec<ValueCellDecl>,
@@ -166,7 +166,7 @@ pub(crate) fn check_trait_conformance(
         &structure_all_members,
         structure.name,
         scope,
-        trait_home_enums,
+        trait_homes,
         enum_defs,
         diagnostics,
     );
@@ -220,7 +220,7 @@ pub(crate) fn check_trait_conformance(
         &ctx,
         structure,
         &conformer_member_names,
-        trait_home_enums,
+        trait_homes,
         enum_defs,
         calls,
         rctx,
@@ -246,7 +246,7 @@ pub(crate) fn check_trait_conformance(
         value_cells,
         constraints,
         constraint_index,
-        trait_home_enums,
+        trait_homes,
         enum_defs,
         diagnostics,
     );

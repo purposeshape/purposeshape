@@ -6,7 +6,7 @@
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
-use reify_core::{Diagnostic, DiagnosticCode, Type};
+use reify_core::{DefRef, Diagnostic, DiagnosticCode, ModulePath, Type};
 use reify_ir::Satisfaction;
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{errors_only, get_value_cell_in};
@@ -598,5 +598,171 @@ fn a_type_argument_conflict_of_differently_named_enums_keeps_bare_names() {
         DiagnosticCode::FnTypeArgConflict,
         1,
         &["Enum(Grade) vs Enum(Other)"],
+    );
+}
+
+// ── Library text compiled in an importer with a namesake (esc-11339-2) ──────
+
+/// Every way a library's trait default can spell its own enum: a param's
+/// default, a let's match, a constraint and a function body.
+const GRADED: &str = "module lib\n\
+     enum Grade { Soft, Hard }\n\
+     pub trait Has {\n\
+         param g : Grade = Grade.Hard\n\
+         let code = match g { Soft => 1.0, Hard => 2.0 }\n\
+         let hard = g == Grade.Hard\n\
+         constraint g == Grade.Hard\n\
+         fn is_hard(self) -> Bool { self.g == Grade.Hard }\n\
+     }\n";
+
+/// The type of `entity.member` in the entry is `module`'s enum `Grade`.
+fn assert_grade_of(program: &CompiledProgram, entity: &str, member: &str, module: &str) {
+    assert_eq!(
+        get_value_cell_in(program.entry(), entity, member).cell_type,
+        Type::Enum(DefRef::new(ModulePath::single(module), "Grade"))
+    );
+}
+
+#[test]
+fn an_inherited_defaults_enum_is_the_traits_modules_beside_a_namesake() {
+    for variants in ["Hard, Brittle", "Soft, Hard"] {
+        let program = compile_beside(
+            &[("lib", GRADED)],
+            &format!(
+                "module main\n\
+                 import lib\n\
+                 enum Grade {{ {variants} }}\n\
+                 structure def Pad : Has {{ }}\n\
+                 structure def Entry {{\n\
+                     sub pad = Pad()\n\
+                     let own = Grade.Hard\n\
+                 }}\n"
+            ),
+        );
+        assert_no_errors(&program);
+        assert_grade_of(&program, "Pad", "g", "lib");
+        assert_grade_of(&program, "Entry", "own", "main");
+    }
+}
+
+/// Neither library's private enum is one the entry can name.
+#[test]
+fn an_inherited_defaults_enum_is_not_an_earlier_imports_private_one() {
+    let program = compile_beside(
+        &[
+            ("liba", "module liba\nenum Grade { Low, High }\n"),
+            ("lib", GRADED),
+        ],
+        "module main\n\
+         import liba\n\
+         import lib\n\
+         structure def Pad : Has { }\n\
+         structure def Entry { sub pad = Pad() }\n",
+    );
+    assert_no_errors(&program);
+    assert_grade_of(&program, "Pad", "g", "lib");
+}
+
+/// The trait's module names an enum it imports, not one it declares.
+#[test]
+fn an_inherited_defaults_enum_may_be_one_the_traits_module_imports() {
+    let program = compile_beside(
+        &[
+            ("base", "module base\npub enum Grade { Soft, Hard }\n"),
+            (
+                "lib",
+                "module lib\n\
+                 import base\n\
+                 pub trait Has { param g : Grade = Grade.Hard }\n",
+            ),
+        ],
+        "module main\n\
+         import lib\n\
+         enum Grade { Hard, Brittle }\n\
+         structure def Pad : Has { }\n\
+         structure def Entry { sub pad = Pad() }\n",
+    );
+    assert_no_errors(&program);
+    assert_grade_of(&program, "Pad", "g", "base");
+}
+
+const IS_HARD: &str = "module lib\n\
+     enum Grade { Soft, Hard }\n\
+     pub structure def S { let g = Grade.Hard }\n\
+     pub constraint def IsHard { param g : Grade  g == Grade.Hard }\n\
+     pub constraint def Holds { param b : Bool  b == true }\n";
+
+#[test]
+fn a_constraint_definitions_predicate_names_its_own_modules_enum() {
+    let program = compile_beside(
+        &[("lib", IS_HARD)],
+        "module main\n\
+         import lib\n\
+         enum Grade { Hard, Brittle }\n\
+         structure def Entry {\n\
+             sub s : S\n\
+             param own : Grade = Grade.Hard\n\
+             constraint IsHard(g: s.g)\n\
+             constraint Holds(b: own == Grade.Hard)\n\
+         }\n",
+    );
+    assert_no_errors(&program);
+}
+
+/// Reading the predicate in its own module does not let an argument name that
+/// module's private enum.
+#[test]
+fn a_constraint_argument_still_cannot_name_the_definitions_private_enum() {
+    let program = compile_beside(
+        &[("lib", IS_HARD)],
+        "module main\n\
+         import lib\n\
+         structure def Entry { constraint IsHard(g: Grade.Hard) }\n",
+    );
+    assert_eq!(
+        error_messages(&program),
+        ["unresolved name: Grade", "unknown enum type 'Grade'"]
+    );
+}
+
+#[test]
+fn an_alias_bodys_enum_is_the_aliass_modules_beside_a_namesake() {
+    let program = compile_beside(
+        &[(
+            "lib",
+            "module lib\n\
+             enum Grade { Soft, Hard }\n\
+             pub type LG = Grade\n\
+             pub type Maybe<T> = Map<T, Option<Grade>>\n\
+             pub fn mk() -> LG { Grade.Hard }\n\
+             pub fn want(g : LG) -> Real { 1.0 }\n",
+        )],
+        "module main\n\
+         import lib\n\
+         enum Grade { Hard, Brittle }\n\
+         fn first(m : Maybe<Grade>) -> Real { 1.0 }\n\
+         structure def Entry {\n\
+             param x : LG = mk()\n\
+             let r = want(x)\n\
+             let own = Grade.Hard\n\
+         }\n",
+    );
+    assert_no_errors(&program);
+    assert_grade_of(&program, "Entry", "x", "lib");
+    assert_grade_of(&program, "Entry", "own", "main");
+    let grade = |module| Type::Enum(DefRef::new(ModulePath::single(module), "Grade"));
+    let first = program
+        .entry()
+        .functions
+        .iter()
+        .find(|f| f.name == "first")
+        .expect("main declares first");
+    assert_eq!(
+        first.params[0].1,
+        Type::Map(
+            Box::new(grade("main")),
+            Box::new(Type::Option(Box::new(grade("lib"))))
+        ),
+        "an argument is the use site's, the body the alias's module's"
     );
 }

@@ -302,7 +302,11 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// than read from `ctx`.
 pub(crate) fn enum_shadow(ctx: &CompilationCtx, prelude: &[&CompiledModule]) -> EnumShadow {
     let local_template_names = local_template_names(ctx);
-    let env = shadow_env(ctx, &local_template_names, prelude);
+    enum_shadow_of(&shadow_env(ctx, &local_template_names, prelude))
+}
+
+/// The enum shadow of the module `env` is the environment of.
+pub(crate) fn enum_shadow_of(env: &ModuleEnv<'_>) -> EnumShadow {
     let shadowing = env.shadowing_enums();
     let generic = shadowing
         .iter()

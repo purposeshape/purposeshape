@@ -836,6 +836,18 @@ impl ModuleProvider for ModuleEnvs<'_> {
     fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule> {
         self.module(path)
     }
+
+    /// The module's own [`ModuleEnv::resolution_enums`]; its own enums alone
+    /// when a module it was compiled against is not held.
+    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>> {
+        match self.env(path) {
+            Ok(env) => Some(env.resolution_enums().clone()),
+            Err(_) => {
+                let module = self.module(path)?;
+                Some(EnumTable::all_nameable(module.enum_defs.clone()))
+            }
+        }
+    }
 }
 
 impl<'a> ForeignEnvs for ModuleEnvs<'a> {

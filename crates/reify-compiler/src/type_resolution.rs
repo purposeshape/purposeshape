@@ -35,7 +35,7 @@ use crate::units::{
 /// [`Self::all_including_hidden`]. There is no `Deref` to a slice, so every read names
 /// which of the two it means. The hide set travels with the table it filters, so every
 /// reader that receives the table also receives the hide set; an imported trait's default
-/// code compiles against a [`Self::revealing`] copy (esc-5525-9).
+/// code compiles against a [`Self::with_home`] copy (esc-5525-9).
 ///
 /// `pub` because the scope-side seam `ModuleEnvView::enum_table` returns one and is
 /// implemented outside this crate; only [`Self::all_nameable_borrowed`] and
@@ -45,12 +45,14 @@ use crate::units::{
 pub struct EnumTable<'a> {
     defs: EnumDefs<'a>,
     hidden: HashSet<String>,
+    /// The enums whose names another module's enums took in [`Self::with_home`]:
+    /// no name reaches them, and [`Self::definition`] still does.
+    outranked: Vec<reify_ir::EnumDef>,
 }
 
 /// An [`EnumTable`]'s enums: owned by a module's compile, or borrowed from the
 /// caller of a seam that compiles one expression after it, so that seam copies
-/// nothing. Cloning either is cheap, so a [`EnumTable::revealing`] copy shares
-/// them.
+/// nothing. Cloning either is cheap.
 #[derive(Debug, Clone)]
 enum EnumDefs<'a> {
     Owned(Arc<[reify_ir::EnumDef]>),
@@ -69,6 +71,7 @@ impl EnumTable<'static> {
         EnumTable {
             defs: EnumDefs::Owned(defs.into()),
             hidden,
+            outranked: Vec::new(),
         }
     }
 
@@ -90,6 +93,7 @@ impl<'a> EnumTable<'a> {
         EnumTable {
             defs: EnumDefs::Borrowed(defs),
             hidden: HashSet::new(),
+            outranked: Vec::new(),
         }
     }
 
@@ -116,7 +120,8 @@ impl<'a> EnumTable<'a> {
     pub(crate) fn definition(&self, def: &DefRef) -> Option<&reify_ir::EnumDef> {
         self.all_including_hidden()
             .iter()
-            .find(|e| e.name == def.name && e.module == def.module)
+            .chain(&self.outranked)
+            .find(|e| e.is(def))
     }
 
     /// The name a diagnostic here gives the enum `def`: bare, or with its module
@@ -130,12 +135,35 @@ impl<'a> EnumTable<'a> {
         DefRef::pair_names(def, &bound).0
     }
 
-    /// The same table with `names` no longer hidden. A new value: `self` is unchanged.
-    pub(crate) fn revealing(&self, names: &HashSet<String>) -> EnumTable<'a> {
-        EnumTable {
-            defs: self.defs.clone(),
-            hidden: self.hidden.difference(names).cloned().collect(),
+    /// The table that text written in another module compiles against here:
+    /// every name `home`, that module's own table, binds means `home`'s enum
+    /// (PRD cross-module-lexical-scoping C-R4), and any other name keeps this
+    /// table's meaning. `None` when every such name already means that here. A
+    /// new value: `self` is unchanged.
+    pub(crate) fn with_home(&self, home: &EnumTable<'_>) -> Option<EnumTable<'static>> {
+        let here: HashMap<&str, &reify_core::ModulePath> = self
+            .nameable()
+            .map(|e| (e.name.as_str(), &e.module))
+            .collect();
+        if home
+            .nameable()
+            .all(|e| here.get(e.name.as_str()) == Some(&&e.module))
+        {
+            return None;
         }
+        let mut defs: Vec<reify_ir::EnumDef> = home.nameable().cloned().collect();
+        let homes: HashSet<String> = defs.iter().map(|e| e.name.clone()).collect();
+        let (outranked, kept): (Vec<_>, Vec<_>) = self
+            .all_including_hidden()
+            .iter()
+            .cloned()
+            .partition(|e| homes.contains(&e.name));
+        defs.extend(kept);
+        Some(EnumTable {
+            defs: EnumDefs::Owned(defs.into()),
+            hidden: self.hidden.difference(&homes).cloned().collect(),
+            outranked,
+        })
     }
 }
 
@@ -388,6 +416,19 @@ impl<'a> ResolutionCtx<'a> {
         'a: 'b,
     {
         self.with_type_params(type_params, &NO_NAMES)
+    }
+
+    /// This context reading `entry`'s body: its alias names resolve in the
+    /// entry's body registry, and its enum names mean what they mean in the
+    /// module that wrote the body (PRD cross-module-lexical-scoping C-E10).
+    fn reading_body_of(&self, entry: &'a TypeAliasEntry) -> Self {
+        let ctx = self.with_aliases(entry.body_registry(self.aliases));
+        match entry.body_enums.as_deref() {
+            Some(enums) => ctx
+                .with_enum_fallback(&enums.fallback)
+                .with_enum_shadow(&enums.shadow),
+            None => ctx,
+        }
     }
 
     /// This context with its alias names resolved in `aliases` instead.
@@ -779,6 +820,18 @@ fn body_read_at_use_site(
     !type_params.is_empty() || resolved_type.is_none()
 }
 
+/// What a bare enum name means in one module's text: the enums it falls back
+/// to, and those that shadow a same-named structure.
+#[derive(Debug)]
+pub(crate) struct BodyEnums {
+    pub(crate) fallback: EnumFallback,
+    pub(crate) shadow: EnumShadow,
+}
+
+/// The [`BodyEnums`] of the module at a path, when its environment is known.
+pub(crate) type EnumsOfModule<'r> =
+    dyn Fn(&reify_core::ModulePath) -> Option<Arc<BodyEnums>> + 'r;
+
 /// Internal type alias entry — stored in the registry during compilation.
 ///
 /// For non-parameterized aliases, `resolved_type` holds the fully-resolved `Type`.
@@ -797,6 +850,9 @@ pub(crate) struct TypeAliasEntry {
     /// The defining module's alias bindings for `type_expr`, captured when the
     /// alias was exported (task 10297). See [`Self::body_registry`].
     pub(crate) body_scope: Option<Arc<TypeAliasRegistry>>,
+    /// What an enum name in `type_expr` means where it was written, for an
+    /// alias seeded from another module. `None` leaves it to the use site.
+    pub(crate) body_enums: Option<Arc<BodyEnums>>,
     pub(crate) is_pub: bool,
     pub(crate) span: SourceSpan,
     pub(crate) content_hash: ContentHash,
@@ -872,12 +928,20 @@ impl TypeAliasEntry {
     /// case: an already-resolved non-parametric alias still skips the deep
     /// clone, because it resolves via `resolved_type` and no path reads its
     /// body. Only the parametric and the still-unresolved entries pay for it.
-    pub(crate) fn from_compiled_for_prelude(cta: &CompiledTypeAlias) -> TypeAliasEntry {
+    ///
+    /// `enums_of` answers what an enum name means in a module's own text; the
+    /// entry of an alias whose body is read at a use site keeps the answer for
+    /// the alias's module, and so does each member of its body scope.
+    pub(crate) fn from_compiled_for_prelude(
+        cta: &CompiledTypeAlias,
+        enums_of: &EnumsOfModule<'_>,
+    ) -> TypeAliasEntry {
+        let body_read = body_read_at_use_site(&cta.type_params, cta.resolved_type.as_ref());
         TypeAliasEntry {
             name: cta.name.clone(),
             resolved_type: cta.resolved_type.clone(),
             type_params: cta.type_params.clone(),
-            type_expr: if body_read_at_use_site(&cta.type_params, cta.resolved_type.as_ref()) {
+            type_expr: if body_read {
                 cta.type_expr.clone()
             } else {
                 None
@@ -885,7 +949,8 @@ impl TypeAliasEntry {
             body_scope: cta
                 .body_scope
                 .as_deref()
-                .map(|scope| Arc::new(TypeAliasRegistry::from_scope(scope))),
+                .map(|scope| Arc::new(TypeAliasRegistry::from_scope(scope, enums_of))),
+            body_enums: body_read.then(|| enums_of(&cta.module)).flatten(),
             is_pub: cta.is_pub,
             span: cta.span,
             content_hash: cta.content_hash,
@@ -1070,10 +1135,13 @@ impl TypeAliasRegistry {
     }
 
     /// A body scope's registry: every member registered as a plain entry.
-    fn from_scope(scope: &[CompiledTypeAlias]) -> TypeAliasRegistry {
+    fn from_scope(
+        scope: &[CompiledTypeAlias],
+        enums_of: &EnumsOfModule<'_>,
+    ) -> TypeAliasRegistry {
         let mut registry = TypeAliasRegistry::new();
         for member in scope {
-            let _ = registry.register(TypeAliasEntry::from_compiled_for_prelude(member));
+            let _ = registry.register(TypeAliasEntry::from_compiled_for_prelude(member, enums_of));
         }
         registry
     }
@@ -3108,6 +3176,7 @@ pub(crate) fn resolve_type_expr(
     //     scope its defining module captured on export, not in the caller's
     //     registry (#10354). Otherwise an importer's own alias named like one
     //     the body mentions, or like the entity it names, captures it. Its
+    //     ENUM names mean the defining module's enums (`body_enums`); its other
     //     ENTITY names still resolve here, at the use site. Pinned by
     //     `tests/harness_result_annotation/user_module_alias_import_tests.rs`.
     if type_args.is_empty()
@@ -3121,8 +3190,8 @@ pub(crate) fn resolve_type_expr(
         // The alias's own declaration scope — a top-level decl has neither a
         // type nor a dimension parameter in scope (see the third bullet above).
         let body_ctx = rctx
+            .reading_body_of(alias_entry)
             .entering(&frame)
-            .with_aliases(alias_entry.body_registry(rctx.aliases))
             .without_params();
         if let Some(ty) = resolve_type_expr(body, &body_ctx, &mut tmp_diags) {
             // Success: surface any diagnostics the body legitimately produced
@@ -3379,7 +3448,7 @@ pub(crate) fn resolve_parameterized_alias<'a>(
         return None;
     };
     let body_ctx = rctx
-        .with_aliases(alias_entry.body_registry(rctx.aliases()))
+        .reading_body_of(alias_entry)
         .with_bound(&sigma, use_span)
         .entering(&frame);
     resolve_type_expr(body, &body_ctx, diagnostics)
@@ -4173,6 +4242,7 @@ pub(crate) fn resolve_alias_dfs(
             type_params,
             type_expr: Some(decl.type_expr.clone()),
             body_scope: None,
+            body_enums: None,
             is_pub: decl.is_pub,
             span: decl.span,
             content_hash: decl.content_hash,
@@ -4219,6 +4289,7 @@ pub(crate) fn resolve_alias_dfs(
         type_params,
         type_expr: Some(decl.type_expr.clone()),
         body_scope: None,
+        body_enums: None,
         is_pub: decl.is_pub,
         span: decl.span,
         content_hash: decl.content_hash,
@@ -5333,6 +5404,7 @@ mod tests {
             type_params: vec![],
             type_expr: None,
             body_scope: None,
+            body_enums: None,
             is_pub: true,
             span: reify_core::SourceSpan::new(0, 0),
             content_hash: reify_core::ContentHash::of_str(name),
@@ -7188,16 +7260,25 @@ mod tests {
     }
 
     #[test]
-    fn enum_table_revealing_narrows_hide_set() {
+    fn enum_table_with_home_binds_the_homes_names() {
         let table = EnumTable::new(
-            vec![table_enum("A"), table_enum("B")],
-            HashSet::from(["B".to_string()]),
+            vec![table_enum("A"), table_enum("B"), table_enum("C")],
+            HashSet::from(["B".to_string(), "C".to_string()]),
         );
-        let revealed = table.revealing(&HashSet::from(["B".to_string()]));
+        let home_def = |name| reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("home"),
+            ..table_enum(name)
+        };
+        let home = EnumTable::all_nameable(vec![home_def("A"), home_def("B")]);
+        let with_home = table.with_home(&home).expect("A and B mean other enums");
+        assert!(with_home.with_home(&home).is_none(), "already bound");
         assert_eq!(
-            names_of(revealed.nameable()),
-            vec!["A".to_string(), "B".to_string()]
+            with_home.nameable().map(|e| e.def_ref()).collect::<Vec<_>>(),
+            vec![home_def("A").def_ref(), home_def("B").def_ref()]
         );
+        // A type-directed read still finds the enum whose name the home took.
+        let own = table_enum("A").def_ref();
+        assert_eq!(with_home.definition(&own).map(|e| e.def_ref()), Some(own));
         // A value, not a mutation: the original still hides B.
         assert_eq!(names_of(table.nameable()), vec!["A".to_string()]);
     }
