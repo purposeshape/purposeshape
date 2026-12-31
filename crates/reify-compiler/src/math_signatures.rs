@@ -24,6 +24,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
 use crate::arg_check::check_arg_count_exact_form;
 use crate::operator_typing::is_gradual_operand;
+use crate::rank2_shape::{Rank2Shape, rank2_type};
 
 /// The complete set of math-linalg **construction** builtin names recognised
 /// by the compiler. Single source of truth — imported into the `units.rs` test
@@ -386,19 +387,12 @@ pub(crate) fn math_fn_result_type(
                 quantity: Box::new(quantity),
             }
         }
-        // `matrix(rows)` → rank-2 Tensor; n = column count from a depth-2 list.
-        // D5: an M×N matrix projects to `n = column count`; the row count M is
-        // intentionally DISCARDED (`Type::Tensor` carries a single `n`). Future
-        // consumers reading `Type::Tensor.n` must NOT assume a square N×N matrix,
-        // nor which dimension `n` is: `transpose` keeps `n`, so there it is the
-        // row count.
+        // `matrix(rows)` → `Tensor<2,N,Q>` when square, `Matrix<M,N,Q>` when not
+        // (`rank2_shape::rank2_type`).
         "matrix" => {
-            let (n, quantity) = first.map_or((0, Type::dimensionless_scalar()), matrix_shape);
-            Type::Tensor {
-                rank: 2,
-                n,
-                quantity: Box::new(quantity),
-            }
+            let (shape, quantity) =
+                first.map_or((None, Type::dimensionless_scalar()), matrix_shape);
+            rank2_type(shape, quantity)
         }
         // `identity(n: Int)` → N×N dimensionless Tensor (quantity = Real).
         "identity" => {
@@ -490,17 +484,18 @@ pub(crate) fn math_fn_result_type(
         "vector" => Type::vec3(Type::dimensionless_scalar()),
         // `magnitude` collapses a vector to its quantity scalar.
         "magnitude" => scalar_or_real(arg_vector_quantity(args, 0)),
-        // `outer` is a rank-2 Tensor; n = column count = second-arg N (degrade
-        // →0 if unknown), quantity = Q1·Q2. NEVER the first-arg Vector type (D7).
-        "outer" => Type::Tensor {
-            rank: 2,
-            n: args.get(1).map_or(0, |a| vector_n(&a.result_type)),
-            quantity: Box::new(scalar_or_real(
+        // `outer` has a row per component of its first arg and a column per
+        // component of its second; quantity = Q1·Q2. NEVER the first-arg Vector
+        // type (D7).
+        "outer" => {
+            let arity = |i: usize| args.get(i).map_or(0, |a| vector_n(&a.result_type));
+            let quantity = scalar_or_real(
                 arg_vector_quantity(args, 0)
                     .checked_mul(&arg_vector_quantity(args, 1))
                     .ok_or(ResultDimensionOverflow)?,
-            )),
-        },
+            );
+            rank2_type(Rank2Shape::known(arity(0), arity(1)), quantity)
+        }
 
         // Matrix ops (read {n, quantity} from a rank-2 `Tensor` or a user-facing
         // `Matrix`). The `determinant(AffineMap)→Real` row is served upstream by
@@ -546,10 +541,9 @@ pub(crate) fn math_fn_result_type(
                     .ok_or(ResultDimensionOverflow)?,
             )),
         },
-        // `transpose` preserves the quantity. A Matrix's rows and columns swap. A
-        // rank-2 Tensor's `n` names one of its two dimensions (D5), which transpose
-        // keeps, so the Tensor comes back unchanged. Anything else degrades to a
-        // rank-2 Tensor variant (never the first-arg type, D7).
+        // `transpose` preserves the quantity. A Matrix's rows and columns swap; a
+        // rank-2 Tensor is square, so its type comes back unchanged. Anything else
+        // degrades to a rank-2 Tensor variant (never the first-arg type, D7).
         "transpose" => match first.map(|a| &a.result_type) {
             Some(Type::Matrix { m, n, quantity }) => Type::Matrix {
                 m: *n,
@@ -650,9 +644,9 @@ fn vector_n(t: &Type) -> usize {
 }
 
 /// The per-dimension element count `n` of a matrix-like operand — a rank-2
-/// `Tensor{n}` (what the `matrix`/`diag`/`identity` constructors produce) or a
-/// user-facing `Matrix{n}` (column count). `0` when not a statically-shaped
-/// matrix (the D7 degrade — the result still uses the correct VARIANT).
+/// `Tensor{n}` or a `Matrix{n}` (column count). `0` when not a
+/// statically-shaped matrix (the D7 degrade — the result still uses the correct
+/// VARIANT).
 fn matrix_n(t: &Type) -> usize {
     match t {
         Type::Tensor { n, .. } | Type::Matrix { n, .. } => *n,
@@ -759,11 +753,13 @@ fn list_shape(arg: &CompiledExpr) -> (usize, Type) {
     }
 }
 
-/// Recover `(ncols, cell_quantity)` from a depth-2 list argument (`matrix`).
+/// Recover `(shape, cell_quantity)` from a depth-2 list argument (`matrix`).
 ///
-/// - outer `ListLiteral` whose first row is itself a `ListLiteral(cells)` →
-///   `(cells.len(), <the quantity every cell of every row agrees on>)`.
-/// - otherwise → `(0, <innermost List element>)` — DEGRADE (D7).
+/// - outer `ListLiteral(rows)` whose first row is itself a `ListLiteral(cells)` →
+///   `rows.len()` by `cells.len()`, and the quantity every cell of every row
+///   agrees on. The later rows' lengths are not compared: a jagged literal is
+///   refused at evaluation.
+/// - otherwise → `(None, <innermost List element>)` — DEGRADE (D7).
 ///
 /// ALL cells of ALL rows are inspected, via [`homogeneous_quantity`]. Scanning
 /// row 0 alone would miss the heterogeneity a block-structured matrix actually
@@ -772,14 +768,12 @@ fn list_shape(arg: &CompiledExpr) -> (usize, Type) {
 ///
 /// Two shapes leave the literal un-inspectable and degrade the quantity as
 /// well — the conservative direction D7 already takes at this function: a row
-/// that is not itself a `ListLiteral`, and an EMPTY row 0. The empty row 0 pins
-/// `n = 0`, which discards every later row, so inferring a quantity from those
-/// rows would reject `matrix([[], [1m, 2m]])` at a `Matrix<M, N, Dimensionless>`
-/// param on the strength of cells the `n` projection threw away.
-///
-/// `n` is unchanged: still row 0's column count, so an M×N matrix still projects
-/// to `n = N` (design decision D5).
-fn matrix_shape(arg: &CompiledExpr) -> (usize, Type) {
+/// that is not itself a `ListLiteral`, and an EMPTY row 0. The empty row 0
+/// leaves the shape unknown, which discards every later row, so inferring a
+/// quantity from those rows would reject `matrix([[], [1m, 2m]])` at a
+/// `Matrix<M, N, Dimensionless>` param on the strength of cells the shape threw
+/// away.
+fn matrix_shape(arg: &CompiledExpr) -> (Option<Rank2Shape>, Type) {
     if let CompiledExprKind::ListLiteral(rows) = &arg.kind
         && let Some(CompiledExprKind::ListLiteral(cells)) = rows.first().map(|r| &r.kind)
     {
@@ -797,9 +791,9 @@ fn matrix_shape(arg: &CompiledExpr) -> (usize, Type) {
             }
             _ => Type::dimensionless_scalar(),
         };
-        return (ncols, quantity);
+        return (Rank2Shape::known(rows.len(), ncols), quantity);
     }
-    (0, innermost_list_element(&arg.result_type))
+    (None, innermost_list_element(&arg.result_type))
 }
 
 /// Strip all leading `Type::List` wrappers, returning the innermost element

@@ -6,6 +6,7 @@
 use reify_core::{DimensionVector, Type};
 use reify_ir::EnumDef;
 
+use crate::rank2_shape::Rank2Shape;
 use crate::type_compat::{base_enum_name, enum_types_compatible, type_compatible};
 
 /// What [`conformance_accepts`] decides for one leaf param/arg type pair.
@@ -167,53 +168,13 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// The rows and columns of a rank-2 shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Rank2Shape {
-    rows: usize,
-    cols: usize,
-}
-
-/// A param's rank-2 shape: `Matrix<M, N>` is M×N and `Tensor<2, N>` is N×N.
-fn param_rank2_shape(param: &Type) -> Option<Rank2Shape> {
-    match *param {
-        Type::Matrix { m, n, .. } => Some(Rank2Shape { rows: m, cols: n }),
-        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape { rows: n, cols: n }),
-        _ => None,
-    }
-}
-
-/// What an arg's type guarantees about its rank-2 extent.
-#[derive(Debug, Clone, Copy)]
-enum ArgRank2Extent {
-    /// A `Matrix<M, N>` arg: M rows and N columns, in that order.
-    Ordered(Rank2Shape),
-    /// A rank-2 `Tensor`'s `n`: one of the value's two dimensions, orientation unknown
-    /// (math_signatures.rs, the `"matrix"` arm's D5 and the `"transpose"` arm).
-    OneDimension(usize),
-}
-
-/// An arg's rank-2 extent; `None` for a non-rank-2 arg and for a rank-2 `Tensor` with
-/// `n == 0`, the unknown-shape degrade.
-fn arg_rank2_extent(arg: &Type) -> Option<ArgRank2Extent> {
-    match *arg {
-        Type::Matrix { m, n, .. } => Some(ArgRank2Extent::Ordered(Rank2Shape { rows: m, cols: n })),
-        Type::Tensor { rank: 2, n: 0, .. } => None,
-        Type::Tensor { rank: 2, n, .. } => Some(ArgRank2Extent::OneDimension(n)),
-        _ => None,
-    }
-}
-
-/// Whether a rank-2 param/arg pair disagrees in an extent the arg's type guarantees.
-/// Any other pair (a vector, a rank-1 tensor) is not judged here.
+/// Whether both types state a rank-2 shape and the two differ. A pair with an unknown
+/// shape, a vector or a rank-1 tensor is not judged here.
 fn rank2_shapes_conflict(param: &Type, arg: &Type) -> bool {
-    let (Some(param), Some(arg)) = (param_rank2_shape(param), arg_rank2_extent(arg)) else {
-        return false;
-    };
-    match arg {
-        ArgRank2Extent::Ordered(arg) => arg != param,
-        ArgRank2Extent::OneDimension(n) => n != param.rows && n != param.cols,
-    }
+    matches!(
+        (Rank2Shape::of(param), Rank2Shape::of(arg)),
+        (Some(param), Some(arg)) if param != arg
+    )
 }
 
 /// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at
