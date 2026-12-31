@@ -21,6 +21,7 @@
 //! two bindings of the solve's declaration that [`BINDINGS`] names: its
 //! instance and the scope that wrote its braces.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use reify_core::PathStep;
@@ -34,7 +35,7 @@ use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
-use crate::relation_steps;
+use crate::relation_steps::step;
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -159,12 +160,13 @@ impl OwnProblem {
             .iter()
             .filter_map(|unknown| self.0.relation.of_unknown(unknown))
             .collect();
+        let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
         let shares = |given: &InputAffects| {
             let read_there = |steps: &Vec<PathStep>| match given.input {
                 Input::Handed(_) => given.read_inside.contains(steps),
                 Input::Parameter(_) | Input::Writer(_) => true,
             };
-            self.shares_a_term(&given.input, unknowns)
+            self.shares_a_term(&given.input, &in_group)
                 || reaches.iter().any(|group| {
                     given
                         .reach
@@ -204,7 +206,7 @@ impl OwnProblem {
     /// Whether a term of an objective of the problem, or of one its
     /// instance writes in the braces of an instance below, can be affected
     /// by both `input` and an unknown of the group of `unknowns`.
-    fn shares_a_term(&self, input: &Input, unknowns: &[UnknownName]) -> bool {
+    fn shares_a_term(&self, input: &Input, unknowns: &HashSet<&UnknownName>) -> bool {
         let relation = &self.0.relation;
         relation
             .objectives
@@ -226,14 +228,17 @@ impl OwnProblem {
     /// and is not read. An objective listed under guards is not among
     /// them: `group_links` reads its guards, for the terms it ties.
     pub(crate) fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
-        let counts = |constraint: &ConstraintName| {
-            unknowns.iter().any(|unknown| {
-                self.0
-                    .relation
-                    .of_unknown(unknown)
-                    .is_some_and(|reach| relation_steps::holds(&reach.constraints, constraint))
-            })
-        };
+        let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
+        let counting: HashSet<&ConstraintName> = self
+            .0
+            .relation
+            .unknowns
+            .iter()
+            .inspect(|_| step())
+            .filter(|listed| in_group.contains(&listed.unknown))
+            .flat_map(|listed| &listed.reach.constraints)
+            .inspect(|_| step())
+            .collect();
         self.0
             .links
             .iter()
@@ -244,13 +249,13 @@ impl OwnProblem {
             .filter(|(_, link)| {
                 link.affected_by
                     .as_ref()
-                    .is_some_and(|affected_by| affected_by.names_none_of(unknowns))
+                    .is_some_and(|affected_by| affected_by.names_none_of(&in_group))
             })
             .map(|(at, link)| LinkRead {
                 constraint: ConstraintName::below_owner(vec![at.clone()]),
                 guards: link.guards.clone(),
             })
-            .filter(|link| counts(&link.constraint))
+            .filter(|link| counting.contains(&link.constraint))
             .collect()
     }
 

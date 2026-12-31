@@ -43,6 +43,7 @@
 //! record, and every constraint of an expanded instance, which is never
 //! read for presence.
 
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -120,7 +121,8 @@ pub async fn read(
     let owner = problem.as_problem();
     let constraints = before_trial::link_presence(cx, problem, unknowns).await?;
     let (own, below) = level(&owner.relation, &each_alone(unknowns));
-    let unaffected = |affectors: &Affectors| affectors.names_none_of(unknowns);
+    let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
+    let unaffected = |affectors: &Affectors| affectors.names_none_of(&in_group);
     let mut objectives: Vec<(ObjectiveAt, LinkPresence)> =
         objectives_read(cx, owner, &[], &own, unaffected)
             .await?

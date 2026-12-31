@@ -26,11 +26,13 @@
 //! Its places ([`Place`]) are where an undetermined verdict's cause can
 //! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
+use std::collections::HashSet;
+
 use reify_core::{AutoSite, PathName, PathStep};
 use reify_eval_source::HandedPath;
 
 use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::relation_steps::{holds, step};
+use crate::relation_steps::step;
 
 /// What a problem's unknowns and inputs can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -263,8 +265,12 @@ pub struct Affectors {
 impl Affectors {
     /// Whether no unknown it names is among `unknowns`, so that nothing of
     /// that group can affect what it is the affectors of.
-    pub(crate) fn names_none_of(&self, unknowns: &[UnknownName]) -> bool {
-        !self.unknowns.iter().any(|unknown| holds(unknowns, unknown))
+    pub(crate) fn names_none_of(&self, unknowns: &HashSet<&UnknownName>) -> bool {
+        !self
+            .unknowns
+            .iter()
+            .inspect(|_| step())
+            .any(|unknown| unknowns.contains(unknown))
     }
 }
 
@@ -314,6 +320,8 @@ pub struct UnknownsBelow {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use reify_core::PathName;
 
     use super::{Affectors, Input};
@@ -334,19 +342,19 @@ mod tests {
     #[test]
     fn affectors_name_none_of_a_group_unless_they_name_one_of_its_unknowns() {
         let [a, b, c] = ["a", "b", "c"].map(unknown);
-        assert!(Affectors::default().names_none_of(std::slice::from_ref(&a)));
+        assert!(Affectors::default().names_none_of(&HashSet::from([&a])));
         let naming_b = Affectors {
             unknowns: vec![b.clone()],
             inputs: Vec::new(),
         };
-        assert!(!naming_b.names_none_of(&[a.clone(), b.clone()]));
+        assert!(!naming_b.names_none_of(&HashSet::from([&a, &b])));
         let naming_c_and_an_input = Affectors {
             unknowns: vec![c],
             inputs: vec![Input::Parameter(name("x"))],
         };
-        assert!(naming_c_and_an_input.names_none_of(&[a, b]));
+        assert!(naming_c_and_an_input.names_none_of(&HashSet::from([&a, &b])));
         for affectors in [Affectors::default(), naming_b, naming_c_and_an_input] {
-            assert!(affectors.names_none_of(&[]), "{affectors:?}");
+            assert!(affectors.names_none_of(&HashSet::new()), "{affectors:?}");
         }
     }
 }
