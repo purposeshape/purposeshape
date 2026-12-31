@@ -851,7 +851,8 @@ pub(crate) struct TypeAliasEntry {
     /// alias was exported (task 10297). See [`Self::body_registry`].
     pub(crate) body_scope: Option<Arc<TypeAliasRegistry>>,
     /// What an enum name in `type_expr` means where it was written, for an
-    /// alias seeded from another module. `None` leaves it to the use site.
+    /// alias seeded from another module whose body names an enum of it. `None`
+    /// leaves it to the use site.
     pub(crate) body_enums: Option<Arc<BodyEnums>>,
     pub(crate) is_pub: bool,
     pub(crate) span: SourceSpan,
@@ -950,7 +951,15 @@ impl TypeAliasEntry {
                 .body_scope
                 .as_deref()
                 .map(|scope| Arc::new(TypeAliasRegistry::from_scope(scope, enums_of))),
-            body_enums: body_read.then(|| enums_of(&cta.module)).flatten(),
+            body_enums: cta
+                .type_expr
+                .as_ref()
+                .filter(|_| body_read)
+                .and_then(|body| {
+                    let names = collect_type_expr_names(body);
+                    enums_of(&cta.module)
+                        .filter(|enums| names.iter().any(|n| enums.fallback.0.contains_key(n)))
+                }),
             is_pub: cta.is_pub,
             span: cta.span,
             content_hash: cta.content_hash,
