@@ -2054,6 +2054,91 @@ mod tests {
         Value::Map(m)
     }
 
+    fn valid_contributor() -> Value {
+        eval_stackup("contributor", &[len(0.010), len(0.0001)]).expect("contributor is a stackup builtin")
+    }
+
+    /// Helper: a [`valid_contributor`] Map with `key` set to `v`, or removed when `v` is `None`.
+    fn contributor_with(key: &str, v: Option<Value>) -> Value {
+        let mut m = expect_map(Some(valid_contributor()));
+        let key = Value::String(key.into());
+        match v {
+            Some(v) => m.insert(key, v),
+            None => m.remove(&key),
+        };
+        Value::Map(m)
+    }
+
+    /// Helper: the diagnostic for a bad `chain`, asserting its code before its message parts.
+    fn assert_chain_diagnostic(
+        name: &str,
+        chain: Vec<Value>,
+        code: DiagnosticCode,
+        message_parts: &[&str],
+    ) {
+        let mut args = vec![Value::List(chain)];
+        if name == "monte_carlo_stackup" {
+            args.extend([Value::Int(10), Value::Int(42)]);
+        }
+        let d = diagnose(name, &args)
+            .unwrap_or_else(|| panic!("diagnose({name}, {args:?}) must return Some"));
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.code, Some(code), "message: {:?}", d.message);
+        for part in message_parts {
+            assert!(d.message.contains(part), "message must contain {part:?}; got: {:?}", d.message);
+        }
+    }
+
+    /// `Undef` is what `contributor(5kg, 0.1mm)` puts in the chain.
+    #[test]
+    fn diagnose_non_map_item_names_its_index_and_what_was_found() {
+        let valid = valid_contributor();
+        assert_chain_diagnostic(
+            "stackup_worst_case",
+            vec![valid, Value::Undef],
+            DiagnosticCode::StackupDimMismatch,
+            &["E_StackupDimMismatch", "chain[1]", "contributor Map", &format!("found {}", Value::Undef)],
+        );
+    }
+
+    #[test]
+    fn diagnose_bad_length_field_names_its_index_and_field() {
+        let valid = valid_contributor();
+        for field in ["nominal", "plus_tol", "minus_tol"] {
+            let bad = Value::Real(0.0001);
+            assert_chain_diagnostic(
+                "stackup_rss",
+                vec![valid.clone(), contributor_with(field, Some(bad.clone()))],
+                DiagnosticCode::StackupDimMismatch,
+                &["chain[1]", field, &format!("found {bad}")],
+            );
+            assert_chain_diagnostic(
+                "stackup_rss",
+                vec![contributor_with(field, None)],
+                DiagnosticCode::StackupDimMismatch,
+                &["chain[0]", field, "missing"],
+            );
+        }
+    }
+
+    #[test]
+    fn diagnose_bad_sign_names_its_index_and_value() {
+        let valid = valid_contributor();
+        let bad = Value::Int(2);
+        assert_chain_diagnostic(
+            "stackup_rss",
+            vec![valid.clone(), valid, contributor_with("sign", Some(bad.clone()))],
+            DiagnosticCode::StackupBadSign,
+            &["chain[2]", &format!("found {bad}")],
+        );
+        assert_chain_diagnostic(
+            "stackup_rss",
+            vec![contributor_with("sign", None)],
+            DiagnosticCode::StackupBadSign,
+            &["chain[0]", "missing"],
+        );
+    }
+
     /// (d) samples == Int(0) for monte_carlo_stackup → StackupBadSamples.
     #[test]
     fn diagnose_monte_carlo_zero_samples_returns_stackup_bad_samples() {
