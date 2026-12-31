@@ -307,17 +307,18 @@ MAPPED_DOC_RENAMED = "docs/notes/zz-probe-knobs.md"
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
+MANIFEST_FIXTURE_CITATIONS = ("tests/infra/test_manifest_fixture_citations.sh", {})
 LAYOUT = (LAYOUT_LEAF, {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
 PDROP = ("tests/infra/test_reify_audit_pdrop.sh", {})
 LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
-STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
+STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, MANIFEST_FIXTURE_CITATIONS)
 SELECTOR_LEAF_GLOBS = frozenset(
     glob
     for glob, _ in (
-        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, LAYOUT, PDIAG, PDOCCOVER, PDROP,
-        LOCK_CHARTER,
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, MANIFEST_FIXTURE_CITATIONS,
+        LAYOUT, PDIAG, PDOCCOVER, PDROP, LOCK_CHARTER,
     )
 )
 
