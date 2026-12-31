@@ -1039,9 +1039,120 @@ fn an_outer_solve_is_decided_beside_an_inner_unknown_its_subs_braces_read() {
         ],
         &[
             ("Top.u", millimetres(8.0)),
+            ("Top.m.x", HostAnswer::Value(Value::Undef)),
             ("Top.m.other.w", millimetres(8.0)),
         ],
     );
+}
+
+/// Asserts `Top.u` 8 mm and the inner unknown at `inner` 7 mm, where `Top`,
+/// written with `lines`, gives its unknown `u` to a `Mid` written with `mid`
+/// as `p`; and each of `others`.
+fn assert_presence(mid: &str, lines: &str, inner: &str, others: &[(&str, f64)]) {
+    let mut solved = vec![("Top.u", TRIED), (inner, TRIED)];
+    solved.extend(others.iter().map(|(at, _)| (*at, TRIED)));
+    let mut expected = vec![("Top.u", millimetres(8.0)), (inner, millimetres(7.0))];
+    expected.extend(others.iter().map(|(at, value)| (*at, millimetres(*value))));
+    assert_answers(
+        &format!(
+            "{BOUNDED}structure def Mid {{ param p : Length = 1mm  {mid} }}\n\
+             structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+             {lines}  sub m : Mid {{ p = self.u }} }}"
+        ),
+        &solved,
+        &expected,
+    );
+}
+
+/// What `Top` gives `Mid` decides whether a sub is there, and the braces of
+/// that sub read the unknown of `Mid`. The solve of that unknown asks whether
+/// the sub is there, so it is given the value and nests in the outer trials:
+/// for a constraint and an objective, on a keyed entry and a sub, under a
+/// guard, in its `else` branch and under a guard on a solved sibling, each as
+/// where the line stands in the body of `Mid` under the same guard.
+#[test]
+fn an_inner_solve_nests_in_the_trials_that_decide_whether_a_sub_reading_it_is_there() {
+    const X: &str = "param x : Length = auto  maximize x";
+    const X_TO_7: &str = "param x : Length = auto  constraint x <= 7mm  maximize x";
+    for (mid, lines) in [
+        // In the body of `Mid`.
+        ("where p > 4mm { constraint x <= 7mm }", ""),
+        // A constraint in the braces, which alone keeps `x` at 7 mm.
+        (
+            "where p > 4mm { sub os : Keyed<LeafD> { \"k\" => { constraint self.x <= 7mm } } }",
+            "",
+        ),
+        (
+            "where p > 4mm { sub os : Keyed<LeafD> { \"k\" => { constraint self.x <= 7mm } } }",
+            "constraint self.m.x <= self.u",
+        ),
+        ("where p > 4mm { sub os : LeafD { constraint self.x <= 7mm } }", ""),
+    ] {
+        assert_presence(&format!("{X}  {mid}"), lines, "Top.m.x", &[]);
+    }
+    for mid in [
+        // In the body of `Mid`.
+        "where p > 5mm { maximize x }",
+        // An objective in the braces.
+        "where p > 5mm { sub os : Keyed<LeafD> { \"k\" => { maximize self.x } } }",
+        "where p > 5mm { sub os : LeafD { maximize self.x } }",
+        "where p < 5mm { param q : Length = 1mm } else { sub os : Keyed<LeafD> { \"k\" => { \
+         maximize self.x } } }",
+    ] {
+        assert_presence(&format!("{X_TO_7}  {mid}"), "", "Top.m.x", &[]);
+    }
+    // The guard on the answer of a sibling's solve.
+    assert_presence(
+        &format!(
+            "{X_TO_7}  sub s : S2 {{ t = self.p }}  \
+             where self.s.w > 4mm {{ sub os : Keyed<LeafD> {{ \"k\" => {{ maximize self.x }} }} }}"
+        ),
+        "",
+        "Top.m.x",
+        &[("Top.m.s.w", 8.0)],
+    );
+}
+
+/// The mirror: the unknown of `Mid` decides whether the sub is there, and its
+/// braces read what `Top` gives `Mid`, by its name and through a sibling.
+#[test]
+fn an_inner_solve_that_decides_whether_a_sub_is_there_nests_in_the_trials_its_braces_read() {
+    for sub in [
+        "maximize p",
+        "sub other : LeafD { maximize self.p }",
+        "sub other : LeafD { maximize self.leaf.t }",
+        "sub os : Keyed<LeafD> { \"k\" => { maximize self.p } }",
+    ] {
+        assert_presence(
+            &format!(
+                "param x : Length = auto  constraint x <= 7mm  maximize x  \
+                 sub leaf : LeafD {{ t = self.p }}  where x > 5mm {{ {sub} }}"
+            ),
+            "",
+            "Top.m.x",
+            &[],
+        );
+    }
+}
+
+/// The same where the unknown of `Mid` is an argument written `auto`.
+#[test]
+fn an_argument_unknown_nests_in_the_trials_that_decide_whether_a_sub_reading_it_is_there() {
+    for line in [
+        "constraint self.c.t <= 8mm",
+        "sub os : Keyed<LeafD> { \"k\" => { constraint self.c.t <= 8mm } }",
+        "sub os : LeafD { constraint self.c.t <= 8mm }",
+    ] {
+        assert_presence(
+            &format!(
+                "sub c : LeafD {{ t = auto  constraint t <= 7mm  maximize t }}  \
+                 where p > 4mm {{ {line} }}"
+            ),
+            "",
+            "Top.m.c.t",
+            &[],
+        );
+    }
 }
 
 /// What a sub's braces read is given to the writer's solve only where a solve
