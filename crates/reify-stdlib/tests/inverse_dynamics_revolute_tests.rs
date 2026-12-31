@@ -7,7 +7,7 @@
 //! that axis towards -x, so holding a link still at angle q takes
 //! dV/dq = m*g*L*sin q: the torque has the sign of the angle.
 
-use reify_ir::{StructureInstanceData, StructureTypeId, Value};
+use reify_ir::{StructureInstanceData, Value};
 use reify_stdlib::dynamics::mass_props::MassProperties;
 use reify_stdlib::eval_builtin;
 use reify_test_support::direction_val;
@@ -84,15 +84,13 @@ fn mechanism(bodies: &[Body]) -> Value {
 }
 
 fn instance(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: type_name.to_string(),
-        version: 1,
-        fields: fields
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        type_name,
+        fields
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
-    }))
+    )))
 }
 
 fn reals(xs: &[f64]) -> Value {
