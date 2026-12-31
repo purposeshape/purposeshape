@@ -523,8 +523,7 @@ EOF
 # names the remedy (set REIFY_MAIN_CHECKOUT), where the old hardcoded
 # default was silently wrong on every host that was not this one.
 #
-# `Before=orchestrator-reify.service` inline — matching sccache.service in
-# setup-dev.sh's install_build_services() — orders the re-seed ahead of the
+# `Before=orchestrator-reify.service` inline orders the re-seed ahead of the
 # orchestrator without needing a drop-in.  NOTHING Requires= it: a failed seed
 # degrades to today's cold-start behaviour rather than blocking orchestrator
 # startup, the same fail-open posture as the warm-lane units.
