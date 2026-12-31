@@ -9,7 +9,7 @@
 # (verify.sh:1430) carries a prefix env (currently REIFY_AUDIT_NO_COLD_BUILD=1
 # REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1), and dark-factory-orchestrator.yaml's verify_env
 # block (dark-factory-orchestrator.yaml:148-152) exports more vars (REIFY_GATE_EXCLUDE_HEAVY,
-# RUSTC_WRAPPER, CARGO_INCREMENTAL, REIFY_RUN_ALL_EXCLUDE_HOST_INFRA) into the
+# CARGO_INCREMENTAL, REIFY_RUN_ALL_EXCLUDE_HOST_INFRA) into the
 # whole verify.sh process tree by design. Both sets are inherited AMBIENTLY by
 # every one of run_all.sh's ~103 pool tests. The knob-UNSET sub-cases now in
 # test_run_all_pool.sh T9a/T9b/T13b/T14b and test_run_all_host_infra.sh T17c
@@ -66,8 +66,7 @@
 # REIFY_RUN_ALL_EXCLUDE_HOST_INFRA has a matching knob-UNSET sub-case
 # (test_run_all_pool.sh T9a/T9b/T13b/T14b and test_run_all_host_infra.sh
 # T17c); every other var is either a knob those suites never read at all
-# (REIFY_GATE_EXCLUDE_HEAVY,
-# RUSTC_WRAPPER, CARGO_INCREMENTAL, the REIFY_TEST_SEMAPHORE_*/
+# (REIFY_GATE_EXCLUDE_HEAVY, CARGO_INCREMENTAL, the REIFY_TEST_SEMAPHORE_*/
 # REIFY_PSI_GATE_MAX_WAIT vars) or one whose only effect is to make an
 # unrelated guard SKIP rather than fail (REIFY_AUDIT_NO_COLD_BUILD,
 # verify.sh:1410-1412) -- re-running the real ~103-test suite under any of
@@ -282,9 +281,6 @@ assert "verify_env block contains REIFY_RUN_ALL_EXCLUDE_HOST_INFRA (block-parse 
 
 assert "verify_env block contains REIFY_GATE_EXCLUDE_HEAVY (block-parse sanity)" \
     plan_match "$VERIFY_ENV_KV" '^REIFY_GATE_EXCLUDE_HEAVY='
-
-assert "verify_env block contains RUSTC_WRAPPER (block-parse sanity)" \
-    plan_match "$VERIFY_ENV_KV" '^RUSTC_WRAPPER='
 
 assert "verify_env block contains CARGO_INCREMENTAL (block-parse sanity)" \
     plan_match "$VERIFY_ENV_KV" '^CARGO_INCREMENTAL='
