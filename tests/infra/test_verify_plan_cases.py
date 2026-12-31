@@ -925,6 +925,8 @@ WILDCARD_LEAF_WALL = _leaf_prefix(TREE_SITTER_WILDCARD, "30m")
 CPU_ADMIT_CHANGE = "scripts/cpu-admit.sh"
 VERIFY_FAMILY_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_*.sh", "30m")
 CPU_ADMIT_LEAF_WALL = _leaf_prefix("tests/infra/test_cpu_admit.sh", "10m")
+VERIFY_SCOPE_LIB = "tests/infra/verify_scope_fixture_lib.sh"
+VERIFY_SCOPE_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_scope*.sh", "30m")
 SEMAPHORE_E2E_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_semaphore_e2e*.sh", "30m")
 FRESHNESS_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_freshness.sh", "10m")
 
@@ -1113,12 +1115,19 @@ class TestSelectiveInfraLeafWalls(PlanCases):
             absent=(BUILD_RS_LEAF_WALL,),
         ))
 
-    def test_the_verify_scope_member_carries_its_wall_into_the_family_loop(self):
-        """test_verify_scope.sh is selected only through the family wildcard, so its 30m reaches the whole loop."""
+    def test_the_verify_family_loop_carries_its_long_members_wall(self):
+        """The glob selects test_verify_scope.sh and test_verify_semaphore_e2e_slot.sh; either one's 30m is enough."""
         self.clone.stage(CPU_ADMIT_CHANGE)
         self.check(Case(
             plan(f"test staged {CPU_ADMIT_CHANGE}", "test", "--scope", "staged"),
             stdout=(VERIFY_FAMILY_LEAF_WALL, CPU_ADMIT_LEAF_WALL),
+        ))
+
+    def test_the_verify_scope_member_carries_its_wall_into_its_partition_loop(self):
+        self.clone.stage(VERIFY_SCOPE_LIB)
+        self.check(Case(
+            plan(f"test staged {VERIFY_SCOPE_LIB}", "test", "--scope", "staged"),
+            stdout=(VERIFY_SCOPE_LEAF_WALL,),
         ))
 
     def test_the_semaphore_slot_member_carries_its_wall_into_its_family_loop(self):
