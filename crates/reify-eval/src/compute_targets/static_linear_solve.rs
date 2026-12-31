@@ -595,6 +595,16 @@ fn solve_failure_error(failure: SolveFailure, coords: &[[f64; 3]]) -> Diagnostic
         } => not_positive_definite(&format!(
             "found at conjugate-gradient iteration {iteration}"
         )),
+        // The finest level's DOFs are the mesh's own; a coarser level's stand
+        // for whole aggregates of nodes.
+        SolveFailure::NotPositiveDefinite {
+            site: NpdSite::CoarseLevel { level: 0, dof },
+        } => indefinite_at_dof(dof, coords),
+        SolveFailure::NotPositiveDefinite {
+            site: NpdSite::CoarseLevel { level, .. },
+        } => not_positive_definite(&format!(
+            "found on level {level} of the multigrid hierarchy"
+        )),
         SolveFailure::FactorExceedsCeiling { predicted, ceiling } => coded_error(
             DiagnosticCode::FeaDirectFactorTooLarge,
             format!(

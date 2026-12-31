@@ -1,9 +1,246 @@
 //! The iterative tier's preconditioner: smoothed-aggregation algebraic
-//! multigrid.
+//! multigrid, one V(1,1) cycle per application (PRD
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C3). Setup and
+//! cycle are sequential and in a fixed order, so both are deterministic.
+//!
+//! [`csr`] holds the matrices, [`aggregation`] picks the coarse unknowns,
+//! [`prolongation`] maps them back, and this module builds the levels from
+//! them and cycles over them. The coarsest level is factored by
+//! [`super::direct`]'s driver, so a system of at most
+//! [`AmgParams::coarse_max`] DOFs is solved exactly by one application.
 
 mod aggregation;
 mod csr;
 mod prolongation;
+
+use faer::dyn_stack::MemBuffer;
+use faer::mat::MatMut;
+
+use aggregation::{Aggregates, Blocks, StrengthGraph};
+use csr::Csr;
+use prolongation::{Tentative, smoothed};
+
+use super::control::{SolveControl, SolvePhase};
+use super::direct::{self, Factor, FactorizeError, analyse_failure, column_major_bytes};
+use super::outcome::{HierarchyShape, NpdSite, SolveFailure, SolveStop};
+use super::pcg::Preconditioner;
+use super::policy::AmgParams;
+use super::system::SpdSystem;
+
+/// The hierarchy built for one system, and the work vectors of its cycle.
+pub(crate) struct SmoothedAggregation {
+    /// The levels the cycle smooths on, finest first.
+    smoothed: Vec<SmoothedLevel>,
+    coarsest: CoarsestLevel,
+    shape: HierarchyShape,
+}
+
+struct SmoothedLevel {
+    a: Csr,
+    inv_diag: Vec<f64>,
+    prolongation: Csr,
+    restriction: Csr,
+    /// Work vectors: one of this level's size, two of the next one's.
+    residual: Vec<f64>,
+    coarse_rhs: Vec<f64>,
+    coarse_x: Vec<f64>,
+}
+
+struct CoarsestLevel {
+    factor: Factor,
+    scratch: MemBuffer,
+}
+
+impl SmoothedAggregation {
+    /// Builds the hierarchy of `system`, announcing each level. A break stops
+    /// it at that level.
+    pub(crate) fn setup(
+        system: &SpdSystem,
+        params: &AmgParams,
+        ctl: &mut SolveControl<'_>,
+    ) -> Result<Self, SolveStop> {
+        let mut a = Csr::from_canonical(system.matrix());
+        let mut blocks = Blocks::of_nodes(&system.near_nullspace().dof_node);
+        let mut near_nullspace = system.near_nullspace().rigid_body_rows();
+        let finest_nnz = a.nnz();
+        let mut total_nnz = finest_nnz;
+        let mut smoothed_levels = Vec::new();
+        let mut level = 0;
+        loop {
+            ctl.enter(SolvePhase::AmgSetup { level })?;
+            let inv_diag = inverse_diagonal(&a, level)?;
+            if a.nrows() <= params.coarse_max || level + 1 >= params.max_levels {
+                break;
+            }
+            let graph = StrengthGraph::new(&a, &blocks, params.theta);
+            let tentative = Tentative::new(&blocks, &Aggregates::new(&graph), &near_nullspace);
+            let n_coarse = tentative.prolongator.ncols();
+            if n_coarse as f64 > params.stall_ratio * a.nrows() as f64 || n_coarse >= a.nrows() {
+                break;
+            }
+            let prolongation = smoothed(&a, &inv_diag, &tentative.prolongator);
+            let restriction = prolongation.transpose();
+            let coarse_a = restriction.product(&a.product(&prolongation));
+            total_nnz += coarse_a.nnz();
+            smoothed_levels.push(SmoothedLevel {
+                residual: vec![0.0; a.nrows()],
+                coarse_rhs: vec![0.0; n_coarse],
+                coarse_x: vec![0.0; n_coarse],
+                a,
+                inv_diag,
+                prolongation,
+                restriction,
+            });
+            a = coarse_a;
+            blocks = tentative.coarse_blocks;
+            near_nullspace = tentative.coarse_near_nullspace;
+            level += 1;
+        }
+        Ok(Self {
+            coarsest: CoarsestLevel::factored(&a, level)?,
+            smoothed: smoothed_levels,
+            shape: HierarchyShape {
+                levels: level + 1,
+                coarsest_dofs: a.nrows(),
+                operator_complexity: total_nnz as f64 / finest_nnz as f64,
+            },
+        })
+    }
+
+    pub(crate) fn shape(&self) -> HierarchyShape {
+        self.shape
+    }
+
+    /// What keeping this hierarchy costs in memory.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        let vectors = |lengths: &[usize]| 8 * lengths.iter().sum::<usize>() as u64;
+        let smoothed: u64 = self
+            .smoothed
+            .iter()
+            .map(|level| {
+                level.a.held_bytes()
+                    + level.prolongation.held_bytes()
+                    + level.restriction.held_bytes()
+                    + vectors(&[
+                        level.inv_diag.len(),
+                        level.residual.len(),
+                        level.coarse_rhs.len(),
+                        level.coarse_x.len(),
+                    ])
+            })
+            .sum();
+        smoothed
+            + vectors(&[self.coarsest.factor.values().len()])
+            + self.coarsest.scratch.len() as u64
+    }
+}
+
+impl Preconditioner for SmoothedAggregation {
+    fn apply(&mut self, r: &[f64], z: &mut [f64]) {
+        cycle(&mut self.smoothed, &mut self.coarsest, r, z);
+    }
+}
+
+/// One V(1,1) cycle for `A·x = b` on the first of `levels`, from `x = 0`: a
+/// forward Gauss–Seidel sweep, the coarse correction of its residual, and a
+/// backward sweep. With no level left, the coarsest one is solved.
+///
+/// The backward sweep is the transpose of the forward one, so `b ↦ x` is
+/// symmetric, which the CG loop requires.
+fn cycle(levels: &mut [SmoothedLevel], coarsest: &mut CoarsestLevel, b: &[f64], x: &mut [f64]) {
+    let Some((level, coarser)) = levels.split_first_mut() else {
+        return coarsest.solve(b, x);
+    };
+    level.sweep_forward_from_zero(b, x);
+    level.a.mul_vec(x, &mut level.residual);
+    for (residual, b) in level.residual.iter_mut().zip(b) {
+        *residual = b - *residual;
+    }
+    level
+        .restriction
+        .mul_vec(&level.residual, &mut level.coarse_rhs);
+    cycle(coarser, coarsest, &level.coarse_rhs, &mut level.coarse_x);
+    let correction = &mut level.residual;
+    level.prolongation.mul_vec(&level.coarse_x, correction);
+    for (x, correction) in x.iter_mut().zip(correction) {
+        *x += *correction;
+    }
+    level.sweep_backward(b, x);
+}
+
+impl SmoothedLevel {
+    /// Gauss–Seidel in ascending order from `x = 0`, so row `i` reads only the
+    /// entries left of its diagonal.
+    fn sweep_forward_from_zero(&self, b: &[f64], x: &mut [f64]) {
+        for i in 0..x.len() {
+            let known = self
+                .a
+                .row(i)
+                .take_while(|&(col, _)| col < i)
+                .fold(b[i], |rest, (col, value)| rest - value * x[col]);
+            x[i] = known * self.inv_diag[i];
+        }
+    }
+
+    /// Gauss–Seidel in descending order.
+    fn sweep_backward(&self, b: &[f64], x: &mut [f64]) {
+        for i in (0..x.len()).rev() {
+            let known = self
+                .a
+                .row(i)
+                .filter(|&(col, _)| col != i)
+                .fold(b[i], |rest, (col, value)| rest - value * x[col]);
+            x[i] = known * self.inv_diag[i];
+        }
+    }
+}
+
+impl CoarsestLevel {
+    /// Factors `a`, level `level` of its hierarchy, and reserves the workspace
+    /// of every later solve.
+    fn factored(a: &Csr, level: u8) -> Result<Self, SolveFailure> {
+        let phase = SolvePhase::AmgSetup { level };
+        let out_of_memory = |requested| SolveFailure::OutOfMemory { requested, phase };
+        let columns = a.to_col_major();
+        let symbolic = direct::analyse(columns.as_ref().symbolic()).map_err(|error| {
+            analyse_failure(error, column_major_bytes(a.nrows(), a.nnz()), phase)
+        })?;
+        let values =
+            direct::factorize(&symbolic, columns.as_ref()).map_err(|error| match error {
+                FactorizeError::OutOfMemory { requested } => out_of_memory(requested),
+                FactorizeError::NonPositivePivot { dof, .. } => SolveFailure::NotPositiveDefinite {
+                    site: NpdSite::CoarseLevel { level, dof },
+                },
+            })?;
+        let factor = Factor::new(symbolic, values);
+        let scratch = factor.solve_scratch(1).map_err(out_of_memory)?;
+        Ok(Self { factor, scratch })
+    }
+
+    fn solve(&mut self, b: &[f64], x: &mut [f64]) {
+        x.copy_from_slice(b);
+        let n = x.len();
+        self.factor.solve_with_scratch(
+            MatMut::from_column_major_slice_mut(x, n, 1),
+            &mut self.scratch,
+        );
+    }
+}
+
+/// `1/a_ii` per row of `a`, level `level` of its hierarchy; the lowest row
+/// without a stored positive diagonal entry is a typed failure.
+fn inverse_diagonal(a: &Csr, level: u8) -> Result<Vec<f64>, SolveFailure> {
+    (0..a.nrows())
+        .map(|dof| {
+            a.row(dof)
+                .find(|&(col, value)| col == dof && value > 0.0)
+                .map(|(_, value)| 1.0 / value)
+                .ok_or(SolveFailure::NotPositiveDefinite {
+                    site: NpdSite::CoarseLevel { level, dof },
+                })
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {

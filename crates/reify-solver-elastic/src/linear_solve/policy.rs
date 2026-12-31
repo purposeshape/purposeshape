@@ -40,6 +40,33 @@ impl Default for SolvePolicy {
     }
 }
 
+/// How the AMG tier coarsens. Its defaults are the measured configuration of
+/// PRD §3 P3.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmgParams {
+    /// Two blocks are strongly coupled when the Frobenius norm of their
+    /// coupling reaches this fraction of the geometric mean of their own.
+    pub theta: f64,
+    /// A level of at most this many DOFs is the coarsest, and is factored.
+    pub coarse_max: usize,
+    /// The level with this number, counting from 1, is the coarsest.
+    pub max_levels: u8,
+    /// A level whose coarse level would keep more than this fraction of its
+    /// DOFs is the coarsest: clamped DOFs never coarsen.
+    pub stall_ratio: f64,
+}
+
+impl Default for AmgParams {
+    fn default() -> Self {
+        Self {
+            theta: 0.05,
+            coarse_max: 4000,
+            max_levels: 12,
+            stall_ratio: 0.9,
+        }
+    }
+}
+
 /// What the symbolic analysis predicts the numeric factorisation costs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FactorEstimate {

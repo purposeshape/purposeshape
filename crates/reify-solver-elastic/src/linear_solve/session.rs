@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use faer::sparse::{FaerError, SparseColMat, SparseRowMat};
+use faer::sparse::SparseColMat;
 
 use super::cached::{CachedFactor, Served};
 use super::control::{SolveControl, SolvePhase};
-use super::direct::{self, DirectTier, F64_BYTES};
+use super::direct::{self, DirectTier, analyse_failure, column_major_bytes};
 use super::outcome::{FactorReuse, Solution, SolveFailure, SolveLimits, SolveReport, SolveStop};
 use super::pcg::{self, PcgOutcome};
 use super::policy::{
@@ -137,7 +137,7 @@ impl SpdSolver {
             (Tier::Direct(_), Some(estimate)) => estimate.factor_bytes,
             _ => 0,
         };
-        compressed_matrix_bytes(self.system.matrix()).saturating_add(factor_bytes)
+        matrix_bytes(&self.system).saturating_add(factor_bytes)
     }
 
     /// Solves `K·u = rhs`. A zero `rhs` returns `u = 0` without touching the
@@ -260,13 +260,11 @@ fn assert_all_finite(name: &str, values: &[f64]) {
     }
 }
 
-const INDEX_BYTES: u64 = size_of::<usize>() as u64;
-
 /// A Direct tier on a new symbolic analysis of `system`.
 fn analyse(system: &SpdSystem) -> Result<DirectTier, SolveFailure> {
     let csc = column_major(system)?;
-    let symbolic =
-        direct::analyse(csc.as_ref().symbolic()).map_err(|error| analyse_failure(error, system))?;
+    let symbolic = direct::analyse(csc.as_ref().symbolic())
+        .map_err(|error| analyse_failure(error, matrix_bytes(system), SolvePhase::Analyse))?;
     Ok(DirectTier::analysed(
         Arc::new(symbolic),
         csc,
@@ -279,26 +277,10 @@ fn column_major(system: &SpdSystem) -> Result<SparseColMat<usize, f64>, SolveFai
     system
         .matrix()
         .to_col_major()
-        .map_err(|error| analyse_failure(error, system))
+        .map_err(|error| analyse_failure(error, matrix_bytes(system), SolvePhase::Analyse))
 }
 
-/// The typed failure for a `FaerError` of the analysis of `system`, whose
-/// reservations are bounded by the column-major copy's.
-fn analyse_failure(error: FaerError, system: &SpdSystem) -> SolveFailure {
-    match error {
-        FaerError::OutOfMemory => SolveFailure::OutOfMemory {
-            requested: compressed_matrix_bytes(system.matrix()),
-            phase: SolvePhase::Analyse,
-        },
-        FaerError::IndexOverflow => SolveFailure::IndexOverflow,
-        other => unreachable!("faer 0.24's FaerError has no variant {other:?}"),
-    }
-}
-
-/// The size of the square `k`, and equally of its column-major copy: `n+1`
-/// row or column pointers, and an index and a value per stored entry.
-fn compressed_matrix_bytes(k: &SparseRowMat<usize, f64>) -> u64 {
-    (k.nrows() as u64 + 1)
-        .saturating_mul(INDEX_BYTES)
-        .saturating_add((k.compute_nnz() as u64).saturating_mul(INDEX_BYTES + F64_BYTES))
+/// The size of `system`'s `K`.
+fn matrix_bytes(system: &SpdSystem) -> u64 {
+    column_major_bytes(system.n_dofs(), system.matrix().compute_nnz())
 }

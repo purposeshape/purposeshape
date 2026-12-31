@@ -11,6 +11,9 @@ pub enum SolvePhase {
     Analyse,
     /// The numeric factorisation.
     Factor,
+    /// The setup of level `level` of the AMG hierarchy, finest 0. The coarsest
+    /// level's includes its factorisation.
+    AmgSetup { level: u8 },
     /// PCG iterations.
     Iterate,
     /// The forward/backward substitution of one right-hand side.

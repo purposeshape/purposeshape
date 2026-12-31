@@ -101,6 +101,20 @@ pub enum NpdSite {
     Pivot { dof: usize },
     /// PCG: `p·Kp ≤ 0` at 1-based `iteration`.
     Curvature { iteration: u32 },
+    /// AMG setup: `dof` of level `level` (finest 0, where it is the system's
+    /// own DOF) has a non-positive diagonal, or, on the coarsest level, a
+    /// non-positive pivot.
+    CoarseLevel { level: u8, dof: usize },
+}
+
+/// The levels an AMG hierarchy has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HierarchyShape {
+    /// The factored coarsest level included.
+    pub levels: u8,
+    pub coarsest_dofs: usize,
+    /// The stored entries of every level's matrix over those of the finest.
+    pub operator_complexity: f64,
 }
 
 /// A count as reported on the wire: saturating at `u32::MAX`, never a panic.
@@ -156,6 +170,13 @@ impl fmt::Display for SolveFailure {
                 f,
                 "stiffness is not positive definite: PCG curvature p·Kp ≤ 0 at iteration \
                  {iteration}"
+            ),
+            Self::NotPositiveDefinite {
+                site: NpdSite::CoarseLevel { level, dof },
+            } => write!(
+                f,
+                "stiffness is not positive definite: non-positive diagonal or pivot at dof {dof} \
+                 of AMG level {level}"
             ),
             Self::FactorExceedsCeiling { predicted, ceiling } => write!(
                 f,
