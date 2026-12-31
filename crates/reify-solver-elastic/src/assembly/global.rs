@@ -2664,6 +2664,14 @@ mod tests {
         let _ = assemble_uncancelled(4, &[element], 1);
     }
 
+    #[test]
+    #[should_panic(expected = "AssemblyElement { id: 42 } references node 5 but n_nodes = 4")]
+    fn detect_orphan_dofs_out_of_range_node_panics_naming_the_element() {
+        let k_e = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
+        let element = AssemblyElement::new(42, &[0, 1, 2, 5], &k_e);
+        let _ = detect_orphan_dofs(4, &[element]);
+    }
+
     /// Contract checks run before the first poll: a poll that would cancel
     /// immediately cannot mask a malformed mesh.
     #[test]
