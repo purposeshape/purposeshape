@@ -309,9 +309,11 @@ JS
 
 # ts_normalize_lane_mtimes <dir>
 #
-# Stamp every non-target/ file under <dir> to 2020-01-01, reproducing what
-# scripts/seed-warm-lane.sh does to a lane (measured in _lane-26: every entry
-# under tree-sitter-reify/src/ reads `Jan  1  2020`).
+# Stamp every entry under <dir> except target/ and <dir> itself to 2020-01-01,
+# reproducing what scripts/seed-warm-lane.sh does to a lane (measured in
+# _lane-26: every entry under tree-sitter-reify/src/ reads `Jan  1  2020`). A
+# root dated 2020 makes a leaked fixture look years old to any mtime-based
+# cleanup.
 #
 # LOAD-BEARING, not decoration. Without it the stale parser.c would carry a
 # mtime of NOW — newer than .grammar_hash.stamp — and build.rs's OLD condition 4
@@ -319,7 +321,7 @@ JS
 # reason. Normalizing is what renders that heuristic inert and leaves content as
 # the only signal.
 ts_normalize_lane_mtimes() {
-    find "$1" -path "$1/target" -prune -o -print0 \
+    find "$1" -mindepth 1 -path "$1/target" -prune -o -print0 \
         | xargs -0 -r touch -d '2020-01-01 00:00:00'
 }
 
