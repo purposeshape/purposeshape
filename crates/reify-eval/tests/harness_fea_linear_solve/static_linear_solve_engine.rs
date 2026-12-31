@@ -1,11 +1,14 @@
 //! The elastic-static linear solve through the engine: which tier a `.ri`
 //! solve takes and says it took, its Warning about a cap the direct tier never
 //! read, the engine's own policy, the coded Errors of a solve that stops, the
-//! one factor its load cases share, and the replay of its Info from the
-//! persistent cache.
+//! one factor its load cases share, the factor it keeps across an edit of the
+//! model (PRD BT32-BT34), and the replay of its Info from the persistent
+//! cache.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
-use reify_eval::Engine;
+use reify_eval::cache::NodeId;
+use reify_eval::warm_pool::WarmPoolEvent;
+use reify_eval::{Engine, EvalResult};
 use reify_ir::Value;
 use reify_solver_elastic::linear_solve::SolvePolicy;
 use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
@@ -18,20 +21,70 @@ import std.si_units
 import std.solver.elastic
 ";
 
-/// The 1 m steel cantilever (2562 DOFs) solved under `options`.
-fn cantilever(options: &str) -> String {
-    format!(
-        r#"{IMPORTS}
-structure Cantilever {{
-    let body = box(1000mm, 100mm, 100mm)
-    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000N)
+/// A box clamped at one end and loaded at the other, solved as `<name>.result`.
+#[derive(Clone, Copy)]
+struct Model<'a> {
+    name: &'a str,
+    /// Length, width, height.
+    dims: &'a str,
+    force: &'a str,
+    material: &'a str,
+    options: &'a str,
+}
+
+/// The 1 m steel cantilever.
+const CANTILEVER: Model = Model {
+    name: "Cantilever",
+    dims: "1000mm, 100mm, 100mm",
+    force: "1000N",
+    material: "Steel_AISI_1045()",
+    options: "ElasticOptions()",
+};
+const CANTILEVER_DOFS: &str = "2562 DOFs";
+
+/// A thin plate, kept off the shell route.
+const PLATE: Model = Model {
+    name: "Plate",
+    dims: "800mm, 500mm, 12mm",
+    options: "ElasticOptions(shell_force: ShellForce.Off)",
+    ..CANTILEVER
+};
+const PLATE_DOFS: &str = "5082 DOFs";
+
+/// One module holding every one of `models`.
+fn scene(models: &[Model]) -> String {
+    let structures = models.iter().map(|model| {
+        let Model {
+            name,
+            dims,
+            force,
+            material,
+            options,
+        } = model;
+        format!(
+            r#"
+structure {name} {{
+    let body = box({dims})
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: {force})
     let mount = FixedSupport(target: face(body, "root"))
     let result = solve_elastic_static(
-        Steel_AISI_1045(), 1000mm, 100mm, 100mm, [tip_load], [mount], {options}
+        {material}, {dims}, [tip_load], [mount], {options}
     )
 }}
 "#
-    )
+        )
+    });
+    std::iter::once(IMPORTS.to_string())
+        .chain(structures)
+        .collect()
+}
+
+/// The 1 m steel cantilever solved under `options`.
+fn cantilever(options: &str) -> String {
+    scene(&[Model {
+        options,
+        ..CANTILEVER
+    }])
 }
 
 fn engine() -> Engine {
@@ -40,16 +93,24 @@ fn engine() -> Engine {
     engine
 }
 
+fn checked(source: &str) -> check_faithful::FaithfulCheck {
+    let check = check_faithful::check_source_as("linear_solve_scene", source);
+    assert!(check.errors().is_empty(), "{:?}", check.errors());
+    check
+}
+
+/// `<structure>.result`, when the evaluated scene has one.
+fn result_of(eval: &EvalResult, structure: &str) -> Option<Value> {
+    eval.values
+        .get(&ValueCellId::new(structure, "result"))
+        .cloned()
+}
+
 /// `source` evaluated on `engine`: its diagnostics, and `Cantilever.result`
 /// when the scene has one.
 fn eval(engine: &mut Engine, source: &str) -> (Vec<Diagnostic>, Option<Value>) {
-    let check = check_faithful::check_source_as("linear_solve_scene", source);
-    assert!(check.errors().is_empty(), "{:?}", check.errors());
-    let eval = engine.eval(check.entry());
-    let result = eval
-        .values
-        .get(&ValueCellId::new("Cantilever", "result"))
-        .cloned();
+    let eval = engine.eval(checked(source).entry());
+    let result = result_of(&eval, "Cantilever");
     (eval.diagnostics, result)
 }
 
@@ -293,6 +354,196 @@ structure Cantilever {{
             field_bits(&shared, field) == field_bits(&own, field),
             "case B's {field} depends on whose factor it was solved on"
         );
+    }
+}
+
+// ── the factor kept across an edit ───────────────────────────────────────────
+
+const CACHED_FACTOR: &str = "; factor reused (cached)";
+const CACHED_ANALYSIS: &str = "; symbolic analysis reused (cached)";
+
+/// `before` evaluated on a new engine, then edited into `after` there.
+struct Edited {
+    /// The strategy Info of the first evaluation, then of the edit.
+    infos: [String; 2],
+    /// The symbolic and numeric factorisations the edit ran.
+    factorisations: (usize, usize),
+    after: EvalResult,
+}
+
+/// `source` applied to an evaluated `engine` as an edit, and re-solved. A
+/// second `eval` without `edit_source` would serve the earlier result once.
+fn edit(engine: &mut Engine, source: &str) -> EvalResult {
+    let check = checked(source);
+    engine
+        .edit_source(check.entry())
+        .expect("the engine has evaluated a module");
+    engine.eval(check.entry())
+}
+
+fn edited(before: Model, after: Model) -> Edited {
+    let only_info = |eval: &EvalResult| {
+        assert_no_error(&eval.diagnostics);
+        match strategy_infos(&eval.diagnostics)[..] {
+            [info] => info.to_string(),
+            ref infos => panic!("expected one strategy, got {infos:?}"),
+        }
+    };
+    let probe = FaultProbe::new();
+    let _installed = probe.install();
+    let mut engine = engine();
+    let first = only_info(&engine.eval(checked(&scene(&[before])).entry()));
+    let (symbolic, numeric) = (probe.symbolic_calls(), probe.numeric_calls());
+    let after = edit(&mut engine, &scene(&[after]));
+    Edited {
+        infos: [first, only_info(&after)],
+        factorisations: (
+            probe.symbolic_calls() - symbolic,
+            probe.numeric_calls() - numeric,
+        ),
+        after,
+    }
+}
+
+/// `model`'s fields hold the same bits in `reused` as in `fresh`, the scene
+/// evaluated on a new engine.
+fn assert_same_bits(reused: &EvalResult, fresh: &EvalResult, model: Model) {
+    let [reused, fresh] =
+        [reused, fresh].map(|eval| result_of(eval, model.name).expect("the scene has a result"));
+    for field in ["displacement", "stress"] {
+        assert!(
+            field_bits(&reused, field) == field_bits(&fresh, field),
+            "{}'s {field} depends on what the engine solved before",
+            model.name
+        );
+    }
+}
+
+#[test]
+fn bt32_a_load_edit_reuses_the_cached_factor() {
+    let deterministic_cantilever = Model {
+        options: "ElasticOptions(deterministic: true)",
+        ..CANTILEVER
+    };
+    let deterministic_plate = Model {
+        options: "ElasticOptions(shell_force: ShellForce.Off, deterministic: true)",
+        ..PLATE
+    };
+    for (model, dofs) in [
+        (CANTILEVER, CANTILEVER_DOFS),
+        (PLATE, PLATE_DOFS),
+        (deterministic_cantilever, CANTILEVER_DOFS),
+        (deterministic_plate, PLATE_DOFS),
+    ] {
+        let reloaded = Model {
+            force: "1700N",
+            ..model
+        };
+        let Edited {
+            infos: [first, second],
+            factorisations,
+            after,
+        } = edited(model, reloaded);
+        for info in [&first, &second] {
+            assert!(info.contains("linear solve: direct"), "{info}");
+            assert!(info.contains(dofs), "{info}");
+        }
+        assert!(!first.contains("reused"), "{first}");
+        assert!(second.ends_with(CACHED_FACTOR), "{second}");
+        assert_eq!(factorisations, (0, 0), "{second}");
+        let fresh = engine().eval(checked(&scene(&[reloaded])).entry());
+        assert_same_bits(&after, &fresh, reloaded);
+    }
+}
+
+#[test]
+fn bt33_a_material_edit_reuses_the_symbolic_analysis() {
+    for model in [CANTILEVER, PLATE] {
+        let softened = Model {
+            material: "Steel_AISI_1045(youngs_modulus: 200GPa)",
+            ..model
+        };
+        let Edited {
+            infos: [_, info],
+            factorisations,
+            after,
+        } = edited(model, softened);
+        assert!(info.ends_with(CACHED_ANALYSIS), "{info}");
+        assert_eq!(factorisations, (0, 1), "{info}");
+        let fresh = engine().eval(checked(&scene(&[softened])).entry());
+        assert_same_bits(&after, &fresh, softened);
+    }
+}
+
+#[test]
+fn bt34_an_evicted_factor_is_rebuilt_and_a_kept_one_reused() {
+    let models = [(CANTILEVER, CANTILEVER_DOFS), (PLATE, PLATE_DOFS)];
+    let info_with = |eval: &EvalResult, dofs: &str| -> String {
+        assert_no_error(&eval.diagnostics);
+        let infos = strategy_infos(&eval.diagnostics);
+        infos
+            .iter()
+            .find(|info| info.contains(dofs))
+            .unwrap_or_else(|| panic!("no solve of {dofs}: {infos:?}"))
+            .to_string()
+    };
+
+    let fresh_engine = engine;
+    let mut engine = fresh_engine();
+    let first = engine.eval(checked(&scene(&[CANTILEVER, PLATE])).entry());
+    let both_states: u64 = models
+        .iter()
+        .map(|(_, dofs)| {
+            let info = info_with(&first, dofs);
+            8 * figure_before(&info, " DOFs") + figure_before(&info, " bytes")
+        })
+        .sum();
+    // Either state fits alone, and the two together do not.
+    let budget = both_states - 1;
+    engine.set_warm_state_budget(Some(budget));
+    assert_eq!(
+        engine.warm_pool().budget_bytes(),
+        Some(budget as usize),
+        "REIFY_WARM_STATE_BUDGET_BYTES overrides this test's budget"
+    );
+
+    let reloaded = [CANTILEVER, PLATE].map(|model| Model {
+        force: "1700N",
+        ..model
+    });
+    let check = checked(&scene(&reloaded));
+    engine
+        .edit_source(check.entry())
+        .expect("the engine has evaluated a module");
+    let evicted: Vec<String> = engine
+        .warm_pool_mut()
+        .drain_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            WarmPoolEvent::Evicted {
+                node_id: NodeId::Compute(node),
+                ..
+            } => Some(node.entity),
+            _ => None,
+        })
+        .collect();
+    let [evicted] = evicted.as_slice() else {
+        panic!("expected one eviction, got {evicted:?}");
+    };
+
+    let after = engine.eval(check.entry());
+    let fresh = fresh_engine().eval(check.entry());
+    for (model, dofs) in models {
+        let info = info_with(&after, dofs);
+        if model.name == evicted {
+            assert!(!info.contains("reused"), "{evicted} was evicted: {info}");
+        } else {
+            assert!(
+                info.ends_with(CACHED_FACTOR),
+                "{evicted} was evicted: {info}"
+            );
+        }
+        assert_same_bits(&after, &fresh, model);
     }
 }
 
