@@ -10,6 +10,9 @@
 //!   of panics, phases and cooperative cancel, and agreement of the tiers.
 //! - What a caller that keeps sessions reads: a system's content hash, whether
 //!   a session has built its factor, and the bytes it holds.
+//! - `CachedFactor`: a factor carried from one evaluation to the next, which
+//!   part of it serves a later system, and that its answers are a fresh
+//!   session's bits.
 //! - The hooks a detached factorisation worker (ι) relies on: carrying the
 //!   probe to another thread, holding the numeric step at a barrier, and
 //!   panicking in it. Every wait is a blocking handshake with no timeout.
@@ -32,9 +35,9 @@ use reify_solver_elastic::linear_solve::fault_injection::{
     SymbolicVariant,
 };
 use reify_solver_elastic::linear_solve::{
-    FactorEstimate, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, Solution,
-    SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy, SolveStop,
-    SpdSolver, SpdSystem, Strategy, StrategyDecision, StrategyReason,
+    CachedFactor, FactorEstimate, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind,
+    Solution, SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy,
+    SolveStop, SpdSolver, SpdSystem, Strategy, StrategyDecision, StrategyReason,
 };
 use reify_solver_elastic::split_cholesky::SplitCholesky;
 use reify_solver_elastic::{
@@ -816,6 +819,146 @@ fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
         auto.held_bytes(),
         iterative,
         "the estimate of a factor that is never built is not held"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A factor carried across evaluations.
+// ---------------------------------------------------------------------------
+
+/// The factor a session of `choice` keeps after solving `rhs` on `system`.
+fn cached_factor_of(
+    system: &Arc<SpdSystem>,
+    choice: LinearSolverChoice,
+    rhs: &[f64],
+) -> CachedFactor {
+    let mut solver = prepared(system, choice);
+    solve(&mut solver, rhs, LIMITS, None).unwrap_or_else(|stop| panic!("{choice:?}: {stop}"));
+    solver
+        .into_cached()
+        .unwrap_or_else(|| panic!("{choice:?} solved directly and must keep its factor"))
+}
+
+/// `prepare_from_cache` under the default policy.
+fn prepared_from(
+    system: &Arc<SpdSystem>,
+    choice: LinearSolverChoice,
+    cached: &CachedFactor,
+) -> SpdSolver {
+    quiet(|ctl| {
+        SpdSolver::prepare_from_cache(
+            Arc::clone(system),
+            choice,
+            &SolvePolicy::default(),
+            cached,
+            ctl,
+        )
+    })
+    .unwrap_or_else(|stop| panic!("{choice:?} prepare_from_cache: {stop}"))
+}
+
+/// The bits of a session's first solve of `rhs`, with nothing cached.
+fn fresh_bits(system: &Arc<SpdSystem>, choice: LinearSolverChoice, rhs: &[f64]) -> Vec<u64> {
+    let solution = solve(&mut prepared(system, choice), rhs, LIMITS, None);
+    bits(&solution.expect("fresh session").u)
+}
+
+#[test]
+fn a_session_that_factored_keeps_its_factor_and_any_other_keeps_none() {
+    let (system, f) = cantilever();
+    let after = |mut solver: SpdSolver, rhs: &[f64]| {
+        let report = solve(&mut solver, rhs, LIMITS, None).expect("solve").report;
+        (solver.into_cached(), report)
+    };
+    for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {
+        let (cached, report) = after(prepared(&system, choice), &f);
+        let cached = cached.unwrap_or_else(|| panic!("{choice:?} factored"));
+        assert_eq!(Some(cached.estimate()), report.factor, "{choice:?}");
+    }
+
+    let over_budget = SolvePolicy {
+        auto_direct_budget: 0,
+        ..SolvePolicy::default()
+    };
+    let auto = prepare(&system, LinearSolverChoice::Auto, &over_budget).expect("prepare");
+    assert!(after(auto, &f).0.is_none(), "Auto over its budget");
+    let iterative = prepared(&system, LinearSolverChoice::Iterative);
+    assert!(after(iterative, &f).0.is_none(), "Iterative");
+    let never_factored = prepared(&system, LinearSolverChoice::Direct);
+    let zero = vec![0.0; f.len()];
+    assert!(after(never_factored, &zero).0.is_none(), "zero RHS only");
+}
+
+#[test]
+fn an_equal_system_is_solved_on_the_cached_factor() {
+    let cantilever = || system(build_cantilever().0);
+    let (first, f) = (cantilever(), build_cantilever().1);
+    let g = scattered_rhs(f.len());
+    for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {
+        let fresh = fresh_bits(&first, choice, &g);
+        let cached = cached_factor_of(&first, choice, &f);
+        let rebuilt = cantilever();
+
+        let probe = FaultProbe::new();
+        let _g = probe.install();
+        let (outcome, events) = recorded(
+            |_| false,
+            |ctl| {
+                let policy = SolvePolicy::default();
+                let mut solver = SpdSolver::prepare_from_cache(
+                    Arc::clone(&rebuilt),
+                    choice,
+                    &policy,
+                    &cached,
+                    ctl,
+                )?;
+                let solution = solver.solve(&g, LIMITS, None, ctl)?;
+                Ok::<_, SolveStop>((solver, solution))
+            },
+        );
+        let (mut solver, solution) = outcome.unwrap_or_else(|stop| panic!("{choice:?}: {stop}"));
+        assert_eq!(
+            events,
+            [
+                SolveEvent::Phase(SolvePhase::Substitute),
+                SolveEvent::Phase(SolvePhase::Verify),
+            ]
+        );
+        assert_eq!(solution.report.reuse, FactorReuse::CachedAcrossEvaluations);
+        assert_eq!(bits(&solution.u), fresh, "{choice:?}");
+
+        let second = solve(&mut solver, &f, LIMITS, None).expect("second RHS");
+        assert_eq!(second.report.reuse, FactorReuse::CachedAcrossEvaluations);
+        assert_eq!((probe.symbolic_calls(), probe.numeric_calls()), (0, 0));
+    }
+}
+
+#[test]
+fn a_zero_rhs_on_a_cached_factor_reuses_nothing_and_keeps_the_factor() {
+    let (system, f) = cantilever();
+    let choice = LinearSolverChoice::Direct;
+    let cached = cached_factor_of(&system, choice, &f);
+    let mut solver = prepared_from(&system, choice, &cached);
+    assert!(solver.has_factor(), "held from the start");
+    let zero = solve(&mut solver, &vec![0.0; f.len()], LIMITS, None).expect("zero RHS");
+    assert_eq!(zero.report.reuse, FactorReuse::None);
+    let kept = solver.into_cached().expect("the session still holds it");
+    assert_eq!(kept.estimate(), cached.estimate());
+}
+
+#[test]
+fn a_cached_factor_is_held_to_the_residual_tolerance() {
+    let (system, f) = cantilever();
+    let choice = LinearSolverChoice::Direct;
+    let mut solver = prepared_from(&system, choice, &cached_factor_of(&system, choice, &f));
+    let limits = SolveLimits {
+        tolerance: 1e-300,
+        ..LIMITS
+    };
+    let stop = solve(&mut solver, &f, limits, None).expect_err("below any residual");
+    assert!(
+        matches!(stop, SolveStop::ResidualAboveTolerance { .. }),
+        "{stop:?}"
     );
 }
 
