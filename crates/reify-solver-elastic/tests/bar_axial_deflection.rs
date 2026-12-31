@@ -46,7 +46,7 @@ fn solve_single_bar(force: [f64; 3]) -> Vec<f64> {
     let kt = bar_tangent_stiffness(&nodes, &section, N_PRESTRESS);
 
     // Wrap in AssemblyElement and build the 6×6 global stiffness
-    let elem = AssemblyElement { id: 0, connectivity: &[0, 1], k_e: &kt };
+    let elem = AssemblyElement::new(0, &[0, 1], &kt);
     let ControlFlow::Continue(mut k_global) =
         assemble_stiffness(2, &[elem], NonZeroUsize::MIN, &mut never_cancel);
     let mut f = vec![0.0_f64; 6];

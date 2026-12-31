@@ -129,11 +129,7 @@ pub fn assemble_volume_mesh_stiffness(
     let elements: Vec<AssemblyElement<'_>> = elements_data
         .iter()
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn,
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
 
     let ControlFlow::Continue(k) =

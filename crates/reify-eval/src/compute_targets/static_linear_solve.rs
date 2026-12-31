@@ -247,7 +247,7 @@ pub(crate) fn solve_static(
     prior: Option<&OpaqueState>,
     edge: &SolveEdge<'_>,
 ) -> Result<StaticSolution, StaticSolveStop> {
-    let connectivity: Vec<&[usize]> = mesh.elements.iter().map(|e| e.connectivity).collect();
+    let connectivity: Vec<&[usize]> = mesh.elements.iter().map(|e| e.connectivity()).collect();
     if let Some(part) =
         unanchored_components(mesh.coords.len(), &connectivity, clamped_nodes).first()
     {
@@ -798,11 +798,7 @@ mod tests {
                 .iter()
                 .zip(&self.stiffness)
                 .enumerate()
-                .map(|(id, (tet, k_e))| AssemblyElement {
-                    id,
-                    connectivity: tet,
-                    k_e,
-                })
+                .map(|(id, (tet, k_e))| AssemblyElement::new(id, tet, k_e))
                 .collect();
             let mesh = StaticMesh {
                 coords: &self.coords,

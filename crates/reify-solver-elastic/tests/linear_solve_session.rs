@@ -329,11 +329,7 @@ fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
         .iter()
         .zip(&stiffness)
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
     let ControlFlow::Continue(mut k) =
         assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);

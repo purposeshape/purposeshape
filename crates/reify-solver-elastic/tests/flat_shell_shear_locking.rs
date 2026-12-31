@@ -287,11 +287,7 @@ impl Cantilever {
             .iter()
             .zip(&stiffness)
             .enumerate()
-            .map(|(id, (c, k_e))| AssemblyElement {
-                id,
-                connectivity: c.as_slice(),
-                k_e,
-            })
+            .map(|(id, (c, k_e))| AssemblyElement::new(id, c.as_slice(), k_e))
             .collect();
         let ControlFlow::Continue(mut k) =
             assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);

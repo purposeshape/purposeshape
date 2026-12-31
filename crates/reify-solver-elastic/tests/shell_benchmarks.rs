@@ -345,11 +345,7 @@ fn assembly_elements_for<'a>(
         .iter()
         .zip(stiffness.iter())
         .enumerate()
-        .map(|(i, (conn, k_e))| AssemblyElement {
-            id: i,
-            connectivity: conn,
-            k_e,
-        })
+        .map(|(i, (conn, k_e))| AssemblyElement::new(i, conn, k_e))
         .collect()
 }
 

@@ -226,7 +226,7 @@ fn assemble_p2_k_and_m(
         .iter()
         .zip(k_elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
     let ControlFlow::Continue(k_full) =
         assemble_stiffness(n_nodes, &k_assembly, NonZeroUsize::MIN, &mut never_cancel);
@@ -244,7 +244,7 @@ fn assemble_p2_k_and_m(
         .iter()
         .zip(m_elems.iter())
         .enumerate()
-        .map(|(id, (conn, m_e))| AssemblyElement { id, connectivity: conn, k_e: m_e })
+        .map(|(id, (conn, m_e))| AssemblyElement::new(id, conn, m_e))
         .collect();
     let ControlFlow::Continue(m_full) =
         assemble_stiffness(n_nodes, &m_assembly, NonZeroUsize::MIN, &mut never_cancel);

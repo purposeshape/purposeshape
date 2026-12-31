@@ -35,10 +35,14 @@ const MAX_EXAMPLES: usize = 16;
 
 /// One element's contribution to the global system.
 ///
+/// Every value has a non-empty `connectivity`, a `k_e.n_dofs` that is a
+/// multiple of its length, and at least one DOF per node:
+/// [`AssemblyElement::new`], the only constructor, enforces all three.
+///
 /// `connectivity` lists the global node IDs of the element's local nodes in
 /// the same order as the rows/columns of `k_e`. The per-element
-/// DOFs-per-node count `d_e` is derived as `k_e.n_dofs / connectivity.len()`
-/// (which must divide evenly): tet ⇒ `d_e = 3`, MITC3 shell ⇒ `d_e = 6`.
+/// DOFs-per-node count `d_e` is derived as `k_e.n_dofs / connectivity.len()`:
+/// tet ⇒ `d_e = 3`, MITC3 shell ⇒ `d_e = 6`.
 /// The local DOF index `d_e * a + α` (axis/component
 /// `α ∈ {0, ..., d_e - 1}`) maps to global DOF
 /// `D * connectivity[a] + α`, where `D` is the global DOFs-per-node count
@@ -50,16 +54,67 @@ const MAX_EXAMPLES: usize = 16;
 /// (see [`assemble_stiffness`]).
 pub struct AssemblyElement<'a> {
     /// Element ID (descriptive metadata; surfaces in panic messages).
-    pub id: usize,
-    /// Global node IDs — `k_e.n_dofs % connectivity.len() == 0` is required,
-    /// and the derived per-element DOFs-per-node `k_e.n_dofs / connectivity.len()`
-    /// is the element's DOF stride (3 for tet, 6 for MITC3 shell).
-    pub connectivity: &'a [usize],
+    id: usize,
+    /// Global node IDs, in local-node order.
+    connectivity: &'a [usize],
     /// Per-element stiffness matrix.
-    pub k_e: &'a ElementStiffness,
+    k_e: &'a ElementStiffness,
 }
 
-impl AssemblyElement<'_> {
+impl<'a> AssemblyElement<'a> {
+    /// Pair element `id`'s global node IDs with its stiffness matrix.
+    ///
+    /// # Panics
+    ///
+    /// If `connectivity` is empty, `k_e.n_dofs` is not divisible by
+    /// `connectivity.len()`, or `k_e` has zero DOFs per node. Each message
+    /// names `id`. Checked in every build, per the Task-2544
+    /// contract-explicitness convention.
+    pub fn new(id: usize, connectivity: &'a [usize], k_e: &'a ElementStiffness) -> Self {
+        let n_local = connectivity.len();
+        assert!(
+            n_local > 0,
+            "AssemblyElement {{ id: {} }} has empty connectivity \
+             (k_e.n_dofs = {}); cannot derive dofs_per_node from zero nodes",
+            id,
+            k_e.n_dofs,
+        );
+        let remainder = k_e.n_dofs % n_local;
+        assert!(
+            remainder == 0,
+            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
+             but k_e.n_dofs (= {}) is not divisible by connectivity.len() \
+             (remainder = {}); expected k_e.n_dofs to be a multiple of \
+             connectivity.len() so the per-element dofs_per_node is an integer",
+            id,
+            n_local,
+            k_e.n_dofs,
+            remainder,
+        );
+        let element = Self {
+            id,
+            connectivity,
+            k_e,
+        };
+        let dofs_per_node = element.dofs_per_node();
+        assert!(
+            dofs_per_node >= 1,
+            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
+             but k_e.n_dofs = {} ⇒ dofs_per_node = {} < 1; element kernels \
+             must emit at least one DOF per node",
+            id,
+            n_local,
+            k_e.n_dofs,
+            dofs_per_node,
+        );
+        element
+    }
+
+    /// The element's global node IDs, in local-node order.
+    pub fn connectivity(&self) -> &'a [usize] {
+        self.connectivity
+    }
+
     /// `d_e = k_e.n_dofs / connectivity.len()`, the element's DOF stride.
     fn dofs_per_node(&self) -> usize {
         self.k_e.n_dofs / self.connectivity.len()
@@ -169,14 +224,8 @@ impl std::fmt::Display for OrphanDofsSummary {
 ///
 /// # Panics
 ///
-/// Panics (index out of bounds) if any node index in an element's connectivity
-/// is `>= n_nodes`. Panics (divide by zero) if any element's connectivity is
-/// empty (`e.connectivity.len() == 0`). These contracts match those of
-/// [`assemble_stiffness`] — callers should validate the mesh before
-/// calling this function as a pre-assembly check.
-///
-/// In debug builds, two `debug_assert!`s enforce these contracts eagerly:
-/// one on non-empty connectivity and one on all node indices being in-bounds.
+/// In every build, if an element references a node `>= n_nodes`: the same
+/// check, with the same message, as [`assemble_stiffness`].
 // G-allow: task #3293 (done) orphan-DOF detector; cfg(debug_assertions) emit consumer + detector/assembler-consistency pin (task #3293, done)
 pub fn detect_orphan_dofs(
     n_nodes: usize,
@@ -186,37 +235,13 @@ pub fn detect_orphan_dofs(
         return OrphanDofsSummary::default();
     }
 
-    // Validate input contracts (matches assemble_stiffness's implicit
-    // contract): every element must have non-empty connectivity, and every
-    // referenced node must be in-bounds for n_nodes.
-    #[cfg(debug_assertions)]
-    for e in elements {
-        debug_assert!(
-            !e.connectivity.is_empty(),
-            "detect_orphan_dofs: element {} has empty connectivity",
-            e.id
-        );
-        debug_assert!(
-            e.connectivity.iter().all(|&n| n < n_nodes),
-            "detect_orphan_dofs: element {} has a node index >= n_nodes ({})",
-            e.id,
-            n_nodes
-        );
-    }
-
-    // Global DOFs-per-node D = max(d_e_e) over all elements, mirroring the
-    // formula in assemble_stiffness. Derived inline with the per-node
-    // aggregation below; the early return above guarantees elements is non-empty
-    // here so d_global is always set to at least the first element's d_e.
-    let mut d_global: usize = 0;
+    assert_nodes_in_range(n_nodes, elements);
+    let d_global = global_dofs_per_node(elements);
     // Build per-node d_e_max_local: the highest d_e of any element touching
     // that node. Nodes never mentioned in any connectivity stay 0 (untouched).
     let mut d_max_local = vec![0usize; n_nodes];
     for e in elements {
         let d_e = e.dofs_per_node();
-        if d_e > d_global {
-            d_global = d_e;
-        }
         for &node in e.connectivity {
             if d_e > d_max_local[node] {
                 d_max_local[node] = d_e;
@@ -279,16 +304,17 @@ pub fn detect_orphan_dofs(
 ///
 /// # Panics
 ///
-/// Before any work, if an element has empty connectivity, a `k_e.n_dofs` not
-/// divisible by `connectivity.len()`, zero DOFs per node, or a node
-/// `>= n_nodes`. Each message names the element id.
+/// Before any work, if an element references a node `>= n_nodes`; the message
+/// names the element id. [`AssemblyElement::new`] checks the conditions that
+/// do not depend on `n_nodes`.
 pub fn assemble_stiffness<B>(
     n_nodes: usize,
     elements: &[AssemblyElement<'_>],
     threads: NonZeroUsize,
     poll: &mut dyn FnMut() -> ControlFlow<B>,
 ) -> ControlFlow<B, SparseRowMat<usize, f64>> {
-    let d = check_elements_and_derive_dofs_per_node(n_nodes, elements);
+    assert_nodes_in_range(n_nodes, elements);
+    let d = global_dofs_per_node(elements);
     // Zero release-mode cost; eprintln! because this crate has no logging
     // dependency (task 3293).
     #[cfg(debug_assertions)]
@@ -633,50 +659,9 @@ impl<'s, 'e> NodeOwnedRows<'s, 'e> {
     }
 }
 
-/// Enforce the per-element contract of [`assemble_stiffness`] and return the
-/// global DOFs-per-node `D = max(k_e.n_dofs / connectivity.len())`, or `3`
-/// for an empty slice (the v0.3 tet-only `3N × 3N` shape).
-///
-/// Unconditional `assert!` (not `debug_assert!`) per the project's Task-2544
-/// contract-explicitness convention, mirrored in
-/// `assembly/mod.rs::element_stiffness` and
-/// `elements/mod.rs::ReferenceElement::jacobian`.
-fn check_elements_and_derive_dofs_per_node(
-    n_nodes: usize,
-    elements: &[AssemblyElement<'_>],
-) -> usize {
+/// Panic, naming the element id, if an element references a node `>= n_nodes`.
+fn assert_nodes_in_range(n_nodes: usize, elements: &[AssemblyElement<'_>]) {
     for element in elements {
-        let n_local = element.connectivity.len();
-        assert!(
-            n_local > 0,
-            "AssemblyElement {{ id: {} }} has empty connectivity \
-             (k_e.n_dofs = {}); cannot derive dofs_per_node from zero nodes",
-            element.id,
-            element.k_e.n_dofs,
-        );
-        let remainder = element.k_e.n_dofs % n_local;
-        assert!(
-            remainder == 0,
-            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
-             but k_e.n_dofs (= {}) is not divisible by connectivity.len() \
-             (remainder = {}); expected k_e.n_dofs to be a multiple of \
-             connectivity.len() so the per-element dofs_per_node is an integer",
-            element.id,
-            n_local,
-            element.k_e.n_dofs,
-            remainder,
-        );
-        let dofs_per_node = element.dofs_per_node();
-        assert!(
-            dofs_per_node >= 1,
-            "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
-             but k_e.n_dofs = {} ⇒ dofs_per_node = {} < 1; element kernels \
-             must emit at least one DOF per node",
-            element.id,
-            n_local,
-            element.k_e.n_dofs,
-            dofs_per_node,
-        );
         for &node in element.connectivity {
             assert!(
                 node < n_nodes,
@@ -689,6 +674,11 @@ fn check_elements_and_derive_dofs_per_node(
             );
         }
     }
+}
+
+/// Global DOFs-per-node `D = max(k_e.n_dofs / connectivity.len())`, or `3` for
+/// an empty slice (the v0.3 tet-only `3N × 3N` shape).
+fn global_dofs_per_node(elements: &[AssemblyElement<'_>]) -> usize {
     elements
         .iter()
         .map(AssemblyElement::dofs_per_node)
@@ -764,11 +754,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 12);
 
         let connectivity = [0usize, 1, 2, 3];
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(4, &[element], 1);
         assert_eq!(k.nrows(), 12);
         assert_eq!(k.ncols(), 12);
@@ -819,16 +805,8 @@ mod tests {
         let conn0 = [0usize, 1, 2, 3];
         let conn1 = [1usize, 2, 3, 4];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn0,
-                k_e: &k_e0,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn1,
-                k_e: &k_e1,
-            },
+            AssemblyElement::new(0, &conn0, &k_e0),
+            AssemblyElement::new(1, &conn1, &k_e1),
         ];
         let n_nodes = 5;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -905,11 +883,7 @@ mod tests {
         let elements: Vec<AssemblyElement<'_>> = conns
             .iter()
             .enumerate()
-            .map(|(i, c)| AssemblyElement {
-                id: i,
-                connectivity: c,
-                k_e: &k_e,
-            })
+            .map(|(i, c)| AssemblyElement::new(i, c, &k_e))
             .collect();
 
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -949,11 +923,7 @@ mod tests {
         let elements: Vec<AssemblyElement<'_>> = conns
             .iter()
             .enumerate()
-            .map(|(id, connectivity)| AssemblyElement {
-                id,
-                connectivity,
-                k_e: &k_e,
-            })
+            .map(|(id, connectivity)| AssemblyElement::new(id, connectivity, &k_e))
             .collect();
         let _ = assemble_uncancelled(137 + 3, &elements, 8);
     }
@@ -978,11 +948,7 @@ mod tests {
 
         let connectivity: [usize; 10] = std::array::from_fn(|i| i);
         assert_eq!(connectivity.len(), 10);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(10, &[element], 1);
         assert_eq!(k.nrows(), 30);
         assert_eq!(k.ncols(), 30);
@@ -1019,11 +985,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 24);
 
         let connectivity: [usize; 8] = std::array::from_fn(|i| i);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(8, &[element], 1);
 
         // Pure-hex mesh ⇒ D = 3 (NOT 6), so dim = 3 · 8 = 24 (NOT 48).
@@ -1071,11 +1033,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 18);
 
         let connectivity: [usize; 6] = std::array::from_fn(|i| i);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(6, &[element], 1);
 
         assert_eq!(
@@ -1122,11 +1080,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 30);
 
         let connectivity: [usize; 10] = std::array::from_fn(|i| i);
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(10, &[element], 1);
 
         // Pure-P2 mesh ⇒ max(d_e) = 3 ⇒ dim = 30 (NOT 60).
@@ -1190,16 +1144,8 @@ mod tests {
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
         let n_nodes = 6;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1315,11 +1261,7 @@ mod tests {
         assert_eq!(k_e.n_dofs, 18);
 
         let connectivity = [0usize, 1, 2];
-        let element = AssemblyElement {
-            id: 0,
-            connectivity: &connectivity,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(0, &connectivity, &k_e);
         let k = assemble_uncancelled(3, &[element], 1);
         // 6 DOFs/node × 3 nodes = 18.
         assert_eq!(k.nrows(), 18);
@@ -1384,21 +1326,9 @@ mod tests {
         let conn_hex = [0usize, 4, 5, 6, 7, 8, 9, 10];
         let conn_wedge = [0usize, 11, 12, 13, 14, 15];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_hex,
-                k_e: &k_e_hex,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_wedge,
-                k_e: &k_e_wedge,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_hex, &k_e_hex),
+            AssemblyElement::new(2, &conn_wedge, &k_e_wedge),
         ];
         let n_nodes = 16;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1607,21 +1537,9 @@ mod tests {
         let conn_shell_a = [0usize, 4, 5];
         let conn_shell_b = [0usize, 6, 7];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell_a,
-                k_e: &k_e_shell,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_shell_b,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell_a, &k_e_shell),
+            AssemblyElement::new(2, &conn_shell_b, &k_e_shell),
         ];
         let n_nodes = 8;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1681,21 +1599,9 @@ mod tests {
         let conn_hex = [0usize, 4, 5, 6, 7, 8, 9, 10];
         let conn_wedge = [0usize, 11, 12, 13, 14, 15];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_hex,
-                k_e: &k_e_hex,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_wedge,
-                k_e: &k_e_wedge,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_hex, &k_e_hex),
+            AssemblyElement::new(2, &conn_wedge, &k_e_wedge),
         ];
         let n_nodes = 16;
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1745,11 +1651,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &mat);
         let conn = [0usize, 1, 2, 3];
-        let elements = [AssemblyElement {
-            id: 0,
-            connectivity: &conn,
-            k_e: &k_e,
-        }];
+        let elements = [AssemblyElement::new(0, &conn, &k_e)];
         let summary = detect_orphan_dofs(4, &elements);
         assert_eq!(summary.count, 0);
         assert!(summary.examples.is_empty());
@@ -1775,16 +1677,8 @@ mod tests {
         let conn_shell = [0usize, 4, 5];
         let n_nodes = 6usize;
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
 
         let k = assemble_uncancelled(n_nodes, &elements, 1);
@@ -1851,16 +1745,8 @@ mod tests {
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
         let summary = detect_orphan_dofs(6, &elements);
         let s = format!("{}", summary);
@@ -1923,21 +1809,9 @@ mod tests {
         let conn_tet1 = [1usize, 2, 3, 4];
         let conn_tet2 = [5usize, 6, 7, 8];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_tet1,
-                k_e: &k_e_tet1,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_tet2,
-                k_e: &k_e_tet2,
-            },
+            AssemblyElement::new(0, &conn_shell, &k_e_shell),
+            AssemblyElement::new(1, &conn_tet1, &k_e_tet1),
+            AssemblyElement::new(2, &conn_tet2, &k_e_tet2),
         ];
         let summary = detect_orphan_dofs(n_nodes, &elements);
         assert_eq!(summary.count, 24, "fixture must produce 24 orphans");
@@ -2006,21 +1880,9 @@ mod tests {
         let conn_tet1 = [1usize, 2, 3, 4];
         let conn_tet2 = [5usize, 6, 7, 8];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_tet1,
-                k_e: &k_e_tet1,
-            },
-            AssemblyElement {
-                id: 2,
-                connectivity: &conn_tet2,
-                k_e: &k_e_tet2,
-            },
+            AssemblyElement::new(0, &conn_shell, &k_e_shell),
+            AssemblyElement::new(1, &conn_tet1, &k_e_tet1),
+            AssemblyElement::new(2, &conn_tet2, &k_e_tet2),
         ];
         let summary = detect_orphan_dofs(n_nodes, &elements);
 
@@ -2067,16 +1929,8 @@ mod tests {
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
         let elements = [
-            AssemblyElement {
-                id: 0,
-                connectivity: &conn_tet,
-                k_e: &k_e_tet,
-            },
-            AssemblyElement {
-                id: 1,
-                connectivity: &conn_shell,
-                k_e: &k_e_shell,
-            },
+            AssemblyElement::new(0, &conn_tet, &k_e_tet),
+            AssemblyElement::new(1, &conn_shell, &k_e_shell),
         ];
         let summary = detect_orphan_dofs(6, &elements);
 
@@ -2243,11 +2097,7 @@ mod tests {
             .iter()
             .zip(ke_list.iter())
             .enumerate()
-            .map(|(i, (conn, ke))| AssemblyElement {
-                id: i,
-                connectivity: conn.as_slice(),
-                k_e: ke,
-            })
+            .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
             .collect();
 
         // Reference assembly (repeat 0).
@@ -2381,11 +2231,7 @@ mod tests {
             .iter()
             .zip(k_es)
             .enumerate()
-            .map(|(id, (conn, k_e))| AssemblyElement {
-                id,
-                connectivity: conn.as_ref(),
-                k_e,
-            })
+            .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_ref(), k_e))
             .collect()
     }
 
@@ -2611,41 +2457,36 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "empty connectivity")]
-    fn assemble_stiffness_empty_connectivity_panics() {
-        let k_e = ElementStiffness::zeros(3);
-        let element = AssemblyElement {
-            id: 7,
-            connectivity: &[],
-            k_e: &k_e,
-        };
-        let _ = assemble_uncancelled(1, &[element], 1);
+    #[should_panic(expected = "AssemblyElement { id: 7 } has empty connectivity")]
+    fn new_rejects_empty_connectivity_naming_the_element() {
+        let _ = AssemblyElement::new(7, &[], &ElementStiffness::zeros(3));
     }
 
     #[test]
-    #[should_panic(expected = "k_e.n_dofs (= 20) is not divisible by")]
-    fn assemble_stiffness_non_divisible_n_dofs_panics() {
-        let k_e = ElementStiffness::zeros(20);
-        let conn = [0usize, 1, 2];
-        let element = AssemblyElement {
-            id: 13,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_uncancelled(3, &[element], 1);
+    #[should_panic(
+        expected = "AssemblyElement { id: 5 } has connectivity.len() = 1 but k_e.n_dofs = 0 ⇒ dofs_per_node = 0"
+    )]
+    fn new_rejects_zero_dofs_per_node_naming_the_element() {
+        let _ = AssemblyElement::new(5, &[0], &ElementStiffness::zeros(0));
     }
 
+    /// BT4: an element whose `k_e.n_dofs` is not a multiple of its node count
+    /// never reaches `detect_orphan_dofs`, which would truncate its DOF stride.
     #[test]
-    #[should_panic(expected = "dofs_per_node = 0")]
-    fn assemble_stiffness_zero_dofs_per_node_panics() {
-        let k_e = ElementStiffness::zeros(0);
-        let conn = [0usize];
-        let element = AssemblyElement {
-            id: 5,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_uncancelled(1, &[element], 1);
+    #[should_panic(
+        expected = "AssemblyElement { id: 13 } has connectivity.len() = 3 but k_e.n_dofs (= 20) is not divisible by"
+    )]
+    fn malformed_element_in_a_mixed_mesh_cannot_reach_detect_orphan_dofs() {
+        let mat = dimensionless_steel_like();
+        let k_e_tet = element_stiffness_p1(&UNIT_TET_P1, &mat);
+        let k_e_shell = shell_element_stiffness(&UNIT_TRI, SHELL_T, &mat);
+        let k_e_malformed = ElementStiffness::zeros(20);
+        let elements = [
+            AssemblyElement::new(0, &[0, 1, 2, 3], &k_e_tet),
+            AssemblyElement::new(1, &[0, 4, 5], &k_e_shell),
+            AssemblyElement::new(13, &[1, 2, 3], &k_e_malformed),
+        ];
+        let _ = detect_orphan_dofs(6, &elements);
     }
 
     #[test]
@@ -2653,12 +2494,16 @@ mod tests {
     fn assemble_stiffness_out_of_range_node_panics() {
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
         let conn = [0usize, 1, 2, 5];
-        let element = AssemblyElement {
-            id: 42,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(42, &conn, &k_e);
         let _ = assemble_uncancelled(4, &[element], 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "AssemblyElement { id: 42 } references node 5 but n_nodes = 4")]
+    fn detect_orphan_dofs_out_of_range_node_panics_naming_the_element() {
+        let k_e = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
+        let element = AssemblyElement::new(42, &[0, 1, 2, 5], &k_e);
+        let _ = detect_orphan_dofs(4, &[element]);
     }
 
     /// Contract checks run before the first poll: a poll that would cancel
@@ -2668,11 +2513,7 @@ mod tests {
     fn assemble_stiffness_contract_panics_precede_a_breaking_poll() {
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
         let conn = [0usize, 1, 2, 5];
-        let element = AssemblyElement {
-            id: 42,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
+        let element = AssemblyElement::new(42, &conn, &k_e);
         let _ = assemble_stiffness(4, &[element], NonZeroUsize::MIN, &mut || {
             ControlFlow::Break(())
         });

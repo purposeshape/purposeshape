@@ -154,11 +154,7 @@ pub fn solve_flat_plate_shell(
         .iter()
         .zip(stiffness.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
 
     let ControlFlow::Continue(mut k) =

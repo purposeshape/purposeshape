@@ -358,11 +358,7 @@ fn reduced_single_patch_uf(
         &MembranePrestress::isotropic(sigma * t),
     );
     let conn = [0usize, 1, 2];
-    let elem = AssemblyElement {
-        id: 0,
-        connectivity: &conn,
-        k_e: &kt,
-    };
+    let elem = AssemblyElement::new(0, &conn, &kt);
     let ControlFlow::Continue(mut k) =
         assemble_stiffness(3, &[elem], NonZeroUsize::MIN, &mut never_cancel);
     let mut ff = vec![0.0_f64; 9];

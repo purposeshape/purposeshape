@@ -3374,11 +3374,7 @@ pub(crate) fn solve_cantilever_fea(
         .iter()
         .zip(elem_stiffness_mats.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
     let mesh = StaticMesh {
         coords: &coords,

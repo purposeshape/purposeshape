@@ -191,11 +191,7 @@ fn assemble_and_solve<F: MaterialField>(
         .iter()
         .zip(elem_stiffness.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
 
     let ControlFlow::Continue(mut k) =

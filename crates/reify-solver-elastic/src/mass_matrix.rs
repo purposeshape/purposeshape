@@ -333,8 +333,8 @@ mod tests {
         let m_e1 = consistent_element_mass_tet_p1(&phys1, density);
 
         let elements = [
-            AssemblyElement { id: 0, connectivity: &conn0, k_e: &m_e0 },
-            AssemblyElement { id: 1, connectivity: &conn1, k_e: &m_e1 },
+            AssemblyElement::new(0, &conn0, &m_e0),
+            AssemblyElement::new(1, &conn1, &m_e1),
         ];
         let ControlFlow::Continue(m_global) =
             assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);
@@ -392,8 +392,8 @@ mod tests {
         let m_e1 = consistent_element_mass_tet_p1(&phys1, 1.0);
 
         let elements = [
-            AssemblyElement { id: 0, connectivity: &conn0, k_e: &m_e0 },
-            AssemblyElement { id: 1, connectivity: &conn1, k_e: &m_e1 },
+            AssemblyElement::new(0, &conn0, &m_e0),
+            AssemblyElement::new(1, &conn1, &m_e1),
         ];
         let ControlFlow::Continue(m_global) =
             assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);

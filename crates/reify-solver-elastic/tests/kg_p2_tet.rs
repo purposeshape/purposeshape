@@ -297,7 +297,7 @@ where
         .iter()
         .zip(elements_k.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
     let ControlFlow::Continue(full) =
         assemble_stiffness(n_nodes_p2, &assembly_elems, NonZeroUsize::MIN, &mut never_cancel);

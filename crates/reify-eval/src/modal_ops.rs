@@ -702,11 +702,7 @@ fn assemble_global_matrix<const N: usize>(
         .iter()
         .zip(elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn,
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
     let ControlFlow::Continue(global) =
         assemble_stiffness(nodes.len(), &assembly, NonZeroUsize::MIN, &mut never_cancel);
