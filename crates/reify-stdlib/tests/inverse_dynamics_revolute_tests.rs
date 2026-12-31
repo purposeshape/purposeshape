@@ -272,3 +272,76 @@ fn double_pendulum_torques_match_the_lagrangian() {
         assert_open_chain_torques(&bodies, &state, &lagrangian(q, qd, qdd));
     }
 }
+
+/// A revolute parallelogram: crank and rocker of length `a` turn together, and
+/// the coupler between them translates without turning.
+///
+/// Every tree joint is actuated, so how the torque splits between the joints is
+/// the solver's choice. The work along the loop's own motion is not: constraint
+/// forces do none there, which leaves tau . t = J*q'' + dV/dq, with t the
+/// constant joint-space direction of the motion.
+#[test]
+fn closed_parallelogram_torques_satisfy_the_power_balance() {
+    let (a, d) = (0.2, 0.3);
+    let link = |mass, com, iyy| Link { mass, com, iyy };
+    let crank = link(2.0, [0.02, 0.0, -0.1], 0.01);
+    let coupler = link(3.0, [0.15, 0.0, 0.03], 0.02);
+    let coupler_tip = link(0.5, [0.01, 0.0, 0.02], 0.003);
+    let rocker = link(1.0, [-0.03, 0.0, -0.12], 0.004);
+    let rocker_tip = link(0.4, [0.02, 0.0, 0.01], 0.001);
+    // Closed-chain dynamics leaves the closing body's mass out (#8883), so the
+    // expected energy does too.
+    let closing = link(0.3, [0.0; 3], 0.005);
+
+    let body = |link, joint: &Value, parent| Body {
+        link,
+        joint: joint.clone(),
+        parent,
+    };
+    let tip = revolute_y([d, 0.0, 0.0], 3.3);
+    let bodies = [
+        body(crank, &revolute_y([0.0; 3], 3.1), None),
+        body(coupler, &revolute_y([0.0, 0.0, -a], 3.2), Some(0)),
+        body(coupler_tip, &tip, Some(1)),
+        body(rocker, &revolute_y([d, 0.0, 0.0], 3.4), None),
+        body(rocker_tip, &revolute_y([0.0, 0.0, -a], 3.5), Some(3)),
+        body(closing, &tip, Some(4)),
+    ];
+    let along_loop = [1.0, -1.0, 0.0, 1.0, -1.0];
+
+    let swinging = [crank, rocker];
+    let translating = [coupler, coupler_tip, rocker_tip];
+    let inertia = swinging
+        .iter()
+        .map(|l| l.iyy + l.mass * (l.com[0].powi(2) + l.com[2].powi(2)))
+        .chain(translating.iter().map(|l| l.mass * a * a))
+        .sum::<f64>();
+    let gravity = |q: f64| {
+        swinging
+            .iter()
+            .map(|l| -l.mass * G * (l.com[0] * q.cos() + l.com[2] * q.sin()))
+            .chain(translating.iter().map(|l| l.mass * G * a * q.sin()))
+            .sum::<f64>()
+    };
+
+    for degrees in [30.0_f64, -36.0] {
+        for (qd, qdd) in [(0.0, 0.0), (0.0, 7.0), (2.0, 7.0)] {
+            let q = degrees.to_radians();
+            let state = State {
+                q: &[q, -q, 0.0, q, -q, 0.0],
+                qd: &along_loop.map(|t| t * qd),
+                qdd: &along_loop.map(|t| t * qdd),
+            };
+            let torques = trajectory_torques(&bodies, &state);
+            assert_eq!(torques.len(), along_loop.len(), "one torque per tree joint");
+
+            let got: f64 = torques.iter().zip(along_loop).map(|(tau, t)| tau * t).sum();
+            let expected = inertia * qdd + gravity(q);
+            // The loop Jacobian is a finite difference, good to about 1e-8.
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "at {degrees} deg, q' = {qd}, q'' = {qdd}: expected {expected}, got {got}"
+            );
+        }
+    }
+}
