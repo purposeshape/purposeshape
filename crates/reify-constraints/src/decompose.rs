@@ -1009,12 +1009,16 @@ mod tests {
     /// on the type, so it cannot be reached from `param_type` alone.
     #[test]
     fn a_variantless_enum_auto_behind_a_bool_cell_goes_cross_domain() {
-        let enum_ref =
-            || CompiledExpr::value_ref(ValueCellId::new("S", "fit"), Type::Enum("Fit".to_string()));
+        let enum_ref = || {
+            CompiledExpr::value_ref(
+                ValueCellId::new("S", "fit"),
+                reify_test_support::test_enum_type("Fit"),
+            )
+        };
         let components = bool_cell_over(
             AutoParam {
                 id: ValueCellId::new("S", "fit"),
-                param_type: Type::Enum("Fit".to_string()),
+                param_type: reify_test_support::test_enum_type("Fit"),
                 free: true,
             },
             CompiledExpr::binop(BinOp::Eq, enum_ref(), enum_ref(), Type::Bool),
@@ -1112,7 +1116,7 @@ mod tests {
     #[test]
     fn an_enum_autos_routing_never_derives_a_domain() {
         let fit = ValueCellId::new("S", "fit");
-        let fit_ty = || Type::Enum("Fit".to_string());
+        let fit_ty = || reify_test_support::test_enum_type("Fit");
         let auto = AutoParam {
             id: fit.clone(),
             param_type: fit_ty(),
@@ -1167,7 +1171,7 @@ mod tests {
     #[test]
     fn an_enumerable_enum_auto_behind_a_numeric_cell_does_not_stay_dimensional() {
         let fit = ValueCellId::new("S", "fit");
-        let fit_ty = || Type::Enum("Fit".to_string());
+        let fit_ty = || reify_test_support::test_enum_type("Fit");
         let params = vec![AutoParam {
             id: fit.clone(),
             param_type: fit_ty(),

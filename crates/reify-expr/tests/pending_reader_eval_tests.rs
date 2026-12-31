@@ -168,7 +168,7 @@ fn with_every_cell_here_the_value_is_the_old_entrys_value() {
         .with(&b, Value::Int(4))
         .with(&d, enum_value("Color", "Green"));
 
-    let color = Type::Enum("Color".to_string());
+    let color = reify_test_support::test_enum_type("Color");
     let table: Vec<(&str, CompiledExpr)> = vec![
         (
             "arithmetic over two refs",
@@ -329,7 +329,7 @@ fn red_with_shade(payload: CompiledExpr) -> CompiledExpr {
         "Color".to_string(),
         "Red".to_string(),
         vec![("shade".to_string(), payload)],
-        Type::Enum("Color".to_string()),
+        reify_test_support::test_enum_type("Color"),
     )
 }
 
@@ -370,7 +370,11 @@ fn a_match_whose_discriminant_is_not_here_yet_evaluates_no_arm() {
         .not_yet(&d)
         .with(&a, Value::Int(1))
         .with(&b, Value::Int(2));
-    let expr = match_red_or_other(read(&d, Type::Enum("Color".to_string())), &a, &b);
+    let expr = match_red_or_other(
+        read(&d, reify_test_support::test_enum_type("Color")),
+        &a,
+        &b,
+    );
     assert_eq!(pending_eval(&expr, &reader), Evaluated::Pending);
     assert_eq!(asked(&reader), ids(&[&d]));
 }
@@ -407,7 +411,11 @@ fn an_if_or_a_match_whose_condition_is_here_evaluates_only_the_taken_arm() {
         ),
         (
             "match, wildcard arm",
-            match_red_or_other(read(&d, Type::Enum("Color".to_string())), &a, &b),
+            match_red_or_other(
+                read(&d, reify_test_support::test_enum_type("Color")),
+                &a,
+                &b,
+            ),
             ids(&[&d, &b]),
         ),
     ];
@@ -744,7 +752,7 @@ fn option_int() -> Type {
 }
 
 fn result_type() -> Type {
-    Type::Enum("Result".to_string())
+    reify_test_support::test_enum_type("Result")
 }
 
 /// `|x| body`, capturing `captures`.

@@ -2368,8 +2368,7 @@ mod tests {
     /// θ regression guard: the bare `Type::Enum` arm keeps its kind-level match.
     #[test]
     fn value_type_kind_matches_enum_value_into_bare_enum_type_returns_true() {
-        use reify_core::Type;
-        let t = Type::Enum("Result".to_string());
+        let t = reify_test_support::test_enum_type("Result");
         assert!(
             value_type_kind_matches(&result_ok_enum_value(), &t, None),
             "Value::Enum must match a bare Type::Enum"

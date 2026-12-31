@@ -85,9 +85,8 @@ fn bound_subject(arg: &Type) -> BoundSubject<'_> {
         // A union has no single nominal identity.
         Type::Union(_) => BoundSubject::Unjudged,
 
-        Type::StructureRef(name) | Type::TraitObject(name) | Type::Enum(name) => {
-            BoundSubject::Nominal(name)
-        }
+        Type::StructureRef(name) | Type::TraitObject(name) => BoundSubject::Nominal(name),
+        Type::Enum(def) => BoundSubject::Nominal(&def.name),
         // An applied structure (`Box<A>`) is judged by its head template's
         // declared trait conformance; its own arguments are checked against the
         // head's bounds where the applied node is walked.

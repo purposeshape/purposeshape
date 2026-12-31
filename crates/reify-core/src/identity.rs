@@ -110,6 +110,16 @@ impl DefRef {
         format!("{}::{}", self.module.to_dotted(), self.name)
     }
 
+    /// `a` and `b` as one diagnostic names them: bare, or both
+    /// [`Self::qualified`] where [`bare_names_collide`].
+    pub fn pair_names(a: &DefRef, b: &DefRef) -> (String, String) {
+        if bare_names_collide(a, b) {
+            (a.qualified(), b.qualified())
+        } else {
+            (a.to_string(), b.to_string())
+        }
+    }
+
     /// Folds the module segment by segment (with the segment count) and then
     /// the name, never through `Display`, which prints the bare name (C-I6).
     pub fn content_hash(&self) -> ContentHash {
@@ -126,6 +136,13 @@ impl fmt::Display for DefRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.name)
     }
+}
+
+/// Whether `a` and `b` are different definitions with one bare name: the one
+/// rule for when a diagnostic that names both must qualify them (PRD
+/// cross-module-lexical-scoping C-I6).
+pub fn bare_names_collide(a: &DefRef, b: &DefRef) -> bool {
+    a != b && a.name == b.name
 }
 
 /// Name of a member within an entity (param, let, constraint, sub).

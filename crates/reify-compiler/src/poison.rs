@@ -183,10 +183,11 @@ pub(crate) fn poison_arith_operand_kind(
 ) -> Type {
     let hint = direction_operators::arith_operand_hint(left_ty, right_ty)
         .map_or(String::new(), |hint| format!("; {hint}"));
+    let (left, right) = Type::pair_names(left_ty, right_ty);
     make_poison_type(
         diagnostics,
         Diagnostic::error(format!(
-            "operator `{op}` is undefined for operand kinds `{left_ty}` and `{right_ty}`{hint}",
+            "operator `{op}` is undefined for operand kinds `{left}` and `{right}`{hint}",
         ))
         .with_code(DiagnosticCode::ArithOperandKind)
         .with_label(DiagnosticLabel::new(span, "unsupported operand kinds")),

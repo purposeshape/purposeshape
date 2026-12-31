@@ -252,6 +252,7 @@ fn type_names_match_the_compiles_resolution_names() {
         CompilationCtx::for_module(parsed.path.clone()),
         &parsed,
         &prelude,
+        &ModuleEnvs::of_slice(&tier, None),
     );
     let ctx = &resolution.ctx;
     let compile_structures = names(ctx.resolution_ctors.structure_names());

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use reify_core::{Type, ValueCellId};
+use reify_core::{DefRef, ModulePath, Type, ValueCellId};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, Value};
 
 fn cell(member: &str) -> ValueCellId {
@@ -18,7 +18,7 @@ fn scalar() -> Type {
 }
 
 fn shape() -> Type {
-    Type::Enum("Shape".to_string())
+    Type::Enum(DefRef::new(ModulePath::single("test"), "Shape"))
 }
 
 fn r(member: &str) -> CompiledExpr {

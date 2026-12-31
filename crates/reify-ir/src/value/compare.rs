@@ -3,6 +3,7 @@
 use reify_core::ElementKey;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
+use reify_core::ty::Type;
 
 use crate::float_identity;
 
@@ -146,8 +147,8 @@ impl Value {
                 lambda,
             } => {
                 let mut h = ContentHash::of(&[13]);
-                h = h.combine(ContentHash::of_str(&format!("{}", domain_type)));
-                h = h.combine(ContentHash::of_str(&format!("{}", codomain_type)));
+                h = h.combine(domain_type.content_hash());
+                h = h.combine(codomain_type.content_hash());
                 h = h.combine(ContentHash::of_str(&format!("{:?}", source)));
                 h = h.combine(lambda.content_hash());
                 h
@@ -379,6 +380,12 @@ impl Value {
             Value::Undef => ContentHash::of(&[5]),
         }
     }
+}
+
+/// A `Field`'s domain or codomain as the order reads it: the rendering
+/// `Type::content_hash` folds, so two modules' same-named enums are told apart.
+fn qualified(ty: &Type) -> String {
+    ty.qualified().to_string()
 }
 
 /// Sort captures by ValueCellId for deterministic comparison/hashing.
@@ -787,9 +794,9 @@ impl Ord for Value {
                     source: bs,
                     lambda: bl,
                 },
-            ) => format!("{}", ad)
-                .cmp(&format!("{}", bd))
-                .then_with(|| format!("{}", ac).cmp(&format!("{}", bc)))
+            ) => qualified(ad)
+                .cmp(&qualified(bd))
+                .then_with(|| qualified(ac).cmp(&qualified(bc)))
                 .then_with(|| format!("{:?}", as_).cmp(&format!("{:?}", bs)))
                 .then_with(|| al.cmp(bl)),
             (

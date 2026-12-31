@@ -816,6 +816,8 @@ pub enum DiagnosticCode {
     ForeignModuleUnavailable,
     /// Error: two files of one program compile as the same module path.
     ModulePathClaimedTwice,
+    /// Error: `==` or `!=` compares values of two different enum types.
+    DifferentEnumTypesCompared,
     /// Error: a source applies a purpose, which this engine does not check.
     PurposeApplicationNeedsNewEngine,
     /// Error: a forall block over a set is not elaborated by this engine.
@@ -1498,6 +1500,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::ModulePathClaimedTwice,
             "E_MODULE_PATH_CLAIMED_TWICE",
+        ),
+        (
+            DiagnosticCode::DifferentEnumTypesCompared,
+            "E_DIFFERENT_ENUM_TYPES_COMPARED",
         ),
         (DiagnosticCode::MeshBudgetExceeded, "E_MESH_BUDGET_EXCEEDED"),
     ];

@@ -133,9 +133,10 @@ fn check_vector_arguments(
 }
 
 fn listed(arg_types: &[&Type]) -> String {
+    let spell = Type::spelling_among(arg_types);
     arg_types
         .iter()
-        .map(|t| t.to_string())
+        .map(|t| spell(t))
         .collect::<Vec<_>>()
         .join(", ")
 }

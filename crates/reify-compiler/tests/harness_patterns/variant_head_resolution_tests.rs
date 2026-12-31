@@ -39,10 +39,10 @@ fn enum_literal<'a>(expr: &'a CompiledExpr, what: &str) -> (&'a str, &'a str, Ve
             variant,
             payload,
         }) => {
-            assert_eq!(
-                expr.result_type,
-                Type::Enum(type_name.clone()),
-                "{what}: the literal's result_type disagrees with its enum name"
+            assert!(
+                matches!(&expr.result_type, Type::Enum(def) if def.name == *type_name),
+                "{what}: the literal's result_type {:?} disagrees with its enum name {type_name}",
+                expr.result_type
             );
             let fields = payload.iter().map(|(name, _)| name.as_str()).collect();
             (type_name.as_str(), variant.as_str(), fields)

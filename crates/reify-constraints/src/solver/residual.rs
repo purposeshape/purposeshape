@@ -850,12 +850,16 @@ mod tests {
             cell("x")
         }
 
+        fn mode_type() -> Type {
+            reify_test_support::test_enum_type("Mode")
+        }
+
         fn mode() -> CompiledExpr {
-            CompiledExpr::value_ref(ValueCellId::new("P", "mode"), Type::Enum("Mode".into()))
+            CompiledExpr::value_ref(ValueCellId::new("P", "mode"), mode_type())
         }
 
         fn mode_lit(variant: &str) -> CompiledExpr {
-            lit(Value::enum_unit("Mode", variant))
+            CompiledExpr::literal(Value::enum_unit("Mode", variant), mode_type())
         }
 
         fn at_x(si_value: f64) -> ValueMap {

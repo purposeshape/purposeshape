@@ -16,8 +16,8 @@
 //!    that enum does not declare it, is one
 //!    [`DiagnosticCode::VariantNotInAnnotatedEnum`] error, even if another
 //!    enum in scope declares the variant.
-//! 2. Otherwise the first enum in `enum_defs` declaring the variant wins;
-//!    `enum_defs` arrives in NS-P1 order (see
+//! 2. Otherwise the first enum in `enum_defs` declaring the variant wins
+//!    ([`EnumTable::declaring`]); `enum_defs` arrives in NS-P1 order (see
 //!    `enums_phase::bind_resolution_enums`), so a module-local variant
 //!    shadows a same-named prelude one, and within one tier the
 //!    first-declared enum wins.
@@ -69,9 +69,9 @@ enum VariantHead<'a> {
 ///
 /// When `expected_type` names a nameable enum, that enum decides: it supplies
 /// the variant, or the head is [`VariantHead::NotInAnnotatedEnum`]. Otherwise
-/// the first declaring enum in `enum_defs` wins. Spelling a variant is
-/// spelling its enum, so only the module's nameable enums count in either
-/// rule.
+/// the first declaring enum in `enum_defs` wins ([`EnumTable::declaring`]).
+/// Spelling a variant is spelling its enum, so only the module's nameable enums
+/// count in either rule.
 fn resolve_variant_head<'a>(
     variant_name: &str,
     enum_defs: &'a EnumTable,
@@ -84,16 +84,15 @@ fn resolve_variant_head<'a>(
             .map(|v| VariantHead::Declared(e, v))
     };
     let annotated_enum = match expected_type {
-        Some(Type::Enum(name) | Type::Applied { name, .. }) => {
-            enum_defs.nameable().find(|e| &e.name == name)
-        }
+        Some(Type::Enum(def)) => enum_defs.nameable().find(|e| e.is(def)),
+        Some(Type::Applied { name, .. }) => enum_defs.nameable().find(|e| &e.name == name),
         _ => None,
     };
     match annotated_enum {
         Some(e) => declared_variant(e).unwrap_or(VariantHead::NotInAnnotatedEnum(e)),
         None => enum_defs
-            .nameable()
-            .find_map(declared_variant)
+            .declaring(variant_name)
+            .and_then(declared_variant)
             .unwrap_or(VariantHead::Unknown),
     }
 }
@@ -151,7 +150,7 @@ pub(crate) fn compile_variant_construct(
         Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
     };
     let enum_name = enum_def.name.as_str();
-    let constructed_type = Type::Enum(enum_name.to_string());
+    let constructed_type = Type::Enum(enum_def.def_ref());
 
     // Declared fields (declaration order). A bare/Unit variant declares none,
     // so its declared set is empty.
@@ -316,17 +315,18 @@ pub(crate) fn compile_variant_construct(
                 if let Err(conflict) = unify(declared_ty, &value.result_type, &mut subst)
                     && conflicted_params.insert(conflict.param.clone())
                 {
+                    let (existing, incoming) = conflict.pair_names();
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "type parameter '{}' bound to both {} and {}",
-                            conflict.param, conflict.existing, conflict.incoming
+                            "type parameter '{}' bound to both {existing} and {incoming}",
+                            conflict.param
                         ))
                         .with_code(DiagnosticCode::EnumTypeArgConflict)
                         .with_label(DiagnosticLabel::new(
                             span,
                             format!(
-                                "conflicting type argument for '{}': {} vs {}",
-                                conflict.param, conflict.existing, conflict.incoming
+                                "conflicting type argument for '{}': {existing} vs {incoming}",
+                                conflict.param
                             ),
                         )),
                     );
@@ -396,15 +396,16 @@ pub(crate) fn compile_variant_construct(
                     enum_defs.all_including_hidden(),
                 )
             {
+                let (expected, actual) = Type::pair_names(&substituted, &value.result_type);
                 diagnostics.push(
                     Diagnostic::error(format!(
-                        "field '{}' of variant '{}' expects type {}, got {}",
-                        field_name, variant_name, substituted, value.result_type
+                        "field '{field_name}' of variant '{variant_name}' expects type \
+                         {expected}, got {actual}"
                     ))
                     .with_code(DiagnosticCode::VariantPayloadType)
                     .with_label(DiagnosticLabel::new(
                         span,
-                        format!("expected {}, got {}", substituted, value.result_type),
+                        format!("expected {expected}, got {actual}"),
                     )),
                 );
             }

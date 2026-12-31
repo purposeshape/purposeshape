@@ -343,7 +343,7 @@ const SIDE: &str = "Side";
 fn side(variant: &str) -> CompiledExpr {
     literal(
         Value::enum_unit(SIDE, variant),
-        Type::Enum(SIDE.to_string()),
+        reify_test_support::test_enum_type(SIDE),
     )
 }
 
@@ -419,7 +419,7 @@ fn the_unselected_arm_of_a_match_never_asks_the_world() {
 fn an_undef_discriminant_asks_the_world_for_no_arm() {
     let world = StubWorld::answering(RealizedAnswer::Value(axis_value()));
     let expr = match_on(
-        literal(Value::Undef, Type::Enum(SIDE.to_string())),
+        literal(Value::Undef, reify_test_support::test_enum_type(SIDE)),
         vec![
             ("Hub", project(cyl_ref(), "axis", Type::Axis)),
             ("Rim", project(bore_ref(), "axis", Type::Axis)),

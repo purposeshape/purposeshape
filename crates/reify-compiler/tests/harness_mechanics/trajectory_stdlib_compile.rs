@@ -710,7 +710,10 @@ fn piecewise_polynomial_profile_has_correct_param_shape() {
             "boundary",
             Type::TraitObject("BoundaryCondition".to_string()),
         ),
-        ("spline_kind", Type::Enum("SplineKind".to_string())),
+        (
+            "spline_kind",
+            reify_test_support::enum_type_in("std.trajectory", "SplineKind"),
+        ),
     ];
 
     // Param declaration order is part of the contract — pin it explicitly

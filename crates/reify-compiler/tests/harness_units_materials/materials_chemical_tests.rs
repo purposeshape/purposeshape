@@ -76,7 +76,7 @@ fn assert_titanium_implant_compiles_correctly(source: &str) {
         .expect("expected 'biocompatibility_class' value cell in TitaniumImplant");
     assert_eq!(
         bio_cell.cell_type,
-        Type::Enum("BiocompatibilityClass".to_string()),
+        reify_test_support::enum_type_in("std.materials.chemical", "BiocompatibilityClass"),
         "biocompatibility_class should have Enum(BiocompatibilityClass) cell_type, got {:?}",
         bio_cell.cell_type
     );
@@ -88,7 +88,7 @@ fn assert_titanium_implant_compiles_correctly(source: &str) {
         .expect("expected 'corrosion_class' value cell in TitaniumImplant");
     assert_eq!(
         corrosion_cell.cell_type,
-        Type::Enum("CorrosionClass".to_string()),
+        reify_test_support::enum_type_in("std.materials.chemical", "CorrosionClass"),
         "corrosion_class should have Enum(CorrosionClass) cell_type, got {:?}",
         corrosion_cell.cell_type
     );
@@ -236,7 +236,7 @@ fn corrosion_resistant_refines_material_spec_with_enum_param() {
     match &corrosion_class.kind {
         RequirementKind::Param(ty) => assert_eq!(
             *ty,
-            Type::Enum("CorrosionClass".to_string()),
+            reify_test_support::enum_type_in("std.materials.chemical", "CorrosionClass"),
             "corrosion_class should be Enum(CorrosionClass), got {:?}",
             ty
         ),
@@ -283,7 +283,7 @@ fn biocompatible_refines_material_spec_with_enum_param() {
     match &bio_class.kind {
         RequirementKind::Param(ty) => assert_eq!(
             *ty,
-            Type::Enum("BiocompatibilityClass".to_string()),
+            reify_test_support::enum_type_in("std.materials.chemical", "BiocompatibilityClass"),
             "biocompatibility_class should be Enum(BiocompatibilityClass), got {:?}",
             ty
         ),

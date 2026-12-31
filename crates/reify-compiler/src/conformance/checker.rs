@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{
-    ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type,
-    ValueCellId,
+    ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Severity, SourceSpan,
+    Type, ValueCellId,
 };
-use reify_ir::CompiledExpr;
+use reify_ir::{CompiledExpr, EnumDef};
 
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::derived_sub::instantiated_sub;
@@ -12,7 +12,8 @@ use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::{AssocFnConformer, compile_assoc_function, resolve_written_assoc_fn_sig};
 use crate::member_cell_decls::retype_none_to_declared_option;
-use crate::scope::CompilationScope;
+use crate::scope::module_env_view::ModuleProvider;
+use crate::scope::{CompilationScope, in_origin_scope};
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
@@ -162,10 +163,10 @@ pub(super) fn check_phase_resolve_structure_members(
     // spelling a hidden enum resolves through it, where `nameable()` would refuse the
     // name. It predates the hide set moving onto the table, and narrowing it changes
     // diagnostics, so it is left as found: #12223 will probe it and narrow it.
-    let enum_type_params: HashMap<&str, &[reify_ir::TypeParam]> = enum_defs
+    let enums_by_name: HashMap<&str, &EnumDef> = enum_defs
         .all_including_hidden()
         .iter()
-        .map(|e| (e.name.as_str(), e.type_params.as_slice()))
+        .map(|e| (e.name.as_str(), e))
         .collect();
 
     // Shared resolution logic for Param and Let type annotations in the filter_map.
@@ -234,11 +235,11 @@ pub(super) fn check_phase_resolve_structure_members(
                 // binder (task 9358 α₁): its padded type, or the coded arity
                 // error and `Type::Error`.
                 if let reify_ast::TypeExprKind::Named { name, type_args } = &te.kind
-                    && let Some(type_params) = enum_type_params.get(name.as_str())
+                    && let Some(enum_def) = enums_by_name.get(name.as_str())
                 {
                     resolve_enum_type_with_args(
-                        name,
-                        type_params,
+                        &enum_def.def_ref(),
+                        &enum_def.type_params,
                         type_args,
                         rctx,
                         diagnostics,
@@ -471,8 +472,7 @@ pub(super) fn check_phase_pre_register_default_types(
     structure_members: &HashMap<String, Type>,
     structure_name: &str,
     scope: &mut CompilationScope,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &EnumTable,
+    trait_origins: &TraitOriginTables<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> PreRegisterOutput {
     let mut pre = PreRegisterOutput::default();
@@ -531,11 +531,9 @@ pub(super) fn check_phase_pre_register_default_types(
         if structure_members.contains_key(name) {
             continue;
         }
-        let inferred = in_origin_scope(
-            scope,
-            trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
-            |scope| compile_inferred_let(&let_decl.value, scope, diagnostics),
-        );
+        let inferred = in_origin_scope(scope, trait_origins.of_default(idx), |scope| {
+            compile_inferred_let(&let_decl.value, scope, diagnostics)
+        });
         let Some(compiled_expr) = inferred else {
             // Poison the slot with the Type::Error anti-cascade sentinel, so a sibling
             // expression referencing this name compiles silently against it instead of
@@ -828,21 +826,37 @@ fn derive_assoc_fn_sig_silent(
 }
 
 /// Render a [`CompiledAssocFnSig`] in source-like form for diagnostics, e.g.
-/// `fn area(self) -> Real` or `fn scale(self, Real) -> Length`. Used by the
-/// phase-5 signature-mismatch diagnostic. (task 3939 δ)
-fn render_assoc_fn_sig(sig: &CompiledAssocFnSig) -> String {
+/// `fn area(self) -> Real` or `fn scale(self, Real) -> Length`, each type as
+/// `spell` writes it. (task 3939 δ)
+fn render_assoc_fn_sig(sig: &CompiledAssocFnSig, spell: fn(&Type) -> String) -> String {
     let mut parts: Vec<String> = Vec::new();
     if sig.has_self {
         parts.push("self".to_string());
     }
-    for p in &sig.params {
-        parts.push(p.to_string());
-    }
+    parts.extend(sig.params.iter().map(spell));
     format!(
         "fn {}({}) -> {}",
         sig.name,
         parts.join(", "),
-        sig.return_type
+        spell(&sig.return_type)
+    )
+}
+
+/// The two signatures a [`DiagnosticCode::TraitFnSignatureMismatch`] compares,
+/// rendered together: they may differ only by two modules' same-named enums
+/// ([`Type::spelling_among`]).
+fn render_assoc_fn_sig_pair(
+    actual: &CompiledAssocFnSig,
+    declared: &CompiledAssocFnSig,
+) -> (String, String) {
+    let types: Vec<&Type> = [actual, declared]
+        .into_iter()
+        .flat_map(|sig| sig.params.iter().chain(std::iter::once(&sig.return_type)))
+        .collect();
+    let spell = Type::spelling_among(&types);
+    (
+        render_assoc_fn_sig(actual, spell),
+        render_assoc_fn_sig(declared, spell),
     )
 }
 
@@ -906,7 +920,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     // built by the caller. Passed to `compile_assoc_function` so task 3941 ζ can
     // desugar bare member refs in assoc-fn bodies to `self.member`.
     conformer_members: &HashSet<String>,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
+    trait_origins: &TraitOriginTables<'_>,
     enum_defs: &EnumTable,
     calls: crate::functions::CallTable<'_>,
     rctx: &ResolutionCtx,
@@ -914,7 +928,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     module: &reify_core::ModulePath,
     // The provider the conformer's entity scope carries, which each assoc fn
     // scope carries too.
-    provider: &dyn crate::scope::module_env_view::ModuleProvider,
+    provider: &dyn ModuleProvider,
     // Exact-match signatures of the structure's own `fn` members (built by
     // `collect_structure_assoc_fn_sigs`, shared with phase 5). Consulted before
     // pushing a required-fn override so a signature-mismatched override never
@@ -983,10 +997,10 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // `default_sig`.
         let compiled = {
             let origin = (!is_override)
-                .then(|| trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs))
+                .then(|| trait_origins.of_default(idx))
                 .flatten();
-            let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-            let fallback = origin.as_ref().map(EnumFallback::of);
+            let enum_defs = origin.unwrap_or(enum_defs);
+            let fallback = origin.map(EnumFallback::of);
             let body_rctx = origin_rctx(rctx, fallback.as_ref());
             let written_sig;
             let sig = if is_override {
@@ -1031,15 +1045,12 @@ pub(super) fn check_phase_resolve_assoc_fns(
             && !assoc_fn_sig_has_error(actual_sig)
             && !assoc_fn_sig_has_error(default_sig)
         {
+            let (actual, declared) = render_assoc_fn_sig_pair(actual_sig, default_sig);
             diagnostics.push(
                 Diagnostic::error(format!(
-                    "associated function '{}' provided by structure '{}' has signature \
-                     `{}` but trait '{}' default declares `{}`",
-                    fn_name,
+                    "associated function '{fn_name}' provided by structure '{}' has signature \
+                     `{actual}` but trait '{trait_name}' default declares `{declared}`",
                     structure.name,
-                    render_assoc_fn_sig(actual_sig),
-                    trait_name,
-                    render_assoc_fn_sig(default_sig),
                 ))
                 .with_code(DiagnosticCode::TraitFnSignatureMismatch)
                 .with_label(DiagnosticLabel::new(
@@ -1371,15 +1382,15 @@ pub(super) fn check_phase_check_members_against_requirements(
                             && !assoc_fn_sig_has_error(actual_sig)
                             && !assoc_fn_sig_has_error(expected_sig)
                         {
+                            let (actual, required) =
+                                render_assoc_fn_sig_pair(actual_sig, expected_sig);
                             diagnostics.push(
                                 Diagnostic::error(format!(
                                     "associated function '{}' provided by structure '{}' has \
-                                     signature `{}` but trait '{}' requires `{}`",
+                                     signature `{actual}` but trait '{}' requires `{required}`",
                                     req.name,
                                     structure.name,
-                                    render_assoc_fn_sig(actual_sig),
                                     declaring_trait(),
-                                    render_assoc_fn_sig(expected_sig),
                                 ))
                                 .with_code(DiagnosticCode::TraitFnSignatureMismatch)
                                 .with_label(DiagnosticLabel::new(
@@ -1452,11 +1463,12 @@ pub(super) fn check_phase_check_members_against_requirements(
                 // Widening this arm to also check `available_defaults` would silently accept
                 // structures whose explicit members carry the wrong type, which is incorrect.
                 if !implicitly_converts_to(actual_type, expected_type) {
+                    let (expected, actual) = Type::pair_names(expected_type, actual_type);
                     diagnostics.push(match shadowed {
                         Some(shadowed) => obligation_error(shadowed),
                         None => Diagnostic::error(format!(
-                            "type mismatch for trait member '{}': expected {}, got {}",
-                            req.name, expected_type, actual_type
+                            "type mismatch for trait member '{}': expected {expected}, got {actual}",
+                            req.name
                         ))
                         .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                         .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
@@ -1486,11 +1498,12 @@ pub(super) fn check_phase_check_members_against_requirements(
                     }
                     Some(default_type) => {
                         // Same-kind default but wrong type → type mismatch.
+                        let (expected, available) = Type::pair_names(expected_type, default_type);
                         diagnostics.push(
                             Diagnostic::error(format!(
                                 "type mismatch for trait member '{}': \
-                                 requirement expects {}, available default has {}",
-                                req.name, expected_type, default_type
+                                 requirement expects {expected}, available default has {available}",
+                                req.name
                             ))
                             .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                             .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
@@ -1619,12 +1632,14 @@ pub(super) fn check_phase_check_members_against_requirements(
                 name,
                 shadowed,
             ),
-            (Some(conformer_type), None) => Diagnostic::error(format!(
-                "type mismatch for trait member '{}': expected {}, got {}",
-                name, trait_declared_type, conformer_type
-            ))
-            .with_code(DiagnosticCode::TypeMismatchForTraitMember)
-            .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
+            (Some(conformer_type), None) => {
+                let (expected, actual) = Type::pair_names(trait_declared_type, conformer_type);
+                Diagnostic::error(format!(
+                    "type mismatch for trait member '{name}': expected {expected}, got {actual}"
+                ))
+                .with_code(DiagnosticCode::TypeMismatchForTraitMember)
+                .with_label(DiagnosticLabel::new(structure.span, "type mismatch"))
+            }
         };
         diagnostics.push(diagnostic);
     }
@@ -1675,8 +1690,7 @@ pub(super) fn check_phase_inject_defaults(
     value_cells: &mut Vec<ValueCellDecl>,
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &EnumTable,
+    trait_origins: &TraitOriginTables<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for (idx, default) in ctx.defaults.iter().enumerate() {
@@ -1704,15 +1718,11 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let default_expr = default_decl.default.as_ref().map(|expr| {
-                    in_origin_scope(
-                        scope,
-                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
-                        |scope| {
-                            let mut compiled = compile_expr(expr, scope, diagnostics);
-                            retype_none_to_declared_option(&mut compiled, cell_type);
-                            compiled
-                        },
-                    )
+                    in_origin_scope(scope, trait_origins.of_default(idx), |scope| {
+                        let mut compiled = compile_expr(expr, scope, diagnostics);
+                        retype_none_to_declared_option(&mut compiled, cell_type);
+                        compiled
+                    })
                 });
 
                 value_cells.push(ValueCellDecl {
@@ -1749,17 +1759,15 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let compiled_expr = match cell_type {
-                    Some(annotation_ty) => in_origin_scope(
-                        scope,
-                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
-                        |scope| {
+                    Some(annotation_ty) => {
+                        in_origin_scope(scope, trait_origins.of_default(idx), |scope| {
                             let mut compiled = compile_expr(&let_decl.value, scope, diagnostics);
                             // Before the annotation check below: a `none` takes the
                             // annotated Option type, as it does on a structure let.
                             retype_none_to_declared_option(&mut compiled, annotation_ty);
                             compiled
-                        },
-                    ),
+                        })
+                    }
                     None => match pre.take_inferred_let(name) {
                         Some(compiled_expr) => compiled_expr,
                         None => {
@@ -1792,10 +1800,11 @@ pub(super) fn check_phase_inject_defaults(
                 if let Some(annotation_ty) = cell_type.as_ref().and_then(resolved_trait_type)
                     && !type_compatible(annotation_ty, &compiled_expr.result_type)
                 {
+                    let (expected, actual) =
+                        Type::pair_names(annotation_ty, &compiled_expr.result_type);
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "type mismatch for trait let '{}': annotation expects {}, expression evaluates to {}",
-                            name, annotation_ty, compiled_expr.result_type
+                            "type mismatch for trait let '{name}': annotation expects {expected}, expression evaluates to {actual}"
                         ))
                         .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                         .with_label(DiagnosticLabel::new(default.span, "type mismatch")),
@@ -1825,11 +1834,10 @@ pub(super) fn check_phase_inject_defaults(
                 let label = constraint_decl.label.as_deref();
                 let already_has = label.is_some_and(|l| structure_constraint_labels.contains(l));
                 if !already_has {
-                    let compiled_expr = in_origin_scope(
-                        scope,
-                        trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs),
-                        |scope| compile_expr(&constraint_decl.expr, scope, diagnostics),
-                    );
+                    let compiled_expr =
+                        in_origin_scope(scope, trait_origins.of_default(idx), |scope| {
+                            compile_expr(&constraint_decl.expr, scope, diagnostics)
+                        });
 
                     let constraint_id = ConstraintNodeId {
                         entity: structure.name.to_string(),
@@ -1860,41 +1868,62 @@ pub(super) fn check_phase_inject_defaults(
     }
 }
 
-/// The enum table default `idx`'s code compiles against when an imported trait supplies
-/// it: the conformer's table with the enums the trait's defining module declares revealed,
-/// since code written in a module may spell that module's own enums wherever it compiles
-/// (esc-5525-9). `None` keeps the conformer's table: a local trait's default, or an
-/// unattributed (ambient) one. Every compile of that default takes the narrowed table, and
-/// every type resolution in it takes [`origin_rctx`], whose enum fallback is rebuilt over
-/// that table.
-fn trait_origin_enum_table<'t>(
-    ctx: &MergeContext,
-    idx: usize,
-    trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &EnumTable<'t>,
-) -> Option<EnumTable<'t>> {
-    let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
-    Some(enum_defs.revealing(home))
+/// The enum tables one conformer's trait-origin defaults compile against, each trait
+/// module's derived once ([`Self::of_default`]).
+pub(super) struct TraitOriginTables<'c> {
+    /// [`MergeContext::default_trait_by_idx`].
+    default_traits: &'c HashMap<usize, String>,
+    /// Each imported trait's defining module (`traits_phase::trait_homes`).
+    trait_homes: &'c HashMap<String, ModulePath>,
+    /// The table of each of those modules that differs from the conformer's
+    /// ([`EnumTable::with_home`]).
+    by_home: HashMap<&'c ModulePath, EnumTable<'static>>,
 }
 
-/// `compile` run on the scope a trait default's code compiles in: `scope` itself, or, when
-/// the default has a narrowed table ([`trait_origin_enum_table`]), `scope` reading `origin`
-/// for its enum table. Only the enum table changes: the derived scope keeps `scope`'s
-/// bindings and its function table.
-fn in_origin_scope<R>(
-    scope: &CompilationScope<'_>,
-    origin: Option<EnumTable<'_>>,
-    compile: impl FnOnce(&CompilationScope<'_>) -> R,
-) -> R {
-    let Some(origin) = origin else {
-        return compile(scope);
-    };
-    let tables = scope.tables_overlay(&origin, scope.module.function_table());
-    compile(&scope.with_tables(&tables))
+impl<'c> TraitOriginTables<'c> {
+    /// The tables of the defaults merged into `ctx`, over the conformer's own
+    /// `enum_defs`.
+    pub(super) fn new(
+        ctx: &'c MergeContext,
+        trait_homes: &'c HashMap<String, ModulePath>,
+        provider: &dyn ModuleProvider,
+        enum_defs: &EnumTable<'_>,
+    ) -> Self {
+        let default_traits = &ctx.default_trait_by_idx;
+        let homes: HashSet<&ModulePath> = default_traits
+            .values()
+            .filter_map(|trait_name| trait_homes.get(trait_name))
+            .collect();
+        let by_home = homes
+            .into_iter()
+            .filter_map(|home| {
+                let derived = enum_defs.with_home(&provider.enum_table_of(home)?)?;
+                Some((home, derived))
+            })
+            .collect();
+        TraitOriginTables {
+            default_traits,
+            trait_homes,
+            by_home,
+        }
+    }
+
+    /// The enum table default `idx`'s code compiles against when an imported trait
+    /// supplies it: an enum or variant name in it means what it means in the trait's
+    /// defining module, whatever enum the conformer declares or imports (esc-5525-9,
+    /// esc-11339-2, esc-11339-3), and may be one the module keeps private. `None` keeps
+    /// the conformer's table: a local trait's default, an unattributed (ambient) one, or
+    /// one whose module's enum and variant names all mean the same here. Every compile of
+    /// that default takes this table, and every type resolution in it takes
+    /// [`origin_rctx`], whose enum fallback is rebuilt over it.
+    fn of_default(&self, idx: usize) -> Option<&EnumTable<'static>> {
+        let home = self.trait_homes.get(self.default_traits.get(&idx)?)?;
+        self.by_home.get(home)
+    }
 }
 
 /// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin
-/// default's narrowed table ([`trait_origin_enum_table`]); `rctx` itself when there is
+/// default's own table ([`TraitOriginTables::of_default`]); `rctx` itself when there is
 /// none. A replacement, not a merge: the conformer's fallback, derived in `entity.rs`,
 /// does not reach the default's code.
 fn origin_rctx<'a>(

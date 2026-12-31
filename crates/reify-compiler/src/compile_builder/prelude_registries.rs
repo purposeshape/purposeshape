@@ -9,6 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_core::ModulePath;
+
 use crate::compile_builder::module_env::ModuleEnv;
 use crate::conformance::ObligationProvenance;
 use crate::scope::module_env_view::ModuleProvider;
@@ -48,9 +50,9 @@ pub(crate) struct PreludeRegistries<'r, 'e> {
     /// from the prelude). Suppresses the prelude fallback for a name the
     /// module owns; see property 1 of [`resolve_sub_target_template`].
     pub(crate) local_entity_names: &'r HashSet<String>,
-    /// Each imported trait's defining-module enum names, by trait name, which
-    /// that trait's default code may spell.
-    pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
+    /// Each imported trait's defining module, by trait name
+    /// (`traits_phase::trait_homes`).
+    pub(crate) trait_homes: &'r HashMap<String, ModulePath>,
     /// Where a shadowed trait-obligation name comes from, for conformance's error.
     pub(crate) obligation_provenance: &'e ObligationProvenance<'e>,
 }

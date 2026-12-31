@@ -297,7 +297,7 @@ fn enum_constraint_excludes_one_variant() {
     let solver = CpSatSolver;
 
     let x_id = vcid("Part", "x");
-    let x_ref = value_ref_typed("Part", "x", Type::Enum("Material".into()));
+    let x_ref = value_ref_typed("Part", "x", reify_test_support::test_enum_type("Material"));
 
     // Enum literals
     let enum_a = CompiledExpr::literal(
@@ -306,7 +306,7 @@ fn enum_constraint_excludes_one_variant() {
             variant: "A".into(),
             payload: vec![],
         },
-        Type::Enum("Material".into()),
+        reify_test_support::test_enum_type("Material"),
     );
     let enum_b = CompiledExpr::literal(
         Value::Enum {
@@ -314,7 +314,7 @@ fn enum_constraint_excludes_one_variant() {
             variant: "B".into(),
             payload: vec![],
         },
-        Type::Enum("Material".into()),
+        reify_test_support::test_enum_type("Material"),
     );
     let enum_c = CompiledExpr::literal(
         Value::Enum {
@@ -322,7 +322,7 @@ fn enum_constraint_excludes_one_variant() {
             variant: "C".into(),
             payload: vec![],
         },
-        Type::Enum("Material".into()),
+        reify_test_support::test_enum_type("Material"),
     );
 
     // Constraints: x != A, and (x == B or x == C)
@@ -333,7 +333,7 @@ fn enum_constraint_excludes_one_variant() {
         dependent_cells: Vec::new(),
         auto_params: vec![AutoParam {
             id: x_id.clone(),
-            param_type: Type::Enum("Material".into()),
+            param_type: reify_test_support::test_enum_type("Material"),
             free: true,
         }],
         constraints: vec![(cnid("Part", 0), c1), (cnid("Part", 1), c2)],

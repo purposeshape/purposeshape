@@ -6,12 +6,13 @@
 use reify_core::{ContentHash, ModulePath, Type};
 use reify_ir::{CompiledExpr, CompiledFnBody, CompiledFunction};
 
-/// The module every hand-built function and call of these builders names:
-/// `test`, the module `crate::compile`'s helpers (`bootstrap_compile_source`
+/// The module every hand-built function, call and enum type of these builders
+/// names: `test`, the module `crate::compile`'s helpers (`bootstrap_compile_source`
 /// and its siblings) compile a source as, so a hand-built call and a compiled
 /// function, or the reverse, match under the exact lookup (PRD
-/// cross-module-lexical-scoping C-I8). Those helpers name the module through
-/// this function, never by spelling the path.
+/// cross-module-lexical-scoping C-I8), and a hand-built enum type equals the
+/// compiled one (C-I10). Those helpers name the module through this function,
+/// never by spelling the path.
 pub fn test_module() -> ModulePath {
     ModulePath::single("test")
 }
@@ -21,6 +22,19 @@ pub fn test_module() -> ModulePath {
 /// name and those params carries.
 pub fn test_fn_ref(name: &str, params: Vec<Type>) -> reify_ir::FnRef {
     reify_ir::FnRef::new(reify_core::DefRef::new(test_module(), name), params)
+}
+
+/// The type of the enum `name` of [`test_module`]: what a value of a hand-built
+/// enum of that name has, and one declared in a source those helpers compile.
+pub fn test_enum_type(name: &str) -> Type {
+    Type::Enum(reify_core::DefRef::new(test_module(), name))
+}
+
+/// The type of the enum `name` the module `module` (dotted, `std.io`) declares:
+/// what a compiled reference to a std or imported enum has.
+pub fn enum_type_in(module: &str, name: &str) -> Type {
+    let module = ModulePath::from_dotted(module).expect("a dotted module path");
+    Type::Enum(reify_core::DefRef::new(module, name))
 }
 
 /// Create a `CompiledFunction` whose params carry no defaults and whose return

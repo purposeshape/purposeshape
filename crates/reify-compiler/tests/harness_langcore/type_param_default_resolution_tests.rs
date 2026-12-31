@@ -72,7 +72,7 @@ fn default_cases() -> Vec<DefaultCase> {
         DefaultCase {
             params: "T = ThreadSystem",
             index: 0,
-            expected: Type::Enum("ThreadSystem".to_string()),
+            expected: reify_test_support::enum_type_in("std.ports.mechanical", "ThreadSystem"),
         },
         DefaultCase {
             params: "T = Shape",
@@ -160,7 +160,7 @@ fn alias_default_naming_a_std_enum_binds_like_the_direct_spelling() {
         );
         assert_eq!(
             member_cell_type(check.entry(), "S", "a"),
-            Type::Enum("ThreadSystem".to_string()),
+            reify_test_support::enum_type_in("std.ports.mechanical", "ThreadSystem"),
             "`param a: {annotation}`"
         );
     }
@@ -264,7 +264,10 @@ fn enum_head_default_naming_a_std_enum_is_the_enum() {
     );
     assert_eq!(
         type_params_of(check.entry(), DeclKind::Enum, "Holder")[0].default,
-        Some(Type::Enum("ThreadSystem".to_string()))
+        Some(reify_test_support::enum_type_in(
+            "std.ports.mechanical",
+            "ThreadSystem"
+        ))
     );
 }
 
@@ -284,10 +287,8 @@ fn enum_head_default_naming_a_local_enum_lowers_through_the_resolver() {
         .into_iter()
         .map(|p| p.default)
         .collect();
-    assert_eq!(
-        defaults,
-        [Some(Type::Enum("Fit".into())), Some(Type::Error)]
-    );
+    let fit = reify_test_support::enum_type_in("type_param_default_resolution", "Fit");
+    assert_eq!(defaults, [Some(fit), Some(Type::Error)]);
     assert!(
         has_arity_error(&check),
         "`G = Opt` draws E_TYPE_ARG_ARITY: {:?}",
@@ -318,6 +319,6 @@ fn imported_alias_default_naming_a_std_enum_crosses_lowered() {
     );
     assert_eq!(
         member_cell_type(program.entry(), "S", "a"),
-        Type::Enum("ThreadSystem".to_string())
+        reify_test_support::enum_type_in("std.ports.mechanical", "ThreadSystem")
     );
 }

@@ -273,16 +273,13 @@ pub(crate) fn resolve_cluster_inner_member(
             return CompiledExpr::value_ref(id, first_type);
         }
         // Divergent types across arms — emit precise diagnostic listing each
-        // arm's structure → divergent type.
+        // arm's structure → divergent type, spelled together: two arms' types may
+        // be two modules' same-named enums.
+        let types: Vec<&Type> = lookups.iter().filter_map(|(_, t)| t.as_ref()).collect();
+        let spell = Type::spelling_among(&types);
         let divergent: Vec<String> = lookups
             .iter()
-            .map(|(s, t)| {
-                format!(
-                    "{}: {}",
-                    s,
-                    t.as_ref().map(|x| x.to_string()).unwrap_or_default()
-                )
-            })
+            .map(|(s, t)| format!("{}: {}", s, t.as_ref().map(spell).unwrap_or_default()))
             .collect();
         return make_poison_literal(
             diagnostics,

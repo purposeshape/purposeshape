@@ -209,8 +209,9 @@ fn domain_spec<'d>(
             }
             Ok(DomainSpec::IntRange(lo, hi))
         }
-        Type::Enum(type_name) => {
-            // Scan constraint expressions for Value::Enum literals with matching type_name
+        Type::Enum(def) => {
+            // Scan constraint expressions for Value::Enum literals with matching type_name:
+            // a value names its enum by bare name.
             let mut variants = Vec::new();
             let mut seen = HashSet::new();
             for (_, expr) in constraints {
@@ -220,7 +221,7 @@ fn domain_spec<'d>(
                         variant,
                         ..
                     }) = &node.kind
-                        && tn == type_name
+                        && tn == &def.name
                         && seen.insert(variant.clone())
                     {
                         variants.push(Value::enum_unit(tn.clone(), variant.clone()));
@@ -230,7 +231,7 @@ fn domain_spec<'d>(
             if variants.is_empty() {
                 return Err(format!(
                     "enum auto param {} (type {}) has no variant literals in constraints",
-                    param.id, type_name
+                    param.id, def
                 ));
             }
             Ok(DomainSpec::EnumVariants(variants))

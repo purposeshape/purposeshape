@@ -180,6 +180,12 @@ impl EnumDef {
         reify_core::DefRef::new(self.module.clone(), self.name.clone())
     }
 
+    /// Whether `def` names this enum: an enum of another module with the same
+    /// bare name is not it (C-I10).
+    pub fn is(&self, def: &reify_core::DefRef) -> bool {
+        self.name == def.name && self.module == def.module
+    }
+
     /// Check if this enum contains a variant with the given name.
     pub fn contains_variant(&self, name: &str) -> bool {
         self.variants.iter().any(|v| v.name == name)

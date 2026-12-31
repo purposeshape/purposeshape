@@ -534,6 +534,30 @@ fn a_defaulted_call_reads_the_default_in_the_module_that_wrote_the_function() {
 const F_DOUBLE: &str = "import std.fields\n\
      field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n";
 
+/// A match binder has the payload type the scrutinee's own enum declares, not
+/// that of the text module's enum of the same name (PRD
+/// cross-module-lexical-scoping C-I11).
+#[test]
+fn a_match_binder_is_typed_by_the_scrutinees_enum_not_the_entrys_namesake() {
+    let main = "module main\n\
+                import lib\n\
+                enum Grade { Hard { w : Mass } }\n\
+                structure def Entry {\n    \
+                    sub s : S\n    \
+                    let m = match s.g { Hard { w: v } => v }\n\
+                }\n";
+    let lib = "module lib\n\
+               enum Grade { Hard { w : Length } }\n\
+               pub structure def S { pub let g = Hard { w: 2mm } }\n";
+    let (_dir, path) = two_files(main, lib);
+    let output = lowered(&path, main);
+    let entry = definition(&output, &entry_definition("Entry"));
+    let unit = entry
+        .units
+        .get(member(entry, "m").unit.expect("`m` is a unit"));
+    assert_eq!(unit.tree.result_type, Type::length());
+}
+
 /// The name of each top-level field `tree` reads, in pre-order: a read the
 /// existing compile compiles from a field's bare name, a `ValueRef` to
 /// `ValueCellId::new(FIELD_ENTITY_PREFIX, <name>)`.

@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
 use crate::compile_builder::pre_pass::DeclRefs;
-use crate::type_ctor_table::{CtorTypeParams, TypeCtorTable};
+use crate::type_ctor_table::{CtorTypeParams, EnumCtor, TypeCtorTable};
 use crate::types::CompiledModule;
 
 /// Pre-compute the trait-name set, the constructor table and the declared-fn-name
@@ -109,16 +109,19 @@ pub(crate) fn build_resolution_names(
         OwnDefinitions::none(&ctx.module).with_enums(&ctx.enum_defs),
         prelude,
     );
-    let enums: Vec<(String, CtorTypeParams)> = enum_env
+    let enums: Vec<EnumCtor> = enum_env
         .enums()
         .visible()
         .winners()
         .map(|e| {
-            let params = match local_enums.get(e.name.as_str()) {
+            let type_params = match local_enums.get(e.name.as_str()) {
                 Some(written) => CtorTypeParams::Written(written.to_vec()),
                 None => CtorTypeParams::Compiled(e.type_params.clone()),
             };
-            (e.name.clone(), params)
+            EnumCtor {
+                def: e.def_ref(),
+                type_params,
+            }
         })
         .collect();
     ctx.resolution_ctors = TypeCtorTable::new(structures, enums);

@@ -386,7 +386,7 @@ fn shape_ctor(variant: &str, payload: Vec<(&str, CompiledExpr)>) -> CompiledExpr
             .into_iter()
             .map(|(field, e)| (field.to_string(), e))
             .collect(),
-        Type::Enum("Shape".to_string()),
+        reify_test_support::test_enum_type("Shape"),
     )
 }
 

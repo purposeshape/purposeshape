@@ -211,9 +211,10 @@ fn emit_selector_mismatch(param_type: &Type, arg_type: &Type, ctx: &mut WalkCtx<
 /// Some rejections append a fix hint after `"; "`; [`arg_type_mismatch_hint`]
 /// lists which. The label never carries a hint.
 fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_>) {
+    let (required, actual) = Type::pair_names(param_type, arg_ty);
     let mut message = format!(
-        "argument '{}' has type '{}' but param '{}' requires type '{}'",
-        ctx.arg_name, arg_ty, ctx.arg_name, param_type,
+        "argument '{0}' has type '{actual}' but param '{0}' requires type '{required}'",
+        ctx.arg_name,
     );
     if let Some(hint) = arg_type_mismatch_hint(param_type, arg_ty) {
         message.push_str("; ");
@@ -224,7 +225,7 @@ fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_
             .with_code(DiagnosticCode::ArgTypeMismatch)
             .with_label(DiagnosticLabel::new(
                 ctx.span,
-                format!("expected '{}', got '{}'", param_type, arg_ty),
+                format!("expected '{required}', got '{actual}'"),
             )),
     );
 }
@@ -497,18 +498,20 @@ fn emit_rejection(family: ParamFamily, param_type: &Type, arg_ty: &Type, ctx: &m
 /// Emit [`DiagnosticCode::TypeNotConformingToTrait`] when a `List`/`Set`/`Map` param is
 /// supplied an arg of another shape (a bare leaf, or a differently-shaped wrapper).
 fn emit_wrapper_shape_mismatch(param_type: &Type, arg_type: &Type, ctx: &mut WalkCtx<'_>) {
+    let (expected, actual) = Type::pair_names(param_type, arg_type);
     ctx.diagnostics.push(
         diag_at(
             ctx.severity,
             format!(
-                "type '{}' does not match wrapper shape required by param '{}' (expected '{}')",
-                arg_type, ctx.arg_name, param_type
+                "type '{actual}' does not match wrapper shape required by param '{}' \
+                 (expected '{expected}')",
+                ctx.arg_name
             ),
         )
         .with_code(DiagnosticCode::TypeNotConformingToTrait)
         .with_label(DiagnosticLabel::new(
             ctx.span,
-            format!("expected '{}', got '{}'", param_type, arg_type),
+            format!("expected '{expected}', got '{actual}'"),
         )),
     );
 }

@@ -31,11 +31,11 @@ impl FnRef {
         &self.def.name
     }
 
-    /// Folds `def.content_hash()`, then each parameter type by its `Display`
-    /// spelling, as `compile_fn_body` hashes parameter types.
+    /// Folds `def.content_hash()`, then each parameter type's
+    /// `Type::content_hash()`, as `compile_function` hashes parameter types.
     pub fn content_hash(&self) -> ContentHash {
         self.params.iter().fold(self.def.content_hash(), |acc, ty| {
-            acc.combine(ContentHash::of_str(&format!("{ty}")))
+            acc.combine(ty.content_hash())
         })
     }
 }
@@ -90,6 +90,18 @@ mod tests {
         ] {
             assert_ne!(base.content_hash(), other.content_hash(), "{other:?}");
         }
+    }
+
+    /// A parameter's enum type is its definition (C-I10), so its module moves
+    /// the hash although both types display as `Enum(Grade)` (C-I6).
+    #[test]
+    fn the_module_of_an_enum_parameter_moves_identity_and_hash() {
+        let taking = |module: &str| {
+            let grade = DefRef::new(ModulePath::single(module), "Grade");
+            fn_ref("a", "f", vec![Type::Enum(grade)])
+        };
+        assert_ne!(taking("nmod"), taking("main"));
+        assert_ne!(taking("nmod").content_hash(), taking("main").content_hash());
     }
 
     #[test]

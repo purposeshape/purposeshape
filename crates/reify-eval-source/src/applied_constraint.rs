@@ -3,8 +3,10 @@
 //! of the definition's predicates with the written arguments substituted, by
 //! the existing compile's own substitution
 //! ([`reify_compiler::instantiate_constraint_predicates`]), compiled as a
-//! `Bool` in the applier's scope, where the existing compile compiles each
-//! predicate, so the two bind its names alike.
+//! `Bool` in the applier's scope. The existing compile does the same, except
+//! that an enum or variant name in a predicate means what it means in the
+//! definition's module; here it is still the applier's, until #10867 lowers a
+//! predicate under its definition's module.
 //!
 //! No rule is guessed: the member has no unit, and so answers
 //! no-kind-supplied, where the definition does not resolve, an argument is

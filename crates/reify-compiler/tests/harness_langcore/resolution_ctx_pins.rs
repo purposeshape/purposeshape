@@ -43,7 +43,7 @@ fn guarded_member_type(module: &CompiledModule, template: &str, member: &str) ->
 }
 
 fn option_of_enum(name: &str) -> Type {
-    Type::Option(Box::new(Type::Enum(name.to_string())))
+    Type::Option(Box::new(reify_test_support::test_enum_type(name)))
 }
 
 /// §5 row 6: `tests/prd-gate/fixtures/s7_resolution_alias_cycle.ri`, inlined. `reify check`

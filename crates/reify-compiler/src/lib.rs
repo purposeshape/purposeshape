@@ -575,7 +575,7 @@ fn compile_module_body(
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-    } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
+    } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx, envs);
 
     // The provider handed in must reach every module this compile can see
     // (C-E4). A miss is a programmer error in the entry that built it.
@@ -848,6 +848,7 @@ pub fn module_trait_contracts(
         compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone()),
         parsed,
         prelude,
+        &ModuleEnvs::of_slice(prelude.modules(), Some(stdlib_loader::load_stdlib)),
     );
     ModuleEnv::of(OwnDefinitions::compiled(compiled), resolution.prelude_refs)
         .trait_contracts()

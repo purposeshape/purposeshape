@@ -8,8 +8,8 @@ use std::collections::HashSet;
 
 use reify_core::overload::{slot_matches_exact_tier, slot_matches_wildcard_tier};
 use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type,
-    ValueCellId,
+    ContentHash, DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan,
+    Type, ValueCellId,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind,
@@ -68,8 +68,8 @@ use crate::orientation_signatures::{
     orientation_typed_fn_result_type,
 };
 use crate::overload_resolution::{
-    OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
-    resolve_function_overload, try_default_padding,
+    OverloadResolution, ambiguous_call_message, no_matching_overload_message,
+    provided_prefix_admits_padding, resolve_function_overload, try_default_padding,
 };
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
@@ -269,7 +269,9 @@ fn const_folds_to_zero(expr: &CompiledExpr) -> bool {
 ///      `with_candidates(["eigenvalues(x)[0]", "trace(x)"])` for machine-readable
 ///      IDE quick-fix support.
 ///
-/// 3. **Dimension check** (step-6): added in a follow-up; not yet implemented here.
+/// 3. **Pair check**, when both kinds are acceptable: two scalars of different
+///    dimensions, a dimensioned scalar against an `Int`, or two different enum
+///    types (`DiagnosticCode::DifferentEnumTypesCompared`).
 ///
 /// # Result type
 ///
@@ -382,6 +384,20 @@ fn emit_comparison_operand_diagnostics(
                         left_ty, right_ty,
                     ))
                     .with_label(DiagnosticLabel::new(span, "dimensioned vs dimensionless")),
+                );
+            }
+            // Only an equality op accepts an enum operand, so this is `==` or
+            // `!=`. Two enum types are one type only when they name one
+            // definition (PRD cross-module-lexical-scoping C-I13).
+            (Type::Enum(left), Type::Enum(right)) if left != right => {
+                let (left, right) = DefRef::pair_names(left, right);
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "comparison `{op_str}` between values of two different enum types, \
+                         '{left}' and '{right}'"
+                    ))
+                    .with_code(DiagnosticCode::DifferentEnumTypesCompared)
+                    .with_label(DiagnosticLabel::new(span, "different enum types")),
                 );
             }
             _ => {}
@@ -729,10 +745,11 @@ fn instantiate_return_type<'p>(
             } else {
                 (DiagnosticCode::FnTypeArgConflict, "")
             };
+            let (existing, incoming) = conflict.pair_names();
             let message = format!(
-                "{}conflicting type arguments for type parameter \
-                 '{}' in call to '{}': {} vs {}",
-                prefix, conflict.param, call_name, conflict.existing, conflict.incoming
+                "{prefix}conflicting type arguments for type parameter \
+                 '{}' in call to '{call_name}': {existing} vs {incoming}",
+                conflict.param
             );
             return Err(Diagnostic::error(message)
                 .with_code(code)
@@ -863,7 +880,7 @@ fn compile_enum_access(
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),
-                Type::Enum(type_name.to_string()),
+                Type::Enum(enum_def.def_ref()),
             )
         } else {
             diagnostics.push(
@@ -873,7 +890,7 @@ fn compile_enum_access(
                 ))
                 .with_label(DiagnosticLabel::new(span, "unknown variant")),
             );
-            CompiledExpr::literal(Value::Undef, Type::Enum(type_name.to_string()))
+            CompiledExpr::literal(Value::Undef, Type::Enum(enum_def.def_ref()))
         }
     } else {
         // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
@@ -1362,11 +1379,14 @@ fn compile_expr_guarded_with_expected_inner(
                             &compiled_right.result_type,
                         )
                     {
+                        let (left, right) = Type::pair_names(
+                            &compiled_left.result_type,
+                            &compiled_right.result_type,
+                        );
                         result_type = make_poison_type(
                             diagnostics,
                             Diagnostic::error(format!(
-                                "modulo `%` requires Int operands, got `{}` % `{}`",
-                                compiled_left.result_type, compiled_right.result_type,
+                                "modulo `%` requires Int operands, got `{left}` % `{right}`"
                             ))
                             .with_code(DiagnosticCode::ModuloRequiresInt)
                             .with_label(DiagnosticLabel::new(
@@ -2593,21 +2613,14 @@ fn compile_expr_guarded_with_expected_inner(
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     // Multiple user fns match — ambiguous call
-                    let candidate_sigs: Vec<String> =
-                        candidates.iter().map(|f| format_fn_signature(f)).collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
                     make_poison_literal(
                         diagnostics,
-                        Diagnostic::error(format!(
-                            "ambiguous function call: {} candidates match {}({}): {}",
-                            candidates.len(),
+                        Diagnostic::error(ambiguous_call_message(
+                            "function",
                             name,
-                            arg_types
-                                .iter()
-                                .map(|t| format!("{}", t))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            candidate_sigs.join(", ")
+                            &arg_types,
+                            &candidates,
                         ))
                         .with_label(DiagnosticLabel::new(expr.span, "ambiguous call")),
                     )
@@ -2677,10 +2690,6 @@ fn compile_expr_guarded_with_expected_inner(
                         return make_poison_literal(diagnostics, diagnostic);
                     }
                     // User functions with this name exist, but none match — error with candidates
-                    let candidate_sigs: Vec<String> = named_candidates
-                        .iter()
-                        .map(|f| format_fn_signature(f))
-                        .collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
                     //
                     // task 4581 / esc-4120-17: BT1↔BT6 code uniformity. When the
@@ -2696,15 +2705,10 @@ fn compile_expr_guarded_with_expected_inner(
                     // priority; this only fills in the previously-untagged else.
                     // Message and label stay byte-identical in both branches, so only
                     // the code distinguishes them.
-                    let base_diag = Diagnostic::error(format!(
-                        "no matching overload for {}({}), candidates: {}",
+                    let base_diag = Diagnostic::error(no_matching_overload_message(
                         name,
-                        arg_types
-                            .iter()
-                            .map(|t| format!("{}", t))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        candidate_sigs.join(", ")
+                        &arg_types,
+                        &named_candidates,
                     ))
                     .with_label(DiagnosticLabel::new(expr.span, "no matching overload"));
                     let diag = if coerce::is_selector_kind_mismatch_nomatch(
@@ -4729,35 +4733,18 @@ fn compile_expr_guarded_with_expected_inner(
             // For Type::Applied{name,args} (generic enums, δ #4032), build a subst map by
             // zipping EnumDef.type_params ↔ args so binder types are substituted correctly.
             // For Type::Enum (non-generic, ε), the subst map is empty (identity substitution).
-            let (resolved_enum, binder_subst): (
-                Option<&reify_ir::EnumDef>,
-                std::collections::HashMap<String, Type>,
-            ) = match &compiled_discriminant.result_type {
-                Type::Enum(enum_name) => (
-                    enum_defs
-                        .all_including_hidden()
+            let match_enum = scope.match_enum(&compiled_discriminant.result_type);
+            let resolved_enum = match_enum.as_ref().map(|(enum_def, _)| *enum_def);
+            let binder_subst: std::collections::HashMap<String, Type> =
+                match (&compiled_discriminant.result_type, resolved_enum) {
+                    (Type::Applied { args, .. }, Some(enum_def)) => enum_def
+                        .type_params
                         .iter()
-                        .find(|e| e.name == *enum_name),
-                    std::collections::HashMap::new(),
-                ),
-                Type::Applied { name, args } => {
-                    let enum_def = enum_defs
-                        .all_including_hidden()
-                        .iter()
-                        .find(|e| e.name == *name);
-                    let subst = enum_def
-                        .map(|e| {
-                            e.type_params
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .zip(args.iter().cloned())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    (enum_def, subst)
-                }
-                _ => (None, std::collections::HashMap::new()),
-            };
+                        .map(|p| p.name.clone())
+                        .zip(args.iter().cloned())
+                        .collect(),
+                    _ => std::collections::HashMap::new(),
+                };
 
             // Lowers a simple (non-binding) pattern to IR.  Shared by the
             // has_bind and non-bind branches below to avoid duplicating the
@@ -4939,20 +4926,9 @@ fn compile_expr_guarded_with_expected_inner(
 
             // Exhaustiveness check: if discriminant is a known enum type,
             // verify all variants are covered by arm patterns or a wildcard.
-            // δ #4032: also handle Type::Applied{name,..} (generic enums) by
-            // resolving the enum_def from the Applied name — tag-only exhaustiveness
-            // is independent of type args, so the existing logic applies unchanged.
-            let exhaustiveness_enum_name: Option<&str> = match &compiled_discriminant.result_type {
-                Type::Enum(n) => Some(n.as_str()),
-                Type::Applied { name, .. } => Some(name.as_str()),
-                _ => None,
-            };
-            if let Some(enum_name) = exhaustiveness_enum_name
-                && let Some(enum_def) = enum_defs
-                    .all_including_hidden()
-                    .iter()
-                    .find(|e| e.name == enum_name)
-            {
+            // A generic enum's type args do not matter here: exhaustiveness reads
+            // variant tags only (δ #4032).
+            if let Some((enum_def, enum_name)) = match_enum {
                 let has_wildcard = compiled_arms
                     .iter()
                     .any(|arm| arm.patterns.iter().any(|p| matches!(p, reify_ir::CompiledPattern::Wildcard)));
@@ -5778,6 +5754,20 @@ fn compile_expr_guarded_with_expected_inner(
                         })
                         .collect();
                     let resolved = if exact.is_empty() { matches } else { exact };
+                    // An Error below names the argument types against the
+                    // overloads', and two of them may be two modules' same-named
+                    // enums, so all are spelled together, listed or not.
+                    let spelling = || {
+                        let overload_types = candidates.iter().flat_map(|c| {
+                            let sig = c.sig();
+                            sig.params.iter().chain(std::iter::once(&sig.return_type))
+                        });
+                        let named: Vec<&Type> = arg_types.iter().chain(overload_types).collect();
+                        Type::spelling_among(&named)
+                    };
+                    let spelled_args = |spell: fn(&Type) -> String| {
+                        arg_types.iter().map(spell).collect::<Vec<_>>().join(", ")
+                    };
                     match resolved.len() {
                         // Exactly one match — type from the resolved overload's
                         // return type, instantiated against the arg types.
@@ -5801,6 +5791,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // (anti-cascade). Mirrors the free-fn OverloadResolution::Ambiguous
                         // arm at ~expr.rs:2516 in message shape and DiagnosticLabel.
                         _ if resolved.len() > 1 => {
+                            let spell = spelling();
                             let candidate_sigs: Vec<String> = resolved
                                 .iter()
                                 .map(|c| {
@@ -5815,12 +5806,12 @@ fn compile_expr_guarded_with_expected_inner(
                                                 ", {}",
                                                 sig.params
                                                     .iter()
-                                                    .map(|p| format!("{}", p))
+                                                    .map(spell)
                                                     .collect::<Vec<_>>()
                                                     .join(", ")
                                             )
                                         },
-                                        sig.return_type
+                                        spell(&sig.return_type)
                                     )
                                 })
                                 .collect();
@@ -5832,11 +5823,7 @@ fn compile_expr_guarded_with_expected_inner(
                                     resolved.len(),
                                     trait_name,
                                     method,
-                                    arg_types
-                                        .iter()
-                                        .map(|t| format!("{}", t))
-                                        .collect::<Vec<_>>()
-                                        .join(", "),
+                                    spelled_args(spell),
                                     candidate_sigs.join("; ")
                                 ))
                                 .with_code(DiagnosticCode::AmbiguousCall)
@@ -5857,11 +5844,7 @@ fn compile_expr_guarded_with_expected_inner(
                                      argument types ({})",
                                     trait_name,
                                     method,
-                                    arg_types
-                                        .iter()
-                                        .map(|t| format!("{}", t))
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
+                                    spelled_args(spelling())
                                 ))
                                 .with_code(DiagnosticCode::TraitMethodUnknown)
                                 .with_label(DiagnosticLabel::new(
@@ -5989,21 +5972,14 @@ fn compile_expr_guarded_with_expected_inner(
                     build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
-                    let candidate_sigs: Vec<String> =
-                        candidates.iter().map(|f| format_fn_signature(f)).collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to suppress cascade.
                     make_poison_literal(
                         diagnostics,
-                        Diagnostic::error(format!(
-                            "ambiguous static-fn call: {} candidates match {}({}): {}",
-                            candidates.len(),
-                            symbol,
-                            arg_types
-                                .iter()
-                                .map(|t| format!("{}", t))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            candidate_sigs.join(", ")
+                        Diagnostic::error(ambiguous_call_message(
+                            "static-fn",
+                            &symbol,
+                            &arg_types,
+                            &candidates,
                         ))
                         .with_label(DiagnosticLabel::new(expr.span, "ambiguous call")),
                     )

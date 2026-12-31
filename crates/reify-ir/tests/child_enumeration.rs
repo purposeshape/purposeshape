@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use reify_ast::QuantifierKind;
-use reify_core::{ContentHash, Type, ValueCellId};
+use reify_core::{ContentHash, DefRef, ModulePath, Type, ValueCellId};
 use reify_ir::expr::CompiledExprKindDiscriminants;
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern,
@@ -347,7 +347,7 @@ fn corpus() -> Vec<Case> {
                 "Shape".to_string(),
                 "Rect".to_string(),
                 vec![("x".to_string(), r("c0")), ("y".to_string(), r("c1"))],
-                Type::Enum("Shape".to_string()),
+                Type::Enum(DefRef::new(ModulePath::single("test"), "Shape")),
             ),
             &["c0", "c1"],
         ),

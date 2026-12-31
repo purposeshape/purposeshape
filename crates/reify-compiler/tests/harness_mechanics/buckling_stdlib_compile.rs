@@ -148,7 +148,10 @@ fn buckling_options_struct_has_correct_param_shape() {
         ("tol", Type::dimensionless_scalar()),
         ("max_iters", Type::Int),
         ("auto_dense", Type::Bool),
-        ("element_order", Type::Enum("ElementOrder".to_string())),
+        (
+            "element_order",
+            reify_test_support::enum_type_in("std.solver.elastic", "ElementOrder"),
+        ),
     ];
 
     for (member, expected_ty) in expected {

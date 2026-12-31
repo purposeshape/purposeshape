@@ -235,7 +235,7 @@ mod tests {
             Type::Bool,
             Type::Int,
             Type::String,
-            Type::Enum("Color".into()),
+            reify_test_support::test_enum_type("Color"),
             Type::StructureRef("Bolt".into()),
             Type::Geometry,
             Type::TypeParam("T".into()),

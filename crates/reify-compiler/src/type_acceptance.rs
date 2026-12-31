@@ -1177,7 +1177,7 @@ mod tests {
             ("bool", Type::Bool),
             ("quantity", length()),
             ("scalar param", Type::ScalarParam("Q".to_string())),
-            ("enum", Type::Enum("Hue".to_string())),
+            ("enum", reify_test_support::test_enum_type("Hue")),
             ("structure", Type::StructureRef("A".to_string())),
             ("selector", Type::Selector(SelectorKind::Face)),
             ("vector", Type::vec3(length())),
@@ -1252,7 +1252,7 @@ mod tests {
 
     #[test]
     fn enum_compares_spelled_generic_arguments_and_rejects_other_enums() {
-        let choice = || Type::Enum("Choice".to_string());
+        let choice = || reify_test_support::test_enum_type("Choice");
         assert_rows(&[
             (
                 "applied param <- applied arg, same argument",
@@ -1298,7 +1298,7 @@ mod tests {
             ),
             (
                 "other enum",
-                Type::Enum("Hue".to_string()),
+                reify_test_support::test_enum_type("Hue"),
                 choice(),
                 ArgVerdict::Reject(ParamFamily::Enum),
             ),
@@ -1424,7 +1424,7 @@ mod tests {
             (
                 "direction <- colliding user enum: the builtin wins in type position",
                 Type::Direction,
-                Type::Enum("Direction".to_string()),
+                reify_test_support::test_enum_type("Direction"),
                 reject,
             ),
         ]);

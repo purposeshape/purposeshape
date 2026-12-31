@@ -361,7 +361,7 @@ fn hardness_scale_enum_and_hard_trait() {
     match &hardness_scale.kind {
         RequirementKind::Param(ty) => assert_eq!(
             *ty,
-            Type::Enum("HardnessScale".to_string()),
+            reify_test_support::enum_type_in("stdlib", "HardnessScale"),
             "hardness_scale should be Enum(HardnessScale), got {:?}",
             ty
         ),
@@ -490,7 +490,7 @@ structure def S {
 
     assert_eq!(
         scale_cell.cell_type,
-        Type::Enum("HardnessScale".to_string()),
+        reify_test_support::test_enum_type("HardnessScale"),
         "scale should have Enum(HardnessScale) type, got {:?}",
         scale_cell.cell_type
     );

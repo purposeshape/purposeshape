@@ -356,7 +356,7 @@ pub(crate) fn heads_unifiable(param: &Type, arg: &Type) -> bool {
 
         // Erased-subject rule: a declared `Applied{name}` param head-matches
         // an erased `Enum(name)` arg (same name) — see the doc comment above.
-        (Type::Applied { name: dn, .. }, Type::Enum(en)) if dn == en => true,
+        (Type::Applied { name: dn, .. }, Type::Enum(en)) if dn == &en.name => true,
 
         // Projection: same member → recurse on the bases.
         (
@@ -798,7 +798,12 @@ pub fn slot_matches_head_tier(param_ty: &Type, arg_ty: &Type, is_generic: bool) 
 
 #[cfg(test)]
 mod tests {
+    use crate::identity::{DefRef, ModulePath};
     use crate::ty::Type;
+
+    fn enum_type(name: &str) -> Type {
+        Type::Enum(DefRef::new(ModulePath::single("test"), name))
+    }
 
     /// The corpus behind [`heads_unifiable_matches_pinned_corpus_verdicts`]
     /// below: `(param, arg, expected, label)`, with at least one case per match
@@ -922,7 +927,7 @@ mod tests {
             ),
             (
                 Type::Option(Box::new(t())),
-                Type::Enum("Option".to_string()),
+                enum_type("Option"),
                 false,
                 "Option vs erased Enum (NOT the Applied rule)",
             ),
@@ -1159,13 +1164,13 @@ mod tests {
             // Erased-subject rule — the arm the whole #5685 fix turns on.
             (
                 result_of(vec![t(), t()]),
-                Type::Enum("Result".to_string()),
+                enum_type("Result"),
                 true,
                 "Applied vs erased Enum, same name",
             ),
             (
                 result_of(vec![t(), t()]),
-                Type::Enum("Option".to_string()),
+                enum_type("Option"),
                 false,
                 "Applied vs erased Enum, different name",
             ),
@@ -1386,7 +1391,7 @@ mod tests {
             ),
             (
                 res(Type::length(), Type::String),
-                Type::Enum("Result".to_string()),
+                enum_type("Result"),
                 false,
                 "Applied vs bare Enum is not equality",
             ),
@@ -2244,7 +2249,7 @@ mod tests {
             name: "Result".to_string(),
             args: vec![Type::Int, Type::String],
         };
-        let arg = Type::Enum("Result".to_string());
+        let arg = enum_type("Result");
 
         assert!(
             super::slot_matches_head_tier(&param, &arg, true),

@@ -147,7 +147,7 @@ fn contributor_structure_params_align_with_t1_map_keys() {
         .expect("expected 'distribution' param cell");
     assert_eq!(
         dist_cell.cell_type,
-        Type::Enum("Distribution".to_string()),
+        reify_test_support::enum_type_in("std.stackup", "Distribution"),
         "Contributor.distribution should be Enum(Distribution), got {:?}",
         dist_cell.cell_type
     );
@@ -269,7 +269,7 @@ structure def MyResult : StackupResult {
     );
     assert_eq!(
         dist_cell.unwrap().cell_type,
-        Type::Enum("Distribution".to_string()),
+        reify_test_support::enum_type_in("std.stackup", "Distribution"),
         "dist cell should have Enum(Distribution) type, got {:?}",
         dist_cell.unwrap().cell_type
     );

@@ -976,7 +976,7 @@ fn edit_param_enum_cell_wrong_value_kind() {
     assert_eq!(cell, grade_id, "cell should be the grade cell id");
     assert_eq!(
         *expected,
-        reify_core::Type::Enum("Grade".to_string()),
+        reify_test_support::test_enum_type("Grade"),
         "expected should be Type::Enum(\"Grade\")"
     );
     assert_eq!(
@@ -1012,7 +1012,7 @@ fn edit_check_enum_cell_wrong_value_kind() {
     assert_eq!(cell, grade_id, "cell should be the grade cell id");
     assert_eq!(
         *expected,
-        reify_core::Type::Enum("Grade".to_string()),
+        reify_test_support::test_enum_type("Grade"),
         "expected should be Type::Enum(\"Grade\")"
     );
     assert_eq!(

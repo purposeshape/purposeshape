@@ -548,20 +548,26 @@ runs against P1's landed net)
   <E>`) and in brace-form construction of its variants, for enums alone.
   Trait-origin code compiles under the trait's DEFINING module's visibility (esc-5525-9,
   Leo's ruling: option B). Trait-origin code is a default fn signature or body, a param
-  default, a let or a constraint that an imported trait supplies to a conformer; when an
-  importer compiles it, the importer's hidden enum names minus the enums that module
-  declares apply. The mechanism is in `conformance/checker.rs`, keyed by `MergeContext`'s
-  per-default trait attribution and by the trait's binding origin, which
-  `compile_builder/traits_phase.rs`'s `trait_home_enum_names` maps to its module's own
-  enums. A local trait's defaults, the importer's ambient defaults and a conformer's
-  override bodies keep the importer's full hidden set, and an imported trait's default
-  still cannot name a third module's non-pub enum. The pins are the esc-5525-9 tests in
-  `cli_cross_kind_crossing.rs`. `Type::Enum` still names an enum without its module, so a
-  same-named enum can capture the type-directed lookup and an enum two imports deep misses
-  it; that is task #11339. A variant-payload field is a type position: before λ, a
-  non-generic enum's payload type that resolved to nothing became `Type::Error` without
-  a diagnostic, so the narrowing would have surfaced as a silent `undef` field; it now
-  draws the same `unresolved type` Error a `param` type does. The pin the 2026-11-23
+  default, a let or a constraint that an imported trait supplies to a conformer. Since
+  #11339 (esc-11339-2, esc-11339-3) an enum or variant name in it means what it means in
+  the trait's module, that module's private enums included, whatever same-named enum the
+  importer declares or imports; a name that module does not bind keeps the importer's
+  meaning. The mechanism is `conformance/checker.rs`'s `TraitOriginTables`:
+  `MergeContext`'s per-default trait attribution names the trait,
+  `compile_builder/traits_phase.rs`'s `trait_homes` its defining module,
+  `ModuleProvider::enum_table_of` that module's enum table, and `EnumTable::with_home` lays
+  it over the importer's. An imported constraint definition's predicates read their own
+  module's table the same way (`entity.rs`'s `constraint_origin_enum_table`). A local
+  trait's defaults, the importer's ambient defaults and a conformer's override bodies keep
+  the importer's own table and its full hidden set, and an imported trait's default still
+  cannot name a third module's non-pub enum. The pins are the esc-5525-9 tests in
+  `cli_cross_kind_crossing.rs` and `harness_patterns/enum_identity_tests.rs`. `Type::Enum`
+  named an enum without its module, so a same-named enum could capture the type-directed
+  lookup and an enum two imports deep missed it; since #11339 it carries its definition's
+  module and the lookup goes by that identity. A variant-payload field is a type position:
+  before λ, a non-generic enum's payload type that resolved to nothing became `Type::Error`
+  without a diagnostic, so the narrowing would have surfaced as a silent `undef` field; it
+  now draws the same `unresolved type` Error a `param` type does. The pin the 2026-11-23
   amendment names is inverted and renamed
   `imported_non_pub_enum_variant_access_is_unresolved`, with
   `imported_non_pub_enum_is_unresolved_at_a_type_position` beside it in
