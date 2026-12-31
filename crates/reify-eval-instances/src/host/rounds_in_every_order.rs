@@ -49,8 +49,35 @@ fn siblings_that_each_make_an_instance_answer_alike_in_orders_near_the_core_s_ow
     hold_near_the_own_order_and_drawn(&design, 1);
 }
 
-/// Asked alone, one of those siblings has one ready entry at every turn, so
-/// a walk of it would hold nothing of orders.
+#[test]
+fn siblings_that_open_every_element_of_a_list_answer_alike_in_orders_near_the_core_s_own() {
+    let design = designs::siblings_that_each_open_a_member_of_every_element_of_a_list();
+    hold_near_the_own_order_and_drawn(&design, 1);
+}
+
+#[test]
+fn siblings_that_read_in_several_rounds_answer_alike_in_orders_near_the_core_s_own() {
+    let design = designs::siblings_that_read_in_several_rounds();
+    hold_near_the_own_order_and_drawn(&design, 2);
+}
+
+#[test]
+fn a_read_placed_by_its_sub_is_answered_alike_in_orders_near_the_core_s_own() {
+    hold_near_the_own_order_and_drawn(&designs::a_read_placed_by_its_sub(), 2);
+}
+
+#[test]
+fn readers_of_two_members_that_fail_name_the_same_one_in_orders_near_the_core_s_own() {
+    hold_near_the_own_order_and_drawn(&designs::readers_of_two_members_that_fail(), 2);
+}
+
+#[test]
+fn a_constraint_beside_a_cell_answers_alike_in_orders_near_the_core_s_own() {
+    hold_near_the_own_order_and_drawn(&designs::a_constraint_beside_a_cell(), 1);
+}
+
+/// Asked alone, one of the siblings that each make an instance has one
+/// ready entry at every turn, so a walk of it would hold nothing of orders.
 #[test]
 #[should_panic(expected = "never offers a choice")]
 fn a_design_that_never_offers_a_choice_is_refused() {
