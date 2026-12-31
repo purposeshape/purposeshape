@@ -537,10 +537,11 @@ pub mod form_find;
 pub mod form_find_free;
 // Task 3796: Tensegrity T2 — self-stress & prestress-stability analysis kernel.
 pub mod prestress_stability;
-// Task 3798: Tensegrity T3b — load analysis with tension-only active-set.
+// Task 3798: Tensegrity T3b — bar/cable load analysis, a call of membrane_load
+// with no patches.
 pub mod tensegrity_load;
-// Task 4418/η: Tensegrity-membrane — combined membrane + bar/cable load analysis
-// with a tension-only active set (slack cables + slack patches).
+// Task 4418/η: Tensegrity-membrane — the one load-analysis kernel: membrane +
+// bar/cable, with a tension-only active set (slack cables + slack patches).
 pub mod membrane_load;
 pub mod geometric_stiffness;
 pub mod interpolation;
@@ -857,9 +858,9 @@ pub use group_spec::GroupSpecDefect;
 pub use prestress_stability::{StabilityError, StabilityResult, analyze_prestress_stability};
 /// Task 3798: Tensegrity T3b — load analysis with tension-only active-set (slack
 /// cables). PRD: `docs/prds/v0_6/tensegrity-structures.md` §6 / Tier-3 leaf T3b.
-/// Pure numeric kernel behind the dedicated `solver::tensegrity_load` ComputeNode
-/// target; the Value-cracking trampoline lives in reify-eval's
-/// `compute_targets/tensegrity_load.rs`.
+/// Calls the [`membrane_load_analysis`] kernel with no patches, behind the dedicated
+/// `solver::tensegrity_load` ComputeNode target; the Value-cracking trampoline lives
+/// in reify-eval's `compute_targets/tensegrity_load.rs`.
 ///
 /// API-surface pin (a single taut cable under a unit axial pull):
 ///
@@ -892,8 +893,7 @@ pub use prestress_stability::{StabilityError, StabilityResult, analyze_prestress
 /// assert!(solve.converged);
 /// ```
 pub use tensegrity_load::{
-    BarMember, TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve,
-    tensegrity_load_analysis,
+    TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve, tensegrity_load_analysis,
 };
 // Task 4418/η: Tensegrity-membrane M2 — combined membrane + bar/cable load
 // analysis with a tension-only active set (slack cables + slack patches). PRD:
@@ -902,6 +902,6 @@ pub use tensegrity_load::{
 // Value-cracking trampoline lives in reify-eval's
 // `compute_targets/membrane_load.rs`.
 pub use membrane_load::{
-    MembraneLoadError, MembraneLoadOptions, MembraneLoadSolve, MembranePatch,
+    BarMember, MembraneLoadError, MembraneLoadOptions, MembraneLoadSolve, MembranePatch,
     membrane_load_analysis, membrane_stress_delta,
 };

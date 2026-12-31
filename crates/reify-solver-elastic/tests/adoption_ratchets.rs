@@ -88,7 +88,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "assembly-element-literals",
         home: "AssemblyElement::new (solver-crates-layering D7, leaf δ)",
-        baseline: 36,
+        baseline: 35,
         measure: Measure::Occurrences(Pattern {
             exclude: &["src/assembly/global.rs"],
             ..Pattern::whole_file(
@@ -101,7 +101,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "element-stiffness-data-indexing",
         home: "the ElementStiffness accessors (solver-crates-layering D8, leaf ε)",
-        baseline: 71,
+        baseline: 68,
         measure: Measure::Occurrences(Pattern {
             exclude: &["src/assembly/mod.rs", "src/resample.rs"],
             ..Pattern::whole_file(".data[", SRC_AND_TESTS, "let v = k_e.data[0];")
@@ -110,7 +110,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "member-force-delta-definitions",
         home: "the membrane_load helper shared with tensegrity_load (solver-crates-layering D9, leaf ζ)",
-        baseline: 2,
+        baseline: 1,
         measure: Measure::Occurrences(Pattern::production(
             "fn member_force_delta(",
             SRC,
@@ -120,7 +120,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "bar-axial-force-delta-definitions",
         home: "the membrane_load helper shared with tensegrity_load (solver-crates-layering D9, leaf ζ)",
-        baseline: 2,
+        baseline: 1,
         measure: Measure::Occurrences(Pattern::production(
             "fn bar_axial_force_delta(",
             SRC,
@@ -130,7 +130,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "grounding-diagonal-definitions",
         home: "the membrane_load constant shared with tensegrity_load (solver-crates-layering D9, leaf ζ)",
-        baseline: 2,
+        baseline: 1,
         measure: Measure::Occurrences(Pattern::production(
             "const GROUNDING_DIAGONAL:",
             SRC,
