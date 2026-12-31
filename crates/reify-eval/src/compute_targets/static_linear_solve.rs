@@ -1,6 +1,7 @@
 //! The elastic-static adapter onto `reify_solver_elastic::linear_solve`: one
 //! assembled-and-clamped solve for every static lane, its typed stops as coded
-//! Errors, and its report as one Info.
+//! Errors, its report as one Info, and a Warning when a direct solve left the
+//! author's `max_iter` unread.
 //!
 //! Contract: PRD `docs/prds/v0_6/elastic-static-solver-performance.md` §5
 //! C1–C9 and C13.
@@ -10,7 +11,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use reify_core::{Diagnostic, DiagnosticCode};
-use reify_ir::OpaqueState;
+use reify_ir::{OpaqueState, ParamNotApplicable, Value};
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
@@ -24,7 +25,8 @@ use reify_solver_elastic::{
 };
 
 use super::stdlib_inputs::{
-    ElasticOptions, ExecutionParams, declared_cg_solver_options, declared_linear_solver,
+    ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, declared_cg_solver_options,
+    declared_linear_solver,
 };
 use crate::CancellationHandle;
 use crate::solver_progress::{
@@ -430,6 +432,32 @@ pub(crate) fn strategy_info(report: &SolveReport) -> Diagnostic {
     .with_code(DiagnosticCode::FeaLinearSolveStrategy)
 }
 
+/// The Warning that `options.limits.max_iter`, set off the stdlib's declared
+/// default, had no effect because `report`'s solve was direct (PRD S14).
+/// `None` for an iterative solve, which reads the cap.
+pub(crate) fn max_iter_not_applicable_warning(
+    options: &LinearSolveOptions,
+    report: &SolveReport,
+) -> Option<Diagnostic> {
+    let max_iter = options.limits.max_iter;
+    if report.decision.strategy != Strategy::Direct
+        || max_iter == declared_cg_solver_options().max_iter
+    {
+        return None;
+    }
+    let not_applicable = ParamNotApplicable {
+        trampoline: ELASTIC_STATIC_HONORED_SET.trampoline,
+        structure: ELASTIC_STATIC_HONORED_SET.structure,
+        param: ElasticOptions::MAX_ITER_FIELD,
+        value: Value::Int(
+            i64::try_from(max_iter).expect("ElasticOptions.max_iter decodes from a u32"),
+        ),
+        reason: "it caps conjugate-gradient iterations, and this solve took the direct path, \
+                 which runs none; linear_solver: LinearSolver.Iterative iterates under it",
+    };
+    Some(not_applicable.to_warning())
+}
+
 /// `bytes` exactly, then in the largest binary unit it reaches:
 /// `2147483648 bytes (2 GiB)`.
 fn byte_count(bytes: u64) -> String {
@@ -597,7 +625,8 @@ mod tests {
 
     use super::{
         LinearSolveOptions, PROGRESS_STRIDE, SolveEdge, StaticMesh, StaticSolution,
-        StaticSolveStop, solve_failure_error, solve_static, strategy_info, warm_start_beneficial,
+        StaticSolveStop, max_iter_not_applicable_warning, solve_failure_error, solve_static,
+        strategy_info, warm_start_beneficial,
     };
     use crate::CancellationHandle;
     use crate::solver_progress::{
@@ -891,6 +920,61 @@ mod tests {
         let solution = bar.solved(options(LinearSolverChoice::Auto));
         assert!(solution.u.iter().all(|&u| u == 0.0));
         assert_eq!(solution.report.true_rel_residual, 0.0);
+    }
+
+    // ── the cap a direct solve never reads ───────────────────────────────────
+
+    fn options_with_cap(choice: LinearSolverChoice, max_iter: usize) -> LinearSolveOptions {
+        let mut options = options(choice);
+        options.limits.max_iter = max_iter;
+        options
+    }
+
+    #[test]
+    fn a_direct_solve_warns_that_an_off_default_cap_has_no_effect() {
+        for choice in [LinearSolverChoice::Auto, LinearSolverChoice::Direct] {
+            let capped = options_with_cap(choice, 50);
+            let warning =
+                max_iter_not_applicable_warning(&capped, &Bar::new().solved(capped).report)
+                    .unwrap_or_else(|| panic!("{choice:?} solves directly and must warn"));
+            assert_eq!(warning.severity, Severity::Warning);
+            assert_reports(
+                &warning,
+                DiagnosticCode::ParamNotApplicable,
+                &[
+                    "W_PARAM_NOT_APPLICABLE",
+                    "ElasticOptions.max_iter = 50",
+                    "solver::elastic_static",
+                    "direct",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_cap_or_an_iterative_solve_raises_no_cap_warning() {
+        let declared = LinearSolveOptions::declared().limits.max_iter;
+        let default_budgets = SolvePolicy::default();
+        let auto_iterates = SolvePolicy {
+            auto_direct_budget: 1536,
+            ..default_budgets
+        };
+        for (choice, max_iter, policy) in [
+            (LinearSolverChoice::Auto, declared, default_budgets),
+            (LinearSolverChoice::Direct, declared, default_budgets),
+            (LinearSolverChoice::Iterative, declared - 1, default_budgets),
+            (LinearSolverChoice::Auto, declared - 1, auto_iterates),
+        ] {
+            let options = options_with_cap(choice, max_iter);
+            let solution = Bar::new()
+                .solve(options, &edge_with(policy))
+                .unwrap_or_else(|stop| panic!("expected a solution, got {stop:?}"));
+            let warning = max_iter_not_applicable_warning(&options, &solution.report);
+            assert!(
+                warning.is_none(),
+                "{choice:?} under a cap of {max_iter}: {warning:?}"
+            );
+        }
     }
 
     // ── typed stops as coded Errors ──────────────────────────────────────────

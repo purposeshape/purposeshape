@@ -1,31 +1,58 @@
 //! CLI signals for `ElasticOptions.linear_solver`: which solver an
 //! elastic-static solve ran on, printed as one info line on stderr with the
-//! reason, and the iteration count that goes with it.
+//! reason, the iteration count that goes with it, and the warning that a
+//! direct solve left an `ElasticOptions.max_iter` unread.
 
 use std::path::Path;
+use std::process::ExitStatus;
 
 use crate::common;
 
-/// `reify eval` of `fixture` on a cold cache, which must exit 0: its
-/// `(stdout, stderr)`.
-fn eval_cold(fixture: &str) -> (String, String) {
+const THIN_PLATE: &str = "fea_thin_plate_linear_solve.ri";
+const THIN_PLATE_SCENE: &str = "FeaThinPlateLinearSolve";
+
+/// `reify eval` of `design` on a cold cache: `(status, stdout, stderr)`.
+fn run_cold(design: &Path) -> (ExitStatus, String, String) {
     let cache = tempfile::tempdir().expect("a cache dir");
     let sandbox = tempfile::tempdir().expect("a sandbox dir");
-    let output = common::cache_eval_command(
-        Path::new(&common::fixture_path(fixture)),
-        cache.path(),
-        sandbox.path(),
-    )
-    .output()
-    .expect("reify runs");
+    let output = common::cache_eval_command(design, cache.path(), sandbox.path())
+        .output()
+        .expect("reify runs");
     let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
     let stderr = String::from_utf8(output.stderr).expect("utf-8 stderr");
+    (output.status, stdout, stderr)
+}
+
+fn assert_exit_0(status: ExitStatus, stdout: &str, stderr: &str) {
     assert_eq!(
-        output.status.code(),
+        status.code(),
         Some(0),
         "reify eval must exit 0\nstdout: {stdout}\nstderr: {stderr}"
     );
+}
+
+/// [`run_cold`] on `fixture`, which must exit 0: its `(stdout, stderr)`.
+fn eval_cold(fixture: &str) -> (String, String) {
+    let (status, stdout, stderr) = run_cold(Path::new(&common::fixture_path(fixture)));
+    assert_exit_0(status, &stdout, &stderr);
     (stdout, stderr)
+}
+
+/// [`run_cold`] on the thin plate with its options replaced by `options`.
+fn run_thin_plate_under(options: &str) -> (ExitStatus, String, String) {
+    const COMMITTED: &str = "ElasticOptions(shell_force: ShellForce.Off)";
+    let source =
+        std::fs::read_to_string(common::fixture_path(THIN_PLATE)).expect("the fixture reads");
+    assert_eq!(
+        source.matches(COMMITTED).count(),
+        1,
+        "{THIN_PLATE} must hold `{COMMITTED}` once"
+    );
+    let dir = tempfile::tempdir().expect("a design dir");
+    // The `module` line must match the file stem.
+    let design = dir.path().join(THIN_PLATE);
+    std::fs::write(&design, source.replace(COMMITTED, options)).expect("the design writes");
+    run_cold(&design)
 }
 
 /// The value `stdout` prints for `<structure>.<member>`.
@@ -52,10 +79,10 @@ fn strategy_line(stderr: &str) -> &str {
 
 #[test]
 fn a_thin_plate_solves_directly_by_default() {
-    const SCENE: &str = "FeaThinPlateLinearSolve";
-    let (stdout, stderr) = eval_cold("fea_thin_plate_linear_solve.ri");
-    assert_eq!(cell(&stdout, SCENE, "converged"), "true");
-    assert_eq!(cell(&stdout, SCENE, "iterations"), "0");
+    let (stdout, stderr) = eval_cold(THIN_PLATE);
+    assert_eq!(cell(&stdout, THIN_PLATE_SCENE, "converged"), "true");
+    assert_eq!(cell(&stdout, THIN_PLATE_SCENE, "iterations"), "0");
+    assert!(!stderr.contains("W_PARAM_NOT_APPLICABLE"), "{stderr}");
 
     let line = strategy_line(&stderr);
     for needle in ["linear solve: direct", "5082 DOFs", "(2 GiB)"] {
@@ -68,6 +95,39 @@ fn a_thin_plate_solves_directly_by_default() {
         .unwrap_or_else(|| panic!("no predicted factor bytes in: {line}"));
     // The factor stores at least its diagonal.
     assert!(predicted >= 5082 * 8, "{line}");
+}
+
+#[test]
+fn a_direct_solve_warns_once_that_max_iter_has_no_effect() {
+    let (status, stdout, stderr) =
+        run_thin_plate_under("ElasticOptions(shell_force: ShellForce.Off, max_iter: 50)");
+    assert_exit_0(status, &stdout, &stderr);
+    assert_eq!(cell(&stdout, THIN_PLATE_SCENE, "converged"), "true");
+    assert_eq!(cell(&stdout, THIN_PLATE_SCENE, "iterations"), "0");
+
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("W_PARAM_NOT_APPLICABLE"))
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("expected one not-applicable warning\nstderr: {stderr}");
+    };
+    assert!(warning.starts_with("warning: "), "{warning}");
+    for needle in ["ElasticOptions.max_iter = 50", "direct"] {
+        assert!(warning.contains(needle), "{needle}: {warning}");
+    }
+}
+
+/// The exit code is not asserted: whether 50 iterations suffice depends on
+/// the preconditioner.
+#[test]
+fn an_iterative_solve_reads_max_iter_and_does_not_warn() {
+    let (_, _, stderr) = run_thin_plate_under(
+        "ElasticOptions(shell_force: ShellForce.Off, max_iter: 50, \
+         linear_solver: LinearSolver.Iterative)",
+    );
+    assert!(stderr.contains("-pcg"), "the solve must iterate\n{stderr}");
+    assert!(!stderr.contains("W_PARAM_NOT_APPLICABLE"), "{stderr}");
 }
 
 #[test]

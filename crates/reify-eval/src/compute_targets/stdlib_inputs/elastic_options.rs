@@ -37,7 +37,9 @@ const STRUCTURE: &str = "ElasticOptions";
 /// `shell_voxel_size` and `shell_branch_prune_ratio`; `solver::multi_case`
 /// solves each `LoadCase.options` through this trampoline. The body overload
 /// forces the tet route, so the `shell_*` params reach no kernel there: the
-/// known limit PRD §12.2 records.
+/// known limit PRD §12.2 records. `max_iter` is honored because the iterative
+/// tier and the shell route read it; the linear-solve adapter warns when a
+/// direct solve does not.
 #[rustfmt::skip]
 pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
     trampoline: "solver::elastic_static",
@@ -182,7 +184,8 @@ impl DecodeStdlibInput for CgSolverOptions {
     const STRUCTURE: &'static str = STRUCTURE;
 
     fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
-        let max_iter: u32 = required_positive_count(data, STRUCTURE, "max_iter")?;
+        let max_iter: u32 =
+            required_positive_count(data, STRUCTURE, ElasticOptions::MAX_ITER_FIELD)?;
         Ok(CgSolverOptions {
             tolerance: required_positive_finite_field(
                 data,
@@ -229,6 +232,11 @@ pub(crate) struct ElasticOptions {
     pub(crate) adaptive: AdaptiveParams,
     pub(crate) cg: CgSolverOptions,
     pub(crate) linear_solver: LinearSolverChoice,
+}
+
+impl ElasticOptions {
+    /// The `ElasticOptions` field `cg.max_iter` is read from.
+    pub(crate) const MAX_ITER_FIELD: &'static str = "max_iter";
 }
 
 impl DecodeStdlibInput for ElasticOptions {

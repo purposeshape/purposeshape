@@ -210,8 +210,8 @@ use super::stdlib_inputs::{
     required_field, structure_fields, support_structure_name,
 };
 use super::static_linear_solve::{
-    LinearSolveOptions, SolveEdge, StaticMesh, StaticSolveStop, WarmDonation, solve_static,
-    strategy_info,
+    LinearSolveOptions, SolveEdge, StaticMesh, StaticSolveStop, WarmDonation,
+    max_iter_not_applicable_warning, solve_static, strategy_info,
 };
 use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
@@ -1325,6 +1325,9 @@ fn tet_completed(
 /// triggered, so that `run_compute_dispatch` leaves the output VC
 /// `Freshness::Pending` (per compute-node-contract §2 — no bogus partial
 /// result cached).
+///
+/// The `max_iter` Warning is judged on the reported solve, so an adaptive run
+/// warns at most once.
 fn solve_tet_route(
     inputs: &DecodedElasticInputs<'_>,
     provided_mesh: Option<SolverMesh>,
@@ -1374,6 +1377,10 @@ fn solve_tet_route(
     let (aposteriori, refined_solve) =
         adaptive_refinement(inputs, &bcs, &fea, &grid, &edge, &mut route_diagnostics)?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
+    route_diagnostics.extend(max_iter_not_applicable_warning(
+        &inputs.solve,
+        &reported.report,
+    ));
     Ok(tet_completed(
         reported,
         &grid,
