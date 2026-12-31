@@ -30,7 +30,7 @@ use reify_core::{AutoSite, PathName, PathStep};
 use reify_eval_source::HandedPath;
 
 use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::relation_steps::step;
+use crate::relation_steps::{holds, step};
 
 /// What a problem's unknowns and inputs can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -264,10 +264,7 @@ impl Affectors {
     /// Whether no unknown it names is among `unknowns`, so that nothing of
     /// that group can affect what it is the affectors of.
     pub(crate) fn names_none_of(&self, unknowns: &[UnknownName]) -> bool {
-        !self
-            .unknowns
-            .iter()
-            .any(|unknown| unknowns.contains(unknown))
+        !self.unknowns.iter().any(|unknown| holds(unknowns, unknown))
     }
 }
 

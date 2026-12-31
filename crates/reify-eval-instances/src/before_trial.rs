@@ -34,6 +34,7 @@ use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
+use crate::relation_steps;
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -230,7 +231,7 @@ impl OwnProblem {
                 self.0
                     .relation
                     .of_unknown(unknown)
-                    .is_some_and(|reach| reach.constraints.contains(constraint))
+                    .is_some_and(|reach| relation_steps::holds(&reach.constraints, constraint))
             })
         };
         self.0
@@ -637,9 +638,10 @@ mod tests {
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
+    use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::{self, compiled, member_step};
+    use crate::test_support::{self, Wide, compiled, member_step, wide_group};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -933,5 +935,20 @@ mod tests {
         let tied = root_problem(&model("b > 10mm"), "S");
         let group = [unknown_named(&tied, "a"), unknown_named(&tied, "b")];
         assert!(tied.links_read_before_trial(&group).is_empty());
+    }
+
+    /// Finding the links a group of M joined unknowns reads first costs what
+    /// the relation lists, M squared: what counts for the group is not
+    /// searched for each guarded constraint, nor the group for each unknown
+    /// a guard's affectors name.
+    #[test]
+    fn finding_the_links_a_wide_group_reads_first_costs_what_the_relation_lists() {
+        for shape in [Wide::Guarded, Wide::AnotherGroupGuarded] {
+            assert_costs_what_is_listed(&format!("the links read first in {shape:?}"), |m| {
+                let own = root_problem(&shape.source(m), "Asm");
+                let group = wide_group(own.relation());
+                taken_by(|| own.links_read_before_trial(&group)).1
+            });
+        }
     }
 }
