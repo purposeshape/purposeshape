@@ -17,6 +17,9 @@
 //! membrane patches (patches whose minimum principal stress goes compressive)
 //! and re-solves to a fixed point.
 //!
+//! It is also the kernel behind `solver::tensegrity_load`, whose bar/cable nets
+//! are this problem with no patches (see [`crate::tensegrity_load_analysis`]).
+//!
 //! # Method
 //!
 //! Bars and flat CST membranes both expose three translational DOF per node with
@@ -28,10 +31,10 @@
 //! reduced system is solved with [`crate::solve_cg`].
 //!
 //! The line-member force delta is `dNᵢ = (Eᵢ Aᵢ / Lᵢ) · cᵢ · (u_k − u_j)` and the
-//! total member force is `Nᵢ = prestressᵢ + dNᵢ` — the verbatim T3b
-//! (`tensegrity_load`) bar delta. Each membrane patch's in-plane stress delta
-//! `Δσ` is recovered by [`membrane_stress_delta`] (a constant-strain recovery),
-//! and the patch's total stress `σ_total = σ₀·I + Δσ` feeds the slack test.
+//! total member force is `Nᵢ = prestressᵢ + dNᵢ`. Each membrane patch's in-plane
+//! stress delta `Δσ` is recovered by [`membrane_stress_delta`] (a constant-strain
+//! recovery), and the patch's total stress `σ_total = σ₀·I + Δσ` feeds the slack
+//! test.
 //!
 //! The tension-only active set drops any active cable whose total force is
 //! compressive (`Nᵢ < −slack_tol`) and any active membrane patch whose minimum
@@ -74,7 +77,7 @@ use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 /// `apply_dirichlet_row_elimination` unconditionally sets its diagonal to `1.0`
 /// and pins its displacement to `0` regardless of what is seeded here. A unit
 /// value keeps the pre-elimination matrix well-conditioned and survives any
-/// sparse-builder zero-pruning. (Verbatim T3b discipline.)
+/// sparse-builder zero-pruning.
 const GROUNDING_DIAGONAL: f64 = 1.0;
 
 /// A single pin-jointed bar or cable member of a load problem, for either
@@ -118,7 +121,8 @@ pub struct MembranePatch {
     pub prestress: f64,
 }
 
-/// Tuning knobs for [`membrane_load_analysis`].
+/// Tuning knobs for [`membrane_load_analysis`] and, with no patches to drop,
+/// [`crate::tensegrity_load_analysis`].
 #[derive(Debug, Clone)]
 pub struct MembraneLoadOptions {
     /// Hard cap on tension-only active-set passes. Drop-only monotonicity
@@ -148,8 +152,9 @@ impl Default for MembraneLoadOptions {
     }
 }
 
-/// Reason a membrane load solve is infeasible. Surfaced by the trampoline as an
-/// `E_MembraneLoadInfeasible` diagnostic (PRD §11 contract).
+/// Reason a load solve is infeasible. The `solver::membrane_load` trampoline
+/// surfaces it as an `E_MembraneLoadInfeasible` diagnostic (PRD §11 contract), the
+/// `solver::tensegrity_load` one as `E_TensegrityLoadInfeasible`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MembraneLoadError {
     /// Input arrays disagree in length (e.g. `loads.len() != nodes.len()`), or a
@@ -394,7 +399,7 @@ pub fn membrane_load_analysis(
 
     // Final per-patch stresses: slack patches carry nothing — total stress 0, so
     // the reported delta is −σ₀·I (cancelling the prestress) and both principals
-    // are 0 (the 2-D analogue of T3b's slack-cable 0-force / −prestress-delta
+    // are 0 (the 2-D analogue of the slack cable's 0-force / −prestress-delta
     // report). Active patches report the recovered Δσ + principals of
     // σ_total = σ₀·I + Δσ on the converged displacement field (real f64 by
     // construction — the G6 field-population invariant).
@@ -514,12 +519,13 @@ fn solve_active_pass(
     }
 
     // Grounding stabilisers for orphan FIXED nodes — support nodes that no active
-    // bar/patch touches (e.g. a dropped patch's anchors). `apply_dirichlet_row_
-    // elimination` requires a stored diagonal at every constrained DOF, but an
-    // orphan node contributes no stiffness, so the BC pass would otherwise panic on
-    // a missing `K[i][i]`. Each gets a 1-node element seeding a diagonal at its
-    // three DOFs — physically inert (row-elimination overwrites it with 1.0 and
-    // pins the displacement to 0).
+    // bar/patch touches (e.g. a dropped cable's or patch's anchors).
+    // `apply_dirichlet_row_elimination` requires a stored diagonal at every
+    // constrained DOF, but an orphan node contributes no stiffness, so the BC pass
+    // would otherwise panic on a missing `K[i][i]`. Each gets a 1-node element
+    // seeding a diagonal at its three DOFs — physically inert (row-elimination
+    // overwrites it with 1.0 and pins the displacement to 0).
+    // `membrane_load_analysis` range-checked the support indices before the first pass.
     for &node in fixed_nodes {
         if !connected[node] {
             let mut ground = ElementStiffness::zeros(3);
@@ -596,7 +602,7 @@ fn patch_stress_delta(
 ///
 /// Gathers the member's two nodal displacements into the local 6-vector and
 /// defers to [`bar_axial_force_delta`]. The total member force is
-/// `prestress + dN`. Ported from T3b's `tensegrity_load` line-member half.
+/// `prestress + dN`.
 fn member_force_delta(nodes: &[[f64; 3]], member: &BarMember, displacements: &[[f64; 3]]) -> f64 {
     let (j, k) = member.nodes;
     let u_local = [
@@ -621,8 +627,7 @@ fn member_force_delta(nodes: &[[f64; 3]], member: &BarMember, displacements: &[[
 ///
 /// the axial projection of the relative tip displacement: a purely transverse
 /// relative displacement and a rigid-body translation both contribute nothing.
-/// The total member force is `N = prestress + dN`. Ported verbatim from T3b
-/// (`tensegrity_load::bar_axial_force_delta`), sharing the `MIN_BAR_LENGTH`
+/// The total member force is `N = prestress + dN`. Shares the `MIN_BAR_LENGTH`
 /// degeneracy-guard convention of `element_stiffness_bar_p1`.
 fn bar_axial_force_delta(
     phys_nodes: &[[f64; 3]; 2],
