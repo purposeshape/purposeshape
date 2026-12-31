@@ -75,9 +75,13 @@
 //! `docs/prds/v0_4/structural-analysis-shells.md`, task #21
 //! ("Validation & polish").
 
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
+use fea_harness::dedup_bcs;
 use reify_core::vecmath::normalize3;
 use reify_solver_elastic::{
     AssemblyElement, DirichletBc, ElementStiffness, IsotropicElastic,
@@ -95,7 +99,8 @@ use reify_solver_elastic::{
 ///
 /// * `elements` — assembled shell elements (each with connectivity and K_e)
 /// * `n_nodes` — total number of nodes; K_global is `(6·n_nodes)²`
-/// * `dirichlet_bcs` — prescribed DOF values (row-elimination method)
+/// * `dirichlet_bcs` — prescribed DOF values (row-elimination method); a DOF may
+///   appear more than once if every entry agrees (see [`dedup_bcs`])
 /// * `point_loads_per_dof` — `(dof_index, force_value)` pairs accumulated
 ///   into the RHS vector
 ///
@@ -131,30 +136,9 @@ fn solve_shell_system(
         f[dof] += value;
     }
 
-    // Deduplicate BCs: apply_dirichlet_row_elimination panics on duplicate DOF
-    // indices in debug builds. Corner nodes that lie on multiple symmetry planes
-    // may appear in more than one BC group; we sort and dedup, keeping the first
-    // occurrence. All our symmetry BCs are homogeneous (value=0.0), so collapsing
-    // identical entries is safe — but a future test that prescribes a non-zero
-    // displacement at a corner that also lands on a homogeneous symmetry plane
-    // would have one of its values silently dropped here. Debug-assert that any
-    // duplicate DOFs share the same value so the footgun surfaces in test runs.
+    // A corner node on several symmetry planes appears in more than one BC group.
     let mut bcs: Vec<DirichletBc> = dirichlet_bcs.to_vec();
-    bcs.sort_by_key(|bc| bc.dof);
-    if cfg!(debug_assertions) {
-        for window in bcs.windows(2) {
-            if window[0].dof == window[1].dof {
-                assert_eq!(
-                    window[0].value, window[1].value,
-                    "duplicate Dirichlet BC at DOF {} with conflicting values \
-                     ({} vs {}); solve_shell_system would silently drop one of them. \
-                     Supply a single combined entry instead.",
-                    window[0].dof, window[0].value, window[1].value,
-                );
-            }
-        }
-    }
-    bcs.dedup_by_key(|bc| bc.dof);
+    dedup_bcs(&mut bcs);
 
     // Apply Dirichlet BCs via symmetric row elimination.
     apply_dirichlet_row_elimination(&mut k, &mut f, &bcs);
@@ -2217,11 +2201,9 @@ fn pinched_cylinder_octant_symmetry_bcs_pins_rigid_diaphragm_and_mirror_dofs() {
     let tol = 0.01_f64; // well below min spacing (~0.77)
 
     let mut bcs = pinched_cylinder_octant_symmetry_bcs(&nodes, l, tol);
-    // Sort + dedup: nodes on several planes appear in multiple BC groups;
-    // canonical form matches what `solve_shell_system` produces before calling
-    // `apply_dirichlet_row_elimination`.
-    bcs.sort_by_key(|bc| bc.dof);
-    bcs.dedup_by_key(|bc| bc.dof);
+    // Nodes on several planes appear in multiple BC groups; this is the list
+    // `solve_shell_system` hands to `apply_dirichlet_row_elimination`.
+    dedup_bcs(&mut bcs);
 
     // All BCs must be homogeneous.
     for bc in &bcs {
