@@ -52,6 +52,7 @@ use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_
 use crate::diagnostics::{CgCapExhausted, cg_cap_failure};
 use crate::form_find::MemberKind;
 use crate::geometric_stiffness::bar_tangent_stiffness;
+use crate::membrane_load::BarMember;
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 
 /// Diagonal magnitude seeded at an orphan fixed node's DOFs so the Dirichlet
@@ -63,25 +64,6 @@ use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 /// value (rather than a near-zero epsilon) keeps the pre-elimination matrix
 /// well-conditioned and survives any sparse-builder zero-pruning.
 const GROUNDING_DIAGONAL: f64 = 1.0;
-
-/// A single pin-jointed bar or cable member in a tensegrity load problem.
-///
-/// The kernel keeps a general per-member [`BarSection`] so per-member section
-/// marshalling is a clean additive extension; the v1 trampoline broadcasts a
-/// single shared `(E, A)` across members.
-pub struct BarMember {
-    /// Global node indices `(start, end)` of the member's two endpoints.
-    pub nodes: (usize, usize),
-    /// Member kind tag. Only [`MemberKind::Cable`] members may be dropped
-    /// (slackened) by the tension-only active set; [`MemberKind::Strut`]
-    /// members carry compression and are never dropped.
-    pub kind: MemberKind,
-    /// Cross-section properties (`E`, `A`) for the elastic/tangent stiffness.
-    pub section: BarSection,
-    /// Pre-existing form-found member force `N` (tension positive, compression
-    /// negative). Seeds the geometric stiffness `K_g` and the slack test.
-    pub prestress: f64,
-}
 
 /// Tuning knobs for [`tensegrity_load_analysis`].
 #[derive(Debug, Clone)]

@@ -66,7 +66,6 @@ use crate::form_find::MemberKind;
 use crate::geometric_stiffness::{MembranePrestress, bar_tangent_stiffness, membrane_tangent_stiffness};
 use crate::shell_kinematics::shell_kinematics;
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
-use crate::tensegrity_load::BarMember;
 
 /// Diagonal magnitude seeded at an orphan fixed node's DOFs so the Dirichlet
 /// row-elimination has a stored diagonal to overwrite.
@@ -77,6 +76,26 @@ use crate::tensegrity_load::BarMember;
 /// value keeps the pre-elimination matrix well-conditioned and survives any
 /// sparse-builder zero-pruning. (Verbatim T3b discipline.)
 const GROUNDING_DIAGONAL: f64 = 1.0;
+
+/// A single pin-jointed bar or cable member of a load problem, for either
+/// [`membrane_load_analysis`] or [`crate::tensegrity_load_analysis`].
+///
+/// The kernel keeps a general per-member [`BarSection`] so per-member section
+/// marshalling is a clean additive extension; the v1 trampolines broadcast a
+/// single shared `(E, A)` across members.
+pub struct BarMember {
+    /// Global node indices `(start, end)` of the member's two endpoints.
+    pub nodes: (usize, usize),
+    /// Member kind tag. Only [`MemberKind::Cable`] members may be dropped
+    /// (slackened) by the tension-only active set; [`MemberKind::Strut`]
+    /// members carry compression and are never dropped.
+    pub kind: MemberKind,
+    /// Cross-section properties (`E`, `A`) for the elastic/tangent stiffness.
+    pub section: BarSection,
+    /// Pre-existing form-found member force `N` (tension positive, compression
+    /// negative). Seeds the geometric stiffness `K_g` and the slack test.
+    pub prestress: f64,
+}
 
 /// A single flat three-node CST membrane patch in a membrane load problem.
 ///

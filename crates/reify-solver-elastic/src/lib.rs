@@ -892,8 +892,7 @@ pub use prestress_stability::{StabilityError, StabilityResult, analyze_prestress
 /// assert!(solve.converged);
 /// ```
 pub use tensegrity_load::{
-    BarMember, TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve,
-    tensegrity_load_analysis,
+    TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve, tensegrity_load_analysis,
 };
 // Task 4418/η: Tensegrity-membrane M2 — combined membrane + bar/cable load
 // analysis with a tension-only active set (slack cables + slack patches). PRD:
@@ -902,6 +901,6 @@ pub use tensegrity_load::{
 // Value-cracking trampoline lives in reify-eval's
 // `compute_targets/membrane_load.rs`.
 pub use membrane_load::{
-    MembraneLoadError, MembraneLoadOptions, MembraneLoadSolve, MembranePatch,
+    BarMember, MembraneLoadError, MembraneLoadOptions, MembraneLoadSolve, MembranePatch,
     membrane_load_analysis, membrane_stress_delta,
 };
