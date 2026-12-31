@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""
+test_manifest_fixture_citations.py — stdlib unittest for
+scripts/check-manifest-fixture-citations.py.
+
+The checker reads every TRACKED docs/prds/**/*.capability-manifest.{md,yaml}
+and fails on a `.ri` fixture citation that is not a resolvable full path.
+These tests drive its CLI as a subprocess, against throwaway git repos built
+under tempfile dirs.
+
+WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered
+member is the wrapper tests/infra/test_manifest_fixture_citations.sh. It runs
+this file, then the checker over the real tree.
+
+GIT ISOLATION: every git call and checker spawn gets an environment with
+GIT_ENV_REMOVED stripped (imported, not restated) and with the global and
+system git config switched off. The hostile-environment case points
+GIT_INDEX_FILE at a second throwaway repo only.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+CHECKER = SCRIPTS_DIR / "check-manifest-fixture-citations.py"
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from reify_audit_build_record import GIT_ENV_REMOVED  # noqa: E402  (after sys.path manipulation)
+
+FIX = "tests/prd-gate/fixtures"
+CRATE_FIX = "crates/demo/tests/fixtures"
+MD = "docs/prds/v0_6/demo.capability-manifest.md"
+YAML = "docs/prds/v0_6/demo.capability-manifest.yaml"
+ANCHOR = f"{FIX}/anchor_probe.ri"
+
+RI_SOURCE = "part Box {\n}\n"
+
+
+def clean_env():
+    env = {name: value for name, value in os.environ.items() if name not in GIT_ENV_REMOVED}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "Scratch"
+        env[f"GIT_{role}_EMAIL"] = "scratch@example.invalid"
+    return env
+
+
+class ScratchRepo:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(parents=True)
+        self.git("init", "-q")
+
+    def git(self, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(self.root), *args],
+            env=clean_env(), check=True, capture_output=True, text=True,
+        )
+        return proc.stdout.strip()
+
+    def write(self, rel, text=RI_SOURCE):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def track(self, *rels):
+        self.git("add", "--", *rels)
+
+    def add_fixtures(self, *rels):
+        for rel in rels:
+            self.write(rel)
+        self.track(*rels)
+
+    def commit(self, message):
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+
+def run_checker(root, *extra, env=None):
+    return subprocess.run(
+        [sys.executable, str(CHECKER), "--root", str(root), *extra],
+        env=clean_env() if env is None else env,
+        capture_output=True, text=True,
+    )
+
+
+class CheckerCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="manifest-fixture-citations-")
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = ScratchRepo(Path(self._tmp.name) / "repo")
+
+    def manifest(self, *lines, path=MD):
+        self.repo.write(path, "\n".join(lines) + "\n")
+        self.repo.track(path)
+
+    def run_json(self, env=None):
+        """Run the checker with --json: (exit code, decoded report)."""
+        proc = run_checker(self.repo.root, "--json", env=env)
+        self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
+        return proc.returncode, json.loads(proc.stdout)
+
+    def scan(self, *lines, path=MD):
+        """Check one manifest holding `lines`, so that `lines[0]` is line 1.
+
+        A resolving citation is appended below them, which keeps a run whose
+        `lines` cite nothing from being vacuous. The returned (citations,
+        violations) leave it out.
+        """
+        self.repo.add_fixtures(ANCHOR)
+        self.manifest(*lines, f"Anchor: {ANCHOR}", path=path)
+        code, report = self.run_json()
+        self.assertEqual(code, 1 if report["violations"] else 0, report)
+        self.assertIn(
+            {"path": path, "line": len(lines) + 1, "col": 9,
+             "token": ANCHOR, "form": "full-path"},
+            report["citations"],
+        )
+        return tuple(
+            [record for record in report[key] if record["line"] <= len(lines)]
+            for key in ("citations", "violations")
+        )
+
+    def assertCitesNothing(self, *lines, path=MD):
+        citations, violations = self.scan(*lines, path=path)
+        self.assertEqual(citations, [])
+        self.assertEqual(violations, [])
+
+    def assertPasses(self, line, token, form="full-path", path=MD):
+        citations, violations = self.scan(line, path=path)
+        self.assertEqual(violations, [])
+        self.assertEqual(
+            [(c["line"], c["token"], c["form"]) for c in citations],
+            [(1, token, form)],
+        )
+
+    def assertViolates(self, line, kind, token, candidates=None, path=MD):
+        """`line` holds exactly one citation, and it violates as `kind`."""
+        citations, violations = self.scan(line, path=path)
+        self.assertEqual(len(citations), 1, citations)
+        self.assertEqual(
+            [(v["path"], v["line"], v["kind"], v["token"]) for v in violations],
+            [(path, 1, kind, token)],
+        )
+        if candidates is not None:
+            self.assertEqual(violations[0]["candidates"], candidates)
+        return violations[0]
+
+
+class PathForm(CheckerCase):
+    def setUp(self):
+        super().setUp()
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+
+    def test_tracked_full_path_passes(self):
+        self.manifest("# Demo", "", f"| row | `{FIX}/alpha_probe.ri` |")
+        code, report = self.run_json()
+        self.assertEqual(code, 0)
+        self.assertEqual(report["manifests"], 1)
+        self.assertEqual(report["citations"], [
+            {"path": MD, "line": 3, "col": 10,
+             "token": f"{FIX}/alpha_probe.ri", "form": "full-path"},
+        ])
+        self.assertEqual(report["violations"], [])
+
+    def test_bare_fixtures_dir_fails_and_names_the_full_path(self):
+        self.assertViolates(
+            "see `fixtures/alpha_probe.ri`.", "bare-fixtures-dir",
+            "fixtures/alpha_probe.ri", [f"{FIX}/alpha_probe.ri"],
+        )
+
+    def test_untracked_copy_on_disk_dangles(self):
+        self.repo.write(f"{FIX}/ghost_probe.ri")
+        self.assertViolates(
+            f"see {FIX}/ghost_probe.ri.", "unresolved",
+            f"{FIX}/ghost_probe.ri", [],
+        )
+
+    def test_wrong_directory_dangles_and_offers_the_tracked_namesake(self):
+        self.assertViolates(
+            "see docs/prds/v0_6/fixtures/alpha_probe.ri", "unresolved",
+            "docs/prds/v0_6/fixtures/alpha_probe.ri", [f"{FIX}/alpha_probe.ri"],
+        )
+
+    def test_prose_and_absolute_paths_are_not_citations(self):
+        self.assertCitesNothing(
+            "All 8 committed fixtures parse with 0 ERROR nodes",
+            "the fixture is committed",
+            "/tmp/prd-gate-fixtures/probe_one.ri",
+            "`/tmp/p4-gate/fixtures/x.ri`",
+        )
+
+    def test_yaml_manifest_is_scanned(self):
+        self.assertViolates(
+            "    binding: see fixtures/alpha_probe.ri", "bare-fixtures-dir",
+            "fixtures/alpha_probe.ri", path=YAML,
+        )
+
+    def test_a_doc_that_is_no_manifest_is_not_scanned(self):
+        other = "docs/prds/v0_6/demo.md"
+        self.manifest("see `fixtures/alpha_probe.ri`", path=other)
+        self.manifest(f"see `{FIX}/alpha_probe.ri`")
+        code, report = self.run_json()
+        self.assertEqual(code, 0)
+        self.assertEqual({c["path"] for c in report["citations"]}, {MD})
+
+    def test_text_report_names_file_line_kind_and_token(self):
+        self.manifest("# Demo", "see `fixtures/alpha_probe.ri`")
+        proc = run_checker(self.repo.root)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        (line,) = proc.stdout.splitlines()
+        self.assertTrue(line.startswith(f"{MD}:2:"), line)
+        self.assertIn("bare-fixtures-dir", line)
+        self.assertIn("fixtures/alpha_probe.ri", line)
+
+    def test_help(self):
+        self.assertEqual(run_checker(self.repo.root, "--help").returncode, 0)
+
+
+class CannotCheck(CheckerCase):
+    def assertCannotCheck(self, needle):
+        proc = run_checker(self.repo.root)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn(needle, proc.stderr)
+
+    def test_no_manifest(self):
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+        self.assertCannotCheck("no tracked capability manifest")
+
+    def test_an_untracked_manifest_does_not_count(self):
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+        self.repo.write(MD, f"see `{FIX}/alpha_probe.ri`\n")
+        self.assertCannotCheck("no tracked capability manifest")
+
+    def test_manifests_without_a_citation(self):
+        self.manifest("# Demo", "the fixture is committed")
+        self.assertCannotCheck("0 fixture citations")
+
+    def test_a_tracked_manifest_missing_from_disk(self):
+        self.manifest(f"see `{FIX}/alpha_probe.ri`")
+        (self.repo.root / MD).unlink()
+        self.assertCannotCheck(MD)
+
+    def test_a_root_that_is_no_repository(self):
+        root = Path(self._tmp.name) / "plain"
+        root.mkdir()
+        env = {**clean_env(), "GIT_CEILING_DIRECTORIES": self._tmp.name}
+        proc = run_checker(root, env=env)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("git ls-files", proc.stderr)
+
+
+class HostileGitEnvironment(CheckerCase):
+    def test_an_inherited_index_file_is_ignored(self):
+        """A git hook exports GIT_INDEX_FILE."""
+        decoy = ScratchRepo(Path(self._tmp.name) / "decoy")
+        decoy.add_fixtures("examples/unrelated.ri")
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+        self.manifest(f"see `{FIX}/alpha_probe.ri`")
+        env = {**clean_env(), "GIT_INDEX_FILE": str(decoy.root / ".git" / "index")}
+        code, report = self.run_json(env=env)
+        self.assertEqual((code, len(report["citations"]), report["violations"]), (0, 1, []))
+
+
+if __name__ == "__main__":
+    unittest.main()
