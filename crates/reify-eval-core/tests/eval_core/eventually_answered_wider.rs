@@ -24,15 +24,14 @@
 //! The walks whose gate tests are ignored for a fix have no test here, as a
 //! wider walk would only fail as they do: of a reader that goes on past a
 //! ring to join another, or to join one of two cells, and of a reader of a
-//! solve that joins a ring (blocked on #13233); and of a kept call let go
-//! while it is checked, and of a kept call and its child with a request
-//! ended (blocked on #13239).
+//! solve that joins a ring (blocked on #13233).
 
 use crate::eventually_answered::choices::{Extent, Offered};
 use crate::eventually_answered::families::edited::{
-    a_costly_node_under_a_reader_that_leaves, a_costly_node_under_a_reader_that_stays,
-    a_kept_solve, a_reader_of_a_cell_that_changes, a_reader_the_edit_leaves_alone,
-    a_ring_only_the_walk_reaches, a_ring_the_edit_makes, an_inherited_path_beside_a_held_section,
+    a_call_let_go_while_it_is_checked, a_costly_node_under_a_reader_that_leaves,
+    a_costly_node_under_a_reader_that_stays, a_kept_solve, a_reader_of_a_cell_that_changes,
+    a_reader_the_edit_leaves_alone, a_ring_only_the_walk_reaches, a_ring_the_edit_makes,
+    an_inherited_path_beside_a_held_section,
 };
 use crate::eventually_answered::families::rings::{
     a_ring_of_two_and_its_reader, a_ring_that_reads_another, cells_that_wait_on_themselves,
@@ -284,5 +283,13 @@ fn a_kept_solve_is_answered_as_afresh() {
 fn a_kept_solve_is_answered_once_a_budget_ends_a_request() {
     for extent in near_and_drawn(3, 20) {
         walked_with_a_request_ended(&a_kept_solve(), extent);
+    }
+}
+
+#[test]
+#[ignore = "wider walk of the liveness check, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_kept_call_let_go_while_it_is_checked_holds_up_no_answer() {
+    for extent in near_and_drawn(3, 50) {
+        walked(&a_call_let_go_while_it_is_checked(), extent);
     }
 }
