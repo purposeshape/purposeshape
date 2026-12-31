@@ -214,30 +214,21 @@ impl CaseResults {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::collections::BTreeMap;
 
     use reify_compute_contract::{ElementId, FeaDetail};
     use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan};
     use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
-    use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
+    use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
     use super::{LoadCaseSweep, run_load_cases};
     use crate::compute_targets::stdlib_inputs::LoadCaseParts;
-    use crate::{
-        CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
-    };
+    use crate::{CancellationHandle, ComputeOutcome, StructuredComputeDetail};
 
     /// Completes `Int(n)` loads with one warning and one `ProblemElements [n]`
     /// detail; fails anything else with one error and `ProblemElements [99]`.
-    fn stub_solve_case(
-        value_inputs: &[Value],
-        _realization_inputs: &[RealizationReadHandle],
-        _options: &Value,
-        _prior_warm_state: Option<&OpaqueState>,
-        _cancellation: &CancellationHandle,
-    ) -> ComputeOutcome {
-        match &value_inputs[0] {
+    fn stub_solve_case(loads: &Value) -> ComputeOutcome {
+        match loads {
             Value::Int(n) => ComputeOutcome::Completed {
                 result: Value::Int(*n),
                 new_warm_state: None,
@@ -273,7 +264,6 @@ mod tests {
     const SWEEP: LoadCaseSweep = LoadCaseSweep {
         label: "test_fn (solver::test)",
         empty_cases_message: "test_fn needs at least one LoadCase.",
-        solve_case: stub_solve_case,
         load_case_honored_set: &STUB_LOAD_CASE,
     };
 
@@ -347,9 +337,8 @@ mod tests {
             &SWEEP,
             cases,
             Vec::new(),
-            |parts: LoadCaseParts| vec![parts.loads, parts.supports],
-            &[],
             &CancellationHandle::new(),
+            |_case_name: &str, parts: LoadCaseParts| stub_solve_case(&parts.loads),
         )
     }
 
@@ -583,9 +572,8 @@ mod tests {
             &SWEEP,
             &cases,
             Vec::new(),
-            |parts: LoadCaseParts| vec![parts.loads, parts.supports],
-            &[],
             &cancellation,
+            |_case_name: &str, parts: LoadCaseParts| stub_solve_case(&parts.loads),
         );
 
         assert!(
@@ -625,22 +613,49 @@ mod tests {
             load_case_with("none", Some(Value::Int(2)), Some(Value::Option(None))),
             load_case_with("absent", Some(Value::Int(3)), None),
         ]);
-        let seen: RefCell<Vec<Option<Value>>> = RefCell::new(Vec::new());
+        let mut seen: Vec<Option<Value>> = Vec::new();
 
         let outcome = run_load_cases(
             &SWEEP,
             &cases,
             Vec::new(),
-            |parts: LoadCaseParts| {
-                seen.borrow_mut().push(parts.options_override.clone());
-                vec![parts.loads, parts.supports]
-            },
-            &[],
             &CancellationHandle::new(),
+            |_case_name: &str, parts: LoadCaseParts| {
+                seen.push(parts.options_override);
+                stub_solve_case(&parts.loads)
+            },
         );
 
         expect_completed(outcome);
-        assert_eq!(seen.into_inner(), vec![Some(Value::Int(7)), None, None]);
+        assert_eq!(seen, vec![Some(Value::Int(7)), None, None]);
+    }
+
+    #[test]
+    fn each_case_is_solved_once_in_list_order_under_its_own_name() {
+        let cases = Value::List(vec![
+            load_case("b", Some(Value::Int(1))),
+            load_case("a", Some(Value::Int(2))),
+            load_case("c", Some(Value::Int(3))),
+        ]);
+        let mut solved: Vec<(String, Value)> = Vec::new();
+
+        let outcome = run_load_cases(
+            &SWEEP,
+            &cases,
+            Vec::new(),
+            &CancellationHandle::new(),
+            |case_name: &str, parts: LoadCaseParts| {
+                solved.push((case_name.to_string(), parts.loads.clone()));
+                stub_solve_case(&parts.loads)
+            },
+        );
+
+        expect_completed(outcome);
+        let expected = [("b", 1), ("a", 2), ("c", 3)];
+        assert_eq!(
+            solved,
+            expected.map(|(name, load)| (name.to_string(), Value::Int(load)))
+        );
     }
 
     /// `Some(x)` options, as a set `LoadCase.options` field holds them.
@@ -752,18 +767,17 @@ mod tests {
             load_case("a", Some(Value::Int(1))),
             load_case_with("b", Some(Value::Int(2)), some_options()),
         ]);
-        let solved: RefCell<Vec<Value>> = RefCell::new(Vec::new());
+        let mut solved: Vec<Value> = Vec::new();
 
         let outcome = run_load_cases(
             &SWEEP_IGNORING_OPTIONS,
             &cases,
             Vec::new(),
-            |parts: LoadCaseParts| {
-                solved.borrow_mut().push(parts.loads.clone());
-                vec![parts.loads, parts.supports]
-            },
-            &[],
             &CancellationHandle::new(),
+            |_case_name: &str, parts: LoadCaseParts| {
+                solved.push(parts.loads.clone());
+                stub_solve_case(&parts.loads)
+            },
         );
 
         let (diagnostics, _) = expect_failed(outcome);
@@ -798,7 +812,7 @@ mod tests {
             not_honored.message
         );
         assert_eq!(
-            solved.into_inner(),
+            solved,
             vec![Value::Int(1)],
             "case b must not reach its solve"
         );
@@ -812,9 +826,8 @@ mod tests {
                 &SWEEP,
                 cases,
                 sentinel(),
-                |parts: LoadCaseParts| vec![parts.loads, parts.supports],
-                &[],
                 &CancellationHandle::new(),
+                |_case_name: &str, parts: LoadCaseParts| stub_solve_case(&parts.loads),
             )
         };
 
