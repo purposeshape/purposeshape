@@ -312,15 +312,19 @@ class TestSelectiveInfraSteps(unittest.TestCase):
                 self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
 
 
-def gui_project(records: list[dict]) -> dict:
-    """The plan's one gui node project: the NodeProject command whose dir is gui."""
+def node_project(records: list[dict], directory: str) -> dict:
+    """The plan's one node project in `directory`: the NodeProject command whose dir it is."""
     (project,) = [
         node
         for step in plan_steps(records)
         for node in command_nodes(step["command"])
-        if node["type"] == "NodeProject" and node["dir"] == "gui"
+        if node["type"] == "NodeProject" and node["dir"] == directory
     ]
     return project
+
+
+def gui_project(records: list[dict]) -> dict:
+    return node_project(records, "gui")
 
 
 def gui_run(records: list[dict]) -> str:
@@ -351,7 +355,8 @@ def eligible_retry(scratch: Path) -> dict[str, str]:
 
 class TestGuiVitestArm(unittest.TestCase):
     """The gui project runs vitest through scripts/gui-vitest-run.sh alone, inside its 15-minute
-    wall; REIFY_GUI_RETRY_SPECS narrows that runner, or is rejected loudly (PRD D9).
+    wall; REIFY_GUI_RETRY_SPECS narrows that runner, or is rejected loudly (PRD D9). The sidecar
+    project runs its own suite, which those gui-relative specs never narrow.
 
     The 15 minutes are kept on purpose: the measured basis is docs/notes/verify-pipeline-knobs.md,
     "GUI worker-RPC starvation marker & bounded retry"."""
@@ -378,13 +383,13 @@ class TestGuiVitestArm(unittest.TestCase):
     def test_the_full_suite_arm_runs_the_runner(self):
         records = self.records("full")
         self.assertEqual(gui_run(records), GUI_FULL_SUITE)
-        npm_tests = [
-            text
-            for step in plan_steps(records)
-            for node in command_nodes(step["command"]) if node["type"] == "NodeProject"
-            for text in node["commands"] if text.startswith("npm test")
-        ]
-        self.assertEqual(npm_tests, [], "a node project runs vitest around the runner")
+        npm_tests = [text for text in gui_project(records)["commands"] if text.startswith("npm test")]
+        self.assertEqual(npm_tests, [], "the gui project runs vitest around the runner")
+
+    def test_the_sidecar_suite_runs_in_full_whatever_the_gui_specs(self):
+        for name in self.plans:
+            with self.subTest(name):
+                self.assertEqual(node_project(self.records(name), "gui/sidecar")["commands"][-1], "npm test")
 
     def test_the_gui_block_keeps_its_fifteen_minute_wall(self):
         self.assertEqual(gui_project(self.records("full"))["minutes"], 15)

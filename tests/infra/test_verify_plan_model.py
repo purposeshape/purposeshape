@@ -1554,20 +1554,25 @@ class TestCountedSteps(unittest.TestCase):
         self.assertEqual([step.counted_by for step in lint_checks], [None] * len(build.LINT_INFRA_CHECKS))
         self.assertTrue(test_checks and lint_checks, "premise: both check lists run")
 
-    def test_the_plain_lanes_gui_project_counts_exactly_when_it_runs_vitest(self):
+    def test_the_plain_lane_counts_each_vitest_project_exactly_when_it_runs_vitest(self):
         for vitest in (build.VitestArm(""), None):
             with self.subTest(vitest=vitest):
                 lane = self.lane(Action.TEST, vitest)
                 steps = self.steps(Action.TEST, node_lane=lane)
                 counted = {step.command: step.counted_by for step in steps if step.phase is Phase.GUI_NODE}
+                vitest_counts = CountedBy.VITEST_REPORT if vitest else None
                 self.assertEqual(
                     counted,
-                    {
-                        lane.gui: CountedBy.VITEST_REPORT if vitest else None,
-                        lane.sidecar: None,
-                        lane.tree_sitter: None,
-                    },
+                    {lane.gui: vitest_counts, lane.sidecar: vitest_counts, lane.tree_sitter: None},
                 )
+
+    def test_the_sidecar_project_runs_its_vitest_suite_exactly_when_the_lane_runs_vitest(self):
+        typechecks = ("npm ci", "npm run typecheck", "npm run typecheck:test")
+        for vitest, commands in ((build.VitestArm(""), (*typechecks, "npm test")), (None, typechecks)):
+            with self.subTest(vitest=vitest):
+                sidecar = self.lane(Action.TEST, vitest).sidecar
+                self.assertEqual(sidecar.commands, commands)
+                self.assertEqual(sidecar.minutes, 15)
 
     def test_the_lane_start_counts_exactly_when_the_lane_runs_vitest(self):
         for vitest in (build.VitestArm(""), None):
