@@ -1,3 +1,148 @@
+//! The map from a coarse level's unknowns to a level's: it reproduces the
+//! rigid-body motions exactly on every aggregate, then is smoothed so that
+//! the coarse basis functions cost little energy.
+
+use super::aggregation::{Aggregates, Blocks};
+use super::csr::Csr;
+use crate::vector_kernels::{dot, norm2_squared};
+
+/// A near-nullspace column counts on an aggregate only when more than this
+/// fraction of its norm there is independent of the columns before it.
+const RANK_TOLERANCE: f64 = 1e-6;
+
+/// Power iterations behind the estimate of `ρ(D⁻¹A)`.
+const POWER_STEPS: usize = 30;
+
+/// The power iteration approaches `ρ` from below; this covers the rest.
+const RADIUS_SAFETY: f64 = 1.05;
+
+/// Damping of the prolongator smoother, over the spectral radius.
+const SMOOTHER_NUMERATOR: f64 = 4.0 / 3.0;
+
+/// The prolongator before smoothing, and what the coarse level inherits.
+pub(crate) struct Tentative {
+    pub(crate) prolongator: Csr,
+    /// The coarse DOFs, one block per aggregate.
+    pub(crate) coarse_blocks: Blocks,
+    /// The near-nullspace on the coarse DOFs: `prolongator` maps it back to
+    /// the fine one.
+    pub(crate) coarse_near_nullspace: Vec<[f64; 6]>,
+}
+
+impl Tentative {
+    /// On each aggregate, an orthonormal basis of what `near_nullspace`, one
+    /// row per DOF, spans there. An aggregate gets as many coarse DOFs as that
+    /// has dimensions: 6, or fewer when its nodes are too few to tell the
+    /// motions apart.
+    pub(crate) fn new(
+        blocks: &Blocks,
+        aggregates: &Aggregates,
+        near_nullspace: &[[f64; 6]],
+    ) -> Self {
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); aggregates.count];
+        for block in 0..blocks.count() {
+            members[aggregates.of_block[block] as usize].extend(blocks.dofs(block));
+        }
+        let mut sizes = Vec::with_capacity(aggregates.count);
+        let mut coarse_near_nullspace = Vec::new();
+        // Per DOF: its row of its aggregate's basis, and that basis's first
+        // coarse DOF.
+        let mut basis_row: Vec<Vec<f64>> = vec![Vec::new(); near_nullspace.len()];
+        let mut first_coarse_dof = vec![0; near_nullspace.len()];
+        for dofs in &members {
+            let motions: [Vec<f64>; 6] =
+                std::array::from_fn(|j| dofs.iter().map(|&dof| near_nullspace[dof][j]).collect());
+            let basis = orthonormal_basis(&motions);
+            let first = coarse_near_nullspace.len();
+            for (row, &dof) in dofs.iter().enumerate() {
+                basis_row[dof] = basis.iter().map(|column| column[row]).collect();
+                first_coarse_dof[dof] = first;
+            }
+            for column in &basis {
+                coarse_near_nullspace.push(std::array::from_fn(|j| dot(column, &motions[j])));
+            }
+            sizes.push(basis.len());
+        }
+        let n_coarse = coarse_near_nullspace.len();
+        let prolongator = Csr::from_rows(near_nullspace.len(), n_coarse, |dof, col_idx, values| {
+            let first = first_coarse_dof[dof] as u32;
+            col_idx.extend(first..first + basis_row[dof].len() as u32);
+            values.extend(&basis_row[dof]);
+        });
+        Self {
+            prolongator,
+            coarse_blocks: Blocks::of_sizes(&sizes),
+            coarse_near_nullspace,
+        }
+    }
+}
+
+/// An orthonormal basis of the span of `columns`, by modified Gram–Schmidt
+/// applied twice. Dependent columns, by [`RANK_TOLERANCE`], add nothing.
+fn orthonormal_basis(columns: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(columns.len());
+    for column in columns {
+        let original_norm = norm2_squared(column).sqrt();
+        let mut rest = column.clone();
+        for _ in 0..2 {
+            for unit in &basis {
+                let component = dot(unit, &rest);
+                for (r, u) in rest.iter_mut().zip(unit) {
+                    *r -= component * u;
+                }
+            }
+        }
+        let rest_norm = norm2_squared(&rest).sqrt();
+        if rest_norm > RANK_TOLERANCE * original_norm {
+            for r in &mut rest {
+                *r /= rest_norm;
+            }
+            basis.push(rest);
+        }
+    }
+    basis
+}
+
+/// `(I − ω·D⁻¹·A)·prolongator` with `ω = 4/(3ρ)`, `ρ` the estimated
+/// `ρ(D⁻¹A)` and `D` the diagonal of `a`, given inverted. A row of `a` that is
+/// uncoupled, as a clamped DOF's is, keeps its row of `prolongator`.
+pub(crate) fn smoothed(a: &Csr, inv_diag: &[f64], prolongator: &Csr) -> Csr {
+    let radius = RADIUS_SAFETY * spectral_radius_estimate(a, inv_diag);
+    let omega = SMOOTHER_NUMERATOR / radius;
+    let weights: Vec<f64> = (0..a.nrows())
+        .map(|i| {
+            if a.row(i).any(|(col, value)| col != i && value != 0.0) {
+                omega * inv_diag[i]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    prolongator.sub_scaled_rows(&a.product(prolongator), &weights)
+}
+
+/// A lower estimate of `ρ(D⁻¹A)` by power iteration from a fixed vector.
+fn spectral_radius_estimate(a: &Csr, inv_diag: &[f64]) -> f64 {
+    let mut x: Vec<f64> = (0..a.nrows())
+        .map(|i| 1.0 + ((i * 2_654_435_761) % 1000) as f64 / 1000.0)
+        .collect();
+    let mut y = vec![0.0; a.nrows()];
+    let mut radius = 1.0;
+    for _ in 0..POWER_STEPS {
+        let norm = norm2_squared(&x).sqrt();
+        for x in &mut x {
+            *x /= norm;
+        }
+        a.mul_vec(&x, &mut y);
+        for (y, inv) in y.iter_mut().zip(inv_diag) {
+            *y *= inv;
+        }
+        radius = norm2_squared(&y).sqrt();
+        std::mem::swap(&mut x, &mut y);
+    }
+    radius
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::aggregation::{Aggregates, Blocks};

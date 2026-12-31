@@ -1,3 +1,174 @@
+//! Which DOFs of a level become one coarse block: the partition of its DOFs
+//! into blocks (a mesh node's DOFs on the finest level, an aggregate's on a
+//! coarser one), the graph of strongly coupled blocks, and their aggregation.
+
+use super::csr::Csr;
+
+/// The DOFs of a level grouped into numbered, non-empty blocks.
+pub(crate) struct Blocks {
+    /// Per DOF: its block.
+    of_dof: Vec<u32>,
+    /// Block `b`'s DOFs are `dofs[starts[b]..starts[b + 1]]`, ascending.
+    starts: Vec<usize>,
+    dofs: Vec<u32>,
+}
+
+impl Blocks {
+    /// One block per node that `dof_node`, the node of each DOF, names, in
+    /// node order.
+    pub(crate) fn of_nodes(dof_node: &[u32]) -> Self {
+        let mut dofs: Vec<u32> = (0..dof_node.len() as u32).collect();
+        dofs.sort_by_key(|&dof| dof_node[dof as usize]);
+        let mut of_dof = vec![0; dof_node.len()];
+        let mut starts = vec![0];
+        for (slot, &dof) in dofs.iter().enumerate() {
+            let node = |slot: usize| dof_node[dofs[slot] as usize];
+            if slot > 0 && node(slot) != node(slot - 1) {
+                starts.push(slot);
+            }
+            of_dof[dof as usize] = starts.len() as u32 - 1;
+        }
+        if !dofs.is_empty() {
+            starts.push(dofs.len());
+        }
+        Self {
+            of_dof,
+            starts,
+            dofs,
+        }
+    }
+
+    /// Consecutive runs of DOFs, block `b` of `sizes[b]` DOFs.
+    pub(crate) fn of_sizes(sizes: &[usize]) -> Self {
+        let mut starts = vec![0];
+        let mut of_dof = Vec::new();
+        for (block, size) in sizes.iter().enumerate() {
+            of_dof.resize(of_dof.len() + size, block as u32);
+            starts.push(of_dof.len());
+        }
+        let dofs = (0..of_dof.len() as u32).collect();
+        Self {
+            of_dof,
+            starts,
+            dofs,
+        }
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    /// The block of `dof`.
+    pub(crate) fn of_dof(&self, dof: usize) -> usize {
+        self.of_dof[dof] as usize
+    }
+
+    /// The DOFs of `block`, ascending.
+    pub(crate) fn dofs(&self, block: usize) -> impl Iterator<Item = usize> + '_ {
+        self.dofs[self.starts[block]..self.starts[block + 1]]
+            .iter()
+            .map(|&dof| dof as usize)
+    }
+}
+
+/// Per block: the other blocks it is strongly coupled to, ascending.
+pub(crate) struct StrengthGraph {
+    starts: Vec<usize>,
+    neighbours: Vec<u32>,
+}
+
+impl StrengthGraph {
+    /// Block `j` is a neighbour of block `i` when
+    /// `‖A_ij‖_F ≥ theta·√(‖A_ii‖_F·‖A_jj‖_F)` and `A_ij` is not all zero.
+    pub(crate) fn new(a: &Csr, blocks: &Blocks, theta: f64) -> Self {
+        let entries = |block: usize| blocks.dofs(block).flat_map(|dof| a.row(dof));
+        let diagonal_norms: Vec<f64> = (0..blocks.count())
+            .map(|block| {
+                entries(block)
+                    .filter(|&(col, _)| blocks.of_dof(col) == block)
+                    .fold(0.0, |sum, (_, value)| sum + value * value)
+                    .sqrt()
+            })
+            .collect();
+        // `sums[j]` belongs to the block `row_of[j]` names, and to no other.
+        let mut row_of = vec![usize::MAX; blocks.count()];
+        let mut sums = vec![0.0_f64; blocks.count()];
+        let mut touched: Vec<u32> = Vec::new();
+        let mut starts = vec![0];
+        let mut neighbours = Vec::new();
+        for i in 0..blocks.count() {
+            touched.clear();
+            for (col, value) in entries(i) {
+                let j = blocks.of_dof(col);
+                if j == i {
+                    continue;
+                }
+                if row_of[j] != i {
+                    row_of[j] = i;
+                    sums[j] = 0.0;
+                    touched.push(j as u32);
+                }
+                sums[j] += value * value;
+            }
+            touched.sort_unstable();
+            neighbours.extend(touched.iter().copied().filter(|&j| {
+                let j = j as usize;
+                let threshold = theta * (diagonal_norms[i] * diagonal_norms[j]).sqrt();
+                sums[j] > 0.0 && sums[j].sqrt() >= threshold
+            }));
+            starts.push(neighbours.len());
+        }
+        Self { starts, neighbours }
+    }
+
+    fn neighbours(&self, block: usize) -> impl Iterator<Item = usize> + '_ {
+        self.neighbours[self.starts[block]..self.starts[block + 1]]
+            .iter()
+            .map(|&j| j as usize)
+    }
+}
+
+/// A partition of a level's blocks into aggregates, numbered as they form.
+pub(crate) struct Aggregates {
+    pub(crate) of_block: Vec<u32>,
+    pub(crate) count: usize,
+}
+
+impl Aggregates {
+    /// Greedy aggregation in block order. A block with no aggregated neighbour
+    /// founds an aggregate with all its neighbours. Then each block left over
+    /// joins the aggregate of its first neighbour that has one. It has such a
+    /// neighbour, or it would have founded an aggregate, so none is left.
+    pub(crate) fn new(graph: &StrengthGraph) -> Self {
+        const NONE: u32 = u32::MAX;
+        let n_blocks = graph.starts.len() - 1;
+        let mut founded = vec![NONE; n_blocks];
+        let mut count = 0;
+        for block in 0..n_blocks {
+            if founded[block] == NONE && graph.neighbours(block).all(|j| founded[j] == NONE) {
+                founded[block] = count;
+                for j in graph.neighbours(block) {
+                    founded[j] = count;
+                }
+                count += 1;
+            }
+        }
+        let of_block = (0..n_blocks)
+            .map(|block| {
+                std::iter::once(block)
+                    .chain(graph.neighbours(block))
+                    .map(|j| founded[j])
+                    .find(|&aggregate| aggregate != NONE)
+                    .expect("a block that founded nothing has an aggregated neighbour")
+            })
+            .collect();
+        Self {
+            of_block,
+            count: count as usize,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::csr::Csr;
