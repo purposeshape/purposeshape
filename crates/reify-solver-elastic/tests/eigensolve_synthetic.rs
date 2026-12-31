@@ -22,6 +22,8 @@
 
 #[path = "common/eigen_fixtures.rs"]
 mod eigen_fixtures;
+#[path = "common/spd_fixtures.rs"]
+mod spd_fixtures;
 
 use eigen_fixtures::{
     assert_eigen_residuals, fixture_a, fixture_a_expected, fixture_c, fixture_c_expected_5,
@@ -39,6 +41,7 @@ use reify_solver_elastic::{
     LanczosMetric, SparseFactorRef, SparseMetricOp, SparseStiffnessOp, SplitCholesky,
     lanczos_shift_invert, lanczos_shift_invert_in_metric,
 };
+use spd_fixtures::scaled;
 
 // ---------------------------------------------------------------------------
 // Step-1 test: dense path, Fixture A
@@ -1144,19 +1147,6 @@ fn euclidean_core_misused_on_a_non_identity_b_reports_unverified_pairs() {
     let control = euclidean_core_solve(&k_c, &b_c, tight_eigen_opts(2, 0.0));
     assert!(control.converged, "B = I: the Euclidean core is valid and converges");
     assert_eq!(control.residual_check_failures, 0, "B = I: every pair verifies");
-}
-
-/// `m` with every stored entry multiplied by `factor`.
-fn scaled(m: &SparseRowMat<usize, f64>, factor: f64) -> SparseRowMat<usize, f64> {
-    let m_ref = m.as_ref();
-    let mut trips = Vec::with_capacity(m.compute_nnz());
-    for i in 0..m.nrows() {
-        let columns = m_ref.symbolic().col_idx_of_row_raw(i);
-        for (&j, &value) in columns.iter().zip(m_ref.val_of_row(i)) {
-            trips.push(Triplet::new(i, j, factor * value));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(m.nrows(), m.ncols(), &trips).unwrap()
 }
 
 /// `K × 1e10` puts λ near 1e7, so `|μ| = 1/|λ|` is near 1e-7: the scale of an

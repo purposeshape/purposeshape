@@ -1,6 +1,7 @@
-//! The sparse SPD matrices that faer factors simplicially and supernodally, and
-//! the identity a [`SplitCholesky`] of either must satisfy, shared by
-//! `split_cholesky.rs` and `linear_solve_session.rs`.
+//! The sparse SPD matrices that faer factors simplicially and supernodally, a
+//! uniform rescaling of a matrix, and the identity a [`SplitCholesky`] must
+//! satisfy, shared by `split_cholesky.rs`, `linear_solve_session.rs` and
+//! `eigensolve_synthetic.rs`.
 //!
 //! Not a test binary: a consumer includes it with
 //! `#[path = "common/spd_fixtures.rs"] mod spd_fixtures;`. Each consumer uses a
@@ -44,6 +45,19 @@ pub fn supernodal_banded() -> SparseRowMat<usize, f64> {
         }
     }
     SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
+}
+
+/// `m` with every stored entry multiplied by `factor`.
+pub fn scaled(m: &SparseRowMat<usize, f64>, factor: f64) -> SparseRowMat<usize, f64> {
+    let m_ref = m.as_ref();
+    let mut trips = Vec::with_capacity(m.compute_nnz());
+    for i in 0..m.nrows() {
+        let columns = m_ref.symbolic().col_idx_of_row_raw(i);
+        for (&j, &value) in columns.iter().zip(m_ref.val_of_row(i)) {
+            trips.push(Triplet::new(i, j, factor * value));
+        }
+    }
+    SparseRowMat::try_new_from_triplets(m.nrows(), m.ncols(), &trips).unwrap()
 }
 
 /// faer's PUBLIC symbolic Cholesky analysis of `a`, with faer's defaults.
