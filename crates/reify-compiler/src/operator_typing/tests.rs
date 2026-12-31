@@ -1176,15 +1176,35 @@ fn infer_mul_div_result_scalar_div_vector_is_none() {
     );
 }
 
+/// A `Matrix<M,N,Q>` scales its quantity and keeps its shape, on either side
+/// of `*` and as the numerator of `/` only.
 #[test]
-fn infer_mul_div_result_matrix_operand_is_none_both_orders() {
-    let m = Type::matrix(2, 2, Type::length());
+fn infer_mul_div_result_matrix_scales_by_a_scalar() {
+    let lengths = Type::matrix(2, 3, Type::length());
+    let scalar = |dimension| Type::Scalar { dimension };
+    let time = scalar(DimensionVector::TIME);
+    let velocity = scalar(DimensionVector::LENGTH.div(&DimensionVector::TIME));
+
+    let accepted = [
+        (BinOp::Mul, &lengths, &Type::Int, Type::length()),
+        (BinOp::Mul, &Type::Int, &lengths, Type::length()),
+        (
+            BinOp::Mul,
+            &lengths,
+            &Type::length(),
+            scalar(DimensionVector::AREA),
+        ),
+        (BinOp::Div, &lengths, &time, velocity),
+    ];
+    for (op, left, right, quantity) in accepted {
+        assert_eq!(
+            infer_mul_div_result(op, left, right),
+            Ok(Type::matrix(2, 3, quantity)),
+            "{op:?}({left}, {right})"
+        );
+    }
     assert_eq!(
-        infer_mul_div_result(BinOp::Mul, &m, &Type::Int),
-        Err(MulDivRefusal::OperandKinds)
-    );
-    assert_eq!(
-        infer_mul_div_result(BinOp::Mul, &Type::Int, &m),
+        infer_mul_div_result(BinOp::Div, &Type::Int, &lengths),
         Err(MulDivRefusal::OperandKinds)
     );
 }

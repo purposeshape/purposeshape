@@ -27,8 +27,6 @@
 //!   4778); β3's parity test REJECTS these statically.
 //! - `DATA-DRIVEN-Undef` — value-dependent Undef (e.g. divide-by-zero,
 //!   lib.rs:4633-4637); β3 EXCLUDES these from the parity comparison.
-//! - `Matrix-diagnostic` — resolves PRD §10 Open-Question-2: `Value::Matrix`
-//!   has no arm in either function, so it is a statically-diagnostic bucket.
 
 use reify_core::{DimensionVector, Type};
 use reify_expr::{EvalContext, eval_expr};
@@ -93,10 +91,9 @@ fn tensor2(rows: Vec<Vec<Value>>) -> Value {
 }
 
 /// Build a `Value::Matrix` — the user-facing matrix literal variant
-/// (`value.rs:1207`), DISTINCT from a rank-2 `Value::Tensor`
-/// (`tensor_matrix_arithmetic_tests.rs`'s `mat()` builds the latter).
-/// Neither `eval_mul` nor `eval_div` has a match arm for `Value::Matrix`,
-/// which is exactly what step-13's Open-Question-2 rows pin.
+/// (`value.rs:1207`), DISTINCT from a rank-2 `Value::Tensor` ([`tensor2`]
+/// builds the latter). Both operators read it as the nested tensor of its
+/// rows.
 fn matrix2(rows: Vec<Vec<Value>>) -> Value {
     Value::Matrix(rows)
 }
@@ -1199,38 +1196,6 @@ fn mul_point_times_point_is_undef() {
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
-/// STRUCTURAL-Undef (lib.rs:4627) / Matrix-diagnostic: `Matrix × Int →
-/// Undef` — kind-level. `Value::Matrix` has no arm anywhere in `eval_mul`:
-/// every operand kind is enumerated (Int/Real/Complex/Scalar/Tensor/Vector/
-/// Point/Transform) and Matrix is not among them. Resolves PRD §10
-/// Open-Question-2: no real consumer surfaced that multiplies a
-/// `Value::Matrix` directly, so this is a statically-diagnostic bucket for
-/// β2 (see `mul_matrix_times_real_is_undef` / `mul_int_times_matrix_is_undef`
-/// for the rest of the Matrix sweep).
-#[test]
-fn mul_matrix_times_int_is_undef() {
-    let m = matrix2(vec![
-        vec![Value::Int(1), Value::Int(2)],
-        vec![Value::Int(3), Value::Int(4)],
-    ]);
-    let result = eval_binop(BinOp::Mul, m, Value::Int(2));
-    assert!(result.is_undef(), "expected Undef, got {:?}", result);
-}
-
-/// STRUCTURAL-Undef (lib.rs:4627) / Matrix-diagnostic: `Matrix × Scalar →
-/// Undef` — same absence of a `Value::Matrix` arm as
-/// `mul_matrix_times_int_is_undef`, with a dimensioned Scalar operand
-/// instead of a bare Int. Same Open-Question-2 resolution applies.
-#[test]
-fn mul_matrix_times_scalar_is_undef() {
-    let m = matrix2(vec![
-        vec![Value::Int(1), Value::Int(2)],
-        vec![Value::Int(3), Value::Int(4)],
-    ]);
-    let result = eval_binop(BinOp::Mul, m, Value::length(2.0));
-    assert!(result.is_undef(), "expected Undef, got {:?}", result);
-}
-
 /// STRUCTURAL-Undef (lib.rs:4627): `List × Int → Undef` — `Value::List` has
 /// no arm in `eval_mul`.
 #[test]
@@ -1277,22 +1242,6 @@ fn mul_vector_times_transform_is_undef() {
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
-/// STRUCTURAL-Undef (lib.rs:4778, `_ => Undef` fallthrough) / Matrix-
-/// diagnostic: `Matrix / Int → Undef` — `Value::Matrix` has no arm in
-/// `eval_div` either (same absence as `eval_mul`). Resolves PRD §10
-/// Open-Question-2 for Div: no real consumer surfaced that divides a
-/// `Value::Matrix` directly, so this is a statically-diagnostic bucket for
-/// β2, same as the Mul-side Matrix rows above.
-#[test]
-fn div_matrix_by_int_is_undef() {
-    let m = matrix2(vec![
-        vec![Value::Int(1), Value::Int(2)],
-        vec![Value::Int(3), Value::Int(4)],
-    ]);
-    let result = eval_binop(BinOp::Div, m, Value::Int(2));
-    assert!(result.is_undef(), "expected Undef, got {:?}", result);
-}
-
 /// STRUCTURAL-Undef (lib.rs:4778): `List / Int → Undef` — `Value::List` has
 /// no arm in `eval_div`.
 #[test]
@@ -1316,6 +1265,15 @@ fn div_string_by_int_is_undef() {
 #[test]
 fn div_bool_by_int_is_undef() {
     let result = eval_binop(BinOp::Div, Value::Bool(true), Value::Int(2));
+    assert!(result.is_undef(), "expected Undef, got {:?}", result);
+}
+
+/// STRUCTURAL-Undef: `Int / Matrix → Undef` — a matrix divides only as the
+/// numerator, as for every aggregate.
+#[test]
+fn div_int_by_matrix_is_undef() {
+    let m = matrix2(vec![vec![Value::Int(1), Value::Int(2)]]);
+    let result = eval_binop(BinOp::Div, Value::Int(2), m);
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
@@ -1360,37 +1318,92 @@ fn div_scalar_by_zero_is_undef() {
     assert!(result.is_undef(), "expected Undef, got {:?}", result);
 }
 
-// ── Matrix open-question ────────────────────────────────────────────────────
+// ── MUL/DIV: Value::Matrix ──────────────────────────────────────────────────
 
-/// Matrix-diagnostic (resolves PRD §10 Open-Question-2): `Matrix × Real →
-/// Undef` rounds out the Mul-side Matrix sweep alongside
-/// `mul_matrix_times_int_is_undef` / `mul_matrix_times_scalar_is_undef`
-/// (step-11/12) — `Value::Matrix` has no arm for ANY right-hand operand
-/// kind, so it is a statically-diagnostic bucket for β2 rather than a gap to
-/// weaken: no real consumer surfaced that scales a `Value::Matrix` directly.
+/// INTENTIONAL: a `Value::Matrix` scales cell by cell, on either side of `*`
+/// and as the numerator of `/`. The result is the nested rank-2 `Value::Tensor`.
 #[test]
-fn mul_matrix_times_real_is_undef() {
+fn matrix_scaled_by_a_scalar_yields_rank2_tensor() {
     let m = matrix2(vec![
-        vec![Value::Int(1), Value::Int(2)],
-        vec![Value::Int(3), Value::Int(4)],
+        vec![Value::Int(2), Value::Int(4)],
+        vec![Value::Int(6), Value::Int(8)],
     ]);
-    let result = eval_binop(BinOp::Mul, m, Value::Real(2.0));
-    assert!(result.is_undef(), "expected Undef, got {:?}", result);
+    let cells = |cell: fn(f64) -> Value, values: [f64; 4]| {
+        let [a, b, c, d] = values.map(cell);
+        tensor2(vec![vec![a, b], vec![c, d]])
+    };
+    let int = |v: f64| Value::Int(v as i64);
+    let doubled = [4.0, 8.0, 12.0, 16.0];
+    let rows = [
+        (
+            "Matrix*Int",
+            BinOp::Mul,
+            m.clone(),
+            Value::Int(2),
+            cells(int, doubled),
+        ),
+        (
+            "Matrix*Real",
+            BinOp::Mul,
+            m.clone(),
+            Value::Real(2.0),
+            cells(Value::Real, doubled),
+        ),
+        (
+            "Matrix*Scalar[L]",
+            BinOp::Mul,
+            m.clone(),
+            Value::length(2.0),
+            cells(Value::length, doubled),
+        ),
+        (
+            "Int*Matrix",
+            BinOp::Mul,
+            Value::Int(2),
+            m.clone(),
+            cells(int, doubled),
+        ),
+        (
+            "Matrix/Int",
+            BinOp::Div,
+            m,
+            Value::Int(2),
+            cells(int, [1.0, 2.0, 3.0, 4.0]),
+        ),
+    ];
+    for (label, op, lv, rv, expected) in rows {
+        assert_eq!(eval_binop(op, lv, rv), expected, "{label}");
+    }
 }
 
-/// Matrix-diagnostic: `Int × Matrix → Undef` — commutative check confirming
-/// swapping the operand order from `mul_matrix_times_int_is_undef` still
-/// finds no arm, since NEITHER position of `Value::Matrix` is enumerated
-/// anywhere in `eval_mul`. Completes the Open-Question-2 resolution: Matrix
-/// is diagnostically Undef regardless of operand order or kind.
+/// INTENTIONAL: a `Value::Matrix`, such as a `curvature(…)` result, multiplies
+/// a vector or a matrix as a rank-2 `Value::Tensor` of the same rows does.
 #[test]
-fn mul_int_times_matrix_is_undef() {
-    let m = matrix2(vec![
+fn matrix_products_accept_a_value_matrix() {
+    let rows = vec![
         vec![Value::Int(1), Value::Int(2)],
         vec![Value::Int(3), Value::Int(4)],
+    ];
+    let v = Value::Vector(vec![Value::length(1.0), Value::length(1.0)]);
+    assert_eq!(
+        eval_binop(BinOp::Mul, matrix2(rows.clone()), v),
+        Value::Vector(vec![Value::length(3.0), Value::length(7.0)])
+    );
+
+    let squared = tensor2(vec![
+        vec![Value::Int(7), Value::Int(10)],
+        vec![Value::Int(15), Value::Int(22)],
     ]);
-    let result = eval_binop(BinOp::Mul, Value::Int(2), m);
-    assert!(result.is_undef(), "expected Undef, got {:?}", result);
+    let operands = [matrix2(rows.clone()), tensor2(rows)];
+    for left in &operands {
+        for right in &operands {
+            assert_eq!(
+                eval_binop(BinOp::Mul, left.clone(), right.clone()),
+                squared,
+                "{left:?} * {right:?}"
+            );
+        }
+    }
 }
 
 // ── MUL/DIV: Direction (direction-typing C6) ────────────────────────────────
