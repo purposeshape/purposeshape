@@ -1850,7 +1850,10 @@ fn diagnose_refuses_a_non_number_mass_like_a_wrong_dimension() {
 fn every_one_dof_joint_kind_has_compliance_specs() {
     for kind in reify_ir::JointKind::ALL {
         let joint = crate::test_fixtures::joint_of_kind(kind);
-        let columns = motion_subspace_columns(&joint).ok();
+        let columns = Joint::from_value(&joint)
+            .expect("joint_of_kind builds a well-formed joint")
+            .motion_subspace()
+            .ok();
         assert!(
             columns.is_some() || !kind.is_driving(),
             "the fixture must give the driving kind {} a motion subspace",

@@ -5,8 +5,8 @@
 //!
 //! **Pure-Rust `f64` numerics — no Reify-level `Value` dispatch.**
 //! All `Value`↔core wiring (extracting `SpatialInertia` from `MassProperties`,
-//! computing the configuration-dependent `X_{p→i}` from joint `Value`s plus a
-//! snapshot, calling `motion_subspace_columns`, and reshaping τ into a
+//! computing the configuration-dependent `X_{p→i}` and the link-frame motion
+//! subspace from joint `Value`s plus a snapshot, and reshaping τ into a
 //! `JointForce` list) is deferred to task RBD-η (Phase 4 eval-side dispatch).
 //! The end-to-end `examples/dynamics/pendulum_idyn.ri` execution is also η.
 //!
