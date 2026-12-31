@@ -9,7 +9,7 @@
 
 use reify_ir::{StructureInstanceData, Value};
 use reify_stdlib::dynamics::mass_props::MassProperties;
-use reify_stdlib::eval_builtin;
+use reify_stdlib::{eval_builtin, set_mount_origin};
 use reify_test_support::direction_val;
 
 const G: f64 = 9.81;
@@ -35,6 +35,16 @@ impl Link {
             ],
         }
         .to_value()
+    }
+
+    /// The moment of inertia about +y through this link's frame origin.
+    fn inertia_about_origin(&self) -> f64 {
+        self.iyy + self.mass * (self.com[0].powi(2) + self.com[2].powi(2))
+    }
+
+    /// dV/dq of this link while it turns by q about +y through its frame origin.
+    fn gravity_torque(&self, q: f64) -> f64 {
+        -self.mass * G * (self.com[0] * q.cos() + self.com[2] * q.sin())
     }
 }
 
@@ -116,18 +126,41 @@ impl std::fmt::Display for State<'_> {
     }
 }
 
+/// The range `-upper .. upper` in the unit of `quantity`.
+fn symmetric_range(upper: f64, quantity: fn(f64) -> Value) -> Value {
+    Value::Range {
+        lower: Some(Box::new(quantity(-upper))),
+        upper: Some(Box::new(quantity(upper))),
+        lower_inclusive: true,
+        upper_inclusive: true,
+    }
+}
+
 /// A revolute joint about +y at `pivot` in the parent frame, with range
 /// `-upper .. upper` rad. A mechanism tells its joints apart by value, so two
 /// joints at the same pivot need different `upper` bounds.
 fn revolute_y(pivot: [f64; 3], upper: f64) -> Value {
-    let range = Value::Range {
-        lower: Some(Box::new(Value::angle(-upper))),
-        upper: Some(Box::new(Value::angle(upper))),
-        lower_inclusive: true,
-        upper_inclusive: true,
-    };
+    let range = symmetric_range(upper, Value::angle);
     let pivot = Value::Point(pivot.iter().map(|&x| Value::length(x)).collect());
     eval_builtin("revolute", &[direction_val(0.0, 1.0, 0.0), range, pivot])
+}
+
+/// A planar joint that slides along +x and +z. Its angle is about x cross z,
+/// which is -y, so a positive one turns +x towards +z.
+fn planar_xz() -> Value {
+    let reach = symmetric_range(1.0, Value::length);
+    let turn = symmetric_range(3.0, Value::angle);
+    let (x, z) = (direction_val(1.0, 0.0, 0.0), direction_val(0.0, 0.0, 1.0));
+    eval_builtin("planar", &[x, z, reach.clone(), reach, turn])
+}
+
+/// The coordinate of a [`planar_xz`] joint.
+fn planar_position([x, z, theta]: [f64; 3]) -> Value {
+    Value::List(vec![
+        Value::length(x),
+        Value::length(z),
+        Value::angle(theta),
+    ])
 }
 
 fn mechanism(bodies: &[Body]) -> Value {
@@ -266,6 +299,25 @@ fn assert_open_chain_forces(bodies: &[Body], state: &State, expected: &[f64]) {
     }
 }
 
+/// Assert that the closed chain's forces at `state` do the work `expected` per
+/// unit of loop motion, where `along_loop` is the joint-space direction of that
+/// motion.
+///
+/// Every tree joint is actuated, so how the force splits between the joints is
+/// the solver's choice. The work along the loop's own motion is not, because
+/// constraint forces do none there.
+fn assert_work_along_loop(bodies: &[Body], state: &State, along_loop: &[f64], expected: f64) {
+    let forces = trajectory_forces(bodies, state);
+    assert_eq!(forces.len(), along_loop.len(), "one force per tree DOF");
+    let got: f64 = forces.iter().zip(along_loop).map(|(f, t)| f * t).sum();
+    let poses: Vec<Pose> = bodies.iter().map(|body| body.pose).collect();
+    // The loop Jacobian is a finite difference, good to about 1e-8.
+    assert!(
+        (got - expected).abs() < 1e-6,
+        "at {state}, body poses {poses:?}: expected {expected}, got {got}"
+    );
+}
+
 /// Assert tau = m*L^2*q'' + m*g*L*sin q for `mass`, a body that puts a 1 kg
 /// point mass at L = 0.1 m on a massless arm.
 fn assert_pendulum_torques(mass: Body) {
@@ -388,13 +440,9 @@ fn double_pendulum_torques_match_the_lagrangian() {
 }
 
 /// A revolute parallelogram: crank and rocker of length `a` turn together, and
-/// the coupler between them translates without turning.
-///
-/// Every tree joint is actuated, so how the torque splits between the joints is
-/// the solver's choice. The work along the loop's own motion is not: constraint
-/// forces do none there, which leaves tau . t = J*q'' + dV/dq, with t the
-/// constant joint-space direction of the motion. Posing the tree links changes
-/// neither side.
+/// the coupler between them translates without turning. The loop's motion has a
+/// constant joint-space direction t, so its power balance is
+/// tau . t = J*q'' + dV/dq. Posing the tree links changes neither side.
 #[test]
 fn closed_parallelogram_torques_satisfy_the_power_balance() {
     let (a, d) = (0.2, 0.3);
@@ -438,13 +486,13 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
     let translating = [coupler, coupler_tip, rocker_tip];
     let inertia = swinging
         .iter()
-        .map(|l| l.iyy + l.mass * (l.com[0].powi(2) + l.com[2].powi(2)))
+        .map(Link::inertia_about_origin)
         .chain(translating.iter().map(|l| l.mass * a * a))
         .sum::<f64>();
     let gravity = |q: f64| {
         swinging
             .iter()
-            .map(|l| -l.mass * G * (l.com[0] * q.cos() + l.com[2] * q.sin()))
+            .map(|l| l.gravity_torque(q))
             .chain(translating.iter().map(|l| l.mass * G * a * q.sin()))
             .sum::<f64>()
     };
@@ -458,18 +506,221 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
                 qdd: &along_loop.map(|t| t * qdd),
             };
             let expected = inertia * qdd + gravity(q);
-            for (links, bodies) in [("plain", &plain), ("posed", &posed)] {
-                let torques = trajectory_forces(bodies, &state);
-                assert_eq!(torques.len(), along_loop.len(), "one torque per tree joint");
-
-                let got: f64 = torques.iter().zip(along_loop).map(|(tau, t)| tau * t).sum();
-                // The loop Jacobian is a finite difference, good to about 1e-8.
-                assert!(
-                    (got - expected).abs() < 1e-6,
-                    "{links} links at {degrees} deg, q' = {qd}, q'' = {qdd}: \
-                     expected {expected}, got {got}"
-                );
+            for bodies in [&plain, &posed] {
+                assert_work_along_loop(bodies, &state, &along_loop, expected);
             }
+        }
+    }
+}
+
+/// One body on a planar joint, against Newton's equations about the joint's
+/// moved origin. The offset r of the centre of mass turns with theta, while the
+/// two forces and the rates of x and z stay along the joint's fixed axes.
+#[test]
+fn planar_forces_match_newton_in_the_fixed_axes() {
+    let on_planar = |link| {
+        let plain = body(link, &planar_xz(), None);
+        let posed = plain.clone().posed(Pose {
+            turn: 0.7,
+            shift: [0.05, 0.0, -0.02],
+        });
+        [[plain], [posed]]
+    };
+
+    // A weight at the joint's origin loads the z axis alone, whatever theta is.
+    let point = Link {
+        mass: 1.0,
+        com: [0.0; 3],
+        iyy: 0.0,
+    };
+    let quarter_turn = State {
+        q: &[planar_position([0.0, 0.0, 90.0_f64.to_radians()])],
+        qd: &[0.0; 3],
+        qdd: &[0.0; 3],
+    };
+    for bodies in on_planar(point) {
+        assert_open_chain_forces(&bodies, &quarter_turn, &[0.0, 9.81, 0.0]);
+    }
+
+    let link = Link {
+        mass: 2.0,
+        com: [0.03, 0.0, -0.1],
+        iyy: 0.01,
+    };
+    let newton = |theta: f64, [_, _, turn_rate]: [f64; 3], [ax, az, turn_accel]: [f64; 3]| {
+        let (sin, cos) = theta.sin_cos();
+        let [cx, _, cz] = link.com;
+        let (rx, rz) = (cx * cos - cz * sin, cx * sin + cz * cos);
+        let fx = link.mass * (ax - turn_accel * rz - turn_rate.powi(2) * rx);
+        let fz = link.mass * (az + turn_accel * rx - turn_rate.powi(2) * rz + G);
+        [fx, fz, link.iyy * turn_accel + rx * fz - rz * fx]
+    };
+    let still = [0.0; 3];
+    for (theta, qd, qdd) in [
+        (0.0, still, still),
+        (1.1, still, still),
+        (1.1, [0.3, -0.5, 0.0], still),
+        // Sliding while turning: the fixed axes sweep through the body frame.
+        (1.1, [0.3, -0.5, 2.0], still),
+        (-2.0, [0.3, -0.5, 2.0], [1.0, 2.0, -4.0]),
+    ] {
+        let state = State {
+            q: &[planar_position([0.2, -0.1, theta])],
+            qd: &qd,
+            qdd: &qdd,
+        };
+        for bodies in on_planar(link) {
+            assert_open_chain_forces(&bodies, &state, &newton(theta, qd, qdd));
+        }
+    }
+}
+
+/// A planar joint is two slides and a turn in series, here on a turned mount
+/// that a moving parent carries. The parent's own pose moves neither.
+#[test]
+fn a_planar_joint_equals_two_prismatics_and_a_revolute_in_series() {
+    let mount = {
+        let pose = Pose {
+            turn: 0.4,
+            shift: [0.06, 0.0, -0.2],
+        };
+        let Value::Transform { rotation, .. } = pose.value() else {
+            unreachable!("Pose::value builds a Transform");
+        };
+        Value::Frame {
+            origin: Box::new(Value::Point(
+                pose.shift.iter().map(|&x| Value::length(x)).collect(),
+            )),
+            basis: rotation,
+        }
+    };
+    let hip = {
+        let link = Link {
+            mass: 1.5,
+            com: [0.02, 0.0, -0.1],
+            iyy: 0.01,
+        };
+        body(link, &revolute_y([0.0; 3], 3.0), None).posed(Pose {
+            turn: -0.8,
+            shift: [0.03, 0.0, 0.07],
+        })
+    };
+    let load_on = |joint: &Value, parent| {
+        let link = Link {
+            mass: 2.0,
+            com: [0.03, 0.0, -0.1],
+            iyy: 0.02,
+        };
+        body(link, joint, Some(parent)).posed(Pose {
+            turn: 0.7,
+            shift: [0.05, 0.0, -0.02],
+        })
+    };
+
+    let planar = [
+        hip.clone(),
+        load_on(&set_mount_origin(planar_xz(), &mount), 0),
+    ];
+
+    let slide = |axis| {
+        let reach = symmetric_range(1.0, Value::length);
+        eval_builtin("prismatic", &[axis, reach])
+    };
+    let slide_x = set_mount_origin(slide(direction_val(1.0, 0.0, 0.0)), &mount);
+    let slide_z = slide(direction_val(0.0, 0.0, 1.0));
+    let turn = {
+        let range = symmetric_range(3.0, Value::angle);
+        eval_builtin("revolute", &[direction_val(0.0, -1.0, 0.0), range])
+    };
+    // A mechanism refuses two equal solids, so the massless ones differ in com.
+    let massless = |x| Link {
+        mass: 0.0,
+        com: [x, 0.0, 0.0],
+        iyy: 0.0,
+    };
+    let series = [
+        hip,
+        body(massless(0.0), &slide_x, Some(0)),
+        body(massless(0.1), &slide_z, Some(1)),
+        load_on(&turn, 2),
+    ];
+
+    let (hip, x, z, theta) = (0.5, 0.2, -0.1, 1.1);
+    let (qd, qdd) = ([1.5, 0.3, -0.5, 2.0], [-3.0, 1.0, 2.0, -4.0]);
+    let in_series = State {
+        q: &[
+            Value::angle(hip),
+            Value::length(x),
+            Value::length(z),
+            Value::angle(theta),
+        ],
+        qd: &qd,
+        qdd: &qdd,
+    };
+    let in_plane = State {
+        q: &[Value::angle(hip), planar_position([x, z, theta])],
+        qd: &qd,
+        qdd: &qdd,
+    };
+    let expected = trajectory_forces(&series, &in_series);
+    assert_open_chain_forces(&planar, &in_plane, &expected);
+}
+
+/// A crank of length `a` whose tip is tied rigidly to a link that floats on a
+/// planar joint, so that the two swing about the crank's pivot as one body.
+///
+/// The tip is at x = -a*sin q, z = -a*cos q and turns by theta = -q. The
+/// loop's joint-space direction t therefore changes with q, and the planar
+/// joint accelerates along t*q'' + t'*q'.
+#[test]
+fn a_floating_link_tied_to_a_crank_satisfies_the_power_balance() {
+    let a = 0.2;
+    let link = |mass, com, iyy| Link { mass, com, iyy };
+    let crank = link(2.0, [0.02, 0.0, -0.1], 0.01);
+    let floating = link(1.5, [0.04, 0.0, -0.06], 0.02);
+    let from_pivot = Link {
+        com: [floating.com[0], 0.0, floating.com[2] - a],
+        ..floating
+    };
+    let swinging = [crank, from_pivot];
+
+    let bodies = [
+        body(crank, &revolute_y([0.0; 3], 3.1), None).posed(Pose {
+            turn: 0.7,
+            shift: [0.05, 0.0, -0.02],
+        }),
+        body(floating, &planar_xz(), None).posed(Pose {
+            turn: -1.9,
+            shift: [-0.04, 0.0, 0.11],
+        }),
+        // Closed-chain dynamics leaves the closing body's mass out (#8883), so
+        // the expected energy does too.
+        Body {
+            pose: Pose {
+                turn: 0.0,
+                shift: [0.0, 0.0, -a],
+            },
+            ..body(link(0.3, [0.0; 3], 0.005), &planar_xz(), Some(0))
+        },
+    ];
+
+    for degrees in [30.0_f64, -50.0] {
+        for (qd, qdd) in [(0.0, 0.0), (0.0, 7.0), (2.0, 7.0)] {
+            let q = degrees.to_radians();
+            let (sin, cos) = q.sin_cos();
+            let along_loop = [1.0, -a * cos, a * sin, -1.0];
+            let bend = [0.0, a * sin, a * cos, 0.0];
+            let tip = planar_position([-a * sin, -a * cos, -q]);
+            let state = State {
+                q: &[Value::angle(q), tip.clone(), tip],
+                qd: &along_loop.map(|t| t * qd),
+                qdd: &[0, 1, 2, 3].map(|i| along_loop[i] * qdd + bend[i] * qd * qd),
+            };
+            let expected = swinging
+                .iter()
+                .map(|l| l.inertia_about_origin() * qdd + l.gravity_torque(q))
+                .sum();
+            assert_work_along_loop(&bodies, &state, &along_loop, expected);
         }
     }
 }
