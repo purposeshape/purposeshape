@@ -17,8 +17,8 @@
 //! statement and not the promise: read it before you call it a fault.
 //!
 //! One run's choices, the schedule that makes them and the walk of every
-//! order are `reify_eval_kind_checks::choices`, which the instance layer's
-//! own check walks with too.
+//! order are `reify_eval_kind_checks::choices` and `orders`, which the
+//! instance layer's own check walks with too.
 //!
 //! Layout: held_sections.rs holds the two resources whose sections the test
 //! lets finish one at a time, and the kinds that run one; kinds.rs holds the

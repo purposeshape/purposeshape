@@ -51,7 +51,7 @@ impl fmt::Display for Choice {
 }
 
 /// How many of `made` took another option than the first.
-pub fn departures(made: &[Choice]) -> usize {
+pub(crate) fn departures(made: &[Choice]) -> usize {
     made.iter().filter(|choice| choice.departs()).count()
 }
 
@@ -98,6 +98,24 @@ pub struct Bound {
 }
 
 impl Bound {
+    /// For a run in the core's own order, which sets the bounds of the
+    /// others: `most` is far above what a design of a few nodes takes.
+    pub const fn far_above(most: u64) -> Self {
+        let fixed_as = "a number far above what a design of a few nodes takes in the core's own \
+                        order";
+        Self { most, fixed_as }
+    }
+
+    /// For any order of a case that took `own` in the core's own order: ten
+    /// times as much, and ten more. Another order can run a body again, or
+    /// break a ring one rest later, but a few times each, not ten.
+    pub fn for_a_case_that_took(own: u64) -> Self {
+        Self {
+            most: 10 * own + 10,
+            fixed_as: "ten times what the case took in the core's own order, and ten more",
+        }
+    }
+
     /// # Panics
     ///
     /// If `taken` of `what` is more than the run may take.
@@ -285,7 +303,7 @@ impl fmt::Display for Extent {
 /// fails; how many distinct orders it ran, since one can be drawn twice.
 /// `run` runs the case by the plan it is given and gives back the choices
 /// the run made.
-pub fn each_order<E>(
+pub(crate) fn each_order<E>(
     extent: Extent,
     mut run: impl FnMut(Plan) -> Result<Vec<Choice>, E>,
 ) -> Result<u64, E> {

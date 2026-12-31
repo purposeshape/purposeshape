@@ -6,9 +6,10 @@ use std::fmt;
 
 use reify_eval_core::{OutsideFailure, RequestError, ResourceDeath};
 use reify_eval_kind_checks::choices::Plan;
+use reify_eval_kind_checks::orders::{self, Stopped};
 
 use super::allowance::Allowance;
-use super::drive::{Bounds, Broken, core_for, run};
+use super::drive::{Bounds, core_for, run};
 use super::family::Family;
 use super::kinds::with_the_walks_kinds;
 use super::transcript::is_due;
@@ -50,6 +51,15 @@ pub enum Breach {
     /// of the walks publishes a partial or a note, and no core of them is
     /// in the debug mode.
     Stray(String),
+}
+
+/// A run that broke what it is held to, and the choices it had made.
+pub type Broken = orders::Broken<Breach>;
+
+impl From<Stopped> for Breach {
+    fn from(Stopped(message): Stopped) -> Self {
+        Breach::Stopped(message)
+    }
 }
 
 impl fmt::Display for Breach {

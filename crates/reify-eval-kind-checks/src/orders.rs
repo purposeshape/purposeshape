@@ -2,6 +2,77 @@
 //! to its plan, the walk that gives the failure with the fewest departures,
 //! and the choices of a failing run as text, so that it can be run again.
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::choices::{Choice, Choices, Extent, Plan, departures, each_order};
+
+/// A run that broke what it is held to, and the choices it had made.
+#[derive(Debug)]
+pub struct Broken<B> {
+    pub made: Vec<Choice>,
+    pub breach: B,
+}
+
+/// The message of the panic that stopped a run: the core's own, a bound's,
+/// or that of a run that did not follow its plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stopped(pub String);
+
+/// Runs `host`, whose core's schedule is `choices`, and holds that it made
+/// every choice of the run it follows; what it gave, or how it broke. A
+/// panic is a breach like any other.
+pub fn held<T, B: From<Stopped>>(
+    choices: &Choices,
+    host: impl FnOnce() -> Result<T, B>,
+) -> Result<T, Broken<B>> {
+    let hosted = || {
+        let given = host()?;
+        choices.assert_followed_to_the_end();
+        Ok(given)
+    };
+    let ended = catch_unwind(AssertUnwindSafe(hosted));
+    let ended = ended.unwrap_or_else(|payload| Err(Stopped(panic_message(&*payload)).into()));
+    ended.map_err(|breach| Broken {
+        made: choices.made(),
+        breach,
+    })
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    let literal = payload.downcast_ref::<&str>().map(ToString::to_string);
+    let formatted = payload.downcast_ref::<String>().cloned();
+    let message = literal.or(formatted);
+    message.unwrap_or_else(|| String::from("a panic that is no text"))
+}
+
+/// The most departures a failure is looked for with, once one is found.
+const FEWEST_LOOKED_FOR: usize = 2;
+
+/// Runs `run` under each order of `extent`; how many distinct orders it
+/// ran. Where one fails, gives the failure with the fewest departures from
+/// the first option, up to `FEWEST_LOOKED_FOR`, or the one found.
+pub fn walk_orders<B>(
+    extent: Extent,
+    mut run: impl FnMut(Plan) -> Result<Vec<Choice>, Broken<B>>,
+) -> Result<u64, Broken<B>> {
+    each_order(extent, &mut run).map_err(|found| {
+        let fewer = departures(&found.made).min(FEWEST_LOOKED_FOR + 1);
+        let mut least = (0..fewer).map(|most| each_order(Extent::DepartingAtMost(most), &mut run));
+        least.find_map(Result::err).unwrap_or(found)
+    })
+}
+
+/// `made` up to its last departure: from there on a run takes the first
+/// option each time.
+pub fn shown_choices(made: &[Choice]) -> String {
+    let departing = made.iter().rposition(|choice| choice.departs());
+    let (told, rest) = made.split_at(departing.map_or(0, |last| last + 1));
+    let mut told: Vec<_> = told.iter().map(ToString::to_string).collect();
+    told.push(format!("then the first option {} times", rest.len()));
+    told.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use reify_eval_core::Schedule;
@@ -136,32 +207,28 @@ mod tests {
 
     #[test]
     fn the_choices_are_told_up_to_the_last_departure() {
-        let follows = |among: &[(Among, usize, usize)]| {
-            let earlier = choices(Plan::OWN_ORDER, 0);
-            for (among, options, _) in among {
-                earlier.choose(*among, *options);
+        let ran = |choices_of_it: &[(Among, usize)]| {
+            let choices = choices(Plan::OWN_ORDER, 0);
+            for (among, options) in choices_of_it {
+                choices.choose(*among, *options);
             }
-            let departing = earlier.made().into_iter().zip(among);
-            departing
-                .map(|(choice, (.., taken))| Choice {
-                    taken: *taken,
-                    ..choice
-                })
-                .collect::<Vec<_>>()
+            choices.made()
         };
-        let ready = Among::ReadyEntries;
-        let made = follows(&[
-            (ready, 1, 0),
-            (ready, 3, 2),
-            (Among::Sections, 2, 1),
-            (ready, 2, 0),
-            (ready, 4, 0),
+        let (ready, sections) = (Among::ReadyEntries, Among::Sections);
+        let mut made = ran(&[
+            (ready, 1),
+            (ready, 3),
+            (sections, 2),
+            (ready, 2),
+            (ready, 4),
         ]);
+        made[1].taken = 2;
+        made[2].taken = 1;
         assert_eq!(
             shown_choices(&made),
             "ready 0 of 1, ready 2 of 3, section 1 of 2, then the first option 2 times"
         );
-        let none = follows(&[(ready, 1, 0), (ready, 2, 0)]);
-        assert_eq!(shown_choices(&none), "then the first option 2 times");
+        let own_order = ran(&[(ready, 1), (ready, 2)]);
+        assert_eq!(shown_choices(&own_order), "then the first option 2 times");
     }
 }
