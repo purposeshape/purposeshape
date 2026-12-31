@@ -7,8 +7,8 @@
 //! are in `gate_walk.rs`.
 
 use reify_eval_core::Kind;
+use reify_eval_kind_checks::choices::{Extent, Offered};
 
-use super::choices::{Extent, Offered};
 use super::families::rings::{
     a_child_whose_declarer_ends_on_a_ring, a_reader_that_goes_on_past_a_ring_to_join_another,
     a_reader_that_goes_on_past_a_ring_to_join_one_of_two, a_ring_of_three,

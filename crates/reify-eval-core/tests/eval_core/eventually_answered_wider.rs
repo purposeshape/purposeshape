@@ -26,7 +26,8 @@
 //! ring to join another, or to join one of two cells, and of a reader of a
 //! solve that joins a ring (blocked on #13233).
 
-use crate::eventually_answered::choices::{Extent, Offered};
+use reify_eval_kind_checks::choices::{Extent, Offered};
+
 use crate::eventually_answered::families::edited::{
     a_call_let_go_while_it_is_checked, a_costly_node_under_a_reader_that_leaves,
     a_costly_node_under_a_reader_that_stays, a_kept_solve, a_reader_of_a_cell_that_changes,

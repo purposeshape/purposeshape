@@ -2,9 +2,9 @@
 //! reach. It holds no test, so a wider walk can share it.
 
 use reify_eval_core::{Counters, Failure};
+use reify_eval_kind_checks::choices::{Extent, Plan};
 
 use super::allowance::Allowance;
-use super::choices::{Extent, Plan};
 use super::drive::{Bounds, run};
 use super::ended;
 use super::family::{Family, Sections};

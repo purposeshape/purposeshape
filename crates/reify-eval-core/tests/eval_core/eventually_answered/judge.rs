@@ -5,9 +5,9 @@
 use std::fmt;
 
 use reify_eval_core::{OutsideFailure, RequestError, ResourceDeath};
+use reify_eval_kind_checks::choices::Plan;
 
 use super::allowance::Allowance;
-use super::choices::Plan;
 use super::drive::{Bounds, Broken, core_for, run};
 use super::family::Family;
 use super::kinds::with_the_walks_kinds;

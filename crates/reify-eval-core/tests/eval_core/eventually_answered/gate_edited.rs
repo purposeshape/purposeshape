@@ -2,7 +2,8 @@
 //! the walk of each, as in gate.rs, with every choice made before the edit
 //! among those walked.
 
-use super::choices::Extent;
+use reify_eval_kind_checks::choices::Extent;
+
 use super::families::edited::{
     a_call_let_go_while_it_is_checked, a_change_that_stops_below_a_reader,
     a_costly_node_under_a_reader_that_leaves, a_costly_node_under_a_reader_that_stays,

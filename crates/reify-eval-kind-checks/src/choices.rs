@@ -334,6 +334,7 @@ fn following(mut made: Vec<Choice>, most: usize) -> Option<Vec<Choice>> {
     None
 }
 
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;

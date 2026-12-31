@@ -3,8 +3,9 @@
 
 use std::fmt;
 
+use reify_eval_kind_checks::choices::{Choice, Extent, Plan, departures, each_order};
+
 use super::allowance::Allowance;
-use super::choices::{Choice, Extent, Plan, departures, each_order};
 use super::drive::{Bounds, Broken, Drive, run};
 use super::family::{Case, Entry, Family};
 use super::judge::{Breach, hold_asked_alone};

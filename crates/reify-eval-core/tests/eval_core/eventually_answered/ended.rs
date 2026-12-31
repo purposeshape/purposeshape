@@ -6,8 +6,9 @@
 //! number of paths ends it as it comes to work out each path in turn. What
 //! its end drops must strand neither the other request nor a later one.
 
+use reify_eval_kind_checks::choices::{Extent, Plan};
+
 use super::allowance::{Allowance, ENDLESS};
-use super::choices::{Extent, Plan};
 use super::drive::{Bounds, Broken, Drive, run};
 use super::family::{Family, Sections};
 use super::judge::Breach;

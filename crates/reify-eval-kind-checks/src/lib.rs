@@ -4,7 +4,14 @@
 //! where the node sits) and the order check of 2.2 O6 (an answer does not
 //! depend on the order of requests).
 //!
+//! Beside them, [`choices`] offers the walk of every order the core can take
+//! ready work in (contract 10), for a check that every demanded path is
+//! answered, and answered the same, whatever that order (statement T4 of the
+//! model-checking catalogue).
+//!
 //! This crate names only public items of reify-eval-core.
+
+pub mod choices;
 
 mod coverage;
 mod fresh;

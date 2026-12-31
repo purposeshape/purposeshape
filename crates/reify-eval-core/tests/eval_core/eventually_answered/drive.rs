@@ -9,9 +9,9 @@ use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use reify_eval_core::{Builder, Core, Counters, Request, Snapshot, Turn};
+use reify_eval_kind_checks::choices::{Among, Bound, Choice, Choices, Plan};
 
 use super::allowance::Allowance;
-use super::choices::{Among, Bound, Choice, Choices, Plan};
 use super::family::{Family, Sections, Source};
 use super::held_sections::HeldSections;
 use super::judge::Breach;
