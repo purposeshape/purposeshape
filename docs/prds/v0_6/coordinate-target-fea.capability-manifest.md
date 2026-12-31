@@ -579,7 +579,7 @@ Delivered checks:
   (L-bracket or plate with a hole), as a reify-cli SUBPROCESS e2e fixture
   (`crates/reify-cli/tests/fixtures` + `harness_cli`, the shape #6660 plans), because gmsh is
   reachable from the binary but is not a dependency of reify-eval-fea-tests. **PASS**. Check: path
-  present `crates/reify-cli/tests/fixtures/bracket_point_targets.ri`.
+  present `crates/reify-cli/tests/fixtures/bracket_point_targets.ri` (#8258 pending).
 
 ## κ (#8259) — docs — FEA chunk, best-practice exemplar, design index, stdlib reference
 
@@ -637,8 +637,8 @@ Delivered checks:
 - `committed-extracted-fixtures` — producer-self (critic item 11) — the durable signal is two
   COMMITTED extracted fixtures with an e2e (each carries only the structure and its deps, asserting
   the new cells finite and non-Undef), not a one-off probe of the full file. **PASS**. Check: path
-  present `crates/reify-eval-fea-tests/tests/fixtures/gantry_fea_head.ri`,
-  `crates/reify-eval-fea-tests/tests/fixtures/ezbed_modes.ri`.
+  present `crates/reify-eval-fea-tests/tests/fixtures/gantry_fea_head.ri` (#8260 pending),
+  `crates/reify-eval-fea-tests/tests/fixtures/ezbed_modes.ri` (#8260 pending).
 - `instance-scope-reuse-holds` — substrate (F8) — an @optimized FEA cell in a sub is reused from the
   template only when every input equals the template's (unfold/optimized_instance_reuse.rs); Printer
   instantiates GantryFea() with no args and EZBed with default-equal values, and λ adds no per-sub

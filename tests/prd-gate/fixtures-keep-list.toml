@@ -10,20 +10,6 @@
 # repo-relative path) and `reason` (non-empty). An entry whose fixture has
 # since become referenced is reported stale and should be removed.
 
-# --- Cited in a form the census cannot resolve ---------------------------
-
-[[keep]]
-fixture = "tests/prd-gate/fixtures/discrete_set_hint.ri"
-reason = "Cited as the bare stem `discrete_set_hint` in the fixture list of docs/prds/v0_6/discrete-cost-minimisation.capability-manifest.md."
-
-[[keep]]
-fixture = "tests/prd-gate/fixtures/s6_idyn_open_before_closing_control.ri"
-reason = "Cited in abbreviated form (`…_open_before_closing_control.ri`, beside s6_idyn_open_after_closing.ri) in an evidence row of docs/prds/v0_6/kinematics-typed-kinds-and-mechanism-record.capability-manifest.md."
-
-[[keep]]
-fixture = "tests/prd-gate/fixtures/dic_inert_connect.ri"
-reason = "Probe evidence (2026-07-24) cited by bare basename in docs/prds/v0_6/declared-intent-consumption-accounting.md and its capability manifest; the basename is ambiguous with the different file crates/reify-cli/tests/fixtures/dic_inert_connect.ri, which the Rust tests read."
-
 # --- PRD evidence the PRD never names -------------------------------------
 
 [[keep]]
