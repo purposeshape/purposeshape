@@ -4,11 +4,19 @@
 //! `gate.rs`, which holds no test, so no test file imports from a test
 //! file.
 
-use super::family::SnapshotNo;
+use reify_eval_core::Kind;
+
+use super::driver::Driver;
+use super::families::a_call_past_a_children_setting_and_its_reader;
+use super::family::{Family, SnapshotNo};
 use super::gate::*;
 use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, gate_walk_tests, open};
-use super::moves::{Move, On, RequestNo};
+use super::id_order;
+use super::moves::{Move, On, RequestNo, Step};
 use super::reached::Count;
+use crate::every_order::orders;
+use crate::sequences::design::{int, named};
+use crate::toy::Cell;
 
 /// The snapshot an edit from the first makes; only these tests name it.
 const SECOND: SnapshotNo = SnapshotNo(1);
@@ -497,4 +505,60 @@ fn a_fault_spent_by_the_run_of_an_ended_request_takes_no_slow_completion_away() 
     ];
     walk.longest = 0;
     GateWalk::new(walk, &[Count::DroppedForACause]).walked();
+}
+
+/// [c] asked on the first snapshot, [r] on its edit by children := 2 and
+/// [r] on that snapshot's edit by i := 2, each before the last was
+/// answered; then a run to rest.
+fn a_call_and_its_reader_asked_down_three_snapshots(family: &Family) -> [Move; 4] {
+    let (c, r) = (family.demand_labelled("[c]"), family.demand_labelled("[r]"));
+    let edited = |from, label| On::Edited {
+        from,
+        edit: family.edit_labelled(label),
+    };
+    [
+        open(On::Held(FIRST), c),
+        open(edited(FIRST, "children := 2"), r),
+        open(edited(SECOND, "i := 2 and another u"), r),
+        Move::Run,
+    ]
+}
+
+/// Requests for c, and for r on the two snapshots edited from it in turn,
+/// run together, in each order the three snapshots' ids can stand in. Three
+/// cell results are filed, by three bodies unless the last snapshot's id is
+/// less than its source's: then a fourth body runs, for a result another
+/// filed. Each snapshot has a u of its own, which nothing reads, so the
+/// test sets the order of the ids and the build does not.
+#[test]
+fn a_call_past_a_children_setting_runs_a_cell_twice_where_the_last_snapshot_orders_below_its_source()
+ {
+    let family_of = |n| {
+        let mut family = a_call_past_a_children_setting_and_its_reader(3 * n, 3 * n + 2);
+        let children = family.edit_labelled("children := 2");
+        let another_u = (named("u"), Some(int(3 * n + 1)));
+        family.edits[children.0].changes.push(another_u);
+        family
+    };
+    for order in orders(3) {
+        let family = id_order::in_order(&order, family_of, |family| {
+            id_order::edited_in_turn(family, &["children := 2", "i := 2 and another u"])
+        });
+        let mut driver = Driver::logged(&family);
+        for step in a_call_and_its_reader_asked_down_three_snapshots(&family) {
+            driver.play(Step::Move(step));
+        }
+        let place = |snapshot| order.iter().position(|at| *at == snapshot);
+        let below_its_source = place(2) < place(1);
+        let cells = (
+            driver.counts().work.runs_of(Cell::ID),
+            driver.filed().of(Cell::ID),
+        );
+        assert_eq!(
+            cells,
+            (if below_its_source { 4 } else { 3 }, 3),
+            "(cell bodies started, cell results filed), the snapshots {order:?} by id, least \
+             first"
+        );
+    }
 }
