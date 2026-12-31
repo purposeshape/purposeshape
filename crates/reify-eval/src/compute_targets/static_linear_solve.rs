@@ -1295,6 +1295,18 @@ mod tests {
             DiagnosticCode::FeaStiffnessNotPositiveDefinite,
             &["iteration 7"],
         );
+        assert_reports(
+            &not_pd(NpdSite::CoarseLevel { level: 0, dof: 5 }),
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            &["node 1", "axis z", "(0.500000, 0.250000, 0.000000) m"],
+        );
+        let coarse = not_pd(NpdSite::CoarseLevel { level: 2, dof: 5 });
+        assert_reports(
+            &coarse,
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            &["level 2"],
+        );
+        assert!(!coarse.message.contains("node 1"), "{}", coarse.message);
     }
 
     // ── the engine edge: progress and cancel ─────────────────────────────────
