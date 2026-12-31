@@ -74,7 +74,8 @@ use crate::overload_resolution::{
 use crate::poison::{
     keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal, make_poison_type,
     poison_arith_operand_kind, poison_builtin_dimension_overflow, poison_dim_param_compound,
-    poison_dim_param_compound_pow, poison_dimension_overflow, propagate_poison,
+    poison_dim_param_compound_pow, poison_dimension_overflow, poison_matrix_product_shape,
+    propagate_poison,
 };
 use crate::relation_signatures;
 use crate::reserved_names::{
@@ -1581,6 +1582,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // gradualism skip, since only concrete dimensions can overflow.
                     //
                     // Compound refusal: see `infer_mul_div_result`; not gradual-skipped.
+                    // Nor is a matrix product whose inner extents disagree: both are known.
                     let (left_ty, right_ty) =
                         (&compiled_left.result_type, &compiled_right.result_type);
                     match &mul_div_inferred {
@@ -1610,6 +1612,17 @@ fn compile_expr_guarded_with_expected_inner(
                                 op,
                                 left_ty,
                                 right_ty,
+                                expr.span,
+                            );
+                        }
+                        Some(Err(MulDivRefusal::InnerDimensions {
+                            left_cols,
+                            right_rows,
+                        })) => {
+                            result_type = poison_matrix_product_shape(
+                                diagnostics,
+                                (left_ty, *left_cols),
+                                (right_ty, *right_rows),
                                 expr.span,
                             );
                         }

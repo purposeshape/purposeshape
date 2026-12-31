@@ -3,6 +3,8 @@
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type};
 use reify_ir::{BinOp, UnOp};
 
+use crate::rank2_shape::{Rank2Shape, rank2_type};
+
 // --- Dimension-mismatch diagnostic helpers ---
 
 /// Build the canonical dimension-mismatch error diagnostic.
@@ -407,7 +409,9 @@ pub(crate) fn add_sub_dimensioned_complex_reject(left: &Type, right: &Type) -> b
 /// ([`is_gradual_operand`]): the skip defers what a binding of Q could still
 /// make legal, and a compound result is compound at every binding. `^` on a
 /// `Scalar<Q>` base follows the same rule through [`scalar_param_pow_result`].
-/// This doc and spec §3.9.1 are the rule's home.
+/// This doc and spec §3.9.1 are the rule's home. `Err(InnerDimensions)` — a
+/// matrix product whose left column count and right row count are both known and
+/// differ, which the runtime arm evaluates to `Undef`.
 ///
 /// Pinned row-for-row against the frozen runtime characterization suite:
 /// `crates/reify-expr/tests/mul_div_runtime_truth_table.rs` (β1, task 5052).
@@ -434,6 +438,11 @@ pub(crate) fn add_sub_dimensioned_complex_reject(left: &Type, right: &Type) -> b
 /// dimensions with the quantity exactly as `Scalar ⊗ Scalar` would.
 /// `Direction ⊗ scalar-like` (Mul only, either order) is the same recursion
 /// with a dimensionless quantity, yielding `Vector3` (direction-typing C6).
+///
+/// The matrix products (`Matrix`/`Tensor<2>` × vector and × `Matrix`/`Tensor<2>`,
+/// Mul only) take their shape from [`Rank2Shape`] and their quantity from the same
+/// recursion. An operand of unseen shape is accepted and leaves the result's
+/// shape unseen; the evaluator checks the real one.
 pub(crate) fn infer_mul_div_result(
     op: BinOp,
     left: &Type,
@@ -556,6 +565,43 @@ pub(crate) fn infer_mul_div_result(
             infer_mul_div_result(op, &Type::dimensionless_scalar(), other).map(Type::vec3)
         }
 
+        // ── Matrix products — Mul only ───────────────────────────────────────
+        // The left operand is rank 2; a rank-1 Tensor on the right is a vector.
+        (
+            Type::Matrix { quantity: lq, .. }
+            | Type::Tensor {
+                rank: 2,
+                quantity: lq,
+                ..
+            },
+            Type::Vector { n, quantity: rq }
+            | Type::Tensor {
+                rank: 1,
+                n,
+                quantity: rq,
+            },
+        ) if op == BinOp::Mul => {
+            let quantity = infer_mul_div_result(op, lq, rq)?;
+            matrix_times_vector_type(Rank2Shape::of(left), *n, quantity)
+        }
+        (
+            Type::Matrix { quantity: lq, .. }
+            | Type::Tensor {
+                rank: 2,
+                quantity: lq,
+                ..
+            },
+            Type::Matrix { quantity: rq, .. }
+            | Type::Tensor {
+                rank: 2,
+                quantity: rq,
+                ..
+            },
+        ) if op == BinOp::Mul => {
+            let quantity = infer_mul_div_result(op, lq, rq)?;
+            matrix_times_matrix_type(left, right, quantity)
+        }
+
         // ── Complex(q) ────────────────────────────────────────────────────────
         // Complex×Complex and Complex×Scalar COMBINE dimensions (mul/div,
         // matching the Scalar⊗Scalar core); Complex×Int PRESERVES the
@@ -610,7 +656,8 @@ pub(crate) fn infer_mul_div_result(
             Ok(Type::Transform(*n1))
         }
 
-        // Every other operand-kind pairing (aggregate×aggregate; degenerate
+        // Every other operand-kind pairing (an aggregate×aggregate that is not
+        // a matrix product, such as Vector×Matrix, Matrix×Point or rank-1
         // Tensor×Vector; order-reversed Vector/Point×Transform;
         // List/String/Bool; non-commutative Div reversals;
         // and `Type::Applied`/`Type::StructureRef`/`Type::Union` nominal
@@ -632,6 +679,62 @@ pub(crate) enum MulDivRefusal {
     DimensionOverflow,
     /// The result needs a compound dimension of a dimension parameter.
     CompoundDimensionParam,
+    /// A matrix product's inner extents are both known and differ. A vector
+    /// right operand counts as one column, so its rows are its components.
+    InnerDimensions { left_cols: usize, right_rows: usize },
+}
+
+/// The type of `matrix * vector` over cells of `quantity`: a vector with one
+/// component per matrix row. A `matrix` of `None` and `components` of 0 are
+/// extents the compiler could not see.
+fn matrix_times_vector_type(
+    matrix: Option<Rank2Shape>,
+    components: usize,
+    quantity: Type,
+) -> Result<Type, MulDivRefusal> {
+    refuse_unequal_inner_dimensions(
+        matrix.map(|m| m.cols),
+        (components > 0).then_some(components),
+    )?;
+    Ok(Type::Vector {
+        n: matrix.map_or(0, |m| m.rows),
+        quantity: Box::new(quantity),
+    })
+}
+
+/// The type of the product of two rank-2 operands over cells of `quantity`. Two
+/// `Tensor<2, N>` contract to a `Tensor<2, N>`; a `Matrix` operand makes the
+/// product a `Matrix`, square or not (spec §5.1).
+fn matrix_times_matrix_type(
+    left: &Type,
+    right: &Type,
+    quantity: Type,
+) -> Result<Type, MulDivRefusal> {
+    let shapes = (Rank2Shape::of(left), Rank2Shape::of(right));
+    refuse_unequal_inner_dimensions(shapes.0.map(|l| l.cols), shapes.1.map(|r| r.rows))?;
+    let (Some(l), Some(r)) = shapes else {
+        return Ok(rank2_type(None, quantity));
+    };
+    Ok(match (left, right) {
+        (Type::Tensor { .. }, Type::Tensor { .. }) => Type::tensor(2, l.rows, quantity),
+        _ => Type::matrix(l.rows, r.cols, quantity),
+    })
+}
+
+/// `Err(InnerDimensions)` when both extents are known and differ.
+fn refuse_unequal_inner_dimensions(
+    left_cols: Option<usize>,
+    right_rows: Option<usize>,
+) -> Result<(), MulDivRefusal> {
+    match (left_cols, right_rows) {
+        (Some(left_cols), Some(right_rows)) if left_cols != right_rows => {
+            Err(MulDivRefusal::InnerDimensions {
+                left_cols,
+                right_rows,
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The dimension of `l op r` for `*`/`/`, or `DimensionOverflow` when an
@@ -785,10 +888,10 @@ pub(crate) fn is_gradual_operand(ty: &Type) -> bool {
 /// via `expr.rs::compile_binop` calling this function directly, as the input
 /// to the operand-kind guard's poison decision.
 ///
-/// `Ok(ty)` passes through unchanged. `Err(DimensionOverflow)` and
-/// `Err(CompoundDimensionParam)` are `Type::Error`. `Err(OperandKinds)`
-/// collapses to the pre-β2
-/// `Type::Int` placeholder (which the `expr.rs` guard then poisons to
+/// `Ok(ty)` passes through unchanged. `Err(DimensionOverflow)`,
+/// `Err(CompoundDimensionParam)` and `Err(InnerDimensions)` are `Type::Error`.
+/// `Err(OperandKinds)` collapses to the pre-β2 `Type::Int` placeholder (which
+/// the `expr.rs` guard then poisons to
 /// `Type::Error`), EXCEPT when an operand matches `is_gradual_operand`
 /// above — then that operand's own type propagates unchanged instead, so an
 /// unresolved/poisoned operand survives arithmetic rather than leaking
@@ -809,9 +912,11 @@ pub(crate) fn mul_div_result_or_placeholder(
 ) -> Type {
     match inferred {
         Ok(ty) => ty,
-        Err(MulDivRefusal::DimensionOverflow | MulDivRefusal::CompoundDimensionParam) => {
-            Type::Error
-        }
+        Err(
+            MulDivRefusal::DimensionOverflow
+            | MulDivRefusal::CompoundDimensionParam
+            | MulDivRefusal::InnerDimensions { .. },
+        ) => Type::Error,
         Err(MulDivRefusal::OperandKinds) => {
             if left.is_error() || right.is_error() {
                 Type::Error
