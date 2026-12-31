@@ -2611,41 +2611,36 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "empty connectivity")]
-    fn assemble_stiffness_empty_connectivity_panics() {
-        let k_e = ElementStiffness::zeros(3);
-        let element = AssemblyElement {
-            id: 7,
-            connectivity: &[],
-            k_e: &k_e,
-        };
-        let _ = assemble_uncancelled(1, &[element], 1);
+    #[should_panic(expected = "AssemblyElement { id: 7 } has empty connectivity")]
+    fn new_rejects_empty_connectivity_naming_the_element() {
+        let _ = AssemblyElement::new(7, &[], &ElementStiffness::zeros(3));
     }
 
     #[test]
-    #[should_panic(expected = "k_e.n_dofs (= 20) is not divisible by")]
-    fn assemble_stiffness_non_divisible_n_dofs_panics() {
-        let k_e = ElementStiffness::zeros(20);
-        let conn = [0usize, 1, 2];
-        let element = AssemblyElement {
-            id: 13,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_uncancelled(3, &[element], 1);
+    #[should_panic(
+        expected = "AssemblyElement { id: 5 } has connectivity.len() = 1 but k_e.n_dofs = 0 ⇒ dofs_per_node = 0"
+    )]
+    fn new_rejects_zero_dofs_per_node_naming_the_element() {
+        let _ = AssemblyElement::new(5, &[0], &ElementStiffness::zeros(0));
     }
 
+    /// BT4: an element whose `k_e.n_dofs` is not a multiple of its node count
+    /// never reaches `detect_orphan_dofs`, which would truncate its DOF stride.
     #[test]
-    #[should_panic(expected = "dofs_per_node = 0")]
-    fn assemble_stiffness_zero_dofs_per_node_panics() {
-        let k_e = ElementStiffness::zeros(0);
-        let conn = [0usize];
-        let element = AssemblyElement {
-            id: 5,
-            connectivity: &conn,
-            k_e: &k_e,
-        };
-        let _ = assemble_uncancelled(1, &[element], 1);
+    #[should_panic(
+        expected = "AssemblyElement { id: 13 } has connectivity.len() = 3 but k_e.n_dofs (= 20) is not divisible by"
+    )]
+    fn malformed_element_in_a_mixed_mesh_cannot_reach_detect_orphan_dofs() {
+        let mat = dimensionless_steel_like();
+        let k_e_tet = element_stiffness_p1(&UNIT_TET_P1, &mat);
+        let k_e_shell = shell_element_stiffness(&UNIT_TRI, SHELL_T, &mat);
+        let k_e_malformed = ElementStiffness::zeros(20);
+        let elements = [
+            AssemblyElement::new(0, &[0, 1, 2, 3], &k_e_tet),
+            AssemblyElement::new(1, &[0, 4, 5], &k_e_shell),
+            AssemblyElement::new(13, &[1, 2, 3], &k_e_malformed),
+        ];
+        let _ = detect_orphan_dofs(6, &elements);
     }
 
     #[test]
