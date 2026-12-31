@@ -4441,6 +4441,9 @@ pub(crate) fn eval_mul(lv: &Value, rv: &Value) -> Value {
             ),
             _ => Value::Undef,
         },
+        // Value::Matrix on either side: multiply as the rank-2 Tensor it stands for
+        (Value::Matrix(_), other) => eval_mul(&lv.clone().canonicalize_matrix(), other),
+        (other, Value::Matrix(_)) => eval_mul(other, &rv.clone().canonicalize_matrix()),
         // Matrix * Matrix, both rank-2 Tensors
         (Value::Tensor(left), Value::Tensor(right)) if is_rank2(right) => {
             matrix_times_matrix(left, right, MATRIX_CELL_OPS)
@@ -4738,6 +4741,8 @@ pub(crate) fn eval_div(lv: &Value, rv: &Value) -> Value {
             im: im / r,
             dimension: *dimension,
         },
+        // Value::Matrix / Scalar: divide as the rank-2 Tensor it stands for
+        (Value::Matrix(_), scalar) => eval_div(&lv.clone().canonicalize_matrix(), scalar),
         // Tensor / Scalar: divide each component by the scalar
         (Value::Tensor(components), scalar) if !matches!(scalar, Value::Tensor(_)) => {
             scale_components(components, scalar, eval_div, Value::Tensor)

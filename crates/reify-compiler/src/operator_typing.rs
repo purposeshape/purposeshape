@@ -411,9 +411,8 @@ pub(crate) fn add_sub_dimensioned_complex_reject(left: &Type, right: &Type) -> b
 ///
 /// Pinned row-for-row against the frozen runtime characterization suite:
 /// `crates/reify-expr/tests/mul_div_runtime_truth_table.rs` (β1, task 5052).
-/// Only that file's `INTENTIONAL` rows become `Ok`; `STRUCTURAL-Undef`,
-/// `degenerate-NOT-intentional`, and `Matrix-diagnostic` rows all become
-/// `Err(OperandKinds)`. `DATA-DRIVEN-Undef` rows (divide-by-zero) are
+/// Only that file's `INTENTIONAL` rows become `Ok`; `STRUCTURAL-Undef` rows
+/// become `Err(OperandKinds)`. `DATA-DRIVEN-Undef` rows (divide-by-zero) are
 /// excluded — they are a runtime VALUE question, not a static TYPE question.
 ///
 /// Callers: `infer_binop_type`'s `Mul`/`Div` arm (below) delegates here
@@ -427,7 +426,7 @@ pub(crate) fn add_sub_dimensioned_complex_reject(left: &Type, right: &Type) -> b
 /// disagree with itself (mirrors the `modulo_operands_are_int` /
 /// `is_orderable_scalar` predicate-here / emission-in-`expr.rs` split).
 ///
-/// Aggregate "scale" arms (`Vector`/`Point`/`Tensor` ⊗ scalar-like) recurse
+/// Aggregate "scale" arms (`Vector`/`Point`/`Tensor`/`Matrix` ⊗ scalar-like) recurse
 /// this same function over the aggregate's quantity slot, mirroring the
 /// runtime's `scale_components(.., eval_mul/eval_div, ..)`, which itself maps
 /// `eval_mul`/`eval_div` over each component against the same "scalar"
@@ -489,7 +488,7 @@ pub(crate) fn infer_mul_div_result(
             Err(MulDivRefusal::CompoundDimensionParam)
         }
 
-        // ── Aggregate scale: Vector/Point/Tensor ⊗ scalar-like ───────────────
+        // ── Aggregate scale: Vector/Point/Tensor/Matrix ⊗ scalar-like ────────
         // `Aggregate / scalar-like` and `Aggregate * scalar-like` share one arm
         // (valid for both ops with the aggregate on the LEFT). The reverse
         // order (`scalar-like * Aggregate`) is Mul-only — Div has no
@@ -537,6 +536,14 @@ pub(crate) fn infer_mul_div_result(
                 n: *n,
                 quantity: Box::new(q),
             })
+        }
+        (Type::Matrix { m, n, quantity }, other) if is_mul_div_scalar_like(other) => {
+            infer_mul_div_result(op, quantity, other).map(|q| Type::matrix(*m, *n, q))
+        }
+        (other, Type::Matrix { m, n, quantity })
+            if op == BinOp::Mul && is_mul_div_scalar_like(other) =>
+        {
+            infer_mul_div_result(op, quantity, other).map(|q| Type::matrix(*m, *n, q))
         }
 
         // ── Direction ⊗ scalar-like — Mul only (direction-typing C6) ────────
@@ -604,8 +611,8 @@ pub(crate) fn infer_mul_div_result(
         }
 
         // Every other operand-kind pairing (aggregate×aggregate; degenerate
-        // Tensor×Vector; order-reversed Vector/Point×Transform; Matrix in
-        // either position; List/String/Bool; non-commutative Div reversals;
+        // Tensor×Vector; order-reversed Vector/Point×Transform;
+        // List/String/Bool; non-commutative Div reversals;
         // and `Type::Applied`/`Type::StructureRef`/`Type::Union` nominal
         // struct/union types) has no runtime-intentional arm and is
         // INTENTIONALLY `Err(OperandKinds)`: none of these are in the
