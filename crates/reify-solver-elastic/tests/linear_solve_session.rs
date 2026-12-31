@@ -45,8 +45,9 @@ use fea_harness::bits;
 #[path = "common/linear_solve_fixtures.rs"]
 mod linear_solve_fixtures;
 use linear_solve_fixtures::{
-    BT4_A, BT4_B, BT4_N, LIMITS, build_cantilever, calls, cantilever, indefinite_block, prepare,
-    prepared, quiet, recorded, scattered_rhs, solve, system, unit_pair,
+    BT4_A, BT4_B, BT4_N, LIMITS, build_cantilever, calls, cantilever, indefinite_block,
+    nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs, solve, system,
+    unit_pair,
 };
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
@@ -578,7 +579,10 @@ fn triplets(k: &SparseRowMat<usize, f64>) -> Vec<Triplet<usize, usize, f64>> {
 
 #[test]
 fn equal_matrices_built_apart_have_equal_content_hashes() {
-    let cantilever = || system(build_cantilever().0);
+    let cantilever = || {
+        let (k, _, nodes) = build_cantilever();
+        nodal_system(k, nodes)
+    };
     assert_eq!(cantilever().content_hash(), cantilever().content_hash());
     let line = || system(tridiagonal(80));
     assert_eq!(line().content_hash(), line().content_hash());
@@ -631,6 +635,18 @@ fn the_pattern_hash_reads_the_stored_positions_and_no_value() {
 }
 
 #[test]
+fn a_moved_node_changes_the_content_hash_and_not_the_pattern_hash() {
+    let n = 80;
+    let on = |dofs| SpdSystem::new(tridiagonal(n), dofs).expect("a valid system");
+    let original = on(scalar_dofs(n));
+    let mut dofs = scalar_dofs(n);
+    dofs.node_coords[40][2] = 0.5;
+    let moved = on(dofs);
+    assert_ne!(moved.content_hash(), original.content_hash());
+    assert_eq!(moved.pattern_hash(), original.pattern_hash());
+}
+
+#[test]
 fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
     let (system, f) = cantilever();
     let zero = vec![0.0; f.len()];
@@ -650,9 +666,9 @@ fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
 
 #[test]
 fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
-    let (k, f) = build_cantilever();
+    let (k, f, nodes) = build_cantilever();
     let nnz = k.compute_nnz() as u64;
-    let system = system(k);
+    let system = nodal_system(k, nodes);
 
     let iterative = prepared(&system, LinearSolverChoice::Iterative).held_bytes();
     assert!(
@@ -754,7 +770,10 @@ fn a_session_that_factored_keeps_its_factor_and_any_other_keeps_none() {
 
 #[test]
 fn an_equal_system_is_solved_on_the_cached_factor() {
-    let cantilever = || system(build_cantilever().0);
+    let cantilever = || {
+        let (k, _, nodes) = build_cantilever();
+        nodal_system(k, nodes)
+    };
     let (first, f) = (cantilever(), build_cantilever().1);
     let g = scattered_rhs(f.len());
     for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {

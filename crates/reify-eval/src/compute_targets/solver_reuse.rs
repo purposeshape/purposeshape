@@ -107,8 +107,8 @@ mod tests {
     use faer::sparse::{SparseRowMat, Triplet};
     use reify_solver_elastic::linear_solve::fault_injection::FaultProbe;
     use reify_solver_elastic::linear_solve::{
-        FactorReuse, LinearSolverChoice, Solution, SolveControl, SolveLimits, SolvePolicy,
-        SolveStop, SpdSolver, SpdSystem,
+        FactorReuse, LinearSolverChoice, NearNullspace, Solution, SolveControl, SolveLimits,
+        SolvePolicy, SolveStop, SpdSolver, SpdSystem,
     };
 
     use super::SolverReuse;
@@ -128,7 +128,12 @@ mod tests {
             entries.push(Triplet::new(i - 1, i, -1.0));
         }
         let k = SparseRowMat::try_new_from_triplets(N, N, &entries).expect("in bounds");
-        Arc::new(SpdSystem::new(k).expect("a valid system"))
+        let nodes_on_a_line = NearNullspace {
+            dof_node: (0..N as u32).collect(),
+            dof_component: vec![0; N],
+            node_coords: (0..N).map(|i| [i as f64, 0.0, 0.0]).collect(),
+        };
+        Arc::new(SpdSystem::new(k, nodes_on_a_line).expect("a valid system"))
     }
 
     fn rhs(seed: usize) -> Vec<f64> {

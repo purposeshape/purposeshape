@@ -5,9 +5,16 @@
 use faer::sparse::{SparseRowMat, SymbolicSparseRowMat, Triplet};
 use reify_solver_elastic::eigensolve::test_support::laplacian_pencil;
 use reify_solver_elastic::linear_solve::{
-    FactorEstimate, LinearSolverChoice, PreconditionerKind, SolveFailure, SolvePolicy, SpdSystem,
-    Strategy, StrategyDecision, StrategyReason, SystemInvalid, choose_strategy,
+    FactorEstimate, LinearSolverChoice, NearNullspace, PreconditionerKind, SolveFailure,
+    SolvePolicy, SpdSystem, Strategy, StrategyDecision, StrategyReason, SystemInvalid,
+    choose_strategy,
 };
+
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+#[path = "common/linear_solve_fixtures.rs"]
+mod linear_solve_fixtures;
+use linear_solve_fixtures::scalar_dofs;
 
 /// A CSR matrix whose rows hold exactly `rows[i]`, in the given order, with
 /// no sorting or deduplication.
@@ -44,9 +51,16 @@ fn with_diagonal(diag: [Option<f64>; 4]) -> SparseRowMat<usize, f64> {
     csr_as_given(4, &rows)
 }
 
+/// Why `k`, taken with scalar DOFs, is no valid system.
+fn rejection(k: SparseRowMat<usize, f64>) -> Option<SystemInvalid> {
+    let dofs = scalar_dofs(k.nrows());
+    SpdSystem::new(k, dofs).err()
+}
+
 #[test]
 fn canonical_spd_matrix_is_accepted() {
-    let system = SpdSystem::new(laplacian_pencil(5).0).expect("tridiag(-1,2,-1) is a valid SpdSystem");
+    let system = SpdSystem::new(laplacian_pencil(5).0, scalar_dofs(5))
+        .expect("tridiag(-1,2,-1) is a valid SpdSystem");
     assert_eq!(system.n_dofs(), 5);
 }
 
@@ -59,7 +73,7 @@ fn non_square_matrix_is_rejected_with_its_shape() {
     ];
     let k = SparseRowMat::try_new_from_triplets(3, 4, &t).expect("3x4 triplets");
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NotSquare { rows: 3, cols: 4 })
     );
 }
@@ -74,7 +88,7 @@ fn unsorted_row_is_non_canonical() {
             vec![(1, -1.0), (2, 4.0)],
         ],
     );
-    assert_eq!(SpdSystem::new(k).err(), Some(SystemInvalid::NonCanonical));
+    assert_eq!(rejection(k), Some(SystemInvalid::NonCanonical));
 }
 
 #[test]
@@ -87,7 +101,7 @@ fn duplicated_column_is_non_canonical() {
             vec![(1, -1.0), (2, 4.0)],
         ],
     );
-    assert_eq!(SpdSystem::new(k).err(), Some(SystemInvalid::NonCanonical));
+    assert_eq!(rejection(k), Some(SystemInvalid::NonCanonical));
 }
 
 #[test]
@@ -99,14 +113,14 @@ fn non_compressed_storage_is_non_canonical() {
     let vals = vec![4.0, -1.0, -1.0, 4.0, 0.0, -1.0, 4.0];
     let symbolic = SymbolicSparseRowMat::new_unsorted_checked(3, 3, row_ptr, row_nnz, col_idx);
     let k = SparseRowMat::new(symbolic, vals);
-    assert_eq!(SpdSystem::new(k).err(), Some(SystemInvalid::NonCanonical));
+    assert_eq!(rejection(k), Some(SystemInvalid::NonCanonical));
 }
 
 #[test]
 fn missing_diagonal_is_rejected() {
     let k = with_diagonal([Some(4.0), None, Some(4.0), Some(4.0)]);
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonPositiveDiagonal { dof: 1 })
     );
 }
@@ -115,7 +129,7 @@ fn missing_diagonal_is_rejected() {
 fn zero_diagonal_is_rejected() {
     let k = with_diagonal([Some(4.0), Some(4.0), Some(0.0), Some(4.0)]);
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonPositiveDiagonal { dof: 2 })
     );
 }
@@ -124,7 +138,7 @@ fn zero_diagonal_is_rejected() {
 fn negative_diagonal_is_rejected() {
     let k = with_diagonal([Some(-4.0), Some(4.0), Some(4.0), Some(4.0)]);
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonPositiveDiagonal { dof: 0 })
     );
 }
@@ -133,7 +147,7 @@ fn negative_diagonal_is_rejected() {
 fn nan_diagonal_is_a_non_finite_entry() {
     let k = with_diagonal([Some(4.0), Some(4.0), Some(4.0), Some(f64::NAN)]);
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonFiniteEntry { row: 3, col: 3 })
     );
 }
@@ -142,7 +156,7 @@ fn nan_diagonal_is_a_non_finite_entry() {
 fn infinite_diagonal_is_a_non_finite_entry() {
     let k = with_diagonal([Some(4.0), Some(f64::INFINITY), Some(4.0), Some(4.0)]);
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonFiniteEntry { row: 1, col: 1 })
     );
 }
@@ -159,7 +173,7 @@ fn non_finite_off_diagonal_is_rejected_with_its_position() {
             ],
         );
         assert_eq!(
-            SpdSystem::new(k).err(),
+            rejection(k),
             Some(SystemInvalid::NonFiniteEntry { row: 1, col: 2 }),
             "{bad}"
         );
@@ -177,7 +191,7 @@ fn first_non_finite_entry_in_row_major_order_is_named() {
         ],
     );
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonFiniteEntry { row: 1, col: 2 })
     );
 }
@@ -194,7 +208,7 @@ fn non_finite_entry_after_an_empty_row_names_its_own_row() {
         ],
     );
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonFiniteEntry { row: 3, col: 0 })
     );
 }
@@ -203,7 +217,7 @@ fn non_finite_entry_after_an_empty_row_names_its_own_row() {
 fn lowest_offending_dof_is_named() {
     let k = with_diagonal([Some(4.0), Some(0.0), Some(4.0), None]);
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonPositiveDiagonal { dof: 1 })
     );
 }
@@ -219,7 +233,7 @@ fn shape_is_checked_before_canonical_form() {
         ],
     );
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NotSquare { rows: 3, cols: 4 })
     );
 }
@@ -234,7 +248,7 @@ fn canonical_form_is_checked_before_finiteness() {
             vec![(2, 4.0)],
         ],
     );
-    assert_eq!(SpdSystem::new(k).err(), Some(SystemInvalid::NonCanonical));
+    assert_eq!(rejection(k), Some(SystemInvalid::NonCanonical));
 }
 
 #[test]
@@ -248,7 +262,7 @@ fn finiteness_is_checked_before_the_diagonal() {
         ],
     );
     assert_eq!(
-        SpdSystem::new(k).err(),
+        rejection(k),
         Some(SystemInvalid::NonFiniteEntry { row: 2, col: 1 })
     );
 }
@@ -263,7 +277,81 @@ fn canonical_form_is_checked_before_the_diagonal() {
             vec![(2, 4.0)],
         ],
     );
-    assert_eq!(SpdSystem::new(k).err(), Some(SystemInvalid::NonCanonical));
+    assert_eq!(rejection(k), Some(SystemInvalid::NonCanonical));
+}
+
+/// Why a valid 5×5 matrix with `dofs` is no valid system.
+fn dofs_rejection(dofs: NearNullspace) -> Option<SystemInvalid> {
+    SpdSystem::new(laplacian_pencil(5).0, dofs).err()
+}
+
+#[test]
+fn a_near_nullspace_of_another_length_is_rejected_naming_the_lengths() {
+    let mut short_nodes = scalar_dofs(5);
+    short_nodes.dof_node.pop();
+    assert_eq!(
+        dofs_rejection(short_nodes),
+        Some(SystemInvalid::NearNullspaceLength {
+            n_dofs: 5,
+            dof_node: 4,
+            dof_component: 5
+        })
+    );
+    let mut long_components = scalar_dofs(5);
+    long_components.dof_component.push(0);
+    assert_eq!(
+        dofs_rejection(long_components),
+        Some(SystemInvalid::NearNullspaceLength {
+            n_dofs: 5,
+            dof_node: 5,
+            dof_component: 6
+        })
+    );
+}
+
+#[test]
+fn a_dof_of_an_unknown_node_or_component_is_rejected_naming_it() {
+    let mut unknown_node = scalar_dofs(5);
+    unknown_node.dof_node[3] = 5;
+    assert_eq!(
+        dofs_rejection(unknown_node),
+        Some(SystemInvalid::UnknownNode {
+            dof: 3,
+            node: 5,
+            n_nodes: 5
+        })
+    );
+    let mut unknown_component = scalar_dofs(5);
+    unknown_component.dof_component[2] = 3;
+    assert_eq!(
+        dofs_rejection(unknown_component),
+        Some(SystemInvalid::UnknownComponent {
+            dof: 2,
+            component: 3
+        })
+    );
+}
+
+#[test]
+fn a_non_finite_coordinate_is_rejected_naming_its_node() {
+    for coordinate in [f64::NAN, f64::INFINITY] {
+        let mut dofs = scalar_dofs(5);
+        dofs.node_coords[4][1] = coordinate;
+        assert_eq!(
+            dofs_rejection(dofs),
+            Some(SystemInvalid::NonFiniteCoordinate { node: 4 }),
+            "{coordinate}"
+        );
+    }
+}
+
+#[test]
+fn the_matrix_is_checked_before_the_near_nullspace() {
+    let k = with_diagonal([Some(4.0), None, Some(4.0), Some(4.0)]);
+    assert_eq!(
+        SpdSystem::new(k, scalar_dofs(3)).err(),
+        Some(SystemInvalid::NonPositiveDiagonal { dof: 1 })
+    );
 }
 
 // ---------------------------------------------------------------------------

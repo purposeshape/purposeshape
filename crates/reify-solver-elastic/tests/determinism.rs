@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use faer::sparse::SparseRowMat;
 use reify_solver_elastic::linear_solve::{
-    LinearSolverChoice, SolveControl, SolveLimits, SolvePolicy, SolveReport, SpdSolver, SpdSystem,
-    Strategy,
+    LinearSolverChoice, NearNullspace, SolveControl, SolveLimits, SolvePolicy, SolveReport,
+    SpdSolver, SpdSystem, Strategy,
 };
 use reify_solver_elastic::{
     DirichletBc, IsotropicElastic, StressElement, apply_dirichlet_row_elimination,
@@ -78,7 +78,10 @@ impl Cantilever {
         let mut k = k_assembled.clone();
         let mut f_eliminated = self.raw_f.clone();
         apply_dirichlet_row_elimination(&mut k, &mut f_eliminated, &self.clamp);
-        let system = Arc::new(SpdSystem::new(k).expect("the clamped cantilever is SPD"));
+        let system = Arc::new(
+            SpdSystem::new(k, NearNullspace::of_nodes(self.nodes.clone()))
+                .expect("the clamped cantilever is SPD"),
+        );
 
         let mut never_stop = |_: &_| ControlFlow::Continue(());
         let mut ctl = SolveControl::new(&mut never_stop);

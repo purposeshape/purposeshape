@@ -17,8 +17,8 @@ use std::sync::{Arc, OnceLock};
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::linear_solve::fault_injection::FaultProbe;
 use reify_solver_elastic::linear_solve::{
-    LinearSolverChoice, Solution, SolveControl, SolveEvent, SolveLimits, SolvePolicy, SolveStop,
-    SpdSolver, SpdSystem,
+    LinearSolverChoice, NearNullspace, Solution, SolveControl, SolveEvent, SolveLimits,
+    SolvePolicy, SolveStop, SpdSolver, SpdSystem,
 };
 use reify_solver_elastic::{
     AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic,
@@ -35,7 +35,8 @@ pub const LIMITS: SolveLimits = SolveLimits {
 /// F1: the engine's smoke cantilever after boundary conditions — a
 /// 1.0×0.1×0.1 m steel beam on a 60×1×6 Kuhn-split hex grid, the x=0 face
 /// clamped and −1000 N in z spread equally over the x=L face. 2,562 DOF.
-pub fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
+/// Returns `K`, `f` and the node coordinates.
+pub fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>) {
     const L: f64 = 1.0;
     const NX: usize = 60;
     let steel = IsotropicElastic {
@@ -65,13 +66,13 @@ pub fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
         f[3 * n + 2] -= 1000.0 / tip.len() as f64;
     }
     apply_dirichlet_row_elimination(&mut k, &mut f, &clamp);
-    (k, f)
+    (k, f, nodes)
 }
 
 pub fn cantilever() -> (Arc<SpdSystem>, Vec<f64>) {
-    static F1: OnceLock<(SparseRowMat<usize, f64>, Vec<f64>)> = OnceLock::new();
-    let (k, f) = F1.get_or_init(build_cantilever);
-    let system = system(k.clone());
+    static F1: OnceLock<(SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>)> = OnceLock::new();
+    let (k, f, nodes) = F1.get_or_init(build_cantilever);
+    let system = nodal_system(k.clone(), nodes.clone());
     assert_eq!(
         system.n_dofs(),
         2562,
@@ -103,8 +104,26 @@ pub fn indefinite_block() -> SparseRowMat<usize, f64> {
     SparseRowMat::try_new_from_triplets(BT4_N, BT4_N, &trips).unwrap()
 }
 
+/// The near-nullspace of `n` DOFs that are the x displacements of `n` nodes
+/// on a line.
+pub fn scalar_dofs(n: usize) -> NearNullspace {
+    NearNullspace {
+        dof_node: (0..n as u32).collect(),
+        dof_component: vec![0; n],
+        node_coords: (0..n).map(|i| [i as f64, 0.0, 0.0]).collect(),
+    }
+}
+
+/// `k` as a system of scalar DOFs.
 pub fn system(k: SparseRowMat<usize, f64>) -> Arc<SpdSystem> {
-    Arc::new(SpdSystem::new(k).expect("fixture is a valid SpdSystem"))
+    let dofs = scalar_dofs(k.nrows());
+    Arc::new(SpdSystem::new(k, dofs).expect("fixture is a valid SpdSystem"))
+}
+
+/// `k` as a system that keeps every DOF of `nodes`.
+pub fn nodal_system(k: SparseRowMat<usize, f64>, nodes: Vec<[f64; 3]>) -> Arc<SpdSystem> {
+    let dofs = NearNullspace::of_nodes(nodes);
+    Arc::new(SpdSystem::new(k, dofs).expect("fixture is a valid SpdSystem"))
 }
 
 /// A deterministic RHS with no structure a solver could accidentally respect.

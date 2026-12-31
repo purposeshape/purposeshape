@@ -7,14 +7,18 @@ mod cached;
 mod control;
 pub(crate) mod direct;
 pub mod fault_injection;
+mod near_nullspace;
 mod outcome;
 pub(crate) mod pcg;
 mod policy;
 mod session;
 mod system;
+#[cfg(test)]
+pub(crate) mod test_cube;
 
 pub use cached::CachedFactor;
 pub use control::{SolveControl, SolveEvent, SolvePhase};
+pub use near_nullspace::NearNullspace;
 pub use outcome::{
     FactorReuse, NpdSite, Solution, SolveFailure, SolveLimits, SolveReport, SolveStop,
 };
