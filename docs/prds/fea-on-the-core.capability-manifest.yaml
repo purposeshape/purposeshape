@@ -153,7 +153,7 @@ tasks:
       kind: manual
       reason: the PRD names no symbol for the slot (the leaf's own choice); scenario F1 and the entry are the check
   - name: elastic-box-form-on-the-core
-    binding: 'built here: the two box overloads of `solve_elastic_static` run as a child at the call''s place on the FEA worker, label selectors converted to `Target::Named`, `iterations` and `warm_started` left undefined with a recorded reason (PRD 5.3, P20, 14.2 β₁); the `deterministic: true` row equals the old engine''s for `fea_cantilever_deterministic.ri` in every field except those two (PRD 12)'
+    binding: 'built here: the two box overloads of `solve_elastic_static` run as a child at the call''s place on the FEA worker, label selectors converted to `Target::Named`, `iterations` and `warm_started` left undefined with a recorded reason (PRD 5.3, P20, 14.2 β₁); the `deterministic: true` row equals the old engine''s for `crates/reify-cli/tests/fixtures/fea_cantilever_deterministic.ri` in every field except those two (PRD 12)'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -871,7 +871,7 @@ tasks:
   note: The shared corpus files (PRD 14.1 rule 11) are `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, `crates/reify-eval-instances/tests/corpus/built.toml`, `crates/reify-eval-instances/tests/corpus/waiting.toml` and `crates/reify-eval-instances/tests/corpus_runner/solving.rs`.
   capabilities:
   - name: word-fea-body-in-runner-list
-    binding: 'built here: the needs word `fea-body` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 14.1 rule 1, 14.2 ζ''s "Word `fea-body`"); the entries that need it are `hole-face-clamp-by-a-predicate-includes-rims`, `point-load-on-a-vertex-selector`, `pressure-on-a-realized-face` and the entry from `fea_body_cantilever.ri`. The shared corpus files (PRD 14.1 rule 11) are `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, `crates/reify-eval-instances/tests/corpus/built.toml`, `crates/reify-eval-instances/tests/corpus/waiting.toml` and `crates/reify-eval-instances/tests/corpus_runner/solving.rs`.'
+    binding: 'built here: the needs word `fea-body` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 14.1 rule 1, 14.2 ζ''s "Word `fea-body`"); the entries that need it are `hole-face-clamp-by-a-predicate-includes-rims`, `point-load-on-a-vertex-selector`, `pressure-on-a-realized-face` and the entry from `crates/reify-eval/tests/fixtures/fea_body_cantilever.ri`. The shared corpus files (PRD 14.1 rule 11) are `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, `crates/reify-eval-instances/tests/corpus/built.toml`, `crates/reify-eval-instances/tests/corpus/waiting.toml` and `crates/reify-eval-instances/tests/corpus_runner/solving.rs`.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -922,9 +922,9 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: a refusal pinned by the fixtures `fea_body_cantilever_adaptive.ri` and its refined-vs-seed twin and by scenario W5's accessor; ι's task id is stamped at filing, so no pattern can name it now
+      reason: a refusal pinned by the fixtures `crates/reify-eval/tests/fixtures/fea_body_cantilever_adaptive.ri` and its refined-vs-seed twin and by scenario W5's accessor; ι's task id is stamped at filing, so no pattern can name it now
   - name: label-refusals-not-built-yet
-    binding: 'built here: the two shapes R9 and R10 refuse (a label on a body other than `root` or `x_min`; a PinnedSupport on a realized face) answer "not built yet" naming #9381 on the new engine, and the old engine''s answers for `support_policy_body_tip_target.ri` and `support_policy_body_pinned_root.ri` are unchanged (PRD 5.5, P21)'
+    binding: 'built here: the two shapes R9 and R10 refuse (a label on a body other than `root` or `x_min`; a PinnedSupport on a realized face) answer "not built yet" naming #9381 on the new engine, and the old engine''s answers for `tests/prd-gate/fixtures/support_policy_body_tip_target.ri` and `tests/prd-gate/fixtures/support_policy_body_pinned_root.ri` are unchanged (PRD 5.5, P21)'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -1044,7 +1044,7 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: the sibling code's name is the leaf's to choose (PRD 5.5 says only "a sibling code"); the entry on `dcr_load_ctor_dimension_silent.ri`'s `face(body, "top")` is the check
+      reason: the sibling code's name is the leaf's to choose (PRD 5.5 says only "a sibling code"); the entry on `tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri`'s `face(body, "top")` is the check
   - name: loads-apply-identity-entries
     binding: 'built here: the identity entries of PRD section 12 on box and body under `deterministic: true`: `TractionLoad(f, p, d)` bit-equals `PressureLoad(f, p, Fixed{d})`, and `BodyForce(80000 N/m^3, -Z)` bit-equals `Gravity(10 m/s^2, -Z)` on density 8000 kg/m^3; `reify eval` on a box scene with a `TractionLoad` prints a non-zero stress where it exited 1 before; a `TractionLoad` without `direction` is a missing-argument error'
     verdict: PASS
@@ -1134,7 +1134,7 @@ tasks:
   note: The shared corpus files (PRD 14.1 rule 11) are `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, `crates/reify-eval-instances/tests/corpus/built.toml`, `crates/reify-eval-instances/tests/corpus/waiting.toml` and `crates/reify-eval-instances/tests/corpus_runner/solving.rs`.
   capabilities:
   - name: word-adaptive-body-in-runner-list
-    binding: 'built here: the needs word `adaptive-body` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 14.1 rule 1, 14.2 ι''s "Word `adaptive-body`"); the entries that need it are those from `fea_body_cantilever_adaptive.ri` and `fea_body_cantilever_adaptive_refined_vs_seed.ri`. The shared corpus files (PRD 14.1 rule 11) are `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, `crates/reify-eval-instances/tests/corpus/built.toml`, `crates/reify-eval-instances/tests/corpus/waiting.toml` and `crates/reify-eval-instances/tests/corpus_runner/solving.rs`.'
+    binding: 'built here: the needs word `adaptive-body` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 14.1 rule 1, 14.2 ι''s "Word `adaptive-body`"); the entries that need it are those from `crates/reify-eval/tests/fixtures/fea_body_cantilever_adaptive.ri` and `crates/reify-eval/tests/fixtures/fea_body_cantilever_adaptive_refined_vs_seed.ri`. The shared corpus files (PRD 14.1 rule 11) are `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, `crates/reify-eval-instances/tests/corpus/built.toml`, `crates/reify-eval-instances/tests/corpus/waiting.toml` and `crates/reify-eval-instances/tests/corpus_runner/solving.rs`.'
     verdict: PASS
     delivered_check:
       kind: grep

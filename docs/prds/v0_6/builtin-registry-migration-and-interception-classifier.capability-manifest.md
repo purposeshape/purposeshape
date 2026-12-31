@@ -83,7 +83,7 @@ Machine-readable twin: `docs/prds/v0_6/builtin-registry-migration-and-intercepti
 ### S8-β2 — Geometry: the 28 undiagnosed names gain coded rejections
 | Capability | Evidence | Verdict |
 |---|---|---|
-| the silent set is real | `s8_geometry_builtin_silent_undef.ri` eval: all `undef`, generic note only | PASS |
+| the silent set is real | `tests/prd-gate/fixtures/s8_geometry_builtin_silent_undef.ri` eval: all `undef`, generic note only | PASS |
 | delivered | manual — behaviour on the fixture (one coded Error per call); no stable grep expresses "every rejecting arm is coded" | — |
 
 ### S8-β3 — Stdlib `geometry.rs` partition
@@ -106,7 +106,7 @@ Machine-readable twin: `docs/prds/v0_6/builtin-registry-migration-and-intercepti
 ### S8-δ2 — Sweep rejections
 | Capability | Evidence | Verdict |
 |---|---|---|
-| the silent exits are real | `s8_sweep_malformed.ri`: eight `undef`, generic note only | PASS |
+| the silent exits are real | `tests/prd-gate/fixtures/s8_sweep_malformed.ri`: eight `undef`, generic note only | PASS |
 | S6 ο #8843 lands first | dependency edge | PASS |
 | delivered | `Rejection` present in `crates/reify-stdlib/src/sweep.rs`. Accepted gap: proves the type is used, not that every exit is coded; behavioural cover is the fixture | — |
 
@@ -129,7 +129,7 @@ Machine-readable twin: `docs/prds/v0_6/builtin-registry-migration-and-intercepti
 | Capability | Evidence | Verdict |
 |---|---|---|
 | provenance at resolution | `merge_prelude_functions` builds `resolution_functions` (compiler `expr.rs`, `functions_phase.rs`) | PASS |
-| the shadowing defect is real | `s8_user_fn_shadows_builtin.ri`: `m = undef` (user `map_or` swallowed), `clamp`/`floor` replaced silently | PASS |
+| the shadowing defect is real | `tests/prd-gate/fixtures/s8_user_fn_shadows_builtin.ri`: `m = undef` (user `map_or` swallowed), `clamp`/`floor` replaced silently | PASS |
 | S8-λ removes `solve_load_cases` from the intercept first | dependency edge | PASS |
 | delivered | `fn is_intercepted_user_fn\(` absent in `crates/reify-expr/src/dual_eval.rs`; `\.any\(.f. f\.name ==` absent in `crates/reify-compiler/src/expr.rs`; `UserFnShadowsBuiltin` present in `crates/reify-core/src/diagnostics.rs` | — |
 
@@ -182,7 +182,7 @@ Machine-readable twin: `docs/prds/v0_6/builtin-registry-migration-and-intercepti
 | Capability | Evidence | Verdict |
 |---|---|---|
 | reify-ir reachable from all three consumers | Cargo: reify-compiler, reify-expr, reify-eval all depend on reify-ir | PASS |
-| drift is real | `s8_frame_datum_planes.ri` (above) | PASS |
+| drift is real | `tests/prd-gate/fixtures/s8_frame_datum_planes.ri` (above) | PASS |
 | SCC constraint | reify-ir row {boundary_attachment, expr, geometry, value}; the new module imports `value`, is not imported by it | PASS |
 | delivered | `path` `crates/reify-ir/src/datum_projection.rs` present; `const SELF_DATUM_PROJECTION_MEMBERS` absent in `crates/reify-eval/src` | — |
 
@@ -196,7 +196,7 @@ Machine-readable twin: `docs/prds/v0_6/builtin-registry-migration-and-intercepti
 ### S8-κ — Tensor-kernel table; non-positive yield rejected
 | Capability | Evidence | Verdict |
 |---|---|---|
-| divergence real | `s8_safety_factor_nonpositive_yield.ri`: `-2.5`, `0` | PASS |
+| divergence real | `tests/prd-gate/fixtures/s8_safety_factor_nonpositive_yield.ri`: `-2.5`, `0` | PASS |
 | delivered | `fn project_safety_factor_sampled\(` absent in `crates/reify-expr/src/field_reductions.rs`; `SafetyFactorNonPositiveYield` present in `crates/reify-core/src/diagnostics.rs` | — |
 
 ### S8-λ — One `solve_load_cases` home

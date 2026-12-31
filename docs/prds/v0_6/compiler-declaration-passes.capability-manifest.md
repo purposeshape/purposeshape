@@ -6,10 +6,10 @@
 
 | fixture | tree-sitter parse | `reify check` on main |
 |---|---|---|
-| `decl_passes_forward_geometry_alias.ri` | rc 0 | rc 0 — `No constraints violated (1 indeterminate)` |
-| `decl_passes_backward_geometry_alias.ri` | rc 0 | rc 1 — ``comparison `>` left operand must be a comparable kind, got `Geometry` `` |
-| `decl_passes_guarded_port_dropped.ri` | rc 0 | rc 0 — `All constraints satisfied.` (port and meta dropped silently) |
-| `decl_passes_purpose_body_sub_swallowed.ri` | rc 1 (ERROR at the `sub` line) | rc 0 — `All constraints satisfied.` (ERROR child swallowed) |
+| `tests/prd-gate/fixtures/decl_passes_forward_geometry_alias.ri` | rc 0 | rc 0 — `No constraints violated (1 indeterminate)` |
+| `tests/prd-gate/fixtures/decl_passes_backward_geometry_alias.ri` | rc 0 | rc 1 — ``comparison `>` left operand must be a comparable kind, got `Geometry` `` |
+| `tests/prd-gate/fixtures/decl_passes_guarded_port_dropped.ri` | rc 0 | rc 0 — `All constraints satisfied.` (port and meta dropped silently) |
+| `tests/prd-gate/fixtures/decl_passes_purpose_body_sub_swallowed.ri` | rc 1 (ERROR at the `sub` line) | rc 0 — `All constraints satisfied.` (ERROR child swallowed) |
 
 **No OPEN rows.** λ `relation-kind-enum` is bound to S8-ψ #9418 and S6 γ #8830 (retro-critic R6); σ `lowering-populates-spans` is bound to σ itself (syntax-lowering-contract R4). The ξ/ο S7 rows were wired at decompose (#8615, #8627, #8623).
 
@@ -30,7 +30,7 @@ Classify each let once — LetKind / MemberKinds, order-free
 
 | Capability | Evidence / binding | Verdict | Delivered check |
 |---|---|---|---|
-| `forward-alias-divergence-on-main` | probe (debug reify built 2026-10-11; compiler source unchanged since a030ee7528) — reify check tests/prd-gate/fixtures/decl_passes_forward_geometry_alias.ri rc 0 "No constraints violated (1 indeterminate)"; decl_passes_backward_geometry_alias.ri rc 1 "comparison `>` left operand must be a comparable kind, got `Geometry`". Cause read in compile_entity: pass 1 registers a not-yet-classified alias at Type::dimensionless_scalar(); passes 2/3 re-run is_geometry_let against the completed set. | **PASS** | manual: B1 asserts both fixtures give rc 1 and the identical error line after β. |
+| `forward-alias-divergence-on-main` | probe (debug reify built 2026-10-11; compiler source unchanged since a030ee7528) — reify check tests/prd-gate/fixtures/decl_passes_forward_geometry_alias.ri rc 0 "No constraints violated (1 indeterminate)"; tests/prd-gate/fixtures/decl_passes_backward_geometry_alias.ri rc 1 "comparison `>` left operand must be a comparable kind, got `Geometry`". Cause read in compile_entity: pass 1 registers a not-yet-classified alias at Type::dimensionless_scalar(); passes 2/3 re-run is_geometry_let against the completed set. | **PASS** | manual: B1 asserts both fixtures give rc 1 and the identical error line after β. |
 | `stratified-classifier-is-sound` | existing-substrate — is_selector_expr(expr, functions, known_selector_lets) takes no geometry set (geometry.rs), so selectors close first; is_geometry_let returns true for an Ident only via known_geometry_lets.contains and is otherwise independent of the geometry set, so it is monotone once the selector set is fixed; classify_geometry_list_let (geometry_list.rs) reads both final sets. A least fixpoint therefore exists and reproduces the cyclic case pinned by let_scope_tests::cyclic_ident_alias_does_not_crash. | **PASS** | — |
 | `classifier-module` | producer-self (§4 D1) — new let_kind.rs with classify_members -> MemberKinds; absent on main. | **PASS** | grep `fn classify_members\b` present in `crates/reify-compiler/src` |
 | `prologue-sets-gone` | producer-self — compile_entity's `let mut known_geometry_lets: HashSet<&str>` (and its three siblings) are replaced by one MemberKinds value. Retro-critic R4 (2026-10-20): the pattern has 2 hits today (compile_entity and build_structure_def_skeleton), so the check goes green only once β also converts the skeleton or #5494 has deleted it — the intended binding (D1). | **PASS** | grep `let mut known_geometry_lets:\s*HashSet` absent in `crates/reify-compiler/src/entity.rs` |
@@ -58,7 +58,7 @@ ReflectiveQueryKind end to end
 | `matcher-home` | existing-substrate, shape correction — ValueCellKind, is_geometric_param_type and is_material_param_type live in reify-compiler types.rs (reify-eval imports them), so the cell matcher sits there while the enum sits in reify-ir (§4 D3). | **PASS** | — |
 | `enum-present` | producer-self — enum ReflectiveQueryKind in reify-ir. | **PASS** | grep `enum ReflectiveQueryKind\b` present in `crates/reify-ir/src` |
 | `string-field-gone` | producer-self — no String-typed query_kind field remains. | **PASS** | grep `query_kind:\s*String` absent in `crates/reify-ir/src`, `crates/reify-compiler/src` |
-| `parity-baseline` | captured on main 8e6ffcac9d — reify check: stdlib_sim_ready_geom_undef.ri rc 0 sha256 0f21fa69f791…, stdlib_sim_ready_material_active.ri rc 0 c1489f4636e6…, stdlib_sim_ready_material_ok.ri rc 0 2b91836a8e7a…, examples/determinacy_intrinsics.ri rc 0 fafa4b689743…, examples/m5_purpose.ri rc 0 "All constraints satisfied." | **PASS** | manual: B5 asserts byte-identical output against this capture. |
+| `parity-baseline` | captured on main 8e6ffcac9d — reify check: crates/reify-cli/tests/fixtures/stdlib_sim_ready_geom_undef.ri rc 0 sha256 0f21fa69f791…, crates/reify-cli/tests/fixtures/stdlib_sim_ready_material_active.ri rc 0 c1489f4636e6…, crates/reify-cli/tests/fixtures/stdlib_sim_ready_material_ok.ri rc 0 2b91836a8e7a…, examples/determinacy_intrinsics.ri rc 0 fafa4b689743…, examples/m5_purpose.ri rc 0 "All constraints satisfied." | **PASS** | manual: B5 asserts byte-identical output against this capture. |
 
 ## ε — #8734
 

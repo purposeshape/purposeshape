@@ -125,7 +125,7 @@ The premise-verification run covered the six CLI leaves (β, δ, ζ, θ, μ, ν)
 
 ## β #8374 — elastic static on the seam, every lane; ElasticOptions.linear_solver; strategy Info and failure codes; typed cancel; phase-entry progress
 
-- `prereq-8244-cap-and-fixtures` — producer-upstream — #8244 (pending, hard edge): honours `max_iter`/`cg_tolerance` on every solving route, deletes `SOLVER_MAX_ITER`, makes cap exhaustion a coded Error, and ships `fea_cg_cap_exhausted.ri` / `fea_cg_cap_sufficient.ri` (both the reify-eval-fea-tests and reify-cli copies are in its metadata.files). Covers BT13b and the landed `max_iter` default S14 reads. Read on the record 2026-10-08. **PASS**. Check: none (binding only).
+- `prereq-8244-cap-and-fixtures` — producer-upstream — #8244 (pending, hard edge): honours `max_iter`/`cg_tolerance` on every solving route, deletes `SOLVER_MAX_ITER`, makes cap exhaustion a coded Error, and ships `crates/{reify-cli,reify-eval-fea-tests}/tests/fixtures/fea_cg_cap_exhausted.ri` / `crates/{reify-cli,reify-eval-fea-tests}/tests/fixtures/fea_cg_cap_sufficient.ri` (both the reify-eval-fea-tests and reify-cli copies are in its metadata.files). Covers BT13b and the landed `max_iter` default S14 reads. Read on the record 2026-10-08. **PASS**. Check: none (binding only).
 - `seam-and-assembly-upstream` — producer-upstream — α (seam, Direct tier, fault hook for BT13d), ε (`assemble_stiffness`). **PASS**. Check: none (binding only).
 - `adapter-file` — producer-self (S1) — the solve block moves out of `elastic_static.rs` into the adapter. **PASS**. Check: path `crates/reify-eval/src/compute_targets/static_linear_solve.rs` present. Pre-delivery: absent today (rc=1).
 - `stdlib-linear-solver-enum` — producer-self (C6) — `enum LinearSolver { Auto, Direct, Iterative }` in the stdlib. **PASS**. Check: grep `enum LinearSolver *\{` present in `crates/reify-compiler/stdlib`. Pre-delivery: absent today (rc=1).
@@ -386,7 +386,7 @@ transitive dependency closure.
 | BT11 | β | Info on every lane → β; gmsh in reify-eval tests → existing `ensure_gmsh_kernel` dev path | yes |
 | BT12, BT12b | β | typed cancel, phase events → β; dispatch-context cancel → existing | yes |
 | BT13 | β | `unanchored_components`, NPD code → β (Modules now include reify-solver-elastic) | yes |
-| BT13b | β | `fea_cg_cap_exhausted.ri`, cap code → #8244 | yes (hard edge) |
+| BT13b | β | `crates/{reify-cli,reify-eval-fea-tests}/tests/fixtures/fea_cg_cap_exhausted.ri`, cap code → #8244 | yes (hard edge) |
 | BT13c | β | `with_solve_policy` → β; ceiling → α | yes |
 | BT13d | β | fault hook (fail a reservation) → α; OOM code → β | yes |
 | BT13e | β | zero-RHS rule → α | yes |

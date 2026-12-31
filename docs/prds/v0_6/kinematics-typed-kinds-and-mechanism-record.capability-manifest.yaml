@@ -196,8 +196,8 @@ tasks:
       - crates/reify-stdlib/src
       expect: absent
   - name: shared-prefix-defect
-    binding: fixtures tests/prd-gate/fixtures/s6_shared_carriage_tie.ri (fv [[0.5, 0.501]], armA 0.8 m vs armB 1.001 m, false singular), s6_brace_through_snapshot.ri (fv [[0.5, 0.5005]], B at 1.0005 m,
-      singular), s6_ring_through_snapshot.ri, s6_corexy_tie_orientation.ri (orientation A carriage (0.21213, 0.07071) m; orientation B (0.0005, 0) m silently)
+    binding: fixtures tests/prd-gate/fixtures/s6_shared_carriage_tie.ri (fv [[0.5, 0.501]], armA 0.8 m vs armB 1.001 m, false singular), tests/prd-gate/fixtures/s6_brace_through_snapshot.ri (fv [[0.5, 0.5005]], B at 1.0005 m,
+      singular), tests/prd-gate/fixtures/s6_ring_through_snapshot.ri, tests/prd-gate/fixtures/s6_corexy_tie_orientation.ri (orientation A carriage (0.21213, 0.07071) m; orientation B (0.0005, 0) m silently)
     verdict: PASS
     delivered_check:
       kind: manual
@@ -397,7 +397,7 @@ tasks:
   title: MechanismTree (C8)
   capabilities:
   - name: tree-module
-    binding: 'producer-self; fixtures tests/prd-gate/fixtures/s6_idyn_open_after_closing.ri (ids 0,1,2 with 11.31 N; 16.45, 40.10, 17.48 N after #7312) and s6_idyn_closed_flexure.ri (sample 1 tau_a 4.905 N vs open control -14.31 N; T15 target after #7312: tau = [-20.72, 8.85875] N)'
+    binding: 'producer-self; fixtures tests/prd-gate/fixtures/s6_idyn_open_after_closing.ri (ids 0,1,2 with 11.31 N; 16.45, 40.10, 17.48 N after #7312) and tests/prd-gate/fixtures/s6_idyn_closed_flexure.ri (sample 1 tau_a 4.905 N vs open control -14.31 N; T15 target after #7312: tau = [-20.72, 8.85875] N)'
     verdict: PASS
     delivered_check:
       kind: grep

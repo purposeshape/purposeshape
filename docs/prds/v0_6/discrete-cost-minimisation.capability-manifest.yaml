@@ -103,8 +103,8 @@ tasks:
       kind: manual
       reason: substrate routing fact; behaviour pinned by γ boundary tests B3/B11
   - name: natural-formulation-baselines
-    binding: 'signal premises — probes 2026-07-24: discrete_balance_inline.ri exit
-      1 misleading residual; discrete_balance_lets.ri exit 0 all-undef; spike e2e
+    binding: 'signal premises — probes 2026-07-24: tests/prd-gate/fixtures/discrete_balance_inline.ri exit
+      1 misleading residual; tests/prd-gate/fixtures/discrete_balance_lets.ri exit 0 all-undef; spike e2e
       proves post-wiring solve (0.46s exact Bools)'
     verdict: PASS
     delivered_check:
@@ -149,10 +149,10 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: behavioural — cold eval and warm edit_param tests on discrete_enum_auto.ri
+      reason: behavioural — cold eval and warm edit_param tests on tests/prd-gate/fixtures/discrete_enum_auto.ri
         with `s != Supplier.Acme`
   - name: int-auto-baseline-failure
-    binding: 'signal premise — probe: discrete_int_auto.ri exit 1 "not uniquely determined"
+    binding: 'signal premise — probe: tests/prd-gate/fixtures/discrete_int_auto.ri exit 1 "not uniquely determined"
       + undef'
     verdict: PASS
     delivered_check:
@@ -193,7 +193,7 @@ tasks:
     (M-WHOLE §3.1)'
   capabilities:
   - name: mixed-baseline-failure
-    binding: 'signal premise — probe: discrete_mixed.ri exit 1 misleading residual
+    binding: 'signal premise — probe: tests/prd-gate/fixtures/discrete_mixed.ri exit 1 misleading residual
       1.00e0'
     verdict: PASS
     delivered_check:

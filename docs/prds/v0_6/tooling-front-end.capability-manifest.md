@@ -54,9 +54,9 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | ζ | accessor substrate | producer #8743 (S9 ν), upstream edge; absent at main; ζ lowers S9 R4's reify-lsp/reify-cli rows (#8730 member) | PASS | grep `\.all_value_cells\(\)` in `crates/reify-lsp/src` present |
 | ζ | guarded FEA-hint fixture | ζ's own deliverable; guard-aware (R3 MAJ-6): guard cell value from `check_result`, guarded constraints via S9 ν #8743's `all_constraints()`; guard-false half stands. Measured on `tests/prd-gate/fixtures/tooling_fe_guarded_fea_hint.ri`: hint present on `GuardedFeaOn`'s inside-guard and top-level constraints, absent on `GuardedFeaOff`'s; the inside-guard constraint reads the top-level FEA result (#6847). Freshness walks active guarded members, but `Engine::eval` records no freshness for guarded `let`s, so production still reports Final (#11884) | PASS | manual: `diagnostics::guarded_member_tests::b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true` |
 | η | `member_scopes` on `Declaration` | absent at main; `PurposeDef.structures` exists | PASS | grep `fn member_scopes` in `crates/reify-ast/src` present |
-| η | purpose-nested fixture | `tooling_fe_purpose_nested_members.ri` parses, checks clean | PASS | — |
+| η | purpose-nested fixture | `tests/prd-gate/fixtures/tooling_fe_purpose_nested_members.ri` parses, checks clean | PASS | — |
 | θ | hover names `Joint` | no Joint/Field/Purpose/Constraint arm in `hover.rs` | PASS | grep `Declaration::Joint` in `crates/reify-lsp/src/hover.rs` present |
-| θ | hover-kinds fixture | `tooling_fe_hover_decl_kinds.ri` parses, checks clean | PASS | — |
+| θ | hover-kinds fixture | `tests/prd-gate/fixtures/tooling_fe_hover_decl_kinds.ri` parses, checks clean | PASS | — |
 | κ | `LspMethod` enum | `handle_request` matches strings at main; homed in leaf module `crates/reify-lsp/src/lsp_method.rs` (R3 MAJ-3) | PASS | grep `pub enum LspMethod` in `crates/reify-lsp/src` present |
 | κ | GUI lane consumes it | `lane_for_method` lists 8 strings | PASS | grep `LspMethod` in `gui/src-tauri/src/lsp_bridge.rs` present |
 | λ | generated TS method type (HELD S26) | S26's generator, wave 3 | OPEN | manual |

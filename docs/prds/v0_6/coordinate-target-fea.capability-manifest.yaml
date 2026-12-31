@@ -179,7 +179,7 @@ tasks:
         (scenario a) runs in every merge gate; a grep cannot count coded vs code-less
         sites.'
   - name: off-body-and-collinear-rejection
-    binding: 'G6 branch 4 — 7189''s point_support_off_body.ri / point_support_collinear.ri
+    binding: 'G6 branch 4 — 7189''s crates/reify-eval-fea-tests/tests/fixtures/point_support_off_body.ri / crates/reify-eval-fea-tests/tests/fixtures/point_support_collinear.ri
       exit 1 through reify eval (F3: reify check never dispatches FEA trampolines).
       D3: on main the off-body fixture already exits 1 for the WRONG reason (PointSupport
       unresolved: does not conform to trait ''Support''), so the signal asserts MESSAGE
@@ -307,7 +307,7 @@ tasks:
     verdict: PASS
   - name: rebaseline-7189-fixtures
     binding: producer-self — 7189's fixtures (crates/reify-eval-fea-tests/tests/fixtures/point_support_beam_static.ri,
-      point_support_beam_modes.ri, point_support_off_body.ri, point_support_collinear.ri)
+      crates/reify-eval-fea-tests/tests/fixtures/point_support_beam_modes.ri, crates/reify-eval-fea-tests/tests/fixtures/point_support_off_body.ri, crates/reify-eval-fea-tests/tests/fixtures/point_support_collinear.ri)
       change grid because they carry a coordinate kind; old -> new values recorded
       in the test with the reason.
     verdict: PASS
@@ -591,7 +591,7 @@ tasks:
     binding: 'G6 exact in direction (PRD §7) — positive added mass cannot raise any
       eigenvalue (Rayleigh quotient); a mass nearer the first-mode antinode lowers
       f1 more; mass on restrained support DOFs gives <=. Conditions the fixture must
-      meet: (a) TWO fully restrained supports PER END across the width (7189''s point_support_beam_modes.ri
+      meet: (a) TWO fully restrained supports PER END across the width (7189''s crates/reify-eval-fea-tests/tests/fixtures/point_support_beam_modes.ri
       shape; critic blocker 1) with patch radius >= one element edge — a single point
       per end on the axis leaves the rotation about that axis free, making f1 a rigid
       mode (C5: modal adds no guard), so the fixture asserts no rigid-body Warning;

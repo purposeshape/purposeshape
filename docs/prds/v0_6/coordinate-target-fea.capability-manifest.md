@@ -202,8 +202,8 @@ Delivered checks:
   node_patch.rs have no row and no code-less site. **PASS**. Check: manual — the mechanical gate
   already exists: tests/infra/test_reify_audit_pdiag.sh (scenario a) runs in every merge gate; a
   grep cannot count coded vs code-less sites.
-- `off-body-and-collinear-rejection` — G6 branch 4 — 7189's point_support_off_body.ri /
-  point_support_collinear.ri exit 1 through reify eval (F3: reify check never dispatches FEA
+- `off-body-and-collinear-rejection` — G6 branch 4 — 7189's crates/reify-eval-fea-tests/tests/fixtures/point_support_off_body.ri /
+  crates/reify-eval-fea-tests/tests/fixtures/point_support_collinear.ri exit 1 through reify eval (F3: reify check never dispatches FEA
   trampolines). D3: on main the off-body fixture already exits 1 for the WRONG reason (PointSupport
   unresolved: does not conform to trait 'Support'), so the signal asserts MESSAGE text (kind, at,
   distance, h_max / the free-mode count) and the e2e asserts the code by identity — never exit 1
@@ -269,7 +269,7 @@ Delivered checks:
   bit-stable only for a fixed thread count; gated fixtures set deterministic: true (C8). **PASS**.
 - `rebaseline-7189-fixtures` — producer-self — 7189's fixtures
   (crates/reify-eval-fea-tests/tests/fixtures/point_support_beam_static.ri,
-  point_support_beam_modes.ri, point_support_off_body.ri, point_support_collinear.ri) change grid
+  crates/reify-eval-fea-tests/tests/fixtures/point_support_beam_modes.ri, crates/reify-eval-fea-tests/tests/fixtures/point_support_off_body.ri, crates/reify-eval-fea-tests/tests/fixtures/point_support_collinear.ri) change grid
   because they carry a coordinate kind; old -> new values recorded in the test with the reason.
   **PASS**. Check: manual — value re-baseline inside the test diff.
 
@@ -417,7 +417,7 @@ Delivered checks:
 - `bt4-ordering-exact-in-direction` — G6 exact in direction (PRD §7) — positive added mass cannot
   raise any eigenvalue (Rayleigh quotient); a mass nearer the first-mode antinode lowers f1 more;
   mass on restrained support DOFs gives <=. Conditions the fixture must meet: (a) TWO fully
-  restrained supports PER END across the width (7189's point_support_beam_modes.ri shape; critic
+  restrained supports PER END across the width (7189's crates/reify-eval-fea-tests/tests/fixtures/point_support_beam_modes.ri shape; critic
   blocker 1) with patch radius >= one element edge — a single point per end on the axis leaves the
   rotation about that axis free, making f1 a rigid mode (C5: modal adds no guard), so the fixture
   asserts no rigid-body Warning; (b) the head mass is large enough that each strict gap exceeds the

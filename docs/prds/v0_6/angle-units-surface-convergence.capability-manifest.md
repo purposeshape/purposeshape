@@ -61,7 +61,7 @@ below is unchanged.
 Controlled experiment (three isolated repo copies, isolated `XDG_CACHE_HOME`, recompilation proven
 by a deliberate `#error` variant that failed to build):
 
-| Variant | patch at `scanner.c:250` | `tree-sitter parse --quiet unit_middot_mul.ri` |
+| Variant | patch at `scanner.c:250` | `tree-sitter parse --quiet tests/prd-gate/fixtures/unit_middot_mul.ri` |
 |---|---|---|
 | baseline (HEAD) | — | **exit 1**, `(ERROR [24,24]-[24,27])` |
 | HYP A — codepoint | `(c == '*' \|\| c == 0xB7)` | **exit 0**, correct tree (`left: N`, `right: m`) |
@@ -79,15 +79,15 @@ change reaches the `reify` binary; `src/parser.c` is untracked/generated and
 
 `~/.cache/tree-sitter/lib/reify.so` is keyed by language name and invalidated on source mtime, so
 a patched build **in any other directory** silently serves this repo's parses. This produced a
-**false PASS inside this very session**: mid-decompose readings of `unit_middot_mul.ri` returned
+**false PASS inside this very session**: mid-decompose readings of `tests/prd-gate/fixtures/unit_middot_mul.ri` returned
 exit 0 while a concurrent HYP-A build held the cache. Re-run under isolated `XDG_CACHE_HOME`, and
 again after the shared cache was rebuilt clean:
 
 ```
-XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet tests/prd-gate/fixtures/unit_middot_mul.ri  → exit 1  ✓
-XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet …/unit_nm_torque_immediate.ri               → exit 0  ✓
-XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet …/unit_curated_labels_ascii.ri              → exit 0  ✓
-XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet …/bare_angle_silently_accepted.ri           → exit 0  ✓
+XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet tests/prd-gate/fixtures/unit_middot_mul.ri               → exit 1  ✓
+XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet tests/prd-gate/fixtures/unit_nm_torque_immediate.ri      → exit 0  ✓
+XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet tests/prd-gate/fixtures/unit_curated_labels_ascii.ri     → exit 0  ✓
+XDG_CACHE_HOME=<fresh> tree-sitter parse --quiet tests/prd-gate/fixtures/bare_angle_silently_accepted.ri  → exit 0  ✓
 ```
 
 **PRD §3.8's baseline is CORRECT and re-confirmed.** Two independent vectors now agree that `·` is

@@ -77,7 +77,7 @@ the warning would let a leaf "fix" explain into gating and still pass.
 | `measurement-seam-is-upstream` | **DAG-direction** — `Engine::run_measurement_pass` does not exist on main (zero hits). It is created by gui-on-demand-measurement's leaf α, **upstream** by a real edge, whose D1 forbids a second copy of the arm sequence. γ calls it. **[Amended 2026-10-22, υ #8775 BLK-1]** delivered check `measurement-seam-is-upstream` re-scoped from `crates/reify-cli/src/main.rs` to `crates/reify-cli/src`: its future home is `cmd_eval`, which moved to `crates/reify-cli/src/cmd/eval.rs`. | PASS |
 | `openvdb-attach-api-exists` | capability→producer, **wired on main** — `Engine::ensure_openvdb_kernel` is idempotent, registry-driven, and returns false when the adapter is absent. Two production callers today: `cmd_check` and `cmd_build`. | PASS |
 | `eval-never-attaches-openvdb` | **observed by execution** — `reify eval` on an isosurface module emits `no openvdb kernel registered (call ensure_openvdb_kernel()); leaving the BRep/Mesh fallback`, which `reify build` does not. | PASS |
-| `dfm-arm-is-check-only` | **observed by execution** — `driver_contract_dfm_measurement_arm.ri`: `check` exit 1 with `E_DFM_MIN_WALL` + `E_DFM_MIN_FEATURE`; `eval` exit 0 with neither. | PASS |
+| `dfm-arm-is-check-only` | **observed by execution** — `tests/prd-gate/fixtures/driver_contract_dfm_measurement_arm.ri`: `check` exit 1 with `E_DFM_MIN_WALL` + `E_DFM_MIN_FEATURE`; `eval` exit 0 with neither. | PASS |
 | `fixture-parses` | grammar-fixture — `tests/prd-gate/fixtures/driver_contract_dfm_measurement_arm.ri`, 0 ERROR nodes. | PASS |
 
 ### δ — `report` and `explain` adopt the full profile
@@ -95,7 +95,7 @@ the warning would let a leaf "fix" explain into gating and still pass.
 |---|---|---|
 | `test-engine-is-kernel-free` | observed — the test runner's engine builder passes no kernel; its rustdoc documents the solver omission, and the kernel omission is what makes a geometry `@test` structurally Indeterminate. | PASS |
 | `trampoline-half-already-landed` | capability→producer, **wired on main** — the test runner already calls `register_production_compute_fns` (morph `Unavailable`) under `INV-FEA-1`. Only the BRep kernel is missing; ε must not re-do the trampoline half. | PASS |
-| `geometry-test-is-indeterminate` | **observed by execution** — `driver_contract_geometry_test_indeterminate.ri`: `INDETERMINATE TestBlockVolume`, exit 0. | PASS |
+| `geometry-test-is-indeterminate` | **observed by execution** — `tests/prd-gate/fixtures/driver_contract_geometry_test_indeterminate.ri`: `INDETERMINATE TestBlockVolume`, exit 0. | PASS |
 | `solver-half-is-upstream` | **DAG-direction** — the solver for `test` is solver-driver-parity's leaf ζ, upstream by a real edge. ε owns the kernel only. | PASS |
 
 ### ζ — `explain` on the kernel-bearing path
@@ -119,7 +119,7 @@ the warning would let a leaf "fix" explain into gating and still pass.
 
 | Capability | Binding | Verdict |
 |---|---|---|
-| `eval-does-not-gate-today` | **negative-assertion sentinel, observed by execution** — `driver_contract_eval_blind_to_violation.ri`: `check` exit 1 `VIOLATED`, `eval` exit **0** with no constraint output. Rejection ABSENT. | PASS |
+| `eval-does-not-gate-today` | **negative-assertion sentinel, observed by execution** — `tests/prd-gate/fixtures/driver_contract_eval_blind_to_violation.ri`: `check` exit 1 `VIOLATED`, `eval` exit **0** with no constraint output. Rejection ABSENT. | PASS |
 | `shared-verdict-fold-exists` | capability→producer, **wired on main** — `ConstraintOutcome`, `report_constraint_results`, `check_fails`, `build_is_success` and `finish_check` all exist and are used by check and build. θ routes through them. **[Amended 2026-10-20, τ #8758 BLK-1]** delivered check re-scoped from `crates/reify-cli/src/main.rs` to `crates/reify-cli/src`: `enum ConstraintOutcome` moved to `crates/reify-cli/src/check_verdict.rs`. | PASS |
 | `fixture-parses` | grammar-fixture — `tests/prd-gate/fixtures/driver_contract_eval_blind_to_violation.ri`, 0 ERROR nodes. | PASS |
 
@@ -128,7 +128,7 @@ the warning would let a leaf "fix" explain into gating and still pass.
 | Capability | Binding | Verdict |
 |---|---|---|
 | `report-never-runs-check` | observed — `cmd_report` calls `eval()` and never `check()`; no verdict exists on that path. | PASS |
-| `report-does-not-gate-today` | **negative-assertion sentinel, observed by execution** — `driver_contract_report_blind_to_violation.ri`: `check` exit 1, `report --bom` exit **0** printing `Total: 0.42 USD`. Rejection ABSENT. | PASS |
+| `report-does-not-gate-today` | **negative-assertion sentinel, observed by execution** — `tests/prd-gate/fixtures/driver_contract_report_blind_to_violation.ri`: `check` exit 1, `report --bom` exit **0** printing `Total: 0.42 USD`. Rejection ABSENT. | PASS |
 | `fixture-parses` | grammar-fixture — `tests/prd-gate/fixtures/driver_contract_report_blind_to_violation.ri`, 0 ERROR nodes. | PASS |
 
 ### κ — `explain` warns and never gates

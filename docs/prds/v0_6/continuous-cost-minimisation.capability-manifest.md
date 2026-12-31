@@ -59,7 +59,7 @@ committed fixtures capture the v1 surfaces; both parse with **0 ERROR nodes**.
 
 | Capability asserted | Evidence form | Result |
 |---|---|---|
-| Money `minimize` over own auto param resolves via the shipped `DimensionalSolver` (the pipeline the floor extends) | **wired-on-main / executed**: `reify eval cost_min_money_objective.ri` → `CostMinPart.thickness = 0.000001 m`, **exit 0** — Money objective drives the auto param, same pipeline as `objective_set_weighted.ri` (calibration). | **PASS** |
+| Money `minimize` over own auto param resolves via the shipped `DimensionalSolver` (the pipeline the floor extends) | **wired-on-main / executed**: `reify eval tests/prd-gate/fixtures/cost_min_money_objective.ri` → `CostMinPart.thickness = 0.000001 m`, **exit 0** — Money objective drives the auto param, same pipeline as `crates/reify-eval/tests/fixtures/objective_set_weighted.ri` (calibration). | **PASS** |
 | Floor synthesis `slack_i ≥ m` for Money objectives | **anti-orphan**: extends shipped `DimensionalSolver` problem assembly at the catalogued §3.5 ConstraintSolver seam — no orphan `pub fn` in a `kernel-*` crate. Floor is α's deliverable; structural-by-construction (no numeric floor). | **PASS** (deliverable correctly scoped) |
 | Floor-infeasibility surfaces a **distinct** diagnostic (not bare "infeasible") | **executed baseline**: a Money objective driving `thickness` *toward* a strict `> 1mm` lower bound resolves `infeasible` today (`solve failed: infeasible`) — the boundary-parking fragility the floor fixes; α adds the distinct diagnostic. | **PASS** (deliverable; baseline captured) |
 | Per-purpose tolerance scope exposes a usable per-constraint margin | **investigation (queued)** — α reports the finding; gates δ. Not assumed; configurable default ships regardless (§2.3). | **DEFERRED** (α's own finding) |
@@ -69,16 +69,16 @@ committed fixtures capture the v1 surfaces; both parse with **0 ERROR nodes**.
 | Capability asserted | Evidence form | Result |
 |---|---|---|
 | Money objective + inequality resolves the auto param OFF the boundary, info diagnostic present | depends on α's floor (intra-batch dep `4790→4789`); the underlying Money solve pipeline is **shipped** (α evidence above). `examples/continuous_cost_min.ri` is β's deliverable (does not exist yet — correctly not probed). | **PASS** (substrate shipped; off-boundary value is α+β's deliverable) |
-| Grammar of the example surface | `cost_min_money_objective.ri` parses (grammar table above). | **PASS** |
+| Grammar of the example surface | `tests/prd-gate/fixtures/cost_min_money_objective.ri` parses (grammar table above). | **PASS** |
 
 ### γ `4791` — `cost_robustness_tradeoff(cost_expr, λ)` special-form
 
 | Capability asserted | Evidence form | Result |
 |---|---|---|
-| `minimize cost_robustness_tradeoff(<money>, λ)` parses as an ordinary call in objective position | **executed grammar**: `cost_robustness_tradeoff_form.ri` → `tree-sitter parse --quiet` **exit 0** (0 ERROR). | **PASS** |
+| `minimize cost_robustness_tradeoff(<money>, λ)` parses as an ordinary call in objective position | **executed grammar**: `tests/prd-gate/fixtures/cost_robustness_tradeoff_form.ri` → `tree-sitter parse --quiet` **exit 0** (0 ERROR). | **PASS** |
 | λ=0 anchor ≡ Chebyshev-centre objective | **wired-on-main**: `build_centrality_objective` shipped at `crates/reify-constraints/src/solver.rs:497`, wired at `:814`. | **PASS** |
 | λ=1 anchor ≡ pure-cost penalty solve | **wired-on-main**: the shipped `minimize`→`DimensionalSolver` penalty solve (α evidence). | **PASS** |
-| Special-form recognition/typing + normalised two-anchor blend | γ's deliverable. **executed baseline**: `reify eval cost_robustness_tradeoff_form.ri` → `cost_robustness_tradeoff` evaluates to **undef** (unknown builtin, solver no-progress) — confirms the semantics are genuinely absent (pre-γ baseline). | **PASS** (deliverable; absence confirmed) |
+| Special-form recognition/typing + normalised two-anchor blend | γ's deliverable. **executed baseline**: `reify eval tests/prd-gate/fixtures/cost_robustness_tradeoff_form.ri` → `cost_robustness_tradeoff` evaluates to **undef** (unknown builtin, solver no-progress) — confirms the semantics are genuinely absent (pre-γ baseline). | **PASS** (deliverable; absence confirmed) |
 | `cost_robustness_tradeoff(<non-money>, 2.0)` → named diagnostics (non-Money arg, λ∉[0,1]), no panic | **γ's deliverable, NOT assumed substrate** (§4/§6 branch 4). Verified at γ's leaf signal via the negative-assertion sentinel (rejection must fire, exit_code 1) once γ ships — never as a decompose-time substrate probe. | **PASS** (deliverable; correctly fenced from the substrate gate) |
 
 ### δ `4793` — tolerance-tied margin (conditional on α's finding)

@@ -237,8 +237,8 @@ tasks:
   capabilities:
   - name: prereq-8244-cap-and-fixtures
     binding: 'producer-upstream — #8244 (pending, hard edge): honours `max_iter`/`cg_tolerance` on every
-      solving route, deletes `SOLVER_MAX_ITER`, makes cap exhaustion a coded Error, and ships `fea_cg_cap_exhausted.ri`
-      / `fea_cg_cap_sufficient.ri` (both the reify-eval-fea-tests and reify-cli copies are in its metadata.files).
+      solving route, deletes `SOLVER_MAX_ITER`, makes cap exhaustion a coded Error, and ships `crates/{reify-cli,reify-eval-fea-tests}/tests/fixtures/fea_cg_cap_exhausted.ri`
+      / `crates/{reify-cli,reify-eval-fea-tests}/tests/fixtures/fea_cg_cap_sufficient.ri` (both the reify-eval-fea-tests and reify-cli copies are in its metadata.files).
       Covers BT13b and the landed `max_iter` default S14 reads. Read on the record 2026-10-08.'
     verdict: PASS
   - name: seam-and-assembly-upstream

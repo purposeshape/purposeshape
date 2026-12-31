@@ -40,8 +40,8 @@ fake-value family re-bucketed to allowlist-owned-by-#7012 with a #7012 extent re
 sharpened (ADV-β-5), V7/V8 pinned not-release-gated (ADV-β-6), and the ζ-owner discharge closing
 ADV-β-7. ADV-γ-1/2/3 were disposed as harness-scope (the α probe harness cannot execute
 `reify-audit`; see the `premise-probe-harness-disposition` capability). Adversary fixtures authored as
-evidence: `tests/prd-gate/fixtures/adv_beta_v7_degraded_arith.ri`, `adv_beta_v7_pm_is_real_zero.ri`,
-`adv_beta_undef_arith_control.ri` — their landing exposed a further measured defect: git's
+evidence: `tests/prd-gate/fixtures/adv_beta_v7_degraded_arith.ri`, `tests/prd-gate/fixtures/adv_beta_v7_pm_is_real_zero.ri`,
+`tests/prd-gate/fixtures/adv_beta_undef_arith_control.ri` — their landing exposed a further measured defect: git's
 pre-commit hook env (`GIT_INDEX_FILE`/`GIT_DIR`) leaks into the PTODO infra test's hermetic fixture
 repos, deterministically redding any main commit that adds tracked source (6/22 subtests fail under
 the hook env, 22/22 green outside it). **#7106** fixes the leak and lands these three fixtures (their
@@ -50,15 +50,15 @@ value — the batch queues clean.
 
 *(Amendment 2026-12-15, task #7100: the three fixtures were re-measured with a release `reify` built
 from main `e8c71d9346` plus #7100 steps 1-6 (task/7100 pre-rebase) and rewritten to that
-measurement. `adv_beta_undef_arith_control.ri` never reached eval: `reify check` exits 1 with
+measurement. `tests/prd-gate/fixtures/adv_beta_undef_arith_control.ri` never reached eval: `reify check` exits 1 with
 `structure 'ModalResult' has no member 'topology'`, because `topology` is a written-but-undeclared
 field (its registry entry `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE` sits beside `build_modal_result`,
 owner #7097). It is now the control for that disposition, a single member read: declaring
 `topology` in the `.ri` would pass check and stale the registry entry. Its Undef value is held
-Rust-side. `adv_beta_v7_pm_is_real_zero.ri`: eval exits 0 with `pm = undef` and `recip = undef`,
+Rust-side. `tests/prd-gate/fixtures/adv_beta_v7_pm_is_real_zero.ri`: eval exits 0 with `pm = undef` and `recip = undef`,
 no note. Dividing by a Real 0.0 is not an eval error: it yields undef with an
 `OpContractViolation` note, which the new in-file control `recip_of_real_zero` shows, so the
-discriminators are pm's printed value and that note. `adv_beta_v7_degraded_arith.ri`: eval exits 0
+discriminators are pm's printed value and that note. `tests/prd-gate/fixtures/adv_beta_v7_degraded_arith.ri`: eval exits 0
 with `pm`, `pm_plus_one` and `bc_count` undef and `norm_ratio = 64063`, the sum of the real
 Frobenius norms (0.5 + 64062.5). Its header states that post-#7012 state and keeps the `Real(0.0)`
 claim as the AS-AUTHORED pre-state.)*

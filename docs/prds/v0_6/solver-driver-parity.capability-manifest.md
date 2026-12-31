@@ -71,7 +71,7 @@ manifest binds that the mechanism already fires rather than queueing a producer.
 | Capability | Binding | Verdict |
 |---|---|---|
 | `one-sided-corner-pick` | **rejection-check, OBSERVED ABSENT** — `reify eval tests/prd-gate/fixtures/driver_parity_one_sided_auto.ri` → `10 m`, exit 0, no diagnostic. Reproduced independently twice | PASS |
-| `two-sided-still-resolves` | observed — `driver_parity_two_sided_auto.ri` → `0.01 m`, the **analytic** centre of `[8, 12]`. The discriminating negative case; the asserted value has a closed-form basis, not a tuned guess | PASS |
+| `two-sided-still-resolves` | observed — `tests/prd-gate/fixtures/driver_parity_two_sided_auto.ri` → `0.01 m`, the **analytic** centre of `[8, 12]`. The discriminating negative case; the asserted value has a closed-form basis, not a tuned guess | PASS |
 | `default-bounds-are-hardcoded` | observed in source — `default_bounds_for` returns `(1e-6, 10.0)` for LENGTH and `build_auto_param_list` always passes `bounds: None`, so constraint-derived bounds never narrow the box. This is *why* the argmax is 10 m | PASS |
 | `diagnostic-code-registry-exists` | capability→producer, **wired on main** — `crates/reify-core/src/diagnostics.rs` is the live code registry; ε adds an arm, it does not create the mechanism | PASS |
 | `grammar-fixture` | grammar-fixture — both fixtures parse with **0 ERROR** nodes under `tree-sitter parse --quiet` | PASS |
@@ -117,7 +117,7 @@ manifest binds that the mechanism already fires rather than queueing a producer.
 
 | Capability | Binding | Verdict |
 |---|---|---|
-| `relate-vacuity-under-check` | **rejection-check, OBSERVED ABSENT** — `check` and `check --strict` on `driver_parity_relate_conflict.ri` both exit 0 with `All constraints satisfied.`, printing zero per-constraint lines for the relate block | PASS |
+| `relate-vacuity-under-check` | **rejection-check, OBSERVED ABSENT** — `check` and `check --strict` on `tests/prd-gate/fixtures/driver_parity_relate_conflict.ri` both exit 0 with `All constraints satisfied.`, printing zero per-constraint lines for the relate block | PASS |
 | `eval-conflict-diagnostic-exists` | capability→producer, **wired on main and observed firing** — `reify eval` on the same fixture exits 1 naming the relation, both operands, the required separation and the primary conflict. ρ routes `check` to this existing message rather than authoring a second one | PASS |
 | `solve-scopes-single-call-site` | observed — `relate_solve::solve_scopes` is reached only from `build_with_geometry_output`, which is precisely why `check` never sees it | PASS |
 | `seam-not-absorbed` | **DAG-direction / scope** — the GUI-viewport half is #6646, the zero-auto relate arm is DIC α #5415, auto-ful relate diagnostics are #4388. None is downstream of ρ; ρ owns the `check` half only | PASS |
@@ -136,7 +136,7 @@ manifest binds that the mechanism already fires rather than queueing a producer.
 | Capability | Binding | Verdict |
 |---|---|---|
 | `every-driver-is-upstream` | **DAG-direction** — φ asserts agreement across drivers it does not itself fix. All seven producing leaves (γ, δ, ζ, η, ι, ρ, κ) are **upstream** of φ by real edges. No capability φ asserts is owned by a task that depends on φ | PASS |
-| `fixture-corpus-committed` | grammar-fixture — all five `driver_parity_*.ri` fixtures are committed with this PRD and parse with 0 ERROR nodes | PASS |
+| `fixture-corpus-committed` | grammar-fixture — all five `tests/prd-gate/fixtures/driver_parity_*.ri` fixtures are committed with this PRD and parse with 0 ERROR nodes | PASS |
 | `gui-debug-listener-exists` | capability→producer, **wired on main** — the GUI debug MCP listener is an observation surface over the same `EngineSession` pipeline, so φ can drive the GUI without a fourth pipeline | PASS |
 | `registration-obligations-same-diff` | producer-self, **gate obligation** — φ adds gate-resident tests, so `_RUST_COUPLED_RI_FIXTURES`, `run-all-classification.manifest`, the wallclock-bounds registration and `.config/nextest.toml` entries all land in φ's own diff. Ordering any of them after φ is the esc-4914-162 failure | PASS |
 

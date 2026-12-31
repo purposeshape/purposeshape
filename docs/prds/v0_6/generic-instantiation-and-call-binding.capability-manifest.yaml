@@ -312,7 +312,7 @@ tasks:
   note: 'Absorbs #7573. Closes fk-7eb49b30a889.'
   capabilities:
   - name: alias-body-gap-today
-    binding: 'probe — reify check tests/prd-gate/fixtures/gicb_delta_alias_body_deferred_entity.ri: "error: unresolved type: Outer<Real>" rc 1; gicb_delta_alias_body_generic_enum.ri: "error: unresolved type: W<Real>" rc 1. The direct spellings resolve.'
+    binding: 'probe — reify check tests/prd-gate/fixtures/gicb_delta_alias_body_deferred_entity.ri: "error: unresolved type: Outer<Real>" rc 1; tests/prd-gate/fixtures/gicb_delta_alias_body_generic_enum.ri: "error: unresolved type: W<Real>" rc 1. The direct spellings resolve.'
     verdict: PASS
   - name: pin-test-vacuous-today
     binding: 'existing-substrate — mod parametric_alias_deferred_alias_body_known_gap asserts `alias_ty == direct_ty || !alias_errs.is_empty()`, green whether or not the gap closes (PRD §5 D13).'

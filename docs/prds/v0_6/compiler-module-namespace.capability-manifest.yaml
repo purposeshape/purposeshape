@@ -221,7 +221,7 @@ tasks:
           paths: ["crates/reify-compiler/src/"]
           expect: present
       - name: "behaviour-pins-byte-identical"
-        binding: "fixture outputs recorded 2026-10-12 (alias cycle rc 1; enum in Option rc 0; member_enum_ctor rc 0; shadow_payload_binder rc 0); bound (retro-critic R8 M5, 2026-10-20): the two s7 fixtures plus the M1 guarded-let and trait-conformance Option<E> cases become harness tests asserting exit code and diagnostics, landed before mu's rewrite (PRD §5 rows 6-7, 11-12)"
+        binding: "fixture outputs recorded 2026-10-12 (alias cycle rc 1; enum in Option rc 0; tests/prd-gate/fixtures/member_enum_ctor.ri rc 0; tests/prd-gate/fixtures/shadow_payload_binder.ri rc 0); bound (retro-critic R8 M5, 2026-10-20): the two s7 fixtures plus the M1 guarded-let and trait-conformance Option<E> cases become harness tests asserting exit code and diagnostics, landed before mu's rewrite (PRD §5 rows 6-7, 11-12)"
         verdict: OPEN
         delivered_check:
           kind: manual

@@ -7,7 +7,7 @@ tasks:
   capabilities:
   - name: target-surface-grammar-producer
     binding: signal premise — committed fixtures tests/prd-gate/fixtures/sketch_block_target.ri
-      + sketch_auto_seed_target.ri FAIL today (tree-sitter exit 1; reify check exit
+      + tests/prd-gate/fixtures/sketch_auto_seed_target.ri FAIL today (tree-sitter exit 1; reify check exit
       1 "Parse error", D3 run wf_51d57861 rejection probes observed); α IS the grammar
       producer (grammar_confirmed=false); adversary confound-isolation confirmed auto(seed)
       rejected independently of the sketch block
@@ -101,7 +101,7 @@ tasks:
   title: 'constrained-2d-sketch ζ: 2020 extrusion exemplar (integration-gate leaf)'
   capabilities:
   - name: sketch-block-grammar
-    binding: 'producer:task-5506 upstream (D3 ζ premise 1: sketch_block_target.ri
+    binding: 'producer:task-5506 upstream (D3 ζ premise 1: tests/prd-gate/fixtures/sketch_block_target.ri
       rejected today, exit 1 Parse error — the RED target of α)'
     verdict: PASS
     delivered_check:
@@ -150,7 +150,7 @@ tasks:
     ledger'
   capabilities:
   - name: auto-seed-grammar
-    binding: 'producer:task-5506 upstream — sketch_auto_seed_target.ri rejected today
+    binding: 'producer:task-5506 upstream — tests/prd-gate/fixtures/sketch_auto_seed_target.ri rejected today
       (D3 η premise + adversary confound isolation: auto(expr) in call position rejected
       outside sketch blocks too)'
     verdict: PASS

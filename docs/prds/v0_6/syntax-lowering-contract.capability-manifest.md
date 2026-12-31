@@ -39,11 +39,11 @@ leaf's own deliverable.
 
 | capability | evidence | verdict | delivered check |
 |---|---|---|---|
-| silent-accepts-on-main | `reify check` gives rc 0 and "All constraints satisfied." on `slc_purpose_param_missing.ri`, `slc_purpose_body_error.ri`, `slc_trait_body_port.ri`, `slc_struct_header_fault.ri`, `slc_annotation_arg_fault.ri` (which prints only "unknown annotation @foo") and `slc_field_analytical_fault.ri`. All have CST faults. Today's missing rejection is the motivation; β adds it | PASS | — |
+| silent-accepts-on-main | `reify check` gives rc 0 and "All constraints satisfied." on `tests/prd-gate/fixtures/slc_purpose_param_missing.ri`, `tests/prd-gate/fixtures/slc_purpose_body_error.ri`, `tests/prd-gate/fixtures/slc_trait_body_port.ri`, `tests/prd-gate/fixtures/slc_struct_header_fault.ri`, `tests/prd-gate/fixtures/slc_annotation_arg_fault.ri` (which prints only "unknown annotation @foo") and `tests/prd-gate/fixtures/slc_field_analytical_fault.ri`. All have CST faults. Today's missing rejection is the motivation; β adds it | PASS | — |
 | no-module-level-check-today | `parse_with_prelude_enums` lowers, then calls `check_member_continuations`, then returns | PASS | — |
 | consumers-gate-on-errors | The CLI, the GUI engine and the LSP diagnostics all return before compiling when there are errors (doc of `compile_builder/pre_pass.rs::forward_parse_errors`) | PASS | — |
 | corpus-fault-entries | 8 of 263 corpus entries expect ERROR/MISSING. Corpus trees are CLI output, so the test checks the Rust tree first | PASS | — |
-| root-error-fixture | `slc_root_error.ri` has root = ERROR in the Rust runtime and gives rc 1 with eight errors, including `unexpected '<kind>' in source file` | PASS | — |
+| root-error-fixture | `tests/prd-gate/fixtures/slc_root_error.ri` has root = ERROR in the Rust runtime and gives rc 1 with eight errors, including `unexpected '<kind>' in source file` | PASS | — |
 | backstop-fn | producer-self | PASS | grep `fn fault_backstop` present in `ts_parser/fault_diagnosis.rs` |
 | use-site-assert | producer-self | PASS | grep `debug_assert![(]!root[.]has_error` present in `ts_parser.rs` |
 | probes-loud | behavioural: covered by the probe-table test | PASS | manual |
@@ -62,7 +62,7 @@ leaf's own deliverable.
 
 | capability | evidence | verdict | delivered check |
 |---|---|---|---|
-| silent-pragma-drops-on-main | `slc_where_pragma_dropped.ri` and `slc_spec_body_pragma_dropped.ri` have clean CSTs and give rc 0 with no diagnostic. The control in a structure body warns "unknown pragma" | PASS | — |
+| silent-pragma-drops-on-main | `tests/prd-gate/fixtures/slc_where_pragma_dropped.ri` and `tests/prd-gate/fixtures/slc_spec_body_pragma_dropped.ri` have clean CSTs and give rc 0 with no diagnostic. The control in a structure body warns "unknown pragma" | PASS | — |
 | grammar-admits-them | node-types.json lists annotation and pragma under `guarded_block` and `specialization_body`. There is no reify-ast field to hold them, hence Reject (R7′) | PASS | — |
 | where-annotations-kept | Annotations in `where` blocks attach today, pinned by `solver_hint_in_guarded_block_compiles` and `display_wrong_ladder_on_guarded_param_errors`. Both stay green (R7′) | PASS | — |
 | spec-type | producer-self | PASS | grep `struct MemberListSpec` present |
@@ -94,7 +94,7 @@ leaf's own deliverable.
 
 | capability | evidence | verdict | delivered check |
 |---|---|---|---|
-| field-faults-on-main | `slc_field_analytical_fault.ri` gives rc 0 silently. `slc_field_imported_fault.ri` gives rc 1, but only through two compiler errors ("missing required key: 'format'" and "… 'grid'") | PASS | — |
+| field-faults-on-main | `tests/prd-gate/fixtures/slc_field_analytical_fault.ri` gives rc 0 silently. `tests/prd-gate/fixtures/slc_field_imported_fault.ri` gives rc 1, but only through two compiler errors ("missing required key: 'format'" and "… 'grid'") | PASS | — |
 | kind-variant-upstream | producer: #8742 (S9 μ), upstream; `UnattributedFault` requested under R8 | PASS | — |
 | backstop-kind | producer-self | PASS | grep `UnattributedFault` present in `crates/reify-syntax/src` |
 | never-sole | behavioural | PASS | manual |

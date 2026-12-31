@@ -82,7 +82,7 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
 ## β — `.world_frame` + `in_frame` + staging/cycle diagnostic (§7.1.2–7.1.3)
 
 - `member-absent-baseline` (signal premise) → PASS. Probe
-  `placement_b5_world_frame.ri`: `reify check` → `error: structure 'Part'
+  `tests/prd-gate/fixtures/placement_b5_world_frame.ri`: `reify check` → `error: structure 'Part'
   has no member 'world_frame'`, exit 1 — capability absent today, absence is
   loud (no silent wrong answer to guard against); β delivers the member.
 - `grammar-surface` → PASS. `.world_frame` member access + `in_frame` call
@@ -131,7 +131,7 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   allowlist + ratchet is eradicate-silent-undef ε (#5403, deferred at
   decompose, flipping with its own batch).
 - `compile-phase-already-gated` (baseline REFINED vs PRD §2 trap c) → PASS.
-  Probe `placement_b3_operand_type.ri`: statically-typed relate operand
+  Probe `tests/prd-gate/fixtures/placement_b3_operand_type.ri`: statically-typed relate operand
   errors ALREADY exit 1 with typed codes (`error: concentric: operand Real
   has no Axis projection`, `DiagnosticCode::DatumProjectionUnavailable`,
   `crates/reify-compiler/src/relation_signatures.rs:546`). The PRD's blanket
@@ -176,7 +176,7 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   (`geometry_ops.rs:4250–4292`); η's eval plugs in as a sibling dispatch
   (`try_eval_conformance_query` pattern) — catalogued seam, no orphan.
 - `structure-operand-absent-baseline` (signal premise, B7/B8) → PASS. Probe
-  `placement_b8_min_clearance_structs.ri`: `min_clearance(a, b)` over sub
+  `tests/prd-gate/fixtures/placement_b8_min_clearance_structs.ri`: `min_clearance(a, b)` over sub
   instances today → constraint `INDETERMINATE … operator undefined for these
   operand kinds: StructureInstance`, `No constraints violated (1
   indeterminate).`, exit 0; the `let` form yields silent Undef (no note).
@@ -209,7 +209,7 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   (connect.rs machinery) — model facts, not annotations (G7
   `contracts-machine-checked`).
 - `constraint-surface-baseline` (signal premise, B9) → PASS. Probe
-  `placement_b9_no_undeclared.ri`: `constraint
+  `tests/prd-gate/fixtures/placement_b9_no_undeclared.ri`: `constraint
   no_undeclared_interference(self)` today → `warning: constraint expression
   has type Asm, expected Bool` + INDETERMINATE + exit 0 — the name is
   unbound (no silent success to displace); ι registers the builtin +

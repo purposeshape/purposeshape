@@ -110,7 +110,7 @@ stamped by commit_planning).
 
 - `instance-cutter-consumption` — **PASS** (producer:task-5426, upstream dep) —
   uniform-member-access γ delivers `difference(plate, h.cutter)` on let-instances
-  (its fixtures `member_geom_let_instance.ri`/`member_geom_alias.ri`); today's
+  (its fixtures `tests/prd-gate/fixtures/member_geom_let_instance.ri`/`tests/prd-gate/fixtures/member_geom_alias.ri`); today's
   rejection captured in `tests/prd-gate/fixtures/member_geom_let_instance.ri` ("argument 2 must be a
   geometry expression"; probed as a byte-identical copy of that fixture, before γ landed).
 - `feature-structures` — **producer: task γ** (intra-batch, upstream).

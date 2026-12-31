@@ -34,8 +34,8 @@ Leaf labels match the decomposition (§9): α vocabulary · β Appearance seam �
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| flat `[coating.process_cost, treatment.cost].sum : Money` + nested BOM `.sum` over `sub`→`let` | live `reify eval surface_finish_functional.ri` → `Plate.finishing_cost = 16 USD`, `Bracket = 8 USD`, `AssemblyBOM.total_finishing_cost = 24 USD`; `.sum` Money idiom = `cost_aggregation.ri` + its locked-total test | **PASS** |
-| area-based `cost_per_area * area(geometry) : Money`; `coat_density * area(geometry) * thickness : Mass` | live `reify eval surface_finish_area_cost.ri` (**top-level**) → `coat_cost = 1.2 USD`, `coat_mass = 0.0018 kg` (exact) | **PASS** (top-level) |
+| flat `[coating.process_cost, treatment.cost].sum : Money` + nested BOM `.sum` over `sub`→`let` | live `reify eval tests/prd-gate/fixtures/surface_finish_functional.ri` → `Plate.finishing_cost = 16 USD`, `Bracket = 8 USD`, `AssemblyBOM.total_finishing_cost = 24 USD`; `.sum` Money idiom = `cost_aggregation.ri` + its locked-total test | **PASS** |
+| area-based `cost_per_area * area(geometry) : Money`; `coat_density * area(geometry) * thickness : Mass` | live `reify eval tests/prd-gate/fixtures/surface_finish_area_cost.ri` (**top-level**) → `coat_cost = 1.2 USD`, `coat_mass = 0.0018 kg` (exact) | **PASS** (top-level) |
 | **numeric-floor / hazard** (area kernel-gating) | `area()`/`volume()` kernel-gated: error on pure `reify check` value surface (still exit 0), **`undef` for nested `sub`-instances**, realized only top-level/build. Mitigation: area-based signal asserted on a **top-level** part; flat path used for nested BOM. **No solver tolerance/accuracy floor is asserted** (exact dimensioned arithmetic) | **PASS** (hazard bound + mitigated) |
 | signal is real eval value, not synthetic-input unit test | leaf signal = `reify eval` printing `total_finishing_cost`/`coat_cost`/`coat_mass`; Rust test asserts the **locked** values (mirrors `cost_aggregation_tests.rs` — the user-observable eval path) | **PASS** |
 | DAG-direction | depends only on α (vocabulary); cost arithmetic is upstream-shipped Money idiom | **PASS** |

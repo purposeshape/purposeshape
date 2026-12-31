@@ -55,7 +55,7 @@ tasks:
       reason: 'substrate fact; V7 is the behavioural cover.'
   - name: mechanism-modal-fake-family-allowlisted-to-7012
     binding: 'ADV-beta-1/-4 (measured; fixtures tests/prd-gate/fixtures/adv_beta_v7_degraded_arith.ri,
-      adv_beta_v7_pm_is_real_zero.ri): mechanism_modal writes shape=[], participation_mass=0,
+      tests/prd-gate/fixtures/adv_beta_v7_pm_is_real_zero.ri): mechanism_modal writes shape=[], participation_mass=0,
       a HARD-CODED boundary_conditions=[] and mass/stiffness_matrix_norm=0.0 - C2′ fakes,
       NOT honest Undef - so these enter as ALLOWLIST entries owned by #7012, never the
       degraded bucket, until #7012 rules and flips the form. #7012''s description was

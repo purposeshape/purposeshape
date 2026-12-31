@@ -24,7 +24,7 @@ tasks:
     (R2(b)+R3)'
   capabilities:
   - name: bare-annotation-rejected
-    binding: 'R2(b) RULED (Leo 2026-09-29). getar_bare_result_annotation_match_panics.ri:
+    binding: 'R2(b) RULED (Leo 2026-09-29). tests/prd-gate/fixtures/getar_bare_result_annotation_match_panics.ri:
       debug exit 101 / release exit 0 today; after α2 check exit 1, stderr "expects
       2 type argument" (the existing arity diagnostic). Zero bare annotations in the
       tracked corpus (measured). Probe set alpha2.'
@@ -43,7 +43,7 @@ tasks:
     user TypeParam keeps D4'
   capabilities:
   - name: headed-arg-no-longer-universal-wildcard
-    binding: 'Before-image getar_wildcard_headed_arg_silent.ri: check 0, eval W.v
+    binding: 'Before-image tests/prd-gate/fixtures/getar_wildcard_headed_arg_silent.ri: check 0, eval W.v
       = Result::Ok (debug) / undef (release). After β: check 1 "no matching overload
       for fl(". Probe set beta.'
     verdict: PASS
@@ -68,7 +68,7 @@ tasks:
     placeholder rule; corpus sweep'
   capabilities:
   - name: s2-arg-mismatch-assignment-rejected
-    binding: 'Before-image getar_result_arg_mismatch_assign_silent.ri: check 0, eval
+    binding: 'Before-image tests/prd-gate/fixtures/getar_result_arg_mismatch_assign_silent.ri: check 0, eval
       W.n = 0.005 m under a Force binder. After γ: check 1 "argument ''b'' has type".
       Probe set gamma (needs a post-#5306 binary).'
     verdict: PASS
@@ -94,8 +94,8 @@ tasks:
     discriminant (through #6020''s match_discriminant_enum if landed)'
   capabilities:
   - name: decl-form-match-accepts-annotated-generic-param
-    binding: 'Before-image getar_decl_match_applied_param_rejected.ri: check 1 "expected
-      an enum" (pre-existing). After ε2: check 0. Regression guard getar_decl_match_let_construct_ok.ri
+    binding: 'Before-image tests/prd-gate/fixtures/getar_decl_match_applied_param_rejected.ri: check 1 "expected
+      an enum" (pre-existing). After ε2: check 0. Regression guard tests/prd-gate/fixtures/getar_decl_match_let_construct_ok.ri
       stays 0 before and after δ. Probe set epsilon2.'
     verdict: PASS
     # Re-anchored 2026-12-24: the probe set needs a reify binary built at HEAD in the main checkout; this is the landed test of the same acceptance.
@@ -163,7 +163,7 @@ tasks:
     whose body type carries no placeholder'
   capabilities:
   - name: err-first-arm-no-longer-panics-debug
-    binding: 'getar_match_err_first_arm_panics.ri / getar_match_err_subject_ok_first_panics.ri:
+    binding: 'tests/prd-gate/fixtures/getar_match_err_first_arm_panics.ri / tests/prd-gate/fixtures/getar_match_err_subject_ok_first_panics.ri:
       debug 101 panic today, release 0. Survive δ alone. After ε: debug exit 0 (W.v
       = "ok" / 0.001 m). Probe set epsilon under REIFY_BIN=target/debug/reify on a
       rebuilt binary.'

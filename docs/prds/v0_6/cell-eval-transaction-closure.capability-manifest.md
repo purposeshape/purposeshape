@@ -27,8 +27,8 @@ Verdicts: PASS = the binding held at authoring (read or probed this session, or 
 | δ | warm-pool-keeps-a-donor | premise corrected: `invalidate_realization_dirty_cone` → `warm_pool.donate_with_cost` on `edit_param`'s realization eviction; δ deletes only the topology-change donation, citing MS | PASS (re-ruled) | — |
 | ε | edit-param-shape | 1,938-line fn, 8 banners, 12 `let mut` | PASS | grep `struct EditTransaction` present in `engine_edit.rs` |
 | η | no-containment-null-object | `struct NoContainment` in unfold.rs; 3 constructions; 0 replay-storage calls | PASS | grep `struct NoContainment` absent in `unfold.rs` |
-| η | instance-scope-drops-diagnostic | probe: `cell_eval_instance_scope_runtime_diag.ri` → `Top.c.xs = undef`, exit 0 | PASS | path `crates/reify-eval/src/cell_elaboration.rs` present |
-| η | param-default-drops-diagnostic | probe: `cell_eval_param_default_runtime_diag.ri` → `S.xs = undef`, exit 0; the control exits 1 with the error | PASS | — |
+| η | instance-scope-drops-diagnostic | probe: `tests/prd-gate/fixtures/cell_eval_instance_scope_runtime_diag.ri` → `Top.c.xs = undef`, exit 0 | PASS | path `crates/reify-eval/src/cell_elaboration.rs` present |
+| η | param-default-drops-diagnostic | probe: `tests/prd-gate/fixtures/cell_eval_param_default_runtime_diag.ri` → `S.xs = undef`, exit 0; the control exits 1 with the error | PASS | — |
 | η | base-builder-move-would-grow-scc | the builder names `geometry_ops`; ruled OQ-2 (B): crate-root `eval_env` free fn | PASS (ruled) | — |
 | η | validate-param-override-movable | `validate_param_override` depends only on the crate root's `value_type_kind_matches` | PASS | path `crates/reify-eval/src/param_override.rs` present |
 | η | r3d-r3e-on-cached-miss | R3d/R3e hits in `eval_cached`'s Param and Let miss arms (critic M2) | PASS | — |
@@ -37,7 +37,7 @@ Verdicts: PASS = the binding held at authoring (read or probed this session, or 
 | θ | cell-eval-ctx-type | the registry names a nonexistent `CellEvalCtx`; θ introduces it with `CellValue`, `expr_ctx`, `eval_cell_guarded` and retypes the commit value leg at every caller (fold-verify NEW 1) | PASS | grep `pub\(crate\) struct CellEvalCtx` present in `cell_eval_ctx.rs` |
 | θ | boundary-is-per-site | `catch_unwind` at 2 engine_eval production sites, 0 in engine_edit; `panic_on_eval_cells` read only by the cold evaluators | PASS | grep `fn eval_cell_guarded` present in `cell_eval_ctx.rs` |
 | ι | override-not-consulted-post-solve | `post_solver_re_eval_guard_cells` takes no `param_overrides` | PASS | grep `fn activate_guarded_group` present in `crates/reify-eval/src` |
-| ι | guarded-param-drops-diagnostic | probe: `cell_eval_guarded_param_runtime_diag.ri` → `S.xs = undef`, exit 0 | PASS | — |
+| ι | guarded-param-drops-diagnostic | probe: `tests/prd-gate/fixtures/cell_eval_guarded_param_runtime_diag.ri` → `S.xs = undef`, exit 0 | PASS | — |
 | ι | fifth-activation-spelling | `reelaborate_guarded_group` called from `edit_param`'s guard phase (critic M7) | PASS | grep `fn reelaborate_guarded_group\(` absent in `crates/reify-eval/src` |
 | ζ | six-arms-today | 8 solve calls (engine_eval 6, engine_edit 2); roster in engine_edit module doc | PASS | grep `fn solve_and_write_back` present in `crates/reify-eval/src` |
 | ζ | documented-divergences | skeptic: 4 of 6 step gaps recorded in code; merged-cluster divergence pinned | PASS | — |

@@ -267,7 +267,7 @@ tasks:
   - name: bt3-one-sequence-deterministic-cli
     binding: 'producer-self over producer-upstream #6660 (D3 correction, §11): BT3
       reads a NEW CLI fixture whose cells are max(result.displacement) / result.max_von_mises
-      — fea_body_cantilever.ri prints neither and both read undef before #6660. Two
+      — crates/reify-eval/tests/fixtures/fea_body_cantilever.ri prints neither and both read undef before #6660. Two
       reify eval runs print identical maxima (NumThreads=1, D-J; absorbs #7409 part
       D and #7970''s refine MeshSizeMax write).'
     verdict: PASS

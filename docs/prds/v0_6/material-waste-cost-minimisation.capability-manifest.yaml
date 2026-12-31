@@ -48,7 +48,7 @@ tasks:
       kind: manual
       reason: 'B4b and B19 (run twice, bit-identical) cover determinism; #6691 owns the leak itself.'
   - name: delta-trace-predicate-and-declined-set
-    binding: 'existing-substrate — engine_fixpoint.rs::constraints_reaching_auto (returns HashSet<ConstraintNodeId>) feeds both unresolved_diagnostics (E_EVAL_UNRESOLVED) and the `declined: &HashSet<ConstraintNodeId>` parameter of Engine::check_constraints_post_geometry (engine_constraints.rs). Its doc states the known limitation: it follows realization->realization edges only and does not chase a non-auto let that depends on an auto — which is exactly mwaste_let_constraint.ri (lead 2026-10-11: rc 1, ''max absolute residual: 1.00e0'', no E_EVAL_UNRESOLVED).'
+    binding: 'existing-substrate — engine_fixpoint.rs::constraints_reaching_auto (returns HashSet<ConstraintNodeId>) feeds both unresolved_diagnostics (E_EVAL_UNRESOLVED) and the `declined: &HashSet<ConstraintNodeId>` parameter of Engine::check_constraints_post_geometry (engine_constraints.rs). Its doc states the known limitation: it follows realization->realization edges only and does not chase a non-auto let that depends on an auto — which is exactly tests/prd-gate/fixtures/mwaste_let_constraint.ri (lead 2026-10-11: rc 1, ''max absolute residual: 1.00e0'', no E_EVAL_UNRESOLVED).'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -61,9 +61,9 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: B4b asserts the runtime emission on mwaste_objective_fallback.ri. Note the code is Error severity, so that fixture's reify eval exit flips from 0 to 1.
+      reason: B4b asserts the runtime emission on tests/prd-gate/fixtures/mwaste_objective_fallback.ri. Note the code is Error severity, so that fixture's reify eval exit flips from 0 to 1.
   - name: fallback-component-zero-misroute
-    binding: 'existing-substrate baseline — reify_constraints ObjectiveConsumption::FallbackComponentZero (registry.rs) attaches an objective whose reads reach no auto to component 0. Measured 2026-10-11 on mwaste_objective_fallback.ri (lead; re-run by this seat): reify eval rc 0, x = undef, ''Constraint solver made no progress: objective expression evaluated to undefined at solution point''.'
+    binding: 'existing-substrate baseline — reify_constraints ObjectiveConsumption::FallbackComponentZero (registry.rs) attaches an objective whose reads reach no auto to component 0. Measured 2026-10-11 on tests/prd-gate/fixtures/mwaste_objective_fallback.ri (lead; re-run by this seat): reify eval rc 0, x = undef, ''Constraint solver made no progress: objective expression evaluated to undefined at solution point''.'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -142,7 +142,7 @@ tasks:
       kind: manual
       reason: β's own description carries the per-site classification (§4.2); B14 and the in-process signal cover behaviour.
   - name: pre-seed-outside-solver-gate
-    binding: 'producer-self (§4.2, §3 decision 12) — pins applied as concrete values at the auto pre-seed in Engine::eval, Engine::eval_cached and Snapshot::from_compiled_module, outside has_active_solver and before child elaboration, so a pinned parent auto reaches a sub''s ctor-arg overlay. Baselines (lead 2026-10-11): a concrete parent param reaches the overlay (p_parent_concrete_to_sub.ri: rc 0, Panel.a.t = 0.002 m, Panel.ma = 0.314 kg); a solved parent auto does not (mwaste_parent_auto_to_sub.ri: rc 1, per-instance re-realization compile error).'
+    binding: 'producer-self (§4.2, §3 decision 12) — pins applied as concrete values at the auto pre-seed in Engine::eval, Engine::eval_cached and Snapshot::from_compiled_module, outside has_active_solver and before child elaboration, so a pinned parent auto reaches a sub''s ctor-arg overlay. Baselines (lead 2026-10-11): a concrete parent param reaches the overlay (p_parent_concrete_to_sub.ri: rc 0, Panel.a.t = 0.002 m, Panel.ma = 0.314 kg); a solved parent auto does not (tests/prd-gate/fixtures/mwaste_parent_auto_to_sub.ri: rc 1, per-instance re-realization compile error).'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -510,7 +510,7 @@ tasks:
       kind: manual
       reason: the test-reference grep below pins that SOME test loads the examples; which harness (engine vs cli) is the open point recorded here.
   - name: fixture-registration-guard-live
-    binding: existing-substrate — scripts/verify.sh defines _RUST_COUPLED_RI_FIXTURES (a space-delimited basename list consumed by decide_scope) and tests/infra/test_verify_scope.sh PG-DRIFT re-derives the coupled set from git grep over tracked *.rs and goes RED on an unregistered tests/prd-gate/fixtures/<name>.ri reference. No mwaste_*.ri is referenced by any tracked .rs / .sh / .py today (git grep rc 1), so every fixture η's tests read must be added to the list in the same diff.
+    binding: existing-substrate — scripts/verify.sh defines _RUST_COUPLED_RI_FIXTURES (a space-delimited basename list consumed by decide_scope) and tests/infra/test_verify_scope.sh PG-DRIFT re-derives the coupled set from git grep over tracked *.rs and goes RED on an unregistered tests/prd-gate/fixtures/<name>.ri reference. No tests/prd-gate/fixtures/mwaste_*.ri is referenced by any tracked .rs / .sh / .py today (git grep rc 1), so every fixture η's tests read must be added to the list in the same diff.
     verdict: PASS
   - name: stock-pick-example-file
     binding: producer-self — examples/material_waste_stock_pick.ri (catalog `in` thickness + Enum width class, a volume floor, material + coating Money objective over Stocked blank lets). It enters examples_smoke, unresolved_function_corpus_sweep and the INV-EVAL-4/5 corpus sweep, so it must compile with zero Error diagnostics and leave no stale-Undef residual.
@@ -670,7 +670,7 @@ tasks:
     binding: producer-upstream — η.
     verdict: PASS
   - name: instantiation-value-flow-upstream
-    binding: 'producer-upstream — #6592 (instantiation-value-flow, per-instance overlays; pending) and #6657 (solved-value flow; deferred — gating on it is intended). Edges #6592 -> μ and #6657 -> μ wired at decompose. Measured baseline (mwaste_parent_auto_to_sub.ri): a SOLVED parent auto never reaches a sub''s ctor-arg overlay (Panel.a.t = undef), a concrete parent param does.'
+    binding: 'producer-upstream — #6592 (instantiation-value-flow, per-instance overlays; pending) and #6657 (solved-value flow; deferred — gating on it is intended). Edges #6592 -> μ and #6657 -> μ wired at decompose. Measured baseline (tests/prd-gate/fixtures/mwaste_parent_auto_to_sub.ri): a SOLVED parent auto never reaches a sub''s ctor-arg overlay (Panel.a.t = undef), a concrete parent param does.'
     verdict: PASS
   - name: decision-bookmark-charter
     binding: 'producer-self — decision bookmark: lift decision 2''s ''instantiated once'' limit (per-instance pins, per-instance scoring, how instance objectives combine, separable-vs-product enumeration per §9). Deliverable is a /prd session.'
