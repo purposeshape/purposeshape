@@ -19,7 +19,7 @@
 //! - `euler_column_pin_pin_p2_within_five_percent` — 2×2×32 P2 mesh, 1×1×40
 //!   column (L/r≈138.6), uniform σ₀ = uniaxial_z(-1.0), direct assemble +
 //!   eigensolve (no stress recovery / no MPC), asserts λ_min > 0 and relative
-//!   error < 5% against analytical pin-pin P_cr = π²·E·I/L². Measured: 3.70%.
+//!   error < 5% against analytical pin-pin P_cr = π²·E·I/L². Measured: 0.154%.
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
@@ -130,30 +130,32 @@ fn kg_p2_translation_is_in_kernel() {
 
 /// CI-practical P2 mesh — nx=ny=2, nz=32 bricks over a 1×1×40 column.
 ///
-/// # Tuning history (release mode, ν=0, E=1)
+/// # Error against the Euler-Bernoulli formula (release mode, ν=0, E=1)
 ///
-/// **Key insight (step-4):** the relative error vs the Euler-Bernoulli beam
-/// formula P_cr = π²EI/L² is NOT a discretisation error — it is the exact
-/// 3D-solid vs Euler-beam correction, which scales as O(r/L):
+/// λ_min falls short of P_cr = π²EI/L² by the 3D-solid vs Euler-beam
+/// correction, which scales as O((r/L)²), about 3.3·(r/L)² here:
 ///
-/// | Geometry | L/r  | nx×ny×nz | err vs EB | note |
-/// |----------|------|----------|-----------|------|
-/// | lz=10    | 34.6 | 2×2×16   | 17.2%     | too stocky; 3D≠beam by O(r/L) |
-/// | lz=20    | 69.3 | 2×2×32   |  8.0%     | still above 5% |
-/// | lz=40    |138.6 | 2×2×32   |  3.7%     | **5% bound passes** |
-/// | lz=80    |277.1 | 2×2×64   |  1.8%     | overkill |
+/// | Geometry | L/r   | nx×ny×nz | err vs EB | note                      |
+/// |----------|-------|----------|-----------|---------------------------|
+/// | lz=10    |  34.6 | 2×2×16   | 2.663%    | `p2_slenderness_probe`    |
+/// | lz=20    |  69.3 | 2×2×32   | 0.683%    | `p2_slenderness_probe`    |
+/// | lz=40    | 138.6 | 2×2×32   | 0.154%    | **this grid**             |
+/// | lz=40    | 138.6 | 2×2×64   | 0.172%    | `p2_slenderness_probe`    |
+/// | lz=80    | 277.1 | 2×2×128  | 0.043%    | `p2_slenderness_probe`    |
 ///
-/// lz=10 was the RED-step placeholder; the error there is constant across
-/// ALL mesh refinements (nz=8→48, nx=ny=1→8) because it is a physical
-/// O(r/L) 3D correction, not a discretisation error.
+/// It is not a discretisation error, because refining the mesh does not shrink
+/// it. At lz=10 it goes from 2.38% to 2.69% as nz goes from 8 to 48
+/// (`p2_convergence_probe`), and from 2.42% to 2.68% as nx=ny goes from 1 to 8
+/// (`p2_cross_section_convergence_probe`).
 ///
-/// lz=40 (L/r≈138.6) matches the production column slenderness
-/// (20×20×800 mm Steel AISI 1045) and is the basis of the P2 fixed-guided
-/// pipeline acceptance test in `euler_column_pin_pin.rs`.
+/// Every length above meets the 5% bound. lz=40 (L/r≈138.6) is used because it
+/// matches the production column slenderness (20×20×800 mm Steel AISI 1045) and
+/// is the basis of the P2 fixed-guided pipeline acceptance test in
+/// `euler_column_pin_pin.rs`.
 ///
 /// P_cr = π²×1×(1/12)/40² = π²/19200 ≈ 5.14e-4.
 ///
-/// P2 nodes: ~1750; free DOFs: ~5000. Release wall time: < 0.5 s.
+/// P2 nodes: 1625; free DOFs: 4774. Release wall time: < 0.5 s.
 fn kg_p2_column_grid() -> BrickGrid {
     BrickGrid { nx: 2, ny: 2, nz: 32, lx: 1.0, ly: 1.0, lz: 40.0 }
 }
@@ -255,13 +257,10 @@ where
 ///
 /// **Mesh parameters** (see [`kg_p2_column_grid`]): nx=ny=2, nz=32, 1×1×40 column
 /// (L/r ≈ 138.6, matching the production steel-column slenderness). Measured
-/// relative error: **3.70%** (release mode, < 0.5 s wall time).
+/// relative error: **0.154%** (release mode, < 0.5 s wall time). That is the
+/// 3D-solid vs beam-theory correction, O((r/L)²), not a discretisation error;
+/// [`kg_p2_column_grid`] tabulates it by column length and mesh.
 ///
-/// **Why lz=40 and not lz=10?** The relative error vs the Euler-Bernoulli beam
-/// formula P_cr = π²EI/L² is dominated by the 3D-solid vs beam-theory
-/// correction, which scales as O(r/L). At lz=10 (L/r=34.6) this correction
-/// is ~17% and is independent of mesh density — it is NOT a discretisation
-/// error. At lz=40 (L/r=138.6) the correction drops to 3.7% (< 5%).
 /// De-risks the 5% numeric bound before the full pipeline test (stress recovery + MPC).
 ///
 /// Gated release-only: Lanczos on this mesh is fast in release (< 0.5 s) but
@@ -273,7 +272,7 @@ where
 #[test]
 fn euler_column_pin_pin_p2_within_five_percent() {
     // ---- 1. Build P1 mesh and promote to P2 ---------------------------------
-    let grid = kg_p2_column_grid(); // nx=ny=2, nz=32, lz=40 — see doc-comment for tuning history
+    let grid = kg_p2_column_grid(); // nx=ny=2, nz=32, lz=40 — see its doc for the measured errors
     let (nodes_p1, tets_p1) = grid.p1_mesh();
     let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
 
@@ -437,9 +436,9 @@ fn p2_convergence_probe() {
 
 /// Cross-section convergence probe for P2 column (nx varies, nz=16 fixed).
 ///
-/// Since the nz probe showed constant 17% error regardless of axial refinement,
-/// the error must come from cross-section (nx, ny) resolution.
-/// This probe tests nx=ny in {1, 2, 3, 4, 6, 8} to establish the convergence rate.
+/// `p2_convergence_probe` refines the column along its axis; this one refines
+/// the cross-section, nx=ny in {1, 2, 3, 4, 6, 8}. In both, the error against
+/// the Euler-Bernoulli P_cr settles near 2.7% instead of vanishing.
 #[ignore = "probe: not part of regular CI; run manually to characterize convergence"]
 #[test]
 fn p2_cross_section_convergence_probe() {
@@ -481,8 +480,8 @@ fn p2_cross_section_convergence_probe() {
 
 /// Slenderness probe: test L=10,20,40,80 with same cross-section (1x1).
 ///
-/// Checks whether the 17% error is a 3D-vs-beam correction that vanishes
-/// as L/r increases. If error drops with L, use a longer column.
+/// The error against the Euler-Bernoulli P_cr falls about fourfold per doubling
+/// of L, as a 3D-vs-beam correction of O((r/L)²) does.
 #[ignore = "probe: slenderness dependence"]
 #[test]
 fn p2_slenderness_probe() {
