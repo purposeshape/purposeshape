@@ -22,7 +22,8 @@ const TSUP_SIDECAR_CONFIG = [path.join(SIDECAR_ROOT, 'node_modules', '.bin', 'ts
 // The trailing '--' makes npm forward buildBundle's out-dir and metafile flags to the build script.
 const NPM_RUN_BUILD = ['npm', 'run', 'build', '--'] as const;
 const SIDECAR_EXECUTABLE = 'reify-sidecar';
-const BUILD_TIMEOUT_MS = 60_000;
+/** About three times the slowest build seen at a 0.2 CPU quota (41 s); at 0.1 CPU one can take over 60 s. */
+const BUILD_TIMEOUT_MS = 120_000;
 /** Longer than the build's own limit, so a hung build is reported with its output. */
 const BUILDING_TEST_TIMEOUT_MS = BUILD_TIMEOUT_MS + 5_000;
 const RUN_TIMEOUT_MS = 30_000;
