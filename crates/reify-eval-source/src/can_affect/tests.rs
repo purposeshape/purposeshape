@@ -744,6 +744,31 @@ fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
     assert_eq!(ties("Top3", "t"), vec![vec!["r", "s"], vec!["z"]]);
 }
 
+/// A term of an objective in a sub's braces is under what decides whether the
+/// sub is there (#13156), as a term of the table's own is under its guards: so
+/// it ties `p`, which it reads, with `r`, which the sub's guard reads, and an
+/// owner one level up sees the two in one class.
+#[test]
+fn a_braces_objective_is_affected_by_what_decides_whether_its_sub_is_there() {
+    let output = accepted(
+        "structure def Plain { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   param r : Length = 1mm   \
+         sub other : Plain where self.r > 5mm { maximize self.p } }\n\
+         structure def Top { sub m : Mid { p = 6mm   r = 6mm } }\n",
+    );
+    assert_eq!(
+        affects(&output, "Mid").braces_terms,
+        vec![sources(&["p", "r"])]
+    );
+    let classes: Vec<Vec<&str>> = affects(&output, "Top")
+        .below_ties
+        .iter()
+        .flat_map(|below| &below.classes)
+        .map(|class| names(&class.inputs))
+        .collect();
+    assert_eq!(classes, vec![vec!["p", "r"]]);
+}
+
 /// What an instance below's own solves are given of what its braces read of
 /// the writer (#13156): each read of a constraint, whether or not it counts
 /// for an unknown of the instance, and each read of an objective's term that

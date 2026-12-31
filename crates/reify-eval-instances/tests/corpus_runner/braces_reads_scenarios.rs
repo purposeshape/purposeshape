@@ -1179,3 +1179,151 @@ fn a_braces_read_no_solve_of_the_sub_is_given_makes_no_cycle() {
         );
     }
 }
+
+/// Asserts `Top.u` and `Top.k` 8 mm, where `Top`'s two unknowns are given to
+/// a `Mid` written with `mid` by the arguments `given`.
+fn assert_two_given(mid: &str, given: &str) {
+    assert_answers(
+        &format!(
+            "structure def Mid {{ {mid} }}\n\
+             structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+             param k : Length = auto  constraint k <= 8mm  maximize k  sub m : Mid {{ {given} }} }}"
+        ),
+        &[("Top.u", TRIED), ("Top.k", TRIED)],
+        &[("Top.u", millimetres(8.0)), ("Top.k", millimetres(8.0))],
+    );
+}
+
+/// An objective in a sub's braces is under whatever decides whether the sub is
+/// there, as one in the instance's own body is under its guard. So two unknowns
+/// of an owner further out, one given for the value it reads and the other for
+/// the value the guard reads, are one group: under a guard on the sub, around
+/// it, in its `else` branch and through a `let`, on a keyed entry, and for a
+/// sibling's member.
+#[test]
+fn an_objective_in_braces_ties_what_it_reads_with_what_decides_whether_its_sub_is_there() {
+    for lines in [
+        // In the body of `Mid`.
+        "where r > 5mm { maximize p }",
+        "sub other : LeafD where self.r > 5mm { maximize self.p }",
+        "sub other : LeafD where self.r > 5mm { minimize self.p }",
+        "where r > 5mm { sub other : LeafD { maximize self.p } }",
+        "where r < 5mm { param q : Length = 1mm } else { sub other : LeafD { maximize self.p } }",
+        "let on = r > 5mm  sub other : LeafD where self.on { maximize self.p }",
+        "where r > 5mm { sub xs : Keyed<LeafD> { \"k\" => { maximize self.p } } }",
+        "sub leaf : LeafD { t = self.p }  \
+         sub other : LeafD where self.r > 5mm { maximize self.leaf.t }",
+        // The sub is given a value too, which no line reads.
+        "sub other : LeafD where self.r > 5mm { t = self.p  maximize self.p }",
+    ] {
+        assert_two_given(
+            &format!("param p : Length = 1mm  param r : Length = 1mm  {lines}"),
+            "p = self.u  r = self.k",
+        );
+    }
+    // Both values handed on by path.
+    assert_two_given(
+        "sub a : LeafD  sub b : LeafD  \
+         sub other : LeafD where self.b.t > 5mm { maximize self.a.t }",
+        "a.t = self.u  b.t = self.k",
+    );
+}
+
+/// The same with one more instance between.
+#[test]
+fn an_objective_in_braces_ties_them_two_instances_down() {
+    assert_answers(
+        "structure def Mid { param p : Length = 1mm  param r : Length = 1mm  \
+         sub other : LeafD where self.r > 5mm { maximize self.p } }\n\
+         structure def Outer { param p : Length = 1mm  param r : Length = 1mm  \
+         sub m : Mid { p = self.p  r = self.r } }\n\
+         structure def Top { param u : Length = auto  constraint u <= 8mm  maximize u  \
+         param k : Length = auto  constraint k <= 8mm  maximize k  \
+         sub o : Outer { p = self.u  r = self.k } }",
+        &[("Top.u", TRIED), ("Top.k", TRIED)],
+        &[("Top.u", millimetres(8.0)), ("Top.k", millimetres(8.0))],
+    );
+}
+
+/// The unknown of `Mid` decides whether the sub is there, and its braces read a
+/// value handed into `Mid` by path: the solve of that unknown is given it, as
+/// it is where the value comes by name or the objective stands in the body of
+/// `Mid`.
+#[test]
+fn an_inner_solve_that_decides_whether_a_sub_is_there_is_given_a_handed_value_its_braces_read() {
+    const X: &str = "param x : Length = auto  constraint x <= 7mm  maximize x";
+    for (mid, given) in [
+        (
+            "param p : Length = 1mm  sub leaf : LeafD { t = self.p }  \
+             sub other : LeafD where self.x > 5mm { maximize self.leaf.t }",
+            "p = self.u",
+        ),
+        ("sub leaf : LeafD  where x > 5mm { maximize self.leaf.t }", "leaf.t = self.u"),
+        (
+            "sub leaf : LeafD  sub other : LeafD where self.x > 5mm { maximize self.leaf.t }",
+            "leaf.t = self.u",
+        ),
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Mid {{ {X}  {mid} }}\n\
+                 structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+                 sub m : Mid {{ {given} }} }}"
+            ),
+            &[("Top.u", TRIED), ("Top.m.x", TRIED)],
+            &[("Top.u", millimetres(8.0)), ("Top.m.x", millimetres(7.0))],
+        );
+    }
+}
+
+/// The outer unknown decides whether the sub is there, and the objective of
+/// its braces reads the inner one, which has a value while the sub is absent
+/// too: both are decided, wherever the objective is written.
+#[test]
+fn an_objective_that_is_absent_at_one_outer_value_leaves_both_unknowns_decided() {
+    for sub in [
+        "where p > 5mm { maximize y }",
+        "sub o : Goal where self.p > 5mm { t = self.y }",
+        "sub o : LeafD where self.p > 5mm { t = self.y  maximize t }",
+        "sub o : LeafD where self.p > 5mm { maximize self.y }",
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Goal {{ param t : Length = 1mm  maximize t }}\n\
+                 structure def Mid {{ param p : Length = 1mm  param y : Length = auto  \
+                 constraint y <= 7mm  maximize y  {sub} }}\n\
+                 structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+                 sub m : Mid {{ p = self.u }} }}"
+            ),
+            &[("Top.u", TRIED), ("Top.m.y", TRIED)],
+            &[("Top.u", millimetres(8.0)), ("Top.m.y", millimetres(7.0))],
+        );
+    }
+}
+
+/// What `Top` gives a sub as an argument that no line reads is not given to the
+/// solve that decides whether the sub is there: so an argument that follows from
+/// that solve's answer is no cycle, and neither is one beside a value that
+/// follows from an outer unknown, which an objective of the braces reads.
+#[test]
+fn an_argument_no_line_reads_is_not_given_to_the_solve_that_decides_whether_its_sub_is_there() {
+    const X: &str = "param x : Length = auto  constraint x <= 7mm  maximize x";
+    for (mid, given) in [
+        ("sub other : LeafD where self.x > 5mm { t = self.p }", "p = self.m.x"),
+        (
+            "param r : Length = 1mm  \
+             sub other : LeafD where self.x > 5mm { t = self.p  maximize self.r }",
+            "p = self.m.x  r = self.u",
+        ),
+    ] {
+        assert_answers(
+            &format!(
+                "structure def Mid {{ param p : Length = 1mm  {X}  {mid} }}\n\
+                 structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+                 sub m : Mid {{ {given} }} }}"
+            ),
+            &[("Top.u", TRIED), ("Top.m.x", TRIED)],
+            &[("Top.u", millimetres(8.0)), ("Top.m.x", millimetres(7.0))],
+        );
+    }
+}
