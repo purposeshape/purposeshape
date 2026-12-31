@@ -1310,6 +1310,28 @@ mod tests {
         let _ = solve_cg(&k, &f, opts, SolverMode::Deterministic);
     }
 
+    /// The diagonal is read before the zero-RHS return: a zero RHS does not hide
+    /// a stored zero on it.
+    #[test]
+    #[should_panic(expected = "row 1 has a stored diagonal entry K[1][1] = 0.0")]
+    fn a_zero_diagonal_panics_even_for_a_zero_rhs() {
+        let k = SparseRowMat::try_new_from_triplets(
+            2,
+            2,
+            &[
+                Triplet::new(0_usize, 0_usize, 1.0_f64),
+                Triplet::new(1_usize, 1_usize, 0.0_f64),
+            ],
+        )
+        .unwrap();
+        let _ = solve_cg(
+            &k,
+            &[0.0, 0.0],
+            CgSolverOptions::default(),
+            SolverMode::Deterministic,
+        );
+    }
+
     // -----------------------------------------------------------------------
     // Step-11: deterministic back-to-back bit-stability
     // -----------------------------------------------------------------------
