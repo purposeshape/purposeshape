@@ -30,6 +30,7 @@ use super::families::{
 };
 use super::family::{Family, Rule};
 use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, open};
+use super::id_order;
 use super::moves::{Allowed, Alphabet, Ends, LOWEST, Move, On};
 use super::reached::Count;
 use super::sessions::Walk;
@@ -697,11 +698,19 @@ pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
     GateWalk::of_the_gate(walk, &required)
 }
 
+/// The walk of a call past a children setting and its reader with the
+/// snapshots edited by children := 2 and then by i := 2 in the order
+/// `order` by their ids: their places, 0 and 1, least id first.
+///
 /// Edits in a row from the latest snapshot, each request for [r] or [c]:
 /// the children setting set to 2, under which c fails, and to 3, and i.
 /// No section, no budget, no `Forget`.
-pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> GateWalk {
-    let family = a_call_past_a_children_setting_and_its_reader();
+fn a_call_past_a_children_setting_and_its_reader_with_ids(order: [usize; 2]) -> GateWalk {
+    let family_of = |n| a_call_past_a_children_setting_and_its_reader(2 * n, 2 * n + 1);
+    let family = id_order::in_order(&order, family_of, |family| {
+        let edits = ["children := 2", "i := 2 and another u"];
+        id_order::edited_in_turn(family, &edits).split_off(1)
+    });
     let walk = Walk {
         alphabet: Alphabet::chain(&family),
         family,
@@ -718,7 +727,17 @@ pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> Gate
         Count::TickFromAnInheritingSource,
         Count::ReadersChecked,
     ];
-    GateWalk::of_the_gate(walk, &required).failing(&[Rule::R0, Rule::R2, Rule::R4])
+    GateWalk::of_the_gate(walk, &required)
+}
+
+/// The walk with the id of the snapshot i := 2 makes less than its
+/// source's: the order in which a cell body runs for a result another
+/// filed, so in which R2 and R4 fail (`gate_tests` plays the session in
+/// every order). The walk sets the order because the build would otherwise
+/// draw it, and in the other it sees neither rule fail.
+pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> GateWalk {
+    let walk = a_call_past_a_children_setting_and_its_reader_with_ids([1, 0]);
+    walk.failing(&[Rule::R0, Rule::R2, Rule::R4])
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or
