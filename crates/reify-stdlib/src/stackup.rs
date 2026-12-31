@@ -71,6 +71,12 @@ impl Distribution {
     fn to_value(self) -> Value {
         Value::enum_unit(Self::TYPE_NAME, self.variant_name())
     }
+
+    /// The `.ri` expression naming this variant (`Value`'s Display joins with `::`,
+    /// which does not parse as an enum access).
+    fn dsl_expr(self) -> String {
+        format!("{}.{}", Self::TYPE_NAME, self.variant_name())
+    }
 }
 
 /// Parse a DSL `Distribution` value; anything else is `None`.
@@ -288,7 +294,7 @@ fn chain_error_to_diagnostic(e: StackupError<'_>) -> Diagnostic {
             DiagnosticCode::StackupBadDistribution,
             format!(
                 "E_StackupBadDistribution: chain[{index}] distribution must be one of {} ({})",
-                Distribution::ALL.map(|d| d.to_value().to_string()).join(", "),
+                Distribution::ALL.map(Distribution::dsl_expr).join(", "),
                 describe_found(Some(found)),
             ),
         ),
@@ -2179,17 +2185,19 @@ mod tests {
     #[test]
     fn diagnose_unknown_distribution_variant_returns_bad_distribution() {
         let bad = Value::enum_unit("Distribution", "Lognormal");
-        let accepted = ["Normal", "Uniform", "Triangular"]
-            .map(|name| Value::enum_unit("Distribution", name).to_string());
-        let mut parts = vec!["E_StackupBadDistribution", "chain[1]"];
-        parts.extend(accepted.iter().map(String::as_str));
         let found = format!("found {bad}");
-        parts.push(&found);
         assert_chain_diagnostic(
             "monte_carlo_stackup",
             vec![valid_contributor(), contributor_with("distribution", Some(bad))],
             DiagnosticCode::StackupBadDistribution,
-            &parts,
+            &[
+                "E_StackupBadDistribution",
+                "chain[1]",
+                "Distribution.Normal",
+                "Distribution.Uniform",
+                "Distribution.Triangular",
+                &found,
+            ],
         );
     }
 
