@@ -54,6 +54,7 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::core_seam::{self, Read};
 use crate::part_reach::PartReach;
 use crate::problem::{ChildInstances, GuardAt, GuardedLink, Problem};
+use crate::relation_index::RelationIndex;
 use crate::step_map;
 
 /// A link among a group's unknowns: the unknowns of the group it ties, in
@@ -192,14 +193,15 @@ fn level(
 ) -> (Links, Vec<(Vec<PathStep>, Reaching)>) {
     let mut links: Links = Vec::new();
     let mut below: Vec<(Vec<PathStep>, Reaching)> = Vec::new();
+    let index = RelationIndex::of(relation);
     for (unknown, reach) in reaching {
         for name in reach.counting(relation) {
             tie(&mut links, LevelKey::Constraint(name), unknown);
         }
-        for (objective, term) in reach.uses(relation) {
+        for (objective, term) in reach.uses(&index) {
             tie(&mut links, LevelKey::Term { objective, term }, unknown);
         }
-        for (steps, there) in reach.below(relation) {
+        for (steps, there) in reach.below(&index) {
             match below.iter_mut().find(|(listed, _)| *listed == steps) {
                 Some((_, held)) => held.push((unknown.clone(), there)),
                 None => below.push((steps, vec![(unknown.clone(), there)])),

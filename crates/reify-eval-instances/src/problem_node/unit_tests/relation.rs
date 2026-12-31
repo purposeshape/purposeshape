@@ -17,6 +17,7 @@ use crate::affect::{
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
 use crate::part_reach::{PartReach, reach_at};
+use crate::relation_index::RelationIndex;
 use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
 use crate::test_support::{
@@ -487,7 +488,7 @@ fn a_claim_is_followed_one_level_at_a_time_through_handed_inputs() {
 /// What `reach` at the instance whose relation is `relation` reaches of the
 /// instance one level below at `steps`.
 fn down(reach: &PartReach, relation: &ProblemRelation, steps: &[PathStep]) -> PartReach {
-    let below = reach.below(relation);
+    let below = reach.below(&RelationIndex::of(relation));
     reach_at(reach, &below, steps)
         .unwrap_or_else(|| panic!("{reach:?} reaches {steps:?}: it reaches {below:#?}"))
 }
@@ -517,7 +518,11 @@ fn a_part_made_of_a_claim_reaches_the_leaf_through_each_problem_on_the_way() {
             "{root}: {at_leaf:?}"
         );
         if root == "TopFollows" {
-            assert_eq!(at_leaf.uses(&leaf), [(0, 0)], "{root}: {leaf:#?}");
+            assert_eq!(
+                at_leaf.uses(&RelationIndex::of(&leaf)),
+                [(0, 0)],
+                "{root}: {leaf:#?}"
+            );
         }
     }
 }

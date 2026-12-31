@@ -101,6 +101,7 @@ use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, DirectBelow, DirectReach, PartReach};
 use crate::presence::PresenceUndetermined;
 use crate::problem::{ChildInstances, ConstraintShape, Problem, ProblemObjective, UnknownAt};
+use crate::relation_index::RelationIndex;
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::trial_verdict::{TrialState, TrialVerdict};
@@ -972,10 +973,10 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     /// and for a part what the part reaches there and one level below;
     /// gives what the part reaches there, none for a walk of everything.
     fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<PartReach> {
-        let relation = &problem.get().relation;
+        let index = RelationIndex::of(&problem.get().relation);
         let reach = self.part.as_mut().map(|part| {
             let reach = part.reach.get(&at).cloned().unwrap_or(PartReach::Whole);
-            part.below.insert(at.clone(), reach.below(relation));
+            part.below.insert(at.clone(), reach.below(&index));
             let direct = match part.direct.get(&at) {
                 Some(direct) => direct.clone(),
                 None => {
@@ -984,7 +985,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                     whole
                 }
             };
-            part.direct_below.insert(at.clone(), direct.below(relation));
+            part.direct_below.insert(at.clone(), direct.below(&index));
             reach
         });
         self.entered.push(Entered {
@@ -1091,7 +1092,10 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             .and_then(|part| part.direct.get(at))
             .cloned()
             .expect("an instance a part's walk entered has a direct reach");
-        for (objective, term) in reach.uses(&problem.relation) {
+        // Bound before the loop: the index is not `Sync`, so it must be gone
+        // by the loop's reads.
+        let used = reach.uses(&RelationIndex::of(&problem.relation));
+        for (objective, term) in used {
             let written = objective_of(problem, objective);
             let line = self.objective_line(at, written);
             let text = match problem.relation.objectives[objective].terms.len() {

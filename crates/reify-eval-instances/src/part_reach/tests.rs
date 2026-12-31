@@ -9,6 +9,7 @@ use crate::affect::{
     Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_index::RelationIndex;
 use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
 use crate::test_support::{Wide, compiled, in_entry, root_problem, wide_group};
@@ -97,7 +98,7 @@ fn at_the_owner_a_part_counts_what_its_unknowns_reach() {
 fn below_the_owner_a_part_reaches_through_inputs() {
     let owner = relation("Asm", "Asm/problem");
     let part = PartReach::of_part(&[unknown("u")]);
-    let below = part.below(&owner);
+    let below = part.below(&RelationIndex::of(&owner));
     let named: Vec<&Vec<PathStep>> = below.iter().map(|(steps, _)| steps).collect();
     assert_eq!(named, [&vec![PathStep::Member(name("b"))]], "{below:#?}");
     let at_b = reach_at(&part, &below, &[PathStep::Member(name("b"))])
@@ -124,7 +125,7 @@ fn below_the_owner_a_part_reaches_through_inputs() {
 fn a_count_reaches_every_element_whole() {
     let owner = relation("LetForm", "LetForm/problem");
     let part = PartReach::of_part(&[unknown("n")]);
-    let below = part.below(&owner);
+    let below = part.below(&RelationIndex::of(&owner));
     let element = [
         PathStep::Member(name("xs")),
         PathStep::Element(PathElement::Index(3)),
@@ -180,7 +181,7 @@ fn a_place_the_relation_does_not_list_is_unlisted() {
 #[test]
 fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_whole() {
     let holder = relation("Holder", "Holder/problem");
-    let below = PartReach::Whole.below(&holder);
+    let below = PartReach::Whole.below(&RelationIndex::of(&holder));
     let made_at = |steps: &[PathStep], at: &str| {
         matches!(
             steps,
@@ -214,7 +215,9 @@ fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_who
         );
     }
     assert!(
-        PartReach::of_part(&[]).below(&holder).is_empty(),
+        PartReach::of_part(&[])
+            .below(&RelationIndex::of(&holder))
+            .is_empty(),
         "the empty part reaches nothing below Holder"
     );
 }
@@ -265,11 +268,11 @@ fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_read
         inputs: vec![Input::Parameter(name("len"))],
     };
     let beam_l = objectives_relation("AsmY", "AsmY.a/problem");
-    assert_eq!(through_len.uses(&beam_l), [(0, 0)]);
+    assert_eq!(through_len.uses(&RelationIndex::of(&beam_l)), [(0, 0)]);
     assert!(through_len.reads_directly(&beam_l.objectives[0]));
     let beam = objectives_relation("AsmK", "AsmK.a/problem");
     assert_eq!(
-        through_len.uses(&beam),
+        through_len.uses(&RelationIndex::of(&beam)),
         [(0, 0)],
         "`minimize k` is used for `len`"
     );
@@ -294,7 +297,7 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
     };
     let beam_w = objectives_relation("AsmW", "AsmW.a/problem");
     assert_eq!(
-        through_len.uses(&beam_w),
+        through_len.uses(&RelationIndex::of(&beam_w)),
         [],
         "`minimize k` is not used where only `w` bounds `k`"
     );
@@ -303,7 +306,7 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
         inputs: vec![Input::Parameter(name("w"))],
     };
     assert_eq!(
-        through_w.uses(&beam_w),
+        through_w.uses(&RelationIndex::of(&beam_w)),
         [(0, 0)],
         "a part moving `w` uses it"
     );
@@ -342,7 +345,7 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
         unknowns: Vec::new(),
         inputs: vec![Input::Parameter(name("p"))],
     };
-    assert_eq!(through_p.uses(&relation), [(0, 0)]);
+    assert_eq!(through_p.uses(&RelationIndex::of(&relation)), [(0, 0)]);
     let own_k = ProblemRelation {
         objectives: vec![ObjectiveRelation {
             terms: vec![TermRelation {
@@ -353,7 +356,7 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
         ..relation
     };
     assert_eq!(
-        through_p.uses(&own_k),
+        through_p.uses(&RelationIndex::of(&own_k)),
         [],
         "the relation's own `k`, whose place names no input the part moves, is not used"
     );
@@ -368,11 +371,11 @@ fn steps_of(shape: Wide, m: usize, compose: fn(&ProblemRelation, &[UnknownName])
 }
 
 fn each_unknown_below(relation: &ProblemRelation, group: &[UnknownName]) {
-    DirectReach::of_part(group).below(relation);
+    DirectReach::of_part(group).below(&RelationIndex::of(relation));
 }
 
 fn the_part_below(relation: &ProblemRelation, group: &[UnknownName]) {
-    PartReach::of_part(group).below(relation);
+    PartReach::of_part(group).below(&RelationIndex::of(relation));
 }
 
 fn what_counts_for_the_part(relation: &ProblemRelation, group: &[UnknownName]) {
@@ -380,7 +383,7 @@ fn what_counts_for_the_part(relation: &ProblemRelation, group: &[UnknownName]) {
 }
 
 fn the_terms_the_part_uses(relation: &ProblemRelation, group: &[UnknownName]) {
-    PartReach::of_part(group).uses(relation);
+    PartReach::of_part(group).uses(&RelationIndex::of(relation));
 }
 
 /// What M joined unknowns reach one level below, each alone and as one

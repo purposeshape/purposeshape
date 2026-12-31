@@ -25,13 +25,15 @@
 //! answer. So a solve and the walk never disagree on what an objective it
 //! uses reads directly.
 
+use std::cell::LazyCell;
+use std::collections::HashSet;
+
 use reify_core::{PathElement, PathStep};
 use reify_eval_core::Step;
 
-use crate::affect::{
-    Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
-};
+use crate::affect::{Affectors, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached};
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_index::RelationIndex;
 use crate::relation_steps::{holds, step};
 use crate::step_map;
 
@@ -67,37 +69,43 @@ impl PartReach {
         }
     }
 
-    /// Each instance one level below the instance whose relation is
-    /// `relation` that the part reaches, by typed steps below it, with what
+    /// Each instance one level below the instance whose relation `index`
+    /// is of that the part reaches, by typed steps below it, with what
     /// it reaches there: for [`PartReach::Whole`], every instance the
     /// relation lists one level below, whole, a `let`-made one included,
     /// whether or not anything reaches it; otherwise each instance an
     /// affecting unknown's or input's reach names, as it names it.
-    pub(crate) fn below(&self, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
+    pub(crate) fn below(&self, index: &RelationIndex<'_>) -> ReachedBelow {
         match self {
-            PartReach::Whole => every_below_whole(relation),
-            PartReach::Moving { .. } => self.reached_below(relation),
+            PartReach::Whole => every_below_whole(index.relation()),
+            PartReach::Moving { .. } => self.reached_below(index),
         }
     }
 
     /// Each instance one level below that an affecting unknown's or
-    /// input's reach names, once, with what they reach there together.
-    fn reached_below(&self, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
-        let mut found: Vec<(Vec<PathStep>, PartReach)> = Vec::new();
-        let writer = self.writer_names(relation);
-        for reached in self.reaches(relation).flat_map(|reach| &reach.below) {
+    /// input's reach names, once, with what they reach there together: for
+    /// one reached through its inputs, those, then the writer's names the
+    /// part can affect, which are the same for every one of them.
+    fn reached_below(&self, index: &RelationIndex<'_>) -> ReachedBelow {
+        let mut found: ReachedBelow = Vec::new();
+        for reached in self
+            .reaches(index.relation())
+            .flat_map(|reach| &reach.below)
+        {
             let reach = match &reached.reached {
                 Reached::Whole => PartReach::Whole,
                 Reached::Inputs(inputs) => PartReach::Moving {
                     unknowns: Vec::new(),
-                    inputs: inputs
-                        .iter()
-                        .cloned()
-                        .chain(writer.iter().cloned())
-                        .collect(),
+                    inputs: inputs.clone(),
                 },
             };
             absorbed(&mut found, reached.steps.clone(), reach);
+        }
+        let writer = LazyCell::new(|| self.writer_names(index));
+        for (_, reach) in &mut found {
+            if let PartReach::Moving { inputs, .. } = reach {
+                inputs.extend(writer.iter().cloned());
+            }
         }
         found
     }
@@ -122,13 +130,13 @@ impl PartReach {
                 .filter(|name| is_own(name))
                 .collect(),
         };
-        let mut counting: Vec<ConstraintName> = Vec::new();
-        for name in named {
-            if !holds(&counting, name) {
-                counting.push(name.clone());
-            }
-        }
-        counting
+        let mut counted: HashSet<&ConstraintName> = HashSet::with_capacity(named.len());
+        named
+            .into_iter()
+            .inspect(|_| step())
+            .filter(|name| counted.insert(name))
+            .cloned()
+            .collect()
     }
 
     /// Whether the part can affect `place` of the instance whose relation
@@ -150,14 +158,14 @@ impl PartReach {
         match self {
             PartReach::Whole => true,
             PartReach::Moving { .. } => self
-                .reached_below(relation)
-                .iter()
-                .any(|(listed, _)| steps.starts_with(listed)),
+                .reaches(relation)
+                .flat_map(|reach| &reach.below)
+                .any(|reached| steps.starts_with(&reached.steps)),
         }
     }
 
-    /// The terms of the objectives of the instance whose relation is
-    /// `relation` that the part uses there, each by its objective's and
+    /// The terms of the objectives of the instance whose relation `index`
+    /// is of that the part uses there, each by its objective's and
     /// its own position, in order: every term for [`PartReach::Whole`];
     /// otherwise each whose `affected_by` names an unknown or an input the
     /// part moves (leaf ε₁ #11838), or an unknown of the instance whose
@@ -165,37 +173,35 @@ impl PartReach {
     /// the answer of the instance's own solve, a solve below the owner,
     /// exactly as a constraint inside counts (specification 2.2, "Used";
     /// leaf ζ #11842): `Beam`'s `minimize k` for the `len` its user takes.
-    pub(crate) fn uses(&self, relation: &ProblemRelation) -> Vec<(usize, usize)> {
-        relation
-            .objectives
-            .iter()
-            .enumerate()
-            .flat_map(|(objective, written)| {
-                written
-                    .terms
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, term)| {
-                        self.meets(&term.affected_by)
-                            || self.moves_an_answer(relation, &term.affected_by)
-                    })
-                    .map(move |(term, _)| (objective, term))
-            })
-            .collect()
+    pub(crate) fn uses(&self, index: &RelationIndex<'_>) -> Vec<(usize, usize)> {
+        let terms = index.relation().terms();
+        let (unknowns, inputs) = match self {
+            PartReach::Whole => return terms.map(|(at, _)| at).collect(),
+            PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
+        };
+        let mut used = index.terms_affected_by(unknowns, inputs);
+        // At the owner a part moves no input, and there each unknown would
+        // walk every term.
+        if !inputs.is_empty() {
+            let through_an_answer = terms.filter(|(_, term)| {
+                Self::moves_an_answer(inputs, index.relation(), &term.affected_by)
+            });
+            used.extend(through_an_answer.map(|(at, _)| at));
+        }
+        used.into_iter().collect()
     }
 
-    /// Whether an input the part moves can affect the answer of an unknown
-    /// of the instance whose relation is `relation` that `affectors` names:
-    /// where the relation lists what can affect that unknown's place, which
-    /// follows it through its solve, it names such an input; an unknown
-    /// whose place it does not list counts, for where it cannot tell, it
-    /// counts. Never at the owner, where a part moves no input.
-    fn moves_an_answer(&self, relation: &ProblemRelation, affectors: &Affectors) -> bool {
-        let inputs = match self {
-            PartReach::Whole => return true,
-            PartReach::Moving { inputs, .. } if inputs.is_empty() => return false,
-            PartReach::Moving { inputs, .. } => inputs,
-        };
+    /// Whether one of `inputs`, those a part moves, at least one, can affect
+    /// the answer of an unknown of the instance whose relation is `relation`
+    /// that `affectors` names: where the relation lists what can affect that
+    /// unknown's place, which follows it through its solve, it names such an
+    /// input; an unknown whose place it does not list counts, for where it
+    /// cannot tell, it counts.
+    fn moves_an_answer(
+        inputs: &[Input],
+        relation: &ProblemRelation,
+        affectors: &Affectors,
+    ) -> bool {
         affectors.unknowns.iter().any(|unknown| {
             let place = held(unknown.steps())
                 .filter(|(holder, _)| holder.is_empty())
@@ -212,8 +218,8 @@ impl PartReach {
         self.meets(&objective.reads_directly)
     }
 
-    /// Each instance one level below the instance whose relation is
-    /// `relation` that the part reaches directly, with what it reaches there
+    /// Each instance one level below the instance whose relation `index` is
+    /// of that the part reaches directly, with what it reaches there
     /// directly: as [`PartReach::below`], except that an input of an
     /// instance below that the relation lists an argument or a braces' read
     /// for, reading directly none of the part's unknowns that reach it, is
@@ -223,21 +229,21 @@ impl PartReach {
     /// written as the argument), a reach of the instance whole, and
     /// whatever the part's inputs reach, whose direct reads the relation
     /// does not record, count: where it cannot tell, it counts.
-    fn below_directly(&self, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
+    fn below_directly(&self, index: &RelationIndex<'_>) -> ReachedBelow {
         let (unknowns, inputs) = match self {
-            PartReach::Whole => return every_below_whole(relation),
+            PartReach::Whole => return every_below_whole(index.relation()),
             PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
         };
-        let mut found: Vec<(Vec<PathStep>, PartReach)> = Vec::new();
+        let mut found: ReachedBelow = Vec::new();
         for unknown in unknowns {
             let one = PartReach::of_part(std::slice::from_ref(unknown));
-            for (steps, reach) in one.reached_below(relation) {
+            for (steps, reach) in one.reached_below(index) {
                 let reach = match reach {
                     PartReach::Whole => PartReach::Whole,
                     PartReach::Moving { unknowns, inputs } => {
                         let inputs: Vec<Input> = inputs
                             .into_iter()
-                            .filter(|input| reads_into(relation, unknown, &steps, input))
+                            .filter(|input| index.reads_directly(unknown, &steps, input))
                             .collect();
                         if unknowns.is_empty() && inputs.is_empty() {
                             continue;
@@ -253,7 +259,7 @@ impl PartReach {
                 unknowns: Vec::new(),
                 inputs: inputs.clone(),
             };
-            for (steps, reach) in given.reached_below(relation) {
+            for (steps, reach) in given.reached_below(index) {
                 absorbed(&mut found, steps, reach);
             }
         }
@@ -276,10 +282,7 @@ impl PartReach {
 
     /// The reach of each unknown and input of `relation` the part moves.
     fn reaches<'r>(&'r self, relation: &'r ProblemRelation) -> impl Iterator<Item = &'r Reach> {
-        let (unknowns, inputs): (&[UnknownName], &[Input]) = match self {
-            PartReach::Whole => (&[], &[]),
-            PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
-        };
+        let (unknowns, inputs) = self.moved();
         let unknowns = relation
             .unknowns
             .iter()
@@ -293,19 +296,25 @@ impl PartReach {
         unknowns.chain(inputs)
     }
 
-    /// The names of the instance whose relation is `relation` that the part
-    /// can affect, as the writer's names the braces it writes read.
-    fn writer_names(&self, relation: &ProblemRelation) -> Vec<Input> {
-        relation
-            .places
-            .iter()
-            .filter_map(|held| match &held.place {
-                Place::Member(name) if self.meets(&held.affected_by) => {
-                    Some(Input::Writer(name.clone()))
-                }
-                _ => None,
-            })
+    /// The names of the instance whose relation `index` is of that an
+    /// unknown or an input the part names can affect, as the writer's names
+    /// the braces it writes read.
+    fn writer_names(&self, index: &RelationIndex<'_>) -> Vec<Input> {
+        let (unknowns, inputs) = self.moved();
+        index
+            .names_affected_by(unknowns, inputs)
+            .into_iter()
+            .map(Input::Writer)
             .collect()
+    }
+
+    /// The unknowns and the inputs the part names: none for
+    /// [`PartReach::Whole`], which moves everything and names nothing.
+    fn moved(&self) -> (&[UnknownName], &[Input]) {
+        match self {
+            PartReach::Whole => (&[], &[]),
+            PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
+        }
     }
 
     /// Adds what `other` reaches.
@@ -337,7 +346,7 @@ impl PartReach {
 
 /// Adds `reach` of the instance at `steps` to `found`, with what is
 /// already found there.
-fn absorbed(found: &mut Vec<(Vec<PathStep>, PartReach)>, steps: Vec<PathStep>, reach: PartReach) {
+fn absorbed(found: &mut ReachedBelow, steps: Vec<PathStep>, reach: PartReach) {
     match found
         .iter_mut()
         .inspect(|_| step())
@@ -346,41 +355,6 @@ fn absorbed(found: &mut Vec<(Vec<PathStep>, PartReach)>, steps: Vec<PathStep>, r
         Some((_, held)) => held.absorb(reach),
         None => found.push((steps, reach)),
     }
-}
-
-/// Whether `unknown` reads directly the input `input` of the instance at
-/// `steps` one level below the instance whose relation is `relation`: yes
-/// where the relation lists no argument or braces' read for it, or one
-/// that names `unknown` among the unknowns it reads directly.
-fn reads_into(
-    relation: &ProblemRelation,
-    unknown: &UnknownName,
-    steps: &[PathStep],
-    input: &Input,
-) -> bool {
-    let mut listed = relation
-        .arguments
-        .iter()
-        .inspect(|_| step())
-        .filter(|argument| match (&argument.read, input) {
-            (
-                ArgumentRead::Argument {
-                    steps: at,
-                    parameter,
-                },
-                Input::Parameter(name),
-            ) => at == steps && parameter == name,
-            (
-                ArgumentRead::Writer {
-                    steps: at,
-                    name: read,
-                },
-                Input::Writer(name),
-            ) => at == steps && read == name,
-            _ => false,
-        })
-        .peekable();
-    listed.peek().is_none() || listed.any(|argument| holds(&argument.own, unknown))
 }
 
 /// What each unknown of a part reaches directly at one instance (leaf ζ
@@ -433,14 +407,14 @@ impl DirectReach {
     }
 
     /// What each reaches directly one level below the instance whose
-    /// relation is `relation`.
-    pub(crate) fn below(&self, relation: &ProblemRelation) -> DirectBelow {
+    /// relation `index` is of.
+    pub(crate) fn below(&self, index: &RelationIndex<'_>) -> DirectBelow {
         DirectBelow {
             each: self
                 .each
                 .iter()
                 .map(|(unknown, reach)| {
-                    let below = reach.below_directly(relation);
+                    let below = reach.below_directly(index);
                     (unknown.clone(), reach.clone(), below)
                 })
                 .collect(),
@@ -476,7 +450,7 @@ impl DirectBelow {
 
 /// Every instance the relation `relation` lists one level below its
 /// instance, each reached whole.
-fn every_below_whole(relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
+fn every_below_whole(relation: &ProblemRelation) -> ReachedBelow {
     relation
         .instances_below
         .iter()

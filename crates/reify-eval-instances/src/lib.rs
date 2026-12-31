@@ -75,6 +75,7 @@ mod problem_formulas;
 mod problem_node;
 mod problem_relations;
 mod rank_record;
+mod relation_index;
 mod relation_steps;
 mod solve_failure;
 #[cfg(test)]

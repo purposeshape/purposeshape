@@ -86,6 +86,21 @@ impl ProblemRelation {
             .find(|group| group.unknowns.contains(unknown))
     }
 
+    /// Each term of the problem's objectives, by its objective's position
+    /// and its own, ascending.
+    pub(crate) fn terms(&self) -> impl Iterator<Item = ((usize, usize), &TermRelation)> {
+        self.objectives
+            .iter()
+            .enumerate()
+            .flat_map(|(objective, written)| {
+                written
+                    .terms
+                    .iter()
+                    .enumerate()
+                    .map(move |(term, listed)| ((objective, term), listed))
+            })
+    }
+
     /// What can affect `place`, where the problem lists it.
     pub fn place(&self, place: &Place) -> Option<&Affectors> {
         self.places
