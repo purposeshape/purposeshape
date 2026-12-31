@@ -281,7 +281,9 @@ The entry is a bridge until #9113 partitions the member over a fixture lib. By #
 - Standalone in a task lane on 32 cores, 2026-12-31: about 1069s (one run, rc=0, loadavg about 164-168 near the end), and 307s (rc=0, loadavg 106 at the start and 139 at the end).
 - Task-role verifies under the 10m wall, all rc=0 (`data/verify-logs/verify-runs.jsonl`): 86s to 582s, 2026-12-08..27.
 - Both standalone runs are over the 150s rule, and the longer is past the 10m wall itself. 30m is about 1.7x that run.
-- #13105 covers its census of one full plan per infra-map source. If a standalone run comes under 150s, remove the entry and this paragraph.
+- One short run does not show that the member got cheaper. On task/12032 the leaf took 145s, then 466s about two and a half hours later, with the member and the planner unchanged in between.
+
+Task #13105 covers its census of one full plan per infra-map source. Once that lands, measure the member again standalone at loadavg 100 or more, as in the standalone runs above. If that run is under 150s, remove the entry and this paragraph.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 
