@@ -8,8 +8,8 @@ use std::sync::Arc;
 use reify_core::{PathElement, PathKey, PathName, PathStep};
 
 use super::{
-    Key, LevelKey, Reaching, declared_once, each_alone, expansions, inside, level, presence_of,
-    tie, tie_each,
+    Key, LevelKey, Reaching, Tied, declared_once, each_alone, expansions, inside, level,
+    presence_of, tie, tie_each,
 };
 use crate::before_trial::LinkPresence;
 use crate::cause::Class;
@@ -86,6 +86,15 @@ fn a_link_s_presence_is_what_was_read_for_it_and_present_where_nothing_was() {
     );
 }
 
+/// The links of `links`, each with the unknowns it ties, both in the order
+/// they stand in.
+fn listed<K>(links: Tied<K>) -> Vec<(K, Vec<UnknownName>)> {
+    links
+        .into_iter()
+        .map(|(key, tied)| (key, tied.into_iter().collect()))
+        .collect()
+}
+
 /// A link is found once, and ties each unknown of the group once, in the
 /// order they are tied; a link of another key is a new one.
 #[test]
@@ -93,15 +102,18 @@ fn a_link_is_found_once_and_ties_each_unknown_once() {
     let [a, b, c] = ["a", "b", "c"].map(unknown);
     let c0 = Key::Owner(LevelKey::Constraint(constraint(0)));
     let inside = Key::Inside(vec![member("p")], LevelKey::Constraint(constraint(0)));
-    let mut links: Vec<(Key, Vec<UnknownName>)> = Vec::new();
+    let mut links: Tied<Key> = Tied::new();
     tie(&mut links, c0.clone(), &a);
     tie(&mut links, c0.clone(), &a);
-    assert_eq!(links, [(c0.clone(), vec![a.clone()])]);
+    assert_eq!(listed(links.clone()), [(c0.clone(), vec![a.clone()])]);
     tie(&mut links, c0.clone(), &b);
-    assert_eq!(links, [(c0.clone(), vec![a.clone(), b.clone()])]);
+    assert_eq!(
+        listed(links.clone()),
+        [(c0.clone(), vec![a.clone(), b.clone()])]
+    );
     tie(&mut links, inside.clone(), &b);
     assert_eq!(
-        links,
+        listed(links.clone()),
         [
             (c0.clone(), vec![a.clone(), b.clone()]),
             (inside.clone(), vec![b.clone()]),
@@ -109,7 +121,7 @@ fn a_link_is_found_once_and_ties_each_unknown_once() {
     );
     tie_each(&mut links, &inside, [&a, &b, &c]);
     assert_eq!(
-        links,
+        listed(links),
         [(c0, vec![a.clone(), b.clone()]), (inside, vec![b, a, c])]
     );
 }
@@ -175,7 +187,7 @@ fn at_the_owner_each_unknown_is_tied_to_what_counts_for_it_and_each_term_it_uses
         &each_alone(&[a.clone(), b.clone(), c.clone()]),
     );
     assert_eq!(
-        links,
+        listed(links),
         [
             (LevelKey::Constraint(constraint(0)), vec![a.clone(), b]),
             (
@@ -218,7 +230,7 @@ fn a_sub_reached_through_inputs_is_expanded_into_the_links_inside_it() {
     let definitions = compiled(source);
     let child = written_problem(&definitions, "Pair", "Asm", "p");
     assert_eq!(
-        inside(&child.relation, reaching),
+        listed(inside(&child.relation, reaching)),
         [
             (LevelKey::Constraint(constraint(0)), vec![a.clone()]),
             (

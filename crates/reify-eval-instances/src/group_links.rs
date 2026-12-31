@@ -43,8 +43,10 @@
 //! record, and every constraint of an expanded instance, which is never
 //! read for presence.
 
+use std::hash::Hash;
 use std::sync::Arc;
 
+use indexmap::{IndexMap, IndexSet};
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
@@ -55,7 +57,7 @@ use crate::core_seam::{self, Read};
 use crate::part_reach::PartReach;
 use crate::problem::{ChildInstances, GuardAt, GuardedLink, Problem};
 use crate::relation_index::RelationIndex;
-use crate::relation_steps::{holds, step};
+use crate::relation_steps::step;
 use crate::step_map;
 
 /// A link among a group's unknowns: the unknowns of the group it ties, in
@@ -70,7 +72,7 @@ pub struct GroupLink {
 
 /// What a link is at one level, in the vocabulary of the relation of the
 /// instance holding it, the owner or an expanded instance below it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum LevelKey {
     /// A constraint of the instance, its own or its braces'.
     Constraint(ConstraintName),
@@ -86,14 +88,18 @@ enum LevelKey {
 /// owner, or one inside the expanded instance one level below the owner at
 /// these typed steps. Expansion is one level deep, so an inside link is
 /// never nested in another.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
     Owner(LevelKey),
     Inside(Vec<PathStep>, LevelKey),
 }
 
-/// The links of one level, each with the unknowns of the group it ties.
-type Links = Vec<(LevelKey, Vec<UnknownName>)>;
+/// Links, in the order first tied, each with the unknowns of the group it
+/// ties, in the order tied.
+type Tied<K> = IndexMap<K, IndexSet<UnknownName>>;
+
+/// The links of one level.
+type Links = Tied<LevelKey>;
 
 /// What each unknown of the group that reaches one instance reaches of it.
 type Reaching = Vec<(UnknownName, PartReach)>;
@@ -121,7 +127,7 @@ pub async fn read(
             .into_iter()
             .map(|(objective, presence)| ((Vec::new(), objective), presence))
             .collect();
-    let mut links: Vec<(Key, Vec<UnknownName>)> = own
+    let mut links: Tied<Key> = own
         .into_iter()
         .map(|(key, tied)| (Key::Owner(key), tied))
         .collect();
@@ -148,7 +154,7 @@ pub async fn read(
         .into_iter()
         .map(|(key, tied)| GroupLink {
             presence: presence_of(&key, &constraints, &objectives),
-            tied,
+            tied: tied.into_iter().collect(),
         })
         .collect())
 }
@@ -192,7 +198,7 @@ fn level(
     relation: &ProblemRelation,
     reaching: &Reaching,
 ) -> (Links, Vec<(Vec<PathStep>, Reaching)>) {
-    let mut links: Links = Vec::new();
+    let mut links = Links::new();
     let mut below: Vec<(Vec<PathStep>, Reaching)> = Vec::new();
     let index = RelationIndex::of(relation);
     for (unknown, reach) in reaching {
@@ -301,7 +307,7 @@ fn declared_once(owner: &Problem, at: &[PathStep], reaching: &Reaching) -> Optio
 /// links first reach them.
 fn used(links: &Links) -> Vec<usize> {
     let mut used: Vec<usize> = Vec::new();
-    for (key, _) in links {
+    for key in links.keys() {
         if let LevelKey::Term { objective, .. } = key
             && !used.contains(objective)
         {
@@ -397,8 +403,8 @@ fn found<L: PartialEq>(read: &[(L, LinkPresence)], link: &L) -> LinkPresence {
 }
 
 /// Ties each of `unknowns` to the link `key`.
-fn tie_each<'u, K: PartialEq + Clone>(
-    links: &mut Vec<(K, Vec<UnknownName>)>,
+fn tie_each<'u, K: Eq + Hash + Clone>(
+    links: &mut Tied<K>,
     key: &K,
     unknowns: impl IntoIterator<Item = &'u UnknownName>,
 ) {
@@ -408,19 +414,9 @@ fn tie_each<'u, K: PartialEq + Clone>(
 }
 
 /// Ties `unknown` to the link `key`, found once.
-fn tie<K: PartialEq>(links: &mut Vec<(K, Vec<UnknownName>)>, key: K, unknown: &UnknownName) {
-    match links
-        .iter_mut()
-        .inspect(|_| step())
-        .find(|(listed, _)| *listed == key)
-    {
-        Some((_, tied)) => {
-            if !holds(tied, unknown) {
-                tied.push(unknown.clone());
-            }
-        }
-        None => links.push((key, vec![unknown.clone()])),
-    }
+fn tie<K: Eq + Hash>(links: &mut Tied<K>, key: K, unknown: &UnknownName) {
+    step();
+    links.entry(key).or_default().insert(unknown.clone());
 }
 
 #[cfg(test)]
