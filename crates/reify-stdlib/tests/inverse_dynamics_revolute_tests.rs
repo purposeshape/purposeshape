@@ -1,6 +1,8 @@
 //! Inverse dynamics of chains whose links rotate, driven through the public
-//! `eval_builtin` seam and checked against closed forms that are derived from
-//! the energy of the mechanism, not from the Newton-Euler recursion.
+//! `eval_builtin` seam and checked against closed forms (the mechanism's energy,
+//! or Newton's equations for a single body) that do not come from the
+//! Newton-Euler recursion. A planar joint is also checked against the same
+//! motion built from simpler joints.
 //!
 //! All motion is in the xz plane, gravity is -z, and a link's mass hangs along
 //! its own -z axis unless its `com` says otherwise. A positive angle about +y
