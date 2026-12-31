@@ -7,7 +7,7 @@
 # their ExecStart, never the (possibly ephemeral) checkout that happened to
 # invoke the installer.
 #
-# Background (task 5888): setup-dev.sh's install_build_services() writes four
+# Background (task 5888): setup-dev.sh's install_build_services() writes three
 # units into the host-global $HOME/.config/systemd/user.  Until the fix that
 # lands WITH this suite, the two jobserver units derived their ExecStart from
 # ${BASH_SOURCE[0]} — the INVOKING checkout.  Run once from a warm lane
@@ -741,7 +741,7 @@ _mk_generator_fixture() {
 # the run is visible in the captured-output dump of a failing assert.
 # ---------------------------------------------------------------------------
 _run_generator() {
-    env -u REIFY_MAIN_CHECKOUT -u REIFY_SCCACHE_SIZE \
+    env -u REIFY_MAIN_CHECKOUT \
         HOME="$GEN_HOME" PATH="$GEN_ROOT/shim:$PATH" \
         bash -c '
             set -euo pipefail
@@ -833,13 +833,6 @@ assert "B1b: it wrote reify-jobserver.service into the sandboxed unit dir" \
 assert "B1c: it wrote reify-jobserver-canary.service into the sandboxed unit dir" \
     test -f "$GEN_UNITS/reify-jobserver-canary.service"
 
-# What this actually measures is the unit COUNT: three .service files (sccache,
-# jobserver, jobserver-canary) landed in the sandboxed unit dir. Named for that,
-# not for containment — see the section banner for why containment carries no
-# assertion.
-assert "B1d: all three .service units were emitted into the sandboxed unit dir" \
-    bash -c '[ "$(ls -1 "$1"/*.service 2>/dev/null | wc -l)" -ge 3 ]' _ "$GEN_UNITS"
-
 echo ""
 echo "--- B2: both jobserver ExecStarts name the MAIN checkout ---"
 
@@ -863,37 +856,30 @@ _EXEC_ALL="$GEN_ROOT/exec-lines.txt"
 _exec_lines "$GEN_UNITS" > "$_EXEC_ALL"
 _EXEC_COUNT="$(grep -c . "$_EXEC_ALL" || true)"
 
-# Non-vacuity: the sweep must have actually examined something. The four units
-# carry six Exec* lines today (sccache Pre+Start, jobserver Pre+Start+StopPost,
-# canary Start); a lower bound of 3 leaves room for churn without letting an
-# empty sweep report all-clear.
+# Non-vacuity: the sweep must have actually examined something. The units carry
+# four Exec* lines today (jobserver Pre+Start+StopPost, canary Start); a lower
+# bound of 3 leaves room for churn without letting an empty sweep report
+# all-clear.
 assert "B3a: the argv0 sweep examined at least 3 Exec* lines (non-vacuity)" \
     test "$_EXEC_COUNT" -ge 3
 
-# Catches a future FIFTH host-global unit on arrival, not just the two known
-# ones.
+# Catches a future host-global unit on arrival, not just the two known ones.
 assert "B3b: no Exec* argv[0] in any emitted unit lives under the invoking lane" \
     bash -c '! cut -d"|" -f2 "$1" | grep -qF "$2/"' _ "$_EXEC_ALL" "$GEN_LANE"
 
 echo ""
-echo "--- B4: ANTI-OVER-PIN — units that were already correct stay untouched ---"
+echo "--- B4: a clean host gets no sccache.service (B1's run) ---"
 
-_EXEC_SCCACHE="$(grep -E '^ExecStart=' "$GEN_UNITS/sccache.service" 2>/dev/null | head -1 || true)"
+# setup-dev.sh stopped installing the unit in task 13263: neither a CANON build
+# nor a verify uses the host-wide server (docs/notes/host-sccache-retirement.md).
+assert "B4a: no sccache.service was written into the unit dir" \
+    bash -c '[ ! -e "$1/sccache.service" ]' _ "$GEN_UNITS"
 
-# sccache.service's ExecStart is ${sccache_bin} = $HOME/.cargo/bin/sccache —
-# checkout-independent and therefore NOT part of this defect. "Fixing" it would
-# be a real regression.
-assert "B4a: sccache.service ExecStart still resolves under \$HOME/.cargo/bin" \
-    test "$_EXEC_SCCACHE" = "ExecStart=$GEN_HOME/.cargo/bin/sccache"
+assert "B4b: units were enabled, and no systemctl call names sccache" \
+    bash -c 'grep -qF "enable --now" "$1" && ! grep -qi sccache "$1"' _ "$GEN_SYSTEMCTL_LOG"
 
-# The unit's Environment= sets SCCACHE_START_SERVER/SCCACHE_NO_DAEMON for the
-# foreground server, and sccache rejects --stop-server while they are set; the
-# `-` prefix hides that, so a stray server would keep the port and crash-loop
-# the unit. The pre-step must therefore unset both before invoking sccache.
-_PRE_SCCACHE="$(grep -E '^ExecStartPre=' "$GEN_UNITS/sccache.service" 2>/dev/null | head -1 || true)"
-
-assert "B4b: sccache.service ExecStartPre stops a stray server with both foreground-server variables unset" \
-    test "$_PRE_SCCACHE" = "ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON $GEN_HOME/.cargo/bin/sccache --stop-server"
+assert "B4c: a host without the unit is told nothing about it" \
+    bash -c '! grep -i sccache "$1" >&2' _ "$_GEN_ERR"
 
 echo ""
 echo "--- B5: static anti-over-fix pins on the real scripts/setup-dev.sh ---"
@@ -1036,7 +1022,7 @@ echo "--- B9: a failing chmod degrades to a warn, it does not abort the install 
 
 # install_build_services() runs under `set -euo pipefail`, and the trailing
 # `chmod +x` targets whichever tree was pinned — not necessarily one this uid
-# owns. An unguarded failure there aborts AFTER all four units are written but
+# owns. An unguarded failure there aborts AFTER all three units are written but
 # BEFORE daemon-reload/enable, leaving stale unreloaded units on disk. Asserting
 # rc 0 here is what pins the `|| warn`.
 _mk_generator_fixture reify-genfix-nochmod fallback-noscripts   # main shell, NOT $( )
@@ -1061,6 +1047,34 @@ assert "B9c: it went on to reach the daemon-reload/enable tail" \
 
 assert "B9d: the chmod failure is reported rather than swallowed" \
     grep -qF 'could not chmod +x the jobserver scripts' "$_GEN5_ERR"
+
+echo ""
+echo "--- B10: a host that still has sccache.service keeps it, and is told how to retire it ---"
+
+# Stopping the unit is effectively irreversible: the next server sccache starts
+# evicts the old store down to its own cap. So an ordinary setup-dev.sh re-run
+# may only report the unit, never stop, disable or rewrite it.
+_mk_generator_fixture reify-genfix-oldunit   # main shell, NOT $( )
+mkdir -p "$GEN_UNITS"
+printf '[Service]\nExecStart=/sentinel/sccache\n' > "$GEN_UNITS/sccache.service"
+cp "$GEN_UNITS/sccache.service" "$GEN_ROOT/sccache.service.before"
+
+_GEN6_RC=0
+_GEN6_ERR="$GEN_ROOT/generator.err"
+_run_generator >"$GEN_ROOT/generator.out" 2>"$_GEN6_ERR" || _GEN6_RC=$?
+
+assert "B10a: install_build_services() completes beside an installed sccache.service" \
+    bash -c '[ "$1" = "0" ] || { cat "$2" >&2; exit 1; }' _ "$_GEN6_RC" "$_GEN6_ERR"
+
+assert "B10b: the installed sccache.service is byte-identical" \
+    cmp "$GEN_ROOT/sccache.service.before" "$GEN_UNITS/sccache.service"
+
+assert "B10c: units were enabled, and no systemctl call names sccache" \
+    bash -c 'grep -qF "enable --now" "$1" && ! grep -qi sccache "$1"' _ "$GEN_SYSTEMCTL_LOG"
+
+assert "B10d: the notice names the unit and the note that has the retirement step" \
+    bash -c 'grep -qF "sccache.service" "$1" && grep -qF "docs/notes/host-sccache-retirement.md" "$1"' \
+        _ "$_GEN6_ERR"
 
 # =============================================================================
 # Part C — the BOOT-UNIT generator contract
