@@ -251,7 +251,9 @@ impl Reached {
     /// parameter or a path handed into it. One reached only through what its
     /// braces read of their writer is not: such a read leads to the lines of
     /// the braces that make it, and deeper only where a solve of the
-    /// instance's own is given it (`RelationIndex::goes_into`).
+    /// instance's own is given it (`RelationIndex::goes_into`). Those lines
+    /// can be compared one by one with what else reaches the instance only
+    /// where that does not reach it whole (`before_trial::GroupBelow`).
     pub(crate) fn through_what_it_is_given(&self) -> bool {
         match self {
             Reached::Whole => true,

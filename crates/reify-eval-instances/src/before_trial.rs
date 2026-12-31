@@ -29,7 +29,7 @@ use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 use reify_eval_source::WriterRead;
 
-use crate::affect::{BelowReach, Input, InputAffects, ProblemRelation, Reach};
+use crate::affect::{BelowReach, Input, InputAffects, ProblemRelation, Reach, Reached};
 use crate::cause::Class;
 use crate::cause_follow::{self, FollowerSeam, Following};
 use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
@@ -141,7 +141,7 @@ impl OwnProblem {
     /// The inputs given to the group of `unknowns` (decision D6;
     /// specification Part 5 point 11, per group): each input of the
     /// relation that reaches a constraint an unknown of the group reaches, or
-    /// an instance below that both go into ([`RelationIndex::goes_into`]),
+    /// an instance below that is common to both (`GroupBelow::shares`),
     /// or that affects a term of an objective
     /// an unknown of the group affects too, the problem's own or one its
     /// instance writes in the braces of an instance below; and what a braces
@@ -151,17 +151,25 @@ impl OwnProblem {
     /// where the source cannot tell, it counts (specification 1,
     /// "Counts"); in the relation's order.
     ///
-    /// An instance below that an input or the group reaches only through
-    /// what its braces read of this one is not common to them as such: that
-    /// read leads to the lines of the braces that make it, which are compared
-    /// one by one, by the constraint or the term. A trial of the group visits
+    /// An instance below is common where both reach it and one of them
+    /// decides whether it is there, or reaches it in a way the source does
+    /// not show ([`Reached::Whole`]): every line inside it then counts for
+    /// that one, and the relation lists none of them, so there is nothing to
+    /// compare by the line. A trial of the group asks whether the instance is
+    /// there for whatever line of it the group reaches (#13156).
+    ///
+    /// Where neither reaches it whole, one that an input or the group reaches
+    /// only through what its braces read of this one is not common to them as
+    /// such: that read leads to the lines of the braces that make it, which
+    /// are compared one by one, by the constraint or the term. A trial of the group visits
     /// the instance for them, but reads the answer of a solve of the
     /// instance's own only where a line that counts rests on it, or a gap it
     /// follows starts there (`trial_walk::inner_decision`). Taking the
     /// instance as common would give the solve a value nothing of it reads,
     /// so a value that depends on the group's own answer would make a cycle
     /// of nothing.
-    /// It is common where a solve of the instance's own is given the read:
+    /// It is common where a solve of the instance's own is given the read
+    /// ([`RelationIndex::goes_into`]):
     /// whoever reads that solve's answer rests on it, and a solve that did
     /// not take it in before its first trial would wait on the outer solve
     /// that decides it (#13156).
@@ -178,28 +186,18 @@ impl OwnProblem {
         let index = RelationIndex::of(relation);
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
         let counting = counted(self.reaches_of(&in_group));
-        let gone_into: HashSet<&[PathStep]> = self
-            .reaches_of(&in_group)
-            .flat_map(|reach| &reach.below)
-            .inspect(|_| step())
-            .filter(|below| index.goes_into(below))
-            .map(|below| below.steps.as_slice())
-            .collect();
+        let group = GroupBelow::of(self.reaches_of(&in_group), &index);
         let sharing_a_term = self.inputs_sharing_a_term(&in_group);
         let shares = |given: &InputAffects| {
-            let read_there = |below: &BelowReach| {
-                index.goes_into(below)
-                    && match given.input {
-                        Input::Handed(_) => listed_in(&given.read_inside, &below.steps),
-                        Input::Parameter(_) | Input::Writer(_) => true,
-                    }
+            let read_there = |below: &BelowReach| match given.input {
+                Input::Handed(_) => listed_in(&given.read_inside, &below.steps),
+                Input::Parameter(_) | Input::Writer(_) => true,
             };
             let mut constraints = given.reach.constraints.iter().inspect(|_| step());
             let mut below = given.reach.below.iter().inspect(|_| step());
             sharing_a_term.contains(&given.input)
                 || constraints.any(|constraint| counting.contains(constraint))
-                || below
-                    .any(|below| gone_into.contains(below.steps.as_slice()) && read_there(below))
+                || below.any(|below| group.shares(below, &index) && read_there(below))
         };
         // Asked for a writer's name only, so found only where one is given.
         let counting_for_one =
@@ -289,6 +287,48 @@ impl OwnProblem {
     /// The problem itself, shared, never copied.
     pub(crate) fn shared(&self) -> Arc<Problem> {
         Arc::clone(&self.0)
+    }
+}
+
+/// The instances below that a group of unknowns reaches, by their steps.
+struct GroupBelow<'p> {
+    /// Those it reaches in any way.
+    reached: HashSet<&'p [PathStep]>,
+    /// Those it reaches whole ([`Reached::Whole`]).
+    whole: HashSet<&'p [PathStep]>,
+    /// Those it goes into ([`RelationIndex::goes_into`]).
+    gone_into: HashSet<&'p [PathStep]>,
+}
+
+impl<'p> GroupBelow<'p> {
+    fn of(reaches: impl Iterator<Item = &'p Reach>, index: &RelationIndex<'_>) -> Self {
+        let mut group = GroupBelow {
+            reached: HashSet::new(),
+            whole: HashSet::new(),
+            gone_into: HashSet::new(),
+        };
+        for below in reaches.flat_map(|reach| &reach.below) {
+            step();
+            let steps = below.steps.as_slice();
+            group.reached.insert(steps);
+            if below.reached == Reached::Whole {
+                group.whole.insert(steps);
+            }
+            if index.goes_into(below) {
+                group.gone_into.insert(steps);
+            }
+        }
+        group
+    }
+
+    /// Whether the instance an input reaches as `below` says is common to it
+    /// and the group: both reach it and one of them whole, or both go into
+    /// it.
+    fn shares(&self, below: &BelowReach, index: &RelationIndex<'_>) -> bool {
+        let steps = below.steps.as_slice();
+        self.whole.contains(steps)
+            || (below.reached == Reached::Whole && self.reached.contains(steps))
+            || (self.gone_into.contains(steps) && index.goes_into(below))
     }
 }
 

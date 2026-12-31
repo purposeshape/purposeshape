@@ -1086,7 +1086,10 @@ fn an_inner_solve_nests_in_the_trials_that_decide_whether_a_sub_reading_it_is_th
             "where p > 4mm { sub os : Keyed<LeafD> { \"k\" => { constraint self.x <= 7mm } } }",
             "constraint self.m.x <= self.u",
         ),
-        ("where p > 4mm { sub os : LeafD { constraint self.x <= 7mm } }", ""),
+        (
+            "where p > 4mm { sub os : LeafD { constraint self.x <= 7mm } }",
+            "",
+        ),
     ] {
         assert_presence(&format!("{X}  {mid}"), lines, "Top.m.x", &[]);
     }
@@ -1149,7 +1152,7 @@ fn an_argument_unknown_nests_in_the_trials_that_decide_whether_a_sub_reading_it_
                  where p > 4mm {{ {line} }}"
             ),
             "",
-            "Top.m.c.t",
+            "Top.m/auto[c.t]",
             &[],
         );
     }
