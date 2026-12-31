@@ -44,7 +44,7 @@ use reify_solver_elastic::{
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
-use fea_harness::{bits, box_p1_mesh, dirichlet_fix_face, end_face_nodes};
+use fea_harness::{bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes};
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
 use spd_fixtures::{
@@ -256,7 +256,8 @@ fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
         assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     let tol = 0.5 * L / NX as f64;
-    let clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+    let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+    dedup_bcs(&mut clamp);
     let tip = end_face_nodes(&nodes, L, tol);
     let mut f = vec![0.0; 3 * nodes.len()];
     for &n in &tip {
