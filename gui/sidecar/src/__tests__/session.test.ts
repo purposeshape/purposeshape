@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { OutboundMessage, NoticeMessage } from '../types.js';
@@ -98,6 +98,7 @@ import { spawn } from 'node:child_process';
 import { SidecarSession, SPAWN_ERROR_LOG_PREFIX } from '../session.js';
 import { wrapClaudeArgs } from '../sandbox.js';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { main } from '../index.js';
 import * as mockFs from 'node:fs';
 
@@ -2785,20 +2786,26 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
   // would otherwise trigger a spurious false-positive leak report.
   const REIFY_MCP_TMP_PREFIX = /^reify-mcp-/;
 
+  // The real filesystem, past the vi.mock('node:fs') above: the guard observes actual disk state.
+  let realFs: typeof import('node:fs');
+  beforeAll(async () => {
+    realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+  });
+
+  function makeRealMcpTempDir(tempRoot: string): string {
+    return realFs.mkdtempSync(path.join(tempRoot, 'reify-mcp-'));
+  }
+
+  /** The names of the reify-mcp-* directories that appear on the real disk while `run` runs. */
+  async function mcpTempDirsLeftBy(run: () => Promise<void>): Promise<string[]> {
+    const tmpdir = os.tmpdir();
+    const mcpTempDirs = () => realFs.readdirSync(tmpdir).filter((name) => REIFY_MCP_TMP_PREFIX.test(name));
+    const before = new Set(mcpTempDirs());
+    await run();
+    return mcpTempDirs().filter((name) => !before.has(name));
+  }
+
   it('does not create real /tmp/reify-mcp-* directories during session.handleMessage', async () => {
-    // Obtain handles to the REAL filesystem and os, bypassing any vi.mock('node:fs')
-    // that may be active. This lets the test observe actual on-disk state.
-    const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
-    const realOs = await vi.importActual<typeof import('node:os')>('node:os');
-
-    // Snapshot /tmp before the test.
-    // Filter matches only the prefix session.ts:309 creates (`reify-mcp-`), not
-    // broader sibling prefixes that concurrent tests may produce between snapshots.
-    const tmpdir = realOs.tmpdir();
-    const before = new Set<string>(
-      realFs.readdirSync(tmpdir).filter((name: string) => REIFY_MCP_TMP_PREFIX.test(name))
-    );
-
     vi.mocked(spawn).mockReset();
     vi.mocked(spawn).mockImplementation((() =>
       createMockProcess([{ type: 'result', session_id: 'sess-leak' }])
@@ -2812,25 +2819,40 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
     session.onOutput = () => {};
 
     try {
-      await session.handleMessage({ type: 'send_message', id: 'msg-leak', text: 'Hello' });
-
-      // Snapshot /tmp after — the delta (new entries not in `before`) must be empty.
       // If node:fs is NOT mocked, session.ts calls real mkdtempSync and this fails.
-      // Once vi.mock('node:fs', factory) is active, no real dirs are created.
-      const after = new Set<string>(
-        realFs.readdirSync(tmpdir).filter((name: string) => REIFY_MCP_TMP_PREFIX.test(name))
+      const leaked = await mcpTempDirsLeftBy(() =>
+        session.handleMessage({ type: 'send_message', id: 'msg-leak', text: 'Hello' }),
       );
-      // `leaked` = after \ before (set-difference): if empty, after ⊆ before and
-      // no new /tmp entries appeared. Using set-difference rather than set-equality
-      // is intentional: a concurrent process removing a pre-existing entry would
-      // shrink `after` relative to `before`, but the filter still yields [] (correct).
-      const leaked = [...after].filter((d) => !before.has(d));
-      expect(leaked, 'leaked /tmp/reify-mcp-* dirs: ' + leaked.join(', ')).toHaveLength(0);
+      expect(leaked).toEqual([]);
     } finally {
       // Destroy runs even if the leak assertion throws, so session state doesn't
-      // linger across tests in the same worker. Matches the convention at lines 1414,
-      // 1487, 1511, 1534, 1559, 1588: destroy() is void/synchronous, no await needed.
+      // linger across tests in the same worker.
       session.destroy();
+    }
+  });
+
+  it('ignores a reify-mcp-* directory another process makes in the shared temp directory', async () => {
+    const sharedTempDir = os.tmpdir();
+    let foreignDir: string | undefined;
+    try {
+      const leaked = await mcpTempDirsLeftBy(async () => {
+        foreignDir = makeRealMcpTempDir(sharedTempDir);
+      });
+      expect(leaked).toEqual([]);
+    } finally {
+      if (foreignDir) realFs.rmSync(foreignDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a reify-mcp-* directory the run itself leaves behind', async () => {
+    let leakedDir = '';
+    try {
+      const leaked = await mcpTempDirsLeftBy(async () => {
+        leakedDir = makeRealMcpTempDir(os.tmpdir());
+      });
+      expect(leaked).toEqual([path.basename(leakedDir)]);
+    } finally {
+      if (leakedDir) realFs.rmSync(leakedDir, { recursive: true, force: true });
     }
   });
 
