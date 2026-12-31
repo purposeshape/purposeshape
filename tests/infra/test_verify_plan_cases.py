@@ -925,6 +925,8 @@ WILDCARD_LEAF_WALL = _leaf_prefix(TREE_SITTER_WILDCARD, "30m")
 CPU_ADMIT_CHANGE = "scripts/cpu-admit.sh"
 VERIFY_FAMILY_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_*.sh", "30m")
 CPU_ADMIT_LEAF_WALL = _leaf_prefix("tests/infra/test_cpu_admit.sh", "10m")
+SEMAPHORE_E2E_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_semaphore_e2e*.sh", "30m")
+FRESHNESS_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_freshness.sh", "10m")
 
 
 class TestRegionKnobs(PlanCases):
@@ -1117,6 +1119,13 @@ class TestSelectiveInfraLeafWalls(PlanCases):
         self.check(Case(
             plan(f"test staged {CPU_ADMIT_CHANGE}", "test", "--scope", "staged"),
             stdout=(VERIFY_FAMILY_LEAF_WALL, CPU_ADMIT_LEAF_WALL),
+        ))
+
+    def test_the_semaphore_slot_member_carries_its_wall_into_its_family_loop(self):
+        self.clone.stage(SEMAPHORE_E2E_SOURCE)
+        self.check(Case(
+            plan(f"test staged {SEMAPHORE_E2E_SOURCE}", "test", "--scope", "staged"),
+            stdout=(SEMAPHORE_E2E_LEAF_WALL, FRESHNESS_LEAF_WALL),
         ))
 
 
