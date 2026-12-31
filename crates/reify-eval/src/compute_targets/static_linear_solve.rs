@@ -615,8 +615,8 @@ mod tests {
     use reify_ir::OpaqueState;
     use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
     use reify_solver_elastic::linear_solve::{
-        LinearSolverChoice, NpdSite, PreconditionerKind, SolveFailure, SolvePolicy, Strategy,
-        StrategyReason,
+        FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveFailure, SolvePolicy,
+        Strategy, StrategyReason,
     };
     use reify_solver_elastic::{
         AssemblyElement, CgWarmState, ElementOrder, ElementStiffness, IsotropicElastic,
@@ -629,6 +629,7 @@ mod tests {
         strategy_info, warm_start_beneficial,
     };
     use crate::CancellationHandle;
+    use crate::compute_targets::solver_reuse::SolverReuse;
     use crate::solver_progress::{
         SolverProgressSink, SolverProgressUpdate, install_solve_dispatch_context,
     };
@@ -790,7 +791,7 @@ mod tests {
         }
     }
 
-    fn edge_with(policy: SolvePolicy) -> SolveEdge {
+    fn edge_with(policy: SolvePolicy) -> SolveEdge<'static> {
         SolveEdge::new(None, None, policy)
     }
 
@@ -828,7 +829,7 @@ mod tests {
         assert!(report.true_rel_residual <= options.limits.tolerance);
         assert!(solution.u.iter().any(|&u| u != 0.0));
 
-        let info = strategy_info(report);
+        let info = strategy_info(report, None);
         assert_eq!(info.severity, Severity::Info);
         assert_reports(
             &info,
@@ -857,7 +858,7 @@ mod tests {
             .expect("Auto ran the analysis")
             .factor_bytes;
         assert_reports(
-            &strategy_info(&solution.report),
+            &strategy_info(&solution.report, None),
             DiagnosticCode::FeaLinearSolveStrategy,
             &[
                 "jacobi-pcg",
@@ -880,7 +881,7 @@ mod tests {
         let iterations = report.iterations.expect("PCG counts its iterations");
         assert!(iterations >= 1);
         assert_reports(
-            &strategy_info(report),
+            &strategy_info(report, None),
             DiagnosticCode::FeaLinearSolveStrategy,
             &[
                 "jacobi-pcg",
@@ -899,7 +900,7 @@ mod tests {
             .expect("Direct analyses")
             .factor_bytes;
         assert_reports(
-            &strategy_info(&solution.report),
+            &strategy_info(&solution.report, None),
             DiagnosticCode::FeaLinearSolveStrategy,
             &["direct", "requested", &format!("{factor_bytes} bytes")],
         );
@@ -908,7 +909,7 @@ mod tests {
     #[test]
     fn the_strategy_text_is_the_same_on_every_run() {
         for choice in [LinearSolverChoice::Auto, LinearSolverChoice::Iterative] {
-            let text = || strategy_info(&Bar::new().solved(options(choice)).report).message;
+            let text = || strategy_info(&Bar::new().solved(options(choice)).report, None).message;
             assert_eq!(text(), text(), "{choice:?}");
         }
     }
@@ -920,6 +921,117 @@ mod tests {
         let solution = bar.solved(options(LinearSolverChoice::Auto));
         assert!(solution.u.iter().all(|&u| u == 0.0));
         assert_eq!(solution.report.true_rel_residual, 0.0);
+    }
+
+    // ── one factor for the cases of a sweep ──────────────────────────────────
+
+    fn u_bits(solution: &StaticSolution) -> Vec<u64> {
+        solution.u.iter().map(|u| u.to_bits()).collect()
+    }
+
+    impl StaticSolution {
+        fn info(&self) -> String {
+            strategy_info(&self.report, self.factor_from.as_deref()).message
+        }
+    }
+
+    impl Bar {
+        /// The same bar under `newtons` upwards at its far end.
+        fn loaded(mut self, newtons: f64) -> Self {
+            let tip = self.load.len() - 1;
+            self.load[tip] = newtons;
+            self
+        }
+
+        /// `solved`, as the case named `case` of the sweep `solvers` serves.
+        fn solved_in(
+            &self,
+            solvers: &SolverReuse,
+            case: &str,
+            choice: LinearSolverChoice,
+        ) -> StaticSolution {
+            self.solve(
+                options(choice),
+                &SolveEdge::detached().reusing(solvers, case),
+            )
+            .unwrap_or_else(|stop| panic!("case {case}: expected a solution, got {stop:?}"))
+        }
+    }
+
+    #[test]
+    fn a_second_case_reuses_the_factor_and_names_the_case_that_built_it() {
+        let auto = LinearSolverChoice::Auto;
+        let case_b = Bar::new().loaded(1700.0);
+        let alone = case_b.solved(options(auto));
+
+        let probe = FaultProbe::new();
+        let _installed = probe.install();
+        let solvers = SolverReuse::default();
+        let a = Bar::new().solved_in(&solvers, "A", auto);
+        let b = case_b.solved_in(&solvers, "B", auto);
+
+        assert_eq!((probe.symbolic_calls(), probe.numeric_calls()), (1, 1));
+        assert_eq!(a.factor_from, None);
+        assert!(!a.info().contains("reused"), "{}", a.info());
+        assert_eq!(b.report.reuse, FactorReuse::SessionFactor);
+        assert_eq!(b.factor_from.as_deref(), Some("A"));
+        assert_eq!(u_bits(&b), u_bits(&alone));
+        assert_reports(
+            &strategy_info(&b.report, b.factor_from.as_deref()),
+            DiagnosticCode::FeaLinearSolveStrategy,
+            &["direct", "; factor reused (case A)"],
+        );
+
+        let c = Bar::new().solved_in(&solvers, "C", LinearSolverChoice::Iterative);
+        assert_reports(
+            &strategy_info(&c.report, c.factor_from.as_deref()),
+            DiagnosticCode::FeaLinearSolveStrategy,
+            &["jacobi-pcg", "requested"],
+        );
+        assert!(!c.info().contains("reused"), "{}", c.info());
+    }
+
+    #[test]
+    fn a_case_with_other_supports_gets_its_own_factor() {
+        let mut held_at_both_ends = Bar::new();
+        let far_end = |n: &usize| held_at_both_ends.coords[*n][0] == SIZE[0];
+        let far_nodes: Vec<usize> = (0..held_at_both_ends.coords.len()).filter(far_end).collect();
+        held_at_both_ends.clamped.extend(far_nodes);
+        // The far end is held now, so the load moves to the bar's free middle.
+        held_at_both_ends.load.fill(0.0);
+        held_at_both_ends.load[3 * (CELLS[0] / 2) + 2] = -1000.0;
+
+        let probe = FaultProbe::new();
+        let _installed = probe.install();
+        let solvers = SolverReuse::default();
+        Bar::new().solved_in(&solvers, "A", LinearSolverChoice::Auto);
+        let b = held_at_both_ends.solved_in(&solvers, "B", LinearSolverChoice::Auto);
+
+        assert_eq!(probe.numeric_calls(), 2);
+        assert_eq!(b.factor_from, None);
+    }
+
+    #[test]
+    fn a_reused_factor_reports_only_the_phases_it_runs() {
+        let solvers = SolverReuse::default();
+        Bar::new().solved_in(&solvers, "A", LinearSolverChoice::Auto);
+        let sink = RecordingSink::new(|_| false);
+        Bar::new()
+            .solve(
+                options(LinearSolverChoice::Auto),
+                &sink.edge().reusing(&solvers, "B"),
+            )
+            .expect("the bar solves");
+        // Substitute, Verify.
+        assert_eq!(sink.updates(), [("direct", 0, 1.0); 2]);
+    }
+
+    #[test]
+    fn a_reused_factor_of_no_named_case_is_still_reported() {
+        let mut report = Bar::new().solved(options(LinearSolverChoice::Auto)).report;
+        report.reuse = FactorReuse::SessionFactor;
+        let info = strategy_info(&report, None).message;
+        assert!(info.ends_with("; factor reused"), "{info}");
     }
 
     // ── the cap a direct solve never reads ───────────────────────────────────
@@ -1127,7 +1239,7 @@ mod tests {
         }
 
         /// An edge that reports here and that this sink can cancel.
-        fn edge(self: &Arc<Self>) -> SolveEdge {
+        fn edge(self: &Arc<Self>) -> SolveEdge<'static> {
             let sink: Arc<dyn SolverProgressSink> = self.clone();
             SolveEdge::new(
                 Some(sink),
