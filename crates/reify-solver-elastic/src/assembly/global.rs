@@ -35,10 +35,14 @@ const MAX_EXAMPLES: usize = 16;
 
 /// One element's contribution to the global system.
 ///
+/// Every value has a non-empty `connectivity`, a `k_e.n_dofs` that is a
+/// multiple of its length, and at least one DOF per node:
+/// [`AssemblyElement::new`], the only constructor, enforces all three.
+///
 /// `connectivity` lists the global node IDs of the element's local nodes in
 /// the same order as the rows/columns of `k_e`. The per-element
-/// DOFs-per-node count `d_e` is derived as `k_e.n_dofs / connectivity.len()`
-/// (which must divide evenly): tet ⇒ `d_e = 3`, MITC3 shell ⇒ `d_e = 6`.
+/// DOFs-per-node count `d_e` is derived as `k_e.n_dofs / connectivity.len()`:
+/// tet ⇒ `d_e = 3`, MITC3 shell ⇒ `d_e = 6`.
 /// The local DOF index `d_e * a + α` (axis/component
 /// `α ∈ {0, ..., d_e - 1}`) maps to global DOF
 /// `D * connectivity[a] + α`, where `D` is the global DOFs-per-node count
@@ -50,13 +54,11 @@ const MAX_EXAMPLES: usize = 16;
 /// (see [`assemble_stiffness`]).
 pub struct AssemblyElement<'a> {
     /// Element ID (descriptive metadata; surfaces in panic messages).
-    pub id: usize,
-    /// Global node IDs — `k_e.n_dofs % connectivity.len() == 0` is required,
-    /// and the derived per-element DOFs-per-node `k_e.n_dofs / connectivity.len()`
-    /// is the element's DOF stride (3 for tet, 6 for MITC3 shell).
-    pub connectivity: &'a [usize],
+    id: usize,
+    /// Global node IDs, in local-node order.
+    connectivity: &'a [usize],
     /// Per-element stiffness matrix.
-    pub k_e: &'a ElementStiffness,
+    k_e: &'a ElementStiffness,
 }
 
 impl<'a> AssemblyElement<'a> {
