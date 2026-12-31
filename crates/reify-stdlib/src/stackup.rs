@@ -2063,38 +2063,15 @@ mod tests {
         assert_eq!(d.code, Some(DiagnosticCode::StackupDimMismatch));
     }
 
-    /// (c) sign == Int(2) → StackupBadSign.
-    #[test]
-    fn diagnose_sign_int_2_returns_stackup_bad_sign() {
-        let c = make_bad_sign_contributor(Value::Int(2));
-        let chain = Value::List(vec![c]);
-        let d = diagnose("stackup_rss", &[chain])
-            .expect("diagnose must return Some for sign=Int(2)");
-        assert_eq!(d.severity, Severity::Error);
-        assert_eq!(d.code, Some(DiagnosticCode::StackupBadSign));
-        assert!(d.message.contains("E_StackupBadSign"),
-            "message must contain 'E_StackupBadSign'; got: {:?}", d.message);
-    }
-
     /// (c) sign == Int(0) → StackupBadSign.
     #[test]
     fn diagnose_sign_int_0_returns_stackup_bad_sign() {
-        let c = make_bad_sign_contributor(Value::Int(0));
+        let c = contributor_with("sign", Some(Value::Int(0)));
         let chain = Value::List(vec![c]);
         let d = diagnose("stackup_rss", &[chain])
             .expect("diagnose must return Some for sign=Int(0)");
         assert_eq!(d.severity, Severity::Error);
         assert_eq!(d.code, Some(DiagnosticCode::StackupBadSign));
-    }
-
-    /// Helper: a contributor Map with valid Length fields but an arbitrary sign.
-    fn make_bad_sign_contributor(sign: Value) -> Value {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(Value::String("nominal".into()),   len(0.010));
-        m.insert(Value::String("plus_tol".into()),  len(0.0001));
-        m.insert(Value::String("minus_tol".into()), len(0.0001));
-        m.insert(Value::String("sign".into()),      sign);
-        Value::Map(m)
     }
 
     fn valid_contributor() -> Value {
@@ -2172,7 +2149,7 @@ mod tests {
             "stackup_rss",
             vec![valid.clone(), valid, contributor_with("sign", Some(bad.clone()))],
             DiagnosticCode::StackupBadSign,
-            &["chain[2]", &format!("found {bad}")],
+            &["E_StackupBadSign", "chain[2]", &format!("found {bad}")],
         );
         assert_chain_diagnostic(
             "stackup_rss",
