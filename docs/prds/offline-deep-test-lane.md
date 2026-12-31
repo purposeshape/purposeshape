@@ -593,17 +593,21 @@ and **auditable** — the drift-guard lists exactly what is deferred.
 
   The wider walks of the liveness check, `eventually_answered_wider::*` (the heavy filterset's
   sixteenth atom, task 10948), are heavy members **measured within the tier's 3x false-kill floor**.
-  The thirty-one tests are `#[ignore]`d, so of the offline lane's two heavy passes only the release
-  one runs them. Task 10948 ran each in a process of its own in release on the main host on
-  2026-12-30, six at a time, through cargo, the build not included, at a loadavg1 of 73 to 177. Each
-  took 1.2 to 90.8 CPU-seconds and at most 165.4s of wall time
+  The thirty-two tests are `#[ignore]`d, so of the offline lane's two heavy passes only the release
+  one runs them. Task 10948 ran the first thirty-one, each in a process of its own, in release on the
+  main host on 2026-12-30, six at a time, through cargo, the build not included, at a loadavg1 of 73
+  to 177. Each took 1.2 to 90.8 CPU-seconds and at most 165.4s of wall time
   (`a_call_over_a_section_is_answered_once_a_budget_ends_a_request`), against 720s, and the
   thirty-one took 765 CPU-seconds together. The three that use the most CPU are
   `solves_under_trials_are_answered_once_a_budget_ends_a_request` (90.8),
   `two_solves_alike_are_answered_once_a_budget_ends_a_request` (78.4) and
-  `a_solve_read_under_another_s_trials_is_answered_alike` (49.9). The walks over sections cost wall
-  time instead, 5 to 8 times their CPU, because each order waits on the resources' threads. A test's
-  cost grows with the orders it walks, which its extent in
+  `a_solve_read_under_another_s_trials_is_answered_alike` (49.9). Task 13239 added the thirty-second,
+  `a_kept_call_let_go_while_it_is_checked_holds_up_no_answer`, and ran it in the same way on
+  2026-12-31: 25.1 CPU-seconds and 173.7s of wall time with no other test of the task running, at a
+  loadavg1 of 118 to 127, but 31.3 CPU-seconds and 640.0s beside a run of the crate's whole suite, at
+  143 to 161. The walks over sections cost wall time instead, 5 to 20 times their CPU, because each
+  order waits on the resources' threads, and it grows with the load. A test's cost grows with the
+  orders it walks, which its extent in
   `crates/reify-eval-core/tests/eval_core/eventually_answered_wider.rs` fixes: a departure more from
   the core's own order multiplied them by up to 10. If one comes near the floor, allow it a departure
   less or draw fewer orders, and do not raise the ceiling.
