@@ -970,18 +970,32 @@ impl Type {
     }
 
     /// How a diagnostic that names every one of `types` spells each: bare, or
-    /// all of them qualified where two differ although their bare renderings
-    /// are equal (PRD cross-module-lexical-scoping C-I6).
+    /// all of them qualified where two definitions named anywhere in them have
+    /// one bare name ([`bare_names_collide`]; PRD cross-module-lexical-scoping
+    /// C-I6).
     pub fn spelling_among(types: &[&Type]) -> fn(&Type) -> String {
-        let collide = types.iter().enumerate().any(|(index, a)| {
-            types[..index]
-                .iter()
-                .any(|b| bare_names_collide::<Type>(a, b))
-        });
+        let mut named = Vec::new();
+        for ty in types {
+            ty.collect_definitions(&mut named);
+        }
+        let collide = named
+            .iter()
+            .enumerate()
+            .any(|(index, a)| named[..index].iter().any(|b| bare_names_collide(a, b)));
         if collide {
             |ty| ty.qualified().to_string()
         } else {
             |ty| ty.to_string()
+        }
+    }
+
+    /// Append every definition this type names, itself or in a nested type.
+    fn collect_definitions<'t>(&'t self, into: &mut Vec<&'t DefRef>) {
+        if let Type::Enum(def) = self {
+            into.push(def);
+        }
+        for child in self.children() {
+            child.collect_definitions(into);
         }
     }
 

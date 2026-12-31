@@ -138,11 +138,11 @@ impl fmt::Display for DefRef {
     }
 }
 
-/// Whether `a` and `b` are different things that a diagnostic naming both would
-/// print alike: the one rule for when it must qualify them (PRD
-/// cross-module-lexical-scoping C-I6). `Display` is the bare rendering.
-pub fn bare_names_collide<T: PartialEq + fmt::Display + ?Sized>(a: &T, b: &T) -> bool {
-    a != b && a.to_string() == b.to_string()
+/// Whether `a` and `b` are different definitions with one bare name: the one
+/// rule for when a diagnostic that names both must qualify them (PRD
+/// cross-module-lexical-scoping C-I6).
+pub fn bare_names_collide(a: &DefRef, b: &DefRef) -> bool {
+    a != b && a.name == b.name
 }
 
 /// Name of a member within an entity (param, let, constraint, sub).

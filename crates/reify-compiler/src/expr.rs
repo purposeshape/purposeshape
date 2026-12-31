@@ -68,7 +68,7 @@ use crate::orientation_signatures::{
     orientation_typed_fn_result_type,
 };
 use crate::overload_resolution::{
-    OverloadResolution, format_fn_signature, no_matching_overload_message,
+    OverloadResolution, ambiguous_call_message, no_matching_overload_message,
     provided_prefix_admits_padding, resolve_function_overload, try_default_padding,
 };
 use crate::poison::{
@@ -1379,11 +1379,14 @@ fn compile_expr_guarded_with_expected_inner(
                             &compiled_right.result_type,
                         )
                     {
+                        let (left, right) = Type::pair_names(
+                            &compiled_left.result_type,
+                            &compiled_right.result_type,
+                        );
                         result_type = make_poison_type(
                             diagnostics,
                             Diagnostic::error(format!(
-                                "modulo `%` requires Int operands, got `{}` % `{}`",
-                                compiled_left.result_type, compiled_right.result_type,
+                                "modulo `%` requires Int operands, got `{left}` % `{right}`"
                             ))
                             .with_code(DiagnosticCode::ModuloRequiresInt)
                             .with_label(DiagnosticLabel::new(
@@ -2610,23 +2613,14 @@ fn compile_expr_guarded_with_expected_inner(
                 }
                 OverloadResolution::Ambiguous(candidates) => {
                     // Multiple user fns match — ambiguous call
-                    let candidate_sigs: Vec<String> = candidates
-                        .iter()
-                        .map(|f| format_fn_signature(f, Type::to_string))
-                        .collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to prevent follow-on cascade.
                     make_poison_literal(
                         diagnostics,
-                        Diagnostic::error(format!(
-                            "ambiguous function call: {} candidates match {}({}): {}",
-                            candidates.len(),
+                        Diagnostic::error(ambiguous_call_message(
+                            "function",
                             name,
-                            arg_types
-                                .iter()
-                                .map(|t| format!("{}", t))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            candidate_sigs.join(", ")
+                            &arg_types,
+                            &candidates,
                         ))
                         .with_label(DiagnosticLabel::new(expr.span, "ambiguous call")),
                     )
@@ -5760,6 +5754,20 @@ fn compile_expr_guarded_with_expected_inner(
                         })
                         .collect();
                     let resolved = if exact.is_empty() { matches } else { exact };
+                    // An Error below names the argument types against the
+                    // overloads', and two of them may be two modules' same-named
+                    // enums, so all are spelled together, listed or not.
+                    let spelling = || {
+                        let overload_types = candidates.iter().flat_map(|c| {
+                            let sig = c.sig();
+                            sig.params.iter().chain(std::iter::once(&sig.return_type))
+                        });
+                        let named: Vec<&Type> = arg_types.iter().chain(overload_types).collect();
+                        Type::spelling_among(&named)
+                    };
+                    let spelled_args = |spell: fn(&Type) -> String| {
+                        arg_types.iter().map(spell).collect::<Vec<_>>().join(", ")
+                    };
                     match resolved.len() {
                         // Exactly one match — type from the resolved overload's
                         // return type, instantiated against the arg types.
@@ -5783,6 +5791,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // (anti-cascade). Mirrors the free-fn OverloadResolution::Ambiguous
                         // arm at ~expr.rs:2516 in message shape and DiagnosticLabel.
                         _ if resolved.len() > 1 => {
+                            let spell = spelling();
                             let candidate_sigs: Vec<String> = resolved
                                 .iter()
                                 .map(|c| {
@@ -5797,12 +5806,12 @@ fn compile_expr_guarded_with_expected_inner(
                                                 ", {}",
                                                 sig.params
                                                     .iter()
-                                                    .map(|p| format!("{}", p))
+                                                    .map(spell)
                                                     .collect::<Vec<_>>()
                                                     .join(", ")
                                             )
                                         },
-                                        sig.return_type
+                                        spell(&sig.return_type)
                                     )
                                 })
                                 .collect();
@@ -5814,11 +5823,7 @@ fn compile_expr_guarded_with_expected_inner(
                                     resolved.len(),
                                     trait_name,
                                     method,
-                                    arg_types
-                                        .iter()
-                                        .map(|t| format!("{}", t))
-                                        .collect::<Vec<_>>()
-                                        .join(", "),
+                                    spelled_args(spell),
                                     candidate_sigs.join("; ")
                                 ))
                                 .with_code(DiagnosticCode::AmbiguousCall)
@@ -5839,11 +5844,7 @@ fn compile_expr_guarded_with_expected_inner(
                                      argument types ({})",
                                     trait_name,
                                     method,
-                                    arg_types
-                                        .iter()
-                                        .map(|t| format!("{}", t))
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
+                                    spelled_args(spelling())
                                 ))
                                 .with_code(DiagnosticCode::TraitMethodUnknown)
                                 .with_label(DiagnosticLabel::new(
@@ -5971,23 +5972,14 @@ fn compile_expr_guarded_with_expected_inner(
                     build_user_function_call_expr(matched_fn, compiled_args, result_type)
                 }
                 OverloadResolution::Ambiguous(candidates) => {
-                    let candidate_sigs: Vec<String> = candidates
-                        .iter()
-                        .map(|f| format_fn_signature(f, Type::to_string))
-                        .collect();
                     // Anti-cascade (task-448/task-1912/task-1921): poison to suppress cascade.
                     make_poison_literal(
                         diagnostics,
-                        Diagnostic::error(format!(
-                            "ambiguous static-fn call: {} candidates match {}({}): {}",
-                            candidates.len(),
-                            symbol,
-                            arg_types
-                                .iter()
-                                .map(|t| format!("{}", t))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            candidate_sigs.join(", ")
+                        Diagnostic::error(ambiguous_call_message(
+                            "static-fn",
+                            &symbol,
+                            &arg_types,
+                            &candidates,
                         ))
                         .with_label(DiagnosticLabel::new(expr.span, "ambiguous call")),
                     )
