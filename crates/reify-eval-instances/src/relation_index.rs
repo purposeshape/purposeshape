@@ -166,3 +166,172 @@ fn file<'r, A: Eq + Hash, T: Copy>(
         filed.entry(affector).or_default().push(thing);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use reify_core::{PathName, PathStep};
+
+    use super::RelationIndex;
+    use crate::affect::{
+        Affectors, ArgumentRead, ArgumentRelation, Input, ObjectiveRelation, Place, PlaceRelation,
+        ProblemRelation, TermRelation,
+    };
+    use crate::constraint_name::{ConstraintName, UnknownName};
+    use crate::step_map;
+    use crate::test_support::handed_path;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    fn unknown(member: &str) -> UnknownName {
+        UnknownName::below_owner(vec![step_map::member(&name(member))])
+    }
+
+    fn param(text: &str) -> Input {
+        Input::Parameter(name(text))
+    }
+
+    fn affectors(unknowns: &[&str], inputs: &[&str]) -> Affectors {
+        Affectors {
+            unknowns: unknowns.iter().map(|text| unknown(text)).collect(),
+            inputs: inputs.iter().map(|text| param(text)).collect(),
+        }
+    }
+
+    /// The names an unknown or an input can affect come in the order of the
+    /// relation's places, each once however many of those asked for affect
+    /// it. A place of any other kind is no name, though one of them affects
+    /// it.
+    #[test]
+    fn the_names_affected_come_in_the_order_of_the_places_and_only_members() {
+        let place = |place: Place, unknowns: &[&str], inputs: &[&str]| PlaceRelation {
+            place,
+            affected_by: affectors(unknowns, inputs),
+        };
+        let first_constraint = ConstraintName::below_owner(vec![step_map::constraint(0)]);
+        let relation = ProblemRelation {
+            places: vec![
+                place(Place::Member(name("z")), &["a", "b"], &[]),
+                place(Place::Element(name("xs")), &["a"], &["p"]),
+                place(Place::Member(name("y")), &["b"], &["p"]),
+                place(Place::Constraint(first_constraint), &["a"], &["p"]),
+                place(Place::Member(name("x")), &["a"], &[]),
+            ],
+            ..ProblemRelation::default()
+        };
+        let index = RelationIndex::of(&relation);
+        let affected = |unknowns: &[&str], inputs: &[&str]| -> Vec<String> {
+            let asked = affectors(unknowns, inputs);
+            index
+                .names_affected_by(&asked.unknowns, &asked.inputs)
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(affected(&["a"], &[]), ["z", "x"]);
+        assert_eq!(affected(&["a", "b"], &[]), ["z", "y", "x"]);
+        assert_eq!(affected(&[], &["p"]), ["y"]);
+        assert_eq!(affected(&["a"], &["p"]), ["z", "y", "x"]);
+        assert_eq!(affected(&["elsewhere"], &["q"]), Vec::<String>::new());
+    }
+
+    /// A term is named by its objective's position and its own there, each
+    /// once, for an unknown and for an input that can affect it.
+    #[test]
+    fn the_terms_affected_are_named_by_their_objective_s_position_and_their_own() {
+        let objective = |terms: &[Affectors]| ObjectiveRelation {
+            terms: terms
+                .iter()
+                .map(|affected_by| TermRelation {
+                    affected_by: affected_by.clone(),
+                })
+                .collect(),
+            reads_directly: Affectors::default(),
+        };
+        let relation = ProblemRelation {
+            objectives: vec![
+                objective(&[affectors(&["b"], &[]), affectors(&["a", "b"], &["p"])]),
+                objective(&[affectors(&["a"], &[]), affectors(&[], &["p"])]),
+            ],
+            ..ProblemRelation::default()
+        };
+        let index = RelationIndex::of(&relation);
+        let affected = |unknowns: &[&str], inputs: &[&str]| {
+            let asked = affectors(unknowns, inputs);
+            index.terms_affected_by(&asked.unknowns, &asked.inputs)
+        };
+        assert_eq!(affected(&["a"], &[]), BTreeSet::from([(0, 1), (1, 0)]));
+        assert_eq!(affected(&["b"], &[]), BTreeSet::from([(0, 0), (0, 1)]));
+        assert_eq!(affected(&[], &["p"]), BTreeSet::from([(0, 1), (1, 1)]));
+        assert_eq!(
+            affected(&["a", "b"], &["p"]),
+            BTreeSet::from([(0, 0), (0, 1), (1, 0), (1, 1)])
+        );
+        assert_eq!(affected(&["elsewhere"], &["q"]), BTreeSet::new());
+    }
+
+    /// An input of an instance below that the relation lists a read for, an
+    /// argument or a name its braces read, is read directly by the unknowns
+    /// that read names, all of them where it is listed more than once, and
+    /// by no other. Where it lists none, for that input or at that
+    /// instance, and for a path handed on, it cannot tell, so it counts.
+    #[test]
+    fn an_unknown_reads_directly_what_a_listed_read_names_it_in_and_what_is_not_listed() {
+        let at = |member: &str| vec![PathStep::Member(name(member))];
+        let argument = |parameter: &str, own: &[&str]| ArgumentRelation {
+            read: ArgumentRead::Argument {
+                steps: at("b"),
+                parameter: name(parameter),
+            },
+            own: affectors(own, &[]).unknowns,
+            below: Vec::new(),
+        };
+        let relation = ProblemRelation {
+            arguments: vec![
+                argument("len", &["u"]),
+                argument("w", &["u"]),
+                argument("w", &["v"]),
+                ArgumentRelation {
+                    read: ArgumentRead::Writer {
+                        steps: at("b"),
+                        name: name("len"),
+                    },
+                    own: affectors(&["v"], &[]).unknowns,
+                    below: Vec::new(),
+                },
+            ],
+            ..ProblemRelation::default()
+        };
+        let index = RelationIndex::of(&relation);
+        let reads = |unknowns: [&str; 3], steps: &[PathStep], input: Input| {
+            unknowns.map(|member| index.reads_directly(&unknown(member), steps, &input))
+        };
+        let each = ["u", "v", "t"];
+        let b = at("b");
+        assert_eq!(reads(each, &b, param("len")), [true, false, false]);
+        assert_eq!(
+            reads(each, &b, Input::Writer(name("len"))),
+            [false, true, false],
+            "a name of the writer is not the parameter of that name"
+        );
+        assert_eq!(
+            reads(each, &b, param("w")),
+            [true, true, false],
+            "listed twice, it is read by what either names"
+        );
+        assert_eq!(reads(each, &b, param("t")), [true; 3], "not listed");
+        assert_eq!(
+            reads(each, &at("c"), param("len")),
+            [true; 3],
+            "not listed at `c`"
+        );
+        assert_eq!(
+            reads(each, &b, Input::Handed(handed_path("leaf.t"))),
+            [true; 3],
+            "a path handed on"
+        );
+    }
+}
