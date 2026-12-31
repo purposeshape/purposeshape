@@ -221,14 +221,19 @@ fn tensor1(elems: Vec<Value>) -> Value {
     Value::Tensor(elems)
 }
 
-/// Build a 2×2 `Value::Matrix` of dimensioned scalars. The operators read it
-/// as a rank-2 `Value::Tensor` and return that form.
-fn matrix2(dim: DimensionVector, rows: [[f64; 2]; 2]) -> Value {
+/// Build an M×N `Value::Matrix` of dimensioned scalars. The operators read it
+/// as a rank-2 `Value::Tensor` ([`tensor2`]) and return that form.
+fn matrix2<const M: usize, const N: usize>(dim: DimensionVector, rows: [[f64; N]; M]) -> Value {
     Value::Matrix(
         rows.iter()
             .map(|row| row.iter().map(|&cell| sc(cell, dim)).collect())
             .collect(),
     )
+}
+
+/// Build an M×N rank-2 `Value::Tensor` of dimensioned scalars.
+fn tensor2<const M: usize, const N: usize>(dim: DimensionVector, rows: [[f64; N]; M]) -> Value {
+    matrix2(dim, rows).canonicalize_matrix()
 }
 
 /// Identity quaternion (no rotation).
@@ -409,6 +414,13 @@ fn positive_rows() -> Vec<PositiveRow> {
         PositiveRow { label: "Mul Matrix[L]*Scalar[L]->Area",  op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: Value::length(2.0), lt: Type::matrix(2, 2, Type::length()), rt: Type::length() },
         PositiveRow { label: "Mul Matrix[L]*Real scaled",      op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: Value::Real(2.0),   lt: Type::matrix(2, 2, Type::length()), rt: Type::dimensionless_scalar() },
         PositiveRow { label: "Mul Int*Matrix[L] scaled",       op: Mul, lv: Value::Int(2), rv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]),      lt: Type::Int, rt: Type::matrix(2, 2, Type::length()) },
+
+        // ── Mul: matrix products ─────────────────────────────────────────
+        PositiveRow { label: "Mul Tensor3x3[L]*Vector3[L]->Vector3[Area]",  op: Mul, lv: tensor2(D::LENGTH, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::tensor(2, 3, Type::length()), rt: Type::vec3(Type::length()) },
+        PositiveRow { label: "Mul Matrix2x3[L]*Vector3[T]->Vector2",        op: Mul, lv: tensor2(D::LENGTH, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]), rv: vec3(D::TIME, 1.0, 2.0, 3.0), lt: Type::matrix(2, 3, Type::length()), rt: Type::vec3(time_ty()) },
+        PositiveRow { label: "Mul Tensor2x2[L]*Tensor2x2[L]->Tensor[Area]", op: Mul, lv: tensor2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: tensor2(D::LENGTH, [[0.0, 1.0], [1.0, 0.0]]), lt: Type::tensor(2, 2, Type::length()), rt: Type::tensor(2, 2, Type::length()) },
+        PositiveRow { label: "Mul Matrix2x3[L]*Matrix3x2[L]->Matrix2x2",    op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]), rv: matrix2(D::LENGTH, [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]), lt: Type::matrix(2, 3, Type::length()), rt: Type::matrix(3, 2, Type::length()) },
+
         PositiveRow { label: "Mul Transform*Vector[L]->Vector[L] (identity)", op: Mul, lv: xform(orient(), 0.0, 0.0, 0.0), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::transform(3), rt: Type::vec3(Type::length()) },
         PositiveRow { label: "Mul Transform*Point[L]->Point[L]",             op: Mul, lv: xform(rotation_90z(), 10.0, 20.0, 30.0), rv: pt3(D::LENGTH, 1.0, 0.0, 0.0), lt: Type::transform(3), rt: Type::point3(Type::length()) },
         PositiveRow { label: "Mul Transform*Transform->Transform (row-9)",   op: Mul, lv: xform(rotation_90z(), 10.0, 0.0, 0.0), rv: xform(orient(), 1.0, 0.0, 0.0), lt: Type::transform(3), rt: Type::transform(3) },
@@ -506,6 +518,11 @@ fn rejection_rows() -> Vec<RejectionRow> {
         RejectionRow { label: "Mul Vector[L]*Vector[L] undef", op: Mul, lv: vec3(D::LENGTH, 1.0, 2.0, 3.0), rv: vec3(D::LENGTH, 4.0, 5.0, 6.0), lt: Type::vec3(Type::length()), rt: Type::vec3(Type::length()) },
         RejectionRow { label: "Mul Tensor*Tensor undef",        op: Mul, lv: tensor1(vec![Value::Int(1), Value::Int(2)]), rv: tensor1(vec![Value::Int(3), Value::Int(4)]), lt: Type::tensor(1, 3, Type::length()), rt: Type::tensor(1, 3, Type::length()) },
         RejectionRow { label: "Mul Point[L]*Point[L] undef",    op: Mul, lv: pt3(D::LENGTH, 1.0, 2.0, 3.0), rv: pt3(D::LENGTH, 4.0, 5.0, 6.0), lt: Type::point3(Type::length()), rt: Type::point3(Type::length()) },
+
+        // ── Mul: shaped like a matrix product, but not one ────────────────
+        RejectionRow { label: "Mul Vector3*Matrix3x3 undef",                 op: Mul, lv: vec3(D::LENGTH, 1.0, 2.0, 3.0), rv: matrix2(D::LENGTH, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), lt: Type::vec3(Type::length()), rt: Type::matrix(3, 3, Type::length()) },
+        RejectionRow { label: "Mul Matrix3x3*Point3 undef",                  op: Mul, lv: matrix2(D::LENGTH, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), rv: pt3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::matrix(3, 3, Type::length()), rt: Type::point3(Type::length()) },
+        RejectionRow { label: "Mul Matrix2x2*Vector3 undef (inner extents)", op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::matrix(2, 2, Type::length()), rt: Type::vec3(Type::length()) },
 
         // ── Mul: no runtime arm at all (List/String/Bool) ─────────────────
         RejectionRow { label: "Mul List*Int undef",   op: Mul, lv: Value::List(vec![Value::Int(1), Value::Int(2)]), rv: Value::Int(2), lt: Type::List(Box::new(Type::Int)), rt: Type::Int },
