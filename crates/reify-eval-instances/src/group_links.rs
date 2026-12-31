@@ -55,6 +55,7 @@ use crate::core_seam::{self, Read};
 use crate::part_reach::PartReach;
 use crate::problem::{ChildInstances, GuardAt, GuardedLink, Problem};
 use crate::relation_index::RelationIndex;
+use crate::relation_steps::{holds, step};
 use crate::step_map;
 
 /// A link among a group's unknowns: the unknowns of the group it ties, in
@@ -202,7 +203,11 @@ fn level(
             tie(&mut links, LevelKey::Term { objective, term }, unknown);
         }
         for (steps, there) in reach.below(&index) {
-            match below.iter_mut().find(|(listed, _)| *listed == steps) {
+            match below
+                .iter_mut()
+                .inspect(|_| step())
+                .find(|(listed, _)| *listed == steps)
+            {
                 Some((_, held)) => held.push((unknown.clone(), there)),
                 None => below.push((steps, vec![(unknown.clone(), there)])),
             }
@@ -404,9 +409,13 @@ fn tie_each<'u, K: PartialEq + Clone>(
 
 /// Ties `unknown` to the link `key`, found once.
 fn tie<K: PartialEq>(links: &mut Vec<(K, Vec<UnknownName>)>, key: K, unknown: &UnknownName) {
-    match links.iter_mut().find(|(listed, _)| *listed == key) {
+    match links
+        .iter_mut()
+        .inspect(|_| step())
+        .find(|(listed, _)| *listed == key)
+    {
         Some((_, tied)) => {
-            if !tied.contains(unknown) {
+            if !holds(tied, unknown) {
                 tied.push(unknown.clone());
             }
         }

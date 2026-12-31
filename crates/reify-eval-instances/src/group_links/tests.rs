@@ -17,8 +17,9 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::core_seam::Read;
 use crate::part_reach::PartReach;
 use crate::problem::Problem;
+use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{compiled, member_step, root_problem, written_problem};
+use crate::test_support::{Wide, compiled, member_step, root_problem, wide_group, written_problem};
 
 fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
@@ -304,4 +305,18 @@ fn a_keyed_entry_and_a_sub_an_unknown_reaches_whole_stay_one_coarse_tie() {
         "{guarded:?}"
     );
     assert_eq!(declared_once(&owner, &w, guarded), None);
+}
+
+/// Tying M joined unknowns to the links of one level costs what the
+/// relation lists, M squared: a link is not searched for among the links,
+/// nor an unknown among those it ties.
+#[test]
+fn tying_a_wide_group_at_one_level_costs_what_the_relation_lists() {
+    for shape in Wide::ALL {
+        assert_costs_what_is_listed(&format!("tying the group of {shape:?}"), |m| {
+            let problem = root_problem(&shape.source(m), "Asm");
+            let group = wide_group(&problem.relation);
+            taken_by(|| level(&problem.relation, &each_alone(&group))).1
+        });
+    }
 }
