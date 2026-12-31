@@ -1004,6 +1004,31 @@ test_masked_path_dir_helper_allocates_no_temp_of_its_own() {
         env PATH="$target" bash -c 'command -v ls'
 }
 
+test_normalize_lane_mtimes_stamps_the_copies_not_the_fixture_root() {
+    # The stamp belongs to what a lane holds, not to the temp dir itself: a
+    # fixture root dated 2020 would look years old to any mtime-based cleanup.
+    local va fix stamp
+    va=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$va'")
+    ts_write_grammar_variant "$va" a
+    fix=$(mktemp -d); CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_ts_build_fixture "$fix" "$va" || return 1
+    mkdir -p "$fix/target/debug" || return 1
+    touch "$fix/target/debug/marker" || return 1
+
+    ts_normalize_lane_mtimes "$fix" || return 1
+
+    stamp=$(date -d '2020-01-01 00:00:00' +%s) || return 1
+    local rel
+    for rel in grammar.js src src/scanner.c; do
+        assert "lane mtimes: $rel is stamped 2020-01-01" \
+            ts_text_is "$stamp" "$(stat -c %Y "$fix/$rel")"
+    done
+    assert "lane mtimes: target/debug/marker keeps its own mtime" \
+        ts_text_differs "$stamp" "$(stat -c %Y "$fix/target/debug/marker")"
+    assert "lane mtimes: the fixture root keeps its own mtime" \
+        ts_text_differs "$stamp" "$(stat -c %Y "$fix")"
+}
+
 # --- Main ---
 ts_run_cases \
     test_build_rs_watches_all_compiled_inputs \
@@ -1018,5 +1043,6 @@ ts_run_cases \
     test_build_rs_watches_the_cli_and_regenerates_on_a_version_change \
     test_freshness_detects_and_repairs_a_stale_archive \
     test_masked_path_dir_helper_allocates_no_temp_of_its_own \
+    test_normalize_lane_mtimes_stamps_the_copies_not_the_fixture_root \
     -- "$@"
 test_summary
