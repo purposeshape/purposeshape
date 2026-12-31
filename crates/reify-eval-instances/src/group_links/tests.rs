@@ -326,7 +326,7 @@ fn a_keyed_entry_and_a_sub_an_unknown_reaches_whole_stay_one_coarse_tie() {
 fn tying_a_wide_group_at_one_level_costs_what_the_relation_lists() {
     for shape in Wide::ALL {
         assert_costs_what_is_listed(&format!("tying the group of {shape:?}"), |m| {
-            let problem = root_problem(&shape.source(m), "Asm");
+            let problem = shape.problem(m);
             let group = wide_group(&problem.relation);
             taken_by(|| level(&problem.relation, &each_alone(&group))).1
         });

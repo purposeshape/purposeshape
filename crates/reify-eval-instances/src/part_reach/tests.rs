@@ -12,7 +12,7 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_index::RelationIndex;
 use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{Wide, compiled, in_entry, root_problem, wide_group};
+use crate::test_support::{Wide, compiled, in_entry, wide_group};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 /// gap-cause-followed-through-let's LetForm and BracketLet, an `Asm`
@@ -365,7 +365,7 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
 /// The steps `compose` takes over the relation of `shape` with `m` unknowns
 /// in its chain, given that relation and the chain's group.
 fn steps_of(shape: Wide, m: usize, compose: fn(&ProblemRelation, &[UnknownName])) -> u64 {
-    let relation = root_problem(&shape.source(m), "Asm").relation;
+    let relation = shape.problem(m).relation;
     let group = wide_group(&relation);
     taken_by(|| compose(&relation, &group)).1
 }

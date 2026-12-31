@@ -6,6 +6,7 @@
 //! those `declares` gives a declaration for, each once.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::Path;
 
 use reify_core::{DefinitionName, DimensionVector, PathName};
@@ -239,9 +240,9 @@ pub(crate) fn root_problem(source: &str, definition: &str) -> Problem {
     problem_in(&compiled(source), definition, None, None)
 }
 
-/// A root `Asm` of M whole-number unknowns `n0`, `n1` and on, joined in a
+/// An `Asm` of M whole-number unknowns `n0`, `n1` and on, joined in a
 /// chain, in the shapes whose problem's relation is wide: everything the
-/// chain reaches lists all M.
+/// chain reaches lists all M. A root, but for [`Wide::Given`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Wide {
     /// The chain alone.
@@ -258,23 +259,45 @@ pub(crate) enum Wide {
     AnotherGroupGuarded,
     /// A constraint for each unknown that reads them all.
     Dense,
-    /// An objective of M terms that each read them all.
+    /// That, and one sub that is there only where a guard they all decide
+    /// holds: every unknown reaches it whole.
+    DenseGuardedSub,
+    /// An objective that adds the sum of them all M times over, each time
+    /// scaled. A constant factor is distributed over a sum, so its terms are
+    /// M squared, each of one unknown, and it reads them all directly.
     DenseTerms,
+    /// A constraint for each unknown that reads them all, in a sub of a root
+    /// `Top` that is given M parameters `a0`, `a1` and on: each read by a
+    /// constraint of its own and by M terms of an objective no unknown can
+    /// affect. So the instance is given M inputs, none of which the chain's
+    /// group is given.
+    Given,
 }
 
 impl Wide {
-    pub(crate) const ALL: [Wide; 7] = [
+    pub(crate) const ALL: [Wide; 9] = [
         Wide::Chain,
         Wide::Subs,
         Wide::OneSub,
         Wide::Guarded,
         Wide::AnotherGroupGuarded,
         Wide::Dense,
+        Wide::DenseGuardedSub,
         Wide::DenseTerms,
+        Wide::Given,
     ];
 
+    /// The problem of `Asm` in the shape with `m` unknowns in its chain.
+    pub(crate) fn problem(self, m: usize) -> Problem {
+        let definitions = compiled(&self.source(m));
+        match self {
+            Wide::Given => written_problem(&definitions, "Asm", "Top", "c"),
+            _ => problem_in(&definitions, "Asm", None, None),
+        }
+    }
+
     /// The source of the shape with `m` unknowns in its chain.
-    pub(crate) fn source(self, m: usize) -> String {
+    fn source(self, m: usize) -> String {
         let each = |line: &dyn Fn(usize) -> String| (0..m).map(line).collect::<String>();
         let chain = |unknown: &str, guard: &str| -> String {
             let unknowns = each(&|i| format!("  let {unknown}{i} : Int = auto\n"));
@@ -283,34 +306,53 @@ impl Wide {
                 .collect();
             unknowns + &links
         };
-        let sum = (0..m)
-            .map(|i| format!("n{i}"))
-            .collect::<Vec<_>>()
-            .join(" + ");
+        let sum = |name: &str| joined(0..m, &|i| format!("{name}{i}"));
+        let terms = |read: &str| joined(1..m + 1, &|k| format!("{read} * {k}"));
+        let dense = || {
+            format!("  let s = {}\n", sum("n"))
+                + &each(&|i| format!("  constraint n{i} < s + 1000\n"))
+        };
         let members = match self {
             Wide::Chain => chain("n", ""),
             Wide::Subs => chain("n", "") + &each(&|i| format!("  sub p{i} = Part(w: n{i})\n")),
-            Wide::OneSub => chain("n", "") + &format!("  sub p = Part(w: {sum})\n"),
+            Wide::OneSub => chain("n", "") + &format!("  sub p = Part(w: {})\n", sum("n")),
             Wide::Guarded => format!("  param on : Bool = true\n{}", chain("n", " where on")),
             Wide::AnotherGroupGuarded => chain("n", "") + &chain("g", " where g0 < 5"),
-            Wide::Dense => {
-                chain("n", "")
-                    + &format!("  let s = {sum}\n")
-                    + &each(&|i| format!("  constraint n{i} < s + 1000\n"))
+            Wide::Dense => chain("n", "") + &dense(),
+            Wide::DenseGuardedSub => {
+                chain("n", "") + &dense() + "  sub p = Part(w: 1) where s > 0\n"
             }
             Wide::DenseTerms => {
-                let terms = (1..=m)
-                    .map(|k| format!("s * {k}"))
-                    .collect::<Vec<_>>()
-                    .join(" + ");
-                chain("n", "") + &format!("  let s = {sum}\n  minimize {terms}\n")
+                chain("n", "") + &format!("  let s = {}\n  minimize {}\n", sum("n"), terms("s"))
             }
+            Wide::Given => {
+                each(&|i| format!("  param a{i} : Int = 0\n"))
+                    + &chain("n", "")
+                    + &dense()
+                    + &each(&|i| format!("  constraint a{i} > 0 - 5\n"))
+                    + &format!("  let t = {}\n  minimize {}\n", sum("a"), terms("t"))
+            }
+        };
+        let holder = match self {
+            Wide::Given => {
+                let given: Vec<String> = (0..m).map(|i| format!("a{i}: 1")).collect();
+                format!(
+                    "structure def Top {{ sub c = Asm({}) }}\n",
+                    given.join(", ")
+                )
+            }
+            _ => String::new(),
         };
         format!(
             "structure def Part {{ param w : Int = 1  constraint w > 0 - 5 }}\n\
-             structure def Asm {{\n{members}}}\n"
+             structure def Asm {{\n{members}}}\n{holder}"
         )
     }
+}
+
+/// `each` of `range`, summed.
+fn joined(range: Range<usize>, each: &dyn Fn(usize) -> String) -> String {
+    range.map(each).collect::<Vec<_>>().join(" + ")
 }
 
 /// The group of the chain of a [`Wide`] problem, whose relation is

@@ -21,6 +21,7 @@
 //! two bindings of the solve's declaration that [`BINDINGS`] names: its
 //! instance and the scope that wrote its braces.
 
+use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
-use crate::relation_steps::step;
+use crate::relation_steps::{holds as listed_in, step};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -156,46 +157,42 @@ impl OwnProblem {
     /// is given what depends on the group's own answer, a cycle (ruled
     /// 2026-12-08).
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
-        let reaches: Vec<&Reach> = unknowns
-            .iter()
-            .filter_map(|unknown| self.0.relation.of_unknown(unknown))
-            .collect();
+        let relation = &self.0.relation;
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
+        let counting = counted(self.reaches_of(&in_group));
+        let reached: HashSet<&[PathStep]> = self
+            .reaches_of(&in_group)
+            .flat_map(|reach| &reach.below)
+            .inspect(|_| step())
+            .map(|below| below.steps.as_slice())
+            .collect();
+        let sharing_a_term = self.inputs_sharing_a_term(&in_group);
         let shares = |given: &InputAffects| {
             let read_there = |steps: &Vec<PathStep>| match given.input {
-                Input::Handed(_) => given.read_inside.contains(steps),
+                Input::Handed(_) => listed_in(&given.read_inside, steps),
                 Input::Parameter(_) | Input::Writer(_) => true,
             };
-            self.shares_a_term(&given.input, &in_group)
-                || reaches.iter().any(|group| {
-                    given
-                        .reach
-                        .constraints
-                        .iter()
-                        .any(|constraint| group.constraints.contains(constraint))
-                        || given.reach.below.iter().any(|below| {
-                            read_there(&below.steps)
-                                && group
-                                    .below
-                                    .iter()
-                                    .any(|reached| reached.steps == below.steps)
-                        })
+            let mut constraints = given.reach.constraints.iter().inspect(|_| step());
+            let mut below = given.reach.below.iter().inspect(|_| step());
+            sharing_a_term.contains(&given.input)
+                || constraints.any(|constraint| counting.contains(constraint))
+                || below.any(|below| {
+                    reached.contains(below.steps.as_slice()) && read_there(&below.steps)
                 })
         };
-        let counted_by_none = |constraint: &ConstraintName| {
-            !self
-                .0
-                .relation
-                .unknowns
-                .iter()
-                .any(|unknown| unknown.reach.constraints.contains(constraint))
-        };
+        // Asked for a writer's name only, so found only where one is given.
+        let counting_for_one =
+            LazyCell::new(|| counted(relation.unknowns.iter().map(|listed| &listed.reach)));
         let read_by_a_constraint_of_no_unknown = |given: &&InputAffects| {
             matches!(given.input, Input::Writer(_))
-                && given.reach.constraints.iter().any(counted_by_none)
+                && given
+                    .reach
+                    .constraints
+                    .iter()
+                    .inspect(|_| step())
+                    .any(|constraint| !counting_for_one.contains(constraint))
         };
-        self.0
-            .relation
+        relation
             .inputs
             .iter()
             .filter(|given| shares(given) || read_by_a_constraint_of_no_unknown(given))
@@ -203,20 +200,33 @@ impl OwnProblem {
             .collect()
     }
 
-    /// Whether a term of an objective of the problem, or of one its
-    /// instance writes in the braces of an instance below, can be affected
-    /// by both `input` and an unknown of the group of `unknowns`.
-    fn shares_a_term(&self, input: &Input, unknowns: &HashSet<&UnknownName>) -> bool {
+    /// The inputs that can affect a term of an objective of the problem, or
+    /// of one its instance writes in the braces of an instance below, that
+    /// an unknown of `group` can affect too.
+    fn inputs_sharing_a_term(&self, group: &HashSet<&UnknownName>) -> HashSet<&Input> {
         let relation = &self.0.relation;
         relation
-            .objectives
-            .iter()
-            .flat_map(|objective| &objective.terms)
-            .map(|term| &term.affected_by)
+            .terms()
+            .map(|(_, term)| &term.affected_by)
             .chain(&relation.braces_terms)
-            .any(|affected_by| {
-                affected_by.inputs.contains(input) && !affected_by.names_none_of(unknowns)
-            })
+            .filter(|affected_by| !affected_by.names_none_of(group))
+            .flat_map(|affected_by| &affected_by.inputs)
+            .inspect(|_| step())
+            .collect()
+    }
+
+    /// What each unknown of the problem that is in `group` reaches.
+    fn reaches_of<'p>(
+        &'p self,
+        group: &'p HashSet<&UnknownName>,
+    ) -> impl Iterator<Item = &'p Reach> {
+        self.0
+            .relation
+            .unknowns
+            .iter()
+            .inspect(|_| step())
+            .filter(|listed| group.contains(&listed.unknown))
+            .map(|listed| &listed.reach)
     }
 
     /// The constraint links of the group of `unknowns` read before its
@@ -229,16 +239,7 @@ impl OwnProblem {
     /// them: `group_links` reads its guards, for the terms it ties.
     pub(crate) fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
-        let counting: HashSet<&ConstraintName> = self
-            .0
-            .relation
-            .unknowns
-            .iter()
-            .inspect(|_| step())
-            .filter(|listed| in_group.contains(&listed.unknown))
-            .flat_map(|listed| &listed.reach.constraints)
-            .inspect(|_| step())
-            .collect();
+        let counting = counted(self.reaches_of(&in_group));
         self.0
             .links
             .iter()
@@ -268,6 +269,14 @@ impl OwnProblem {
     pub(crate) fn shared(&self) -> Arc<Problem> {
         Arc::clone(&self.0)
     }
+}
+
+/// The constraints `reaches` names: those that count for one of them.
+fn counted<'r>(reaches: impl Iterator<Item = &'r Reach>) -> HashSet<&'r ConstraintName> {
+    reaches
+        .flat_map(|reach| &reach.constraints)
+        .inspect(|_| step())
+        .collect()
 }
 
 /// A link of a group read before its first trial: a constraint of the
@@ -950,10 +959,26 @@ mod tests {
     fn finding_the_links_a_wide_group_reads_first_costs_what_the_relation_lists() {
         for shape in [Wide::Guarded, Wide::AnotherGroupGuarded] {
             assert_costs_what_is_listed(&format!("the links read first in {shape:?}"), |m| {
-                let own = root_problem(&shape.source(m), "Asm");
+                let own = OwnProblem(Arc::new(shape.problem(m)));
                 let group = wide_group(own.relation());
                 taken_by(|| own.links_read_before_trial(&group)).1
             });
         }
+    }
+
+    /// Finding what a group of M joined unknowns is given costs what the
+    /// relation lists, M squared, and so where the instance is given M
+    /// inputs of which the group is given none: neither what counts for the
+    /// group nor the terms it affects are searched for each input.
+    #[test]
+    fn finding_what_a_wide_group_is_given_costs_what_the_relation_lists() {
+        assert_costs_what_is_listed("what the group of Given is given", |m| {
+            let own = OwnProblem(Arc::new(Wide::Given.problem(m)));
+            assert_eq!(own.relation().inputs.len(), m, "the instance is given M");
+            let group = wide_group(own.relation());
+            let (given, steps) = taken_by(|| own.inputs_given_to(&group));
+            assert_eq!(given, Vec::<Input>::new(), "no input meets the group");
+            steps
+        });
     }
 }

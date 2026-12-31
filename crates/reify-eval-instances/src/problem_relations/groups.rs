@@ -131,23 +131,26 @@ fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
     let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
     for (at, reach) in reaches.iter().enumerate() {
         for constraint in &reach.constraints {
+            step();
             by_constraint.entry(constraint).or_default().insert(at);
         }
     }
     let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
-    for reach in reaches {
-        for below in reach
-            .below
-            .iter()
-            .filter(|below| below.reached == Reached::Whole)
-        {
-            let steps = below.steps.as_slice();
-            links.push(
-                (0..reaches.len())
-                    .filter(|&other| reaches_inside(reaches[other], steps))
-                    .collect(),
-            );
-        }
+    // One link for each instance reached whole, however many unknowns reach
+    // it so.
+    let whole: HashSet<&[PathStep]> = reaches
+        .iter()
+        .flat_map(|reach| &reach.below)
+        .inspect(|_| step())
+        .filter(|below| below.reached == Reached::Whole)
+        .map(|below| below.steps.as_slice())
+        .collect();
+    for steps in whole {
+        links.push(
+            (0..reaches.len())
+                .filter(|&at| reaches_inside(reaches[at], steps))
+                .collect(),
+        );
     }
     for below in ties {
         for class in &below.classes {
@@ -191,9 +194,11 @@ pub(super) fn read_inside(reach: &Reach, ties: &[BelowTies]) -> Vec<Vec<PathStep
         let named = reach
             .constraints
             .iter()
+            .inspect(|_| step())
             .any(|constraint| constraint.typed().starts_with(&below.steps));
         let tied = ties
             .iter()
+            .inspect(|_| step())
             .filter(|ties| ties.steps == below.steps)
             .flat_map(|ties| &ties.classes)
             .any(|class| inputs.iter().any(|input| holds(class, input)));
@@ -213,10 +218,12 @@ fn reaches_inside(reach: &Reach, steps: &[PathStep]) -> bool {
     reach
         .constraints
         .iter()
+        .inspect(|_| step())
         .any(|constraint| constraint.typed().starts_with(steps))
         || reach
             .below
             .iter()
+            .inspect(|_| step())
             .any(|reached| reached.steps.starts_with(steps) || steps.starts_with(&reached.steps))
 }
 
@@ -225,6 +232,7 @@ fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<Input> {
     reach
         .below
         .iter()
+        .inspect(|_| step())
         .filter(|below| below.steps == steps)
         .filter_map(|below| match &below.reached {
             Reached::Inputs(inputs) => Some(inputs.clone()),

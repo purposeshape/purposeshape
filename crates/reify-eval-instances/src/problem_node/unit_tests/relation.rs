@@ -673,8 +673,7 @@ fn an_instance_made_with_values_by_path_relates_what_they_replace_to_nothing() {
 fn listing_what_a_wide_problem_s_unknowns_affect_costs_what_the_relation_lists() {
     for shape in Wide::ALL {
         assert_costs_what_is_listed(&format!("the problem of {shape:?}"), |m| {
-            let definitions = compiled(&shape.source(m));
-            taken_by(|| problem_in(&definitions, "Asm", None, None)).1
+            taken_by(|| shape.problem(m)).1
         });
     }
 }
