@@ -35,6 +35,7 @@
 //! All assertions are lower bounds or residual checks — never exact shape
 //! coordinates or frozen tight tolerances.
 
+use reify_core::vecmath::{cross3, dot3, norm3, sub3};
 use reify_solver_elastic::{
     AnisotropicSurfaceStress, MemberKind, form_find_anchored_surfaces,
     form_find_anchored_surfaces_aniso,
@@ -102,27 +103,12 @@ fn build_catenoid_tube(
 }
 
 // ---------------------------------------------------------------------------
-// Independent in-test helpers (no kernel internals reused)
+// Independent in-test reassembly: the kernel's Laplacian is not reused, and its
+// source does not use `vecmath`
 // ---------------------------------------------------------------------------
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
 fn normalize(a: [f64; 3]) -> [f64; 3] {
-    let n = norm(a);
+    let n = norm3(a);
     [a[0] / n, a[1] / n, a[2] / n]
 }
 
@@ -138,26 +124,26 @@ fn aniso_laplacian_local(
     sw: f64,
     sf: f64,
 ) -> [[f64; 3]; 3] {
-    let eij = sub(pj, pi);
-    let eik = sub(pk, pi);
+    let eij = sub3(pj, pi);
+    let eik = sub3(pk, pi);
 
-    let cr = cross(eij, eik);
-    let two_area = norm(cr);
+    let cr = cross3(eij, eik);
+    let two_area = norm3(cr);
     let n = [cr[0] / two_area, cr[1] / two_area, cr[2] / two_area];
 
-    let wd_dot_n = dot(warp_dir, n);
+    let wd_dot_n = dot3(warp_dir, n);
     let wip = [
         warp_dir[0] - wd_dot_n * n[0],
         warp_dir[1] - wd_dot_n * n[1],
         warp_dir[2] - wd_dot_n * n[2],
     ];
     let e1 = normalize(wip);
-    let e2 = cross(n, e1);
+    let e2 = cross3(n, e1);
 
-    let xj = dot(eij, e1);
-    let yj = dot(eij, e2);
-    let xk = dot(eik, e1);
-    let yk = dot(eik, e2);
+    let xj = dot3(eij, e1);
+    let yj = dot3(eij, e2);
+    let xk = dot3(eik, e1);
+    let yk = dot3(eik, e2);
 
     let two_area_2d = xj * yk - xk * yj;
     let area = two_area_2d.abs() * 0.5;
@@ -246,11 +232,11 @@ fn inplane_warp_axis(
     pk: [f64; 3],
     warp_dir: [f64; 3],
 ) -> [f64; 3] {
-    let eij = sub(pj, pi);
-    let eik = sub(pk, pi);
-    let cr = cross(eij, eik);
+    let eij = sub3(pj, pi);
+    let eik = sub3(pk, pi);
+    let cr = cross3(eij, eik);
     let n = normalize(cr);
-    let wd_dot_n = dot(warp_dir, n);
+    let wd_dot_n = dot3(warp_dir, n);
     let wip = [
         warp_dir[0] - wd_dot_n * n[0],
         warp_dir[1] - wd_dot_n * n[1],
@@ -356,7 +342,7 @@ fn anisotropic_membrane_equilibrium_alignment_and_distinctness() {
         );
         // major_dir aligns to in-plane warp projection ê₁.
         let e1 = inplane_warp_axis(result.nodes[i], result.nodes[j], result.nodes[k], warp_dir);
-        let align = dot(ps.major_dir, e1).abs();
+        let align = dot3(ps.major_dir, e1).abs();
         assert!(
             align >= ALIGN_TOL,
             "triangle {t}: |major_dir·ê₁|={align} must be ≥ {ALIGN_TOL}",
