@@ -69,24 +69,6 @@ PATH="$HOME/.cargo/bin:$PATH"
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_TARGET RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER
 export CARGO_INCREMENTAL=0
 
-# sccache_server_answers — whether an sccache server already accepts clients at
-# the address an sccache client would use. Probes only; never starts a server.
-sccache_server_answers() {
-    if [ -n "${SCCACHE_SERVER_UDS:-}" ]; then
-        python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' \
-            "$SCCACHE_SERVER_UDS" 2>/dev/null
-    else
-        timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "${SCCACHE_SERVER_PORT:-4226}" 2>/dev/null
-    fi
-}
-
-# Use the host's running sccache server, never start one: a server this run
-# started would die with the unit's cgroup when the run ends, under every other
-# build connected to it, and would run at sccache's default cache cap.
-if command -v sccache >/dev/null 2>&1 && sccache_server_answers; then
-    export RUSTC_WRAPPER=sccache
-fi
-
 MAIN="$(reify_main_checkout "$SCRIPT_DIR")" || {
     echo "reify-audit-reinstall: cannot resolve the main checkout (set REIFY_MAIN_CHECKOUT)" >&2
     exit 1
