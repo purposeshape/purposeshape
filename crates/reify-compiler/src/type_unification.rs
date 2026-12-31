@@ -43,6 +43,14 @@ pub(crate) struct TypeArgConflict {
     pub(crate) incoming: Type,
 }
 
+impl TypeArgConflict {
+    /// The existing and the incoming type as a diagnostic about this conflict
+    /// names them (`Type::pair_names`).
+    pub(crate) fn pair_names(&self) -> (String, String) {
+        Type::pair_names(&self.existing, &self.incoming)
+    }
+}
+
 /// Conservative, single-pass structural unification of a generic function's
 /// declared parameter type against a concrete argument type.
 ///

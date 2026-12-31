@@ -828,21 +828,37 @@ fn derive_assoc_fn_sig_silent(
 }
 
 /// Render a [`CompiledAssocFnSig`] in source-like form for diagnostics, e.g.
-/// `fn area(self) -> Real` or `fn scale(self, Real) -> Length`. Used by the
-/// phase-5 signature-mismatch diagnostic. (task 3939 δ)
-fn render_assoc_fn_sig(sig: &CompiledAssocFnSig) -> String {
+/// `fn area(self) -> Real` or `fn scale(self, Real) -> Length`, each type as
+/// `spell` writes it. (task 3939 δ)
+fn render_assoc_fn_sig(sig: &CompiledAssocFnSig, spell: fn(&Type) -> String) -> String {
     let mut parts: Vec<String> = Vec::new();
     if sig.has_self {
         parts.push("self".to_string());
     }
-    for p in &sig.params {
-        parts.push(p.to_string());
-    }
+    parts.extend(sig.params.iter().map(spell));
     format!(
         "fn {}({}) -> {}",
         sig.name,
         parts.join(", "),
-        sig.return_type
+        spell(&sig.return_type)
+    )
+}
+
+/// The two signatures a [`DiagnosticCode::TraitFnSignatureMismatch`] compares,
+/// rendered together: they may differ only by two modules' same-named enums
+/// ([`Type::spelling_among`]).
+fn render_assoc_fn_sig_pair(
+    actual: &CompiledAssocFnSig,
+    declared: &CompiledAssocFnSig,
+) -> (String, String) {
+    let types: Vec<&Type> = [actual, declared]
+        .into_iter()
+        .flat_map(|sig| sig.params.iter().chain(std::iter::once(&sig.return_type)))
+        .collect();
+    let spell = Type::spelling_among(&types);
+    (
+        render_assoc_fn_sig(actual, spell),
+        render_assoc_fn_sig(declared, spell),
     )
 }
 
@@ -1031,15 +1047,12 @@ pub(super) fn check_phase_resolve_assoc_fns(
             && !assoc_fn_sig_has_error(actual_sig)
             && !assoc_fn_sig_has_error(default_sig)
         {
+            let (actual, declared) = render_assoc_fn_sig_pair(actual_sig, default_sig);
             diagnostics.push(
                 Diagnostic::error(format!(
-                    "associated function '{}' provided by structure '{}' has signature \
-                     `{}` but trait '{}' default declares `{}`",
-                    fn_name,
+                    "associated function '{fn_name}' provided by structure '{}' has signature \
+                     `{actual}` but trait '{trait_name}' default declares `{declared}`",
                     structure.name,
-                    render_assoc_fn_sig(actual_sig),
-                    trait_name,
-                    render_assoc_fn_sig(default_sig),
                 ))
                 .with_code(DiagnosticCode::TraitFnSignatureMismatch)
                 .with_label(DiagnosticLabel::new(
@@ -1371,15 +1384,15 @@ pub(super) fn check_phase_check_members_against_requirements(
                             && !assoc_fn_sig_has_error(actual_sig)
                             && !assoc_fn_sig_has_error(expected_sig)
                         {
+                            let (actual, required) =
+                                render_assoc_fn_sig_pair(actual_sig, expected_sig);
                             diagnostics.push(
                                 Diagnostic::error(format!(
                                     "associated function '{}' provided by structure '{}' has \
-                                     signature `{}` but trait '{}' requires `{}`",
+                                     signature `{actual}` but trait '{}' requires `{required}`",
                                     req.name,
                                     structure.name,
-                                    render_assoc_fn_sig(actual_sig),
                                     declaring_trait(),
-                                    render_assoc_fn_sig(expected_sig),
                                 ))
                                 .with_code(DiagnosticCode::TraitFnSignatureMismatch)
                                 .with_label(DiagnosticLabel::new(

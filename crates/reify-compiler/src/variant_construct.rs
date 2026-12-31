@@ -317,17 +317,18 @@ pub(crate) fn compile_variant_construct(
                 if let Err(conflict) = unify(declared_ty, &value.result_type, &mut subst)
                     && conflicted_params.insert(conflict.param.clone())
                 {
+                    let (existing, incoming) = conflict.pair_names();
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "type parameter '{}' bound to both {} and {}",
-                            conflict.param, conflict.existing, conflict.incoming
+                            "type parameter '{}' bound to both {existing} and {incoming}",
+                            conflict.param
                         ))
                         .with_code(DiagnosticCode::EnumTypeArgConflict)
                         .with_label(DiagnosticLabel::new(
                             span,
                             format!(
-                                "conflicting type argument for '{}': {} vs {}",
-                                conflict.param, conflict.existing, conflict.incoming
+                                "conflicting type argument for '{}': {existing} vs {incoming}",
+                                conflict.param
                             ),
                         )),
                     );

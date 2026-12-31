@@ -745,10 +745,11 @@ fn instantiate_return_type<'p>(
             } else {
                 (DiagnosticCode::FnTypeArgConflict, "")
             };
+            let (existing, incoming) = conflict.pair_names();
             let message = format!(
-                "{}conflicting type arguments for type parameter \
-                 '{}' in call to '{}': {} vs {}",
-                prefix, conflict.param, call_name, conflict.existing, conflict.incoming
+                "{prefix}conflicting type arguments for type parameter \
+                 '{}' in call to '{call_name}': {existing} vs {incoming}",
+                conflict.param
             );
             return Err(Diagnostic::error(message)
                 .with_code(code)
