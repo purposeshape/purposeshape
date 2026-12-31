@@ -22,7 +22,7 @@ pub struct Stopped(pub String);
 /// Runs `host`, whose core's schedule is `choices`, and holds that it made
 /// every choice of the run it follows; what it gave, or how it broke. A
 /// panic is a breach like any other.
-pub fn held<T, B: From<Stopped>>(
+pub fn run_held_to_plan<T, B: From<Stopped>>(
     choices: &Choices,
     host: impl FnOnce() -> Result<T, B>,
 ) -> Result<T, Broken<B>> {
@@ -77,7 +77,7 @@ pub fn shown_choices(made: &[Choice]) -> String {
 mod tests {
     use reify_eval_core::Schedule;
 
-    use super::{Broken, Stopped, held, shown_choices, walk_orders};
+    use super::{Broken, Stopped, run_held_to_plan, shown_choices, walk_orders};
     use crate::choices::{Among, Bound, Choice, Choices, Extent, Offered, Plan, departures};
 
     /// How a run of these tests breaks.
@@ -116,7 +116,8 @@ mod tests {
             choices.choose(Among::Sections, 3);
             panic!("the host met {}", "a fault");
         };
-        let Broken { made, breach } = held(&choices, host).expect_err("the host panics");
+        let Broken { made, breach } =
+            run_held_to_plan(&choices, host).expect_err("the host panics");
         assert_eq!(breach, Breach::Stopped("the host met a fault".to_owned()));
         let options: Vec<_> = made.iter().map(|choice| choice.options).collect();
         assert_eq!(options, [2, 3]);
@@ -131,7 +132,7 @@ mod tests {
                 schedule.nothing_ready();
             }
         };
-        let broken = held(&choices, host).expect_err("the host never comes to an end");
+        let broken = run_held_to_plan(&choices, host).expect_err("the host never comes to an end");
         let Breach::Stopped(message) = broken.breach else {
             panic!("the bound stops the run: {:?}", broken.breach)
         };
@@ -144,7 +145,8 @@ mod tests {
         let earlier = choices(Plan::OWN_ORDER, 0);
         earlier.choose(Among::ReadyEntries, 2);
         let later = choices(Plan::Following(earlier.made()), 0);
-        let broken = held(&later, || Ok::<_, Breach>(())).expect_err("it makes no choice");
+        let broken =
+            run_held_to_plan(&later, || Ok::<_, Breach>(())).expect_err("it makes no choice");
         let Breach::Stopped(message) = broken.breach else {
             panic!("the plan stops the run: {:?}", broken.breach)
         };
@@ -157,7 +159,7 @@ mod tests {
     fn first_told(extent: Extent, breaks: impl Fn(&[usize]) -> bool) -> Broken<Breach> {
         let walked = walk_orders(extent, |plan| {
             let choices = choices(plan, 0);
-            held(&choices, || {
+            run_held_to_plan(&choices, || {
                 for _ in 0..3 {
                     choices.choose(Among::ReadyEntries, 2);
                 }

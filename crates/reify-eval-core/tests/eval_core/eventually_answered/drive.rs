@@ -8,7 +8,7 @@ use std::mem;
 
 use reify_eval_core::{Builder, Core, Counters, Request, Snapshot, Turn};
 use reify_eval_kind_checks::choices::{Among, Bound, Choice, Choices, Plan};
-use reify_eval_kind_checks::orders::held;
+use reify_eval_kind_checks::orders::run_held_to_plan;
 
 use super::allowance::Allowance;
 use super::family::{Family, Sections, Source};
@@ -313,7 +313,7 @@ pub fn run<T>(
     host: impl FnOnce(&mut Drive) -> Result<T, Breach>,
 ) -> Result<(Ran, T), Broken> {
     let choices = Choices::new(plan, family.offered, bounds.rounds);
-    let (waits, waited_for_a_confirmation, told, given) = held(&choices, || {
+    let (waits, waited_for_a_confirmation, told, given) = run_held_to_plan(&choices, || {
         let mut drive = Drive::on_the_snapshot_of(family, choices.clone(), bounds.waits)?;
         let given = host(&mut drive)?;
         let waited = drive.waited_for_a_confirmation();

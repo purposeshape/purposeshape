@@ -11,7 +11,9 @@ use std::str::FromStr;
 use reify_core::InstancePath;
 use reify_eval_core::Path;
 use reify_eval_kind_checks::choices::{Bound, Choice, Choices, Extent, Offered, Plan};
-use reify_eval_kind_checks::orders::{Broken, Stopped, held, shown_choices, walk_orders};
+use reify_eval_kind_checks::orders::{
+    Broken, Stopped, run_held_to_plan, shown_choices, walk_orders,
+};
 
 use super::designs::{Design, Told};
 use crate::adapter::take_most_rounds;
@@ -174,7 +176,7 @@ impl<'d> Loaded<'d> {
     fn run(&self, plan: Plan, most_turns: Bound, asked: &[Asked]) -> Result<Ran, Broken<Breach>> {
         let choices = Choices::new(plan, Offered::HighestRank, most_turns);
         take_most_rounds();
-        held(&choices, || {
+        run_held_to_plan(&choices, || {
             self.hold_told(OnCore::scheduled(choices.clone()), asked)
         })?;
         Ok(Ran {
