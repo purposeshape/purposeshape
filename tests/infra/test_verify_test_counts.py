@@ -56,6 +56,7 @@ from executor_harness import (  # noqa: E402
     discard_farm,
     nextest_reports_per_pass,
     plant_release_artifacts,
+    program_knob,
     run_many_py,
     stubbed,
     tool_knob,
@@ -644,14 +645,23 @@ ATTESTATION = "test-counts.json"
 MERGE_TEST = ("test", "--scope", "all", "--include-infra")
 COUNTED_NAMES = "DF_VERIFY_TEST_COUNTS REIFY_VITEST_TEST_COUNTS"
 PASSES = {"debug": 3, "release": 2, "gui_feature": 1}
-VITEST_MODULES = (vitest_module("shared", "src/a.test.ts", True, 3, 3), vitest_module("shared", "src/b.test.ts", True, 2, 2))
+GUI_MODULES = (vitest_module("shared", "src/a.test.ts", True, 3, 3), vitest_module("shared", "src/b.test.ts", True, 2, 2))
+# The sidecar's vitest config names no project, so its reporter reports "".
+SIDECAR_MODULES = (vitest_module("", "sidecar/src/c.test.ts", True, 6, 6),)
 POOL_MEMBERS = 4
-# The plan's counted steps: the three nextest passes, the run_all pool, the gui vitest run and the
-# static test check (tests/sync_comments_test.sh, one member).
-EVERY_TEST = sum(PASSES.values()) + POOL_MEMBERS + 5 + 1
-# The gui project's `npm ci` and `npm run typecheck` run in the vitest runner's own step, so its env.
-GUI_PROJECT_NPM_CALLS = 2
+# The plan's counted steps: the three nextest passes, the run_all pool, the gui vitest run (5 tests),
+# the sidecar vitest run (6) and the static test check (tests/sync_comments_test.sh, one member).
+EVERY_TEST = sum(PASSES.values()) + POOL_MEMBERS + 5 + 6 + 1
+# A vitest step's env reaches every npm call of its project: the gui's `npm ci` and `npm run typecheck`,
+# and the sidecar's `npm ci`, two typechecks and `npm test`.
+VITEST_STEPS_NPM_CALLS = 2 + 4
 WITHHELD = "test-count attestation"
+
+
+def vitest_run(line: Path, modules) -> str:
+    """The stub body of a vitest run that ran `modules`: it appends its line, kept at `line`, where verify asks."""
+    line.write_text(json.dumps({"v": 1, "modules": list(modules)}) + "\n", encoding="utf-8")
+    return f'[ -z "${{REIFY_VITEST_TEST_COUNTS:-}}" ] || cat {shlex.quote(str(line))} >> "$REIFY_VITEST_TEST_COUNTS"\n'
 
 
 def counted_run(
@@ -659,8 +669,9 @@ def counted_run(
 ):
     """A setup whose stubs plant each counted step's record: per-pass JUnit reports (unless not
     `reports`), the pool's C2 events in REIFY_RUN_ALL_TIMING_OUT (POOL_MEMBERS discovered, `finished`
-    finished, then exit `run_all_rc`) and one vitest line in REIFY_VITEST_TEST_COUNTS. With
-    `stale_report`, REIFY_VERIFY_CONFIRM_JUNIT already holds a report when the run starts. With
+    finished, then exit `run_all_rc`) and one line per vitest run in REIFY_VITEST_TEST_COUNTS, the
+    gui's from its runner and the sidecar's from `npm test`. With `stale_report`,
+    REIFY_VERIFY_CONFIRM_JUNIT already holds a report when the run starts. With
     `attest`, DF_VERIFY_TEST_COUNTS names ATTESTATION in the inputs. With `inherited_events`,
     verify's own env names a REIFY_RUN_ALL_TIMING_OUT already holding another run's records."""
 
@@ -677,15 +688,13 @@ def counted_run(
             f'[ -z "${{REIFY_RUN_ALL_TIMING_OUT:-}}" ] || cat {shlex.quote(str(events))} >> "$REIFY_RUN_ALL_TIMING_OUT"\n'
             f"exit {run_all_rc}\n",
         )
-        counts = inputs / "vitest-counts.jsonl"
-        counts.write_text(json.dumps({"v": 1, "modules": list(VITEST_MODULES)}) + "\n", encoding="utf-8")
         runner = inputs / "gui-vitest-run"
-        write_stub(
-            runner,
-            f'[ -z "${{REIFY_VITEST_TEST_COUNTS:-}}" ] || cat {shlex.quote(str(counts))} >> "$REIFY_VITEST_TEST_COUNTS"\n',
-        )
+        write_stub(runner, vitest_run(inputs / "gui-counts.jsonl", GUI_MODULES))
+        npm = inputs / "npm"
+        write_stub(npm, f'[ "$*" = test ] || exit 0\n{vitest_run(inputs / "sidecar-counts.jsonl", SIDECAR_MODULES)}')
         env[tool_knob(RUN_ALL.path, "EXEC")] = str(run_all)
         env[tool_knob(NODE_RUNNER, "EXEC")] = str(runner)
+        env[program_knob("npm", "EXEC")] = str(npm)
         if stale_report:
             stale = inputs / "stale-report.xml"
             stale.write_text(ALL_PASS_JUNIT, encoding="utf-8")
@@ -809,12 +818,12 @@ class TestAttestedRuns(unittest.TestCase):
             self.assertIn(label, labels, f"premise: the {label} stub ran\n{seen.stub_env}")
         self.assertEqual([entry for entry in df if entry[1] is not None], [])
 
-    def test_only_the_vitest_step_is_told_where_to_count(self):
+    def test_only_the_vitest_steps_are_told_where_to_count(self):
         _, seen = self.run_of("green")
         told = self.env_lines(seen, "REIFY_VITEST_TEST_COUNTS")
         self.assertEqual([value is not None for label, value in told if label == NODE_RUNNER], [True])
         self.assertEqual(
-            sum(value is not None for label, value in told if label == "npm"), GUI_PROJECT_NPM_CALLS, told
+            sum(value is not None for label, value in told if label == "npm"), VITEST_STEPS_NPM_CALLS, told
         )
         self.assertEqual([label for label, value in told if value is not None and label not in (NODE_RUNNER, "npm")], [])
 

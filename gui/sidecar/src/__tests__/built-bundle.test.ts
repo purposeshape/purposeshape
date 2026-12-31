@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams, type ExecFileException } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { isBuiltin } from 'node:module';
@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createLineReader } from '../ipc.js';
 import type { InboundMessage, OutboundMessage } from '../types.js';
@@ -21,7 +22,10 @@ const TSUP_SIDECAR_CONFIG = [path.join(SIDECAR_ROOT, 'node_modules', '.bin', 'ts
 // The trailing '--' makes npm forward buildBundle's out-dir and metafile flags to the build script.
 const NPM_RUN_BUILD = ['npm', 'run', 'build', '--'] as const;
 const SIDECAR_EXECUTABLE = 'reify-sidecar';
-const BUILD_TIMEOUT_MS = 60_000;
+/** About three times the slowest build seen at a 0.2 CPU quota (41 s); at 0.1 CPU one can take over 60 s. */
+const BUILD_TIMEOUT_MS = 120_000;
+/** Longer than the build's own limit, so a hung build is reported with its output. */
+const BUILDING_TEST_TIMEOUT_MS = BUILD_TIMEOUT_MS + 5_000;
 const RUN_TIMEOUT_MS = 30_000;
 const TURN_ID = 't1';
 const BUNDLE_ENTRY_POINT = 'src/cli.ts';
@@ -48,6 +52,7 @@ interface ProcessExit {
   stderr: string;
 }
 
+const execFileAsync = promisify(execFile);
 const scratchDirs: string[] = [];
 const launched: SidecarProcess[] = [];
 
@@ -57,21 +62,21 @@ function makeScratchDir(prefix: string): string {
   return dir;
 }
 
-function buildBundle(command: readonly [string, ...string[]], outDir: string): BuiltBundle {
+async function buildBundle(command: readonly [string, ...string[]], outDir: string): Promise<BuiltBundle> {
   // tsup externalizes the dependencies declared in the package.json of its cwd, so the cwd must
   // be the sidecar package or a broken config could pass.
   const [executable, ...args] = command;
-  const build = spawnSync(executable, [...args, '--out-dir', outDir, '--metafile', '--silent'], {
-    cwd: SIDECAR_ROOT,
-    encoding: 'utf8',
-    // The synchronous spawn blocks the event loop, so the beforeAll timeout cannot interrupt a hung build.
-    timeout: BUILD_TIMEOUT_MS,
-    killSignal: 'SIGKILL',
-  });
-  if (build.status !== 0) {
-    throw new Error(
-      `${command.join(' ')} failed (status ${build.status}, signal ${build.signal}): ${build.error ?? ''}\n${build.stdout}${build.stderr}`,
-    );
+  try {
+    // Asynchronous: on a loaded host the two builds in a row take longer than vitest's 60 s worker
+    // RPC bound, and synchronous ones would block this worker's event loop throughout.
+    await execFileAsync(executable, [...args, '--out-dir', outDir, '--metafile', '--silent'], {
+      cwd: SIDECAR_ROOT,
+      timeout: BUILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+  } catch (error) {
+    const { code, signal, stdout, stderr } = error as ExecFileException;
+    throw new Error(`${command.join(' ')} failed (status ${code}, signal ${signal})\n${stdout}${stderr}`, { cause: error });
   }
   const metafile = readSoleMetafile(outDir);
   return { bundlePath: entryPointOutput(metafile), metafile };
@@ -151,8 +156,8 @@ function launchSidecar(installDir: string, pathDirs: string[] = [], extraEnv: No
     PATH: [...pathDirs, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
     HOME: os.homedir(),
     REIFY_WORKSPACE: installDir,
-    // session.ts makes reify-mcp-* dirs under TMPDIR. A private one keeps them out of the shared /tmp
-    // that session.test.ts's leak guard watches, and removes them even when the child is SIGKILLed.
+    // session.ts makes reify-mcp-* dirs under TMPDIR. A private one lets afterAll remove them even
+    // when the child is SIGKILLed.
     TMPDIR: makeScratchDir('reify-sidecar-tmp-'),
     ...extraEnv,
   });
@@ -259,9 +264,9 @@ async function expectReadyThenCleanExit(sidecar: SidecarProcess): Promise<void> 
 describe('the sidecar bundle built from tsup.sidecar.ts', () => {
   let bundle: BuiltBundle;
 
-  beforeAll(() => {
-    bundle = buildBundle(TSUP_SIDECAR_CONFIG, makeScratchDir('reify-sidecar-bundle-'));
-  }, BUILD_TIMEOUT_MS);
+  beforeAll(async () => {
+    bundle = await buildBundle(TSUP_SIDECAR_CONFIG, makeScratchDir('reify-sidecar-bundle-'));
+  }, BUILDING_TEST_TIMEOUT_MS);
 
   afterEach(() => {
     for (const sidecar of launched.splice(0)) sidecar.kill();
@@ -278,13 +283,13 @@ describe('the sidecar bundle built from tsup.sidecar.ts', () => {
     expect(externals.filter((specifier) => !isBuiltin(specifier))).toEqual([]);
   });
 
-  it('npm run build produces this same bundle', () => {
-    const npmBuilt = buildBundle(NPM_RUN_BUILD, makeScratchDir('reify-sidecar-npm-build-'));
+  it('npm run build produces this same bundle', async () => {
+    const npmBuilt = await buildBundle(NPM_RUN_BUILD, makeScratchDir('reify-sidecar-npm-build-'));
 
     expect(sha256Of(npmBuilt.bundlePath), 'npm run build must build from tsup.sidecar.ts').toBe(
       sha256Of(bundle.bundlePath),
     );
-  }, BUILD_TIMEOUT_MS);
+  }, BUILDING_TEST_TIMEOUT_MS);
 
   it('the installed sidecar completes the ready handshake from a directory with no node_modules above it', async () => {
     const sidecar = launchSidecar(installIntoBareDirectory(bundle.bundlePath));

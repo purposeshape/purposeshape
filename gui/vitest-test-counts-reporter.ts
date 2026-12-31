@@ -1,12 +1,14 @@
 import { appendFileSync } from 'node:fs'
 import type { Reporter } from 'vitest/node'
 
-// Tells verify how many gui tests a vitest run selected and how many it
-// reported, for dark-factory's test-count attestation (task 11975).
+// Tells verify how many tests a vitest run selected and how many it reported,
+// for dark-factory's test-count attestation (task 11975). Registered by the
+// config of each suite verify runs: gui/vitest.config.ts and
+// gui/sidecar/vitest.config.ts.
 //
-// Inert unless REIFY_VITEST_TEST_COUNTS names a path: verify sets it on the
-// gui vitest step only when dark-factory asked for an attestation. Then each
-// vitest run appends ONE line to that path:
+// Inert unless REIFY_VITEST_TEST_COUNTS names a path: verify sets it on each
+// step that runs vitest, only when dark-factory asked for an attestation. Then
+// each vitest run appends ONE line to that path:
 //
 //   {"v":1,"modules":[{"project":<project name>,"module":<moduleId>,
 //                      "collected":<bool>,"selected":<int>,"reported":<int>}, ...]}

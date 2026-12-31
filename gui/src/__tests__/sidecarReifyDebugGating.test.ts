@@ -1,7 +1,6 @@
 /**
  * The in-app assistant reaches reify-debug only when the host's own debug server
- * is live (ruling esc-7049-7, task 7816); this lives in the gui suite because
- * the merge gate runs only typecheck for gui/sidecar, never its vitest suite.
+ * is live (ruling esc-7049-7, task 7816).
  */
 import { describe, it, expect } from 'vitest';
 import {

@@ -4,8 +4,9 @@
  * in gui/sidecar/src/system-prompt.ts — ↔ tool_defs() in debug_protocol.rs, the
  * registry the sidecar's reify-debug MCP connection is served from.
  *
- * It lives in the gui suite, not beside the prompt, because the merge gate runs
- * only typecheck for gui/sidecar, never its vitest suite.
+ * It lives in the gui suite, not beside the prompt, because it reads
+ * ./toolDefNames, which a sidecar test cannot import: the sidecar's
+ * tsconfig.json sets rootDir to its own src.
  *
  * A failure is fixed by classifying the tool: name it in the prompt's tool
  * table, or list it in NOT_ADVERTISED_TO_SIDECAR below.
