@@ -4,6 +4,8 @@
 
 ## Problem
 
+**Update (2026-12-31, #13315):** the row count is no longer discarded. A non-square `matrix(…)` or `outer(…)` is typed `Matrix<M,N,Q>`, so argument checks and matrix products see both extents, and a rank-2 `Tensor<2,N,Q>` is N×N. `+` and `-` over different shapes are still not rejected statically. The text below describes the state before that change.
+
 `Type::Tensor` carries a single `n`: the row count of an M×N matrix is discarded at the type layer (`crates/reify-compiler/src/math_signatures.rs` — documented there as limitation D5, noted at the 4179/4182 signature work). Consequences:
 
 - Shape-mismatched tensor expressions (e.g. 3×3 vs 2×3 in the same arithmetic) are not statically rejectable; they surface as runtime Undef or wrong-shaped results.
