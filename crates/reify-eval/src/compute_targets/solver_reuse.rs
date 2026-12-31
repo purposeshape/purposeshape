@@ -1,6 +1,102 @@
 //! Solvers shared between the cases of one sweep, so that cases on one system
 //! solve on one factor. Contract: PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C10.
+//!
+//! One [`SolverReuse`] serves one sweep, and so one dispatch and one
+//! `SolvePolicy`; that is why the policy is not part of a session's key.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use reify_core::ContentHash;
+use reify_solver_elastic::linear_solve::{
+    FactorReuse, LinearSolverChoice, Solution, SpdSolver, SpdSystem,
+};
+
+/// The solvers the cases of one sweep have prepared, by the system each
+/// solves, oldest first.
+#[derive(Default)]
+pub(crate) struct SolverReuse {
+    sessions: RefCell<Vec<Session>>,
+}
+
+struct Session {
+    key: (ContentHash, LinearSolverChoice),
+    solver: SpdSolver,
+    /// The case whose solve built the factor; `None` until one has.
+    factored_by: Option<String>,
+}
+
+/// A [`SolverReuse`] as the case named `case` uses it.
+#[derive(Clone, Copy)]
+pub(crate) struct CaseReuse<'a> {
+    solvers: &'a SolverReuse,
+    case: &'a str,
+}
+
+impl SolverReuse {
+    pub(crate) fn for_case<'a>(&'a self, case: &'a str) -> CaseReuse<'a> {
+        CaseReuse {
+            solvers: self,
+            case,
+        }
+    }
+}
+
+impl CaseReuse<'_> {
+    /// Runs `solve` on the session an earlier case prepared for an equal
+    /// `system` and `choice`, or else on a new one from `prepare`, which it
+    /// keeps. Returns the solution and the case whose factor it reused, if any.
+    ///
+    /// The oldest sessions are dropped until what the kept ones hold fits
+    /// `byte_limit`. The newest is always kept.
+    pub(crate) fn solve<E>(
+        self,
+        system: Arc<SpdSystem>,
+        choice: LinearSolverChoice,
+        byte_limit: u64,
+        prepare: impl FnOnce(Arc<SpdSystem>) -> Result<SpdSolver, E>,
+        solve: impl FnOnce(&mut SpdSolver) -> Result<Solution, E>,
+    ) -> Result<(Solution, Option<String>), E> {
+        let key = (system.content_hash(), choice);
+        let mut sessions = self.solvers.sessions.borrow_mut();
+        let slot = match sessions.iter().position(|session| session.key == key) {
+            Some(slot) => slot,
+            None => {
+                let solver = prepare(system)?;
+                make_room(&mut sessions, solver.held_bytes(), byte_limit);
+                sessions.push(Session {
+                    key,
+                    solver,
+                    factored_by: None,
+                });
+                sessions.len() - 1
+            }
+        };
+        let session = &mut sessions[slot];
+
+        let had_factor = session.solver.has_factor();
+        let solved = solve(&mut session.solver);
+        if !had_factor && session.solver.has_factor() {
+            session.factored_by = Some(self.case.to_string());
+        }
+        let solution = solved?;
+        let factor_from = match solution.report.reuse {
+            FactorReuse::SessionFactor => session.factored_by.clone(),
+            _ => None,
+        };
+        Ok((solution, factor_from))
+    }
+}
+
+/// Drops the oldest of `sessions` until they and `new_bytes` more fit
+/// `byte_limit`, or none is left.
+fn make_room(sessions: &mut Vec<Session>, new_bytes: u64, byte_limit: u64) {
+    let mut kept_bytes: u64 = sessions.iter().map(|s| s.solver.held_bytes()).sum();
+    while !sessions.is_empty() && kept_bytes + new_bytes > byte_limit {
+        kept_bytes -= sessions.remove(0).solver.held_bytes();
+    }
+}
 
 #[cfg(test)]
 mod tests {
