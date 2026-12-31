@@ -5,8 +5,9 @@
 //! printed beside it. No figure is asserted: a wall-clock figure never
 //! belongs in a merge gate, so every test here is `#[ignore]`d, and what
 //! the bodies' work may grow by is held by the unit tests that count its
-//! steps (`relation_steps`). On a busy host elapsed time was seen to be five
-//! times what the thread ran, so read a growth from several runs. By hand:
+//! steps (`relation_steps`). On a busy host elapsed time was seen to be over
+//! ten times what the thread ran, so read a growth from several runs. By
+//! hand:
 //!
 //! ```text
 //! cargo test -p reify-eval-instances --test instance_cost wide_solve -- --ignored --nocapture --test-threads=1
