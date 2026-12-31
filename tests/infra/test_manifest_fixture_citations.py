@@ -309,6 +309,126 @@ class BareForms(CheckerCase):
                 citations, _ = self.scan(line)
                 self.assertEqual([c["token"] for c in citations], tokens)
 
+    def test_markdown_bold_is_not_part_of_a_token(self):
+        for token, kind in (
+            ("fixtures/alpha_probe.ri", "bare-fixtures-dir"),
+            ("alpha_probe.ri", "bare-name"),
+            ("alpha_probe", "bare-stem"),
+        ):
+            with self.subTest(token):
+                self.assertViolates(f"**{token}** exits 1", kind, token)
+
+
+class Families(CheckerCase):
+    def setUp(self):
+        super().setUp()
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+
+    def test_braces_in_a_path(self):
+        token = f"{FIX}/{{alpha_probe,delta_probe}}.ri"
+        violation = self.assertViolates(f"see `{token}`", "unresolved", token)
+        self.assertIn(f"{FIX}/delta_probe.ri", violation["remedy"])
+        self.assertNotIn(f"{FIX}/alpha_probe.ri", violation["remedy"])
+        self.repo.add_fixtures(f"{FIX}/delta_probe.ri")
+        self.assertPasses(f"see `{token}`", token)
+
+    def test_an_empty_brace_alternative(self):
+        self.repo.add_fixtures(f"{FIX}/eps_probe.ri", f"{FIX}/eps_probe_ok.ri")
+        token = f"{FIX}/eps_probe{{,_ok}}.ri"
+        self.assertPasses(f"see `{token}`", token)
+
+    def test_braces_in_a_directory(self):
+        self.repo.add_fixtures("crates/demo2/tests/fixtures/alpha_probe.ri",
+                               f"{CRATE_FIX}/alpha_probe.ri")
+        token = "crates/{demo,demo2}/tests/fixtures/alpha_probe.ri"
+        self.assertPasses(f"see `{token}`", token)
+
+    def test_glob_in_a_path(self):
+        self.assertPasses(f"see `{FIX}/alpha_*.ri`", f"{FIX}/alpha_*.ri")
+        self.assertViolates(
+            f"see `{FIX}/zeta_*.ri`", "unresolved", f"{FIX}/zeta_*.ri", [],
+        )
+
+    def test_bare_families(self):
+        for token in ("alpha_{probe,other}.ri", "alpha_*.ri", "{alpha,other}_probe.ri"):
+            with self.subTest(token):
+                self.assertViolates(f"see `{token}`", "bare-name", token, [f"{FIX}/{token}"])
+
+    def test_families_that_do_not_identify_a_fixture(self):
+        self.repo.add_fixtures("examples/shared_name.ri", f"{FIX}/shared_name.ri")
+        self.assertCitesNothing(
+            "every `*.ri` file",
+            "matches nothing tracked: `np_*.ri`, `np_{1,2}.ri`",
+            "may name the example: `shared_{name,other}.ri`",
+        )
+
+
+class UntrackedSpellings(CheckerCase):
+    def test_pinned_history(self):
+        self.repo.write("README.md", "scratch\n")
+        self.repo.track("README.md")
+        before = self.repo.commit("root")
+        kappa = f"{FIX}/kappa_probe.ri"
+        self.repo.add_fixtures(kappa)
+        with_kappa = self.repo.commit("add kappa")
+        self.repo.git("rm", "-q", "--", kappa)
+        self.repo.commit("delete kappa")
+
+        for pin in (with_kappa, with_kappa[:10]):
+            with self.subTest(pin):
+                self.assertPasses(f"retired: `{pin}:{kappa}`", kappa, form="pinned")
+        for line in (
+            f"`{before}:{kappa}`",
+            f"`{with_kappa}:{FIX}/{{kappa_probe,never_probe}}.ri`",
+            f"`0000000000:{kappa}`",
+        ):
+            with self.subTest(line):
+                _, violations = self.scan(line)
+                self.assertEqual([v["kind"] for v in violations], ["unresolved"])
+        self.assertViolates(f"`{kappa}`", "unresolved", kappa)
+
+    def test_a_pin_must_name_the_full_path(self):
+        self.repo.add_fixtures(f"{FIX}/kappa_probe.ri")
+        pin = self.repo.commit("add kappa")
+        self.assertViolates(
+            f"`{pin}:fixtures/kappa_probe.ri`", "bare-fixtures-dir",
+            "fixtures/kappa_probe.ri", [f"{FIX}/kappa_probe.ri"],
+        )
+
+    def test_forward_reference(self):
+        omega = f"{FIX}/omega_probe.ri"
+        for line in (
+            f"creates {omega} (#1234 pending)",
+            f"creates `{omega}` (#1234 pending), then",
+            f"{omega} (#1234 pending)",
+        ):
+            with self.subTest(line):
+                self.assertPasses(line, omega)
+
+    def test_what_is_not_a_forward_reference(self):
+        omega = f"{FIX}/omega_probe.ri"
+        for line in (
+            f"creates {omega}",
+            f"creates {omega} (1234 pending)",
+            f"creates {omega} (pending #1234)",
+            f"creates {omega} later (#1234 pending)",
+        ):
+            with self.subTest(line):
+                violation = self.assertViolates(line, "unresolved", omega, [])
+                self.assertIn("(#NNNN pending)", violation["remedy"])
+                self.assertIn("<sha>:<path>", violation["remedy"])
+
+    def test_a_marker_outlives_the_landing_of_its_fixture(self):
+        omega = f"{FIX}/omega_probe.ri"
+        self.repo.add_fixtures(omega)
+        self.assertPasses(f"creates `{omega}` (#1234 pending)", omega)
+
+    def test_a_marker_does_not_excuse_a_bare_fixtures_dir(self):
+        self.assertViolates(
+            "creates fixtures/omega_probe.ri (#1234 pending)", "bare-fixtures-dir",
+            "fixtures/omega_probe.ri", [],
+        )
+
 
 class CannotCheck(CheckerCase):
     def assertCannotCheck(self, needle):
