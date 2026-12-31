@@ -2,9 +2,9 @@
 //! `eval_builtin` seam and checked against closed forms that are derived from
 //! the energy of the mechanism, not from the Newton-Euler recursion.
 //!
-//! Every joint turns about +y, gravity is -z, and a link's mass hangs along its
-//! own -z axis unless its `com` says otherwise. A positive angle about +y swings
-//! that axis towards -x, so holding a link still at angle q takes
+//! All motion is in the xz plane, gravity is -z, and a link's mass hangs along
+//! its own -z axis unless its `com` says otherwise. A positive angle about +y
+//! swings that axis towards -x, so holding a link still at angle q takes
 //! dV/dq = m*g*L*sin q: the torque has the sign of the angle.
 
 use reify_ir::{StructureInstanceData, Value};
@@ -38,18 +38,74 @@ impl Link {
     }
 }
 
+/// A body frame in the moving frame of the body's joint: turned about +y by
+/// `turn` (rad), with its origin at `shift` (m).
+#[derive(Clone, Copy, Default)]
+struct Pose {
+    turn: f64,
+    shift: [f64; 3],
+}
+
+impl Pose {
+    fn value(&self) -> Value {
+        let (sin, cos) = (self.turn / 2.0).sin_cos();
+        Value::Transform {
+            rotation: Box::new(Value::Orientation {
+                w: cos,
+                x: 0.0,
+                y: sin,
+                z: 0.0,
+            }),
+            translation: Box::new(Value::Vector(
+                self.shift.iter().map(|&x| Value::length(x)).collect(),
+            )),
+        }
+    }
+
+    /// The coordinates in this frame of a `point` given in the joint's frame.
+    fn coordinates_of(&self, point: [f64; 3]) -> [f64; 3] {
+        let (sin, cos) = self.turn.sin_cos();
+        let [x, y, z] = [0, 1, 2].map(|i| point[i] - self.shift[i]);
+        [cos * x - sin * z, y, sin * x + cos * z]
+    }
+}
+
 /// One body of a mechanism; `parent` indexes an earlier body, `None` is world.
+/// Its `link` is given in the frame that `pose` places on the joint.
+#[derive(Clone)]
 struct Body {
     link: Link,
     joint: Value,
     parent: Option<usize>,
+    pose: Pose,
+}
+
+/// A body whose own frame is its joint's moving frame.
+fn body(link: Link, joint: &Value, parent: Option<usize>) -> Body {
+    Body {
+        link,
+        joint: joint.clone(),
+        parent,
+        pose: Pose::default(),
+    }
+}
+
+impl Body {
+    /// The same physical body as `self`, a [`body`] with no pose yet, described
+    /// in the frame `pose`. A [`Link::solid`]'s inertia is isotropic, so a turn
+    /// leaves it unchanged.
+    fn posed(mut self, pose: Pose) -> Body {
+        self.link.com = pose.coordinates_of(self.link.com);
+        self.pose = pose;
+        self
+    }
 }
 
 /// One instant of a motion: a coordinate per body, and a velocity and an
-/// acceleration per tree joint.
+/// acceleration per degree of freedom of the tree joints.
 #[derive(Debug)]
 struct State<'a> {
-    q: &'a [f64],
+    q: &'a [Value],
     qd: &'a [f64],
     qdd: &'a [f64],
 }
@@ -72,9 +128,12 @@ fn mechanism(bodies: &[Body]) -> Value {
     let built = bodies
         .iter()
         .fold(eval_builtin("mechanism", &[]), |mech, body| {
-            let mut args = vec![mech, body.link.solid(), body.joint.clone()];
-            args.extend(body.parent.map(|p| bodies[p].joint.clone()));
-            eval_builtin("body", &args)
+            let parent = match body.parent {
+                Some(p) => bodies[p].joint.clone(),
+                None => eval_builtin("world", &[]),
+            };
+            let (solid, joint) = (body.link.solid(), body.joint.clone());
+            eval_builtin("body", &[mech, solid, joint, parent, body.pose.value()])
         });
     assert!(
         matches!(built, Value::Map(_)),
@@ -108,30 +167,52 @@ fn field<'a>(v: &'a Value, type_name: &str, name: &str) -> &'a Value {
     }
 }
 
-/// The torque of each `JointForce` in a list, in N m.
-fn torques_of(forces: &Value) -> Vec<f64> {
+/// The generalized forces of a `List<JointForce>`, one per degree of freedom, in
+/// N or N m.
+fn generalized_forces(forces: &Value) -> Vec<f64> {
     let Value::List(forces) = forces else {
         panic!("expected a List<JointForce>, got {forces:?}");
     };
     forces
         .iter()
-        .map(|force| {
-            let torque = field(force, "JointForce", "value");
-            match field(torque, "ScalarTorque", "magnitude") {
-                Value::Scalar { si_value, .. } => *si_value,
-                other => panic!("expected a torque scalar, got {other:?}"),
-            }
+        .flat_map(|force| {
+            let value = field(force, "JointForce", "value");
+            let Value::StructureInstance(data) = value else {
+                panic!("expected a JointForceValue, got {value:?}");
+            };
+            let cells = match data.type_name.as_str() {
+                kind @ ("ScalarTorque" | "ScalarForce") => {
+                    std::slice::from_ref(field(value, kind, "magnitude"))
+                }
+                kind => match field(value, kind, "components") {
+                    Value::List(components) => components.as_slice(),
+                    other => panic!("expected a List of components, got {other:?}"),
+                },
+            };
+            cells.iter().map(|cell| {
+                cell.as_f64()
+                    .unwrap_or_else(|| panic!("expected a number, got {cell:?}"))
+            })
         })
         .collect()
 }
 
-/// Joint torques at `state` through a one-sample `inverse_dynamics` trajectory.
-fn trajectory_torques(bodies: &[Body], state: &State) -> Vec<f64> {
+/// Generalized forces at `state` through a one-sample `inverse_dynamics`
+/// trajectory, which gives a one-component coordinate as a bare SI number.
+fn trajectory_forces(bodies: &[Body], state: &State) -> Vec<f64> {
+    let values = state
+        .q
+        .iter()
+        .map(|q| match q {
+            Value::Scalar { si_value, .. } => Value::Real(*si_value),
+            other => other.clone(),
+        })
+        .collect();
     let sample = instance(
         "TrajectorySample",
         vec![
             ("t", Value::Real(0.0)),
-            ("values", reals(state.q)),
+            ("values", Value::List(values)),
             ("vels", reals(state.qd)),
             ("accels", reals(state.qdd)),
         ],
@@ -144,33 +225,33 @@ fn trajectory_torques(bodies: &[Body], state: &State) -> Vec<f64> {
         ],
     );
     match eval_builtin("inverse_dynamics_lower", &[mechanism(bodies), trajectory]) {
-        Value::List(per_sample) if per_sample.len() == 1 => torques_of(&per_sample[0]),
+        Value::List(per_sample) if per_sample.len() == 1 => generalized_forces(&per_sample[0]),
         other => panic!("expected one List<JointForce>, got {other:?}"),
     }
 }
 
-/// Joint torques at `state` through `inverse_dynamics_at_snapshot`.
-fn snapshot_torques(bodies: &[Body], state: &State) -> Vec<f64> {
+/// Generalized forces at `state` through `inverse_dynamics_at_snapshot`.
+fn snapshot_forces(bodies: &[Body], state: &State) -> Vec<f64> {
     let mech = mechanism(bodies);
     let bindings = bodies
         .iter()
         .zip(state.q)
-        .map(|(body, &q)| eval_builtin("bind", &[body.joint.clone(), Value::angle(q)]))
+        .map(|(body, q)| eval_builtin("bind", &[body.joint.clone(), q.clone()]))
         .collect();
     let snapshot = eval_builtin("snapshot", &[mech.clone(), Value::List(bindings)]);
-    torques_of(&eval_builtin(
+    generalized_forces(&eval_builtin(
         "inverse_dynamics_at_snapshot_lower",
         &[mech, snapshot, reals(state.qd), reals(state.qdd)],
     ))
 }
 
 /// Assert that both open-chain entry points return `expected` at `state`.
-fn assert_open_chain_torques(bodies: &[Body], state: &State, expected: &[f64]) {
+fn assert_open_chain_forces(bodies: &[Body], state: &State, expected: &[f64]) {
     for (entry, got) in [
-        ("trajectory", trajectory_torques(bodies, state)),
-        ("snapshot", snapshot_torques(bodies, state)),
+        ("trajectory", trajectory_forces(bodies, state)),
+        ("snapshot", snapshot_forces(bodies, state)),
     ] {
-        assert_eq!(got.len(), expected.len(), "{entry}: one torque per joint");
+        assert_eq!(got.len(), expected.len(), "{entry}: one force per DOF");
         assert!(
             got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 1e-9),
             "{entry} at {state:?}: expected {expected:?}, got {got:?}"
@@ -181,15 +262,12 @@ fn assert_open_chain_torques(bodies: &[Body], state: &State, expected: &[f64]) {
 /// tau = m*L^2*q'' + m*g*L*sin q for a point mass on a massless arm.
 #[test]
 fn pendulum_torque_follows_the_sign_of_the_angle() {
-    let pendulum = [Body {
-        link: Link {
-            mass: 1.0,
-            com: [0.0, 0.0, -0.1],
-            iyy: 0.0,
-        },
-        joint: revolute_y([0.0; 3], 3.0),
-        parent: None,
-    }];
+    let arm = Link {
+        mass: 1.0,
+        com: [0.0, 0.0, -0.1],
+        iyy: 0.0,
+    };
+    let pendulum = [body(arm, &revolute_y([0.0; 3], 3.0), None)];
     for (degrees, qdd, tau) in [
         (30.0_f64, 0.0, 0.4905),
         (-30.0, 0.0, -0.4905),
@@ -197,11 +275,11 @@ fn pendulum_torque_follows_the_sign_of_the_angle() {
         (-30.0, 50.0, 0.0095),
     ] {
         let state = State {
-            q: &[degrees.to_radians()],
+            q: &[Value::angle(degrees.to_radians())],
             qd: &[0.0],
             qdd: &[qdd],
         };
-        assert_open_chain_torques(&pendulum, &state, &[tau]);
+        assert_open_chain_forces(&pendulum, &state, &[tau]);
     }
 }
 
@@ -220,16 +298,8 @@ fn double_pendulum_torques_match_the_lagrangian() {
     };
     let l = 0.2; // from the first pivot to the second
     let bodies = [
-        Body {
-            link: upper,
-            joint: revolute_y([0.0; 3], 3.0),
-            parent: None,
-        },
-        Body {
-            link: lower,
-            joint: revolute_y([0.0, 0.0, -l], 3.0),
-            parent: Some(0),
-        },
+        body(upper, &revolute_y([0.0; 3], 3.0), None),
+        body(lower, &revolute_y([0.0, 0.0, -l], 3.0), Some(0)),
     ];
 
     let lagrangian = |[q1, q2]: [f64; 2], [qd1, qd2]: [f64; 2], [qdd1, qdd2]: [f64; 2]| {
@@ -263,11 +333,11 @@ fn double_pendulum_torques_match_the_lagrangian() {
         ([-1.0, 2.0], [-1.0, 3.0], [4.0, -2.0]),
     ] {
         let state = State {
-            q: &q,
+            q: &q.map(Value::angle),
             qd: &qd,
             qdd: &qdd,
         };
-        assert_open_chain_torques(&bodies, &state, &lagrangian(q, qd, qdd));
+        assert_open_chain_forces(&bodies, &state, &lagrangian(q, qd, qdd));
     }
 }
 
@@ -291,11 +361,6 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
     // expected energy does too.
     let closing = link(0.3, [0.0; 3], 0.005);
 
-    let body = |link, joint: &Value, parent| Body {
-        link,
-        joint: joint.clone(),
-        parent,
-    };
     let tip = revolute_y([d, 0.0, 0.0], 3.3);
     let bodies = [
         body(crank, &revolute_y([0.0; 3], 3.1), None),
@@ -326,11 +391,11 @@ fn closed_parallelogram_torques_satisfy_the_power_balance() {
         for (qd, qdd) in [(0.0, 0.0), (0.0, 7.0), (2.0, 7.0)] {
             let q = degrees.to_radians();
             let state = State {
-                q: &[q, -q, 0.0, q, -q, 0.0],
+                q: &[q, -q, 0.0, q, -q, 0.0].map(Value::angle),
                 qd: &along_loop.map(|t| t * qd),
                 qdd: &along_loop.map(|t| t * qdd),
             };
-            let torques = trajectory_torques(&bodies, &state);
+            let torques = trajectory_forces(&bodies, &state);
             assert_eq!(torques.len(), along_loop.len(), "one torque per tree joint");
 
             let got: f64 = torques.iter().zip(along_loop).map(|(tau, t)| tau * t).sum();
