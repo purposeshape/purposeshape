@@ -33,7 +33,7 @@ use super::gate_walk::{FIRST, GATE_MERGING, GateWalk, demands, gate_walk_list, o
 use super::id_order;
 use super::moves::{Allowed, Alphabet, Ends, LOWEST, Move, On};
 use super::reached::Count;
-use super::sessions::Walk;
+use super::sessions::{Merging, Walk};
 
 /// Edits in a row from the latest snapshot, the empty demand left out.
 /// With no `Forget` the host holds every snapshot it made, so no index is
@@ -738,6 +738,17 @@ fn a_call_past_a_children_setting_and_its_reader_with_ids(order: [usize; 2]) -> 
 pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain() -> GateWalk {
     let walk = a_call_past_a_children_setting_and_its_reader_with_ids([1, 0]);
     walk.failing(&[Rule::R0, Rule::R2, Rule::R4])
+}
+
+/// The same walk with the two ids the other way round, in which no cell
+/// body runs twice: its family asserts R2 and R4. It is not on the list
+/// below, and a test of its own in `gate_tests` walks it; so it merges
+/// nothing, since merging's soundness test holds only the walks listed.
+pub(crate) fn a_call_past_a_children_setting_and_its_reader_as_a_chain_ordered_above() -> GateWalk {
+    let mut walk = a_call_past_a_children_setting_and_its_reader_with_ids([0, 1]);
+    walk.walk.family.asserted.extend([Rule::R2, Rule::R4]);
+    walk.walk.merging = Merging::Never;
+    walk.failing(&[Rule::R0])
 }
 
 /// Edits in a row from the latest snapshot, each request for [r] or
