@@ -9,6 +9,7 @@ into a temp fixture is run as a child process under a private TMPDIR, which must
 end empty after a clean run, after a run that fails partway, and after a run
 killed by SIGTERM or SIGINT. A `cp` shim on PATH makes the real copy and then
 succeeds, fails or blocks, so every verdict is about a fixture that held a copy.
+This member is killed the same way, and must leave nothing either.
 """
 
 import contextlib
@@ -18,6 +19,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +39,8 @@ MEMBERS = (
      "test_freshness_script_lists_all_compiled_inputs"),
 )
 
+INTERPRETERS = {".sh": "bash", ".py": sys.executable}
+
 # tests/infra/README.md, "Signals ignored on entry": a sweep started with a bare
 # `&` hands down an ignored INT, which bash cannot reset.
 AT_DEFAULT_SIGNALS = ("env", "--default-signal=INT,TERM")
@@ -49,6 +53,9 @@ ASSERT_CAPTURE_PREFIX = "reify-assert."
 HANG_GUARD_SECS = 600
 
 READY = b"ready\n"
+
+# Where the blocking shim reports that it holds a copy, and waits.
+SHIM_FDS = ("READY_FD", "HOLD_FD")
 
 # What the shim does once the real copy into the run's TMPDIR is made.
 AFTER_COPY = {
@@ -99,20 +106,33 @@ class Sandbox:
         path.write_text(text)
         path.chmod(0o755)
 
-    def spawn(self, member, case, env=None, pass_fds=()):
-        """Start `<member> <case>` in its own process group, under this TMPDIR."""
+    @contextlib.contextmanager
+    def running(self, member, case, env=None):
+        """`<member> <case>` in its own process group, under this TMPDIR.
+
+        The group is dead on the way out, so an interrupted test leaves nothing
+        writing here when its base dir is removed.
+        """
         self.copies.write_text("")
         # ~/.cargo/bin last: tree_sitter_test_lib.sh sources ~/.cargo/env, which
         # prepends it ahead of the shims unless PATH already holds it.
         path = [str(self.bin), os.environ["PATH"], str(Path.home() / ".cargo" / "bin")]
+        env = {**os.environ, "TMPDIR": str(self.tmp), "PATH": os.pathsep.join(path),
+               **(env or {})}
         with open(self.output, "wb") as out:
-            return subprocess.Popen(
-                [*AT_DEFAULT_SIGNALS, "bash", str(INFRA / member), case],
+            proc = subprocess.Popen(
+                [*AT_DEFAULT_SIGNALS, INTERPRETERS[Path(member).suffix],
+                 str(INFRA / member), case],
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                cwd=REPO_ROOT, start_new_session=True, pass_fds=pass_fds,
-                env={**os.environ, "TMPDIR": str(self.tmp),
-                     "PATH": os.pathsep.join(path), **(env or {})},
+                cwd=REPO_ROOT, start_new_session=True, env=env,
+                # Also when inherited: a run of this member that is itself being
+                # killed hands them to the member it runs.
+                pass_fds=[int(env[name]) for name in SHIM_FDS if name in env],
             )
+        try:
+            yield proc
+        finally:
+            kill_group(proc)
 
     def leftovers(self):
         return sorted(os.listdir(self.tmp))
@@ -144,10 +164,9 @@ class TmpHygieneTest(unittest.TestCase):
     def sandbox(self, after_copy):
         return Sandbox(Path(tempfile.mkdtemp(dir=self.base)), after_copy)
 
-    def spawn(self, box, *args, **kwargs):
-        proc = box.spawn(*args, **kwargs)
-        self.addCleanup(kill_group, proc)
-        return proc
+    def exit_status(self, box, member, case):
+        with box.running(member, case) as proc:
+            return proc.wait(timeout=HANG_GUARD_SECS)
 
     def assert_copied(self, box):
         self.assertTrue(box.copies.read_text(),
@@ -158,7 +177,7 @@ class TmpHygieneTest(unittest.TestCase):
             with self.subTest(member=member):
                 box = self.sandbox("record")
                 for run in ("first", "second"):
-                    rc = self.spawn(box, member, case).wait(timeout=HANG_GUARD_SECS)
+                    rc = self.exit_status(box, member, case)
                     self.assertEqual(rc, 0, box.report(f"{run} run"))
                     self.assert_copied(box)
                     self.assertEqual(box.leftovers(), [], box.report(f"{run} run"))
@@ -167,7 +186,7 @@ class TmpHygieneTest(unittest.TestCase):
         for member, case in MEMBERS:
             with self.subTest(member=member):
                 box = self.sandbox("fail")
-                rc = self.spawn(box, member, case).wait(timeout=HANG_GUARD_SECS)
+                rc = self.exit_status(box, member, case)
                 self.assertEqual(rc, 1, box.report("run whose first copy fails"))
                 self.assert_copied(box)
                 self.assertEqual(box.leftovers(), [], box.report("run whose first copy fails"))
@@ -176,37 +195,45 @@ class TmpHygieneTest(unittest.TestCase):
         for member, case in MEMBERS:
             for signum in (signal.SIGTERM, signal.SIGINT):
                 with self.subTest(member=member, signal=signum.name):
-                    self.kill_while_holding_a_fixture(member, case, signum)
+                    self.kill_while_holding_a_fixture(member, case, signum, dies_of=signum)
 
-    def kill_while_holding_a_fixture(self, member, case, signum):
+    def test_this_member_killed_mid_run_leaves_nothing(self):
+        case = f"{type(self).__name__}.test_a_run_failing_partway_leaves_tmpdir_empty"
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=signum.name):
+                # Both unwind it as a KeyboardInterrupt, which Python dies of by SIGINT.
+                self.kill_while_holding_a_fixture(Path(__file__).name, case, signum,
+                                                  dies_of=signal.SIGINT)
+
+    def kill_while_holding_a_fixture(self, member, case, signum, dies_of):
         box = self.sandbox("block")
         ready, child_ready = os.pipe()
         self.addCleanup(os.close, ready)
         child_hold, hold = os.pipe()
         self.addCleanup(os.close, hold)
-        try:
-            proc = self.spawn(
-                box, member, case, pass_fds=(child_ready, child_hold),
-                env={"READY_FD": str(child_ready), "HOLD_FD": str(child_hold)},
-            )
-        finally:
+        shim_fds = dict(zip(SHIM_FDS, (str(child_ready), str(child_hold))))
+        with box.running(member, case, env=shim_fds) as proc:
             os.close(child_ready)
             os.close(child_hold)
 
-        self.assertEqual(read_within_guard(ready), READY,
-                         box.report("the run never held a copy (b'' is an exit, None a hang)"))
-        self.assert_copied(box)
-        self.assertNotEqual(box.leftovers(), [], box.report("no fixture in TMPDIR to clean up"))
+            self.assertEqual(read_within_guard(ready), READY,
+                             box.report("the run never held a copy (b'' is an exit, None a hang)"))
+            self.assert_copied(box)
+            self.assertNotEqual(box.leftovers(), [],
+                                box.report("no fixture in TMPDIR to clean up"))
 
-        os.killpg(proc.pid, signum)
-        self.assertEqual(proc.wait(timeout=HANG_GUARD_SECS), -signum,
-                         box.report(f"the member did not die of {signum.name}"))
-        # Every process of the run holds the write end, so EOF means all are gone.
-        self.assertEqual(read_within_guard(ready), b"",
-                         box.report("a process of the killed run is still alive"))
+            os.killpg(proc.pid, signum)
+            self.assertEqual(proc.wait(timeout=HANG_GUARD_SECS), -dies_of,
+                             box.report(f"{signum.name}: the member did not die of {dies_of.name}"))
+            # Every process of the run holds the write end, so EOF means all are gone.
+            self.assertEqual(read_within_guard(ready), b"",
+                             box.report("a process of the killed run is still alive"))
         fixtures = [n for n in box.leftovers() if not n.startswith(ASSERT_CAPTURE_PREFIX)]
         self.assertEqual(fixtures, [], box.report(f"left behind by {signum.name}"))
 
 
 if __name__ == "__main__":
+    # unittest lets a KeyboardInterrupt end the run, so a SIGTERM too unwinds
+    # through running() and on to the base dir's exit-time finalizer.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     unittest.main()
