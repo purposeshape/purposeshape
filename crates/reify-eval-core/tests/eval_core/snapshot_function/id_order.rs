@@ -17,7 +17,7 @@ const TRIES: i64 = 1_000;
 
 /// The places of `snapshots`, least id first. The ids are made on one
 /// core, since an id carries the core that made it.
-pub fn least_first(snapshots: &[Inputs]) -> Vec<usize> {
+fn least_first(snapshots: &[Inputs]) -> Vec<usize> {
     let mut core = toy::with_every_kind().build();
     let made = snapshots
         .iter()
@@ -60,4 +60,69 @@ pub fn in_order(
              their ids"
         )
     })
+}
+
+mod tests {
+    use reify_eval_core::SnapshotId;
+
+    use super::{edited_in_turn, in_order};
+    use crate::every_order::orders;
+    use crate::sequences::design::{Inputs, int, named, to_core};
+    use crate::snapshot_function::families::two_cells_apart;
+    use crate::snapshot_function::family::{Edit, Family};
+    use crate::toy;
+
+    const FIRST_EDIT: &str = "the first edit";
+    const SECOND_EDIT: &str = "the second edit";
+
+    /// Two cells apart with two edits of u, which nothing reads: u is `3n`
+    /// in the first snapshot, and one more after each edit in turn.
+    fn a_u_of_its_own_in_each_of_three_snapshots(n: i64) -> Family {
+        let set_u = |label, u| Edit {
+            label,
+            changes: vec![(named("u"), Some(int(u)))],
+        };
+        let mut family = two_cells_apart();
+        family.inputs.insert(named("u"), int(3 * n));
+        family.edits = vec![set_u(FIRST_EDIT, 3 * n + 1), set_u(SECOND_EDIT, 3 * n + 2)];
+        family
+    }
+
+    /// The id one core gives each of `snapshots`.
+    fn ids(snapshots: &[Inputs]) -> Vec<SnapshotId> {
+        let mut core = toy::with_every_kind().build();
+        let made = snapshots
+            .iter()
+            .map(|inputs| core.snapshot(to_core(inputs)).id());
+        made.collect()
+    }
+
+    /// Three snapshots, not two: an order of two places and its inverse are
+    /// one, so two would not tell the places least id first from the rank
+    /// of each place.
+    #[test]
+    fn the_family_found_has_its_snapshots_ids_ascend_along_the_order_asked_for() {
+        let compared = |family: &Family| edited_in_turn(family, &[FIRST_EDIT, SECOND_EDIT]);
+        for order in orders(3) {
+            let family = in_order(&order, a_u_of_its_own_in_each_of_three_snapshots, compared);
+            let ids = ids(&compared(&family));
+            let [least, middle, greatest] = [0, 1, 2].map(|nth| ids[order[nth]]);
+            assert!(
+                least < middle && middle < greatest,
+                "asked for {order:?}, the ids are {ids:?}"
+            );
+        }
+    }
+
+    /// Every family tried is the same one, and the order asked for is the
+    /// one its two snapshots do not have.
+    #[test]
+    #[should_panic(expected = "tries no family's snapshots stand in the order")]
+    fn an_order_no_family_tried_has_is_refused() {
+        let same = |_| a_u_of_its_own_in_each_of_three_snapshots(0);
+        let compared = |family: &Family| edited_in_turn(family, &[FIRST_EDIT]);
+        let ids = ids(&compared(&same(0)));
+        let other_order = if ids[0] < ids[1] { [1, 0] } else { [0, 1] };
+        let _family = in_order(&other_order, same, compared);
+    }
 }
