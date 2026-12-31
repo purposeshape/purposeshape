@@ -139,50 +139,23 @@ impl OwnProblem {
     }
 
     /// The inputs given to the group of `unknowns` (decision D6;
-    /// specification Part 5 point 11, per group): each input of the
-    /// relation that reaches a constraint an unknown of the group reaches, or
-    /// an instance below that is common to both (`GroupBelow::shares`),
-    /// or that affects a term of an objective
-    /// an unknown of the group affects too, the problem's own or one its
-    /// instance writes in the braces of an instance below; and what a braces
-    /// constraint counting for no unknown of the problem reads of the
-    /// braces' writer, since whether an unknown reaches that through the
-    /// writer's cells is the writer's, which the problem cannot tell, and
-    /// where the source cannot tell, it counts (specification 1,
-    /// "Counts"); in the relation's order.
+    /// specification Part 5 point 11, per group), in the relation's order.
+    /// An input of the relation is given where one of these holds:
     ///
-    /// An instance below is common where both reach it and one of them
-    /// decides whether it is there, or reaches it in a way the source does
-    /// not show ([`Reached::Whole`]): every line inside it then counts for
-    /// that one, and the relation lists none of them, so there is nothing to
-    /// compare by the line. A trial of the group asks whether the instance is
-    /// there for whatever line of it the group reaches (#13156).
+    /// - It reaches a constraint an unknown of the group reaches, or affects
+    ///   a term of an objective one affects, the problem's own or one its
+    ///   instance writes in the braces of an instance below.
+    /// - An instance below is common to it and the group
+    ///   ([`GroupBelow::shares`]) and, for a parameter or a value handed on by
+    ///   path, something inside that instance can read it
+    ///   ([`InputAffects::read_inside`]).
+    /// - It is what a braces constraint counting for no unknown of the problem
+    ///   reads of the braces' writer: the problem cannot tell whether an
+    ///   unknown reaches that through the writer's cells, and where the source
+    ///   cannot tell, it counts (specification 1, "Counts").
     ///
-    /// Where neither reaches it whole, one that an input or the group reaches
-    /// only through what its braces read of this one is not common to them as
-    /// such: that read leads to the lines of the braces that make it, which
-    /// are compared one by one, by the constraint or the term. A trial of the group visits
-    /// the instance for them, but reads the answer of a solve of the
-    /// instance's own only where a line that counts rests on it, or a gap it
-    /// follows starts there (`trial_walk::inner_decision`). Taking the
-    /// instance as common would give the solve a value nothing of it reads,
-    /// so a value that depends on the group's own answer would make a cycle
-    /// of nothing.
-    /// It is common where a solve of the instance's own is given the read
-    /// ([`RelationIndex::goes_into`]):
-    /// whoever reads that solve's answer rests on it, and a solve that did
-    /// not take it in before its first trial would wait on the outer solve
-    /// that decides it (#13156).
-    ///
-    /// A parameter, or a value handed on by path, that reaches an instance
-    /// below is given for that only where something can read it there: a
-    /// constraint or an objective term inside that instance, at any depth
-    /// ([`InputAffects::read_inside`]). A solve given a value nothing reads
-    /// would nest in the trials that decide the value, and wait on whatever
-    /// rests on its own answer, for nothing (#13156). And a claim is there
-    /// only where the subs on its path are, which the group can decide, so
-    /// such a solve would wait on itself. A value that is read is given what
-    /// depends on the group's own answer, a cycle (ruled 2026-12-08).
+    /// The reasons, with the programs that need each rule, are in PRD 5.3: "As
+    /// built (#13156)", and leaf ψ₄'s for a value handed on by path.
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let relation = &self.0.relation;
         let index = RelationIndex::of(relation);
@@ -326,8 +299,11 @@ impl<'p> GroupBelow<'p> {
     }
 
     /// Whether the instance an input reaches as `below` says is common to it
-    /// and the group: both reach it and one of them whole, or both go into
-    /// it.
+    /// and the group: both reach it and one of them whole
+    /// ([`Reached::Whole`]), so the relation lists no line of it to compare;
+    /// or both go into it ([`RelationIndex::goes_into`]). Where neither holds,
+    /// anything the two share there is a line of the instance's braces, which
+    /// is compared as a constraint or a term (PRD 5.3, "As built (#13156)").
     fn shares(&self, below: &BelowReach, index: &RelationIndex<'_>) -> bool {
         let steps = below.steps.as_slice();
         self.whole.contains(steps)

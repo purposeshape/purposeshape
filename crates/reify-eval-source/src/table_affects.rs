@@ -336,11 +336,6 @@ impl WriterRead {
         }
     }
 
-    /// The writer's own member it reads; none where it passes through a sub.
-    pub fn own_member(&self) -> Option<&PathName> {
-        self.member().filter(|_| self.through.is_empty())
-    }
-
     /// The member it ends at; none where it reads an instance as a value.
     fn member(&self) -> Option<&PathName> {
         match &self.end {
