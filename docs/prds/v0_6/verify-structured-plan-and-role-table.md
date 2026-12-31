@@ -318,7 +318,7 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
 ### D9 — The step environment
 
 - `environment.build(invocation, policy)` returns a frozen `StepEnvironment`: the env mapping every step gets, plus the ENV_LINES rendering.
-- It sources `$HOME/.cargo/env` through one `bash -c`, captures `env -0` afterwards, and adopts the whole delta, not only `PATH` (critic K24). It sets `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`, and the jobserver `CARGO_MAKEFLAGS` after the owner-liveness probe.
+- It sources `$HOME/.cargo/env` through one `bash -c`, captures `env -0` afterwards, and adopts the whole delta, not only `PATH` (critic K24). It sets `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`, and the jobserver `CARGO_MAKEFLAGS` after the owner-liveness probe. **Amended 2026-12-31 (#13263):** it no longer sets `RUSTC_WRAPPER`; it removes an inherited `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` instead (`docs/notes/host-sccache-retirement.md`).
 - It removes `BASH_ENV` and `ENV` (critic K14). Each step is now a fresh non-interactive bash, which would read an ambient `BASH_ENV` before every step; today's in-process `eval` never did. No gate path sets either variable (`git grep -w BASH_ENV` over `scripts/`, `hooks/`, the yaml and `tests/infra/` is empty, 2026-10-14).
 - It captures `REIFY_AMBIENT_LD_LIBRARY_PATH`, then computes the plan `LD_LIBRARY_PATH` from **`scripts/lib_native_ld_path.sh`'s `cargo-target` class**. That is one `bash -c` call, a consumer of S21 γ #8654. Parity proves it reproduces today's `deps:snap:ambient` order.
 - `DF_VERIFY_ROLE` is exported normalised (`gui/vitest.config.ts` reads it). `REIFY_VERIFY_EVENT_LOG` is passed through untouched (S19 Q1 / D5).
