@@ -213,14 +213,8 @@ impl std::fmt::Display for OrphanDofsSummary {
 ///
 /// # Panics
 ///
-/// Panics (index out of bounds) if any node index in an element's connectivity
-/// is `>= n_nodes`. Panics (divide by zero) if any element's connectivity is
-/// empty (`e.connectivity.len() == 0`). These contracts match those of
-/// [`assemble_stiffness`] — callers should validate the mesh before
-/// calling this function as a pre-assembly check.
-///
-/// In debug builds, two `debug_assert!`s enforce these contracts eagerly:
-/// one on non-empty connectivity and one on all node indices being in-bounds.
+/// In every build, if an element references a node `>= n_nodes`: the same
+/// check, with the same message, as [`assemble_stiffness`].
 // G-allow: task #3293 (done) orphan-DOF detector; cfg(debug_assertions) emit consumer + detector/assembler-consistency pin (task #3293, done)
 pub fn detect_orphan_dofs(
     n_nodes: usize,
@@ -230,37 +224,13 @@ pub fn detect_orphan_dofs(
         return OrphanDofsSummary::default();
     }
 
-    // Validate input contracts (matches assemble_stiffness's implicit
-    // contract): every element must have non-empty connectivity, and every
-    // referenced node must be in-bounds for n_nodes.
-    #[cfg(debug_assertions)]
-    for e in elements {
-        debug_assert!(
-            !e.connectivity.is_empty(),
-            "detect_orphan_dofs: element {} has empty connectivity",
-            e.id
-        );
-        debug_assert!(
-            e.connectivity.iter().all(|&n| n < n_nodes),
-            "detect_orphan_dofs: element {} has a node index >= n_nodes ({})",
-            e.id,
-            n_nodes
-        );
-    }
-
-    // Global DOFs-per-node D = max(d_e_e) over all elements, mirroring the
-    // formula in assemble_stiffness. Derived inline with the per-node
-    // aggregation below; the early return above guarantees elements is non-empty
-    // here so d_global is always set to at least the first element's d_e.
-    let mut d_global: usize = 0;
+    assert_nodes_in_range(n_nodes, elements);
+    let d_global = global_dofs_per_node(elements);
     // Build per-node d_e_max_local: the highest d_e of any element touching
     // that node. Nodes never mentioned in any connectivity stay 0 (untouched).
     let mut d_max_local = vec![0usize; n_nodes];
     for e in elements {
         let d_e = e.dofs_per_node();
-        if d_e > d_global {
-            d_global = d_e;
-        }
         for &node in e.connectivity {
             if d_e > d_max_local[node] {
                 d_max_local[node] = d_e;
@@ -332,7 +302,8 @@ pub fn assemble_stiffness<B>(
     threads: NonZeroUsize,
     poll: &mut dyn FnMut() -> ControlFlow<B>,
 ) -> ControlFlow<B, SparseRowMat<usize, f64>> {
-    let d = check_elements_and_derive_dofs_per_node(n_nodes, elements);
+    assert_nodes_in_range(n_nodes, elements);
+    let d = global_dofs_per_node(elements);
     // Zero release-mode cost; eprintln! because this crate has no logging
     // dependency (task 3293).
     #[cfg(debug_assertions)]
@@ -677,13 +648,8 @@ impl<'s, 'e> NodeOwnedRows<'s, 'e> {
     }
 }
 
-/// Check that every element's nodes are `< n_nodes` and return the global
-/// DOFs-per-node `D = max(k_e.n_dofs / connectivity.len())`, or `3` for an
-/// empty slice (the v0.3 tet-only `3N × 3N` shape).
-fn check_elements_and_derive_dofs_per_node(
-    n_nodes: usize,
-    elements: &[AssemblyElement<'_>],
-) -> usize {
+/// Panic, naming the element id, if an element references a node `>= n_nodes`.
+fn assert_nodes_in_range(n_nodes: usize, elements: &[AssemblyElement<'_>]) {
     for element in elements {
         for &node in element.connectivity {
             assert!(
@@ -697,6 +663,11 @@ fn check_elements_and_derive_dofs_per_node(
             );
         }
     }
+}
+
+/// Global DOFs-per-node `D = max(k_e.n_dofs / connectivity.len())`, or `3` for
+/// an empty slice (the v0.3 tet-only `3N × 3N` shape).
+fn global_dofs_per_node(elements: &[AssemblyElement<'_>]) -> usize {
     elements
         .iter()
         .map(AssemblyElement::dofs_per_node)
