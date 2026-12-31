@@ -4,7 +4,6 @@
 //! naming the first non-finite entry, never as a panic or a silently wrong
 //! verdict.
 
-#[allow(dead_code)] // each test binary uses a subset of the shared fixtures
 mod common;
 use common::{analytic_combined_q, canonical_prism, prism_surfaces, triplex_topology};
 

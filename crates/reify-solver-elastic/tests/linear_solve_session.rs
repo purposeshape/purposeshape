@@ -21,13 +21,12 @@ use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
-use faer::linalg::solvers::SolveCore;
 use faer::sparse::linalg::cholesky::{
-    CholeskySymbolicParams, SymbolicCholesky, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
+    CholeskySymbolicParams, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
 };
 use faer::sparse::linalg::{LltError, SupernodalThreshold};
 use faer::sparse::{FaerError, SparseRowMat, Triplet};
-use faer::{Conj, Mat, Par, Side};
+use faer::{Par, Side};
 use reify_solver_elastic::linear_solve::fault_injection::{
     FaultProbe, INJECTED_NUMERIC_PANIC, NumericBarrier, Reservation, ReservationSite,
     SymbolicVariant,
@@ -45,96 +44,18 @@ use reify_solver_elastic::{
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
-use fea_harness::{box_p1_mesh, dirichlet_fix_face, end_face_nodes};
-
-// ---------------------------------------------------------------------------
-// Fixtures and checks (copied from tests/split_cholesky.rs per the
-// per-test-file helper convention).
-// ---------------------------------------------------------------------------
-
-/// Relative agreement required between `G⁻ᵀG⁻¹R` and faer's `A⁻¹R`.
-const REL_TOL: f64 = 1e-12;
-
-/// `tridiag(−1, 2, −1)`, `n`×`n` — faer factors it SIMPLICIALLY.
-fn tridiagonal(n: usize) -> SparseRowMat<usize, f64> {
-    let mut trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        trips.push(Triplet::new(i, i, 2.0));
-        if i > 0 {
-            trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
-}
-
-/// `n = 300`, bandwidth `w = 100`, diagonal `4·w`, off-diagonal `−1/d` at
-/// distance `d ≤ w` — faer factors it SUPERNODALLY.
-fn supernodal_banded() -> SparseRowMat<usize, f64> {
-    let n: usize = 300;
-    let w: usize = 100;
-    let mut trips = Vec::new();
-    for i in 0..n {
-        for j in i.saturating_sub(w)..(i + w + 1).min(n) {
-            let value = if i == j {
-                4.0 * w as f64
-            } else {
-                -1.0 / i.abs_diff(j) as f64
-            };
-            trips.push(Triplet::new(i, j, value));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
-}
-
-/// faer's PUBLIC symbolic Cholesky analysis of `a`, with faer's defaults.
-fn faer_symbolic_cholesky(a: &SparseRowMat<usize, f64>) -> SymbolicCholesky<usize> {
-    let a_csc = a.to_col_major().unwrap();
-    factorize_symbolic_cholesky(
-        a_csc.as_ref().symbolic(),
-        Side::Lower,
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap()
-}
+use fea_harness::{bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes};
+#[path = "common/spd_fixtures.rs"]
+mod spd_fixtures;
+use spd_fixtures::{
+    assert_halves_compose_to_the_inverse, faer_symbolic_cholesky, supernodal_banded, tridiagonal,
+};
 
 fn faer_variant(a: &SparseRowMat<usize, f64>) -> SymbolicVariant {
     match faer_symbolic_cholesky(a).raw() {
         SymbolicCholeskyRaw::Simplicial(_) => SymbolicVariant::Simplicial,
         SymbolicCholeskyRaw::Supernodal(_) => SymbolicVariant::Supernodal,
     }
-}
-
-fn two_column_rhs(n: usize) -> Mat<f64> {
-    Mat::from_fn(n, 2, |i, j| match j {
-        0 => ((i * 7919) % 101) as f64 / 101.0 - 0.5,
-        _ => ((i * 104_729 + 13) % 97) as f64 / 97.0 - 0.5,
-    })
-}
-
-/// `G⁻ᵀ·(G⁻¹·R)` equals faer's own `A⁻¹·R`.
-fn assert_halves_compose_to_the_inverse(
-    g: &SplitCholesky,
-    a: &SparseRowMat<usize, f64>,
-    label: &str,
-) {
-    let r = two_column_rhs(a.nrows());
-    let mut halves = r.clone();
-    g.solve_factor_in_place(halves.as_mut());
-    g.solve_factor_transpose_in_place(halves.as_mut());
-
-    let llt = a.sp_cholesky(Side::Lower).expect("fixture is SPD");
-    let mut composed = r.clone();
-    SolveCore::<f64>::solve_in_place_with_conj(&llt, Conj::No, composed.as_mut());
-
-    let rel = (&halves - &composed).norm_l2() / composed.norm_l2();
-    assert!(
-        rel <= REL_TOL,
-        "{label}: ‖G⁻ᵀG⁻¹R − A⁻¹R‖/‖A⁻¹R‖ = {rel:.3e} > {REL_TOL:.0e}",
-    );
 }
 
 fn assert_out_of_memory(result: Result<SplitCholesky, LltError>) {
@@ -335,7 +256,8 @@ fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
         assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     let tol = 0.5 * L / NX as f64;
-    let clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+    let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+    dedup_bcs(&mut clamp);
     let tip = end_face_nodes(&nodes, L, tol);
     let mut f = vec![0.0; 3 * nodes.len()];
     for &n in &tip {
@@ -424,10 +346,6 @@ fn unit_pair(n: usize, a: usize, b: usize, sign_b: f64) -> Vec<f64> {
     rhs[a] = 1.0;
     rhs[b] = sign_b;
     rhs
-}
-
-fn bits(u: &[f64]) -> Vec<u64> {
-    u.iter().map(|x| x.to_bits()).collect()
 }
 
 /// Runs `body` under a control that records every event and returns

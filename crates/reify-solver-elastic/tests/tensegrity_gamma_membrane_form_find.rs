@@ -46,53 +46,40 @@
 //! Every assertion holds whether the kernel does a single linear solve or iterates
 //! the cotangent fixed point (the method is left to the kernel, PRD §11 Q1).
 
+use reify_core::vecmath::{cross3, dot3, norm3, sub3};
 use reify_solver_elastic::{MemberKind, form_find_anchored_surfaces};
 use reify_test_support::tensegrity_fixtures::{
     CATENOID_SEED_PERTURB, CatenoidTube, catenoid_radius, catenoid_tube,
 };
 
+mod common;
+use common::equilibrium_residual;
+
 // ---------------------------------------------------------------------------
-// Self-contained vector + cotangent-Laplacian helpers.
+// Independent cotangent-Laplacian helpers.
 //
 // Integration tests cannot reach the kernel's private `triangle_cotangent_-
 // laplacian`, so the equilibrium residual is checked against a FRESH assembly
 // here — an independent cross-check that the kernel's faer solve reached genuine
 // force-density equilibrium of the correctly-assembled D (not equilibrium of a
-// privately-buggy one).
+// privately-buggy one). `vecmath` is not shared with the kernel's assembly.
 // ---------------------------------------------------------------------------
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
 
 /// Independent per-triangle isotropic cotangent-Laplacian `σ·L_T` (rows/cols
 /// `0=i, 1=j, 2=k`): edge weight opposite vertex `v` is `(σ/2)·cot(θ_v)` with
 /// `cot(θ_v) = (e_a·e_b)/(2·Area)`, scattered by the rank-1 edge pattern.
 fn cot_laplacian_local(pi: [f64; 3], pj: [f64; 3], pk: [f64; 3], sigma: f64) -> [[f64; 3]; 3] {
-    let eij = sub(pj, pi);
-    let eik = sub(pk, pi);
-    let eji = sub(pi, pj);
-    let ejk = sub(pk, pj);
-    let eki = sub(pi, pk);
-    let ekj = sub(pj, pk);
+    let eij = sub3(pj, pi);
+    let eik = sub3(pk, pi);
+    let eji = sub3(pi, pj);
+    let ejk = sub3(pk, pj);
+    let eki = sub3(pi, pk);
+    let ekj = sub3(pj, pk);
 
-    let two_area = norm(cross(eij, eik));
-    let cot_i = dot(eij, eik) / two_area;
-    let cot_j = dot(eji, ejk) / two_area;
-    let cot_k = dot(eki, ekj) / two_area;
+    let two_area = norm3(cross3(eij, eik));
+    let cot_i = dot3(eij, eik) / two_area;
+    let cot_j = dot3(eji, ejk) / two_area;
+    let cot_k = dot3(eki, ekj) / two_area;
 
     let hs = 0.5 * sigma;
     let w_ij = hs * cot_k; // edge i–j opposite k
@@ -131,33 +118,6 @@ fn assemble_surface_d(
         }
     }
     d
-}
-
-/// Max-norm of the free-node equilibrium residual `(D x)_free`, scaled by the
-/// coordinate magnitude so the bound is coordinate-scale-free.
-#[allow(clippy::needless_range_loop)]
-fn equilibrium_residual_scaled(d: &[Vec<f64>], nodes: &[[f64; 3]], is_anchor: &[bool]) -> f64 {
-    let n = nodes.len();
-    let mut resid = 0.0_f64;
-    let mut scale = 0.0_f64;
-    for i in 0..n {
-        if is_anchor[i] {
-            continue;
-        }
-        for axis in 0..3 {
-            let mut net = 0.0;
-            for j in 0..n {
-                net += d[i][j] * nodes[j][axis];
-            }
-            resid = resid.max(net.abs());
-        }
-    }
-    for p in nodes {
-        for c in p {
-            scale = scale.max(c.abs());
-        }
-    }
-    resid / (1.0 + scale)
 }
 
 /// Relative-L2 error of the solved radii vs the analytic catenoid radius at each
@@ -212,7 +172,7 @@ fn solve_and_measure(n_theta: usize, n_axial: usize, sigma: f64) -> MeshResult {
         is_anchor[a] = true;
     }
     let d = assemble_surface_d(nodes.len(), &surfaces, &sigmas, &solve.nodes);
-    let resid = equilibrium_residual_scaled(&d, &solve.nodes, &is_anchor);
+    let resid = equilibrium_residual(&d, &solve.nodes, &is_anchor);
     let shape_err = rel_l2_shape_error(&solve.nodes, &free);
 
     MeshResult {

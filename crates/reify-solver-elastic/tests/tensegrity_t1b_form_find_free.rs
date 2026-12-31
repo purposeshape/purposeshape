@@ -31,87 +31,18 @@
 //! twist. See the kernel module docs and the `t1b-canonical-prism-geometry`
 //! memory note for the derivation.
 
+use reify_core::vecmath::{dot3, norm3, sub3};
 use reify_solver_elastic::{ForceDensitySpec, FreeFormResult, MemberKind, form_find_free};
-use reify_test_support::tensegrity_fixtures::{CANONICAL_TRIPLEX_BOTTOM_Z, triplex_node_coords};
+
+mod common;
+use common::{perturbed_canonical_triplex_guess, triplex_group_ids, triplex_topology};
 
 // ---------------------------------------------------------------------------
-// Fixture
+// Member-length helpers
 // ---------------------------------------------------------------------------
 
-/// The complete 9-cable triplex topology in struts-then-cables member order,
-/// together with the per-member kind tags.
-fn triplex_topology() -> (Vec<(usize, usize)>, Vec<MemberKind>) {
-    let members = vec![
-        // struts
-        (0, 4),
-        (1, 5),
-        (2, 3),
-        // top horizontals
-        (0, 1),
-        (1, 2),
-        (2, 0),
-        // bottom horizontals
-        (3, 4),
-        (4, 5),
-        (5, 3),
-        // verticals
-        (0, 3),
-        (1, 4),
-        (2, 5),
-    ];
-    let mut kinds = vec![MemberKind::Strut; 3];
-    kinds.resize(members.len(), MemberKind::Cable);
-    (members, kinds)
-}
-
-/// Per-member group ids parallel to the member order: struts → group 0, the six
-/// horizontals (top + bottom) → group 1, verticals → group 2.
-fn triplex_group_ids() -> Vec<usize> {
-    vec![
-        0, 0, 0, // struts
-        1, 1, 1, // top horizontals
-        1, 1, 1, // bottom horizontals
-        2, 2, 2, // verticals
-    ]
-}
-
-/// A mildly perturbed (~1e-3 per coordinate, deterministic — no RNG) guess
-/// around the canonical prism (R = 1, height = 1, twist 30°, node order
-/// matching `triplex_topology`). Form-finding refines a guess, so the
-/// gauge-fixing aligns the recovered shape to this near-symmetric placement;
-/// fixed offsets keep the golden bit-stable.
-fn perturbed_prism_guess() -> Vec<[f64; 3]> {
-    const PERTURB: [[f64; 3]; 6] = [
-        [0.0009, -0.0011, 0.0007],
-        [-0.0013, 0.0006, 0.0010],
-        [0.0012, 0.0008, -0.0009],
-        [-0.0007, -0.0012, 0.0011],
-        [0.0010, -0.0008, -0.0013],
-        [-0.0011, 0.0013, 0.0006],
-    ];
-    triplex_node_coords(CANONICAL_TRIPLEX_BOTTOM_Z)
-        .iter()
-        .zip(PERTURB.iter())
-        .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// Small vector helpers (self-contained — integration tests cannot reach the
-// kernel's `#[cfg(test)]` helpers).
-// ---------------------------------------------------------------------------
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
 fn member_len(nodes: &[[f64; 3]], m: (usize, usize)) -> f64 {
-    norm(sub(nodes[m.0], nodes[m.1]))
+    norm3(sub3(nodes[m.0], nodes[m.1]))
 }
 
 /// Assert the members in `group` share one length within relative `tol`
@@ -134,7 +65,9 @@ fn assert_equal_lengths(nodes: &[[f64; 3]], group: &[(usize, usize)], tol: f64, 
 #[test]
 fn group_ratios_form_finds_published_triplex_prism_equilibrium() {
     let (members, kinds) = triplex_topology();
-    let guess = perturbed_prism_guess();
+    // Form-finding refines a guess, so the gauge-fixing aligns the recovered
+    // shape to this near-symmetric placement.
+    let guess = perturbed_canonical_triplex_guess();
 
     // Form-find from topology + relative signs only: struts compressive (seed
     // −1), horizontals (the reference/scale gauge) and verticals tensile
@@ -213,13 +146,13 @@ fn group_ratios_form_finds_published_triplex_prism_equilibrium() {
     let c_top = centroid(&[0, 1, 2]);
     let c_bot = centroid(&[3, 4, 5]);
     let axis = {
-        let a = sub(c_top, c_bot);
-        let n = norm(a);
+        let a = sub3(c_top, c_bot);
+        let n = norm3(a);
         [a[0] / n, a[1] / n, a[2] / n]
     };
     let proj = |p: [f64; 3], c: [f64; 3]| {
-        let r = sub(p, c);
-        let along = dot(r, axis);
+        let r = sub3(p, c);
+        let along = dot3(r, axis);
         [
             r[0] - along * axis[0],
             r[1] - along * axis[1],
@@ -229,7 +162,7 @@ fn group_ratios_form_finds_published_triplex_prism_equilibrium() {
     // Vertical pair (0,3): top node 0 and its bottom partner node 3.
     let u = proj(nodes[0], c_top);
     let w = proj(nodes[3], c_bot);
-    let twist_deg = (dot(u, w) / (norm(u) * norm(w))).acos() * 180.0 / std::f64::consts::PI;
+    let twist_deg = (dot3(u, w) / (norm3(u) * norm3(w))).acos() * 180.0 / std::f64::consts::PI;
     assert!(
         (twist_deg - 30.0).abs() < 2.0,
         "vertical-pair twist must be ≈ 30°, got {twist_deg:.3}°",

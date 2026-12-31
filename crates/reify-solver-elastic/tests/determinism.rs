@@ -24,8 +24,8 @@ use reify_solver_elastic::{
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
 use fea_harness::{
-    assemble_p1_stiffness_on_threads, box_p1_mesh, dirichlet_fix_face, distributed_tip_load,
-    end_face_nodes, gather_u_p1, rhs_from_point_loads,
+    assemble_p1_stiffness_on_threads, bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face,
+    distributed_tip_load, end_face_nodes, gather_u_p1, rhs_from_point_loads,
 };
 
 const THREAD_COUNTS: [usize; 3] = [1, 4, 16];
@@ -58,7 +58,8 @@ impl Cantilever {
         let (nodes, conns) = box_p1_mesh(L, 1.0, 1.0, NX, 12, 10);
         assert_eq!(nodes.len(), 2431);
         let tol = 0.5 * L / NX as f64;
-        let clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+        let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+        dedup_bcs(&mut clamp);
         let tip_load = distributed_tip_load(&end_face_nodes(&nodes, L, tol), 1.0);
         let raw_f = rhs_from_point_loads(nodes.len(), &tip_load);
         Self {
@@ -162,10 +163,6 @@ impl Run {
             "{label}: iterations differ",
         );
     }
-}
-
-fn bits(values: &[f64]) -> Vec<u64> {
-    values.iter().map(|v| v.to_bits()).collect()
 }
 
 /// `assert_eq!` on slices too long to print: the failure names the first

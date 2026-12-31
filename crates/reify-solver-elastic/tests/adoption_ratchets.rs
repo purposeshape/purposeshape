@@ -98,7 +98,7 @@ const RATCHETS: &[Ratchet] = &[
     Ratchet {
         name: "element-stiffness-data-indexing",
         home: "the ElementStiffness accessors (solver-crates-layering D8, leaf ε)",
-        baseline: 68,
+        baseline: 67,
         measure: Measure::Occurrences(Pattern {
             exclude: &["src/assembly/mod.rs", "src/resample.rs"],
             ..Pattern::whole_file(".data[", SRC_AND_TESTS, "let v = k_e.data[0];")
@@ -216,8 +216,8 @@ const RATCHETS: &[Ratchet] = &[
     },
     Ratchet {
         name: "duplicated-test-helpers",
-        home: "tests/common/fea_harness.rs (solver-crates-layering D11, leaf ι)",
-        baseline: 48,
+        home: "tests/common/ (solver-crates-layering D11, leaf ι)",
+        baseline: 0,
         measure: Measure::DuplicateTopLevelFns {
             root: "tests/",
             shared_dir: "tests/common/",

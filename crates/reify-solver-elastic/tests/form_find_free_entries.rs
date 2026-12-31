@@ -12,34 +12,12 @@ use reify_solver_elastic::{
     form_find_free_surfaces,
 };
 
-#[allow(dead_code)] // each test binary uses a subset of the shared fixtures
 mod common;
 
-use common::{analytic_combined_q, triplex_group_ids, triplex_topology};
+use common::{
+    analytic_combined_q, perturbed_canonical_triplex_guess, triplex_group_ids, triplex_topology,
+};
 use reify_test_support::tensegrity_fixtures::{CANONICAL_TRIPLEX_BOTTOM_Z, triplex_node_coords};
-
-/// A mildly perturbed (≈1e-3 per coordinate, deterministic) guess: the shared
-/// canonical triplex (circumradius 1, unit height, 30° twist, node order
-/// matching `triplex_topology`) plus fixed small offsets. The form-finding
-/// convention refines a guess, so recovery should gauge-fix to it; fixed
-/// offsets (no RNG) keep the dependent tests bit-stable.
-///
-/// Twin of `tensegrity_t1b_form_find_free.rs::perturbed_prism_guess`; hoist owned by #8152.
-fn perturbed_twisted_prism() -> Vec<[f64; 3]> {
-    const PERTURB: [[f64; 3]; 6] = [
-        [0.0009, -0.0011, 0.0007],
-        [-0.0013, 0.0006, 0.0010],
-        [0.0012, 0.0008, -0.0009],
-        [-0.0007, -0.0012, 0.0011],
-        [0.0010, -0.0008, -0.0013],
-        [-0.0011, 0.0013, 0.0006],
-    ];
-    triplex_node_coords(CANONICAL_TRIPLEX_BOTTOM_Z)
-        .iter()
-        .zip(PERTURB.iter())
-        .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
-        .collect()
-}
 
 /// A *generic* admissible q: distinct per-member magnitudes (struts
 /// negative, cables positive). The uniform all-magnitudes-1 assignment is
@@ -72,7 +50,7 @@ fn explicit_wrong_nullity_q_is_not_a_form_naming_its_nullity() {
     let q = generic_admissible_q(&kinds);
     assert_eq!(
         form_find_free(
-            &perturbed_twisted_prism(),
+            &perturbed_canonical_triplex_guess(),
             &members,
             &kinds,
             &ForceDensitySpec::Explicit(q),
@@ -125,7 +103,7 @@ fn explicit_coplanar_guess_is_singular_recovery() {
 fn form_find_free_explicit_populates_result_with_correct_force_signs() {
     let (members, kinds) = triplex_topology();
     let q = analytic_combined_q(0.0);
-    let guess = perturbed_twisted_prism();
+    let guess = perturbed_canonical_triplex_guess();
 
     let result = form_find_free(
         &guess,
@@ -185,7 +163,7 @@ fn group_ratios_search_all_positive_does_not_converge() {
     // in the search space. The search must exhaust its budget and report
     // SearchDidNotConverge, never panic.
     let kinds = vec![MemberKind::Cable; members.len()];
-    let guess = perturbed_twisted_prism();
+    let guess = perturbed_canonical_triplex_guess();
 
     let spec = ForceDensitySpec::GroupRatios {
         group_ids: triplex_group_ids(),
@@ -223,7 +201,7 @@ fn line_only_group_ratios_with_an_isolated_node_does_not_converge() {
     // FLAT (nullity 3) and the total is exactly 4; the extra node keeps the
     // recovery 3-D. Only the one-connected-piece condition sees through it.
     let (members, kinds) = triplex_topology();
-    let mut guess = perturbed_twisted_prism();
+    let mut guess = perturbed_canonical_triplex_guess();
     guess.push([0.3, 0.2, 0.4]);
     let spec = ForceDensitySpec::GroupRatios {
         group_ids: triplex_group_ids(),
@@ -238,7 +216,7 @@ fn line_only_group_ratios_with_an_isolated_node_does_not_converge() {
 #[test]
 fn line_only_group_ratios_with_a_disconnected_cable_pair_does_not_converge() {
     let (mut members, mut kinds) = triplex_topology();
-    let mut guess = perturbed_twisted_prism();
+    let mut guess = perturbed_canonical_triplex_guess();
     guess.push([0.3, 0.2, 0.4]);
     guess.push([0.3, 0.2, 0.9]);
     members.push((6, 7));
@@ -264,7 +242,7 @@ fn line_only_group_ratios_with_a_disconnected_cable_pair_does_not_converge() {
 #[test]
 fn surfaces_free_empty_matches_line_only_form_find_free() {
     let (members, kinds) = triplex_topology();
-    let guess = perturbed_twisted_prism();
+    let guess = perturbed_canonical_triplex_guess();
     let spec = ForceDensitySpec::GroupRatios {
         group_ids: triplex_group_ids(),
         seed_ratios: vec![-1.0, 1.0, 1.0],

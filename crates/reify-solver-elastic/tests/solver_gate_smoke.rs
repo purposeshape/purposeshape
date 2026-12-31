@@ -30,21 +30,20 @@
 //! The 24×24×8 mesh is mandatory for the analytical bound (smaller meshes
 //! exceed 5%: 7.9% at 12³). Its 5 625 nodes also fill many assembly chunks, so
 //! two threads genuinely share the assembly in the determinism check.
-//!
-//! # Per-test-file helper-copy convention
-//!
-//! The mesh/BC/solve helpers below are private copies of those in
-//! `tests/common/fea_harness.rs`.
+
+#[path = "common/analytical_fixtures.rs"]
+mod analytical_fixtures;
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
 
 use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
 
-use reify_solver_elastic::{
-    AssemblyElement, ElementOrder, ElementStiffness,
-    assemble_stiffness, never_cancel, apply_dirichlet_row_elimination,
-    DirichletBc, IsotropicElastic,
-    solve_cg, CgSolverOptions, CgResult, SolverMode,
+use analytical_fixtures::{mean_tip_deflection, timoshenko_tip_deflection};
+use fea_harness::{
+    assemble_p1_stiffness_on_threads, box_p1_mesh, dirichlet_fix_face, distributed_tip_load,
+    eliminate_and_solve, end_face_nodes, rhs_from_point_loads,
 };
+use reify_solver_elastic::{CgSolverOptions, DirichletBc, IsotropicElastic};
 
 // ─── material constant ─────────────────────────────────────────────────────
 
@@ -55,133 +54,6 @@ const MAT: IsotropicElastic = IsotropicElastic {
     youngs_modulus: 1.0,
     poisson_ratio: 0.3,
 };
-
-// ─── mesh / BC helpers (copied per the per-test-file convention) ──────────
-
-/// Split a hex cell into 6 tetrahedra via the Kuhn triangulation.
-///
-/// All 6 tets share the main diagonal from `c[0]` to `c[6]`.
-///
-/// Corner ordering:
-/// ```text
-/// c[0]=(ix,iy,iz)     c[4]=(ix,iy,iz+1)
-/// c[1]=(ix+1,iy,iz)   c[5]=(ix+1,iy,iz+1)
-/// c[2]=(ix+1,iy+1,iz) c[6]=(ix+1,iy+1,iz+1)
-/// c[3]=(ix,iy+1,iz)   c[7]=(ix,iy+1,iz+1)
-/// ```
-fn kuhn_split_hex_to_six_tets(c: [usize; 8]) -> [[usize; 4]; 6] {
-    [
-        [c[0], c[1], c[2], c[6]], // σ=(x,y,z): 000→100→110→111
-        [c[0], c[1], c[5], c[6]], // σ=(x,z,y): 000→100→101→111
-        [c[0], c[3], c[2], c[6]], // σ=(y,x,z): 000→010→110→111
-        [c[0], c[3], c[7], c[6]], // σ=(y,z,x): 000→010→011→111
-        [c[0], c[4], c[5], c[6]], // σ=(z,x,y): 000→001→101→111
-        [c[0], c[4], c[7], c[6]], // σ=(z,y,x): 000→001→011→111
-    ]
-}
-
-/// Build a structured P1 tet mesh for `[0,Lx]×[0,Ly]×[0,Lz]` with
-/// `nx×ny×nz` hex cells, each Kuhn-split into 6 tets.
-///
-/// Node indexing: `node(ix,iy,iz) = iz*(ny+1)*(nx+1) + iy*(nx+1) + ix`.
-fn box_p1_mesh(
-    lx: f64,
-    ly: f64,
-    lz: f64,
-    nx: usize,
-    ny: usize,
-    nz: usize,
-) -> (Vec<[f64; 3]>, Vec<[usize; 4]>) {
-    let nnx = nx + 1;
-    let nny = ny + 1;
-    let nnz = nz + 1;
-
-    let mut nodes = Vec::with_capacity(nnx * nny * nnz);
-    for iz in 0..nnz {
-        for iy in 0..nny {
-            for ix in 0..nnx {
-                nodes.push([
-                    ix as f64 * lx / nx as f64,
-                    iy as f64 * ly / ny as f64,
-                    iz as f64 * lz / nz as f64,
-                ]);
-            }
-        }
-    }
-
-    let node_idx = |ix: usize, iy: usize, iz: usize| iz * nny * nnx + iy * nnx + ix;
-
-    let mut connectivity = Vec::with_capacity(6 * nx * ny * nz);
-    for iz in 0..nz {
-        for iy in 0..ny {
-            for ix in 0..nx {
-                let c = [
-                    node_idx(ix,     iy,     iz),
-                    node_idx(ix + 1, iy,     iz),
-                    node_idx(ix + 1, iy + 1, iz),
-                    node_idx(ix,     iy + 1, iz),
-                    node_idx(ix,     iy,     iz + 1),
-                    node_idx(ix + 1, iy,     iz + 1),
-                    node_idx(ix + 1, iy + 1, iz + 1),
-                    node_idx(ix,     iy + 1, iz + 1),
-                ];
-                for tet in kuhn_split_hex_to_six_tets(c) {
-                    connectivity.push(tet);
-                }
-            }
-        }
-    }
-
-    (nodes, connectivity)
-}
-
-/// Fix all 3 DOFs on nodes with `nodes[n][axis] ≈ value` (within `tol`).
-fn dirichlet_fix_face(
-    nodes: &[[f64; 3]],
-    axis: usize,
-    value: f64,
-    tol: f64,
-) -> Vec<DirichletBc> {
-    let mut bcs = Vec::new();
-    for (node, n) in nodes.iter().enumerate() {
-        if (n[axis] - value).abs() < tol {
-            for dof_idx in 0..3_usize {
-                bcs.push(DirichletBc { dof: node * 3 + dof_idx, value: 0.0 });
-            }
-        }
-    }
-    bcs
-}
-
-/// Indices of every node on the free-end face `x = l` (within `tol`).
-fn end_face_nodes(nodes: &[[f64; 3]], l: f64, tol: f64) -> Vec<usize> {
-    nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| (n[0] - l).abs() < tol)
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// Distribute transverse shear `f_mag` (−y) equally over `end` nodes.
-///
-/// Returns `(global_dof_index, force_value)` pairs. The equal distribution
-/// is immaterial to the tip deflection by Saint-Venant (only the resultant
-/// matters far from the loaded face).
-fn distributed_tip_load(end: &[usize], f_mag: f64) -> Vec<(usize, f64)> {
-    let per = f_mag / end.len() as f64;
-    end.iter().map(|&n| (n * 3 + 1, -per)).collect()
-}
-
-/// Sort + dedup Dirichlet BCs by DOF index.
-///
-/// `apply_dirichlet_row_elimination` panics on duplicate DOFs in debug builds,
-/// so this must be called before BC application whenever the BC list may
-/// contain overlapping entries (corner/edge nodes shared by multiple faces).
-fn dedup_bcs(bcs: &mut Vec<DirichletBc>) {
-    bcs.sort_by_key(|bc| bc.dof);
-    bcs.dedup_by_key(|bc| bc.dof);
-}
 
 // ─── fixture and solve pipeline ─────────────────────────────────────────────
 
@@ -217,13 +89,7 @@ fn cantilever_smoke_fixture() -> (
 
     let (nodes, conns) = box_p1_mesh(L, H, B, NX, NY, NZ);
     let tol_x = 0.5 * L / NX as f64;
-    let mut bcs = dirichlet_fix_face(&nodes, 0, 0.0, tol_x);
-    // This fixture clamps a single face (x=0), so no node is visited twice and
-    // no duplicate DOFs can arise here. The call is retained purely as a
-    // copy-fidelity/defensive artifact of the shared `dedup_bcs` helper
-    // convention (see its doc comment) in case a future fixture variant
-    // clamps multiple faces sharing corner/edge nodes.
-    dedup_bcs(&mut bcs);
+    let bcs = dirichlet_fix_face(&nodes, 0, 0.0, tol_x);
     let end = end_face_nodes(&nodes, L, tol_x);
     let loads = distributed_tip_load(&end, F);
     (nodes, conns, bcs, end, loads)
@@ -259,41 +125,18 @@ struct SmokeSolveOutput {
 /// call `cantilever_smoke_fixture()` a second time.
 fn solve_cantilever_smoke(threads: NonZeroUsize) -> SmokeSolveOutput {
     let (nodes, conns, bcs, end, loads) = cantilever_smoke_fixture();
-    let n_nodes = nodes.len();
-    let ndof = 3 * n_nodes;
-
-    let ke_list: Vec<ElementStiffness> = conns
-        .iter()
-        .map(|conn| {
-            let elem_nodes: Vec<[f64; 3]> = conn.iter().map(|&i| nodes[i]).collect();
-            reify_solver_elastic::element_stiffness(ElementOrder::P1, &elem_nodes, &MAT)
-        })
-        .collect();
-
-    let elements: Vec<AssemblyElement<'_>> = conns
-        .iter()
-        .zip(ke_list.iter())
-        .enumerate()
-        .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
-        .collect();
-
-    let ControlFlow::Continue(mut k) =
-        assemble_stiffness(n_nodes, &elements, threads, &mut never_cancel);
-
-    let mut f = vec![0.0_f64; ndof];
-    for &(dof, val) in &loads {
-        f[dof] += val;
-    }
-
-    apply_dirichlet_row_elimination(&mut k, &mut f, &bcs);
-
-    let opts = CgSolverOptions { tolerance: 1e-10, max_iter: 5000 };
-    let result: CgResult = solve_cg(&k, &f, opts, SolverMode::Deterministic);
+    let primal = eliminate_and_solve(
+        assemble_p1_stiffness_on_threads(&nodes, &conns, &MAT, threads),
+        &rhs_from_point_loads(nodes.len(), &loads),
+        bcs,
+        CgSolverOptions { tolerance: 1e-10, max_iter: 5000 },
+    )
+    .primal;
 
     SmokeSolveOutput {
-        u: result.u().to_vec(),
-        iterations: result.iterations,
-        converged: result.converged,
+        u: primal.u().to_vec(),
+        iterations: primal.iterations,
+        converged: primal.converged,
         end,
     }
 }
@@ -335,26 +178,6 @@ fn smoke_p1_cantilever_is_bit_identical_across_assembly_threads() {
             out_t1.u[j], out_t2.u[j],
         );
     }
-}
-
-// ─── analytical-only helpers (copied verbatim from analytical_validation.rs) ──
-
-/// Mean transverse (y) displacement over the `end` nodes ≈ the neutral-axis
-/// tip deflection (the quantity 1-D beam theory predicts). Returned as a
-/// magnitude.
-fn mean_tip_deflection(u: &[f64], end: &[usize]) -> f64 {
-    let s: f64 = end.iter().map(|&n| u[n * 3 + 1]).sum();
-    (s / end.len() as f64).abs()
-}
-
-/// Timoshenko cantilever tip deflection: `δ = FL³/(3EI) + FL/(G·A·k_s)`,
-/// `I = b·h³/12`, `A = b·h`, `G = E/(2(1+ν))`, `k_s = 5/6`.
-fn timoshenko_tip_deflection(f: f64, l: f64, h: f64, b: f64, mat: &IsotropicElastic) -> f64 {
-    let g = mat.youngs_modulus / (2.0 * (1.0 + mat.poisson_ratio));
-    let i_bending = b * h.powi(3) / 12.0;
-    let area = b * h;
-    let k_s = 5.0 / 6.0;
-    f * l.powi(3) / (3.0 * mat.youngs_modulus * i_bending) + f * l / (g * area * k_s)
 }
 
 // ─── analytical benchmark smoke test ───────────────────────────────────────

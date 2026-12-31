@@ -19,9 +19,13 @@
 //! 3. **Discrete-cell composition** — per-element sampling picks the
 //!    cell-indexed material (step 13).
 
+#[path = "common/material_fixtures.rs"]
+mod material_fixtures;
+
+use material_fixtures::cfrp_orthotropic;
 use reify_solver_elastic::{
     AnisotropicMaterial, ConstantField, DiscreteCellField, ElementStiffness, IsotropicElastic,
-    OrthotropicMaterial, element_stiffness_hex_p1, element_stiffness_hex_p1_with_field,
+    element_stiffness_hex_p1, element_stiffness_hex_p1_with_field,
     element_stiffness_p1_with_field, element_stiffness_p2_with_field,
     element_stiffness_wedge_p1, element_stiffness_wedge_p1_with_field,
 };
@@ -229,23 +233,6 @@ fn wedge_p1_with_constant_isotropic_lift_identity_frame_is_bit_identical_to_lega
 // ─────────────────────────────────────────────────────────────────────────────
 // Step 13: non-trivial rotation + discrete-cell composition
 // ─────────────────────────────────────────────────────────────────────────────
-
-/// CFRP-like orthotropic material (mirrors
-/// `tests/constitutive_laws.rs::cfrp_orthotropic`; copied locally to keep
-/// this integration test file self-contained).
-fn cfrp_orthotropic() -> OrthotropicMaterial {
-    OrthotropicMaterial {
-        e1: 140e9,
-        e2: 10e9,
-        e3: 10e9,
-        g12: 5e9,
-        g13: 5e9,
-        g23: 3.5e9,
-        nu12: 0.3,
-        nu13: 0.3,
-        nu23: 0.5,
-    }
-}
 
 /// 90°-about-z frame: x → y, y → −x (active rotation of the material
 /// frame). Same convention as `tests/constitutive_laws.rs`.
