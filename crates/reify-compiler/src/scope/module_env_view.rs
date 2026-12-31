@@ -112,11 +112,13 @@ impl ModuleEnvView for EmptyModuleEnv<'_> {
 /// The existing compile builds each scope over one (C-E2): the tables a
 /// position resolves against are the compile's own, the resolution enums and
 /// the in-progress call table, not a function of the position's env. So are
-/// an imported trait default's enum table and a source unit's
-/// text-module tables, each installed with `CompilationScope::with_tables`
-/// over an overlay of the scope's own env (`CompilationScope::tables_overlay`),
-/// and the reduced table of an annotation materialize, whose scope
-/// `annotations::materialize` builds over an overlay of an empty env.
+/// the enum table an imported trait default's code or an imported constraint
+/// definition's predicates read (their own module's, `EnumTable::with_home`)
+/// and a source unit's text-module tables, each installed with
+/// `CompilationScope::with_tables` over an overlay of the scope's own env
+/// (`CompilationScope::tables_overlay`), and the reduced table of an
+/// annotation materialize, whose scope `annotations::materialize` builds over
+/// an overlay of an empty env.
 #[derive(Clone, Copy)]
 pub(crate) struct EnvWithTables<'e> {
     env: &'e dyn ModuleEnvView,
