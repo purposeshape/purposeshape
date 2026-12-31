@@ -66,13 +66,15 @@ pub struct TableAffects {
     /// ([`TableAffects::braces_guards`]).
     pub guards: Vec<GuardAffects>,
     /// Each guard of an argument the table writes in the braces of an
-    /// instance one level below, by name or by path, in table order, with
-    /// what can affect it in the table's own terms: a read of the instance
-    /// below is lifted onto what the table writes for it, and an unknown a
-    /// solve below decides is followed through that solve. One entry per
-    /// instance a member writes such a guard for: a sub declared several times
-    /// has one for each declaration, though no problem lists an `auto` of
-    /// such a sub. A definition's table only.
+    /// instance one level below whose definition the pass knows, by name or
+    /// by path, in table order, with what can affect it in the table's own
+    /// terms: a read of the instance below is lifted onto what the table
+    /// writes for it, and an unknown a solve below decides is followed through
+    /// that solve. One entry per such instance a member writes such a guard
+    /// for: a sub declared several times has one for each declaration, though
+    /// no problem lists an `auto` of such a sub. An instance whose definition
+    /// the pass does not know has no entry, so a guard missing here is one not
+    /// recorded, and not one nothing affects. A definition's table only.
     pub braces_guards: Vec<BelowGuards>,
     /// What each argument the table writes, and each name of the instance a
     /// constraint of the braces it writes reads, reads of unknowns (PRD 5.3,

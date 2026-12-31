@@ -444,11 +444,13 @@ fn guards_record<'d>(
 }
 
 /// The guards of the arguments `form`'s table writes in the braces of each
-/// instance below, by name or by path, in table order, with what can affect
-/// each in `form`'s terms: a guard's own unit, each read of it lifted onto
-/// what `form` writes for that instance, or every source of `form` where the
-/// guard has no unit. An argument another replaces writes none
-/// ([`Forms::written`]), and an instance given no such guard has no entry.
+/// instance below whose definition the pass knows, by name or by path, in
+/// table order, with what can affect each in `form`'s terms: a guard's own
+/// unit, each read of it lifted onto what `form` writes for that instance, or
+/// every source of `form` where the guard has no unit. An argument another
+/// replaces writes none ([`Forms::written`]). An instance given no such guard
+/// has no entry, and neither has one whose definition the pass does not know,
+/// whatever is written for it.
 fn braces_guards_record<'d>(
     closures: &AffectClosures<'_, 'd>,
     form: Form<'d>,
