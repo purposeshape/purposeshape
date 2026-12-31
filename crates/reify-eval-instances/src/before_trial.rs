@@ -174,13 +174,15 @@ impl OwnProblem {
     /// not take it in before its first trial would wait on the outer solve
     /// that decides it (#13156).
     ///
-    /// A value handed on by path that reaches an instance below is given
-    /// only where something can read it: a constraint or an objective term
-    /// inside that instance, at any depth, or such a shared term. A claim is there only where the subs
-    /// on its path are, which the group can decide, so a solve that read
-    /// one nothing reads would wait on itself for nothing. One that is read
-    /// is given what depends on the group's own answer, a cycle (ruled
-    /// 2026-12-08).
+    /// A parameter, or a value handed on by path, that reaches an instance
+    /// below is given for that only where something can read it there: a
+    /// constraint or an objective term inside that instance, at any depth
+    /// ([`InputAffects::read_inside`]). A solve given a value nothing reads
+    /// would nest in the trials that decide the value, and wait on whatever
+    /// rests on its own answer, for nothing (#13156). And a claim is there
+    /// only where the subs on its path are, which the group can decide, so
+    /// such a solve would wait on itself. A value that is read is given what
+    /// depends on the group's own answer, a cycle (ruled 2026-12-08).
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let relation = &self.0.relation;
         let index = RelationIndex::of(relation);
@@ -190,8 +192,10 @@ impl OwnProblem {
         let sharing_a_term = self.inputs_sharing_a_term(&in_group);
         let shares = |given: &InputAffects| {
             let read_there = |below: &BelowReach| match given.input {
-                Input::Handed(_) => listed_in(&given.read_inside, &below.steps),
-                Input::Parameter(_) | Input::Writer(_) => true,
+                Input::Parameter(_) | Input::Handed(_) => {
+                    listed_in(&given.read_inside, &below.steps)
+                }
+                Input::Writer(_) => true,
             };
             let mut constraints = given.reach.constraints.iter().inspect(|_| step());
             let mut below = given.reach.below.iter().inspect(|_| step());

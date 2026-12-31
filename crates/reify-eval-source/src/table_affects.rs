@@ -69,7 +69,8 @@ pub struct TableAffects {
     pub objectives: Vec<ObjectiveAffects>,
     /// Each term of an objective the table writes in the braces of an
     /// instance below, in table order, with what can affect it in the
-    /// table's own terms: a link of the table's sources that is inside no
+    /// table's own terms, what decides whether that instance is there
+    /// included (#13156): a link of the table's sources that is inside no
     /// definition's own table, so no class of `below_ties` holds it (leaf
     /// ψ₄ #12087). A definition's table only.
     pub braces_terms: Vec<Vec<Source>>,

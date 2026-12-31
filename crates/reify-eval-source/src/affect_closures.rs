@@ -197,7 +197,9 @@ pub(crate) struct BelowInstance<'d> {
     /// Per constraint its braces write: the sources, in the owner's terms,
     /// that can affect it.
     pub(crate) braces: Vec<Sources>,
-    /// Per term of each objective its braces write, in table order, the same.
+    /// Per term of each objective its braces write, in table order, the same,
+    /// and what decides whether the instance is there, which the term is under
+    /// as one of the owner's own body is under its guards.
     pub(crate) braces_terms: Vec<Sources>,
     /// Each read a constraint or a term of its braces makes of the owner,
     /// ordered, with the sources, in the owner's terms, that can affect it.
@@ -1250,15 +1252,19 @@ impl<'d> AffectClosures<'_, 'd> {
         let writer = self.reads_of(form, &lines);
         let given_to_solves = self.given_to_solves(target, &lines);
         let BracesLines { constraints, terms } = lines;
-        let in_writer =
-            |lines: Vec<BracesLine>| lines.into_iter().map(|line| line.in_writer).collect();
+        let in_writer = |lines: Vec<BracesLine>| lines.into_iter().map(|line| line.in_writer);
+        // As a term of the table's own is under its guards.
+        let present = |mut term: Sources| {
+            term.extend(presence.iter().cloned());
+            term
+        };
         BelowInstance {
             steps,
             target: Some(target),
             whole: presence.clone(),
             inputs,
-            braces: in_writer(constraints),
-            braces_terms: in_writer(terms),
+            braces: in_writer(constraints).collect(),
+            braces_terms: in_writer(terms).map(present).collect(),
             writer,
             given_to_solves,
         }
