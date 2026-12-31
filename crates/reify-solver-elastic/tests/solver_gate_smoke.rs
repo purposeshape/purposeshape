@@ -305,8 +305,8 @@ fn solve_cantilever_smoke(threads: NonZeroUsize) -> SmokeSolveOutput {
 // ─── determinism smoke test ───────────────────────────────────────────────
 
 /// `K` assembled on 1 and on 2 threads gives a bit-identical displacement and
-/// the same iteration count: the `{1, 2}` subset of `determinism.rs`, on the
-/// merge gate.
+/// the same iteration count. The merge-gate counterpart of `determinism.rs`,
+/// which covers {1, 4, 16} on both solver tiers.
 #[test]
 fn smoke_p1_cantilever_is_bit_identical_across_assembly_threads() {
     let [out_t1, out_t2] = [1, 2]

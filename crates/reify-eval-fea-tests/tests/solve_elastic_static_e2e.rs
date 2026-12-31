@@ -1311,8 +1311,8 @@ fn e2e_cantilever_deterministic_option_within_tolerance() {
 
     // ── (c) converged == true AND max_von_mises ∈ [3e6, 9e6] Pa. ───────────────
     //
-    // deterministic:true keeps the same Deterministic solve (mesh < 10K DOFs),
-    // so the validated ±50%-of-6 MPa band still holds.
+    // `deterministic: true` only rules out a warm start, and this solve has
+    // none, so the validated ±50%-of-6 MPa band still holds.
     let result_cell = ValueCellId::new("FeaCantileverDeterministic", "result");
     let result_val = eval_result.values.get(&result_cell).unwrap_or_else(|| {
         panic!("cell FeaCantileverDeterministic.result not found in eval result")

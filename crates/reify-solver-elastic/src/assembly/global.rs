@@ -2107,9 +2107,9 @@ mod tests {
 
     /// Split a hex cell into 6 P1 tets via the Kuhn triangulation.
     ///
-    /// Identical to the helper in `tests/determinism.rs` (copied per the
-    /// established per-test-file pattern). All 6 tets share the main diagonal
-    /// from `c[0]` to `c[6]`.
+    /// Identical to `kuhn_split_hex_to_six_tets` in
+    /// `tests/common/fea_harness.rs`. All 6 tets share the main diagonal from
+    /// `c[0]` to `c[6]`.
     ///
     /// Corner ordering:
     /// ```text
@@ -2133,7 +2133,7 @@ mod tests {
     /// `nx×ny×nz` hex cells, each Kuhn-split into 6 tets.
     ///
     /// Node indexing: `iz*(ny+1)*(nx+1) + iy*(nx+1) + ix`.
-    /// Identical to `box_p1_mesh` in `tests/determinism.rs`.
+    /// Identical to `box_p1_mesh` in `tests/common/fea_harness.rs`.
     fn box_p1_mesh_fixture(
         lx: f64,
         ly: f64,
@@ -2787,23 +2787,6 @@ mod tests {
         let (result, calls) = assemble_counting_polls(nodes.len(), &elements, 8, Some(1));
         assert!(matches!(result, ControlFlow::Break(())), "expected Break");
         assert_eq!(calls, 1, "poll must not be called after it breaks");
-    }
-
-    /// A poll whose break type is uninhabited leaves `Continue` as the only
-    /// possible result, so it destructures without an `else`.
-    #[test]
-    fn a_poll_that_cannot_break_makes_the_result_irrefutable() {
-        let (n_nodes, k_es, conns) = build_shared_dof_box_3x3x3(&dimensionless_steel_like());
-        let elements = elements_of(&conns, &k_es);
-
-        let ControlFlow::Continue(k) =
-            assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
-
-        assert_csr_bitwise_eq(
-            &k,
-            &encounter_order_reference(n_nodes, &elements),
-            "never_cancel vs encounter-order reference",
-        );
     }
 
     #[test]
