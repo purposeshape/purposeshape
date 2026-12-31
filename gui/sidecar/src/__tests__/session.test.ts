@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { OutboundMessage, NoticeMessage } from '../types.js';
+import type { InboundMessage, OutboundMessage, NoticeMessage } from '../types.js';
 import { MCP_TOOL_ROUND_TRIP, readClaudeStreamFixture, toolRoundTripRecords } from './claudeStreamFixture.js';
 import { REIFY_DEBUG_TOOL_PREFIX } from '../tool-surface.js';
 
@@ -95,6 +95,7 @@ vi.mock('node:fs', () => {
 });
 
 import { spawn } from 'node:child_process';
+import { createLineReader } from '../ipc.js';
 import { SidecarSession, SPAWN_ERROR_LOG_PREFIX } from '../session.js';
 import { wrapClaudeArgs } from '../sandbox.js';
 import * as os from 'node:os';
@@ -1333,59 +1334,46 @@ describe('SidecarSession timeout', () => {
 
 describe('entrypoint wiring', () => {
   /**
-   * Helper to collect all newline-delimited JSON messages from
-   * the output stream until the stream ends or a timeout.
+   * Runs main() over in-memory streams. Every wait is for a message or for main() to finish, so
+   * vitest's per-test timeout is the only deadline.
    */
-  function collectOutput(output: PassThrough, timeoutMs = 2000): Promise<OutboundMessage[]> {
-    return new Promise((resolve) => {
-      const msgs: OutboundMessage[] = [];
-      let buffer = '';
+  function startMain() {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines = createLineReader(output);
+    const received: OutboundMessage[] = [];
+    const finished = main(input, output).finally(() => output.end());
 
-      const onData = (chunk: Buffer | string) => {
-        buffer += chunk.toString();
-        let idx: number;
-        while ((idx = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 1);
-          if (line.length > 0) {
-            msgs.push(JSON.parse(line));
+    return {
+      send(message: InboundMessage): void {
+        input.write(JSON.stringify(message) + '\n');
+      },
+      async receiveUntil(type: OutboundMessage['type']): Promise<void> {
+        while (!received.some((msg) => msg.type === type)) {
+          const line = await lines.next();
+          if (line.done) {
+            await finished;
+            throw new Error(`main() finished before sending '${type}'; it sent ${JSON.stringify(received)}`);
           }
+          received.push(JSON.parse(line.value));
         }
-      };
-
-      output.on('data', onData);
-
-      const timer = setTimeout(() => {
-        output.removeListener('data', onData);
-        resolve(msgs);
-      }, timeoutMs);
-
-      output.on('end', () => {
-        clearTimeout(timer);
-        // flush remaining buffer
-        if (buffer.length > 0) {
-          msgs.push(JSON.parse(buffer));
-        }
-        resolve(msgs);
-      });
-    });
+      },
+      /** Closes the input, waits for main() to finish, and returns everything it sent. */
+      async finish(): Promise<OutboundMessage[]> {
+        input.end();
+        await finished;
+        for await (const line of lines) received.push(JSON.parse(line));
+        return received;
+      },
+    };
   }
 
   it('main() reads from provided input stream and writes to provided output stream', async () => {
-    const input = new PassThrough();
-    const output = new PassThrough();
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
 
-    const collecting = collectOutput(output, 500);
+    const msgs = await sidecar.finish();
 
-    // Start main with injected streams
-    const mainPromise = main(input, output);
-
-    // Give it a moment to set up, then close
-    await new Promise((r) => setTimeout(r, 50));
-    input.end();
-    await mainPromise;
-
-    const msgs = await collecting;
     // main() should produce at least a ready message on the output
     expect(msgs.length).toBeGreaterThanOrEqual(1);
     // All messages should be valid OutboundMessage objects with a 'type' field
@@ -1402,24 +1390,12 @@ describe('entrypoint wiring', () => {
       { type: 'result', session_id: 'sess-e2e' },
     ])) as any);
 
-    const input = new PassThrough();
-    const output = new PassThrough();
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
+    sidecar.send({ type: 'send_message', id: 'e2e-1', text: 'Hello' });
+    await sidecar.receiveUntil('done');
 
-    const collecting = collectOutput(output, 1000);
-
-    const mainPromise = main(input, output);
-
-    // Wait for ready, then send a message
-    await new Promise((r) => setTimeout(r, 50));
-    input.write(JSON.stringify({ type: 'send_message', id: 'e2e-1', text: 'Hello' }) + '\n');
-
-    // Give session time to process, then close
-    await new Promise((r) => setTimeout(r, 200));
-    input.end();
-    await mainPromise;
-
-    const msgs = await collecting;
-    const types = msgs.map((m) => m.type);
+    const types = (await sidecar.finish()).map((m) => m.type);
 
     // Should have ready from init, then text_delta and done from the message
     expect(types).toContain('ready');
@@ -1430,19 +1406,11 @@ describe('entrypoint wiring', () => {
   });
 
   it('process sends ready message on startup', async () => {
-    const input = new PassThrough();
-    const output = new PassThrough();
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
 
-    const collecting = collectOutput(output, 500);
+    const msgs = await sidecar.finish();
 
-    const mainPromise = main(input, output);
-
-    // Wait for ready
-    await new Promise((r) => setTimeout(r, 50));
-    input.end();
-    await mainPromise;
-
-    const msgs = await collecting;
     // The first message should be 'ready'
     expect(msgs.length).toBeGreaterThanOrEqual(1);
     expect(msgs[0]).toEqual({ type: 'ready' });
@@ -1457,60 +1425,31 @@ describe('entrypoint wiring', () => {
     hangingProc.stdin = new PassThrough();
     hangingProc.exitCode = null;
 
-    vi.mocked(spawn).mockImplementation(((_cmd: string, _args: string[], opts: any) => {
-      if (opts?.signal) {
-        opts.signal.addEventListener('abort', () => {
-          hangStdout.end();
-          hangingProc.exitCode = null;
-          hangingProc.emit('close', null);
-        });
-      }
-      return hangingProc;
-    }) as any);
-
-    const input = new PassThrough();
-    const output = new PassThrough();
-
-    // Collect messages as they arrive (don't wait for end)
-    const receivedMsgs: OutboundMessage[] = [];
-    let outputBuf = '';
-    output.on('data', (chunk: Buffer) => {
-      outputBuf += chunk.toString();
-      let idx: number;
-      while ((idx = outputBuf.indexOf('\n')) !== -1) {
-        const line = outputBuf.slice(0, idx);
-        outputBuf = outputBuf.slice(idx + 1);
-        if (line.length > 0) receivedMsgs.push(JSON.parse(line));
-      }
+    const spawned = new Promise<void>((resolve) => {
+      vi.mocked(spawn).mockImplementation(((_cmd: string, _args: string[], opts: any) => {
+        if (opts?.signal) {
+          opts.signal.addEventListener('abort', () => {
+            hangStdout.end();
+            hangingProc.exitCode = null;
+            hangingProc.emit('close', null);
+          });
+        }
+        resolve();
+        return hangingProc;
+      }) as any);
     });
 
-    const mainPromise = main(input, output);
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
 
-    // Wait for ready
-    await new Promise((r) => setTimeout(r, 30));
+    // Send a message that hangs, and abort it once its process is running. If the input loop
+    // blocked on the send_message, the abort would never be read and no 'done' would come.
+    sidecar.send({ type: 'send_message', id: 'nb-1', text: 'Hang' });
+    await spawned;
+    sidecar.send({ type: 'abort' });
+    await sidecar.receiveUntil('done');
 
-    // Send a hanging message, then immediately send abort
-    input.write(JSON.stringify({ type: 'send_message', id: 'nb-1', text: 'Hang' }) + '\n');
-    // Small delay so send_message is dispatched before abort is written
-    await new Promise((r) => setTimeout(r, 10));
-    input.write(JSON.stringify({ type: 'abort' }) + '\n');
-
-    // Wait up to 200ms for the abort to be processed and done emitted
-    const deadline = Date.now() + 200;
-    while (Date.now() < deadline) {
-      if (receivedMsgs.some((m) => m.type === 'done')) break;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-
-    // End input so main's for-await loop can exit
-    input.end();
-
-    // Race main against a ceiling so we don't hang the test suite if main stalls
-    await Promise.race([mainPromise, new Promise((r) => setTimeout(r, 500))]);
-
-    // The abort must have been processed while send_message was in-flight:
-    // done should have been emitted for 'nb-1'
-    const dones = receivedMsgs.filter((m) => m.type === 'done');
+    const dones = (await sidecar.finish()).filter((m) => m.type === 'done');
     expect(dones).toHaveLength(1);
     expect(dones[0]).toEqual({ type: 'done', id: 'nb-1' });
   });

@@ -7,12 +7,6 @@ import { createPermissionServer } from '../permission-server.js';
 import type { PermissionServer } from '../permission-server.js';
 
 /**
- * How long a wait for the server may take before the test fails: far longer than an idle host
- * needs, for a CPU-starved one, and inside vitest's per-test budget (gui/vitest-verify-lane.ts).
- */
-const SERVER_WAIT_MS = 10_000;
-
-/**
  * Helper: connect an MCP SDK client to the permission server.
  */
 async function connectClient(serverUrl: string): Promise<Client> {
@@ -22,10 +16,27 @@ async function connectClient(serverUrl: string): Promise<Client> {
   return client;
 }
 
+/**
+ * Resolves at the nth call of `target.close`, which still closes. It sets no limit of its own, so
+ * vitest's per-test timeout is the only deadline. The spy stays until vi.restoreAllMocks().
+ */
+function nthClose(target: { close(): Promise<void> }, n: number): Promise<void> {
+  const close = target.close;
+  return new Promise((resolve) => {
+    let calls = 0;
+    vi.spyOn(target, 'close').mockImplementation(function (this: typeof target) {
+      calls += 1;
+      if (calls === n) resolve();
+      return close.call(this);
+    });
+  });
+}
+
 describe('createPermissionServer', () => {
   let server: ReturnType<typeof createPermissionServer>;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await server.stop().catch(() => {});
   });
 
@@ -264,7 +275,7 @@ describe('createPermissionServer', () => {
   // The test uses an unremembered tool so the handler would ordinarily be consulted —
   // making `handlerCalls === 0` a meaningful assertion that the handler was actually cleared.
 
-  it('onRequest(null) clears the handler so unremembered tool calls leave the prior handler uninvoked', async () => {
+  it('onRequest(null) clears the handler so unremembered tool calls leave the prior handler uninvoked', async ({ task }) => {
     server = createPermissionServer();
     await server.start();
 
@@ -283,8 +294,9 @@ describe('createPermissionServer', () => {
 
     // Wait deterministically for the request to reach pending-await state.
     // __testHooks.awaitPending(1) resolves as soon as pendingPromises.size >= 1
-    // via an event-driven waiter list notified at the pendingPromises.set site.
-    await server.__testHooks.awaitPending(1, SERVER_WAIT_MS);
+    // via an event-driven waiter list notified at the pendingPromises.set site. It takes a
+    // limit; the test's own timeout started earlier, so that is the deadline that fires.
+    await server.__testHooks.awaitPending(1, task.timeout);
 
     // The cleared handler must not have been invoked during the blocking wait.
     expect(handlerCalls).toBe(0);
@@ -315,8 +327,8 @@ describe('createPermissionServer', () => {
     server.onRequest(() => { signalPending(); });
     await server.start();
 
-    const mcpCloseSpy = vi.spyOn(McpServer.prototype, 'close');
-    const transportCloseSpy = vi.spyOn(StreamableHTTPServerTransport.prototype, 'close');
+    const serverClosed = nthClose(McpServer.prototype, 1);
+    const transportClosed = nthClose(StreamableHTTPServerTransport.prototype, 1);
 
     try {
       const ac = new AbortController();
@@ -354,14 +366,9 @@ describe('createPermissionServer', () => {
       // With the fix: the close listener is registered before handleRequest(), so it
       // catches the close event and calls transport.close() + mcpServer.close(), once the
       // event has reached the server. With the bug: the listener is registered after
-      // handleRequest() — already too late, and no wait is long enough.
-      await vi.waitFor(() => {
-        expect(mcpCloseSpy).toHaveBeenCalled();
-        expect(transportCloseSpy).toHaveBeenCalled();
-      }, SERVER_WAIT_MS);
+      // handleRequest() — already too late, so neither is ever closed and the test times out.
+      await Promise.all([serverClosed, transportClosed]);
     } finally {
-      mcpCloseSpy.mockRestore();
-      transportCloseSpy.mockRestore();
       // Drain pending permission requests so the server can shut down cleanly in afterEach.
       server.cancelAll();
     }
@@ -374,13 +381,13 @@ describe('createPermissionServer', () => {
     server = createPermissionServer();
     await server.start();
 
-    const mcpCloseSpy = vi.spyOn(McpServer.prototype, 'close');
-    const transportCloseSpy = vi.spyOn(StreamableHTTPServerTransport.prototype, 'close');
+    const N = 10;
+    const serversClosed = nthClose(McpServer.prototype, N);
+    const transportsClosed = nthClose(StreamableHTTPServerTransport.prototype, N);
 
     const client = await connectClient(server.url());
 
     try {
-      const N = 10;
       for (let i = 0; i < N; i++) {
         // Register a one-shot handler per iteration — resolves as soon as the
         // server fires onRequest, without a setTimeout busy-poll. onRequest is
@@ -400,13 +407,8 @@ describe('createPermissionServer', () => {
 
       // Each of the N requests must trigger cleanup via the 'close' listener. The last
       // 'close' events can still be queued when their responses have already arrived.
-      await vi.waitFor(() => {
-        expect(mcpCloseSpy.mock.calls.length).toBeGreaterThanOrEqual(N);
-        expect(transportCloseSpy.mock.calls.length).toBeGreaterThanOrEqual(N);
-      }, SERVER_WAIT_MS);
+      await Promise.all([serversClosed, transportsClosed]);
     } finally {
-      mcpCloseSpy.mockRestore();
-      transportCloseSpy.mockRestore();
       await client.close();
     }
   });
