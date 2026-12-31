@@ -15,6 +15,8 @@ use reify_eval_source::{
 };
 use reify_ir::Value;
 
+use crate::affect::ProblemRelation;
+use crate::constraint_name::UnknownName;
 use crate::given_arguments::GivenArguments;
 use crate::made_arguments::{MadeArgument, MadeArguments, ValuesByPath};
 use crate::member_evaluation::{Evaluation, Scope, declared_members};
@@ -235,6 +237,91 @@ pub(crate) fn written_problem(
 /// The problem of a root of `definition`, written in `source`.
 pub(crate) fn root_problem(source: &str, definition: &str) -> Problem {
     problem_in(&compiled(source), definition, None, None)
+}
+
+/// A root `Asm` of M whole-number unknowns `n0`, `n1` and on, joined in a
+/// chain, in the shapes whose problem's relation is wide: everything the
+/// chain reaches lists all M.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Wide {
+    /// The chain alone.
+    Chain,
+    /// A sub for each unknown, given it.
+    Subs,
+    /// One sub, given the sum of them all.
+    OneSub,
+    /// Each constraint of the chain written under a guard no unknown can
+    /// affect.
+    Guarded,
+    /// A second chain, `g0`, `g1` and on, each of its constraints written
+    /// under a guard its first unknown decides: two groups.
+    AnotherGroupGuarded,
+    /// A constraint for each unknown that reads them all.
+    Dense,
+    /// An objective of M terms that each read them all.
+    DenseTerms,
+}
+
+impl Wide {
+    pub(crate) const ALL: [Wide; 7] = [
+        Wide::Chain,
+        Wide::Subs,
+        Wide::OneSub,
+        Wide::Guarded,
+        Wide::AnotherGroupGuarded,
+        Wide::Dense,
+        Wide::DenseTerms,
+    ];
+
+    /// The source of the shape with `m` unknowns in its chain.
+    pub(crate) fn source(self, m: usize) -> String {
+        let each = |line: &dyn Fn(usize) -> String| (0..m).map(line).collect::<String>();
+        let chain = |unknown: &str, guard: &str| -> String {
+            let unknowns = each(&|i| format!("  let {unknown}{i} : Int = auto\n"));
+            let links: String = (1..m)
+                .map(|i| format!("  constraint {unknown}{} < {unknown}{i}{guard}\n", i - 1))
+                .collect();
+            unknowns + &links
+        };
+        let sum = (0..m)
+            .map(|i| format!("n{i}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let members = match self {
+            Wide::Chain => chain("n", ""),
+            Wide::Subs => chain("n", "") + &each(&|i| format!("  sub p{i} = Part(w: n{i})\n")),
+            Wide::OneSub => chain("n", "") + &format!("  sub p = Part(w: {sum})\n"),
+            Wide::Guarded => format!("  param on : Bool = true\n{}", chain("n", " where on")),
+            Wide::AnotherGroupGuarded => chain("n", "") + &chain("g", " where g0 < 5"),
+            Wide::Dense => {
+                chain("n", "")
+                    + &format!("  let s = {sum}\n")
+                    + &each(&|i| format!("  constraint n{i} < s + 1000\n"))
+            }
+            Wide::DenseTerms => {
+                let terms = (1..=m)
+                    .map(|k| format!("s * {k}"))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                chain("n", "") + &format!("  let s = {sum}\n  minimize {terms}\n")
+            }
+        };
+        format!(
+            "structure def Part {{ param w : Int = 1  constraint w > 0 - 5 }}\n\
+             structure def Asm {{\n{members}}}\n"
+        )
+    }
+}
+
+/// The group of the chain of a [`Wide`] problem, whose relation is
+/// `relation`: the one that holds `n0`.
+pub(crate) fn wide_group(relation: &ProblemRelation) -> Vec<UnknownName> {
+    let first = UnknownName::below_owner(vec![member_step("n0")]);
+    relation
+        .group_of(&first)
+        .unwrap_or_else(|| panic!("the relation lists the group of `n0`: {relation:#?}"))
+        .unknowns
+        .clone()
 }
 
 /// The arguments the sub `sub` of the entry definition `definition` writes,
