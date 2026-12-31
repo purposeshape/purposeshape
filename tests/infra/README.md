@@ -932,6 +932,8 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_cited_test_paths_resolve.sh` | Regression guard: prose citing a `crates/*/tests/**.rs` path that no longer resolves |
 | `test_fd_probe_self_reference.sh` | Regression guard: a /proc probe of the current process's fd 1 inside a command substitution (reads the capture pipe) |
 | `test_fd_probe_self_reference.py` | Its stdlib-unittest body, driving `scripts/check-fd-probe-self-reference.py` |
+| `test_manifest_fixture_citations.sh` | Regression guard: a capability-manifest fixture citation not in resolvable full-path form |
+| `test_manifest_fixture_citations.py` | Its stdlib-unittest body, driving `scripts/check-manifest-fixture-citations.py` |
 | `test_no_shared_tmp_python_helpers.sh` | Regression guard: a helper `.py` minted as a bare mktemp file (puts a shared temp dir on sys.path) |
 | `test_no_shared_tmp_python_helpers.py` | Its stdlib-unittest body |
 | `test_flock_detached_fork_guard.sh` | Regression guard: a locally-opened flock FD held across a detached `&` fork with no `flock -u` release |

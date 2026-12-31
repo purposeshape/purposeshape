@@ -366,8 +366,8 @@ class Families(CheckerCase):
 
 class UntrackedSpellings(CheckerCase):
     def test_pinned_history(self):
-        self.repo.write("README.md", "scratch\n")
-        self.repo.track("README.md")
+        self.repo.write("notes.txt", "scratch\n")
+        self.repo.track("notes.txt")
         before = self.repo.commit("root")
         kappa = f"{FIX}/kappa_probe.ri"
         self.repo.add_fixtures(kappa)
