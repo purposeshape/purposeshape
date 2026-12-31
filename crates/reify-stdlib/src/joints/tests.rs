@@ -1,5 +1,6 @@
 use super::joint::{Joint, JointError, JointOperation, JointParseError};
 use super::{JOINT_KINDS, diagnose, is_joint_value};
+use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 use crate::eval_builtin;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint, joint_of_kind,
@@ -4974,6 +4975,12 @@ fn cylindrical_returns_map_with_correct_fields() {
     );
 }
 
+/// The motion-subspace columns of a joint Value: parse it, then
+/// [`Joint::motion_subspace`].
+fn motion_subspace_columns(joint: &Value) -> Result<Vec<SpatialVector6>, JointError> {
+    Joint::from_value(joint)?.motion_subspace()
+}
+
 // ── motion_subspace_columns: PRD regression-pin ───────────────────────────
 
 /// PRD §10 Phase 2 task δ "Observable signal" regression pin.
@@ -5044,7 +5051,7 @@ fn motion_subspace_columns_dof_counts_match_per_kind() {
     ];
 
     for Row { kind, joint, expected_columns } in &rows {
-        let cols = super::motion_subspace_columns(joint).unwrap_or_else(|e| {
+        let cols = motion_subspace_columns(joint).unwrap_or_else(|e| {
             panic!("motion_subspace_columns({}) returned Err({e})", kind)
         });
         assert_eq!(
@@ -5078,7 +5085,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     // (a) Non-Map input.
     let non_map = Value::Real(1.0);
     assert_eq!(
-        super::motion_subspace_columns(&non_map).err(),
+        motion_subspace_columns(&non_map).err(),
         Some(JointError::Parse(JointParseError::NotAMap { got: "Real" })),
         "(a) non-Map input"
     );
@@ -5086,7 +5093,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     // (b) Map missing the "kind" key.
     let empty_map = Value::Map(std::collections::BTreeMap::new());
     assert_eq!(
-        super::motion_subspace_columns(&empty_map).err(),
+        motion_subspace_columns(&empty_map).err(),
         Some(JointError::Parse(JointParseError::MissingKind)),
         "(b) Map missing 'kind'"
     );
@@ -5099,7 +5106,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     );
     let unknown_kind_joint = Value::Map(unknown_kind_map);
     assert_eq!(
-        super::motion_subspace_columns(&unknown_kind_joint).err(),
+        motion_subspace_columns(&unknown_kind_joint).err(),
         Some(JointError::Parse(JointParseError::UnknownKind {
             tag: "sliding".to_string()
         })),
@@ -5109,7 +5116,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     // (d) Coupling joint — no single motion subspace.
     let coupling_joint = eval_builtin("couple", &[prismatic_x_joint(), Value::Real(1.0)]);
     assert_eq!(
-        super::motion_subspace_columns(&coupling_joint).err(),
+        motion_subspace_columns(&coupling_joint).err(),
         Some(JointError::Unsupported {
             kind: JointKind::Coupling,
             operation: JointOperation::MotionSubspace,
@@ -5129,7 +5136,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     );
     let prismatic_malformed = Value::Map(prismatic_no_axis);
     assert_eq!(
-        super::motion_subspace_columns(&prismatic_malformed).err(),
+        motion_subspace_columns(&prismatic_malformed).err(),
         Some(JointError::Parse(JointParseError::MissingField {
             kind: JointKind::Prismatic,
             field: super::joint::JointField::Axis,
@@ -5148,7 +5155,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     parallel_planar_map.insert(Value::String("axis_y".to_string()), axis_x_unit()); // same axis
     let parallel_planar = Value::Map(parallel_planar_map);
     assert_eq!(
-        super::motion_subspace_columns(&parallel_planar).err(),
+        motion_subspace_columns(&parallel_planar).err(),
         Some(JointError::Parse(JointParseError::AxesNotPerpendicular { dot: 1.0 })),
         "(f) planar Map with parallel axes"
     );
@@ -5161,7 +5168,7 @@ fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
 fn motion_subspace_columns_cylindrical_unnormalized_axis_normalizes_both_columns() {
     let axis = direction_val(0.0, 0.0, 2.0);
     let joint = eval_builtin("cylindrical", &[axis, length_range_0_to_1m(), angle_range_0_to_pi()]);
-    let cols = super::motion_subspace_columns(&joint)
+    let cols = motion_subspace_columns(&joint)
         .expect("motion_subspace_columns on cylindrical joint should return Ok");
     assert_eq!(cols.len(), 2, "cylindrical has 2 DOFs — expected 2 columns");
     let c0 = cols[0].as_array();
@@ -5184,7 +5191,7 @@ fn motion_subspace_columns_cylindrical_unnormalized_axis_normalizes_both_columns
 fn motion_subspace_columns_revolute_unnormalized_axis_normalizes() {
     let axis = direction_val(0.0, 0.0, 2.0);
     let joint = eval_builtin("revolute", &[axis, angle_range_0_to_pi()]);
-    let cols = super::motion_subspace_columns(&joint)
+    let cols = motion_subspace_columns(&joint)
         .expect("motion_subspace_columns on revolute joint should return Ok");
     assert_eq!(cols.len(), 1, "revolute has 1 DOF — expected 1 column");
     let arr = cols[0].as_array();
@@ -5205,7 +5212,7 @@ fn motion_subspace_columns_revolute_unnormalized_axis_normalizes() {
 fn motion_subspace_columns_prismatic_unnormalized_axis_normalizes() {
     let axis = direction_val(2.0, 0.0, 0.0);
     let joint = eval_builtin("prismatic", &[axis, length_range_0_to_1m()]);
-    let cols = super::motion_subspace_columns(&joint)
+    let cols = motion_subspace_columns(&joint)
         .expect("motion_subspace_columns on prismatic joint should return Ok");
     assert_eq!(cols.len(), 1, "prismatic has 1 DOF — expected 1 column");
     let arr = cols[0].as_array();
@@ -6465,7 +6472,7 @@ fn every_joints_entry_rejects_a_malformed_joint_with_its_parse_error() {
             "{label}: joint_jacobian"
         );
         assert_eq!(
-            super::motion_subspace_columns(&joint).err(),
+            motion_subspace_columns(&joint).err(),
             Some(parse_error),
             "{label}: motion_subspace_columns"
         );
@@ -6539,6 +6546,75 @@ fn a_coupling_over_a_revolute_reads_its_motion_value_as_an_angle() {
         ),
         "a length does not drive a coupling over a revolute"
     );
+}
+
+// ── the motion subspace in the moving frame ────────────────────────────────
+
+/// The coordinate transform from the base to the moving frame of
+/// [`planar_xy_joint`] at `[x, y, theta]`.
+fn planar_base_to_moving([x, y, theta]: [f64; 3]) -> SpatialTransform6 {
+    let (sin, cos) = (theta / 2.0).sin_cos();
+    let pose = Frame3::new([cos, 0.0, 0.0, sin], [x, y, 0.0]);
+    SpatialTransform6::coordinate_transform_from_pose(&pose)
+}
+
+#[test]
+fn a_planar_joints_translation_columns_turn_against_its_moving_frame() {
+    let joint = Joint::from_value(&planar_xy_joint()).expect("a planar joint");
+    let (position, q_dot) = ([0.2, 0.7, 1.1], [0.3, -0.5, 2.0]);
+    let subspace_at = |t: f64| {
+        let position = [0, 1, 2].map(|i| position[i] + t * q_dot[i]);
+        joint
+            .moving_subspace(&planar_base_to_moving(position), &q_dot)
+            .expect("a planar joint has a motion subspace")
+    };
+    let assert_close = |what: &str, got: SpatialVector6, want: [f64; 6], tolerance: f64| {
+        let got = got.as_array();
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < tolerance),
+            "{what}: expected {want:?}, got {got:?}"
+        );
+    };
+
+    let now = subspace_at(0.0);
+    let (sin, cos) = position[2].sin_cos();
+    let columns = [
+        [0.0, 0.0, 0.0, cos, -sin, 0.0],
+        [0.0, 0.0, 0.0, sin, cos, 0.0],
+        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    ];
+    assert_eq!((now.columns.len(), now.rates.len()), (3, 3));
+    for (i, want) in columns.into_iter().enumerate() {
+        assert_close(&format!("column {i}"), now.columns[i], want, 1e-12);
+    }
+
+    let step = 1e-6;
+    let (before, after) = (subspace_at(-step), subspace_at(step));
+    for i in 0..3 {
+        let mut difference = after.columns[i];
+        difference.axpy(-1.0, &before.columns[i]);
+        let want = difference.as_array().map(|c| c / (2.0 * step));
+        assert_close(&format!("rate {i}"), now.rates[i], want, 1e-8);
+    }
+}
+
+#[test]
+fn every_other_joints_motion_subspace_is_constant_in_its_moving_frame() {
+    let base_to_moving = planar_base_to_moving([0.2, 0.7, 1.1]);
+    for kind in JointKind::ALL {
+        // A planar joint is the case above, and a coupling has no subspace.
+        if matches!(kind, JointKind::Planar | JointKind::Coupling) {
+            continue;
+        }
+        let joint = Joint::from_value(&joint_of_kind(kind)).expect("the kind's fixture");
+        let moving = joint
+            .moving_subspace(&base_to_moving, &vec![2.0; kind.motion_dof()])
+            .expect("the kind has a motion subspace");
+        let fixed = joint.motion_subspace().expect("the same subspace");
+        assert_eq!(moving.columns, fixed, "{kind:?}");
+        let still = vec![SpatialVector6::zero(); fixed.len()];
+        assert_eq!(moving.rates, still, "{kind:?}");
+    }
 }
 
 // ── a mounted fixed joint composes its origin at either arity ──────────────

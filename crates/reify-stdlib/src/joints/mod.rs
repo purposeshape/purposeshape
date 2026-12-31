@@ -4,7 +4,6 @@ use reify_core::{Diagnostic, DimensionVector};
 use reify_ir::arg_acceptance::ArgRejection;
 use reify_ir::{JointKind, Value};
 
-use crate::dynamics::spatial::SpatialVector6;
 use crate::helpers::trig_input;
 use crate::loop_closure::length_component;
 use crate::loop_closure_value::JointValue;
@@ -12,7 +11,8 @@ use crate::orientation::normalize_quaternion;
 
 mod joint;
 
-use joint::{Joint, JointError, JointField, KIND_KEY, read_length3};
+pub(crate) use joint::Joint;
+use joint::{JointError, JointField, KIND_KEY, read_length3};
 
 /// Evaluate a joints stdlib function by name.
 ///
@@ -225,13 +225,6 @@ fn jacobian_columns_value(joint: &Value) -> Result<Value, JointError> {
             )
         }
     })
-}
-
-/// The motion-subspace columns S_i of a joint Value (see
-/// [`Joint::motion_subspace`]): `Err` for a value `Joint::from_value` rejects
-/// and for a coupling, which has no subspace of its own.
-pub(crate) fn motion_subspace_columns(joint: &Value) -> Result<Vec<SpatialVector6>, JointError> {
-    Joint::from_value(joint)?.motion_subspace()
 }
 
 /// The stored `field` of `args`' one well-formed joint, `Value::Undef` when the

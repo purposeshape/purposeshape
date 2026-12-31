@@ -51,6 +51,21 @@ fn frame3_from_transform_value_rejects_non_transform() {
     assert!(frame3_from_transform_value(&Value::Real(0.0)).is_none());
 }
 
+/// FK reads a Transform's rotation through `vecmath::quat_normalize`, so dynamics
+/// must take the same rotation from a scaled quaternion and refuse the same ones.
+#[test]
+fn frame3_from_transform_value_normalizes_its_quaternion() {
+    let scaled = frame3_from_transform_value(&transform_fixture([1.2, 0.0, 1.6, 0.0], [0.0; 3]))
+        .expect("a scaled quaternion still names a rotation");
+    for (got, want) in scaled.rotation().iter().zip([0.6, 0.0, 0.8, 0.0]) {
+        assert!((got - want).abs() < 1e-12, "{:?}", scaled.rotation());
+    }
+    assert!(
+        frame3_from_transform_value(&transform_fixture([0.0; 4], [0.0; 3])).is_none(),
+        "a zero quaternion names no rotation"
+    );
+}
+
 /// Extract an `f64` from a numeric value cell (`Int` / `Real` / dimensioned
 /// `Scalar`). Panics on a non-numeric cell (tests want a hard failure).
 fn num(v: &Value) -> f64 {
@@ -1850,7 +1865,10 @@ fn diagnose_refuses_a_non_number_mass_like_a_wrong_dimension() {
 fn every_one_dof_joint_kind_has_compliance_specs() {
     for kind in reify_ir::JointKind::ALL {
         let joint = crate::test_fixtures::joint_of_kind(kind);
-        let columns = motion_subspace_columns(&joint).ok();
+        let columns = Joint::from_value(&joint)
+            .expect("joint_of_kind builds a well-formed joint")
+            .motion_subspace()
+            .ok();
         assert!(
             columns.is_some() || !kind.is_driving(),
             "the fixture must give the driving kind {} a motion subspace",

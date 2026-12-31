@@ -15,8 +15,8 @@
 //! decision esc-3836-226: a snapshot discards the spanning-tree q).
 //!
 //! **Why this lives in `reify-stdlib`, not `reify-eval/src/dynamics_ops.rs`.**
-//! `joints::motion_subspace_columns` is `pub(crate)` and the RNEA / closed-chain
-//! cores are crate-internal, so the marshalling MUST be in-crate to reach them.
+//! `joints::Joint` is `pub(crate)` and the RNEA / closed-chain cores are
+//! crate-internal, so the marshalling MUST be in-crate to reach them.
 //! `inverse_dynamics` needs no `GeometryKernel` (mass comes from `body.solid`),
 //! so the engine-post-process path used by `body_mass_props` is unnecessary.
 //! Registered through `lib.rs::eval_builtin`, dispatched via the gcode_import
@@ -37,7 +37,7 @@ use crate::dynamics::rnea::{
 };
 use crate::dynamics::spatial::{Frame3, SpatialTransform6, SpatialVector6};
 use crate::helpers::{mint_registry_free_instance as mint_instance, vec3_cells};
-use crate::joints::motion_subspace_columns;
+use crate::joints::Joint;
 use crate::loop_closure::{
     DEFAULT_LOOP_JACOBIAN_FD_STEP, extract_loop_closure_chains, loop_residual_jacobian_by_joint,
 };
@@ -45,6 +45,7 @@ use crate::loop_closure_value::JointValue;
 use crate::mechanism::is_world;
 use reify_core::diagnostics::{Diagnostic, DiagnosticCode};
 use reify_core::dimension::DimensionVector;
+use reify_core::vecmath::quat_normalize;
 use reify_ir::Value;
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::arg_acceptance::{
@@ -475,10 +476,12 @@ fn eval_point_mass(args: &[Value]) -> Value {
 }
 
 /// Convert a `Value::Transform { rotation: Orientation, translation: Vector }`
-/// into a [`Frame3`]: the `(w, x, y, z)` quaternion verbatim and the translation
-/// in SI metres (Length dimension stripped). Returns `None` for a non-Transform,
-/// a non-Orientation rotation, or a translation that is not a 3-component
-/// numeric vector.
+/// into a [`Frame3`]: the `(w, x, y, z)` quaternion at unit length and the
+/// translation in SI metres (Length dimension stripped). The quaternion goes
+/// through [`quat_normalize`], as it does in `compose_transforms`, so FK and
+/// dynamics read the same rotation from a pose. Returns `None` for a
+/// non-Transform, a rotation that is not an Orientation or cannot be normalized,
+/// or a translation that is not a 3-component numeric vector.
 fn frame3_from_transform_value(v: &Value) -> Option<Frame3> {
     let (rotation, translation) = match v {
         Value::Transform {
@@ -488,31 +491,124 @@ fn frame3_from_transform_value(v: &Value) -> Option<Frame3> {
         _ => return None,
     };
     let quat = match rotation {
-        Value::Orientation { w, x, y, z } => [*w, *x, *y, *z],
+        Value::Orientation { w, x, y, z } => quat_normalize([*w, *x, *y, *z])?,
         _ => return None,
     };
     let trans = vec3_from_value(translation)?;
     Some(Frame3::new(quat, trans))
 }
 
-/// The `RneaLink::parent_to_child` of body `child`, from the snapshot's world
-/// poses by body id: see [`SpatialTransform6::coordinate_transform_from_pose`].
-/// `parent` is `None` for a link on the world. Returns `None` when a pose is
-/// missing or unreadable.
-fn parent_to_child_transform(
-    world_tf: &BTreeMap<i64, &Value>,
-    child: i64,
-    parent: Option<i64>,
-) -> Option<SpatialTransform6> {
-    let from_world = |id: i64| {
-        let pose = frame3_from_transform_value(world_tf.get(&id)?)?;
-        Some(SpatialTransform6::coordinate_transform_from_pose(&pose))
-    };
-    let world_to_child = from_world(child)?;
-    match parent {
-        None => Some(world_to_child),
-        Some(parent) => Some(world_to_child.compose(&from_world(parent)?.inverse())),
+/// [`SpatialTransform6::coordinate_transform_from_pose`] of a `Value::Transform`,
+/// `None` where [`frame3_from_transform_value`] is.
+fn coordinate_transform(pose: &Value) -> Option<SpatialTransform6> {
+    let pose = frame3_from_transform_value(pose)?;
+    Some(SpatialTransform6::coordinate_transform_from_pose(&pose))
+}
+
+/// The coordinate transforms that end in one body's own frame.
+struct BodyFrames {
+    from_world: SpatialTransform6,
+    /// From the joint frame that the `pose` given to `body()` is measured in: the
+    /// moving frame of the body's `at` joint. A parent-conflict closing body is the
+    /// exception, because `snapshot::walk_fk` places it on the moving frame of its
+    /// PARENT joint, so its entry says nothing about `at`.
+    from_joint: SpatialTransform6,
+}
+
+impl BodyFrames {
+    /// The world as a parent: its own frame and its joint's are the world frame.
+    fn world() -> Self {
+        let identity = SpatialTransform6::from_frame3(&Frame3::identity());
+        BodyFrames {
+            from_world: identity,
+            from_joint: identity,
+        }
     }
+
+    /// The coordinate transform from the world to the joint frame that
+    /// `from_joint` starts from. That is the body's own joint for every
+    /// spanning-tree body.
+    fn world_to_joint(&self) -> SpatialTransform6 {
+        self.from_joint.inverse().compose(&self.from_world)
+    }
+}
+
+/// The [`BodyFrames`] of every body in `snapshot`, by body id. `None` when
+/// `snapshot` is not a snapshot or a body's id or pose is missing or unreadable.
+///
+/// PRD §7.2 no-bypass invariant (route 4): the `world_transform` read here is
+/// the FK pose baked by `snapshot()` via `joint_world_transform` →
+/// `transform_at`. Any pivot offset is already composed into this value — this
+/// site reads the offset-aware pose and MUST NOT reconstruct per-joint
+/// transforms from the joint Map. Verified behaviourally by γ B8 route-4 test
+/// and the B3 dynamics test.
+fn snapshot_body_frames(snapshot: &Value) -> Option<BTreeMap<i64, BodyFrames>> {
+    let Value::Map(snapshot) = snapshot else {
+        return None;
+    };
+    if map_str(snapshot, "kind") != Some("snapshot") {
+        return None;
+    }
+    let Some(Value::List(bodies)) = map_get(snapshot, "bodies") else {
+        return None;
+    };
+    let frames = bodies.iter().map(|body| {
+        let Value::Map(body) = body else {
+            return None;
+        };
+        let Some(Value::Int(id)) = map_get(body, "id") else {
+            return None;
+        };
+        let frames = BodyFrames {
+            from_world: coordinate_transform(map_get(body, "world_transform")?)?,
+            from_joint: coordinate_transform(map_get(body, "pose")?)?,
+        };
+        Some((*id, frames))
+    });
+    frames.collect()
+}
+
+/// The [`RneaLink`] fields that say how a link moves against its parent link.
+struct LinkMotion {
+    parent_to_child: SpatialTransform6,
+    subspace: Vec<SpatialVector6>,
+    subspace_rate: Vec<SpatialVector6>,
+}
+
+/// The [`LinkMotion`] of `body`, which hangs on `joint` and moves at `q_dot`;
+/// `parent` is the body of the parent link, `None` for a link on the world. Both
+/// must be spanning-tree bodies (see [`BodyFrames::from_joint`]).
+/// Returns `None` when a body has no `frames`, or for a coupling, which has no
+/// motion subspace.
+fn link_motion(
+    joint: &Joint,
+    frames: &BTreeMap<i64, BodyFrames>,
+    body: i64,
+    parent: Option<i64>,
+    q_dot: &[f64],
+) -> Option<LinkMotion> {
+    let world = BodyFrames::world();
+    let own = frames.get(&body)?;
+    let parent = match parent {
+        None => &world,
+        Some(parent) => frames.get(&parent)?,
+    };
+
+    // The joint's base hangs on the parent's joint frame, whatever pose the
+    // parent body has there.
+    let parent_joint = parent.world_to_joint();
+    let world_to_base = match joint.origin() {
+        None => parent_joint,
+        Some(origin) => coordinate_transform(origin)?.compose(&parent_joint),
+    };
+    let base_to_moving = own.world_to_joint().compose(&world_to_base.inverse());
+    let moving = joint.moving_subspace(&base_to_moving, q_dot).ok()?;
+    let in_body_frame = |column| own.from_joint.apply(column);
+    Some(LinkMotion {
+        parent_to_child: own.from_world.compose(&parent.from_world.inverse()),
+        subspace: moving.columns.iter().map(in_body_frame).collect(),
+        subspace_rate: moving.rates.iter().map(in_body_frame).collect(),
+    })
 }
 
 // ── inverse_dynamics_at_snapshot — open-chain RNEA dispatch (RBD-η step-6) ─────
@@ -620,35 +716,7 @@ fn snapshot_inverse_dynamics(
         _ => return None,
     };
 
-    // ── snapshot validation + id → world_transform index ──
-    let snap = match snapshot {
-        Value::Map(m) => m,
-        _ => return None,
-    };
-    if map_str(snap, "kind") != Some("snapshot") {
-        return None;
-    }
-    let snap_bodies = match map_get(snap, "bodies") {
-        Some(Value::List(b)) => b,
-        _ => return None,
-    };
-    let mut world_tf: BTreeMap<i64, &Value> = BTreeMap::new();
-    for sb in snap_bodies {
-        let sbm = match sb {
-            Value::Map(m) => m,
-            _ => return None,
-        };
-        let id = match map_get(sbm, "id") {
-            Some(Value::Int(n)) => *n,
-            _ => return None,
-        };
-        // PRD §7.2 no-bypass invariant (route 4): the `world_transform` read here is
-        // the FK pose baked by `snapshot()` via `joint_world_transform` → `transform_at`.
-        // Any pivot offset is already composed into this value — this site reads the
-        // offset-aware pose and MUST NOT reconstruct per-joint transforms from the joint Map.
-        // Verified behaviourally by γ B8 route-4 test and the B3 dynamics test.
-        world_tf.insert(id, map_get(sbm, "world_transform")?);
-    }
+    let frames = snapshot_body_frames(snapshot)?;
 
     // ── per-body fields: `at` joint, id, solid ──
     let n = bodies.len();
@@ -714,12 +782,8 @@ fn snapshot_inverse_dynamics(
         pos[bi] = k;
     }
 
-    // ── per-body motion subspaces (drive DOF counts + the τ reshape) ──
-    let mut subspaces: Vec<Vec<SpatialVector6>> = Vec::with_capacity(n);
-    for &at in &at_joints {
-        subspaces.push(motion_subspace_columns(at).ok()?);
-    }
-    let dof_counts: Vec<usize> = subspaces.iter().map(|s| s.len()).collect();
+    // ── typed joints and their DOF counts (which also drive the τ reshape) ──
+    let (joints, dof_counts) = parse_joints(&at_joints)?;
 
     // ── slice q̇ / q̈ (flat per-DOF, bodies order) ──
     let q_dot = slice_generalized(q_dot_arg, &dof_counts)?;
@@ -734,14 +798,17 @@ fn snapshot_inverse_dynamics(
             com,
             inertia: inertia_about_com,
         } = MassProperties::from_value(&mp)?;
-        let parent_to_child =
-            parent_to_child_transform(&world_tf, ids[bi], parent_idx[bi].map(|pb| ids[pb]))?;
+        let parent = parent_idx[bi].map(|pb| ids[pb]);
+        let LinkMotion {
+            parent_to_child,
+            subspace,
+            subspace_rate,
+        } = link_motion(&joints[bi], &frames, ids[bi], parent, &q_dot[bi])?;
         // ── compliance bridge (task ι) ───────────────────────────────────────
-        // Gate on 1-DOF (subspace column count == 1) to avoid the rnea
-        // always-on multi-DOF panic (PRD §11.2). Flexure joints are always
-        // revolute/prismatic, so this guard never fires in practice — it is
-        // defence-in-depth for a hand-built multi-DOF Map carrying a stray
-        // spring_rate key.
+        // Gate on 1-DOF to avoid the rnea always-on multi-DOF panic (PRD
+        // §11.2). Flexure joints are always revolute/prismatic, so this guard
+        // never fires in practice — it is defence-in-depth for a hand-built
+        // multi-DOF Map carrying a stray spring_rate key.
         //
         // `positions` is ONE ENTRY PER BODY in `bodies` order (NOT a flat
         // per-DOF list).  `vels`/`accels` are the flat per-DOF lists (length
@@ -763,7 +830,7 @@ fn snapshot_inverse_dynamics(
             .and_then(compliance_cell_f64);
         // A compliance constant of the wrong dimension is not read (I2): the
         // whole dispatch is Undef, and `diagnose` names the field.
-        let compliance = if subspaces[bi].len() == 1 {
+        let compliance = if dof_counts[bi] == 1 {
             joint_compliance(at_joints[bi], joint_pos).ok()?
         } else {
             None
@@ -771,7 +838,8 @@ fn snapshot_inverse_dynamics(
         links.push(RneaLink {
             parent: parent_idx[bi].map(|pb| pos[pb]),
             parent_to_child,
-            subspace: subspaces[bi].clone(),
+            subspace,
+            subspace_rate,
             mass,
             com,
             inertia_about_com,
@@ -897,6 +965,19 @@ fn joint_kind(joint: &Value) -> Option<&str> {
         Value::Map(m) => map_str(m, "kind"),
         _ => None,
     }
+}
+
+/// Parse each body's `at` joint, with the joint's DOF count. `None` when a value
+/// is not a well-formed joint.
+fn parse_joints(at_joints: &[&Value]) -> Option<(Vec<Joint>, Vec<usize>)> {
+    at_joints
+        .iter()
+        .map(|at| {
+            let joint = Joint::from_value(at).ok()?;
+            let dof = joint.kind().motion_dof();
+            Some((joint, dof))
+        })
+        .collect()
 }
 
 /// Kahn-style topological sort of body indices given each body's parent index
@@ -1541,41 +1622,14 @@ fn closed_chain_inverse_dynamics(
         pos[bi] = k;
     }
 
-    // ── per-body motion subspaces and DOF counts ──────────────────────────────
-    let mut subspaces: Vec<Vec<SpatialVector6>> = Vec::with_capacity(n_tree);
-    for &at in &at_joints {
-        subspaces.push(motion_subspace_columns(at).ok()?);
-    }
-    let dof_counts: Vec<usize> = subspaces.iter().map(|s| s.len()).collect();
+    // ── typed joints and their DOF counts ─────────────────────────────────────
+    let (joints, dof_counts) = parse_joints(&at_joints)?;
 
     // ── slice q̇ / q̈ (flat per-DOF, spanning-tree bodies order) ──────────────
     let q_dot = slice_generalized(vels, &dof_counts)?;
     let q_ddot = slice_generalized(accels, &dof_counts)?;
 
-    // ── snapshot world transforms ─────────────────────────────────────────────
-    let snap = match snapshot {
-        Value::Map(m) => m,
-        _ => return None,
-    };
-    if map_str(snap, "kind") != Some("snapshot") {
-        return None;
-    }
-    let snap_bodies = match map_get(snap, "bodies") {
-        Some(Value::List(b)) => b,
-        _ => return None,
-    };
-    let mut world_tf: BTreeMap<i64, &Value> = BTreeMap::new();
-    for sb in snap_bodies {
-        let sbm = match sb {
-            Value::Map(m) => m,
-            _ => return None,
-        };
-        let id = match map_get(sbm, "id") {
-            Some(Value::Int(n)) => *n,
-            _ => return None,
-        };
-        world_tf.insert(id, map_get(sbm, "world_transform")?);
-    }
+    let frames = snapshot_body_frames(snapshot)?;
 
     // ── build RneaLinks in topological order ──────────────────────────────────
     let mut links: Vec<RneaLink> = Vec::with_capacity(n_tree);
@@ -1586,12 +1640,17 @@ fn closed_chain_inverse_dynamics(
             com,
             inertia: inertia_about_com,
         } = MassProperties::from_value(&mp)?;
-        let parent_to_child =
-            parent_to_child_transform(&world_tf, ids[bi], parent_idx[bi].map(|pb| ids[pb]))?;
+        let parent = parent_idx[bi].map(|pb| ids[pb]);
+        let LinkMotion {
+            parent_to_child,
+            subspace,
+            subspace_rate,
+        } = link_motion(&joints[bi], &frames, ids[bi], parent, &q_dot[bi])?;
         links.push(RneaLink {
             parent: parent_idx[bi].map(|pb| pos[pb]),
             parent_to_child,
-            subspace: subspaces[bi].clone(),
+            subspace,
+            subspace_rate,
             mass,
             com,
             inertia_about_com,
