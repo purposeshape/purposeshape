@@ -821,6 +821,44 @@ mod tests {
         }
     }
 
+    /// `solve_closed_chain` requires M symmetric to the bit, not to rounding.
+    /// Three links are needed to see a difference: a two-link chain of the same
+    /// links rounds symmetrically at every angle of the sweep.
+    #[test]
+    fn joint_space_inertia_is_exactly_symmetric() {
+        let link = |parent, q: f64, offset, mass, com| RneaLink {
+            parent,
+            parent_to_child: joint_xform(ry_quat(q), offset),
+            subspace: vec![SpatialVector6::from_angular_linear(
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+            )],
+            mass,
+            com,
+            inertia_about_com: [[0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.01]],
+            q_dot: vec![0.0],
+            q_ddot: vec![0.0],
+            compliance: None,
+        };
+
+        for i in 0..20 {
+            let turn = 0.1 * f64::from(i);
+            let m = assemble_joint_space_inertia(&[
+                link(None, 0.4, [0.0; 3], 2.0, [0.02, 0.0, -0.1]),
+                link(Some(0), turn, [0.0, 0.0, -0.2], 3.0, [0.15, 0.0, 0.03]),
+                link(Some(1), 0.7 - turn, [0.3, 0.0, 0.0], 0.5, [0.01, 0.0, 0.02]),
+            ]);
+            for (row, col) in [(0, 1), (0, 2), (1, 2)] {
+                let (upper, lower) = (m[row * 3 + col], m[col * 3 + row]);
+                assert_eq!(
+                    upper.to_bits(),
+                    lower.to_bits(),
+                    "sample {i}: M[{row}][{col}] = {upper:e}, M[{col}][{row}] = {lower:e}"
+                );
+            }
+        }
+    }
+
     // ── multi-DOF joint subspace accumulation ─────────────────────────────────
     //
     // Exercises the multi-column vJ/aJ accumulation loops and the per-DOF
