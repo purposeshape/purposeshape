@@ -41,18 +41,27 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 
 MANIFEST = re.compile(r"docs/prds/(?:.+/)?[^/]+\.capability-manifest\.(?:md|yaml)")
 
+# Bare stems collide with ordinary identifiers too readily to be looked up
+# under every fixtures directory.
+STEM_CITED_DIR = "tests/prd-gate/fixtures/"
+
 FULL_PATH = "full-path"
 BARE_FIXTURES_DIR = "bare-fixtures-dir"
+BARE_NAME = "bare-name"
+BARE_STEM = "bare-stem"
 UNRESOLVED = "unresolved"
 
 # The lookbehind rejects the tail of a longer word or path, so an absolute
 # path never matches. A comma joins names only inside braces.
-_START = r"(?<![\w./{},*-])"
+_START = r"(?<![\w./{}*-])"
 _END = r"(?![\w/]|\.\w)"
 _SEGMENT = r"(?:[\w.*-]|\{[\w.,*-]*\})+"
 PATH_TOKEN = re.compile(
     rf"{_START}(?:{_SEGMENT}/)*fixtures/(?:{_SEGMENT}/)*{_SEGMENT}\.ri{_END}"
 )
+NAME_TOKEN = re.compile(rf"{_START}[\w-]+\.ri{_END}")
+STEM_TOKEN = re.compile(rf"{_START}[A-Za-z_][\w-]*(?![\w/{{}}*-]|\.\w)")
+AFTER_OPEN_BRACE = re.compile(r"\{[\w.,*-]*$")
 
 EXIT_CLEAN = 0
 EXIT_VIOLATIONS = 1
@@ -98,6 +107,8 @@ class TrackedIndex:
 
     ri_paths: frozenset[str]
     fixtures_by_name: Mapping[str, tuple[str, ...]]  # basename -> tracked paths
+    citable_names: frozenset[str]  # the basenames that identify a fixture on their own
+    citable_stems: frozenset[str]
 
     @classmethod
     def of(cls, tracked):
@@ -105,16 +116,30 @@ class TrackedIndex:
         by_name = {}
         for path in sorted(filter(is_fixture, ri_paths)):
             by_name.setdefault(PurePosixPath(path).name, []).append(path)
+        other_names = {PurePosixPath(path).name for path in ri_paths if not is_fixture(path)}
         return cls(
             ri_paths=ri_paths,
             fixtures_by_name=MappingProxyType(
                 {name: tuple(paths) for name, paths in by_name.items()}
+            ),
+            citable_names=frozenset(
+                name for name in by_name
+                if is_compound(name.removesuffix(".ri")) and name not in other_names
+            ),
+            citable_stems=frozenset(
+                PurePosixPath(path).stem for path in ri_paths
+                if path.startswith(STEM_CITED_DIR) and is_compound(PurePosixPath(path).stem)
             ),
         )
 
 
 def is_fixture(path):
     return "fixtures" in PurePosixPath(path).parts[:-1]
+
+
+def is_compound(stem):
+    """Whether a stem is distinctive enough to be a fixture's name in prose."""
+    return "_" in stem or "-" in stem
 
 
 def tracked_paths(root):
@@ -139,16 +164,43 @@ def read_manifest(root, path):
         raise CannotCheck(f"{path}: cannot read manifest: {err}") from err
 
 
-def scan_line(path, number, text):
-    for match in PATH_TOKEN.finditer(text):
-        token = match.group()
-        form = BARE_FIXTURES_DIR if token.startswith("fixtures/") else FULL_PATH
-        yield Citation(path, number, match.start() + 1, token, form)
+def find_tokens(pattern, text):
+    """Matches of `pattern`, less those that start on an alternative inside braces."""
+    return [
+        match for match in pattern.finditer(text)
+        if not AFTER_OPEN_BRACE.search(text, 0, match.start())
+    ]
 
 
-def scan_manifest(path, text):
+def blank(matches, text):
+    for match in matches:
+        text = text[:match.start()] + " " * len(match.group()) + text[match.end():]
+    return text
+
+
+def scan_line(path, number, text, index):
+    def citation(match, form):
+        return Citation(path, number, match.start() + 1, match.group(), form)
+
+    paths = find_tokens(PATH_TOKEN, text)
+    for match in paths:
+        in_bare_dir = match.group().startswith("fixtures/")
+        yield citation(match, BARE_FIXTURES_DIR if in_bare_dir else FULL_PATH)
+
+    text = blank(paths, text)
+    names = find_tokens(NAME_TOKEN, text)
+    for match in names:
+        if match.group() in index.citable_names:
+            yield citation(match, BARE_NAME)
+
+    for match in find_tokens(STEM_TOKEN, blank(names, text)):
+        if match.group() in index.citable_stems:
+            yield citation(match, BARE_STEM)
+
+
+def scan_manifest(path, text, index):
     for number, line in enumerate(text.split("\n"), start=1):
-        yield from scan_line(path, number, line)
+        yield from sorted(scan_line(path, number, line, index), key=lambda found: found.col)
 
 
 def classify(citation, index):
@@ -156,7 +208,11 @@ def classify(citation, index):
     if citation.form == FULL_PATH and citation.token in index.ri_paths:
         return None
     kind = UNRESOLVED if citation.form == FULL_PATH else citation.form
-    candidates = index.fixtures_by_name.get(PurePosixPath(citation.token).name, ())
+    name = PurePosixPath(citation.token).name
+    if citation.form == BARE_STEM:
+        candidates = (f"{STEM_CITED_DIR}{name}.ri",)
+    else:
+        candidates = index.fixtures_by_name.get(name, ())
     return Violation(citation, kind, candidates, remedy(candidates))
 
 
@@ -186,14 +242,14 @@ def check(root):
     manifests = [path for path in tracked if MANIFEST.fullmatch(path)]
     if not manifests:
         raise CannotCheck(f"{root}: no tracked capability manifest under docs/prds/")
+    index = TrackedIndex.of(tracked)
     citations = [
         citation
         for path in manifests
-        for citation in scan_manifest(path, read_manifest(root, path))
+        for citation in scan_manifest(path, read_manifest(root, path), index)
     ]
     if not citations:
         raise CannotCheck(f"0 fixture citations in {len(manifests)} capability manifests")
-    index = TrackedIndex.of(tracked)
     verdicts = (classify(citation, index) for citation in citations)
     return manifests, citations, [verdict for verdict in verdicts if verdict]
 
