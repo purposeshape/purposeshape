@@ -220,7 +220,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'f8f2f7fad46be9ba0bf7a98d95426eec971bf6e9'
+blob = 'e8925f85efdab89ce84a5e1fad967c5dcc3ef2ca'
 what = '''
 `Walk` (which inherited entries are dirty, re-checked, deferred or re-checked
 as declared): the entries at the steps where two records of declared children
@@ -245,13 +245,15 @@ check), which change no decision'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '72ad78884b0627f5324ac1ca7dc8318d596bc8f6'
+blob = '7ed009dd785d80e4b3ed87d7a244bc67b68606a8'
 what = '''
 `Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
 entries that left the index, `Indexes::take_left_unconfirmed`, before each
 decision; with `WalkOn::RecheckingDeclared`), `settled` (mapping the differing
-steps to paths), `dropped`; since #11524 built with the shared bookkeeping
-tally (`Confirming::new`), which counts what a walk examined, copied and
+steps to paths), `dropped`, `inherited` (since #13239: the entry a re-check
+holds, `Confirmer::entry`, before the unconfirmed one in the index, from which
+`Executor::redeclare` declares a child again); since #11524 built with the
+shared bookkeeping tally (`Confirming::new`), which counts what a walk examined, copied and
 filtered as stalled, and changes no step; since #12070 `start` takes over for
 the first request's demand (`kept::take_over`), and `walk_on` takes a
 remembered result's list with the entries noted since; since #11515
@@ -357,7 +359,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
+blob = '9f91508ee09d39628695f7f42ec9a254b1b41309'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -390,7 +392,9 @@ disagree with the work in progress or the requests, moving no counter and
 keeping nothing), `recheck`, `step_confirmer`, `answer_again`,
 `walk_on_snapshot`, which drive `Confirming`; `redeclare`, `take_up_declared`,
 `recheck_as_declared`, and the `Stepped::Declares` arm of `step_confirmer` and
-the `WalkOn::RecheckingDeclared` arm of `walk_on_snapshot`; `defer` (of a
+the `WalkOn::RecheckingDeclared` arm of `walk_on_snapshot` (since #13239 the
+child is declared from the entry its declarer's re-check holds, where there is
+one, `Confirming::inherited`, so also where that entry has left the index); `defer` (of a
 lookup as of a body, one of which it asserts is held) and `pass_on`'s follow
 arm, which call `recorder::deferred`; `Executor::reads` and `readers` (since
 #10576; no walk of this check calls them); since #12070 `evaluate` keeps an
