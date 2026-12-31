@@ -306,10 +306,12 @@ pub struct CompilationScope<'u> {
     /// function of the env (C-E2): every position below reads the compile's
     /// resolution enums and its in-progress call table (signature stubs, the
     /// table grown in source order, pending defaults) through an
-    /// [`EnvWithTables`] over the env listed. Two positions install other
-    /// tables with [`Self::with_tables`]: an imported trait's default code
-    /// reads the conformer's table with the trait module's enums revealed
-    /// (`conformance::checker`), and a source unit its text module's tables
+    /// [`EnvWithTables`] over the env listed. Three positions install other
+    /// tables with [`Self::with_tables`]. An imported trait's default code
+    /// (`conformance::checker`) and an imported constraint definition's
+    /// predicates (`entity::expand_constraint_inst`) read the enum table of
+    /// the text's own module, laid over the scope's ([`EnumTable::with_home`]);
+    /// a source unit reads its text module's tables
     /// (`source_unit::compile_source_unit`). An annotation-materialize scope
     /// reads the enums it is given and the first function per signature.
     ///
@@ -528,9 +530,11 @@ impl<'u> CompilationScope<'u> {
     /// This scope over `tables`, an overlay of its own env
     /// ([`Self::tables_overlay`]): every binding is kept, and its expressions
     /// resolve against `tables`' enum and function tables. How a position
-    /// installs tables other than its scope's own: an imported trait
-    /// default's enum table (`conformance::checker`) and a source
-    /// unit's text-module tables (`source_unit::compile_source_unit`).
+    /// installs tables other than its scope's own: the enum table of an
+    /// imported trait default (`conformance::checker`) and of an imported
+    /// constraint definition's predicates (`entity::expand_constraint_inst`),
+    /// both through [`in_origin_scope`], and a source unit's text-module
+    /// tables (`source_unit::compile_source_unit`).
     ///
     /// `tables` must be over [`Self::module`], which debug builds assert: an
     /// overlay made by another scope, over another env, would change the
@@ -994,13 +998,13 @@ impl<'u> CompilationScope<'u> {
 /// function table.
 pub(crate) fn in_origin_scope<R>(
     scope: &CompilationScope<'_>,
-    origin: Option<EnumTable<'_>>,
+    origin: Option<&EnumTable<'_>>,
     compile: impl FnOnce(&CompilationScope<'_>) -> R,
 ) -> R {
     let Some(origin) = origin else {
         return compile(scope);
     };
-    let tables = scope.tables_overlay(&origin, scope.module.function_table());
+    let tables = scope.tables_overlay(origin, scope.module.function_table());
     compile(&scope.with_tables(&tables))
 }
 

@@ -34,8 +34,9 @@ use crate::units::{
 /// type-directed ones (a `match` on a value of that type) read the whole table through
 /// [`Self::all_including_hidden`]. There is no `Deref` to a slice, so every read names
 /// which of the two it means. The hide set travels with the table it filters, so every
-/// reader that receives the table also receives the hide set; an imported trait's default
-/// code compiles against a [`Self::with_home`] copy (esc-5525-9).
+/// reader that receives the table also receives the hide set; text of another module that
+/// compiles here (an imported trait's default code, an imported constraint definition's
+/// predicates) compiles against a [`Self::with_home`] copy (esc-5525-9, esc-11339-2).
 ///
 /// `pub` because the scope-side seam `ModuleEnvView::enum_table` returns one and is
 /// implemented outside this crate; only [`Self::all_nameable_borrowed`] and
@@ -135,44 +136,32 @@ impl<'a> EnumTable<'a> {
         DefRef::pair_names(def, &bound).0
     }
 
-    /// The enum each variant name builds in brace form where no annotation
-    /// decides: the first nameable one that declares it
-    /// (`variant_construct::resolve_variant_head`).
-    fn variant_heads(&self) -> HashMap<&str, &reify_ir::EnumDef> {
-        let mut heads = HashMap::new();
-        for e in self.nameable() {
-            for variant in &e.variants {
-                heads.entry(variant.name.as_str()).or_insert(e);
-            }
-        }
-        heads
+    /// The enum a brace-form head `variant { .. }` builds where no annotation
+    /// decides: the first nameable one that declares the variant. The one home
+    /// of that rule, which [`Self::with_home`] must ask rather than restate.
+    pub(crate) fn declaring(&self, variant: &str) -> Option<&reify_ir::EnumDef> {
+        self.nameable().find(|e| e.contains_variant(variant))
     }
 
     /// The table that text written in another module compiles against here:
     /// every enum name `home`, that module's own table, binds means `home`'s
     /// enum, and every variant one of `home`'s enums declares is built as
-    /// `home` builds it ([`Self::variant_heads`]; PRD
+    /// `home` builds it ([`Self::declaring`]; PRD
     /// cross-module-lexical-scoping C-R4). Any other name keeps this table's
     /// meaning. `None` when all of those already mean that here. A new value:
     /// `self` is unchanged.
     pub(crate) fn with_home(&self, home: &EnumTable<'_>) -> Option<EnumTable<'static>> {
-        let here: HashMap<&str, &reify_core::ModulePath> = self
-            .nameable()
-            .map(|e| (e.name.as_str(), &e.module))
-            .collect();
-        let names_agree = home
-            .nameable()
-            .all(|e| here.get(e.name.as_str()) == Some(&&e.module));
-        if names_agree {
-            let heads = self.variant_heads();
-            let is_here = |(variant, e): (&str, &reify_ir::EnumDef)| {
-                heads
-                    .get(variant)
-                    .is_some_and(|h| h.name == e.name && h.module == e.module)
-            };
-            if home.variant_heads().into_iter().all(is_here) {
-                return None;
-            }
+        let same = |here: Option<&reify_ir::EnumDef>, there: Option<&reify_ir::EnumDef>| {
+            here.zip(there).is_some_and(|(h, t)| h.is(&t.def_ref()))
+        };
+        let means_the_same_here = |e: &reify_ir::EnumDef| {
+            same(self.nameable().find(|h| h.name == e.name), Some(e))
+                && e.variants
+                    .iter()
+                    .all(|v| same(self.declaring(&v.name), home.declaring(&v.name)))
+        };
+        if home.nameable().all(means_the_same_here) {
+            return None;
         }
         let mut defs: Vec<reify_ir::EnumDef> = home.nameable().cloned().collect();
         let homes: HashSet<String> = defs.iter().map(|e| e.name.clone()).collect();
@@ -7321,15 +7310,19 @@ mod tests {
         let (a, b) = (table_enum("A"), table_enum("B"));
         let home = EnumTable::all_nameable(vec![b.clone()]);
         let table = EnumTable::all_nameable(vec![a.clone(), b.clone()]);
+        assert!(table.declaring("V").is_some_and(|e| e.is(&a.def_ref())));
         let with_home = table.with_home(&home).expect("V is A's here, B's at home");
+        assert!(with_home.declaring("V").is_some_and(|e| e.is(&b.def_ref())));
         assert_eq!(
             names_of(with_home.nameable()),
             vec!["B".to_string(), "A".to_string()]
         );
         assert!(with_home.with_home(&home).is_none(), "already bound");
         // A hidden enum's variant is not nameable, so it takes nothing.
-        let hidden = EnumTable::new(vec![a, b], HashSet::from(["A".to_string()]));
+        let hidden = EnumTable::new(vec![a, b.clone()], HashSet::from(["A".to_string()]));
+        assert!(hidden.declaring("V").is_some_and(|e| e.is(&b.def_ref())));
         assert!(hidden.with_home(&home).is_none());
+        assert!(hidden.declaring("W").is_none());
     }
 
     #[test]

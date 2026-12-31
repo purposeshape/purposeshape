@@ -5203,7 +5203,7 @@ pub(crate) fn expand_constraint_inst(
     let origin = constraint_origin_enum_table(def, ci, &arg_bindings, scope);
     for (pred_idx, predicate) in predicates.iter().enumerate() {
         let first_fresh = diagnostics.len();
-        let compiled_expr = in_origin_scope(scope, origin.clone(), |scope| {
+        let compiled_expr = in_origin_scope(scope, origin.as_ref(), |scope| {
             compile_expr(predicate, scope, diagnostics)
         });
         label_unhoisted_queries_at_instantiation(&mut diagnostics[first_fresh..], ci.span);
@@ -5281,7 +5281,7 @@ fn constraint_origin_enum_table(
     let args_mean_the_same = ci.args.iter().zip(arg_bindings).all(|((_, arg), (_, here))| {
         let (mut here_diagnostics, mut there_diagnostics) = (Vec::new(), Vec::new());
         compile_expr(arg, scope, &mut here_diagnostics);
-        let there = in_origin_scope(scope, Some(origin.clone()), |scope| {
+        let there = in_origin_scope(scope, Some(&origin), |scope| {
             compile_expr(arg, scope, &mut there_diagnostics)
         });
         there.result_type == here.result_type

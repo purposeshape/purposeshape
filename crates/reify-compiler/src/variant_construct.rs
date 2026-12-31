@@ -16,8 +16,8 @@
 //!    that enum does not declare it, is one
 //!    [`DiagnosticCode::VariantNotInAnnotatedEnum`] error, even if another
 //!    enum in scope declares the variant.
-//! 2. Otherwise the first enum in `enum_defs` declaring the variant wins;
-//!    `enum_defs` arrives in NS-P1 order (see
+//! 2. Otherwise the first enum in `enum_defs` declaring the variant wins
+//!    ([`EnumTable::declaring`]); `enum_defs` arrives in NS-P1 order (see
 //!    `enums_phase::bind_resolution_enums`), so a module-local variant
 //!    shadows a same-named prelude one, and within one tier the
 //!    first-declared enum wins.
@@ -69,9 +69,9 @@ enum VariantHead<'a> {
 ///
 /// When `expected_type` names a nameable enum, that enum decides: it supplies
 /// the variant, or the head is [`VariantHead::NotInAnnotatedEnum`]. Otherwise
-/// the first declaring enum in `enum_defs` wins. Spelling a variant is
-/// spelling its enum, so only the module's nameable enums count in either
-/// rule.
+/// the first declaring enum in `enum_defs` wins ([`EnumTable::declaring`]).
+/// Spelling a variant is spelling its enum, so only the module's nameable enums
+/// count in either rule.
 fn resolve_variant_head<'a>(
     variant_name: &str,
     enum_defs: &'a EnumTable,
@@ -91,8 +91,8 @@ fn resolve_variant_head<'a>(
     match annotated_enum {
         Some(e) => declared_variant(e).unwrap_or(VariantHead::NotInAnnotatedEnum(e)),
         None => enum_defs
-            .nameable()
-            .find_map(declared_variant)
+            .declaring(variant_name)
+            .and_then(declared_variant)
             .unwrap_or(VariantHead::Unknown),
     }
 }

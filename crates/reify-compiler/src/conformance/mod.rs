@@ -2,11 +2,12 @@
 
 pub(super) mod checker;
 use checker::{
-    check_phase_build_available_defaults_map, check_phase_check_members_against_requirements,
-    check_phase_collect_trait_bounds, check_phase_inject_defaults,
-    check_phase_pre_register_default_types, check_phase_resolve_assoc_fns,
-    check_phase_resolve_assoc_types, check_phase_resolve_structure_members,
-    collect_structure_assoc_fn_sigs, collect_structure_assoc_type_bindings,
+    TraitOriginTables, check_phase_build_available_defaults_map,
+    check_phase_check_members_against_requirements, check_phase_collect_trait_bounds,
+    check_phase_inject_defaults, check_phase_pre_register_default_types,
+    check_phase_resolve_assoc_fns, check_phase_resolve_assoc_types,
+    check_phase_resolve_structure_members, collect_structure_assoc_fn_sigs,
+    collect_structure_assoc_type_bindings,
 };
 
 mod realization_let_env;
@@ -161,13 +162,14 @@ pub(crate) fn check_trait_conformance(
     );
     ctx.defaults.extend(ambient_param_defaults);
 
+    let trait_origins = TraitOriginTables::new(&ctx, trait_homes, scope.provider, enum_defs);
+
     let pre = check_phase_pre_register_default_types(
         &ctx,
         &structure_all_members,
         structure.name,
         scope,
-        trait_homes,
-        enum_defs,
+        &trait_origins,
         diagnostics,
     );
 
@@ -220,7 +222,7 @@ pub(crate) fn check_trait_conformance(
         &ctx,
         structure,
         &conformer_member_names,
-        trait_homes,
+        &trait_origins,
         enum_defs,
         calls,
         rctx,
@@ -246,8 +248,7 @@ pub(crate) fn check_trait_conformance(
         value_cells,
         constraints,
         constraint_index,
-        trait_homes,
-        enum_defs,
+        &trait_origins,
         diagnostics,
     );
 }
