@@ -125,7 +125,8 @@ class CheckerCase(unittest.TestCase):
             report["citations"],
         )
         return tuple(
-            [record for record in report[key] if record["line"] <= len(lines)]
+            [record for record in report[key]
+             if record["path"] == path and record["line"] <= len(lines)]
             for key in ("citations", "violations")
         )
 
@@ -427,6 +428,57 @@ class UntrackedSpellings(CheckerCase):
         self.assertViolates(
             "creates fixtures/omega_probe.ri (#1234 pending)", "bare-fixtures-dir",
             "fixtures/omega_probe.ri", [],
+        )
+
+
+class MachineInputs(CheckerCase):
+    """Text a delivered_check or a grep reads literally is no citation."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+
+    def test_yaml_grep_needles(self):
+        self.assertCitesNothing(
+            "      pattern: alpha_probe",
+            r"      pattern: alpha_probe\.ri",
+            f"      - pattern: {FIX}/ghost_probe.ri",
+            path=YAML,
+        )
+
+    def test_yaml_paths_lists(self):
+        for lines in (
+            ("      paths:", f"        - {FIX}/ghost_probe.ri", "        - docs/x.md"),
+            ("      paths:", f"      - {FIX}/ghost_probe.ri"),
+            ("      paths:", "      # still to come", f"      - {FIX}/ghost_probe.ri"),
+            (f'      paths: ["{FIX}/ghost_probe.ri"]',),
+        ):
+            with self.subTest(lines):
+                self.assertCitesNothing(*lines, path=YAML)
+
+    def test_a_yaml_paths_list_ends(self):
+        for after in (
+            "  - name: alpha_probe.ri exits 1",
+            "      binding: alpha_probe.ri exits 1",
+            "        # alpha_probe.ri exits 1",
+        ):
+            with self.subTest(after):
+                citations, _ = self.scan(
+                    "      paths:", f"      - {FIX}/ghost_probe.ri", after, path=YAML,
+                )
+                self.assertEqual(
+                    [(c["line"], c["token"]) for c in citations], [(3, "alpha_probe.ri")],
+                )
+
+    def test_grep_needles_in_prose(self):
+        line = "    binding: grep `alpha_probe`, `alpha_probe.ri` absent from crates/"
+        for path in (MD, YAML):
+            with self.subTest(path):
+                self.assertViolates(line, "bare-name", "alpha_probe.ri", path=path)
+
+    def test_the_key_exemption_is_yaml_only(self):
+        self.assertViolates(
+            f"paths: {FIX}/ghost_probe.ri", "unresolved", f"{FIX}/ghost_probe.ri",
         )
 
 
