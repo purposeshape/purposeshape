@@ -1,4 +1,4 @@
-//! Runs a single-case trampoline over a `List<LoadCase>`, checking each case
+//! Runs a single-case solve over a `List<LoadCase>`, checking each case
 //! against the sweep's `LoadCase` declaration (INV-PD-1) before it solves, and
 //! gathers the per-case outcomes into one multi-case outcome.
 //!
@@ -12,26 +12,21 @@ use reify_ir::Value;
 use reify_ir::honored_set::HonoredSetDeclaration;
 
 use super::stdlib_inputs::{LoadCaseParts, NamedLoadCase, check_honored_set, decode_load_cases};
-use crate::{
-    CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
-};
+use crate::{CancellationHandle, ComputeOutcome, StructuredComputeDetail};
 
 /// What distinguishes one multi-case target: the prefix of its diagnostics,
-/// its empty-cases message, the single-case trampoline it sweeps and what it
-/// does with each `LoadCase` param.
+/// its empty-cases message and what it does with each `LoadCase` param.
 pub(super) struct LoadCaseSweep {
     pub(super) label: &'static str,
     pub(super) empty_cases_message: &'static str,
-    pub(super) solve_case: ComputeFn,
     /// What this sweep's trampoline does with each `LoadCase` param (INV-PD-1
     /// C1).
     pub(super) load_case_honored_set: &'static HonoredSetDeclaration,
 }
 
-/// Solves every case of `cases_val` with `sweep.solve_case`, in order, each on
-/// the inputs `per_case_inputs` builds from it and on the shared
-/// `realization_inputs`. Every sub-solve is cold: no warm state carries
-/// across cases.
+/// Solves every case of `cases_val`, in order, with `solve_case`, which is
+/// given the case's name and its parts. What a case is solved on, and what one
+/// case's solve shares with the next, is the caller's business.
 ///
 /// `cases_val` and each case decode through the shared input-decode layer
 /// (`stdlib_inputs`), so a decode fault reports its own code and an
@@ -56,9 +51,8 @@ pub(super) fn run_load_cases(
     sweep: &LoadCaseSweep,
     cases_val: &Value,
     pre_sweep_diagnostics: Vec<Diagnostic>,
-    per_case_inputs: impl Fn(LoadCaseParts) -> Vec<Value>,
-    realization_inputs: &[RealizationReadHandle],
     cancellation: &CancellationHandle,
+    mut solve_case: impl FnMut(&str, LoadCaseParts) -> ComputeOutcome,
 ) -> ComputeOutcome {
     let mut results = CaseResults {
         diagnostics: pre_sweep_diagnostics,
@@ -95,14 +89,7 @@ pub(super) fn run_load_cases(
                 return results.failed(diagnostics, vec![]);
             }
         }
-        let inputs = per_case_inputs(parts);
-        match (sweep.solve_case)(
-            &inputs,
-            realization_inputs,
-            &Value::Undef,
-            None,
-            cancellation,
-        ) {
+        match solve_case(case.name, parts) {
             ComputeOutcome::Completed {
                 result,
                 new_warm_state: _,

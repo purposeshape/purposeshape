@@ -40,6 +40,7 @@ use reify_core::Diagnostic;
 use reify_ir::honored_set::{HonoredSetDeclaration, InapplicableParam};
 use reify_ir::{OpaqueState, Value};
 
+use super::buckling::solve_buckling_trampoline;
 use super::load_cases::{LoadCaseSweep, run_load_cases};
 use super::stdlib_inputs::{
     BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DecodeStdlibInput, LoadCaseParts,
@@ -69,7 +70,6 @@ const SWEEP: LoadCaseSweep = LoadCaseSweep {
     label: "solve_buckling_load_cases (solver::buckling_multi_case)",
     empty_cases_message: "Multi-load-case buckling analysis requires at least one LoadCase. \
                           Use solve_buckling for single-case analysis.",
-    solve_case: super::buckling::solve_buckling_trampoline,
     load_case_honored_set: &BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
@@ -117,20 +117,27 @@ pub fn solve_buckling_multi_case_trampoline(
         &SWEEP,
         &value_inputs[4],
         pre_sweep,
+        cancellation,
         // A case's options override is not applicable here: the sweep's
         // LoadCase declaration warns for it, and every case gets the shared
         // BucklingOptions.
-        |LoadCaseParts {
+        |_case_name,
+         LoadCaseParts {
              loads,
              supports,
              options_override: _,
          }| {
             let mut inputs = material_and_dims.to_vec();
             inputs.extend([loads, supports, shared_options.clone()]);
-            inputs
+            // Every case solves cold: no warm state passes between cases.
+            solve_buckling_trampoline(
+                &inputs,
+                realization_inputs,
+                &Value::Undef,
+                None,
+                cancellation,
+            )
         },
-        realization_inputs,
-        cancellation,
     )
 }
 

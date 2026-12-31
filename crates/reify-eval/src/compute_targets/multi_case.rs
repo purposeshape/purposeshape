@@ -65,6 +65,7 @@ use reify_core::Diagnostic;
 use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_ir::{OpaqueState, Value};
 
+use super::elastic_static::solve_elastic_static_trampoline;
 use super::load_cases::{LoadCaseSweep, run_load_cases};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
@@ -88,7 +89,6 @@ const SWEEP: LoadCaseSweep = LoadCaseSweep {
     label: "solve_load_cases (solver::multi_case)",
     empty_cases_message: "Multi-load case analysis requires at least one LoadCase. \
                           Use solve_elastic_static for single-case analysis.",
-    solve_case: super::elastic_static::solve_elastic_static_trampoline,
     load_case_honored_set: &MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
@@ -180,17 +180,23 @@ pub fn solve_multi_case_trampoline(
         &SWEEP,
         cases_val,
         Vec::new(),
-        |parts| {
+        cancellation,
+        |_case_name, parts| {
             let effective_options = parts
                 .options_override
                 .unwrap_or_else(|| shared_options.clone());
             let mut inputs = vec![material.clone()];
             inputs.extend_from_slice(geometry_args);
             inputs.extend([parts.loads, parts.supports, effective_options]);
-            inputs
+            // Every case solves cold: no warm state passes between cases.
+            solve_elastic_static_trampoline(
+                &inputs,
+                realization_inputs,
+                &Value::Undef,
+                None,
+                cancellation,
+            )
         },
-        realization_inputs,
-        cancellation,
     )
 }
 
