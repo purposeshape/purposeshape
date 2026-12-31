@@ -232,7 +232,7 @@ structure def JointForce {
 // (PRD §3.2):
 //
 //   t       : Time                — sample timestamp.
-//   values  : List<JointValue>   — per-joint positions.
+//   values  : List<JointValue>   — the joint position of each body.
 //   vels    : List<JointValue>   — per-joint velocities.
 //   accels  : List<JointValue>   — per-joint accelerations.
 //
@@ -242,9 +242,12 @@ structure def JointForce {
 // too. A spherical joint's three rates are its angular velocity and acceleration
 // along the axes of the turned frame.
 //
-// All lists are caller-supplied (no defaults). Cross-list arity invariants (one
-// `values` entry per joint; as many `vels` as `accels`, one per degree of
-// freedom) are owned by the β/η evaluator once it sees all samples together.
+// All lists are caller-supplied (no defaults). `values` has one entry per body of
+// the mechanism, in `body()` order: a body that closes a loop has its own entry,
+// although it repeats a joint. `vels` and `accels` have one entry per degree of
+// freedom of the spanning-tree joints, so a body that closes a loop adds none.
+// These arity invariants are owned by the β/η evaluator once it sees all samples
+// together.
 //
 // TODO(joint-value-type): `List<JointValue>` retargets to the kinematic- // ptodo:allow type-placeholder awaiting future type-system PRD
 // completion PRD's proper `JointValue` type when that PRD lands (see
