@@ -1203,12 +1203,14 @@ fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
 /// Root scope R, its call read by k where the input f holds. The call adds
 /// x, which divides the volume of box, a shape of side 2, by 100; the i64 of
 /// its first child, a cell over what x answered; then, in one request, the
-/// input load, 10, and its second child, a fea over load. k is the call, or
-/// 7 where f does not hold; m is a cell over x, and n over k.
+/// input load, 10, and its second child, such a cell too; then its third
+/// child, a fea over load. k is the call, or 7 where f does not hold; m is a
+/// cell over x, and n over k.
 fn a_call_after_a_box() -> Vec<(InputKey, Input)> {
     let calls = Calls(vec![
         toy::site(&[1], false, 0, Declaration::new(Cell::ID)),
-        toy::site(&[2], false, 0, fea()).reading_beside(),
+        toy::site(&[2], false, 0, Declaration::new(Cell::ID)).reading_beside(),
+        toy::site(&[3], false, 0, fea()),
     ]);
     let over = |name: &str| toy::cell_over([toy::sibling(&[name])]);
     let call = toy::call([toy::sibling(&["x"])], toy::input("calls"))
@@ -1245,8 +1247,9 @@ fn a_call_after_a_box() -> Vec<(InputKey, Input)> {
 /// section m waits on and holds up the call's check; the load, which the
 /// call and its fea child read; and f. n has k answered meanwhile, which
 /// turns k away from the call. x then answers as it did in S1, so the check
-/// goes on past the call's first child, to the load that changed, and no
-/// fea runs for S2 until the call itself is asked for.
+/// goes on past the call's first child, to the load that changed: the call
+/// runs again as far as its fea child, and is set aside there. No fea runs
+/// for S2 until the call itself is asked for.
 #[test]
 fn a_kept_call_its_reader_leaves_while_it_is_re_checked_takes_no_costly_step() {
     let watch = Watch::default();
@@ -1284,6 +1287,11 @@ fn a_kept_call_its_reader_leaves_while_it_is_re_checked_takes_no_costly_step() {
     let mut events = core.take_events();
     let told = told_i64(&events, &third, std::slice::from_ref(&n));
     assert_eq!(told, [7], "k is answered again, and leaves the call");
+    let calls_set_aside = |core: &Core| {
+        let counters = core.counters();
+        counters.bodies_dropped_for_want_of_a_demanded_path(Call::ID)
+    };
+    assert_eq!(calls_set_aside(&core), 0, "the call's check waits on x");
 
     toy::run_through_gate(&mut core, &keeper);
     events.extend(core.take_events());
@@ -1292,6 +1300,11 @@ fn a_kept_call_its_reader_leaves_while_it_is_re_checked_takes_no_costly_step() {
         fea_tally.sections(),
         1,
         "nobody waits for the call: its check starts no fea"
+    );
+    assert_eq!(
+        calls_set_aside(&core),
+        1,
+        "the check went on after k left: the call ran as far as its fea"
     );
 
     let (fourth, answer) = rested_i64(&mut core, &s2, &call);
