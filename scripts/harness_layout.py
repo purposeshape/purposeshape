@@ -72,6 +72,7 @@ from reify_path_attribution import (  # noqa: E402  (after sys.path manipulation
     ScopeClass,
     ScopeDeclarationError,
     declared_scope_classes,
+    workspace_member_dirs,
 )
 from reify_verify import bashcall, programs  # noqa: E402  (after sys.path manipulation)
 from reify_verify.bashcall import BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
@@ -948,7 +949,6 @@ class RegistrationSide:
 
 
 ABSENT_SIDE = RegistrationSide(ABSENT, True, frozenset(), 0)
-GLOB_CHARACTERS = frozenset("*?[")
 
 
 def _entry_path(entry: dict) -> str:
@@ -1014,12 +1014,11 @@ def _parse_toml(name: str, text: str) -> dict:
 
 
 def _member_dirs(root_manifest: dict, name: str) -> frozenset[str]:
-    members = root_manifest.get("workspace", {}).get("members", [])
-    for member in members:
-        if not isinstance(member, str) or GLOB_CHARACTERS & set(member):
-            raise InputError(name, f"unsupported workspace member {member!r}")
-    own = {"."} if "package" in root_manifest else set()
-    return frozenset({PurePosixPath(member).as_posix() for member in members} | own)
+    """workspace_member_dirs over the root manifest `name` names, which may be the base revision's."""
+    try:
+        return frozenset(workspace_member_dirs(root_manifest))
+    except ScopeDeclarationError as error:
+        raise InputError(name, str(error)) from error
 
 
 def _discovery(paths: Iterable[str]) -> tuple[str, ...]:

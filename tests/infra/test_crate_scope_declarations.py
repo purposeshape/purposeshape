@@ -205,6 +205,13 @@ class TestCli(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
         self.assertEqual(proc.stdout.splitlines(), ["Cargo.toml", BETA, ALPHA])
 
+    def test_a_package_in_the_root_manifest_is_a_member(self):
+        edits = {"Cargo.toml": f'{ROOT_MANIFEST}\n{member_manifest("root-crate", "harness_consolidatable = true")}'}
+        members = self.run_cli("scope-members", "harness_consolidatable", edits=edits)
+        self.assertEqual((members.returncode, members.stdout, members.stderr), (0, "root-crate\n", ""))
+        manifests = self.run_cli("scope-manifests", edits=edits)
+        self.assertEqual(manifests.stdout.splitlines(), ["Cargo.toml", BETA, ALPHA])
+
     def test_scope_manifests_without_a_root_manifest_is_refused(self):
         self.assert_refused(self.run_cli("scope-manifests", edits={"Cargo.toml": None}), "Cargo.toml")
 

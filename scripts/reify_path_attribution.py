@@ -24,7 +24,8 @@ Consumers:
     .ri sweeps follow an ``_INERT_GLOBS`` edit, via ``attribute``;
   - scripts/release-scope-lib.sh and tests/infra/harness-layout-lib.sh — the
     release-sensitive and the consolidatable crates, via ``scope-members``;
-  - scripts/harness_layout.py — imports ``declared_scope_classes``;
+  - scripts/harness_layout.py — imports ``declared_scope_classes`` and
+    ``workspace_member_dirs``;
   - tests/infra/copy_list_preflight_lib.sh — the manifests a verify sandbox
     holds, via ``scope-manifests``.
 
@@ -314,23 +315,32 @@ def _read_manifest(repo_root: Path, rel: str) -> dict:
         raise ScopeDeclarationError(f"{rel}: {error}") from error
 
 
-def workspace_manifests(repo_root: Path) -> tuple[str, ...]:
-    """The root Cargo.toml, then each [workspace].members entry's manifest, repo-relative."""
-    members = _read_manifest(repo_root, ROOT_MANIFEST).get("workspace", {}).get("members", [])
-    for member in members:
+def workspace_member_dirs(root_manifest: Mapping) -> tuple[str, ...]:
+    """The directory of every package a root manifest puts in the workspace: "." when it holds a
+    [package] of its own, then each [workspace].members entry. A glob entry raises: none is expanded."""
+    dirs = ["."] if "package" in root_manifest else []
+    for member in root_manifest.get("workspace", {}).get("members", []):
         if not isinstance(member, str) or _GLOB_CHARACTERS & set(member):
             raise ScopeDeclarationError(f"{ROOT_MANIFEST}: unsupported workspace member {member!r}")
-    return (ROOT_MANIFEST, *(str(PurePosixPath(member) / "Cargo.toml") for member in members))
+        dirs.append(PurePosixPath(member).as_posix())
+    return tuple(dict.fromkeys(dirs))
+
+
+def _member_manifests(repo_root: Path) -> tuple[str, ...]:
+    dirs = workspace_member_dirs(_read_manifest(repo_root, ROOT_MANIFEST))
+    return tuple((PurePosixPath(member) / "Cargo.toml").as_posix() for member in dirs)
+
+
+def workspace_manifests(repo_root: Path) -> tuple[str, ...]:
+    """The root Cargo.toml, then each member's manifest, repo-relative."""
+    return tuple(dict.fromkeys((ROOT_MANIFEST, *_member_manifests(repo_root))))
 
 
 def manifest_metadata(repo_root: Path) -> dict:
     """The part of `cargo metadata` that ``crate_scope_classes`` reads, taken from the manifests."""
     packages = []
-    for rel in workspace_manifests(repo_root):
-        manifest = _read_manifest(repo_root, rel)
-        if rel == ROOT_MANIFEST and "package" not in manifest:
-            continue
-        package = manifest.get("package", {})
+    for rel in _member_manifests(repo_root):
+        package = _read_manifest(repo_root, rel).get("package", {})
         if "name" not in package:
             raise ScopeDeclarationError(f"{rel}: no package.name")
         packages.append({"id": rel, "name": package["name"], "metadata": package.get("metadata")})
