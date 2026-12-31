@@ -51,7 +51,8 @@ use fea_harness::{bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nod
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
 use spd_fixtures::{
-    assert_halves_compose_to_the_inverse, faer_symbolic_cholesky, supernodal_banded, tridiagonal,
+    assert_halves_compose_to_the_inverse, faer_symbolic_cholesky, scaled, supernodal_banded,
+    tridiagonal,
 };
 
 fn faer_variant(a: &SparseRowMat<usize, f64>) -> SymbolicVariant {
@@ -839,22 +840,28 @@ fn cached_factor_of(
         .unwrap_or_else(|| panic!("{choice:?} solved directly and must keep its factor"))
 }
 
-/// `prepare_from_cache` under the default policy.
+fn prepare_from(
+    system: &Arc<SpdSystem>,
+    choice: LinearSolverChoice,
+    policy: &SolvePolicy,
+    cached: &CachedFactor,
+) -> Result<SpdSolver, SolveStop> {
+    quiet(|ctl| SpdSolver::prepare_from_cache(Arc::clone(system), choice, policy, cached, ctl))
+}
+
+/// `prepare_from` under the default policy.
 fn prepared_from(
     system: &Arc<SpdSystem>,
     choice: LinearSolverChoice,
     cached: &CachedFactor,
 ) -> SpdSolver {
-    quiet(|ctl| {
-        SpdSolver::prepare_from_cache(
-            Arc::clone(system),
-            choice,
-            &SolvePolicy::default(),
-            cached,
-            ctl,
-        )
-    })
-    .unwrap_or_else(|stop| panic!("{choice:?} prepare_from_cache: {stop}"))
+    prepare_from(system, choice, &SolvePolicy::default(), cached)
+        .unwrap_or_else(|stop| panic!("{choice:?} prepare_from_cache: {stop}"))
+}
+
+/// How many symbolic and numeric calls `probe` has counted.
+fn calls(probe: &FaultProbe) -> (usize, usize) {
+    (probe.symbolic_calls(), probe.numeric_calls())
 }
 
 /// The bits of a session's first solve of `rhs`, with nothing cached.
@@ -929,8 +936,193 @@ fn an_equal_system_is_solved_on_the_cached_factor() {
 
         let second = solve(&mut solver, &f, LIMITS, None).expect("second RHS");
         assert_eq!(second.report.reuse, FactorReuse::CachedAcrossEvaluations);
-        assert_eq!((probe.symbolic_calls(), probe.numeric_calls()), (0, 0));
+        assert_eq!(calls(&probe), (0, 0));
     }
+}
+
+/// `k` as an edit of Young's modulus from 205 to 200 GPa changes it: every
+/// value, and no stored position.
+fn softened(k: &SparseRowMat<usize, f64>) -> Arc<SpdSystem> {
+    system(scaled(k, 200.0 / 205.0))
+}
+
+#[test]
+fn new_values_on_a_cached_pattern_run_only_the_numeric_step() {
+    let choice = LinearSolverChoice::Direct;
+    for (k, variant) in [
+        (tridiagonal(80), SymbolicVariant::Simplicial),
+        (supernodal_banded(), SymbolicVariant::Supernodal),
+    ] {
+        assert_eq!(faer_variant(&k), variant, "premise");
+        let rhs = scattered_rhs(k.nrows());
+        let edited = softened(&k);
+        let fresh = fresh_bits(&edited, choice, &rhs);
+        let cached = cached_factor_of(&system(k), choice, &rhs);
+
+        let probe = FaultProbe::new();
+        let _g = probe.install();
+        let (outcome, events) = recorded(
+            |_| false,
+            |ctl| {
+                let policy = SolvePolicy::default();
+                let system = Arc::clone(&edited);
+                let mut solver =
+                    SpdSolver::prepare_from_cache(system, choice, &policy, &cached, ctl)?;
+                let solution = solver.solve(&rhs, LIMITS, None, ctl)?;
+                Ok::<_, SolveStop>((solver, solution))
+            },
+        );
+        let (mut solver, solution) = outcome.unwrap_or_else(|stop| panic!("{variant:?}: {stop}"));
+        assert_eq!(
+            events,
+            [
+                SolveEvent::Phase(SolvePhase::Factor),
+                SolveEvent::Phase(SolvePhase::Substitute),
+                SolveEvent::Phase(SolvePhase::Verify),
+            ],
+            "{variant:?}"
+        );
+        assert_eq!(
+            solution.report.reuse,
+            FactorReuse::SymbolicAcrossEvaluations
+        );
+        assert_eq!(bits(&solution.u), fresh, "{variant:?}");
+        let second = solve(&mut solver, &rhs, LIMITS, None).expect("second solve");
+        assert_eq!(second.report.reuse, FactorReuse::SessionFactor);
+        assert_eq!(calls(&probe), (0, 1), "{variant:?}");
+
+        let kept = solver.into_cached().expect("the session factored");
+        let again = solve(
+            &mut prepared_from(&edited, choice, &kept),
+            &rhs,
+            LIMITS,
+            None,
+        )
+        .expect("third evaluation");
+        assert_eq!(again.report.reuse, FactorReuse::CachedAcrossEvaluations);
+        assert_eq!(bits(&again.u), fresh, "{variant:?}");
+        assert_eq!(calls(&probe), (0, 1), "{variant:?}: no further factor");
+    }
+}
+
+#[test]
+fn what_a_cached_factor_serves_depends_on_the_system_and_the_choice() {
+    use LinearSolverChoice::{Auto, Direct, Iterative};
+    let n = 80;
+    let rhs = scattered_rhs(n);
+    let line = system(tridiagonal(n));
+    let mut entries = triplets(&tridiagonal(n));
+    entries.push(Triplet::new(40, 60, 0.0));
+    entries.push(Triplet::new(60, 40, 0.0));
+    let other_pattern =
+        system(SparseRowMat::try_new_from_triplets(n, n, &entries).expect("in bounds"));
+
+    let cached = cached_factor_of(&line, Auto, &rhs);
+    for (label, system, choice, reuse, expected_calls) in [
+        (
+            "equal values under another choice",
+            &line,
+            Direct,
+            FactorReuse::SymbolicAcrossEvaluations,
+            (0, 1),
+        ),
+        (
+            "another pattern",
+            &other_pattern,
+            Auto,
+            FactorReuse::None,
+            (1, 1),
+        ),
+        ("iterative", &line, Iterative, FactorReuse::None, (0, 0)),
+    ] {
+        let fresh = fresh_bits(system, choice, &rhs);
+        let probe = FaultProbe::new();
+        let _g = probe.install();
+        let mut solver = prepared_from(system, choice, &cached);
+        let solution =
+            solve(&mut solver, &rhs, LIMITS, None).unwrap_or_else(|stop| panic!("{label}: {stop}"));
+        assert_eq!(solution.report.reuse, reuse, "{label}");
+        assert_eq!(calls(&probe), expected_calls, "{label}");
+        assert_eq!(bits(&solution.u), fresh, "{label}");
+        assert_eq!(
+            solution.report.iterations.is_some(),
+            choice == Iterative,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn the_policy_still_decides_the_tier_of_a_cached_factor() {
+    let (system, f) = cantilever();
+    let auto = cached_factor_of(&system, LinearSolverChoice::Auto, &f);
+    let direct = cached_factor_of(&system, LinearSolverChoice::Direct, &f);
+    let too_small = auto.estimate().factor_bytes - 1;
+
+    let probe = FaultProbe::new();
+    let _g = probe.install();
+    let over_budget = SolvePolicy {
+        auto_direct_budget: too_small,
+        ..SolvePolicy::default()
+    };
+    let mut solver =
+        prepare_from(&system, LinearSolverChoice::Auto, &over_budget, &auto).expect("prepare");
+    assert_eq!(solver.decision().strategy, JACOBI);
+    let report = solve(&mut solver, &f, LIMITS, None)
+        .expect("PCG converges")
+        .report;
+    assert_eq!(report.reuse, FactorReuse::None);
+
+    let under_ceiling = SolvePolicy {
+        direct_ceiling: too_small,
+        ..SolvePolicy::default()
+    };
+    assert_eq!(
+        prepare_from(&system, LinearSolverChoice::Direct, &under_ceiling, &direct).err(),
+        Some(SolveStop::Failed(SolveFailure::FactorExceedsCeiling {
+            predicted: too_small + 1,
+            ceiling: too_small
+        }))
+    );
+    assert_eq!(calls(&probe), (0, 0));
+    assert!(probe.reservations().is_empty());
+}
+
+#[test]
+fn indefinite_values_on_a_cached_pattern_name_the_same_pivot_as_a_fresh_session() {
+    let choice = LinearSolverChoice::Direct;
+    let indefinite = system(indefinite_block());
+    let mut entries = triplets(&indefinite_block());
+    for t in &mut entries {
+        if [(BT4_A, BT4_B), (BT4_B, BT4_A)].contains(&(t.row, t.col)) {
+            t.val = 0.5;
+        }
+    }
+    let definite = system(SparseRowMat::try_new_from_triplets(BT4_N, BT4_N, &entries).unwrap());
+    assert_eq!(definite.pattern_hash(), indefinite.pattern_hash());
+
+    let rhs = unit_pair(BT4_N, BT4_A, BT4_B, 1.0);
+    let cached = cached_factor_of(&definite, choice, &rhs);
+    let probe = FaultProbe::new();
+    let _g = probe.install();
+    let reused = solve(
+        &mut prepared_from(&indefinite, choice, &cached),
+        &rhs,
+        LIMITS,
+        None,
+    );
+    assert_eq!(calls(&probe), (0, 1));
+    let fresh = solve(&mut prepared(&indefinite, choice), &rhs, LIMITS, None);
+    assert!(
+        matches!(
+            fresh,
+            Err(SolveStop::Failed(SolveFailure::NotPositiveDefinite {
+                site: NpdSite::Pivot { .. }
+            }))
+        ),
+        "{fresh:?}"
+    );
+    assert_eq!(reused.err(), fresh.err());
 }
 
 #[test]
