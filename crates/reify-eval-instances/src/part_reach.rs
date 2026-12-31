@@ -32,6 +32,7 @@ use crate::affect::{
     Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_steps::{holds, step};
 use crate::step_map;
 
 /// What a part can move at one instance.
@@ -123,7 +124,7 @@ impl PartReach {
         };
         let mut counting: Vec<ConstraintName> = Vec::new();
         for name in named {
-            if !counting.contains(name) {
+            if !holds(&counting, name) {
                 counting.push(name.clone());
             }
         }
@@ -199,7 +200,7 @@ impl PartReach {
             let place = held(unknown.steps())
                 .filter(|(holder, _)| holder.is_empty())
                 .and_then(|(_, place)| relation.place(&place));
-            place.is_none_or(|affected| affected.inputs.iter().any(|input| inputs.contains(input)))
+            place.is_none_or(|affected| affected.inputs.iter().any(|input| holds(inputs, input)))
         })
     }
 
@@ -267,8 +268,8 @@ impl PartReach {
                 affectors
                     .unknowns
                     .iter()
-                    .any(|unknown| unknowns.contains(unknown))
-                    || affectors.inputs.iter().any(|input| inputs.contains(input))
+                    .any(|unknown| holds(unknowns, unknown))
+                    || affectors.inputs.iter().any(|input| holds(inputs, input))
             }
         }
     }
@@ -282,12 +283,12 @@ impl PartReach {
         let unknowns = relation
             .unknowns
             .iter()
-            .filter(move |listed| unknowns.contains(&listed.unknown))
+            .filter(move |listed| holds(unknowns, &listed.unknown))
             .map(|listed| &listed.reach);
         let inputs = relation
             .inputs
             .iter()
-            .filter(move |given| inputs.contains(&given.input))
+            .filter(move |given| holds(inputs, &given.input))
             .map(|given| &given.reach);
         unknowns.chain(inputs)
     }
@@ -320,12 +321,12 @@ impl PartReach {
                 },
             ) => {
                 for unknown in more_unknowns {
-                    if !unknowns.contains(&unknown) {
+                    if !holds(unknowns, &unknown) {
                         unknowns.push(unknown);
                     }
                 }
                 for input in more_inputs {
-                    if !inputs.contains(&input) {
+                    if !holds(inputs, &input) {
                         inputs.push(input);
                     }
                 }
@@ -337,7 +338,11 @@ impl PartReach {
 /// Adds `reach` of the instance at `steps` to `found`, with what is
 /// already found there.
 fn absorbed(found: &mut Vec<(Vec<PathStep>, PartReach)>, steps: Vec<PathStep>, reach: PartReach) {
-    match found.iter_mut().find(|(listed, _)| *listed == steps) {
+    match found
+        .iter_mut()
+        .inspect(|_| step())
+        .find(|(listed, _)| *listed == steps)
+    {
         Some((_, held)) => held.absorb(reach),
         None => found.push((steps, reach)),
     }
@@ -356,6 +361,7 @@ fn reads_into(
     let mut listed = relation
         .arguments
         .iter()
+        .inspect(|_| step())
         .filter(|argument| match (&argument.read, input) {
             (
                 ArgumentRead::Argument {
@@ -374,7 +380,7 @@ fn reads_into(
             _ => false,
         })
         .peekable();
-    listed.peek().is_none() || listed.any(|argument| argument.own.contains(unknown))
+    listed.peek().is_none() || listed.any(|argument| holds(&argument.own, unknown))
 }
 
 /// What each unknown of a part reaches directly at one instance (leaf ζ

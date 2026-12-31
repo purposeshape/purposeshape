@@ -4,13 +4,14 @@
 
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 
-use super::{Affects, PartReach, reach_at};
+use super::{Affects, DirectReach, PartReach, reach_at};
 use crate::affect::{
     Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{compiled, in_entry};
+use crate::test_support::{Wide, compiled, in_entry, root_problem, wide_group};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 /// gap-cause-followed-through-let's LetForm and BracketLet, an `Asm`
@@ -356,4 +357,55 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
         [],
         "the relation's own `k`, whose place names no input the part moves, is not used"
     );
+}
+
+/// The steps `compose` takes over the relation of `shape` with `m` unknowns
+/// in its chain, given that relation and the chain's group.
+fn steps_of(shape: Wide, m: usize, compose: fn(&ProblemRelation, &[UnknownName])) -> u64 {
+    let relation = root_problem(&shape.source(m), "Asm").relation;
+    let group = wide_group(&relation);
+    taken_by(|| compose(&relation, &group)).1
+}
+
+fn each_unknown_below(relation: &ProblemRelation, group: &[UnknownName]) {
+    DirectReach::of_part(group).below(relation);
+}
+
+fn the_part_below(relation: &ProblemRelation, group: &[UnknownName]) {
+    PartReach::of_part(group).below(relation);
+}
+
+fn what_counts_for_the_part(relation: &ProblemRelation, group: &[UnknownName]) {
+    PartReach::of_part(group).counting(relation);
+}
+
+fn the_terms_the_part_uses(relation: &ProblemRelation, group: &[UnknownName]) {
+    PartReach::of_part(group).uses(relation);
+}
+
+/// What M joined unknowns reach one level below, each alone and as one
+/// part, and what counts for the part, cost what the relation lists, M
+/// squared: no unknown walks what the others are listed at.
+#[test]
+fn composing_a_wide_part_one_level_down_costs_what_the_relation_lists() {
+    for shape in Wide::ALL {
+        for (what, compose) in [
+            ("each unknown below", each_unknown_below as fn(&_, &_)),
+            ("the part below", the_part_below),
+            ("what counts for the part", what_counts_for_the_part),
+        ] {
+            assert_costs_what_is_listed(&format!("{what} in {shape:?}"), |m| {
+                steps_of(shape, m, compose)
+            });
+        }
+    }
+}
+
+/// The terms a part of M joined unknowns uses, of an objective whose M
+/// terms each name them all, cost what the relation lists too.
+#[test]
+fn the_terms_a_wide_part_uses_cost_what_the_relation_lists() {
+    assert_costs_what_is_listed("the terms the part uses in DenseTerms", |m| {
+        steps_of(Wide::DenseTerms, m, the_terms_the_part_uses)
+    });
 }

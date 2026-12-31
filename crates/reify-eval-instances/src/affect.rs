@@ -30,6 +30,7 @@ use reify_core::{AutoSite, PathName, PathStep};
 use reify_eval_source::HandedPath;
 
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_steps::step;
 
 /// What a problem's unknowns and inputs can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -72,6 +73,7 @@ impl ProblemRelation {
     pub fn of_unknown(&self, unknown: &UnknownName) -> Option<&Reach> {
         self.unknowns
             .iter()
+            .inspect(|_| step())
             .find(|listed| &listed.unknown == unknown)
             .map(|listed| &listed.reach)
     }
@@ -88,6 +90,7 @@ impl ProblemRelation {
     pub fn place(&self, place: &Place) -> Option<&Affectors> {
         self.places
             .iter()
+            .inspect(|_| step())
             .find(|listed| &listed.place == place)
             .map(|listed| &listed.affected_by)
     }
