@@ -392,6 +392,8 @@ pub enum DiagnosticCode {
     StackupDimMismatch,
     /// Error: a stackup contributor's sign is neither +1 nor -1.
     StackupBadSign,
+    /// Error: a stackup contributor's distribution is not a known Distribution variant.
+    StackupBadDistribution,
     /// Error: monte_carlo_stackup receives a non-positive sample count.
     StackupBadSamples,
     /// Error: a multi-case solve receives no load cases.
