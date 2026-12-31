@@ -3,6 +3,7 @@
 use std::fmt;
 
 use faer::sparse::SparseRowMat;
+use reify_core::ContentHash;
 
 use crate::solver::{norm2_squared, spmv_seq};
 use crate::sparse_util::find_in_row;
@@ -72,6 +73,20 @@ impl SpdSystem {
 
     pub fn n_dofs(&self) -> usize {
         self.k.nrows()
+    }
+
+    /// The identity of this system: two systems of equal hash store the same
+    /// entries with the same value bits, so one factor serves both. It hashes
+    /// the arrays in their in-memory form, so it is never persisted.
+    pub fn content_hash(&self) -> ContentHash {
+        let k = self.k.as_ref();
+        let row_ptr = k.symbolic().row_ptr();
+        let stored = ..row_ptr[self.n_dofs()];
+        ContentHash::combine_all([
+            ContentHash::of(bytemuck::cast_slice(row_ptr)),
+            ContentHash::of(bytemuck::cast_slice(&k.symbolic().col_idx()[stored])),
+            ContentHash::of(bytemuck::cast_slice(&k.val()[stored])),
+        ])
     }
 
     pub(crate) fn matrix(&self) -> &SparseRowMat<usize, f64> {

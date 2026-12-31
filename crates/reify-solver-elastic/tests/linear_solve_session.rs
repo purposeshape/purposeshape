@@ -8,6 +8,8 @@
 //! - `SpdSolver` sessions on both tiers: the tier decision, the lazy factor,
 //!   the zero-RHS rule, the true residual on every tier, typed stops instead
 //!   of panics, phases and cooperative cancel, and agreement of the tiers.
+//! - What a caller that keeps sessions reads: a system's content hash, whether
+//!   a session has built its factor, and the bytes it holds.
 //! - The hooks a detached factorisation worker (ι) relies on: carrying the
 //!   probe to another thread, holding the numeric step at a barrier, and
 //!   panicking in it. Every wait is a blocking handshake with no timeout.
@@ -782,6 +784,102 @@ fn bt5_a_second_rhs_reuses_the_session_factor() {
     assert_eq!(first.report.reuse, FactorReuse::None);
     assert_eq!(second.report.reuse, FactorReuse::SessionFactor);
     assert_eq!(bits(&second.u), bits(&fresh));
+}
+
+// ---------------------------------------------------------------------------
+// Identity of a system, and what a kept session holds.
+// ---------------------------------------------------------------------------
+
+/// `k`'s stored entries, in row-major order.
+fn triplets(k: &SparseRowMat<usize, f64>) -> Vec<Triplet<usize, usize, f64>> {
+    k.triplet_iter()
+        .map(|t| Triplet::new(t.row, t.col, *t.val))
+        .collect()
+}
+
+#[test]
+fn equal_matrices_built_apart_have_equal_content_hashes() {
+    let cantilever = || system(build_cantilever().0);
+    assert_eq!(cantilever().content_hash(), cantilever().content_hash());
+    let line = || system(tridiagonal(80));
+    assert_eq!(line().content_hash(), line().content_hash());
+}
+
+#[test]
+fn one_bit_or_one_stored_zero_changes_the_content_hash() {
+    let n = 80;
+    let k = tridiagonal(n);
+    let original = system(k.clone()).content_hash();
+    let rebuilt = |entries: &[Triplet<usize, usize, f64>]| {
+        system(SparseRowMat::try_new_from_triplets(n, n, entries).unwrap()).content_hash()
+    };
+
+    let mut one_bit = triplets(&k);
+    assert_eq!(rebuilt(&one_bit), original, "premise: the rebuild is exact");
+    let entry = one_bit
+        .iter_mut()
+        .find(|t| (t.row, t.col) == (40, 41))
+        .expect("a stored off-diagonal entry");
+    entry.val = entry.val.next_up();
+    assert_ne!(rebuilt(&one_bit), original, "one value bit");
+
+    let mut stored_zero = triplets(&k);
+    stored_zero.push(Triplet::new(40, 60, 0.0));
+    assert_ne!(rebuilt(&stored_zero), original, "one more stored entry");
+}
+
+#[test]
+fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
+    let (system, f) = cantilever();
+    let zero = vec![0.0; f.len()];
+
+    let mut direct = prepared(&system, LinearSolverChoice::Direct);
+    assert!(!direct.has_factor(), "prepare only analyses");
+    solve(&mut direct, &zero, LIMITS, None).expect("zero RHS");
+    assert!(!direct.has_factor(), "a zero RHS never factors");
+    solve(&mut direct, &f, LIMITS, None).expect("Direct solve");
+    assert!(direct.has_factor());
+
+    let mut iterative = prepared(&system, LinearSolverChoice::Iterative);
+    assert!(!iterative.has_factor());
+    solve(&mut iterative, &f, LIMITS, None).expect("Iterative solve");
+    assert!(!iterative.has_factor(), "PCG builds no factor");
+}
+
+#[test]
+fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
+    let (k, f) = build_cantilever();
+    let nnz = k.compute_nnz() as u64;
+    let system = system(k);
+
+    let iterative = prepared(&system, LinearSolverChoice::Iterative).held_bytes();
+    assert!(
+        iterative >= 8 * nnz,
+        "{iterative} bytes cannot hold {nnz} stored values"
+    );
+
+    let mut direct = prepared(&system, LinearSolverChoice::Direct);
+    let analysed = direct.held_bytes();
+    let factor_bytes = solve(&mut direct, &f, LIMITS, None)
+        .expect("Direct solve")
+        .report
+        .factor
+        .expect("Direct ran the symbolic analysis")
+        .factor_bytes;
+    assert_eq!(analysed, iterative + factor_bytes);
+    assert_eq!(direct.held_bytes(), analysed, "a solve changes nothing");
+
+    let over_budget = SolvePolicy {
+        auto_direct_budget: factor_bytes - 1,
+        ..SolvePolicy::default()
+    };
+    let auto = prepare(&system, LinearSolverChoice::Auto, &over_budget).expect("prepare");
+    assert_eq!(auto.decision().strategy, JACOBI, "premise: over the budget");
+    assert_eq!(
+        auto.held_bytes(),
+        iterative,
+        "the estimate of a factor that is never built is not held"
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use faer::sparse::{FaerError, SparseColMat};
+use faer::sparse::{FaerError, SparseColMat, SparseRowMat};
 
 use super::control::{SolveControl, SolvePhase};
 use super::direct::{self, DirectTier, F64_BYTES, Symbolic};
@@ -83,6 +83,25 @@ impl SpdSolver {
 
     pub fn decision(&self) -> &StrategyDecision {
         &self.decision
+    }
+
+    /// Whether an earlier solve built this session's factor; never true on
+    /// an iterative tier.
+    pub fn has_factor(&self) -> bool {
+        match &self.tier {
+            Tier::Direct(direct) => direct.is_factored(),
+            Tier::Jacobi => false,
+        }
+    }
+
+    /// What keeping this session costs in memory: its `K`, and the factor
+    /// its tier predicts, counted whether or not a solve has built it yet.
+    pub fn held_bytes(&self) -> u64 {
+        let factor_bytes = match (&self.tier, self.estimate) {
+            (Tier::Direct(_), Some(estimate)) => estimate.factor_bytes,
+            _ => 0,
+        };
+        compressed_matrix_bytes(self.system.matrix()).saturating_add(factor_bytes)
     }
 
     /// Solves `K·u = rhs`. A zero `rhs` returns `u = 0` without touching the
@@ -210,7 +229,7 @@ const INDEX_BYTES: u64 = size_of::<usize>() as u64;
 /// The symbolic analysis of `system`.
 fn analyse(system: &SpdSystem) -> Result<Analysis, SolveFailure> {
     let k = system.matrix();
-    let failure = |error| analyse_failure(error, column_major_bytes(k.ncols(), k.compute_nnz()));
+    let failure = |error| analyse_failure(error, compressed_matrix_bytes(k));
     let csc = k.to_col_major().map_err(failure)?;
     let symbolic = direct::analyse(csc.as_ref().symbolic()).map_err(failure)?;
     Ok(Analysis {
@@ -221,11 +240,11 @@ fn analyse(system: &SpdSystem) -> Result<Analysis, SolveFailure> {
 }
 
 /// The typed failure for a `FaerError` of the analysis, whose reservations
-/// are bounded by the column-major copy's `column_major_bytes`.
-fn analyse_failure(error: FaerError, column_major_bytes: u64) -> SolveFailure {
+/// are bounded by the column-major copy's `copy_bytes`.
+fn analyse_failure(error: FaerError, copy_bytes: u64) -> SolveFailure {
     match error {
         FaerError::OutOfMemory => SolveFailure::OutOfMemory {
-            requested: column_major_bytes,
+            requested: copy_bytes,
             phase: SolvePhase::Analyse,
         },
         FaerError::IndexOverflow => SolveFailure::IndexOverflow,
@@ -233,10 +252,10 @@ fn analyse_failure(error: FaerError, column_major_bytes: u64) -> SolveFailure {
     }
 }
 
-/// The column-major copy's size: `n+1` column pointers, and a row index and
-/// a value per stored entry.
-fn column_major_bytes(ncols: usize, nnz: usize) -> u64 {
-    (ncols as u64 + 1)
+/// The size of the square `k`, and equally of its column-major copy: `n+1`
+/// row or column pointers, and an index and a value per stored entry.
+fn compressed_matrix_bytes(k: &SparseRowMat<usize, f64>) -> u64 {
+    (k.nrows() as u64 + 1)
         .saturating_mul(INDEX_BYTES)
-        .saturating_add((nnz as u64).saturating_mul(INDEX_BYTES + F64_BYTES))
+        .saturating_add((k.compute_nnz() as u64).saturating_mul(INDEX_BYTES + F64_BYTES))
 }

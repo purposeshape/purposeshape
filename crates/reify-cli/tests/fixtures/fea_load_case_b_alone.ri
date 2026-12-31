@@ -1,0 +1,25 @@
+// Case B of fea_load_cases_factor_reuse.ri solved by itself, for
+// crates/reify-cli/tests/harness_cli_eval/cli_eval_fea_linear_solver.rs.
+module fea_load_case_b_alone
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure FeaLoadCaseBAlone {
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+
+    let load  = PointLoad(point: vertex(body, "tip"), force: 1700.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [load], [mount],
+        ElasticOptions()
+    )
+    let peak_b = max(result.displacement)
+
+    let body = box(length, width, height)
+}

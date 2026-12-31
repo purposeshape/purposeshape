@@ -4970,6 +4970,7 @@ dependencies = [
 name = "reify-solver-elastic"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "faer",
  "reify-build-utils",
  "reify-core",

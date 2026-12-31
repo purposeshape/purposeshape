@@ -1,7 +1,8 @@
 //! The elastic-static linear solve through the engine: which tier a `.ri`
 //! solve takes and says it took, its Warning about a cap the direct tier never
-//! read, the engine's own policy, the coded Errors of a solve that stops, and
-//! the replay of its Info from the persistent cache.
+//! read, the engine's own policy, the coded Errors of a solve that stops, the
+//! one factor its load cases share, and the replay of its Info from the
+//! persistent cache.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
@@ -230,6 +231,69 @@ structure def TwoTiers {{
         iterative.contains("linear solve: jacobi-pcg") && iterative.contains("requested"),
         "{iterative}"
     );
+}
+
+/// Every sample of the field `name` of the ElasticResult `result`.
+fn field_bits(result: &Value, name: &str) -> Vec<u64> {
+    let Value::StructureInstance(instance) = result else {
+        panic!("expected an ElasticResult, got {result:?}");
+    };
+    let Some(Value::Field { lambda, .. }) = instance.fields.get(&name.to_string()) else {
+        panic!("`{name}` must be a field of {instance:?}");
+    };
+    let Value::SampledField(sampled) = lambda.as_ref() else {
+        panic!("`{name}` must be sampled, got {lambda:?}");
+    };
+    assert!(sampled.data.iter().any(|x| *x != 0.0), "`{name}` is zero");
+    sampled.data.iter().map(|x| x.to_bits()).collect()
+}
+
+#[test]
+fn a_load_case_on_an_earlier_cases_factor_is_bit_identical_to_its_own_solve() {
+    const LOAD_B: &str = "force: 1700N";
+    let alone = cantilever("ElasticOptions()").replace("force: 1000N", LOAD_B);
+    assert!(alone.contains(LOAD_B), "{alone}");
+    let sweep = format!(
+        r#"{IMPORTS}
+structure Cantilever {{
+    let body = box(1000mm, 100mm, 100mm)
+    let mount = FixedSupport(target: face(body, "root"))
+    let case_a = LoadCase(
+        name:     "A",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000N)],
+        supports: [mount],
+    )
+    let case_b = LoadCase(
+        name:     "B",
+        loads:    [PointLoad(point: vertex(body, "tip"), {LOAD_B})],
+        supports: [mount],
+    )
+    let results = solve_load_cases(
+        Steel_AISI_1045(), 1000mm, 100mm, 100mm, [case_a, case_b], ElasticOptions()
+    )
+    let result = results.cases["B"]
+}}
+"#
+    );
+    let solve_b = |source: &str| {
+        let probe = FaultProbe::new();
+        let _installed = probe.install();
+        let (diagnostics, result) = eval(&mut engine(), source);
+        assert_no_error(&diagnostics);
+        (
+            result.expect("the scene has a result"),
+            probe.numeric_calls(),
+        )
+    };
+    let (shared, sweep_factorisations) = solve_b(&sweep);
+    let (own, _) = solve_b(&alone);
+    assert_eq!(sweep_factorisations, 1, "one factor for both cases");
+    for field in ["displacement", "stress"] {
+        assert!(
+            field_bits(&shared, field) == field_bits(&own, field),
+            "case B's {field} depends on whose factor it was solved on"
+        );
+    }
 }
 
 #[test]

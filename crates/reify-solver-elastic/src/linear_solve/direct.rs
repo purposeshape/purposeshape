@@ -251,6 +251,11 @@ impl DirectTier {
         }
     }
 
+    /// Whether an earlier solve built the numeric factor.
+    pub(crate) fn is_factored(&self) -> bool {
+        matches!(self.stage, Stage::Factored { .. })
+    }
+
     /// `A⁻¹·rhs`, factoring first if no earlier solve did.
     pub(crate) fn solve(
         &mut self,
