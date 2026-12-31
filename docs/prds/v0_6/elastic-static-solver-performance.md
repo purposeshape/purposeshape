@@ -700,10 +700,11 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
 
 ### C13. Warm state
 
-- AMG tier: unchanged semantics (`CgWarmState` donated after every solve, read iff `!deterministic &&
-  warm_start_beneficial`). Direct tier: a donated warm state is ignored, `warm_started = false`, and
-  the fresh `u` is still donated (a later over-budget solve can use it). `CgWarmState` keeps its name
-  and registration.
+- Every solve donates its iterate (`CgWarmState`) and, after a Direct solve, the factor C14 keeps
+  beside it. AMG tier: unchanged semantics (the prior iterate is read iff `!deterministic &&
+  warm_start_beneficial`). Direct tier: the prior iterate is ignored and `warm_started = false`, the
+  prior factor is reused under C14's rules, and the fresh `u` is still donated (a later over-budget
+  solve can use it). `CgWarmState` keeps its name and registration. [Amended 2026-12-31, π #8379]
 - `warm_state.rs`'s header ("direct-solve symbolic-factorization caching is out of scope for v0.3") is
   replaced by a pointer to C14.
 - **Ownership of the warm-state value (β).** The trampoline in `elastic_static.rs` passes the prior
