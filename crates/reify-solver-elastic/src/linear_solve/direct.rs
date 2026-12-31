@@ -253,14 +253,16 @@ enum Stage {
 }
 
 impl DirectTier {
-    /// A tier that will factor `csc` on `symbolic`, this session's analysis.
-    pub(crate) fn analysed(symbolic: Symbolic, csc: SparseColMat<usize, f64>) -> Self {
+    /// A tier whose first solve factors `csc` on `symbolic` and reports
+    /// `reuse`.
+    pub(crate) fn analysed(
+        symbolic: Arc<Symbolic>,
+        csc: SparseColMat<usize, f64>,
+        reuse: FactorReuse,
+    ) -> Self {
         Self {
-            symbolic: Arc::new(symbolic),
-            stage: Stage::Analysed {
-                csc,
-                reuse: FactorReuse::None,
-            },
+            symbolic,
+            stage: Stage::Analysed { csc, reuse },
         }
     }
 

@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use faer::sparse::{FaerError, SparseRowMat};
+use faer::sparse::{FaerError, SparseColMat, SparseRowMat};
 
-use super::cached::CachedFactor;
+use super::cached::{CachedFactor, Served};
 use super::control::{SolveControl, SolvePhase};
 use super::direct::{self, DirectTier, F64_BYTES};
 use super::outcome::{FactorReuse, Solution, SolveFailure, SolveLimits, SolveReport, SolveStop};
@@ -78,11 +78,12 @@ impl SpdSolver {
         cached: &CachedFactor,
         ctl: &mut SolveControl<'_>,
     ) -> Result<Self, SolveStop> {
-        if choice != LinearSolverChoice::Iterative && cached.is_factor_of(&system, choice) {
-            Self::decided(system, choice, policy, Some(cached.factored_tier()))
-        } else {
-            Self::prepare(system, choice, policy, ctl)
-        }
+        let direct = match cached.serves(&system, choice) {
+            Served::Factor => cached.factored_tier(),
+            Served::Analysis => cached.analysed_tier(column_major(&system)?),
+            Served::Nothing => return Self::prepare(system, choice, policy, ctl),
+        };
+        Self::decided(system, choice, policy, Some(direct))
     }
 
     /// The session whose tier `policy` picks. `direct` is the Direct tier the
@@ -263,19 +264,30 @@ const INDEX_BYTES: u64 = size_of::<usize>() as u64;
 
 /// A Direct tier on a new symbolic analysis of `system`.
 fn analyse(system: &SpdSystem) -> Result<DirectTier, SolveFailure> {
-    let k = system.matrix();
-    let failure = |error| analyse_failure(error, compressed_matrix_bytes(k));
-    let csc = k.to_col_major().map_err(failure)?;
-    let symbolic = direct::analyse(csc.as_ref().symbolic()).map_err(failure)?;
-    Ok(DirectTier::analysed(symbolic, csc))
+    let csc = column_major(system)?;
+    let symbolic =
+        direct::analyse(csc.as_ref().symbolic()).map_err(|error| analyse_failure(error, system))?;
+    Ok(DirectTier::analysed(
+        Arc::new(symbolic),
+        csc,
+        FactorReuse::None,
+    ))
 }
 
-/// The typed failure for a `FaerError` of the analysis, whose reservations
-/// are bounded by the column-major copy's `copy_bytes`.
-fn analyse_failure(error: FaerError, copy_bytes: u64) -> SolveFailure {
+/// The column-major copy of `system`'s `K` that a numeric factorisation reads.
+fn column_major(system: &SpdSystem) -> Result<SparseColMat<usize, f64>, SolveFailure> {
+    system
+        .matrix()
+        .to_col_major()
+        .map_err(|error| analyse_failure(error, system))
+}
+
+/// The typed failure for a `FaerError` of the analysis of `system`, whose
+/// reservations are bounded by the column-major copy's.
+fn analyse_failure(error: FaerError, system: &SpdSystem) -> SolveFailure {
     match error {
         FaerError::OutOfMemory => SolveFailure::OutOfMemory {
-            requested: copy_bytes,
+            requested: compressed_matrix_bytes(system.matrix()),
             phase: SolvePhase::Analyse,
         },
         FaerError::IndexOverflow => SolveFailure::IndexOverflow,

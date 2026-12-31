@@ -4,9 +4,11 @@
 
 use std::sync::Arc;
 
+use faer::sparse::SparseColMat;
 use reify_core::ContentHash;
 
 use super::direct::{DirectTier, Symbolic};
+use super::outcome::FactorReuse;
 use super::policy::{FactorEstimate, LinearSolverChoice};
 use super::system::SpdSystem;
 
@@ -19,8 +21,18 @@ use super::system::SpdSystem;
 pub struct CachedFactor {
     content: ContentHash,
     choice: LinearSolverChoice,
+    pattern: ContentHash,
     symbolic: Arc<Symbolic>,
     values: Arc<Vec<f64>>,
+}
+
+/// The part of a [`CachedFactor`] that serves a system.
+pub(crate) enum Served {
+    /// The factor itself: it is the one a fresh session would build.
+    Factor,
+    /// The symbolic analysis: the system stores the same positions.
+    Analysis,
+    Nothing,
 }
 
 impl CachedFactor {
@@ -33,6 +45,7 @@ impl CachedFactor {
         Self {
             content: system.content_hash(),
             choice,
+            pattern: system.pattern_hash(),
             symbolic,
             values,
         }
@@ -43,14 +56,31 @@ impl CachedFactor {
         self.symbolic.estimate()
     }
 
-    /// Whether this is the factor a fresh session under `choice` would build
-    /// for `system`.
-    pub(crate) fn is_factor_of(&self, system: &SpdSystem, choice: LinearSolverChoice) -> bool {
-        (self.content, self.choice) == (system.content_hash(), choice)
+    /// What of this serves `system` under `choice`. An iterative session needs
+    /// neither part.
+    pub(crate) fn serves(&self, system: &SpdSystem, choice: LinearSolverChoice) -> Served {
+        if choice == LinearSolverChoice::Iterative {
+            Served::Nothing
+        } else if (self.content, self.choice) == (system.content_hash(), choice) {
+            Served::Factor
+        } else if self.pattern == system.pattern_hash() {
+            Served::Analysis
+        } else {
+            Served::Nothing
+        }
     }
 
     /// A Direct tier on this factor.
     pub(crate) fn factored_tier(&self) -> DirectTier {
         DirectTier::factored(Arc::clone(&self.symbolic), Arc::clone(&self.values))
+    }
+
+    /// A Direct tier that will factor `csc` on this symbolic analysis.
+    pub(crate) fn analysed_tier(&self, csc: SparseColMat<usize, f64>) -> DirectTier {
+        DirectTier::analysed(
+            Arc::clone(&self.symbolic),
+            csc,
+            FactorReuse::SymbolicAcrossEvaluations,
+        )
     }
 }
