@@ -272,6 +272,8 @@ pub(crate) struct CantileverFeaSolve {
     pub max_von_mises: f64,
     /// What solved the system, why, and at what cost.
     pub report: SolveReport,
+    /// The load case whose factor the solve reused.
+    pub factor_from: Option<String>,
     /// True iff the iterative tier started from the prior warm state.
     pub warm_started: bool,
     /// Tet connectivity (length n_tets = nx·ny·nz·6).
@@ -1194,7 +1196,7 @@ fn solve_single_shot(
     grid_override: Option<(usize, usize, usize)>,
     prior_warm_state: Option<&OpaqueState>,
     bcs: &CantileverBcs,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(CantileverFeaSolve, WarmDonation), EarlyOutcome> {
     solve_cantilever_fea(
@@ -1371,7 +1373,7 @@ fn solve_tet_route(
     if edge.is_cancelled() {
         return Err(Box::new(ComputeOutcome::Cancelled));
     }
-    route_diagnostics.push(strategy_info(&fea.report));
+    route_diagnostics.push(strategy_info(&fea.report, fea.factor_from.as_deref()));
     let grid = seed_grid(&fea);
 
     let (aposteriori, refined_solve) =
@@ -1458,7 +1460,7 @@ fn adaptive_refinement(
     bcs: &CantileverBcs,
     fea: &CantileverFeaSolve,
     grid: &GridSpec,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
     let adaptive_request = inputs.options.map(|options| options.adaptive);
@@ -3146,7 +3148,7 @@ pub(crate) fn solve_cantilever_fea(
     // The warm state an earlier solve donated; `edge` is where this one
     // reports and what may cancel it. Both pass to the linear solve untouched.
     prior: Option<&OpaqueState>,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
 ) -> Result<(CantileverFeaSolve, WarmDonation), CantileverSolveError> {
     // ── Mesh ──────────────────────────────────────────────────────────────────
     //
@@ -3517,6 +3519,7 @@ pub(crate) fn solve_cantilever_fea(
             tip_nodes,
             max_von_mises,
             report: solution.report,
+            factor_from: solution.factor_from,
             warm_started: solution.warm_started,
             tet_connectivity,
             nodal_stress,
@@ -3661,7 +3664,8 @@ impl IterateRecord {
     ) -> AdaptiveEstimate {
         let zz = zz_indicator(&solve, material);
         let n_dofs = 3 * solve.coords.len();
-        self.strategy_infos.push(strategy_info(&solve.report));
+        self.strategy_infos
+            .push(strategy_info(&solve.report, solve.factor_from.as_deref()));
         self.last_global_indicator = zz.global_relative_energy_error;
         self.last_n_dofs = n_dofs;
         self.last_iterate = Some(EstimatedSolve {

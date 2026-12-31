@@ -15,8 +15,8 @@ use reify_ir::{OpaqueState, ParamNotApplicable, Value};
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
-    LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveEvent, SolveFailure,
-    SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy,
+    FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveEvent,
+    SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy,
     StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
@@ -24,6 +24,7 @@ use reify_solver_elastic::{
     assemble_stiffness,
 };
 
+use super::solver_reuse::{CaseReuse, SolverReuse};
 use super::stdlib_inputs::{
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, declared_cg_solver_options,
     declared_linear_solver,
@@ -82,15 +83,16 @@ impl LinearSolveOptions {
     }
 }
 
-/// Where a solve reports its progress, what may cancel it, and the engine's
-/// tier budgets.
-pub(crate) struct SolveEdge {
+/// Where a solve reports its progress, what may cancel it, the engine's tier
+/// budgets, and the solvers it shares with the other cases of its sweep.
+pub(crate) struct SolveEdge<'a> {
     sink: Option<Arc<dyn SolverProgressSink>>,
     cancel: Option<CancellationHandle>,
     policy: SolvePolicy,
+    reuse: Option<CaseReuse<'a>>,
 }
 
-impl SolveEdge {
+impl<'a> SolveEdge<'a> {
     pub(crate) fn new(
         sink: Option<Arc<dyn SolverProgressSink>>,
         cancel: Option<CancellationHandle>,
@@ -100,6 +102,16 @@ impl SolveEdge {
             sink,
             cancel,
             policy,
+            reuse: None,
+        }
+    }
+
+    /// This edge, for the solve of the load case named `case`: it shares
+    /// `solvers` with the other cases of its sweep.
+    pub(crate) fn reusing(self, solvers: &'a SolverReuse, case: &'a str) -> Self {
+        Self {
+            reuse: Some(solvers.for_case(case)),
+            ..self
         }
     }
 
@@ -181,6 +193,8 @@ pub(crate) struct StaticSolution {
     /// Displacements, three per node.
     pub(crate) u: Arc<Vec<f64>>,
     pub(crate) report: SolveReport,
+    /// The load case whose factor this solve reused.
+    pub(crate) factor_from: Option<String>,
     /// Whether PCG started from the prior warm state.
     pub(crate) warm_started: bool,
     pub(crate) donation: WarmDonation,
@@ -231,7 +245,7 @@ pub(crate) fn solve_static(
     clamped_nodes: &[usize],
     options: LinearSolveOptions,
     prior: Option<&OpaqueState>,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
 ) -> Result<StaticSolution, StaticSolveStop> {
     let connectivity: Vec<&[usize]> = mesh.elements.iter().map(|e| e.connectivity).collect();
     if let Some(part) =
@@ -262,36 +276,52 @@ pub(crate) fn solve_static(
         .map(|warm| warm.u.as_slice())
         .filter(|u| warm_start_beneficial(&k, &f, u));
 
+    let warm_for = |strategy| better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
+
     let system = SpdSystem::new(k)
         .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
-    let opening = opening_strategy(options.choice, &edge.policy);
-    let mut solver = SpdSolver::prepare(
-        Arc::new(system),
-        options.choice,
-        &edge.policy,
-        &mut SolveControl::new(&mut |event| edge.on_event(opening, event)),
-    )
-    .map_err(|stop| solve_stop(stop, opening, mesh.coords))?;
-
-    let strategy = solver.decision().strategy;
-    let warm = better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
+    let prepare = |system| {
+        let opening = opening_strategy(options.choice, &edge.policy);
+        SpdSolver::prepare(
+            system,
+            options.choice,
+            &edge.policy,
+            &mut SolveControl::new(&mut |event| edge.on_event(opening, event)),
+        )
+        .map_err(|stop| solve_stop(stop, opening, mesh.coords))
+    };
     let limits = SolveLimits {
         tolerance: options.limits.tolerance,
         max_iter: options.limits.max_iter,
     };
-    let solution = solver
-        .solve(
-            &f,
-            limits,
-            warm,
-            &mut SolveControl::new(&mut |event| edge.on_event(strategy, event)),
-        )
-        .map_err(|stop| solve_stop(stop, strategy, mesh.coords))?;
+    let solve = |solver: &mut SpdSolver| {
+        let strategy = solver.decision().strategy;
+        solver
+            .solve(
+                &f,
+                limits,
+                warm_for(strategy),
+                &mut SolveControl::new(&mut |event| edge.on_event(strategy, event)),
+            )
+            .map_err(|stop| solve_stop(stop, strategy, mesh.coords))
+    };
+    let system = Arc::new(system);
+    let (solution, factor_from) = match edge.reuse {
+        Some(reuse) => reuse.solve(
+            system,
+            options.choice,
+            edge.policy.direct_ceiling,
+            prepare,
+            solve,
+        )?,
+        None => (solve(&mut prepare(system)?)?, None),
+    };
     Ok(StaticSolution {
         donation: WarmDonation::of_displacement(Arc::clone(&solution.u)),
         u: solution.u,
+        warm_started: warm_for(solution.report.decision.strategy).is_some(),
         report: solution.report,
-        warm_started: warm.is_some(),
+        factor_from,
     })
 }
 
@@ -387,9 +417,10 @@ fn opening_strategy(choice: LinearSolverChoice, policy: &SolvePolicy) -> Strateg
     }
 }
 
-/// The Info naming what solved a mesh and why. Its text depends only on the
-/// report.
-pub(crate) fn strategy_info(report: &SolveReport) -> Diagnostic {
+/// The Info naming what solved a mesh, why, and what earlier work it reused.
+/// `factor_from` is the load case whose factor it was. The text depends on
+/// nothing else.
+pub(crate) fn strategy_info(report: &SolveReport, factor_from: Option<&str>) -> Diagnostic {
     let reason = match report.decision.reason {
         StrategyReason::AutoWithinBudget {
             predicted_bytes,
@@ -423,13 +454,27 @@ pub(crate) fn strategy_info(report: &SolveReport) -> Diagnostic {
         },
     };
     Diagnostic::info(format!(
-        "linear solve: {} ({reason}); {} DOFs, {} iterations, true relative residual {:.3e}",
+        "linear solve: {} ({reason}); {} DOFs, {} iterations, true relative residual {:.3e}{}",
         strategy_name(report.decision.strategy),
         report.n_dofs,
         report.iterations.unwrap_or(0),
         report.true_rel_residual,
+        reuse_clause(report.reuse, factor_from),
     ))
     .with_code(DiagnosticCode::FeaLinearSolveStrategy)
+}
+
+/// The Info's last clause, empty for a solve that reused nothing.
+fn reuse_clause(reuse: FactorReuse, factor_from: Option<&str>) -> String {
+    match (reuse, factor_from) {
+        (FactorReuse::None, _) => String::new(),
+        (FactorReuse::SessionFactor, Some(case)) => format!("; factor reused (case {case})"),
+        (FactorReuse::SessionFactor, None) => "; factor reused".to_string(),
+        (FactorReuse::CachedAcrossEvaluations, _) => "; factor reused (cached)".to_string(),
+        (FactorReuse::SymbolicAcrossEvaluations, _) => {
+            "; symbolic analysis reused (cached)".to_string()
+        }
+    }
 }
 
 /// The Warning that `options.limits.max_iter`, set off the stdlib's declared
