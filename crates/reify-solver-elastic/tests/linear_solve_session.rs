@@ -20,9 +20,7 @@
 //! No row asserts a wall-clock time or a committed bit pattern; bit equality
 //! is compared within one run.
 
-use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use faer::sparse::linalg::cholesky::{
     CholeskySymbolicParams, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
@@ -36,18 +34,20 @@ use reify_solver_elastic::linear_solve::fault_injection::{
 };
 use reify_solver_elastic::linear_solve::{
     CachedFactor, FactorEstimate, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind,
-    Solution, SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy,
-    SolveStop, SpdSolver, SpdSystem, Strategy, StrategyDecision, StrategyReason,
+    SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy, SolveStop, SpdSolver,
+    SpdSystem, Strategy, StrategyDecision, StrategyReason,
 };
 use reify_solver_elastic::split_cholesky::SplitCholesky;
-use reify_solver_elastic::{
-    AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness, never_cancel,
-};
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
-use fea_harness::{bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes};
+use fea_harness::bits;
+#[path = "common/linear_solve_fixtures.rs"]
+mod linear_solve_fixtures;
+use linear_solve_fixtures::{
+    BT4_A, BT4_B, BT4_N, LIMITS, build_cantilever, calls, cantilever, indefinite_block, prepare,
+    prepared, quiet, recorded, scattered_rhs, solve, system, unit_pair,
+};
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
 use spd_fixtures::{
@@ -226,85 +226,9 @@ fn probe_sees_only_its_own_thread_and_only_while_installed() {
 // Session fixtures.
 // ---------------------------------------------------------------------------
 
-const LIMITS: SolveLimits = SolveLimits {
-    tolerance: 1e-6,
-    max_iter: 10_000,
-};
-
 const GIB: u64 = 1024 * 1024 * 1024;
 
 const JACOBI: Strategy = Strategy::Pcg(PreconditionerKind::Jacobi);
-
-/// F1: the engine's smoke cantilever after boundary conditions — a
-/// 1.0×0.1×0.1 m steel beam on a 60×1×6 Kuhn-split hex grid, the x=0 face
-/// clamped and −1000 N in z spread equally over the x=L face. 2,562 DOF.
-fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
-    const L: f64 = 1.0;
-    const NX: usize = 60;
-    let steel = IsotropicElastic {
-        youngs_modulus: 205e9,
-        poisson_ratio: 0.29,
-    };
-    let (nodes, conns) = box_p1_mesh(L, 0.1, 0.1, NX, 1, 6);
-    let stiffness: Vec<ElementStiffness> = conns
-        .iter()
-        .map(|conn| element_stiffness(ElementOrder::P1, &conn.map(|i| nodes[i]), &steel))
-        .collect();
-    let elements: Vec<AssemblyElement<'_>> = conns
-        .iter()
-        .zip(&stiffness)
-        .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
-        .collect();
-    let ControlFlow::Continue(mut k) =
-        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
-
-    let tol = 0.5 * L / NX as f64;
-    let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
-    dedup_bcs(&mut clamp);
-    let tip = end_face_nodes(&nodes, L, tol);
-    let mut f = vec![0.0; 3 * nodes.len()];
-    for &n in &tip {
-        f[3 * n + 2] -= 1000.0 / tip.len() as f64;
-    }
-    apply_dirichlet_row_elimination(&mut k, &mut f, &clamp);
-    (k, f)
-}
-
-fn cantilever() -> (Arc<SpdSystem>, Vec<f64>) {
-    static F1: OnceLock<(SparseRowMat<usize, f64>, Vec<f64>)> = OnceLock::new();
-    let (k, f) = F1.get_or_init(build_cantilever);
-    let system = system(k.clone());
-    assert_eq!(
-        system.n_dofs(),
-        2562,
-        "F1 is the 2,562-DOF smoke cantilever"
-    );
-    (system, f.clone())
-}
-
-/// F2 (BT4): the identity with the indefinite block `[[1,2],[2,1]]` at
-/// `(BT4_A, BT4_B)` — its pivots are 1 then 1 − 2·2 = −3 — plus the SPD pair
-/// `[[4,1],[1,4]]` at `BT4_SPD_PAIR`. With the indefinite block alone faer's
-/// postordered AMD leaves the later block DOF at its own position, where a
-/// swapped permutation direction would name the same DOF; the SPD pair
-/// straddles the block and shifts it.
-const BT4_N: usize = 12;
-const BT4_A: usize = 3;
-const BT4_B: usize = 7;
-const BT4_SPD_PAIR: (usize, usize) = (1, 10);
-
-fn indefinite_block() -> SparseRowMat<usize, f64> {
-    let (c, d) = BT4_SPD_PAIR;
-    let mut trips: Vec<Triplet<usize, usize, f64>> = (0..BT4_N)
-        .map(|i| Triplet::new(i, i, if i == c || i == d { 4.0 } else { 1.0 }))
-        .collect();
-    for (i, j, value) in [(BT4_A, BT4_B, 2.0), (c, d, 1.0)] {
-        trips.push(Triplet::new(i, j, value));
-        trips.push(Triplet::new(j, i, value));
-    }
-    SparseRowMat::try_new_from_triplets(BT4_N, BT4_N, &trips).unwrap()
-}
 
 /// F3: the `supernodal_banded` shape (eigenvalues in [389, 411], κ ≤ 1.06)
 /// with every strict-upper entry replaced by `f64::next_up` of itself, so
@@ -332,69 +256,6 @@ fn dense8() -> SparseRowMat<usize, f64> {
         .flat_map(|i| (0..8).map(move |j| Triplet::new(i, j, if i == j { 9.0 } else { 1.0 })))
         .collect();
     SparseRowMat::try_new_from_triplets(8, 8, &trips).unwrap()
-}
-
-fn system(k: SparseRowMat<usize, f64>) -> Arc<SpdSystem> {
-    Arc::new(SpdSystem::new(k).expect("fixture is a valid SpdSystem"))
-}
-
-/// A deterministic RHS with no structure a solver could accidentally respect.
-fn scattered_rhs(n: usize) -> Vec<f64> {
-    (0..n)
-        .map(|i| ((i * 7919) % 101) as f64 / 101.0 - 0.5)
-        .collect()
-}
-
-fn unit_pair(n: usize, a: usize, b: usize, sign_b: f64) -> Vec<f64> {
-    let mut rhs = vec![0.0; n];
-    rhs[a] = 1.0;
-    rhs[b] = sign_b;
-    rhs
-}
-
-/// Runs `body` under a control that records every event and returns
-/// `Break(())` on the first event `stop` matches.
-fn recorded<R>(
-    stop: impl Fn(&SolveEvent) -> bool,
-    body: impl FnOnce(&mut SolveControl<'_>) -> R,
-) -> (R, Vec<SolveEvent>) {
-    let mut events = Vec::new();
-    let mut on_event = |event: &SolveEvent| {
-        events.push(*event);
-        if stop(event) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    };
-    let result = body(&mut SolveControl::new(&mut on_event));
-    (result, events)
-}
-
-fn quiet<R>(body: impl FnOnce(&mut SolveControl<'_>) -> R) -> R {
-    recorded(|_| false, body).0
-}
-
-fn prepare(
-    system: &Arc<SpdSystem>,
-    choice: LinearSolverChoice,
-    policy: &SolvePolicy,
-) -> Result<SpdSolver, SolveStop> {
-    quiet(|ctl| SpdSolver::prepare(Arc::clone(system), choice, policy, ctl))
-}
-
-fn prepared(system: &Arc<SpdSystem>, choice: LinearSolverChoice) -> SpdSolver {
-    prepare(system, choice, &SolvePolicy::default())
-        .unwrap_or_else(|stop| panic!("{choice:?} prepare: {stop}"))
-}
-
-fn solve(
-    solver: &mut SpdSolver,
-    rhs: &[f64],
-    limits: SolveLimits,
-    warm: Option<&[f64]>,
-) -> Result<Solution, SolveStop> {
-    quiet(|ctl| solver.solve(rhs, limits, warm, ctl))
 }
 
 /// F1's predicted factor bytes, read from Auto's decision under the default
@@ -857,11 +718,6 @@ fn prepared_from(
 ) -> SpdSolver {
     prepare_from(system, choice, &SolvePolicy::default(), cached)
         .unwrap_or_else(|stop| panic!("{choice:?} prepare_from_cache: {stop}"))
-}
-
-/// How many symbolic and numeric calls `probe` has counted.
-fn calls(probe: &FaultProbe) -> (usize, usize) {
-    (probe.symbolic_calls(), probe.numeric_calls())
 }
 
 /// The bits of a session's first solve of `rhs`, with nothing cached.
