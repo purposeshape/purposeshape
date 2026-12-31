@@ -225,6 +225,91 @@ class PathForm(CheckerCase):
         self.assertEqual(run_checker(self.repo.root, "--help").returncode, 0)
 
 
+class BareForms(CheckerCase):
+    def setUp(self):
+        super().setUp()
+        self.repo.add_fixtures(f"{FIX}/alpha_probe.ri")
+
+    def test_bare_name_of_a_prd_gate_fixture(self):
+        self.assertViolates(
+            "probe alpha_probe.ri exits 1", "bare-name",
+            "alpha_probe.ri", [f"{FIX}/alpha_probe.ri"],
+        )
+
+    def test_bare_name_of_a_crate_fixture(self):
+        self.repo.add_fixtures(f"{CRATE_FIX}/beta_case.ri")
+        self.assertViolates(
+            "see `beta_case.ri`", "bare-name",
+            "beta_case.ri", [f"{CRATE_FIX}/beta_case.ri"],
+        )
+
+    def test_bare_name_tracked_twice_offers_both(self):
+        self.repo.add_fixtures(f"{CRATE_FIX}/alpha_probe.ri")
+        self.assertViolates(
+            "see `alpha_probe.ri`", "bare-name",
+            "alpha_probe.ri", [f"{CRATE_FIX}/alpha_probe.ri", f"{FIX}/alpha_probe.ri"],
+        )
+
+    def test_bare_names_that_do_not_identify_a_fixture(self):
+        self.repo.add_fixtures(
+            "crates/reify-compiler/stdlib/units_fns.ri",
+            f"{CRATE_FIX}/ports.ri",
+            "examples/shared_name.ri",
+            f"{FIX}/shared_name.ri",
+        )
+        self.assertCitesNothing(
+            "stdlib module `units_fns.ri`",
+            "resolves to nothing: `np-1.ri`",
+            "a plain word: `ports.ri`",
+            "may name the example: `shared_name.ri`",
+        )
+
+    def test_bare_stem_in_a_code_span(self):
+        self.assertViolates(
+            "| cap | `alpha_probe` |", "bare-stem",
+            "alpha_probe", [f"{FIX}/alpha_probe.ri"],
+        )
+
+    def test_bare_stem_as_a_plain_word_in_yaml(self):
+        self.assertViolates(
+            "    binding: check alpha_probe exits 1", "bare-stem",
+            "alpha_probe", [f"{FIX}/alpha_probe.ri"], path=YAML,
+        )
+
+    def test_words_that_are_not_bare_stems(self):
+        self.repo.add_fixtures(f"{FIX}/widget.ri", f"{CRATE_FIX}/gamma_case.ri")
+        self.assertCitesNothing(
+            "the widget",
+            "a crate fixture's stem: gamma_case",
+            "part of a longer name: alpha_probe_two, my-alpha_probe, alpha_probe.rs",
+        )
+
+    def test_a_full_path_is_counted_once(self):
+        self.assertPasses(f"see `{FIX}/alpha_probe.ri`", f"{FIX}/alpha_probe.ri")
+
+    def test_every_citation_of_a_line_is_reported_at_its_column(self):
+        citations, violations = self.scan(
+            f"alpha_probe, alpha_probe.ri, {FIX}/alpha_probe.ri, fixtures/alpha_probe.ri"
+        )
+        self.assertEqual([c["col"] for c in citations], [1, 14, 30, 70])
+        self.assertEqual(
+            [(v["col"], v["kind"]) for v in violations],
+            [(1, "bare-stem"), (14, "bare-name"), (70, "bare-fixtures-dir")],
+        )
+
+    def test_a_comma_separates_citations(self):
+        self.repo.add_fixtures(f"{FIX}/delta_probe.ri")
+        for line, tokens in (
+            ("alpha_probe,delta_probe", ["alpha_probe", "delta_probe"]),
+            ("alpha_probe.ri,delta_probe.ri", ["alpha_probe.ri", "delta_probe.ri"]),
+            ("fixtures/alpha_probe.ri,fixtures/delta_probe.ri",
+             ["fixtures/alpha_probe.ri", "fixtures/delta_probe.ri"]),
+        ):
+            with self.subTest(line):
+                citations, _ = self.scan(line)
+                self.assertEqual([c["token"] for c in citations], tokens)
+
+
 class CannotCheck(CheckerCase):
     def assertCannotCheck(self, needle):
         proc = run_checker(self.repo.root)
