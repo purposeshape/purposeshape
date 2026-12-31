@@ -743,6 +743,29 @@ fn one_bit_or_one_stored_zero_changes_the_content_hash() {
 }
 
 #[test]
+fn the_pattern_hash_reads_the_stored_positions_and_no_value() {
+    let n = 80;
+    let k = tridiagonal(n);
+    let original = system(k.clone());
+    let rebuilt = |entries: &[Triplet<usize, usize, f64>]| {
+        system(SparseRowMat::try_new_from_triplets(n, n, entries).unwrap())
+    };
+    let twin = rebuilt(&triplets(&k));
+    assert_eq!(twin.pattern_hash(), original.pattern_hash(), "built apart");
+
+    let mut one_bit = triplets(&k);
+    one_bit[0].val = one_bit[0].val.next_up();
+    let one_bit = rebuilt(&one_bit);
+    assert_eq!(one_bit.pattern_hash(), original.pattern_hash());
+    assert_ne!(one_bit.content_hash(), original.content_hash());
+
+    let mut stored_zero = triplets(&k);
+    stored_zero.push(Triplet::new(40, 60, 0.0));
+    let stored_zero = rebuilt(&stored_zero);
+    assert_ne!(stored_zero.pattern_hash(), original.pattern_hash());
+}
+
+#[test]
 fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
     let (system, f) = cantilever();
     let zero = vec![0.0; f.len()];
