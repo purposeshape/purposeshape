@@ -26,6 +26,10 @@ impl StaticWarmState {
         &self.iterate.u
     }
 
+    pub(super) fn factor(&self) -> Option<&CachedFactor> {
+        self.factor.as_ref()
+    }
+
     /// The work this state saves the next solve, per byte it holds: the flops
     /// of its factorisation, or 1 for a displacement alone. The warm-state
     /// pool evicts the lowest first. `None` for an empty state.

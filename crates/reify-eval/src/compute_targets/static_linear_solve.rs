@@ -15,9 +15,9 @@ use reify_ir::{OpaqueState, ParamNotApplicable, Value};
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
-    FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl, SolveEvent,
-    SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver, SpdSystem, Strategy,
-    StrategyReason, SystemInvalid, choose_strategy,
+    CachedFactor, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl,
+    SolveEvent, SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver,
+    SpdSystem, Strategy, StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
     AssemblyElement, CgSolverOptions, DirichletBc, apply_dirichlet_row_elimination,
@@ -96,7 +96,8 @@ pub(crate) struct SolveEdge<'a> {
 /// What becomes of a solve's solver once it has answered.
 #[derive(Clone, Copy)]
 enum SolverUse<'a> {
-    /// Its factor is donated to the next evaluation of the same node.
+    /// It starts from the factor the last evaluation of its node kept, and
+    /// its own is kept for the next.
     NextEvaluation,
     /// The other cases of its sweep solve on it.
     Sweep(CaseReuse<'a>),
@@ -244,9 +245,11 @@ pub(crate) enum StaticSolveStop {
 ///
 /// A part no clamped node holds fails before any assembly.
 ///
-/// `prior` is the warm state of an earlier solve. It seeds PCG when the caller
-/// did not ask for a deterministic answer and it starts closer than zero does;
-/// a direct solve, or a prior of another type or size, ignores it.
+/// `prior` is the warm state an earlier evaluation of this node donated. A
+/// direct solve reuses what of its factor serves `K`, `deterministic` or not,
+/// because the answer is bitwise a fresh one. Its displacement seeds PCG when
+/// the caller did not ask for a deterministic answer and it starts closer than
+/// zero does. A prior of another type is ignored.
 ///
 /// # Panics
 /// If `K` breaks the assembly's own contract (not square, not canonical, or
@@ -292,14 +295,15 @@ pub(crate) fn solve_static(
 
     let system = SpdSystem::new(k)
         .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
-    let prepare = |system| {
-        let opening = opening_strategy(options.choice, &edge.policy);
-        SpdSolver::prepare(
-            system,
-            options.choice,
-            &edge.policy,
-            &mut SolveControl::new(&mut |event| edge.on_event(opening, event)),
-        )
+    let prepare = |system, cached: Option<&CachedFactor>| {
+        let (choice, policy) = (options.choice, &edge.policy);
+        let opening = opening_strategy(choice, policy);
+        let mut on_event = |event: &SolveEvent| edge.on_event(opening, event);
+        let ctl = &mut SolveControl::new(&mut on_event);
+        match cached {
+            Some(cached) => SpdSolver::prepare_from_cache(system, choice, policy, cached, ctl),
+            None => SpdSolver::prepare(system, choice, policy, ctl),
+        }
         .map_err(|stop| solve_stop(stop, opening, mesh.coords))
     };
     let limits = SolveLimits {
@@ -320,7 +324,7 @@ pub(crate) fn solve_static(
     let system = Arc::new(system);
     let (solution, factor_from, kept_factor) = match edge.afterwards {
         SolverUse::NextEvaluation => {
-            let mut solver = prepare(system)?;
+            let mut solver = prepare(system, prior.and_then(StaticWarmState::factor))?;
             let solution = solve(&mut solver)?;
             (solution, None, solver.into_cached())
         }
@@ -329,12 +333,12 @@ pub(crate) fn solve_static(
                 system,
                 options.choice,
                 edge.policy.direct_ceiling,
-                prepare,
+                |system| prepare(system, None),
                 solve,
             )?;
             (solution, factor_from, None)
         }
-        SolverUse::Dropped => (solve(&mut prepare(system)?)?, None, None),
+        SolverUse::Dropped => (solve(&mut prepare(system, None)?)?, None, None),
     };
     Ok(StaticSolution {
         donation: StaticWarmState::new(Arc::clone(&solution.u), kept_factor).into(),
