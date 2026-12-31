@@ -7,6 +7,12 @@ import { createPermissionServer } from '../permission-server.js';
 import type { PermissionServer } from '../permission-server.js';
 
 /**
+ * How long a wait for the server may take before the test fails: far longer than an idle host
+ * needs, for a CPU-starved one, and inside vitest's per-test budget (gui/vitest-verify-lane.ts).
+ */
+const SERVER_WAIT_MS = 10_000;
+
+/**
  * Helper: connect an MCP SDK client to the permission server.
  */
 async function connectClient(serverUrl: string): Promise<Client> {
@@ -277,9 +283,8 @@ describe('createPermissionServer', () => {
 
     // Wait deterministically for the request to reach pending-await state.
     // __testHooks.awaitPending(1) resolves as soon as pendingPromises.size >= 1
-    // via an event-driven waiter list notified at the pendingPromises.set site;
-    // setTimeout-based timeout rejects after 2 s — no polling, no Date.now().
-    await server.__testHooks.awaitPending(1, 2000);
+    // via an event-driven waiter list notified at the pendingPromises.set site.
+    await server.__testHooks.awaitPending(1, SERVER_WAIT_MS);
 
     // The cleared handler must not have been invoked during the blocking wait.
     expect(handlerCalls).toBe(0);
@@ -346,14 +351,14 @@ describe('createPermissionServer', () => {
       ac.abort();
       await fetchPromise.catch(() => {}); // AbortError is expected
 
-      // Allow the close event to propagate through Node's event loop.
-      await new Promise((r) => setTimeout(r, 100));
-
       // With the fix: the close listener is registered before handleRequest(), so it
-      // catches the close event and calls transport.close() + mcpServer.close().
-      // With the bug: the listener is registered after handleRequest() — already too late.
-      expect(mcpCloseSpy).toHaveBeenCalled();
-      expect(transportCloseSpy).toHaveBeenCalled();
+      // catches the close event and calls transport.close() + mcpServer.close(), once the
+      // event has reached the server. With the bug: the listener is registered after
+      // handleRequest() — already too late, and no wait is long enough.
+      await vi.waitFor(() => {
+        expect(mcpCloseSpy).toHaveBeenCalled();
+        expect(transportCloseSpy).toHaveBeenCalled();
+      }, SERVER_WAIT_MS);
     } finally {
       mcpCloseSpy.mockRestore();
       transportCloseSpy.mockRestore();
@@ -393,17 +398,12 @@ describe('createPermissionServer', () => {
         await toolCallPromise;
       }
 
-      // Poll until all N close() calls have fired, with a 2 s budget — more
-      // robust than a fixed sleep on loaded CI where event-loop queuing can
-      // delay post-response 'close' events beyond any fixed wall-clock constant.
-      const deadline = Date.now() + 2000;
-      while (mcpCloseSpy.mock.calls.length < N && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-
-      // Each of the N requests must have triggered cleanup via the 'close' listener.
-      expect(mcpCloseSpy.mock.calls.length).toBeGreaterThanOrEqual(N);
-      expect(transportCloseSpy.mock.calls.length).toBeGreaterThanOrEqual(N);
+      // Each of the N requests must trigger cleanup via the 'close' listener. The last
+      // 'close' events can still be queued when their responses have already arrived.
+      await vi.waitFor(() => {
+        expect(mcpCloseSpy.mock.calls.length).toBeGreaterThanOrEqual(N);
+        expect(transportCloseSpy.mock.calls.length).toBeGreaterThanOrEqual(N);
+      }, SERVER_WAIT_MS);
     } finally {
       mcpCloseSpy.mockRestore();
       transportCloseSpy.mockRestore();

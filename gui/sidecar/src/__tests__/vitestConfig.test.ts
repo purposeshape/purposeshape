@@ -13,7 +13,8 @@ import { resolveConfig } from 'vitest/node';
 const SIDECAR_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const VITEST = path.join(SIDECAR_ROOT, 'node_modules', '.bin', 'vitest');
 const ONE_TEST_FILE = 'src/__tests__/utils.test.ts';
-const CHILD_TIMEOUT_MS = 60_000;
+/** About three times the slowest child seen on a starved host (45 s, the suite at a 0.2 CPU quota). */
+const CHILD_TIMEOUT_MS = 120_000;
 
 const execFileAsync = promisify(execFile);
 
