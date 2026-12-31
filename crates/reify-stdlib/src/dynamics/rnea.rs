@@ -74,6 +74,9 @@ pub struct RneaLink {
     /// Motion-subspace columns `S_i` expressed in the child (link) frame.
     /// Length equals the DOF count of this link's joint.
     pub subspace: Vec<SpatialVector6>,
+    /// The rate of change of each `subspace` column in the link frame, one entry
+    /// per column: zero for a column that is fixed in the link frame.
+    pub subspace_rate: Vec<SpatialVector6>,
     /// Body mass (kg).
     pub mass: f64,
     /// Center of mass expressed in the body frame (m).
@@ -153,10 +156,14 @@ pub fn inverse_dynamics_open_chain(links: &[RneaLink], gravity: [f64; 3]) -> Vec
         // v_i = X_{p→i} · v_p + vJ
         v[i] = link.parent_to_child.apply(&v_p).add(&vj);
 
-        // aJ = Σ_c S_i[c] · q̈_i[c]
+        // aJ = Σ_c S_i[c] · q̈_i[c] + S̊_i[c] · q̇_i[c]
+        // S̊ is `subspace_rate`: the change of S as seen in the link frame.
         let mut aj = SpatialVector6::zero();
         for (s, &ddq) in link.subspace.iter().zip(link.q_ddot.iter()) {
             aj.axpy(ddq, s);
+        }
+        for (s_rate, &dq) in link.subspace_rate.iter().zip(link.q_dot.iter()) {
+            aj.axpy(dq, s_rate);
         }
 
         // a_i = X_{p→i} · a_p + aJ + v_i × vJ   (Coriolis/centrifugal bias)
@@ -333,6 +340,7 @@ mod tests {
             parent_to_child: joint_xform(ry_quat(theta), [0.0; 3]),
             // Revolute about +y: angular = [0,1,0], linear = [0,0,0]
             subspace: vec![SpatialVector6::from_angular_linear([0.0, 1.0, 0.0], [0.0, 0.0, 0.0])],
+            subspace_rate: vec![SpatialVector6::zero()],
             mass: 1.0,
             com: [0.0, 0.0, -0.1], // 1 kg point mass at 100 mm along −z
             inertia_about_com: [[0.0; 3]; 3], // point mass
@@ -461,6 +469,7 @@ mod tests {
                     [0.0, 1.0, 0.0],
                     [0.0, 0.0, 0.0],
                 )],
+                subspace_rate: vec![SpatialVector6::zero()],
                 mass: 1.0,
                 com: [0.5, 0.0, 0.0],
                 inertia_about_com: [[0.0, 0.0, 0.0], [0.0, 1.0 / 12.0, 0.0], [0.0, 0.0, 0.0]],
@@ -478,6 +487,7 @@ mod tests {
                     [0.0, 1.0, 0.0],
                     [0.0, 0.0, 0.0],
                 )],
+                subspace_rate: vec![SpatialVector6::zero()],
                 mass: 1.0,
                 com: [0.5, 0.0, 0.0],
                 inertia_about_com: [[0.0, 0.0, 0.0], [0.0, 1.0 / 12.0, 0.0], [0.0, 0.0, 0.0]],
@@ -510,6 +520,7 @@ mod tests {
             parent: None,
             parent_to_child: joint_xform(ry_quat(theta), [0.0; 3]),
             subspace: vec![SpatialVector6::from_angular_linear([0.0, 1.0, 0.0], [0.0, 0.0, 0.0])],
+            subspace_rate: vec![SpatialVector6::zero()],
             mass: 1.0,
             com: [0.0, 0.0, -0.1],
             inertia_about_com: [[0.0; 3]; 3],
@@ -670,6 +681,7 @@ mod tests {
                 SpatialVector6::from_angular_linear([0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
                 SpatialVector6::from_angular_linear([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
             ],
+            subspace_rate: vec![SpatialVector6::zero(); 2],
             mass: 1.0,
             com: [0.0, 0.0, 0.0],
             inertia_about_com: [[0.1, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.3]],
@@ -728,6 +740,7 @@ mod tests {
                     [0.0, 1.0, 0.0],
                     [0.0, 0.0, 0.0],
                 )],
+                subspace_rate: vec![SpatialVector6::zero()],
                 mass: 1.0,
                 com: [0.5, 0.0, 0.0],
                 inertia_about_com: [[0.0, 0.0, 0.0], [0.0, 1.0 / 12.0, 0.0], [0.0, 0.0, 0.0]],
@@ -742,6 +755,7 @@ mod tests {
                     [0.0, 1.0, 0.0],
                     [0.0, 0.0, 0.0],
                 )],
+                subspace_rate: vec![SpatialVector6::zero()],
                 mass: 1.0,
                 com: [0.5, 0.0, 0.0],
                 inertia_about_com: [[0.0, 0.0, 0.0], [0.0, 1.0 / 12.0, 0.0], [0.0, 0.0, 0.0]],
@@ -778,6 +792,7 @@ mod tests {
                 [0.0, 1.0, 0.0],
                 [0.0, 0.0, 0.0],
             )],
+            subspace_rate: vec![SpatialVector6::zero()],
             mass,
             com,
             inertia_about_com: [[0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.01]],
@@ -845,6 +860,7 @@ mod tests {
                 // S[1]: prismatic along +z
                 SpatialVector6::from_angular_linear([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
             ],
+            subspace_rate: vec![SpatialVector6::zero(); 2],
             mass: m,
             com: [0.0, 0.0, 0.0],
             inertia_about_com: [[0.1, 0.0, 0.0], [0.0, i_y, 0.0], [0.0, 0.0, 0.3]],

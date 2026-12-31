@@ -495,13 +495,35 @@ fn frame3_from_transform_value(v: &Value) -> Option<Frame3> {
     Some(Frame3::new(quat, trans))
 }
 
-/// The coordinate transforms that end in one body's own frame, see
-/// [`SpatialTransform6::coordinate_transform_from_pose`].
+/// [`SpatialTransform6::coordinate_transform_from_pose`] of a `Value::Transform`,
+/// `None` where [`frame3_from_transform_value`] is.
+fn coordinate_transform(pose: &Value) -> Option<SpatialTransform6> {
+    let pose = frame3_from_transform_value(pose)?;
+    Some(SpatialTransform6::coordinate_transform_from_pose(&pose))
+}
+
+/// The coordinate transforms that end in one body's own frame.
 struct BodyFrames {
     from_world: SpatialTransform6,
     /// From the moving frame of the body's `at` joint, which is what the `pose`
     /// given to `body()` is measured in.
     from_joint: SpatialTransform6,
+}
+
+impl BodyFrames {
+    /// The world as a parent: its own frame and its joint's are the world frame.
+    fn world() -> Self {
+        let identity = SpatialTransform6::from_frame3(&Frame3::identity());
+        BodyFrames {
+            from_world: identity,
+            from_joint: identity,
+        }
+    }
+
+    /// The coordinate transform from the world to the body's joint frame.
+    fn world_to_joint(&self) -> SpatialTransform6 {
+        self.from_joint.inverse().compose(&self.from_world)
+    }
 }
 
 /// The [`BodyFrames`] of every body in `snapshot`, by body id. `None` when
@@ -530,13 +552,9 @@ fn snapshot_body_frames(snapshot: &Value) -> Option<BTreeMap<i64, BodyFrames>> {
         let Some(Value::Int(id)) = map_get(body, "id") else {
             return None;
         };
-        let coordinates_from = |key: &str| {
-            let pose = frame3_from_transform_value(map_get(body, key)?)?;
-            Some(SpatialTransform6::coordinate_transform_from_pose(&pose))
-        };
         let frames = BodyFrames {
-            from_world: coordinates_from("world_transform")?,
-            from_joint: coordinates_from("pose")?,
+            from_world: coordinate_transform(map_get(body, "world_transform")?)?,
+            from_joint: coordinate_transform(map_get(body, "pose")?)?,
         };
         Some((*id, frames))
     });
@@ -547,28 +565,41 @@ fn snapshot_body_frames(snapshot: &Value) -> Option<BTreeMap<i64, BodyFrames>> {
 struct LinkMotion {
     parent_to_child: SpatialTransform6,
     subspace: Vec<SpatialVector6>,
+    subspace_rate: Vec<SpatialVector6>,
 }
 
-/// The [`LinkMotion`] of `body`, which hangs on `joint`; `parent` is the body
-/// of the parent link, `None` for a link on the world. Returns `None` when a
-/// body has no `frames`, or for a coupling, which has no motion subspace.
+/// The [`LinkMotion`] of `body`, which hangs on `joint` and moves at `q_dot`;
+/// `parent` is the body of the parent link, `None` for a link on the world.
+/// Returns `None` when a body has no `frames`, or for a coupling, which has no
+/// motion subspace.
 fn link_motion(
     joint: &Joint,
     frames: &BTreeMap<i64, BodyFrames>,
     body: i64,
     parent: Option<i64>,
+    q_dot: &[f64],
 ) -> Option<LinkMotion> {
+    let world = BodyFrames::world();
     let own = frames.get(&body)?;
-    let parent_to_child = match parent {
-        None => own.from_world,
-        Some(parent) => own
-            .from_world
-            .compose(&frames.get(&parent)?.from_world.inverse()),
+    let parent = match parent {
+        None => &world,
+        Some(parent) => frames.get(&parent)?,
     };
-    let columns = joint.motion_subspace().ok()?;
+
+    // The joint's base hangs on the parent's joint frame, whatever pose the
+    // parent body has there.
+    let parent_joint = parent.world_to_joint();
+    let world_to_base = match joint.origin() {
+        None => parent_joint,
+        Some(origin) => coordinate_transform(origin)?.compose(&parent_joint),
+    };
+    let base_to_moving = own.world_to_joint().compose(&world_to_base.inverse());
+    let moving = joint.moving_subspace(&base_to_moving, q_dot).ok()?;
+    let in_body_frame = |column| own.from_joint.apply(column);
     Some(LinkMotion {
-        parent_to_child,
-        subspace: columns.iter().map(|c| own.from_joint.apply(c)).collect(),
+        parent_to_child: own.from_world.compose(&parent.from_world.inverse()),
+        subspace: moving.columns.iter().map(in_body_frame).collect(),
+        subspace_rate: moving.rates.iter().map(in_body_frame).collect(),
     })
 }
 
@@ -763,7 +794,8 @@ fn snapshot_inverse_dynamics(
         let LinkMotion {
             parent_to_child,
             subspace,
-        } = link_motion(&joints[bi], &frames, ids[bi], parent)?;
+            subspace_rate,
+        } = link_motion(&joints[bi], &frames, ids[bi], parent, &q_dot[bi])?;
         // ── compliance bridge (task ι) ───────────────────────────────────────
         // Gate on 1-DOF to avoid the rnea always-on multi-DOF panic (PRD
         // §11.2). Flexure joints are always revolute/prismatic, so this guard
@@ -799,6 +831,7 @@ fn snapshot_inverse_dynamics(
             parent: parent_idx[bi].map(|pb| pos[pb]),
             parent_to_child,
             subspace,
+            subspace_rate,
             mass,
             com,
             inertia_about_com,
@@ -1603,11 +1636,13 @@ fn closed_chain_inverse_dynamics(
         let LinkMotion {
             parent_to_child,
             subspace,
-        } = link_motion(&joints[bi], &frames, ids[bi], parent)?;
+            subspace_rate,
+        } = link_motion(&joints[bi], &frames, ids[bi], parent, &q_dot[bi])?;
         links.push(RneaLink {
             parent: parent_idx[bi].map(|pb| pos[pb]),
             parent_to_child,
             subspace,
+            subspace_rate,
             mass,
             com,
             inertia_about_com,
