@@ -55,6 +55,8 @@ pub(crate) mod node_patch;
 /// resolution to FE nodes on the mesh a static or modal solve runs on.
 pub(crate) mod point_support;
 pub mod shell_solve;
+/// Solvers shared between the cases of one load-case sweep.
+mod solver_reuse;
 /// The elastic-static adapter onto the tiered linear solve of
 /// `reify_solver_elastic::linear_solve`.
 pub(crate) mod static_linear_solve;
