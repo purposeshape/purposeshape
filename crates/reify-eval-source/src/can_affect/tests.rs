@@ -591,10 +591,10 @@ fn each_guard_records_the_sources_that_can_affect_it() {
 /// is recorded in the writer's own table, with what can affect it in the
 /// writer's terms however it reads it: itself, through a `let` of the writer
 /// or of the braces, through a member of another sub, given or decided by
-/// that sub's own solve, or through a parameter the same braces give. A
-/// member nothing of the writer reaches records nothing. The braces table
-/// records no such list: its `guards` hold the same guard in the sub's
-/// terms.
+/// that sub's own solve, through a member given to a keyed entry, or through
+/// a parameter the same braces give. A member nothing of the writer reaches
+/// records nothing. The braces table records no such list: its `guards` hold
+/// the same guard in the sub's terms.
 #[test]
 fn a_braces_argument_s_guard_is_recorded_in_the_writer_s_terms() {
     let u = || vec![member("u")];
@@ -610,11 +610,13 @@ fn a_braces_argument_s_guard_is_recorded_in_the_writer_s_terms() {
             ("self.big", u()),
             ("self.q.w > 5mm", u()),
             ("self.r.y > 5mm", u()),
+            ("self.xs[\"k\"].w > 5mm", u()),
             ("p > 5mm", u()),
             ("x > 5mm", x()),
             ("self.m.x > 5mm", x()),
             ("own", x()),
             ("self.q.z > 5mm", vec![]),
+            ("self.xs[\"k\"].z > 5mm", vec![]),
             ("k > 5mm", vec![]),
         ] {
             let output = accepted(&format!(
@@ -628,7 +630,8 @@ fn a_braces_argument_s_guard_is_recorded_in_the_writer_s_terms() {
                  param k : Length = 8mm   sub leaf : Leaf }}\n\
                  structure def Top {{ let u : Length = auto   constraint u >= 1mm   \
                  let big : Bool = u > 5mm   sub q : Q {{ w = self.u }}   \
-                 sub r : R {{ i = self.u }}   sub m : {definition} {{ let own : Bool = x > 5mm   \
+                 sub r : R {{ i = self.u }}   sub xs : Keyed<Q> {{ \"k\" => {{ w = self.u }} }}   \
+                 sub m : {definition} {{ let own : Bool = x > 5mm   \
                  x = auto   p = self.u   {target} = auto where {guard} }} }}\n"
             ));
             assert_eq!(

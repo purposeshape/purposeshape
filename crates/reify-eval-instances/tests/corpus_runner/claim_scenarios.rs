@@ -9,7 +9,9 @@
 //! `auto` of the braces, a `let` or a sub.
 
 use reify_core::InstancePath;
-use reify_eval_instances::{AnswerFailure, HostAnswer, InstanceFailure, Unbuilt, UnbuiltSolve};
+use reify_eval_instances::{
+    AnswerFailure, HostAnswer, InstanceFailure, SolveFailure, Unbuilt, UnbuiltSolve,
+};
 
 use crate::answer_check::listed_unknowns;
 use crate::ordered_answers::{answers_on, assert_in_both_orders, candidates, mm, satisfied};
@@ -290,6 +292,68 @@ fn an_auto_guarded_by_another_auto_of_its_braces_is_not_built_yet() {
             &solve_kinds(),
             Some(&candidates(&[(t, &tried)])),
             &[(t, HostAnswer::Value(mm(4.0)))],
+        );
+    }
+}
+
+/// An `auto` guarded by an unknown its own sub decides, whose solve reads the
+/// guarded parameter, answers `cycle` (ruled 2026-12-08, "Reported Cycle"),
+/// not "not built yet": the ring runs through two solves, the writer's of `t`
+/// and the sub's of `y`, and no unknown of the writer's own group but `t`
+/// itself can affect the guard. `u`, another unknown of that group, is
+/// blocked by the guard; were `t` marked, `u` would answer "not built yet".
+/// By name and by path. Where no constraint ties the parameter to `y` there
+/// is no ring, and all three are decided.
+#[test]
+fn an_auto_guarded_by_what_its_sub_decides_from_it_is_a_cycle() {
+    let tried = [mm(4.0), mm(7.0)];
+    let value = |millimetres: f64| HostAnswer::Value(mm(millimetres));
+    let guard = path("Top.m/braces/guard[0]").steps().to_vec();
+    let blocked_by_guard = SolveFailure::Blocked {
+        by: guard,
+        constraints: Vec::new(),
+    };
+    for (sub, read, t) in [
+        ("L3 { t = auto where y > 5mm }", "self.m.t", "Top/auto[m.t]"),
+        (
+            "M3 { leaf.t = auto where y > 5mm }",
+            "self.m.leaf.t",
+            "Top/auto[m.leaf.t]",
+        ),
+    ] {
+        let source = |bound: &str| {
+            format!(
+                "structure def LeafD {{ param t : Length = 1mm }}\n\
+                 structure def L3 {{ param t : Length = 1mm  param y : Length = auto  \
+                 constraint y >= 6mm  constraint t <= {bound} }}\n\
+                 structure def M3 {{ sub leaf : LeafD  param y : Length = auto  \
+                 constraint y >= 6mm  constraint self.leaf.t <= {bound} }}\n\
+                 structure def Top {{ let u : Length = auto  constraint u >= 6mm  \
+                 sub m : {sub}  constraint {read} <= self.u }}\n"
+            )
+        };
+        let lists = candidates(&[("Top.u", &tried), ("Top.m.y", &tried), (t, &tried)]);
+        let answers = |source: &str, expected: &[(&str, HostAnswer)]| {
+            assert_in_both_orders(source, "Top", &solve_kinds(), Some(&lists), expected);
+        };
+        answers(
+            &source("y"),
+            &[
+                ("Top.m.y", HostAnswer::Failed(AnswerFailure::Cycle)),
+                (
+                    "Top.u",
+                    HostAnswer::Failed(AnswerFailure::Solve(blocked_by_guard.clone())),
+                ),
+                (t, HostAnswer::Failed(AnswerFailure::Blocked)),
+            ],
+        );
+        answers(
+            &source("5mm"),
+            &[
+                ("Top.u", value(7.0)),
+                ("Top.m.y", value(7.0)),
+                (t, value(4.0)),
+            ],
         );
     }
 }
