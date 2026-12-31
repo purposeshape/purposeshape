@@ -152,6 +152,7 @@ pub(crate) fn push_down_expected_for_empty_coll(
         }
         (reify_ast::ExprKind::MapLiteral(_), Type::Map(k, v)) => {
             if type_carries_type_param(k) || type_carries_type_param(v) {
+                let (k, v) = Type::pair_names(k, v);
                 PushDownResult::UnboundParam {
                     kind_name: "map",
                     display: format!("({k}, {v})"),

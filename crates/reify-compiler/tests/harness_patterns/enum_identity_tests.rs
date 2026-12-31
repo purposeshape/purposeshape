@@ -374,6 +374,12 @@ fn every_message_naming_two_types_names_both_modules_enums() {
              structure def Entry { sub t = T(l: lib_grade()) }\n",
         ),
         (
+            "an empty map's key and value",
+            Code::TypeUndetermined,
+            "fn keyed<A, B, T>(a : A, b : B, m : Map<A, Map<B, T>>) -> Real { 1.0 }\n\
+             structure def Entry { let r = keyed(lib_grade(), Grade.Hard, map{}) }\n",
+        ),
+        (
             "a modulo's operands",
             Code::ModuloRequiresInt,
             "structure def Entry { let r = lib_grade() % Grade.Hard }\n",
