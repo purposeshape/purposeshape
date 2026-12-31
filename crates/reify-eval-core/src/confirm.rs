@@ -542,6 +542,11 @@ impl Confirmer {
         }
     }
 
+    /// The inherited entry it reads again.
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+
     /// The inherited entry, confirmed.
     pub fn into_entry(self) -> Entry {
         self.entry

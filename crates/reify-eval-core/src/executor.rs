@@ -1260,9 +1260,10 @@ impl Executor {
 
     /// Declares the child at `child` again as the inherited entry of its
     /// declarer at `declarer`, not yet confirmed, records it (O2), filing
-    /// as `declare` does; what it was declared as.
+    /// as `declare` does; what it was declared as. The entry may have left
+    /// the index while its re-check went on (`Confirming::inherited`).
     fn redeclare(&mut self, declarer: NodeKey, child: PathId) -> Declared {
-        let entry = self.indexes.of(declarer.state).unconfirmed(declarer.path);
+        let entry = self.confirming.inherited(declarer, &self.indexes);
         let entry = entry.expect("a child is declared again from its declarer's inherited entry");
         let (_, step) = self.paths.parent(child).expect("a child has a parent");
         let declared = resolve::recorded(declarer.path, step, entry);
