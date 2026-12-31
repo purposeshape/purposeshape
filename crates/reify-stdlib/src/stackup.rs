@@ -2153,6 +2153,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn diagnose_unknown_distribution_variant_returns_bad_distribution() {
+        let bad = Value::enum_unit("Distribution", "Lognormal");
+        let accepted = ["Normal", "Uniform", "Triangular"]
+            .map(|name| Value::enum_unit("Distribution", name).to_string());
+        let mut parts = vec!["E_StackupBadDistribution", "chain[1]"];
+        parts.extend(accepted.iter().map(String::as_str));
+        let found = format!("found {bad}");
+        parts.push(&found);
+        assert_chain_diagnostic(
+            "monte_carlo_stackup",
+            vec![valid_contributor(), contributor_with("distribution", Some(bad))],
+            DiagnosticCode::StackupBadDistribution,
+            &parts,
+        );
+    }
+
+    #[test]
+    fn diagnose_non_distribution_value_returns_bad_distribution() {
+        for bad in [Value::String("Normal".into()), Value::enum_unit("Color", "Normal")] {
+            let found = format!("found {bad}");
+            assert_chain_diagnostic(
+                "stackup_rss",
+                vec![contributor_with("distribution", Some(bad))],
+                DiagnosticCode::StackupBadDistribution,
+                &["chain[0]", &found],
+            );
+        }
+    }
+
     /// (d) samples == Int(0) for monte_carlo_stackup → StackupBadSamples.
     #[test]
     fn diagnose_monte_carlo_zero_samples_returns_stackup_bad_samples() {
