@@ -340,22 +340,15 @@ fn inverse_two_way_is_inverse_length_tensor() {
     }
 }
 
-/// `outer(vec([1m,2m]), vec([3m,4m,5m]))` ⟺ `Tensor<rank 2, n 3, Scalar<Area>>` /
+/// `outer(vec([1m,2m]), vec([3m,4m,5m]))` ⟺ `Matrix<2, 3, Scalar<Area>>` /
 /// eval `Value::Tensor` (2 rows × 3 cols) whose cells carry `Area` (= the L·L
-/// outer product [[3,4,5],[6,8,10]] m²). The forward `n` is the column count =
-/// second-arg N (3). `outer`/`transpose`/`trace` were forward-only before this
-/// amendment — they produce a Tensor/Scalar, exactly the D6/D7 kind+dimension
-/// runtime hazard the two-way suite exists to lock down.
+/// outer product [[3,4,5],[6,8,10]] m²).
 #[test]
-fn outer_two_way_is_tensor_area() {
+fn outer_two_way_is_2x3_matrix_of_area() {
     let (ty, val) = two_way("outp");
     assert_eq!(
         ty,
-        Type::Tensor {
-            rank: 2,
-            n: 3,
-            quantity: Box::new(sca(DimensionVector::AREA))
-        },
+        Type::matrix(2, 3, sca(DimensionVector::AREA)),
         "outer forward type"
     );
     match val {

@@ -351,6 +351,27 @@ fn matrix_rejects_other_column_count() {
     )]);
 }
 
+/// A non-square `matrix(…)` is checked against both extents of the slot, so neither its
+/// row count nor its orientation can disagree.
+#[test]
+fn matrix_judges_a_non_square_arg_by_its_rows_and_cols() {
+    const TWO_BY_THREE: &str = "matrix([[1mm, 2mm, 3mm], [4mm, 5mm, 6mm]])";
+    Probe::new("matrix_2x3", "Matrix<2, 3, Length>", TWO_BY_THREE)
+        .assert_verdict_at_every_site(SILENT);
+    let rejected = [
+        ("matrix_2x3_at_3x3", "Matrix<3, 3, Length>", "Matrix3x3"),
+        ("matrix_2x3_at_3x2", "Matrix<3, 2, Length>", "Matrix3x2"),
+    ];
+    for (name, param, shape) in rejected {
+        let message = format!(
+            "argument 'm' has type 'Matrix2x3<Scalar[m]>' but param 'm' requires type \
+             '{shape}<Scalar[m]>'"
+        );
+        Probe::new(name, param, TWO_BY_THREE)
+            .assert_verdict_at_every_site(&[(DiagnosticCode::ArgTypeMismatch, &message)]);
+    }
+}
+
 /// `transpose` of a 2×3 value is 3×2, whether it was built by `matrix(…)` or typed
 /// `Matrix<2, 3, …>`, so a 3×2 slot accepts it and a 2×3 slot rejects the Matrix one.
 #[test]

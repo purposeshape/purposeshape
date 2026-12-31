@@ -1566,8 +1566,7 @@ mod tests {
 
     // ── Heterogeneous matrix literals degrade the quantity slot (task 5889) ──
 
-    /// Heterogeneity WITHIN row 0 degrades the quantity, while `n` stays row
-    /// 0's COLUMN count (D5 is untouched by this narrowing).
+    /// Heterogeneity WITHIN row 0 degrades the quantity and leaves the shape.
     #[test]
     fn matrix_result_type_heterogeneous_first_row_degrades_quantity_to_dimensionless() {
         let arg = matrix_lit(vec![
@@ -1582,8 +1581,8 @@ mod tests {
                 n: 3,
                 quantity: Box::new(Type::dimensionless_scalar())
             },
-            "a matrix whose cells disagree must infer no dimension, while n stays the \
-             row-0 column count (3)"
+            "a matrix whose cells disagree must infer no dimension, while its shape \
+             stays 3x3"
         );
     }
 
@@ -1616,8 +1615,8 @@ mod tests {
 
     /// A later row that is not itself a `ListLiteral` is not inspectable, so the
     /// literal is not fully known and the quantity degrades — the conservative
-    /// direction D7 already established at this function. `n` is still row 0's
-    /// column count.
+    /// direction D7 already established at this function. The shape still comes
+    /// from the row count and row 0.
     #[test]
     fn matrix_result_type_uninspectable_later_row_degrades_quantity_to_dimensionless() {
         let row0 = list_lit(
@@ -1650,8 +1649,8 @@ mod tests {
         );
     }
 
-    /// An EMPTY row 0 pins `n = 0`, which discards every later row — so the
-    /// quantity must not be read out of those rows either.
+    /// An EMPTY row 0 leaves the shape unknown, which discards every later row —
+    /// so the quantity must not be read out of those rows either.
     #[test]
     fn matrix_result_type_empty_first_row_degrades_quantity_to_dimensionless() {
         let arg = matrix_lit(vec![vec![], vec![length_elem(1.0), length_elem(2.0)]]);
@@ -1848,29 +1847,21 @@ mod tests {
         }
     }
 
-    // ── Non-square projection (amendment: reviewer design_coherence) ─────────
+    // ── Non-square matrices ──────────────────────────────────────────────────
 
-    /// NON-SQUARE `matrix` projects to `n = column count` (locks D5). A 2×3
-    /// matrix (`matrix([[1,2,3],[4,5,6]])`) types as `Tensor{rank:2, n:3}` — the
-    /// row count (M=2) is intentionally discarded. Pins the documented
-    /// projection so a future `Type::Tensor.n` consumer can't silently assume a
-    /// square N×N. Prior matrix tests only covered the square 2×2 case.
+    /// A non-square `matrix` literal is a `Matrix<M,N,Q>` of its true rows and
+    /// columns, so its type never reads as a square `Tensor<2,N,Q>`.
     #[test]
-    fn matrix_result_type_non_square_projects_to_column_count() {
-        // 2 rows, 3 columns.
-        let arg = matrix_lit(vec![
-            vec![real_elem(1.0), real_elem(2.0), real_elem(3.0)],
-            vec![real_elem(4.0), real_elem(5.0), real_elem(6.0)],
-        ]);
-        assert_eq!(
-            result_type_of("matrix", &[arg]),
-            Type::Tensor {
-                rank: 2,
-                n: 3, // column count (3), NOT row count (2) — D5
-                quantity: Box::new(Type::dimensionless_scalar())
-            },
-            "non-square 2x3 matrix must project to n = column count = 3 (D5)"
-        );
+    fn matrix_result_type_non_square_is_matrix_of_its_rows_and_cols() {
+        for (rows, cols) in [(2, 3), (3, 1), (1, 3)] {
+            let row = || (0..cols).map(|_| real_elem(1.0)).collect();
+            let arg = matrix_lit((0..rows).map(|_| row()).collect());
+            assert_eq!(
+                result_type_of("matrix", &[arg]),
+                Type::matrix(rows, cols, Type::dimensionless_scalar()),
+                "matrix literal of {rows} rows and {cols} columns"
+            );
+        }
     }
 
     // ── Operation result-type: scalar / element fns ──────────────────────────
@@ -2070,21 +2061,27 @@ mod tests {
         );
     }
 
-    /// outer is a rank-2 Tensor whose quantity is Q1·Q2 and whose n is the
-    /// column count (second-arg N): outer(Vec<2,L>, Vec<3,F>) →
-    /// Tensor{rank:2, n:3, Scalar<L·F>}.
+    /// `outer` has one row per component of its first argument, one column per
+    /// component of its second, and the quantity Q1·Q2.
     #[test]
-    fn outer_is_rank2_tensor_with_product_quantity() {
-        let a = typed(vecq(2, DimensionVector::LENGTH));
-        let b = typed(vecq(3, DimensionVector::FORCE));
-        assert_eq!(
-            result_type_of("outer", &[a, b]),
-            Type::Tensor {
-                rank: 2,
-                n: 3,
-                quantity: Box::new(sca(DimensionVector::LENGTH.mul(&DimensionVector::FORCE)))
-            }
-        );
+    fn outer_has_the_shape_and_product_quantity_of_its_operands() {
+        let product = sca(DimensionVector::LENGTH.mul(&DimensionVector::FORCE));
+        let rows = [
+            (2, 3, Type::matrix(2, 3, product.clone())),
+            (3, 3, Type::tensor(2, 3, product.clone())),
+            // An operand of unknown arity leaves the shape unknown.
+            (0, 3, Type::tensor(2, 0, product.clone())),
+            (3, 0, Type::tensor(2, 0, product)),
+        ];
+        for (left, right, expected) in rows {
+            let a = typed(vecq(left, DimensionVector::LENGTH));
+            let b = typed(vecq(right, DimensionVector::FORCE));
+            assert_eq!(
+                result_type_of("outer", &[a, b]),
+                expected,
+                "outer of a {left}-vector and a {right}-vector (0: unknown arity)"
+            );
+        }
     }
 
     // ── Operation result-type: matrix ops ────────────────────────────────────

@@ -895,48 +895,32 @@ mod tests {
             ("3x3 matrix <- 2x2 matrix", m(3, 3), m(2, 2), reject),
             ("3x3 matrix <- 3x2 matrix", m(3, 3), m(3, 2), reject),
             (
-                "3x3 matrix <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
+                "3x3 matrix <- rank-2 tensor over 2 dimensions, which is 2x2",
                 m(3, 3),
                 t2(2),
                 reject,
             ),
             (
-                "3x2 matrix <- rank-2 tensor whose one recorded dimension is 3: transpose keeps \
-                 n as the row count, so n may name either dimension",
-                m(3, 2),
+                "3x3 matrix <- rank-2 tensor over 3 dimensions, which is 3x3",
+                m(3, 3),
                 t2(3),
                 ArgVerdict::Accept,
             ),
-            (
-                "3x2 matrix <- rank-2 tensor whose one dimension, 4, is neither 3 nor 2",
-                m(3, 2),
-                t2(4),
-                reject,
-            ),
+            ("3x2 matrix <- 3x3 tensor", m(3, 2), t2(3), reject),
+            ("2x3 matrix <- 3x3 tensor", m(2, 3), t2(3), reject),
+            ("3x2 matrix <- 4x4 tensor", m(3, 2), t2(4), reject),
             (
                 "3x3 tensor <- 2x3 matrix: rows 2 != 3",
                 t2(3),
                 m(2, 3),
                 reject,
             ),
-            (
-                "3x3 tensor <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
-                t2(3),
-                t2(2),
-                reject,
-            ),
+            ("3x3 tensor <- 2x2 tensor", t2(3), t2(2), reject),
             (
                 "arity is checked before quantity",
                 m(3, 3),
                 Type::tensor(2, 2, mass.clone()),
                 reject,
-            ),
-            (
-                "2x3 matrix <- matrix(…) of 3 cols: a matrix(…) value records only its column \
-                 count (math_signatures.rs D5)",
-                m(2, 3),
-                t2(3),
-                ArgVerdict::Accept,
             ),
             (
                 "3x3 matrix <- rank-2 tensor of unknown shape (n = 0)",
