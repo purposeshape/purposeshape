@@ -184,7 +184,20 @@ inflated by load and is quoted only where nothing better exists. "Factor size" b
   **true** f64 residual below ≈ 1e-7–1.6e-6, although the recurrence residual reaches 1e-8.
 - **P6 — assembly.** `assemble_global_stiffness` (the triplet arm, `Parallel{16}` in the harness) took
   6–28 s at 91–250k DOF, 156 s and a 16 GB peak at 1.6M DOF — at least the factorisation's cost on
-  every plate once the direct tier is in. Pattern-first assembly is **unmeasured**; ε records it.
+  every plate once the direct tier is in. Pattern-first assembly (`assemble_stiffness`), recorded by ε
+  on a 257,193-DOF Kuhn box: 1.32–1.38 s on 1 thread and 0.28–0.44 s on 16, against 14.64–18.75 s for
+  the triplet arm on 16. **What a load case costs**, recorded by ζ (release build; CPU seconds of one
+  thread; two sweeps of two cases, on 32 CPUs at load average 130–140):
+
+  | Step | Smoke cantilever, 2,562 DOF | T1's grid, 193,116 DOF |
+  |---|---|---|
+  | Every case: element stiffness | 0.002–0.006 | 0.36–0.80 |
+  | Every case: `assemble_stiffness` on 1 thread | 0.004–0.007 | 0.81–0.85 |
+  | Every case: clamp, `SpdSystem::new`, `content_hash` | < 0.001 | 0.10–0.16 (the hash 0.02–0.03) |
+  | First case only: analysis, factorisation | 0.013–0.015 | 30.4–30.8 |
+  | Every case: substitution, residual check | < 0.003 | 0.55–0.65 |
+
+  So on T1's grid a case that reuses the factor costs about 2 CPU s in place of about 33.
 - **P7 — determinism.** Every sequential method and `Par::Seq` faer: bit-identical across repeats and
   processes. faer under rayon: a different bit pattern per thread count. Across machines faer is not
   pinnable: `private-gemm-x86` dispatches AVX-512 vs AVX2 and GEMM blocking from cpuid at run time.
@@ -192,7 +205,7 @@ inflated by load and is quoted only where nothing better exists. "Factor size" b
 **G6 premise status.** Speed: established (P1–P3). Memory: established per family (P2, P3). Direct
 accuracy: established (P2). AMG iteration counts: established on the measured families only; a new
 family's count is recorded by the leaf that first runs it, never asserted from these numbers alone.
-Assembly speed after ε: unmeasured (P6).
+Assembly speed after ε, and what a load case costs: established (P6).
 
 ## 4. Resolved design decisions
 
@@ -223,7 +236,7 @@ Assembly speed after ε: unmeasured (P6).
 
 | # | Decision | Why |
 |---|---|---|
-| **S1** | **The seam is a module directory, `reify-solver-elastic/src/linear_solve/`**, one file per concern (system, policy, direct, amg, pcg, detach, outcome). `elastic_static.rs` gains no solver code: β moves its solve block into a new adapter file, `compute_targets/static_linear_solve.rs`, and the file shrinks. β is the **only** leaf that edits `elastic_static.rs`; every later leaf works in the adapter. | Heuristic 14 (no file too large) and 13 (files make sense alone); one hot-file leaf. Keeping the seam inside reify-solver-elastic keeps it under `ENGINE_VERSION_HASH` coverage with no new `WORKSPACE_CRATE_COVERAGE` row. |
+| **S1** | **The seam is a module directory, `reify-solver-elastic/src/linear_solve/`**, one file per concern (system, policy, direct, amg, pcg, detach, outcome). `elastic_static.rs` gains no solver code: β moves its solve block into a new adapter file, `compute_targets/static_linear_solve.rs`, and the file shrinks. β is the **only** leaf that moves code in `elastic_static.rs`; every later leaf works in the adapter. ζ also changes signatures there, so that a sweep can pass its solver scope to the solve as an argument (C10); no solver code enters the file. | Heuristic 14 (no file too large) and 13 (files make sense alone); one hot-file leaf. Keeping the seam inside reify-solver-elastic keeps it under `ENGINE_VERSION_HASH` coverage with no new `WORKSPACE_CRATE_COVERAGE` row. |
 | **S2** | **A solver is a session**: `SpdSolver::prepare` does the analysis and the factorisation or the AMG setup once; `solve` takes one right-hand side. | One factor or hierarchy serves every RHS (multi-case, DWR dual) — heuristic 5 scopes the expensive state to its consumer. |
 | **S3** | **The iterative tier exists from α as Jacobi-PCG and becomes AMG at γ.** | β can then adopt the seam before γ with no regression over budget (Auto over budget = today's Jacobi), and no variant is declared before it does something (the umbrella invariant). |
 | **S4** | **Outcomes are typed** (`Result<Solution, SolveStop>`): cancel, non-convergence, Direct's residual failure, a non-SPD pivot, the explicit-Direct ceiling, out-of-memory and a worker panic are distinct variants, none with filler fields. The `!converged && iterations < max_iter` predicate is deleted. One cancel-poll type everywhere: `core::ops::ControlFlow<()>`. | Heuristics 12 and 10; heuristic 11 for the poll type (std's, so ε and α share it without depending on each other). |
@@ -231,14 +244,14 @@ Assembly speed after ε: unmeasured (P6).
 | **S6** | **Assembly is node-owned and bit-identical at every thread count, and equal to today's Deterministic arm.** Each thread owns whole rows and sums each entry over the incident elements in element order — the order the `BTreeMap` arm uses today. `threads` sets assembly parallelism and never changes a bit. **`deterministic` is Q-H's path-independence**: it disables warm start, the only path-dependent input. Under Direct the intent is already satisfied by construction, so `deterministic: true` there raises no warning — unlike `max_iter`, whose intent cannot apply (S14). Bit-identical reuse (ζ, η, π's factor cache) is allowed under it. | Q-B's "bit-identical across `threads` values" cannot hold while `AssemblyMode::Parallel` sums in thread order; this keeps `threads` and `deterministic` honoured (INV-PD-1) rather than inert. gmsh already runs on one thread (meshing-service D-J), so Q-B's "gmsh" half has no remaining referent. |
 | **S7** | **Auto always runs the symbolic analysis**; the decision reads only the symbolic structure (`len_val` and Q-I's `predicted_flops`), the DOF count and the policy constants. | Exact and deterministic (no timing); costs 0.1–2 s on the plates, 14 s at 1.6M DOF (P2). |
 | **S8** | **Direct reports `iterations = 0` and `converged = true` only after its residual check passes**; a failed check is `SolveStop::ResidualAboveTolerance`, not a result. **A zero right-hand side** (`‖f‖ = 0`) on every tier returns `u = 0`, `true_rel_residual = 0`, converged, with no factorisation, setup or iteration. | A direct solve performs zero Krylov iterations — a true count, not a sentinel (INV-PD-2). The zero-RHS rule keeps today's `solve_cg` behaviour and avoids a NaN residual (`0/0`) on load-free cases and morph ticks. |
-| **S9** | **Cross-case reuse is keyed by the post-BC `K` itself** (a content hash of its pattern and value bits) plus the solve choice, not by a semantic signature. | Reuse is sound by construction (heuristic 10); cases differing in supports, material or mesh fall out naturally. The cost is one assembly per case; pattern-first assembly time is unmeasured (P6), and ζ records it. |
+| **S9** | **Cross-case reuse is keyed by the post-BC `K` itself** (a content hash of its pattern and value bits) plus the solve choice, not by a semantic signature. | Reuse is sound by construction (heuristic 10); cases differing in supports, material or mesh fall out naturally. The cost is one assembly per case: on T1's grid 1.3–1.8 CPU s with the element stiffness and the hash, against 30–31 for the analysis and factorisation it can save (P6). |
 | **S10** | **No separate solver-version constant.** This **departs from the DECIDED list** ("a solver pipeline version joins `compose_engine_version_hash`"). It is verified redundant: `WORKSPACE_CRATE_COVERAGE`'s reify-solver-elastic row is `Hashed` and `engine_hash_closure.txt` pins `faer`, so every persisted Jacobi result misses once β lands. **Ratified: listed to Leo as "decided unless you object" on 2026-10-08; no objection.** | One home for "the engine changed" (heuristic 11). The policy constants live in hashed source too. If Leo prefers belt-and-braces, it is a one-line addition in β. |
 | **S11** | **One PCG loop.** `linear_solve::pcg` is generic over a `Preconditioner` trait with two implementations, `Jacobi` and `SmoothedAggregation`; γ re-expresses `solve_cg`'s body as that loop with `Jacobi`, keeping `solve_cg`'s signature, panics, zero-RHS early return and `CgIterationControl` contract. | Heuristic 11 (one CG) and 3 (the preconditioner is one axis). Shell, membrane and tensegrity stay on `solve_cg` (D-4) and change only at round-off; none of their tests pins a value tighter than 1e-9 against a constant or an exact CG count. |
 | **S12** | **Orphan admission is by memory (Q-E).** A factorisation that finds an orphan in flight proceeds alongside it iff the orphan's predicted bytes plus its own ≤ `direct_ceiling`, **and then runs undetached** (inline, cancel at phase boundaries); otherwise it waits (`AwaitOrphan`, cancellable) until the orphan finishes. Hence there is never more than one orphan. The strategy never reads ledger state. | Leo's reading of E′, made concrete; memory stays bounded by the ceiling; bits never depend on timing (Q-B). |
 | **S13** | **The strategy Info's text is deterministic**: strategy, reason, DOF count, predicted factor bytes, budget, iterations, true residual. Timings are not in the Info or the report; κ derives elapsed time per phase from event arrival. | The Info replays from the persistent cache (#7245) and appears in CLI goldens. |
 | **S14** | **`max_iter`'s not-applicable warning fires whenever a solve resolves to Direct with `max_iter` off its landed default**, whether Direct was requested or chosen by Auto. `max_iter` stays in the honoured set (the iterative tier reads it). "Default" is read from #8244's landed stdlib, not assumed. | Q-D literally; the author learns why their cap had no effect. |
 | **S15** | **The near-nullspace is carried per DOF as `(node, component)` plus node coordinates**, and the seam builds the six rigid-body columns itself. Buckling's reduced DOFs carry the `(node, component)` of the full DOF each one enumerates. | One home for the rigid-body modes (heuristic 11); the per-DOF node also defines the AMG block partition, which a bare six-column `B` would not; it covers full P1/P2 systems and the reduced buckling system uniformly. |
-| **S16** | **`SolverMode` shrinks then goes.** β removes every `elastic_static.rs` use of `resolve_execution_modes`/`SolverMode`/`PARALLEL_DOF_THRESHOLD`; ξ deletes `Parallel`, its helpers, `PARALLEL_DOF_THRESHOLD`, `resolve_execution_modes` and `AssemblyMode` (with ε's compatibility wrapper); the dual moves onto the session in the adapter (β or #7453, second to land — C10), and η deletes the single-variant enum when it routes that call through the session-taking `solve_dual_cg`. | No inert axis lingers past the leaf that empties it; β stays the only hot-file leaf of this batch. |
+| **S16** | **`SolverMode` shrinks then goes.** β removes every `elastic_static.rs` use of `resolve_execution_modes`/`SolverMode`/`PARALLEL_DOF_THRESHOLD`; ξ deletes `Parallel`, its helpers, `PARALLEL_DOF_THRESHOLD`, `resolve_execution_modes` and `AssemblyMode` (with ε's compatibility wrapper); the dual moves onto the session in the adapter (β or #7453, second to land — C10), and η deletes the single-variant enum when it routes that call through the session-taking `solve_dual_cg`. | No inert axis lingers past the leaf that empties it; β stays the only leaf of this batch that moves code in the hot file. |
 
 ## 5. Contract (the H half)
 
@@ -285,6 +298,10 @@ impl SpdSolver {
     pub fn prepare(system: Arc<SpdSystem>, choice: LinearSolverChoice, policy: &SolvePolicy,
                    ctl: &mut SolveControl<'_>) -> Result<SpdSolver, SolveStop>;
     pub fn decision(&self) -> &StrategyDecision;
+    /// Added by ζ: whether an earlier solve built the factor, and what keeping the session costs
+    /// (its `K`, plus the predicted factor on Direct).
+    pub fn has_factor(&self) -> bool;
+    pub fn held_bytes(&self) -> u64;
     pub fn solve(&mut self, rhs: &[f64], limits: SolveLimits, warm: Option<&[f64]>,
                  ctl: &mut SolveControl<'_>) -> Result<Solution, SolveStop>;
 }
@@ -592,15 +609,22 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
   `(SpdSystem::content_hash, LinearSolverChoice)` to a prepared `SpdSolver` (S9). Each case still
   meshes (the body path already shares one realization, #4152) and assembles; a case whose key is
   present solves its RHS on the existing session, so N cases with one support set cost one
-  factorisation and N substitutions. The Info says "factor reused (case k)". The scope dies with the
-  call. ζ records the per-case assembly cost.
-- **Where support grouping is exercised.** On the dims (synthetic) path the supports list does not
-  reach `K`: `solve_cantilever_fea` always clamps the root face (`SYNTHETIC_CLAMP_FACE`), and the list
-  only drives the "insufficient supports" advisory (D3, §7). Cases there differ in `K` only through
-  geometry, material or options, so BT21 differentiates by `linear_solver`. Grouping by support set is
-  exercised where supports reach the system — the body overload with selector-resolved node sets (μ's
-  territory, #5313) — and the content-hash key (S9) makes it correct there by construction: equal
-  supports give an equal `K` and share a factor; different ones do not.
+  factorisation and N substitutions. The Info says "factor reused (case k)", where case k is the one
+  whose solve built the factor: a case with a zero load prepares a session but never factors (S8).
+  The scope dies with the call. P6 has the per-case cost.
+- **The scope's memory is bounded.** Before it keeps a new session it drops its oldest ones, until
+  what the kept ones hold, each session's `K` and predicted factor (`held_bytes`), is within
+  `direct_ceiling`. The newest is always kept. The rule reads predicted bytes only, so which cases
+  reuse a factor never depends on the machine.
+- **Where support grouping is exercised.** On the dims (synthetic) path a face support does not
+  reach `K`: `solve_cantilever_fea` clamps the root face (`SYNTHETIC_CLAMP_FACE`) unless the case
+  names only `PointSupport`s, and a face support only drives the "insufficient supports" advisory
+  (D3, §7). A coordinate-addressed `PointSupport` (#7189) does reach it. The cases of one sweep share
+  its geometry and material, so there only a `PointSupport` or a case's options set them apart, and
+  BT21 differentiates by `linear_solver`. Grouping by support set is also exercised where supports reach
+  the system — the body overload with selector-resolved node sets (μ's territory, #5313) — and the
+  content-hash key (S9) makes it correct there by construction: equal supports give an equal `K` and
+  share a factor; different ones do not.
 - **DWR dual** (after #7453): the primal's `SpdSolver` stays alive past the primal solve; the dual is
   a second `solve` on it with `g` zeroed at the constrained DOFs. #7453 writes its dual as a direct
   `solve_cg(…, SolverMode)` in `elastic_static.rs` (not through `solve_dual_cg`), and its order against
@@ -757,7 +781,7 @@ bit equality is compared within one test run.
 | BT18 | Iterative is selectable (CLI) | Smoke cantilever, `linear_solver: LinearSolver.Iterative` | `iterations ≥ 1`, `converged = true`; Info names the iterative strategy (`jacobi-pcg` at β, `amg-pcg` from γ), reason `requested` | β, then γ |
 | BT19 | `max_iter` under Direct warns (CLI) | Thin plate with `max_iter: 50` (Auto → Direct) | `ParamNotApplicable` naming `ElasticOptions.max_iter` and the Direct reason; `converged = true`; exit 0. The same fixture with `linear_solver: Iterative` gets no such warning | δ |
 | BT20 | `max_iter` at default is silent | Thin plate, no `max_iter` | No `ParamNotApplicable` (C3 of the param-drop PRD) | δ |
-| BT21 | One factor per distinct system (CLI) | `solve_load_cases` on the smoke cantilever (dims path): cases A and B with different loads and default options; case C with per-case options `linear_solver: LinearSolver.Iterative` (on the dims path supports do not change `K` — `SYNTHETIC_CLAMP_FACE` always clamps the root — so a support difference is not a differentiator here) | Three strategy Infos: A's says Direct, B's says "factor reused (case A)", C's names the iterative strategy (`jacobi-pcg` before γ, `amg-pcg` after) with reason `requested` — its key `(content hash, Iterative)` differs from A's; B's displacement equals a single-case solve of B bitwise | ζ |
+| BT21 | One factor per distinct system (CLI) | `solve_load_cases` on the smoke cantilever (dims path): cases A and B with different loads and default options; case C with per-case options `linear_solver: LinearSolver.Iterative` (on the dims path face supports do not change `K` — each clamps the root, `SYNTHETIC_CLAMP_FACE` — so a face-support difference is not a differentiator here) | Three strategy Infos: A's says Direct, B's says "factor reused (case A)", C's names the iterative strategy (`jacobi-pcg` before γ, `amg-pcg` after) with reason `requested` — its key `(content hash, Iterative)` differs from A's; B's displacement equals a single-case solve of B bitwise | ζ |
 | BT22 | DWR dual reuses the primal (engine) | #7453's goal-oriented fixture | Each iteration's dual Info says "factor reused"; the dual solution is bitwise equal to a fresh session's dual solve on the same `K` in the same test (same factor, same RHS) | η |
 | BT23 | Buckling through the seam | CLI arm: `examples/buckling_column_p2.ri` under the default policy. Engine arm: the same model on an engine whose `auto_direct_budget` is lowered via `Engine::with_solve_policy` (β) below its `K_red` factor (`BucklingOptions` gains no `linear_solver`) | CLI: a `FeaLinearSolveStrategy` line from the buckling trampoline naming Direct; critical load within the example's existing tolerance. Engine: the Info names `amg-pcg`, reason `AutoOverBudget`, on the reduced system; critical load within the same tolerance of the CLI run | θ |
 | BT24 | Morph through the seam | reify-mesh-morph's elasticity tests through `elasticity_morph` | Morphed meshes produced as before (their existing quality assertions); `elasticity_morph_is_deterministic_across_runs_with_same_input` green; `Iterative` with `max_iter = 1` still yields `ElasticityFailure::SolverNotConverged`; reify-audit's `engine_seam_g_allow_cites_live.rs` green | θ |
@@ -777,8 +801,8 @@ bit equality is compared within one test run.
 Prerequisites outside this batch: **#8244** (lands before β — Leo, esc-8244-3), **#7079** and
 **#7080** (δ), **#7453** (η), **#6660** (μ), **#8252** (ν). `elastic_static.rs` is in the declared
 files of #8244, #8246, #8248, #8254, #8266, #7781, #8257, #5313, #8078, the meshing-service leaves ε,
-ζ, θ, λ, μ and the DWR leaves; **β is the only leaf of this batch that edits it** (S1), and it moves
-code *out*.
+ζ, θ, λ, μ and the DWR leaves; **β is the only leaf of this batch that moves code in it** (S1), and it
+moves code *out*. This batch's ζ changes signatures there.
 
 **The cancel window before ι.** From β until ι lands, a cancel during a Direct solve takes effect at
 the next phase boundary, so it waits for the whole inline symbolic or numeric factorisation in
@@ -794,7 +818,7 @@ only the latency is affected. ι closes the window.
 | **ξ** #8375 | Retire the execution-mode API: delete `SolverMode::Parallel`, the parallel helpers, `PARALLEL_DOF_THRESHOLD`, `resolve_execution_modes`, `AssemblyMode` and ε's wrapper; move the remaining assembly callers to `assemble_stiffness`; rebuild `tests/determinism.rs` on the seam and `assemble_stiffness` | reify-solver-elastic (`solver.rs`, `lib.rs`, `assembly/`, `buckling_kernel.rs`, `shell_solve.rs`, `membrane_load.rs`, `tensegrity_load.rs`, tests), reify-eval (`modal_ops.rs`), reify-mesh-morph, reify-eval-fea-tests | β | Intermediate — unlocks γ (solver.rs) and θ. `tests/determinism.rs` bitwise across `threads ∈ {1, 4, 16}`. |
 | **γ** #8376 | SA-AMG tier and the shared PCG loop; `solve_cg` re-expressed on it; `NearNullspace` from the adapter's coordinates; Auto over budget and `Iterative` become AMG; Q-I's work-budget calibration | reify-solver-elastic, reify-eval (adapter) | ξ | BT14 (engine), BT15–BT17c, BT18 (AMG). |
 | **δ** #8377 | `max_iter` not applicable under Direct (`ParamNotApplicable`) | reify-eval (adapter) | β, #7079, #7080 | BT19, BT20 (CLI). |
-| **ζ** #8378 | `solve_load_cases` factor reuse | reify-eval (`multi_case.rs`, adapter) | β | BT21 (CLI). Corrects `multi_case.rs`'s header ("re-homed to 4152"). |
+| **ζ** #8378 | `solve_load_cases` factor reuse | reify-solver-elastic (`content_hash`, `has_factor`, `held_bytes`), reify-eval (`solver_reuse.rs`, `multi_case.rs`, `load_cases.rs`, adapter; signatures only in `elastic_static.rs`) | β | BT21 (CLI). |
 | **η** #8381 | DWR dual through `solve_dual_cg(session, …)` (the dual call already sits in the adapter, C10); `SolverMode` deleted | reify-solver-elastic (`qoi.rs`, `solver.rs`, the `solve_cg` callers), reify-eval (adapter only) | β, γ, θ, #7453 | BT22 (engine). Amends goal-oriented §5.3's cost sentence (C10). |
 | **θ** #8380 | Buckling pre-stress (P1, P2) and mesh-morph elasticity on the seam | reify-solver-elastic (`buckling_kernel.rs`), reify-eval (buckling trampoline), reify-mesh-morph, reify-audit's `engine_seam_g_allow_cites_live.rs` | γ (and ξ through it) | BT23 (CLI), BT24. |
 | **ι** #8382 | Bounded-detach cancel (E′): `FactorLedger` (drop-guarded slot, memory admission), detach worker, `catch_unwind`, `Heartbeat`, `AwaitOrphan`, orphan debug event, `FeaSolverWorkerPanicked` | reify-solver-elastic, reify-eval (engine, adapter) | α, β | BT25–BT27 (engine). |
@@ -826,7 +850,7 @@ produced by a leaf downstream of it.
   - BT30 offsets the second box along x (`200mm, 0mm, 0mm`), not along y. A y offset leaves both boxes
     on the overall x_min face, so the root clamp would anchor both and the unanchored check would
     rightly stay silent.
-- **ζ: one real finding.** On the dims path the supports list does not change the system. The
+- **ζ: one real finding.** On the dims path the face supports do not change the system. The
   adversary ran root-only, root + `PinnedSupport` at the tip, root + `FixedSupport` at the tip, and
   tip-only on the smoke cantilever. All four printed the same displacement (5.190735368751905e-4 m)
   and the same 719 iterations. So the original BT21 "case C differs in supports" would have shared
@@ -923,7 +947,7 @@ same diff; BT8's comparison is a recorded one-off, not a test.
 | `mesh-morphing.md`, #7836, #2952, #2953 | modifies / neighbour | morph's elasticity solve; warm-start premise; factor caching (π caches elastic static factors across evaluations; morph's across ticks stays #7836's) | θ the solve; π the elastic cache; #7836 caching across ticks; #2952 amended |
 | #8246, #8248, #8254, #7781, #8257, #5313, #8078 | neighbour | `elastic_static.rs` hot file | serialise with β only; β shrinks the file |
 | #7075 static P2 | consumer | the seam on P2 systems | #7075 |
-| #4152 realization reuse | neighbour | `multi_case.rs`'s stale "re-homed to 4152" | ζ |
+| #4152 realization reuse | neighbour | a sweep's cases share one realized mesh; ζ adds the shared factor beside it | ζ |
 | #8271 bookmark | discharged | — | closed by this batch |
 
 ## 10. Open questions (tactical)
@@ -932,7 +956,8 @@ same diff; BT8's comparison is a recorded one-off, not a test.
 - **`coarse_max`** (4,000 measured; 1,500 also measured on R2). Decide in γ from BT14–BT16 and
   record the per-level complexities in the Info's debug form.
 - **Whether `SpdSystem::content_hash` hashes values with xxh3 over the raw `f64` bit arrays or reuses
-  `ContentHash` helpers.** Decide in ζ.
+  `ContentHash` helpers.** Resolved in ζ: both. `ContentHash` (XXH3-128) over the raw row-pointer,
+  column-index and value arrays, in place.
 - **The element-stiffness store's memory** (the caller's `Vec` of 12 × 12 blocks, 1.15 kB per P1 tet)
   — whether the adapter computes blocks on the fly during the gather instead. Decide in ε from a
   recorded peak.
