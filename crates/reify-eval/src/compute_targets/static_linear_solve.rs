@@ -712,6 +712,7 @@ mod tests {
     const CELLS: [usize; 3] = [8, 2, 2];
     const SIZE: [f64; 3] = [0.4, 0.1, 0.1];
     const N_DOFS: usize = 3 * (CELLS[0] + 1) * (CELLS[1] + 1) * (CELLS[2] + 1);
+    const STEEL_MODULUS: f64 = 205e9;
 
     impl Bar {
         fn new() -> Self {
@@ -765,7 +766,7 @@ mod tests {
                 load,
                 clamped,
             };
-            bar.assemble_elements();
+            bar.assemble_elements(STEEL_MODULUS);
             bar
         }
 
@@ -780,13 +781,13 @@ mod tests {
             ]);
             self.tets.push([first, first + 1, first + 2, first + 3]);
             self.load.extend([0.0; 12]);
-            self.assemble_elements();
+            self.assemble_elements(STEEL_MODULUS);
             self
         }
 
-        fn assemble_elements(&mut self) {
+        fn assemble_elements(&mut self, youngs_modulus: f64) {
             let steel = IsotropicElastic {
-                youngs_modulus: 205e9,
+                youngs_modulus,
                 poisson_ratio: 0.29,
             };
             self.stiffness = self
@@ -1004,6 +1005,18 @@ mod tests {
             self
         }
 
+        /// The same bar held at its far end too, with the load moved to its
+        /// free middle.
+        fn held_at_both_ends(mut self) -> Self {
+            let far_nodes: Vec<usize> = (0..self.coords.len())
+                .filter(|&n| self.coords[n][0] == SIZE[0])
+                .collect();
+            self.clamped.extend(far_nodes);
+            self.load.fill(0.0);
+            self.load[3 * (CELLS[0] / 2) + 2] = -1000.0;
+            self
+        }
+
         /// `solved`, as the case named `case` of the sweep `solvers` serves.
         fn solved_in(
             &self,
@@ -1054,21 +1067,13 @@ mod tests {
 
     #[test]
     fn a_case_with_other_supports_gets_its_own_factor() {
-        let mut held_at_both_ends = Bar::new();
-        let far_end = |n: &usize| held_at_both_ends.coords[*n][0] == SIZE[0];
-        let far_nodes: Vec<usize> = (0..held_at_both_ends.coords.len())
-            .filter(far_end)
-            .collect();
-        held_at_both_ends.clamped.extend(far_nodes);
-        // The far end is held now, so the load moves to the bar's free middle.
-        held_at_both_ends.load.fill(0.0);
-        held_at_both_ends.load[3 * (CELLS[0] / 2) + 2] = -1000.0;
-
         let probe = FaultProbe::new();
         let _installed = probe.install();
         let solvers = SolverReuse::default();
         Bar::new().solved_in(&solvers, "A", LinearSolverChoice::Auto);
-        let b = held_at_both_ends.solved_in(&solvers, "B", LinearSolverChoice::Auto);
+        let b = Bar::new()
+            .held_at_both_ends()
+            .solved_in(&solvers, "B", LinearSolverChoice::Auto);
 
         assert_eq!(probe.numeric_calls(), 2);
         assert_eq!(b.factor_from, None);
@@ -1559,6 +1564,114 @@ mod tests {
                 .expect("the bar solves");
             assert!(!solution.warm_started);
             assert_eq!(solution.report.iterations, cold.report.iterations);
+        }
+    }
+
+    // ── a factor kept for the next evaluation ────────────────────────────────
+
+    impl Bar {
+        /// The same bar in a material of another Young's modulus, in pascals.
+        fn made_of(mut self, youngs_modulus: f64) -> Self {
+            self.assemble_elements(youngs_modulus);
+            self
+        }
+
+        /// This bar solved from what `before` donated, and how many symbolic
+        /// and numeric factorisations that ran.
+        fn solved_after(
+            &self,
+            before: &StaticSolution,
+            options: LinearSolveOptions,
+        ) -> (StaticSolution, (usize, usize)) {
+            let probe = FaultProbe::new();
+            let _installed = probe.install();
+            let solution = self
+                .solve_from(
+                    options,
+                    Some(&before.donation.state),
+                    &SolveEdge::detached(),
+                )
+                .unwrap_or_else(|stop| panic!("expected a solution, got {stop:?}"));
+            (solution, (probe.symbolic_calls(), probe.numeric_calls()))
+        }
+    }
+
+    #[test]
+    fn a_load_edit_solves_on_the_donated_factor() {
+        for deterministic in [false, true] {
+            let options = LinearSolveOptions {
+                deterministic,
+                ..options(LinearSolverChoice::Auto)
+            };
+            let before = Bar::new().solved(options);
+            let edited = Bar::new().loaded(1700.0);
+            let (after, calls) = edited.solved_after(&before, options);
+            assert_eq!(calls, (0, 0), "deterministic: {deterministic}");
+            let info = after.info();
+            assert!(info.ends_with("; factor reused (cached)"), "{info}");
+            assert_eq!(u_bits(&after), u_bits(&edited.solved(options)));
+            assert!(!after.warm_started);
+            assert_eq!(donated(&after), donated(&before), "the factor is kept");
+        }
+    }
+
+    #[test]
+    fn a_material_edit_refactors_on_the_donated_analysis() {
+        let options = options(LinearSolverChoice::Auto);
+        let before = Bar::new().solved(options);
+        let edited = Bar::new().made_of(200e9);
+        let (after, calls) = edited.solved_after(&before, options);
+        assert_eq!(calls, (0, 1));
+        let info = after.info();
+        assert!(
+            info.ends_with("; symbolic analysis reused (cached)"),
+            "{info}"
+        );
+        assert_eq!(u_bits(&after), u_bits(&edited.solved(options)));
+    }
+
+    #[test]
+    fn a_solve_on_donated_work_reports_only_the_phases_it_runs() {
+        let options = options(LinearSolverChoice::Auto);
+        let before = Bar::new().solved(options);
+        for (edited, phases) in [
+            // Substitute, Verify.
+            (Bar::new().loaded(1700.0), 2),
+            // Factor, Substitute, Verify.
+            (Bar::new().made_of(200e9), 3),
+        ] {
+            let sink = RecordingSink::new(|_| false);
+            edited
+                .solve_from(options, Some(&before.donation.state), &sink.edge())
+                .expect("the bar solves");
+            assert_eq!(sink.updates(), vec![("direct", 0, 1.0); phases]);
+        }
+    }
+
+    #[test]
+    fn other_supports_never_solve_on_the_donated_factor() {
+        let options = options(LinearSolverChoice::Auto);
+        let before = Bar::new().solved(options);
+        let held = Bar::new().held_at_both_ends();
+        let (after, (_, numeric_calls)) = held.solved_after(&before, options);
+        assert_eq!(numeric_calls, 1);
+        let info = after.info();
+        assert!(!info.contains("factor reused"), "{info}");
+        assert_eq!(u_bits(&after), u_bits(&held.solved(options)));
+    }
+
+    #[test]
+    fn an_iterative_solve_takes_only_the_iterate_of_a_direct_ones_donation() {
+        let before = Bar::new().solved(options(LinearSolverChoice::Direct));
+        for deterministic in [false, true] {
+            let iterative = LinearSolveOptions {
+                deterministic,
+                ..options(LinearSolverChoice::Iterative)
+            };
+            let (after, calls) = Bar::new().loaded(-1200.0).solved_after(&before, iterative);
+            assert_eq!(calls, (0, 0));
+            assert!(after.report.iterations.is_some(), "PCG solved it");
+            assert_eq!(after.warm_started, !deterministic);
         }
     }
 
