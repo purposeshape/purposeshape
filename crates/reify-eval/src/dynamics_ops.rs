@@ -2356,10 +2356,9 @@ mod inverse_dynamics_trampoline_tests {
         ]);
     }
 
-    /// Static single-pendulum ground truth: τ = m·g·L·sin(30°)
-    /// = 1·9.81·0.1·0.5 = 0.4905 N·m (validated at <1e-6 by `rnea.rs` and
-    /// `dynamics::eval.rs`).
-    const STATIC_TORQUE: f64 = 0.4905;
+    /// Hold torque of the static single pendulum: τ = m·g·L·sin(−30°)
+    /// = 1·9.81·0.1·(−0.5) = −0.4905 N·m.
+    const STATIC_TORQUE: f64 = -0.4905;
 
     /// Mint a registry-free `Value::StructureInstance` (mirrors the eval-side
     /// `mint_instance`).
@@ -2439,7 +2438,7 @@ mod inverse_dynamics_trampoline_tests {
 
     /// A motionless single-pendulum `MotionTrajectory` of `n` samples, all at
     /// θ = −30° with q̇ = q̈ = 0, so every sample's RNEA torque is the
-    /// static-gravity 0.4905 N·m.
+    /// static-gravity −0.4905 N·m.
     fn motionless_trajectory(n: usize) -> Value {
         let theta = -std::f64::consts::PI / 6.0;
         let samples: Vec<Value> = (0..n)
@@ -2472,7 +2471,7 @@ mod inverse_dynamics_trampoline_tests {
 
     /// Assert `result` is a `List<List<JointForce>>` of `expected_samples` outer
     /// entries, each a length-1 inner list whose `JointForce.value` is a
-    /// `ScalarTorque` of magnitude ≈ 0.4905 N·m (<1e-6).
+    /// `ScalarTorque` of magnitude ≈ −0.4905 N·m (<1e-6).
     fn assert_static_pendulum_result(result: &Value, expected_samples: usize) {
         let per_sample = match result {
             Value::List(s) => s,
@@ -2521,7 +2520,7 @@ mod inverse_dynamics_trampoline_tests {
 
     /// A fresh run (prior_warm_state = None) on the motionless single-pendulum
     /// trajectory completes with `reused = false`, donates a warm-state cache,
-    /// and returns every sample's static-gravity torque (0.4905 N·m).
+    /// and returns every sample's static-gravity torque (−0.4905 N·m).
     #[test]
     fn run_inverse_dynamics_miss_returns_static_torque_and_donates_warm_state() {
         let mech = pendulum_mechanism();

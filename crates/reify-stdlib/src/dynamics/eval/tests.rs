@@ -182,20 +182,17 @@ fn ramp_profile_triangular_rest_to_rest_matches_closed_form() {
 //
 // A 1 kg point mass at com = [0, 0, −0.1] (100 mm along −z) on a revolute
 // joint about +y, held static at θ = −30°. Expected actuator torque holding
-// it static:
-//     τ = m · g · L · sin(30°) = 1 · 9.81 · 0.1 · 0.5 = 0.4905 N·m
+// it static (dV/dθ, which has the sign of θ):
+//     τ = m · g · L · sin(−30°) = 1 · 9.81 · 0.1 · (−0.5) = −0.4905 N·m
 //
-// This reproduces — through the full Value-marshalling path (mechanism +
-// snapshot builders, then `inverse_dynamics_at_snapshot_lower`) — the exact
-// config validated by `rnea.rs::single_pendulum_static_gravity_torque`
-// (mass=1, com=[0,0,−0.1], inertia=0, revolute +y, θ=−30° ⇒ 0.4905, <1e-6).
-// The snapshot's per-body `world_transform` bakes the −30° orientation
+// This drives the full Value-marshalling path (mechanism + snapshot builders,
+// then `inverse_dynamics_at_snapshot_lower`) for the mirror image of the +30°
+// pendulum in `rnea.rs::single_pendulum_static_gravity_torque`. The snapshot's
+// per-body `world_transform` bakes in the −30° orientation
 // (`transform_at(revolute_+y, angle(−π/6))` ⇒ quaternion
-// [cos(π/12), 0, −sin(π/12), 0]) — the same quaternion the validated RNEA
-// test passes to `SpatialTransform6::from_frame3`. With q̇ = q̈ = 0 the
-// velocity-product terms vanish, so only the gravity/inertia/transmission
-// path is exercised; the +0.4905 sign pins the gravity-projection sense
-// (a wrong rotation sense would place the body at +30° ⇒ −0.4905).
+// [cos(π/12), 0, −sin(π/12), 0]). With q̇ = q̈ = 0 the velocity-product terms
+// vanish, so only the gravity/inertia/transmission path is exercised; the sign
+// of the torque pins the rotation sense of the link's `parent_to_child`.
 //
 // Fails against the pre-1 stub (`eval_dynamics` returns None for this name).
 #[test]
@@ -253,7 +250,7 @@ fn inverse_dynamics_at_snapshot_single_pendulum_static_gravity() {
     let value = field(&forces[0], "JointForce", "value");
     let torque = num(field(value, "ScalarTorque", "magnitude"));
 
-    let expected = 0.4905_f64; // m·g·L·sin(30°)
+    let expected = -0.4905_f64; // m·g·L·sin(−30°)
     assert!(
         (torque - expected).abs() < 1e-6,
         "expected {expected} N·m, got {torque}"
@@ -283,9 +280,9 @@ fn pendulum_mechanism() -> Value {
 //
 // The same single-pendulum mechanism, driven by a 2-sample MotionTrajectory
 // with both samples motionless at θ = −30° (vels = accels = [0]). Each sample
-// must reproduce the static-gravity torque 0.4905 N·m, so the result is a
+// must reproduce the static-gravity torque −0.4905 N·m, so the result is a
 // length-2 outer List (parallel to samples), each inner a length-1
-// List<JointForce> whose ScalarTorque magnitude ≈ 0.4905 within 1e-6.
+// List<JointForce> whose ScalarTorque magnitude ≈ −0.4905 within 1e-6.
 //
 // Fails against the pre-1 stub (`inverse_dynamics_lower` returns None).
 #[test]
@@ -321,7 +318,7 @@ fn inverse_dynamics_trajectory_static_pendulum_per_sample() {
     };
     assert_eq!(per_sample.len(), 2, "one force list per trajectory sample");
 
-    let expected = 0.4905_f64;
+    let expected = -0.4905_f64;
     for (i, sample_forces) in per_sample.iter().enumerate() {
         let forces = match sample_forces {
             Value::List(f) => f,
@@ -344,7 +341,7 @@ fn inverse_dynamics_trajectory_static_pendulum_per_sample() {
 // `snapshot_inverse_dynamics` so the reify-eval trampoline can drive the
 // per-sample loop itself (polling cancellation at each sample boundary).
 // `inverse_dynamics_sample` reproduces the same single-pendulum static-gravity
-// torque (0.4905 N·m) the whole-trajectory variant produces, so routing
+// torque (−0.4905 N·m) the whole-trajectory variant produces, so routing
 // `eval_inverse_dynamics` through the seam keeps behaviour single-sourced.
 
 /// `motion_trajectory_samples` returns the samples slice for a well-formed
@@ -376,8 +373,8 @@ fn motion_trajectory_samples_reads_samples_slice() {
 }
 
 /// `inverse_dynamics_sample` drives the open-chain snapshot RNEA for one
-/// motionless single-pendulum sample at θ = −30°, reproducing the validated
-/// static-gravity torque τ = m·g·L·sin(30°) = 0.4905 N·m (<1e-6) — i.e. the
+/// motionless single-pendulum sample at θ = −30°, reproducing the
+/// static-gravity torque τ = m·g·L·sin(−30°) = −0.4905 N·m (<1e-6) — i.e. the
 /// per-sample seam agrees with the whole-trajectory variant.
 #[test]
 fn inverse_dynamics_sample_single_pendulum_static_gravity() {
@@ -390,7 +387,7 @@ fn inverse_dynamics_sample_single_pendulum_static_gravity() {
     assert_eq!(forces.len(), 1, "one joint ⇒ one JointForce");
     let value = field(&forces[0], "JointForce", "value");
     let torque = num(field(value, "ScalarTorque", "magnitude"));
-    let expected = 0.4905_f64;
+    let expected = -0.4905_f64;
     assert!(
         (torque - expected).abs() < 1e-6,
         "expected {expected} N·m, got {torque}"
@@ -1919,7 +1916,7 @@ fn diagnose_names_a_translational_spring_rate_on_a_revolute_joint() {
 //     path; Δτ = −k·(θ−neutral) = −2.0·(π/12) = −π/6 within 1e-12.
 // (b) SNAPSHOT-PATH DAMPING: a damping-only revolute (c=3.5 N·m·s/rad²) at
 //     q̇=1.7 rad/s via the snapshot path; Δτ = −c·q̇ = −5.95 within 1e-12.
-// (c) NO-REGRESSION: plain joint trajectory torque still ≈ 0.4905 N·m.
+// (c) NO-REGRESSION: plain joint trajectory torque still ≈ −0.4905 N·m.
 
 /// Build a plain-revolute joint extended with the supplied compliant keys,
 /// mirroring make_flexure_joint. `spring_rate_opt`=Some(k) inserts
@@ -2195,7 +2192,7 @@ fn trajectory_path_damping_torque_delta() {
 }
 
 /// (c) NO-REGRESSION: plain-joint trajectory torque still matches static-
-/// gravity baseline 0.4905 N·m after step-4 wires compliance.
+/// gravity baseline −0.4905 N·m after step-4 wires compliance.
 #[test]
 fn trajectory_plain_joint_no_regression() {
     use std::f64::consts::PI;
@@ -2213,7 +2210,7 @@ fn trajectory_plain_joint_no_regression() {
     let result = eval_dynamics("inverse_dynamics_lower", &[pendulum_mechanism(), traj])
         .expect("inverse_dynamics_lower recognised");
     let torque = traj_torque(&result, 0, 0);
-    let expected = 0.4905_f64;
+    let expected = -0.4905_f64;
     assert!(
         (torque - expected).abs() < 1e-6,
         "plain joint no-regression: expected {expected} N·m, got {torque}"
@@ -2889,7 +2886,7 @@ fn resolve_body_mass_rung_c_none_when_no_derived() {
 
 // (d) Integration: mirror inverse_dynamics_at_snapshot_single_pendulum_static_gravity
 // but move the MassProperties to derived_mass_props (solid = Real(0.0)).
-// Rung (b) must resolve the mass, so the RNEA still yields ≈0.4905 N·m.
+// Rung (b) must resolve the mass, so the RNEA still yields ≈−0.4905 N·m.
 // RED today: rung (b) is a stub → consumer sees Undef → result is Undef.
 #[test]
 fn inverse_dynamics_at_snapshot_rung_b_derived_mass_static_gravity() {
@@ -2945,7 +2942,7 @@ fn inverse_dynamics_at_snapshot_rung_b_derived_mass_static_gravity() {
     let value = field(&forces[0], "JointForce", "value");
     let torque = num(field(value, "ScalarTorque", "magnitude"));
 
-    let expected = 0.4905_f64;
+    let expected = -0.4905_f64;
     assert!(
         (torque - expected).abs() < 1e-6,
         "rung (b) torque expected {expected} N·m, got {torque}"

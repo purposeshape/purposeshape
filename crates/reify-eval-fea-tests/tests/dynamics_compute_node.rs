@@ -7,10 +7,9 @@
 //! `compute_targets::register_compute_fns` → `Engine::eval`, asserting the two
 //! user-observable signals of this task:
 //!
-//!   (a) the `forces` result cell holds `[[ScalarTorque ≈ 0.4905 N·m]]` — the
-//!       static-gravity ground truth `τ = m·g·L·sin(30°) = 1·9.81·0.1·0.5`,
-//!       reused verbatim from `rigid_body_dynamics_e2e.rs` and the pure-Rust core
-//!       `dynamics/rnea.rs::single_pendulum_static_gravity_torque`; and
+//!   (a) the `forces` result cell holds `[[ScalarTorque ≈ −0.4905 N·m]]` — the
+//!       static-gravity ground truth `τ = m·g·L·sin(−30°) = 1·9.81·0.1·(−0.5)`,
+//!       the same pendulum as `rigid_body_dynamics_e2e.rs`; and
 //!   (b) a `ComputeNode` whose `target == "dynamics::inverse_dynamics"` was
 //!       inserted into the evaluation graph (the trampoline path, not body
 //!       inlining), and the output VC settled to `Freshness::Final`.
@@ -28,14 +27,14 @@ use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{Freshness, Value};
 use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
-/// Static single-pendulum ground truth: `τ = m·g·L·sin(30°) = 1·9.81·0.1·0.5`.
-const STATIC_TORQUE: f64 = 0.4905;
+/// Static single-pendulum ground truth: `τ = m·g·L·sin(−30°) = 1·9.81·0.1·(−0.5)`.
+const STATIC_TORQUE: f64 = -0.4905;
 
 /// A single revolute pendulum — a 1 kg point mass 100 mm below an axis-+y joint —
 /// driven by a *zero-displacement* `ramp_profile` at θ = −30°. A from == to ramp
 /// emits a single rest sample (q̇ = q̈ = 0), so `inverse_dynamics` returns one
 /// inner per-joint force list whose `ScalarTorque` holds the static pendulum at
-/// 0.4905 N·m. Reuses the exact mechanism surface of `examples/dynamics/pendulum_idyn.ri`.
+/// −0.4905 N·m. Reuses the exact mechanism surface of `examples/dynamics/pendulum_idyn.ri`.
 const FIXTURE: &str = r#"
 structure InverseDynamicsComputeNode {
     let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, -100mm), inertia: diag([0kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2]))
@@ -100,7 +99,7 @@ fn inverse_dynamics_lowers_to_compute_node_and_holds_static_torque() {
 
     let eval_result = engine.eval(&compiled);
 
-    // ── (a) the result cell holds [[ScalarTorque ≈ 0.4905]] ──────────────────────
+    // ── (a) the result cell holds [[ScalarTorque ≈ −0.4905]] ─────────────────────
     let cell = ValueCellId::new("InverseDynamicsComputeNode", "forces");
     let per_sample = match eval_result.values.get(&cell) {
         Some(Value::List(s)) => s,
