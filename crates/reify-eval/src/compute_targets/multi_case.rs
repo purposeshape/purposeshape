@@ -63,8 +63,9 @@
 //! a case whose `K` and `linear_solver` equal an earlier case's solves on that
 //! case's factor, to the same bits as on its own, and its strategy Info names
 //! the case that built the factor. The scope ends with the call. On the dims
-//! path face supports never change `K`, since any of them clamps the root
-//! face; only a `PointSupport` does. Contract: PRD
+//! path a case clamps the root face unless its only supports are
+//! `PointSupport`s, so which face supports it lists does not otherwise change
+//! `K`; its point supports do. Contract: PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C10.
 //!
 //! # Placement rationale
