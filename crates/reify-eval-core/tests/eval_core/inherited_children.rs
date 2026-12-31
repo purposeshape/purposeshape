@@ -5,15 +5,15 @@
 //! (PRD 5.4), each counted apart.
 
 use reify_eval_core::{
-    Answer, Binding, Builder, Core, Cx, Declaration, Erased, Failure, Hash128, Input, InputKey,
-    Kind, KindId, Limit, Link, Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step,
-    Wanted,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Failure, Hash128, Input,
+    InputKey, Kind, KindId, Limit, Link, Outcome, Path, Produced, Ref, Request, Snapshot, Space,
+    Step, Turn, Wanted,
 };
 
 use crate::tally::{self, Tallied};
 use crate::toy::{
-    self, Call, Calls, Cell, Contented, Members, Scope, Work, after_an_unrelated_edit, edited,
-    live_i64, rested_i64, told_i64, with_changed,
+    self, Call, Calls, Cell, Contented, Members, Scope, Watch, Work, after_an_unrelated_edit,
+    edited, live_i64, rested_i64, told_i64, with_changed,
 };
 
 /// The space of the child a peak check declares.
@@ -1198,4 +1198,106 @@ fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
     );
     core.end(staying);
     core.end(request);
+}
+
+/// Root scope R, its call read by k where the input f holds. The call adds
+/// x, which divides the volume of box, a shape of side 2, by 100; the i64 of
+/// its first child, a cell over what x answered; then, in one request, the
+/// input load, 10, and its second child, a fea over load. k is the call, or
+/// 7 where f does not hold; m is a cell over x, and n over k.
+fn a_call_after_a_box() -> Vec<(InputKey, Input)> {
+    let calls = Calls(vec![
+        toy::site(&[1], false, 0, Declaration::new(Cell::ID)),
+        toy::site(&[2], false, 0, fea()).reading_beside(),
+    ]);
+    let over = |name: &str| toy::cell_over([toy::sibling(&[name])]);
+    let call = toy::call([toy::sibling(&["x"])], toy::input("calls"))
+        .bind(toy::BESIDE, toy::input("load"));
+    let k = toy::choose(
+        toy::input("f"),
+        toy::sibling(&["call"]),
+        toy::input("seven"),
+    );
+    let members = toy::members([
+        ("box", toy::shape("side")),
+        ("volume", toy::measure(toy::sibling(&["box"]))),
+        ("x", toy::divided(over("volume"), toy::input("hundred"))),
+        ("call", call),
+        ("k", k),
+        ("m", over("x")),
+        ("n", over("k")),
+    ]);
+    let mut inputs = vec![
+        toy::named("side", 2_i64),
+        toy::named("hundred", 100_i64),
+        toy::named("load", 10_i64),
+        toy::named("f", true),
+        toy::named("seven", 7_i64),
+        toy::named("calls", calls),
+    ];
+    inputs.extend(toy::root_scope("R", members));
+    inputs
+}
+
+/// Contract 4.4: a kept call goes on being checked, as the entry whose turn
+/// it is, after the one reader that kept it leaves it, and takes no costly
+/// step then, as no demanded path waits on it. S2 changes the box, whose
+/// section m waits on and holds up the call's check; the load, which the
+/// call and its fea child read; and f. n has k answered meanwhile, which
+/// turns k away from the call. x then answers as it did in S1, so the check
+/// goes on past the call's first child, to the load that changed, and no
+/// fea runs for S2 until the call itself is asked for.
+#[test]
+fn a_kept_call_its_reader_leaves_while_it_is_re_checked_takes_no_costly_step() {
+    let watch = Watch::default();
+    let builder = untallied_builder()
+        .kind::<toy::Shape>()
+        .and_then(|builder| builder.kind::<toy::Measure>())
+        .and_then(|builder| builder.kind::<toy::Choose>())
+        .expect("the toy kinds' ids are their own");
+    let (mut core, keeper) = toy::gated(builder, &watch);
+    let fea_tally = tally::add::<Fea>(&mut core);
+    let [call, k, m, n] = ["call", "k", "m", "n"].map(|name| toy::below("R", &[name]));
+
+    let s1 = core.snapshot(a_call_after_a_box());
+    let first = core.evaluate(&s1, toy::demand([&k]), Budget::unlimited());
+    toy::run_through_gate(&mut core, &keeper);
+    let told = told_i64(&core.take_events(), &first, std::slice::from_ref(&k));
+    assert_eq!(told, [80], "k is the call: load 10 and its fea, 70");
+    assert_eq!(fea_tally.sections(), 1, "S1 runs the call's fea child");
+
+    let s2 = edited(
+        &s1,
+        [
+            toy::named("side", 3_i64),
+            toy::named("load", 20_i64),
+            toy::named("f", false),
+        ],
+    );
+    let second = core.evaluate(&s2, toy::demand([&k, &m]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the box, for m");
+    let events = core.take_events();
+    assert!(events.is_empty(), "nothing is answered yet: {events:?}");
+
+    let third = core.evaluate(&s2, toy::demand([&n]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the box still");
+    let mut events = core.take_events();
+    let told = told_i64(&events, &third, std::slice::from_ref(&n));
+    assert_eq!(told, [7], "k is answered again, and leaves the call");
+
+    toy::run_through_gate(&mut core, &keeper);
+    events.extend(core.take_events());
+    assert_eq!(told_i64(&events, &second, &[k, m]), [7, 0]);
+    assert_eq!(
+        fea_tally.sections(),
+        1,
+        "nobody waits for the call: its check starts no fea"
+    );
+
+    let (fourth, answer) = rested_i64(&mut core, &s2, &call);
+    assert_eq!(answer, value(160), "load 20 and its fea, 140");
+    assert_eq!(fea_tally.sections(), 2, "the call asked for runs its fea");
+    for request in [first, second, third, fourth] {
+        core.end(request);
+    }
 }

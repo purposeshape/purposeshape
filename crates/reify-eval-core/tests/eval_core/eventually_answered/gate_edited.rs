@@ -127,16 +127,14 @@ fn a_kept_call_and_its_child_are_answered_as_they_were_in_every_order() {
 }
 
 #[test]
-#[ignore = "blocked on #13239 — the core panics where a kept call leaves the index while it is being re-checked, as it declares its child again"]
-fn a_kept_call_is_answered_once_a_budget_ends_a_request_in_orders_near_the_core_s_own() {
-    walked_with_a_request_ended(&a_kept_call_and_its_child(), Extent::DepartingAtMost(1));
+fn a_kept_call_is_answered_once_a_budget_ends_a_request_in_every_order() {
+    walked_with_a_request_ended(&a_kept_call_and_its_child(), Extent::EveryOrder);
 }
 
 #[test]
-#[ignore = "blocked on #13239 — the core panics where a kept call leaves the index while it is being re-checked, as it declares its child again"]
 fn a_kept_call_let_go_while_it_is_checked_holds_up_no_answer_in_orders_near_the_core_s_own() {
     walked(
         &a_call_let_go_while_it_is_checked(),
-        Extent::DepartingAtMost(1),
+        Extent::DepartingAtMost(2),
     );
 }
