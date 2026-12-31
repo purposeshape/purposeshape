@@ -28,20 +28,12 @@ use std::ops::ControlFlow;
 use reify_solver_elastic::assembly::test_support::assert_close;
 use reify_solver_elastic::{
     AssemblyElement, BarMember, BarSection, CgSolverOptions, DirichletBc, MemberKind, SolverMode,
-    TensegrityLoadOptions, apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness,
+    apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness,
     bar_tangent_stiffness, never_cancel, solve_cg, tensegrity_load_analysis,
 };
 
-/// Tight inner-CG options shared across the goldens.
-fn tight_options() -> TensegrityLoadOptions {
-    TensegrityLoadOptions {
-        cg: CgSolverOptions {
-            tolerance: 1.0e-12,
-            max_iter: 1000,
-        },
-        ..TensegrityLoadOptions::default()
-    }
-}
+mod common;
+use common::tight_options;
 
 /// (1) No-slack prestressed string under a transverse tip load.
 ///

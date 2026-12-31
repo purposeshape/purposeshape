@@ -32,69 +32,9 @@
 //! memory note for the derivation.
 
 use reify_solver_elastic::{ForceDensitySpec, FreeFormResult, MemberKind, form_find_free};
-use reify_test_support::tensegrity_fixtures::{CANONICAL_TRIPLEX_BOTTOM_Z, triplex_node_coords};
 
-// ---------------------------------------------------------------------------
-// Fixture
-// ---------------------------------------------------------------------------
-
-/// The complete 9-cable triplex topology in struts-then-cables member order,
-/// together with the per-member kind tags.
-fn triplex_topology() -> (Vec<(usize, usize)>, Vec<MemberKind>) {
-    let members = vec![
-        // struts
-        (0, 4),
-        (1, 5),
-        (2, 3),
-        // top horizontals
-        (0, 1),
-        (1, 2),
-        (2, 0),
-        // bottom horizontals
-        (3, 4),
-        (4, 5),
-        (5, 3),
-        // verticals
-        (0, 3),
-        (1, 4),
-        (2, 5),
-    ];
-    let mut kinds = vec![MemberKind::Strut; 3];
-    kinds.resize(members.len(), MemberKind::Cable);
-    (members, kinds)
-}
-
-/// Per-member group ids parallel to the member order: struts → group 0, the six
-/// horizontals (top + bottom) → group 1, verticals → group 2.
-fn triplex_group_ids() -> Vec<usize> {
-    vec![
-        0, 0, 0, // struts
-        1, 1, 1, // top horizontals
-        1, 1, 1, // bottom horizontals
-        2, 2, 2, // verticals
-    ]
-}
-
-/// A mildly perturbed (~1e-3 per coordinate, deterministic — no RNG) guess
-/// around the canonical prism (R = 1, height = 1, twist 30°, node order
-/// matching `triplex_topology`). Form-finding refines a guess, so the
-/// gauge-fixing aligns the recovered shape to this near-symmetric placement;
-/// fixed offsets keep the golden bit-stable.
-fn perturbed_prism_guess() -> Vec<[f64; 3]> {
-    const PERTURB: [[f64; 3]; 6] = [
-        [0.0009, -0.0011, 0.0007],
-        [-0.0013, 0.0006, 0.0010],
-        [0.0012, 0.0008, -0.0009],
-        [-0.0007, -0.0012, 0.0011],
-        [0.0010, -0.0008, -0.0013],
-        [-0.0011, 0.0013, 0.0006],
-    ];
-    triplex_node_coords(CANONICAL_TRIPLEX_BOTTOM_Z)
-        .iter()
-        .zip(PERTURB.iter())
-        .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
-        .collect()
-}
+mod common;
+use common::{perturbed_canonical_triplex_guess, triplex_group_ids, triplex_topology};
 
 // ---------------------------------------------------------------------------
 // Small vector helpers (self-contained — integration tests cannot reach the
@@ -134,7 +74,9 @@ fn assert_equal_lengths(nodes: &[[f64; 3]], group: &[(usize, usize)], tol: f64, 
 #[test]
 fn group_ratios_form_finds_published_triplex_prism_equilibrium() {
     let (members, kinds) = triplex_topology();
-    let guess = perturbed_prism_guess();
+    // Form-finding refines a guess, so the gauge-fixing aligns the recovered
+    // shape to this near-symmetric placement.
+    let guess = perturbed_canonical_triplex_guess();
 
     // Form-find from topology + relative signs only: struts compressive (seed
     // −1), horizontals (the reference/scale gauge) and verticals tensile

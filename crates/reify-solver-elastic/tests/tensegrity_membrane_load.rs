@@ -33,22 +33,14 @@ use std::ops::ControlFlow;
 use reify_solver_elastic::assembly::test_support::assert_close;
 use reify_solver_elastic::{
     AssemblyElement, BarMember, BarSection, CgSolverOptions, DirichletBc, IsotropicElastic,
-    MemberKind, MembraneLoadOptions, MembranePatch, MembranePrestress, SolverMode,
+    MemberKind, MembranePatch, MembranePrestress, SolverMode,
     apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness,
     geometric_element_stiffness_membrane_cst, membrane_load_analysis, membrane_tangent_stiffness,
     never_cancel, solve_cg,
 };
 
-/// Tight inner-CG options shared across the goldens.
-fn tight_options() -> MembraneLoadOptions {
-    MembraneLoadOptions {
-        cg: CgSolverOptions {
-            tolerance: 1.0e-12,
-            max_iter: 1000,
-        },
-        ..MembraneLoadOptions::default()
-    }
-}
+mod common;
+use common::tight_options;
 
 /// A ν = 0 plane-stress fabric so the in-plane elastic block is well-conditioned
 /// without coupling into the (decoupled) transverse response.
