@@ -25,6 +25,7 @@ mod eigen_fixtures;
 
 use eigen_fixtures::{
     assert_eigen_residuals, fixture_a, fixture_a_expected, fixture_c, fixture_c_expected_5,
+    tight_eigen_opts,
 };
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::eigensolve::test_support::{
@@ -879,15 +880,6 @@ fn shifted_tridiagonal_pencil(
     SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
 }
 
-fn metric_opts(n_modes: usize, sigma: f64) -> EigenSolverOptions {
-    EigenSolverOptions {
-        n_modes,
-        tol: 1e-10,
-        max_iters: 1000,
-        sigma,
-    }
-}
-
 /// The eigenvalues of `got` and `want` agree as MULTISETS: each sorted pair
 /// `(g, w)` is within `tolerance(g, w)`.
 fn assert_same_eigenvalue_multiset(
@@ -979,13 +971,13 @@ fn stiffness_metric_solve(
 fn graded_metric_at_sigma_zero() -> MetricCoreSolve {
     let pencil = graded_diagonal_b_pencil(80);
     let k = pencil.0.clone();
-    shifted_pencil_metric_solve("graded σ=0 ShiftedPencil", pencil, &k, metric_opts(2, 0.0))
+    shifted_pencil_metric_solve("graded σ=0 ShiftedPencil", pencil, &k, tight_eigen_opts(2, 0.0))
 }
 
 /// σ = 5e-4, below λ₁ ≈ 1.002e-3: `K − σB` is SPD and is the metric.
 fn graded_metric_below_lambda_one() -> MetricCoreSolve {
     let pencil = graded_diagonal_b_pencil(80);
-    let opts = metric_opts(2, 5e-4);
+    let opts = tight_eigen_opts(2, 5e-4);
     let w = shifted_tridiagonal_pencil(&pencil.0, &pencil.1, opts.sigma);
     shifted_pencil_metric_solve("graded σ=5e-4 ShiftedPencil", pencil, &w, opts)
 }
@@ -995,7 +987,7 @@ fn graded_metric_above_a_mode() -> MetricCoreSolve {
     stiffness_metric_solve(
         "graded σ=0.5 Stiffness",
         graded_diagonal_b_pencil(80),
-        metric_opts(2, 0.5),
+        tight_eigen_opts(2, 0.5),
     )
 }
 
@@ -1005,7 +997,7 @@ fn indefinite_metric_above_a_mode() -> MetricCoreSolve {
     stiffness_metric_solve(
         "indefinite σ=0.02 Stiffness",
         indefinite_b_pencil(136),
-        metric_opts(3, 0.02),
+        tight_eigen_opts(3, 0.02),
     )
 }
 
@@ -1076,7 +1068,7 @@ fn assert_shift_invert_matches_dense_across(
     label: &str,
 ) {
     for &sigma in sigmas {
-        let opts = metric_opts(n_modes, sigma);
+        let opts = tight_eigen_opts(n_modes, sigma);
         let lanczos = solve_eigen_shift_invert(k, b, opts.clone());
         let ctx = format!("{label} σ={sigma}");
         assert!(
@@ -1140,7 +1132,7 @@ fn euclidean_core_solve(
 #[test]
 fn euclidean_core_misused_on_a_non_identity_b_reports_unverified_pairs() {
     let (k, b) = graded_diagonal_b_pencil(80);
-    let misused = euclidean_core_solve(&k, &b, metric_opts(2, 0.0));
+    let misused = euclidean_core_solve(&k, &b, tight_eigen_opts(2, 0.0));
     assert_eq!(misused.eigenvalues.len(), 2, "the pairs must still be returned");
     assert_eq!(
         misused.residual_check_failures, 2,
@@ -1149,7 +1141,7 @@ fn euclidean_core_misused_on_a_non_identity_b_reports_unverified_pairs() {
     assert!(!misused.converged, "unverified pairs must not report converged");
 
     let (k_c, b_c) = fixture_c();
-    let control = euclidean_core_solve(&k_c, &b_c, metric_opts(2, 0.0));
+    let control = euclidean_core_solve(&k_c, &b_c, tight_eigen_opts(2, 0.0));
     assert!(control.converged, "B = I: the Euclidean core is valid and converges");
     assert_eq!(control.residual_check_failures, 0, "B = I: every pair verifies");
 }
@@ -1204,6 +1196,6 @@ fn euclidean_core_misused_at_si_unit_scale_still_reports_unverified_pairs() {
 #[test]
 fn dense_path_reports_no_residual_check_failures() {
     let (k, b) = graded_diagonal_b_pencil(80);
-    let result = solve_eigen_dense(&k, &b, metric_opts(2, 0.0));
+    let result = solve_eigen_dense(&k, &b, tight_eigen_opts(2, 0.0));
     assert_eq!(result.residual_check_failures, 0);
 }

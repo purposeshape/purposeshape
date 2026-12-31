@@ -1,7 +1,8 @@
 //! The tensegrity fixtures shared by this crate's form-finding, stability and
 //! load-analysis test binaries: the triplex topology with its group ids and
 //! membrane triangles, the perturbed starting guesses, the closed-form
-//! self-stress [`analytic_combined_q`], and the load suites' inner-CG options.
+//! self-stress [`analytic_combined_q`], the [`equilibrium_residual`] of an
+//! assembled form, and the load suites' inner-CG options.
 //!
 //! Not a test binary: cargo auto-discovers only top-level `tests/*.rs`, so
 //! `mod common;` compiles this file *into* each consumer. Each consumer uses a
@@ -109,6 +110,37 @@ pub fn analytic_combined_q(sigma: f64) -> Vec<f64> {
         1.0, 1.0, 1.0, // bottom horizontals
         a, a, a, // verticals
     ]
+}
+
+/// Max-norm of the equilibrium residual `D·x` over the nodes `is_anchor` leaves
+/// free, scaled by the coordinate magnitude so a bound on it is
+/// coordinate-scale-free. `d` is a dense force-density matrix the caller
+/// assembles itself, so that this checks the kernel's solve against another
+/// assembly than its own.
+#[allow(clippy::needless_range_loop)]
+pub fn equilibrium_residual(d: &[Vec<f64>], nodes: &[[f64; 3]], is_anchor: &[bool]) -> f64 {
+    let n = nodes.len();
+    assert_eq!(is_anchor.len(), n, "one anchor flag per node");
+    let mut resid = 0.0_f64;
+    let mut scale = 0.0_f64;
+    for i in 0..n {
+        if is_anchor[i] {
+            continue;
+        }
+        for axis in 0..3 {
+            let mut net = 0.0;
+            for j in 0..n {
+                net += d[i][j] * nodes[j][axis];
+            }
+            resid = resid.max(net.abs());
+        }
+    }
+    for p in nodes {
+        for c in p {
+            scale = scale.max(c.abs());
+        }
+    }
+    resid / (1.0 + scale)
 }
 
 /// Inner-CG options tight enough for a load golden to compare a deflection

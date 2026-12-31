@@ -1,12 +1,14 @@
 //! The closed-form pencils `Kφ = λBφ` that both eigensolve suites solve
-//! (`eigensolve_synthetic.rs`, `eigensolve_shift_contract.rs`), and the
-//! eigenpair residual check they hold a solve to.
+//! (`eigensolve_synthetic.rs`, `eigensolve_shift_contract.rs`), the solver
+//! options their non-identity-`B` tests share, and the eigenpair residual check
+//! they hold a solve to.
 //!
 //! Not a test binary: a consumer includes it with
 //! `#[path = "common/eigen_fixtures.rs"] mod eigen_fixtures;`.
 
 use faer::Mat;
 use faer::sparse::{SparseRowMat, Triplet};
+use reify_solver_elastic::EigenSolverOptions;
 use reify_solver_elastic::eigensolve::test_support::{laplacian_lambdas, laplacian_pencil};
 
 /// Fixture A: K = I (5×5 identity), B = diag(1,2,3,4,5). At n = 5 only the
@@ -41,6 +43,17 @@ pub fn fixture_c() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
 /// Closed-form smallest 5 eigenvalues of fixture C (Kφ = λBφ = λφ).
 pub fn fixture_c_expected_5() -> [f64; 5] {
     laplacian_lambdas(FIXTURE_C_N)
+}
+
+/// `n_modes` modes about the shift `sigma`, at a tolerance tight enough to
+/// compare a non-identity-`B` spectrum against another solve of the same pencil.
+pub fn tight_eigen_opts(n_modes: usize, sigma: f64) -> EigenSolverOptions {
+    EigenSolverOptions {
+        n_modes,
+        tol: 1e-10,
+        max_iters: 1000,
+        sigma,
+    }
 }
 
 /// Assert `‖K φ_i − λ_i B φ_i‖ / ‖K φ_i‖ < tol` for every returned mode.

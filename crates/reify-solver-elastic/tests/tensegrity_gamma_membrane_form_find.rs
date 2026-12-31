@@ -52,6 +52,9 @@ use reify_test_support::tensegrity_fixtures::{
     CATENOID_SEED_PERTURB, CatenoidTube, catenoid_radius, catenoid_tube,
 };
 
+mod common;
+use common::equilibrium_residual;
+
 // ---------------------------------------------------------------------------
 // Independent cotangent-Laplacian helpers.
 //
@@ -117,33 +120,6 @@ fn assemble_surface_d(
     d
 }
 
-/// Max-norm of the free-node equilibrium residual `(D x)_free`, scaled by the
-/// coordinate magnitude so the bound is coordinate-scale-free.
-#[allow(clippy::needless_range_loop)]
-fn equilibrium_residual_scaled(d: &[Vec<f64>], nodes: &[[f64; 3]], is_anchor: &[bool]) -> f64 {
-    let n = nodes.len();
-    let mut resid = 0.0_f64;
-    let mut scale = 0.0_f64;
-    for i in 0..n {
-        if is_anchor[i] {
-            continue;
-        }
-        for axis in 0..3 {
-            let mut net = 0.0;
-            for j in 0..n {
-                net += d[i][j] * nodes[j][axis];
-            }
-            resid = resid.max(net.abs());
-        }
-    }
-    for p in nodes {
-        for c in p {
-            scale = scale.max(c.abs());
-        }
-    }
-    resid / (1.0 + scale)
-}
-
 /// Relative-L2 error of the solved radii vs the analytic catenoid radius at each
 /// node's OWN solved `z` (so the metric is invariant to tangential drift along
 /// the surface). Measured over the FREE nodes only — anchors are exact by
@@ -196,7 +172,7 @@ fn solve_and_measure(n_theta: usize, n_axial: usize, sigma: f64) -> MeshResult {
         is_anchor[a] = true;
     }
     let d = assemble_surface_d(nodes.len(), &surfaces, &sigmas, &solve.nodes);
-    let resid = equilibrium_residual_scaled(&d, &solve.nodes, &is_anchor);
+    let resid = equilibrium_residual(&d, &solve.nodes, &is_anchor);
     let shape_err = rel_l2_shape_error(&solve.nodes, &free);
 
     MeshResult {

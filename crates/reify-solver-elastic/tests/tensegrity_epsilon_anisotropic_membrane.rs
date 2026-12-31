@@ -41,6 +41,9 @@ use reify_solver_elastic::{
     form_find_anchored_surfaces_aniso,
 };
 
+mod common;
+use common::equilibrium_residual;
+
 // ---------------------------------------------------------------------------
 // Catenoid fixture (same geometry as the γ golden)
 // ---------------------------------------------------------------------------
@@ -197,32 +200,6 @@ fn assemble_aniso_d(
         }
     }
     d
-}
-
-/// Max-norm equilibrium residual `‖(D·x)_free‖ / (1 + scale)`.
-#[allow(clippy::needless_range_loop)]
-fn equilibrium_residual(d: &[Vec<f64>], nodes: &[[f64; 3]], is_anchor: &[bool]) -> f64 {
-    let n = nodes.len();
-    let mut resid = 0.0_f64;
-    let mut scale = 0.0_f64;
-    for i in 0..n {
-        if is_anchor[i] {
-            continue;
-        }
-        for axis in 0..3 {
-            let mut net = 0.0;
-            for j in 0..n {
-                net += d[i][j] * nodes[j][axis];
-            }
-            resid = resid.max(net.abs());
-        }
-    }
-    for p in nodes {
-        for c in p {
-            scale = scale.max(c.abs());
-        }
-    }
-    resid / (1.0 + scale)
 }
 
 /// Compute the in-plane unit warp axis ê₁ for a triangle.

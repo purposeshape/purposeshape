@@ -107,7 +107,7 @@ mod eigen_fixtures;
 
 use eigen_fixtures::{
     FIXTURE_C_N, assert_eigen_residuals, fixture_a, fixture_a_expected, fixture_c,
-    fixture_c_expected_5,
+    fixture_c_expected_5, tight_eigen_opts,
 };
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::SplitCholesky;
@@ -1625,7 +1625,7 @@ fn every_solver_route_reports_the_requested_shift() {
     let mut mismatches = Vec::new();
     for row in &rows {
         let (k, b) = row.pencil;
-        let got = (row.entry)(k, b, non_identity_opts(2, row.sigma));
+        let got = (row.entry)(k, b, tight_eigen_opts(2, row.sigma));
         let arm = observed_arm(&got);
         if arm != row.arm {
             mismatches.push(format!(
@@ -1738,15 +1738,6 @@ fn structurally_singular_shifted_pencil_is_a_typed_shift_failure() {
 // Operator selection (#7602): Euclidean iff B = cI, else Cholesky-symmetrized
 // ---------------------------------------------------------------------------
 
-fn non_identity_opts(n_modes: usize, sigma: f64) -> EigenSolverOptions {
-    EigenSolverOptions {
-        n_modes,
-        tol: 1e-10,
-        max_iters: 1000,
-        sigma,
-    }
-}
-
 /// Shift-invert accuracy scales with `|λ − σ|` (λ = σ + 1/μ), and a pure
 /// relative bound is ill-posed where a pencil has λ = 0 exactly, so the
 /// non-identity-B arms compare to `1e-9·max(|a|, |b|, |a − σ|, 1e-12)`.
@@ -1787,7 +1778,7 @@ fn scalar_identity_b_keeps_the_euclidean_operator() {
     assert_eq!(b_identity.to_dense(), identity(n).to_dense());
 
     for (b, label) in [(&b_identity, "B = I"), (&b_two, "B = 2I")] {
-        let opts = non_identity_opts(4, 0.0);
+        let opts = tight_eigen_opts(4, 0.0);
         let via_entry_point = try_solve_eigen_shift_invert(&k, b, opts.clone())
             .unwrap_or_else(|e| panic!("{label}: K is SPD, σ=0 must succeed; got {e:?}"));
         assert!(
@@ -1842,7 +1833,7 @@ fn scalar_identity_b_keeps_the_euclidean_operator() {
 fn dense_and_lanczos_agree_on_a_non_identity_b() {
     let (k, b) = graded_diagonal_b_pencil(80);
     for sigma in [5e-4, 0.5] {
-        let opts = non_identity_opts(2, sigma);
+        let opts = tight_eigen_opts(2, sigma);
         let dense = solve_eigen_dense(&k, &b, opts.clone());
         let lanczos = solve_eigen_shift_invert(&k, &b, opts);
         assert!(
@@ -1872,8 +1863,8 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
         (&graded, 2, 5e-4, "graded"),
         (&indefinite, 3, 3e-4, "indefinite"),
     ] {
-        let unshifted = solve_eigen_shift_invert(k, b, non_identity_opts(n_modes, 0.0));
-        let below = solve_eigen_shift_invert(k, b, non_identity_opts(n_modes, sigma));
+        let unshifted = solve_eigen_shift_invert(k, b, tight_eigen_opts(n_modes, 0.0));
+        let below = solve_eigen_shift_invert(k, b, tight_eigen_opts(n_modes, sigma));
         assert!(
             below.n_converged > 0,
             "BT4 {label}: must exercise Lanczos (n_converged > 0)",
@@ -1918,7 +1909,7 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
 #[test]
 fn lanczos_provenance_counts_the_far_side_of_zero_on_an_indefinite_pencil() {
     let (k, b) = indefinite_b_pencil(136);
-    let spectrum = solve_eigen_dense(&k, &b, non_identity_opts(k.nrows(), 0.0)).eigenvalues;
+    let spectrum = solve_eigen_dense(&k, &b, tight_eigen_opts(k.nrows(), 0.0)).eigenvalues;
     let lambda_pos = spectrum
         .iter()
         .copied()
@@ -1961,8 +1952,8 @@ fn lanczos_provenance_counts_the_far_side_of_zero_on_an_indefinite_pencil() {
         ),
     ] {
         let ctx = format!("BT4 indefinite {arm}, σ = {sigma:.6e}, n_modes = {n_modes}");
-        let dense = solve_eigen_dense(&k, &b, non_identity_opts(n_modes, sigma));
-        let lanczos = solve_eigen_shift_invert(&k, &b, non_identity_opts(n_modes, sigma));
+        let dense = solve_eigen_dense(&k, &b, tight_eigen_opts(n_modes, sigma));
+        let lanczos = solve_eigen_shift_invert(&k, &b, tight_eigen_opts(n_modes, sigma));
         assert!(
             lanczos.n_converged > 0,
             "{ctx}: must exercise Lanczos (n_converged > 0)",
@@ -1998,7 +1989,7 @@ fn a_non_converged_lanczos_result_does_not_establish_nothing_skipped() {
     let sigma = 3e-4;
     let opts = EigenSolverOptions {
         max_iters: 1,
-        ..non_identity_opts(30, sigma)
+        ..tight_eigen_opts(30, sigma)
     };
     let dense = solve_eigen_dense(&k, &b, opts.clone());
     let lanczos = solve_eigen_shift_invert(&k, &b, opts);
@@ -2032,7 +2023,7 @@ fn a_definite_shift_needs_no_factor_of_a_singular_k() {
     let k = neumann_laplacian(80);
     let (_, b) = graded_diagonal_b_pencil(80);
     let sigma = -0.1;
-    let opts = non_identity_opts(2, sigma);
+    let opts = tight_eigen_opts(2, sigma);
     let lanczos = match try_solve_eigen_shift_invert(&k, &b, opts.clone()) {
         Ok(result) => result,
         Err(e) => panic!("K − σB is SPD at σ = {sigma}, so the solve must succeed; got {e:?}"),
@@ -2057,7 +2048,7 @@ fn a_definite_shift_needs_no_factor_of_a_singular_k() {
 fn an_indefinite_shift_on_a_singular_k_is_k_not_spd() {
     let k = neumann_laplacian(80);
     let (_, b) = graded_diagonal_b_pencil(80);
-    match try_solve_eigen_shift_invert(&k, &b, non_identity_opts(2, 0.05)) {
+    match try_solve_eigen_shift_invert(&k, &b, tight_eigen_opts(2, 0.05)) {
         Err(ShiftInvertFailure::KNotSpd) => {}
         Err(e) => panic!("expected KNotSpd, got {e:?}"),
         Ok(result) => panic!(

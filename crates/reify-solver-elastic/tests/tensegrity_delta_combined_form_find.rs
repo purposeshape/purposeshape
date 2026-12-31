@@ -17,6 +17,7 @@
 //! the kernel surfaces as a large residual rather than hiding behind its own
 //! assembly.
 
+use reify_core::vecmath::{cross3, dot3, norm3, sub3};
 use reify_solver_elastic::{
     ForceDensitySpec, FormDefect, FreeFormError, FreeFormResult, MemberKind,
     form_find_free_surfaces,
@@ -28,7 +29,8 @@ use std::sync::OnceLock;
 
 mod common;
 use common::{
-    analytic_combined_q, perturb_prism, prism_surfaces, triplex_group_ids, triplex_topology,
+    analytic_combined_q, equilibrium_residual, perturb_prism, prism_surfaces, triplex_group_ids,
+    triplex_topology,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,23 +87,13 @@ fn reassemble_d_combined(
     for (&(j, k), &qi) in members.iter().zip(q.iter()) {
         d[j][j] += qi; d[k][k] += qi; d[j][k] -= qi; d[k][j] -= qi;
     }
-    let vsub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
-        [a[0]-b[0], a[1]-b[1], a[2]-b[2]]
-    };
-    let vdot = |a: [f64; 3], b: [f64; 3]| -> f64 {
-        a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
-    };
-    let vcross = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
-        [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
-    };
     for (&(gi, gj, gk), &s) in surfaces.iter().zip(sigmas.iter()) {
         let pi = nodes[gi]; let pj = nodes[gj]; let pk = nodes[gk];
-        let eij = vsub(pj, pi); let eik = vsub(pk, pi); let ejk = vsub(pk, pj);
-        let cross = vcross(eij, eik);
-        let two_area = vdot(cross, cross).sqrt();
-        let cot_i = vdot(eij, eik) / two_area;
-        let cot_j = vdot(vsub(pi, pj), ejk) / two_area;
-        let cot_k = vdot(vsub(pi, pk), vsub(pj, pk)) / two_area;
+        let eij = sub3(pj, pi); let eik = sub3(pk, pi); let ejk = sub3(pk, pj);
+        let two_area = norm3(cross3(eij, eik));
+        let cot_i = dot3(eij, eik) / two_area;
+        let cot_j = dot3(sub3(pi, pj), ejk) / two_area;
+        let cot_k = dot3(sub3(pi, pk), sub3(pj, pk)) / two_area;
         let half_s = 0.5 * s;
         let mut add_edge = |a: usize, b: usize, w: f64| {
             d[a][a] += w; d[b][b] += w; d[a][b] -= w; d[b][a] -= w;
@@ -111,22 +103,6 @@ fn reassemble_d_combined(
         add_edge(gk, gi, half_s * cot_j);
     }
     d
-}
-
-/// ‖D·x‖∞/(1+scale) for the ALL-node free-standing case.
-#[allow(clippy::needless_range_loop)]
-fn free_residual_scaled(d: &[Vec<f64>], nodes: &[[f64; 3]]) -> f64 {
-    let n = nodes.len();
-    let mut resid = 0.0_f64;
-    let mut scale = 0.0_f64;
-    for i in 0..n {
-        for axis in 0..3 {
-            let net: f64 = (0..n).map(|j| d[i][j] * nodes[j][axis]).sum();
-            resid = resid.max(net.abs());
-        }
-    }
-    for p in nodes { for c in p { scale = scale.max(c.abs()); } }
-    resid / (1.0 + scale)
 }
 
 // ---------------------------------------------------------------------------
@@ -290,7 +266,7 @@ fn combined_prism_membrane_golden() {
             &sigmas,
             &result.nodes,
         );
-        let resid = free_residual_scaled(&d, &result.nodes);
+        let resid = equilibrium_residual(&d, &result.nodes, &[false; 6]);
         assert!(
             resid < EQUIL_TOL,
             "[{label}] combined equilibrium residual ‖D(x)·x‖∞/(1+scale) = {resid:.3e}, \
@@ -410,7 +386,7 @@ fn combined_explicit_analytic_q_converges_across_sigma_and_perturbation() {
                 &sigmas,
                 &result.nodes,
             );
-            let resid = free_residual_scaled(&d, &result.nodes);
+            let resid = equilibrium_residual(&d, &result.nodes, &[false; 6]);
             assert!(
                 resid < EQUIL_TOL,
                 "[{cell}] combined equilibrium residual ‖D(x)·x‖∞/(1+scale) = {resid:.3e}, \
@@ -495,7 +471,7 @@ fn combined_group_ratios_converges_across_sigma_and_perturbation() {
                 &sigmas,
                 &result.nodes,
             );
-            let resid = free_residual_scaled(&d, &result.nodes);
+            let resid = equilibrium_residual(&d, &result.nodes, &[false; 6]);
             assert!(
                 resid < EQUIL_TOL * max_abs_q,
                 "[{cell}] combined equilibrium residual ‖D(x)·x‖∞/(1+scale) = {resid:.3e}, \
