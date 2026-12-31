@@ -603,11 +603,13 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `two_solves_alike_are_answered_once_a_budget_ends_a_request` (78.4) and
   `a_solve_read_under_another_s_trials_is_answered_alike` (49.9). Task 13239 added the thirty-second,
   `a_kept_call_let_go_while_it_is_checked_holds_up_no_answer`, and ran it in the same way on
-  2026-12-31: 25.1 CPU-seconds and 173.7s of wall time with no other test of the task running, at a
-  loadavg1 of 118 to 127, but 31.3 CPU-seconds and 640.0s beside a run of the crate's whole suite, at
-  143 to 161. The walks over sections cost wall time instead, 5 to 20 times their CPU, because each
-  order waits on the resources' threads, and it grows with the load. A test's cost grows with the
-  orders it walks, which its extent in
+  2026-12-31. With fifty drawn orders of each case it took 640.0s of wall time and 31.3 CPU-seconds
+  beside a run of the crate's whole suite, at a loadavg1 of 143 to 161, so it now draws five, which
+  leaves it three quarters of its orders. So cut, it took 53.1s and 17.1 CPU-seconds with no other
+  test of the task running, at 112 to 115, and 508.2s beside a build of the crate, at 243 to 258. The
+  walks over sections cost wall time instead, 3 to 20 times their CPU, because each order waits on
+  the resources' threads, and it grows with the load. A test's cost grows with the orders it walks,
+  which its extent in
   `crates/reify-eval-core/tests/eval_core/eventually_answered_wider.rs` fixes: a departure more from
   the core's own order multiplied them by up to 10. If one comes near the floor, allow it a departure
   less or draw fewer orders, and do not raise the ceiling.

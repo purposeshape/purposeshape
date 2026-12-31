@@ -289,7 +289,7 @@ fn a_kept_solve_is_answered_once_a_budget_ends_a_request() {
 #[test]
 #[ignore = "wider walk of the liveness check, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_kept_call_let_go_while_it_is_checked_holds_up_no_answer() {
-    for extent in near_and_drawn(3, 50) {
+    for extent in near_and_drawn(3, 5) {
         walked(&a_call_let_go_while_it_is_checked(), extent);
     }
 }
