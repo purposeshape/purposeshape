@@ -47,7 +47,8 @@ from the text below:
    there is no wall-clock or default seed — but the §3.3 item 1 and §7.5 claim of a seed-less
    error diagnostic is unmet. That is an open gap, not a decision to drop the diagnostic:
    #8344 tracks it. The shipped diagnostics are `E_StackupEmptyChain`,
-   `E_StackupDimMismatch`, `E_StackupBadSign` and `E_StackupBadSamples`.
+   `E_StackupDimMismatch`, `E_StackupBadSign`, `E_StackupBadDistribution` and
+   `E_StackupBadSamples`.
 3. **Each contributor draws from its own sub-stream.** Every contributor's xoshiro256** is
    seeded from `seed ^ (index · 0x9E3779B97F4A7C15)`, rather than one stream consumed in
    contributor-then-draw order (§3.3 item 3). Results stay deterministic; the exact stream
@@ -315,10 +316,11 @@ its entries.
 ### 4.4 Error semantics
 Diagnostic codes (user-facing, surfaced via `reify eval` stderr like other eval diagnostics):
 `E_StackupSeedRequired` (never shipped — see **Landed deviation 2**), `E_StackupEmptyChain`,
-`E_StackupDimMismatch`, `E_StackupBadSign` (sign ∉ {+1,−1}), `E_StackupBadSamples`
-(samples ≤ 0). Malformed contributor maps ⇒ the builtin returns `Value::Undef` *and* emits the
-matching diagnostic (the `Value::Undef` half is `reify_stdlib::eval_builtin`'s own contract for
-wrong argument types or counts).
+`E_StackupDimMismatch`, `E_StackupBadSign` (sign ∉ {+1,−1}), `E_StackupBadDistribution`
+(distribution not a known `Distribution` variant), `E_StackupBadSamples` (samples ≤ 0).
+Malformed contributor maps ⇒ the builtin returns `Value::Undef` *and* emits the matching
+diagnostic (the `Value::Undef` half is `reify_stdlib::eval_builtin`'s own contract for wrong
+argument types or counts).
 
 ---
 
@@ -379,7 +381,7 @@ The decomposition is a vertical slice (§8) with a final integration-gate exampl
 | # | Seam | Producer side | Consumer side |
 |---|---|---|---|
 | 7.1 | builtin ↔ eval dispatch | `eval_stackup` returns `Some(Value::Map)` for each name, `None` for unknown (so `eval_builtin` falls through). Unchanged by #6001; for the producer-side signal under a later migration of these names to registry rows, see §4.1 | `eval_builtin("stackup_rss", …)` (the `eval_builtin` chain) routes to it and yields the Map; an unknown stackup-ish name ⇒ `Value::Undef`. Unchanged by #6001 — the consumer-side observable is the same under either shape (§4.1) |
-| 7.2 | stdlib `.ri` ↔ builtin | a `Contributor`/`contributor(...)` value is a Map with the §4.1 keys | the builtin reads the map; a malformed map ⇒ `E_StackupDimMismatch` + `Value::Undef` |
+| 7.2 | stdlib `.ri` ↔ builtin | a `Contributor`/`contributor(...)` value is a Map with the §4.1 keys | the builtin reads the map; a malformed map ⇒ `E_StackupDimMismatch` (or `E_StackupBadSign` / `E_StackupBadDistribution` for a bad `sign` / `distribution` field) + `Value::Undef` |
 | 7.3 | math ↔ hand-calc (RSS/worst-case) | builtins compute per §3.1/§3.2 | a 3-part golden `.ri` evaluated by `reify eval` prints `worst_case_band`, `rss_sigma` equal to hand-computed values to 1e-12 |
 | 7.4 | MC determinism | `monte_carlo_stackup` uses the vendored seeded PRNG | two evals at the same seed print bit-identical `mc_sigma`/`mc_mean`; a different seed differs; convergence: MC-σ within 2% of RSS-σ at samples=100k (derived SE basis §3.3) |
 | 7.5 | eval ↔ CLI surface | the result Map is a top-level `let` cell | `reify eval <f>.ri` prints `result = {…}` to stdout, exit 0; a seed-less MC call prints `E_StackupSeedRequired` to stderr, exit 1 |
