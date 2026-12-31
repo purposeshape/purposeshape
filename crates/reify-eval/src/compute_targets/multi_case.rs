@@ -663,6 +663,34 @@ mod tests {
     }
 
     #[test]
+    fn body_cases_on_one_mesh_and_support_set_share_a_factor() {
+        let outcome = solve_body_cases(
+            vec![
+                make_load_case("operating", 1000.0),
+                make_load_case("overload", 2000.0),
+            ],
+            healthy_box_mesh(),
+        );
+
+        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+            panic!("expected ComputeOutcome::Completed, got {outcome:?}");
+        };
+        let infos: Vec<&str> = diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::FeaLinearSolveStrategy))
+            .map(|d| d.message.as_str())
+            .collect();
+        let [operating, overload] = infos[..] else {
+            panic!("expected one strategy Info per case, got {infos:?}");
+        };
+        assert!(!operating.contains("reused"), "{operating}");
+        assert!(
+            overload.ends_with("; factor reused (case operating)"),
+            "{overload}"
+        );
+    }
+
+    #[test]
     fn multi_case_completed_forwards_the_unconstrained_detail_of_an_unsupported_case() {
         let outcome = solve_body_cases(
             vec![

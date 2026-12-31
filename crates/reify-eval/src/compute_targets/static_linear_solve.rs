@@ -1040,7 +1040,9 @@ mod tests {
     fn a_case_with_other_supports_gets_its_own_factor() {
         let mut held_at_both_ends = Bar::new();
         let far_end = |n: &usize| held_at_both_ends.coords[*n][0] == SIZE[0];
-        let far_nodes: Vec<usize> = (0..held_at_both_ends.coords.len()).filter(far_end).collect();
+        let far_nodes: Vec<usize> = (0..held_at_both_ends.coords.len())
+            .filter(far_end)
+            .collect();
         held_at_both_ends.clamped.extend(far_nodes);
         // The far end is held now, so the load moves to the bar's free middle.
         held_at_both_ends.load.fill(0.0);
