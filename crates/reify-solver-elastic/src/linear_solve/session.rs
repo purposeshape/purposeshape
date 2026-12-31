@@ -16,7 +16,7 @@ use super::policy::{
     StrategyDecision, choose_strategy,
 };
 use super::system::SpdSystem;
-use crate::solver::norm2_squared;
+use crate::vector_kernels::norm2_squared;
 
 pub struct SpdSolver {
     system: Arc<SpdSystem>,

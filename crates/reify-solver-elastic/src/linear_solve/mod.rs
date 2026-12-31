@@ -8,7 +8,7 @@ mod control;
 pub(crate) mod direct;
 pub mod fault_injection;
 mod outcome;
-mod pcg;
+pub(crate) mod pcg;
 mod policy;
 mod session;
 mod system;

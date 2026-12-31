@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use faer::sparse::SparseRowMat;
 use reify_core::ContentHash;
 
-use crate::solver::{norm2_squared, spmv_seq};
 use crate::sparse_util::find_in_row;
+use crate::vector_kernels::{norm2_squared, spmv_seq};
 
 /// A post-boundary-condition stiffness `K`, both triangles stored, that
 /// passed [`SpdSystem::new`]'s structural checks.

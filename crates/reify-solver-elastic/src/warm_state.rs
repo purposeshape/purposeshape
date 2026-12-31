@@ -408,7 +408,7 @@ mod tests {
     /// displacement vector via both `solve_cg_with_warm_state` (no-op closure)
     /// and `solve_cg_with_warm_state_progress` (recording closure).
     ///
-    /// Both entry points share `cg_loop`, so equality is guaranteed by
+    /// Both entry points share `pcg_loop`, so equality is guaranteed by
     /// construction. This test is a regression guard — it passes on current
     /// correct code and locks the no-op-closure equivalence so a future
     /// option-(b) fast-path (a direct `solve_cg_warm` bypassing the closure
@@ -466,7 +466,7 @@ mod tests {
         assert!(result_a.converged, "entry-point-A cold solve must converge");
         assert!(result_b.converged, "entry-point-B cold solve must converge");
 
-        // Iteration counts must be identical (both share cg_loop).
+        // Iteration counts must be identical (both share pcg_loop).
         assert_eq!(
             result_a.iterations,
             result_b.iterations,

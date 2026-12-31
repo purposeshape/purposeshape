@@ -6031,12 +6031,9 @@ mod tests {
     /// sitting on the x_min face gets coordinate-selected into the Dirichlet
     /// clamp set even though it belongs to no element. `assemble_global_stiffness`
     /// sizes K at `3 * coords.len()`, so an orphan's row/column are entirely
-    /// zero. The CG solver's Jacobi preconditioner
-    /// (`reify_solver_elastic::solver::extract_diag_jacobi`) unconditionally
-    /// asserts a stored, non-zero diagonal at EVERY K row and panics
-    /// otherwise (documented in `solve_cg`'s `# Panics` section) — so restricting
-    /// only BC *selection* to tet-referenced nodes is not enough; the orphan
-    /// must never reach the solve mesh at all.
+    /// zero. `SpdSystem::new` rejects a K without a stored positive diagonal on
+    /// EVERY row — so restricting only BC *selection* to tet-referenced nodes
+    /// is not enough; the orphan must never reach the solve mesh at all.
     ///
     /// Fixture: a box tet `VolumeMesh` (`make_box_tet_volume_mesh`) with ONE
     /// extra vertex appended on the x_min face (`[0.0, 0.25, 0.25]`) that no
