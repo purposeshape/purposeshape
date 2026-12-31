@@ -3,6 +3,7 @@
 //! or by preconditioned CG. Contract: PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C1–C5.
 
+mod amg;
 mod cached;
 mod control;
 pub(crate) mod direct;
